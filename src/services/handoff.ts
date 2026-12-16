@@ -25,6 +25,7 @@ import { CLAUDE_AGENT, type LaunchAgentId } from '../core/launch/agents.ts'
 import { NAME_MAX, sessionWorkspace } from '../core/launch/names.ts'
 import { isPiItem, PI_AGENT, parsePiConversation, piSessionId } from '../core/pi.ts'
 import { shownProfiles } from '../core/profiles.ts'
+import { subLanesOn } from '../core/sub-lanes.ts'
 import { type ConversationTurn, parseConversation } from '../core/transcript.ts'
 import type { Item, LaunchView } from '../core/types.ts'
 import { type AskArchive, askArchive, undoMs } from './archive.ts'
@@ -256,6 +257,9 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
       name,
       cwd,
       category: item.category,
+      // Its sub-lane (#1251), '' for the lane itself so the folder does not pick another
+      // (launch/request.ts checkRequest); only while sub-lanes are on.
+      ...(subLanesOn(deps.cfg) && { subLane: item.subLane ?? '' }),
       workspace,
       message: brief.text,
       agent: target.agent,
@@ -314,6 +318,8 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
 
   writeCard(newKey, {
     category: item.category,
+    // Its sub-lane (#1251): only while sub-lanes are on does the item have one.
+    ...(item.subLane && { subLane: item.subLane }),
     parent: item.key,
     handoffFrom,
     ...(name !== item.name && { name }),

@@ -146,6 +146,15 @@ describe('the call a node sends its master', () => {
     expect(spawnCallOf(word({ ...call, facts: { ...call.facts, identity: { name: 'x' } } }))).toBeNull()
     expect(spawnCallOf(word({ ...call, cwd: 'a\u0007b' }))).toBeNull()
   })
+  test('--lane lane/sub (#1251): the sub-lane goes with its lane, and only a sub-lane id', () => {
+    const word = (v: unknown) => [JSON.stringify(v)]
+    const sub = { ...call, lane: 'atlas', subLane: 'ui' }
+    expect(spawnCallOf(spawnCallArgv(sub))).toEqual(sub)
+    expect(spawnCallOf(spawnCallArgv({ ...call, lane: 'atlas' }))).not.toHaveProperty('subLane')
+    expect(spawnCallOf(word({ ...call, subLane: 'ui' }))).toBeNull()
+    expect(spawnCallOf(word({ ...call, lane: 'atlas', subLane: 'Bad Sub' }))).toBeNull()
+    expect(spawnCallOf(word({ ...call, lane: 'atlas', subLane: 7 }))).toBeNull()
+  })
   test('the master takes it, and a call sent again is the same start', () => {
     expect(UPLINK_COMMANDS.has('spawn')).toBe(true)
     expect(isRememberedCall('spawn', ['{}'])).toBe(true)

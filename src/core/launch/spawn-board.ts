@@ -44,6 +44,8 @@ export interface BoardStartFacts {
   workspace: { id: string; label?: string }
   /** The caller's lane; absent: the board's 'other'. */
   category?: string
+  /** Its sub-lane inside `category` (#1251), only while sub-lanes are on. */
+  subLane?: string
   /** The profile the start is in, as spawn-agent decides it here (core/profiles.ts spawnEnv). */
   profile?: string
   /** The caller's card, when its profile is that one: the board would refuse a parent of another. */
@@ -60,6 +62,7 @@ export function launchBody(o: SpawnOptions, f: BoardStartFacts): Record<string, 
     message: f.message,
     workspace: f.workspace,
     ...(f.category && { category: f.category }),
+    ...(f.category && f.subLane && { subLane: f.subLane }),
     ...(f.profile && { profile: f.profile }),
     ...(f.parent && { parent: f.parent }),
     ...(o.model && { model: o.model }),

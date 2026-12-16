@@ -32,11 +32,12 @@ export const MASTER_FLAG_KEYS = [
   'workdesk',
   'remote',
   'tunnel',
+  'subLanes',
 ] as const
 export type MasterFlagKey = (typeof MASTER_FLAG_KEYS)[number]
 
 /** The features a node's own gates read as on via the master: they run there, for its own sessions. */
-export const NODE_GATED_KEYS = ['watches', 'todos', 'decisions'] as const
+export const NODE_GATED_KEYS = ['watches', 'todos', 'decisions', 'subLanes'] as const
 
 /** What a master sends: which of its features are on, and the few fields the node's gates and briefs read. */
 export interface MasterFlagsWire {
@@ -128,7 +129,7 @@ export function sameFlags(
  */
 function sectionOf(flags: MasterFlagsWire, key: (typeof NODE_GATED_KEYS)[number]): object | undefined {
   if (!flags.on.includes(key)) return undefined
-  if (key === 'watches') return {}
+  if (key === 'watches' || key === 'subLanes') return {}
   if (key === 'todos') {
     const t = flags.todos
     if (!t || (t.agents && !t.autoClose)) return {}

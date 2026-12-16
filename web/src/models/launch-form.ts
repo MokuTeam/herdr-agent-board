@@ -11,7 +11,7 @@ import {
   worktreePath,
 } from '../../../src/core/launch/names.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
-import { firstPicked, type LanePicks } from './lane-picks.ts'
+import { firstPicked, type LanePicks, pickedLanes } from './lane-picks.ts'
 import type { DirListing } from './launch.ts'
 import type { LaunchDraft } from './launch-drafts.ts'
 import type { ProfilePick } from './launch-profile.ts'
@@ -93,6 +93,7 @@ export function formStart(
   const card = ctx.item
   const asked = r?.category ?? card?.category ?? ctx.category ?? null
   const picked = asked ?? firstPicked(board.filter)
+  const lanes = pickedLanes(board.filter)
   const cwd = r?.cwd ?? card?.cwd ?? ctx.cwd ?? ''
   const workspace: WorkspaceWant | null = r
     ? r.workspaceId
@@ -127,7 +128,8 @@ export function formStart(
       workspace: !!workspace,
       newWorkspace: named,
     },
-    lanes: asked === null && board.filter.length > 1 ? board.filter : [],
+    // Lanes, not sub-lanes (#1251): "acme/ui" picked is lane acme.
+    lanes: asked === null && lanes.length > 1 ? lanes : [],
   }
 }
 

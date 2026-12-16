@@ -62,6 +62,8 @@ describe('the tools', () => {
     })
     expect(toolRun('card', { op: 'done' }).argv).toEqual(['done'])
     expect(toolRun('card', { op: 'done', text: 'shipped' }).argv).toEqual(['done', '--', 'shipped'])
+    // lane/sub (#1251) goes as typed: the board command reads it by its switch.
+    expect(toolRun('card', { op: 'cat', lane: 'atlas/ui' }).argv).toEqual(['cat', 'atlas/ui'])
     expect(toolRun('card', { op: 'cat', lane: 'atlas', text: 'Atlas work' }).argv).toEqual([
       'cat',
       'atlas',
@@ -254,6 +256,15 @@ describe('the tools', () => {
       'atlas',
       '--cwd',
       'C:\\Work\\a b',
+    ])
+    // lane/sub (#1251) goes to spawn-agent as typed: it reads it by the board's switch.
+    expect(toolRun('spawn', { name: 'a', cwd: '/w', lane: 'agent-board/ui' }).argv).toEqual([
+      '--name',
+      'a',
+      '--cwd',
+      '/w',
+      '--lane',
+      'agent-board/ui',
     ])
     expect(bad('spawn', { cwd: '/w' })).toBe('spawn needs name')
     expect(bad('spawn', { name: 'a', cwd: '/w', agent: 'gpt' })).toMatch(/agent is claude, pi, agy, codex/)

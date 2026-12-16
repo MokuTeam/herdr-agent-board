@@ -22,7 +22,7 @@ import { COLUMNS } from '../core/board.ts'
 import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slices.ts'
 import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
-import { categoryInfo, colorHex, laneRank, PALETTE } from '../core/categories.ts'
+import { categoryInfo, colorHex, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { compactDefaultText } from '../core/compact.ts'
 import type { DecisionsPayload } from '../core/decisions.ts'
@@ -44,6 +44,7 @@ import type {
   BoardLimits,
   BoardPayload,
   BoardProfile,
+  BoardSubLane,
   CalendarPayload,
   JournalPayload,
   MasterFlagsPayload,
@@ -61,6 +62,7 @@ import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
 import type { StartWait } from '../core/start-gate.ts'
+import { subLanesOn } from '../core/sub-lanes.ts'
 import type { ItemSwitchEnd } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { todosConfig } from '../core/todos.ts'
@@ -427,6 +429,7 @@ export function createBoardState({
       : ''
     const shown = others ? dropMovedCards([...items, ...others.items], masterId) : items
     const ids = [...new Set([...cfg.categories.map(c => c.id), ...shown.map(i => i.category)])]
+    const subsOn = subLanesOn(cfg)
     const workdeskLine = workdesk?.()
     const dialogLine = workdeskDialog?.()
     const categories = ids
@@ -444,6 +447,7 @@ export function createBoardState({
           fallback: id === 'other',
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
+          ...(subsOn && subLanesView(cfg, id, colorHex(c.color), shown)),
         }
       })
     // What the page has no use for stays here: file paths (the Claude folder included), the Claude
@@ -526,8 +530,12 @@ export function createBoardState({
         }
         if (!parent) return it
         hasCallParent = true
+        // Its parent's lane brings the parent's sub-lane with it (#1251).
+        const { subLane: ownSub, ...rest } = it
+        const subLane = it.categorySet ? ownSub : parent.subLane
         return {
-          ...it,
+          ...rest,
+          ...(subLane && { subLane }),
           ...(normalizedParentKey !== parentKey && { call: { ...it.call, parent: normalizedParentKey } }),
           name: it.name === t('call.alone') ? t('call.of', { name: parent.name }) : it.name,
           category: !it.categorySet ? parent.category : it.category,
@@ -659,6 +667,8 @@ export function createBoardState({
       ...calendarOf(calendar),
       // watches: only while config.json turns them on, for Settings' switch (#596)
       ...(watchesConfig(cfg.watches) && { watches: true as const }),
+      // sub-lanes: only while config.json turns them on (#1251)
+      ...(subLanesOn(cfg) && { subLanes: true as const }),
       // threads: only while config.json turns them on (#379)
       ...threadsOf(threads),
       // journal: only while config.json turns it on (#489)
@@ -924,4 +934,30 @@ export function createBoardState({
 /** The payload's `deviceMarker` (#789): none while the marker is today's corner, so such a board's payload stays as it was. */
 function deviceMarkerPart(marker: DeviceMarker | undefined): { deviceMarker?: DeviceMarker } {
   return marker && !isDefaultMarker(marker) ? { deviceMarker: marker } : {}
+}
+
+/**
+ * A lane's sub-lanes for the page (#1251): the configured ones in their order, then those only its
+ * shown cards name; nothing when it has none, so a lane without them keeps its old shape.
+ */
+function subLanesView(
+  cfg: Parameters<typeof categoryInfo>[0],
+  lane: string,
+  laneHex: string,
+  shown: readonly { category: string; subLane?: string }[],
+): { subLanes?: BoardSubLane[] } {
+  const configured = subLanesIn(categoryInfo(cfg, lane))
+  const list: BoardSubLane[] = configured.map(s => ({
+    id: s.id,
+    title: (typeof s.title === 'string' && s.title) || s.id,
+    color: validColor(s.color) ? colorHex(String(s.color)) : laneHex,
+    colorName: validColor(s.color) ? String(s.color) : '',
+    paths: Array.isArray(s.paths) ? s.paths.filter((p): p is string => typeof p === 'string') : [],
+    configured: true,
+  }))
+  const used = [...new Set(shown.filter(i => i.category === lane && i.subLane).map(i => i.subLane as string))]
+  for (const id of used.sort())
+    if (!list.some(s => s.id === id))
+      list.push({ id, title: id, color: laneHex, colorName: '', paths: [], configured: false })
+  return list.length ? { subLanes: list } : {}
 }

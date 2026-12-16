@@ -59,7 +59,7 @@ import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { agyForkArgs, MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { isSidebarPane } from '../../core/board-pane.ts'
-import { categoryFor } from '../../core/categories.ts'
+import { laneFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
 import { codexChoiceDialog } from '../../core/dialogs/codex-input.ts'
@@ -97,6 +97,7 @@ import {
 } from '../../core/profiles.ts'
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { scrub } from '../../core/secrets.ts'
+import { subId } from '../../core/sub-lanes.ts'
 import type { Card, Category } from '../../core/types.ts'
 import type { ResumeLarge } from '../../core/wake/config.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
@@ -342,6 +343,7 @@ const START_ONLY = [
   'key',
   'spawnName',
   'category',
+  'subLane',
   'updatedAt',
   'profileWant',
   'modelWant',
@@ -372,9 +374,14 @@ function moveStartCard(
   model: string | undefined,
   forceCategory = false,
   spawnName?: string,
+  bareLane = false,
 ): void {
   const prior = readCard(carded)
   const category = typeof prior?.category === 'string' && prior.category ? prior.category : undefined
+  // Its sub-lane goes with its lane (#1251); a bare --lane while sub-lanes are on (`bareLane`) is the
+  // lane itself, so one the card had goes.
+  const subLane =
+    category && typeof prior?.subLane === 'string' && prior.subLane ? prior.subLane : bareLane ? '' : undefined
   const profileWant =
     profile ?? (typeof prior?.profileWant === 'string' && prior.profileWant ? prior.profileWant : undefined)
   const modelWant = model ?? (typeof prior?.modelWant === 'string' && prior.modelWant ? prior.modelWant : undefined)
@@ -389,7 +396,7 @@ function moveStartCard(
   const patch = {
     ...(writeUserName && { name: priorName }),
     ...(carriedSpawn && !existing?.spawnName && { spawnName: carriedSpawn }),
-    ...(category && (forceCategory || !existing?.category) && { category }),
+    ...(category && (forceCategory || !existing?.category) && { category, ...(subLane !== undefined && { subLane }) }),
     ...(profileWant && { profileWant }),
     ...(modelWant && { modelWant }),
     ...(parent && !existing?.parent && { parent }),
@@ -421,6 +428,7 @@ export async function spawnAgent(
     log = () => {},
     profiles,
     categories,
+    subLanes = false,
     callerCwd,
     launcherChild = false,
     env = process.env,
@@ -444,6 +452,8 @@ export async function spawnAgent(
     profiles?: Profile[]
     /** Configured categories from config.json (#903): used to check whether `--cwd` matches a lane. */
     categories?: readonly Category[]
+    /** Sub-lanes are on (#1251): the caller's sub-lane goes with its lane, a folder's with the folder's. */
+    subLanes?: boolean
     /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
     compact?: unknown
     /** config.json's `wake.resumeLarge`: the answer to a resumed session's large-session question (#1226). */
@@ -564,22 +574,40 @@ export async function spawnAgent(
   // Codex picks its own id: none is given.
   const boards = o.keepEnv || o.configDir !== undefined
   const isBoardChild = boards || launcherChild
-  const folderLane = categories?.length ? categoryFor({ categories }, cwd) : null
+  // While sub-lanes are on (#1251) a folder's lane brings its sub-lane, as a caller's card does.
+  const lanes = { categories: categories ?? [], ...(subLanes && { subLanes: true }) }
+  const folderLane = categories?.length ? laneFor(lanes, cwd).lane : null
   let callerLane: string | null = null
+  let callerSub: string | undefined
   if (!o.lane && !folderLane && !isBoardChild && !o.resume) {
     const caller = callerParent(env)
     if (caller) {
-      const cat = readCard(caller)?.category
-      if (typeof cat === 'string' && cat.trim()) callerLane = cat.trim().toLowerCase()
-      else if (env.PI_CODING_AGENT && env.HERDR_PANE_ID) {
+      const card = readCard(caller)
+      const cat = card?.category
+      if (typeof cat === 'string' && cat.trim()) {
+        callerLane = cat.trim().toLowerCase()
+        if (subLanes) callerSub = subId(card?.subLane)
+      } else if (env.PI_CODING_AGENT && env.HERDR_PANE_ID) {
         const p = await paneInfo(env.HERDR_PANE_ID, 5000).catch(() => null)
-        const piCat = p?.session ? readCard(p.session)?.category : undefined
-        if (typeof piCat === 'string' && piCat.trim()) callerLane = piCat.trim().toLowerCase()
+        const piCard = p?.session ? readCard(p.session) : undefined
+        const piCat = piCard?.category
+        if (typeof piCat === 'string' && piCat.trim()) {
+          callerLane = piCat.trim().toLowerCase()
+          if (subLanes) callerSub = subId(piCard?.subLane)
+        }
       }
-      if (!callerLane && categories?.length) callerLane = categoryFor({ categories }, callerCwd ?? process.cwd())
+      if (!callerLane && categories?.length) {
+        const there = laneFor(lanes, callerCwd ?? process.cwd())
+        callerLane = there.lane
+        callerSub = there.sub
+      }
     }
   }
   const cardCategory = o.lane ?? (!isBoardChild && !o.resume && !folderLane && callerLane ? callerLane : undefined)
+  // Its sub-lane, with the lane it gets: the one --lane names ('' for a bare --lane while sub-lanes are
+  // on: the lane itself, so one the card had goes), else the caller's with the caller's lane.
+  const cardSub = o.lane ? (subLanes ? (o.subLane ?? '') : undefined) : cardCategory ? callerSub : undefined
+  const withSub = cardSub !== undefined ? { subLane: cardSub } : {}
   const ownId =
     !isAgy && !isCodex && (!!o.fork || ((!!o.model || !!cardCategory) && !o.resume && !choosesSession(program)))
   const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? agyClonedId : o.sessionId
@@ -675,7 +703,7 @@ export async function spawnAgent(
   if (carded && (writeSpawnName || profile || o.model || parent || writeCategory || o.fork))
     writeCard(carded, {
       ...(writeSpawnName && { spawnName: writeSpawnName }),
-      ...(writeCategory && { category: writeCategory }),
+      ...(writeCategory && { category: writeCategory, ...withSub }),
       ...(profile && { profileWant: profile.id }),
       ...(o.model && { modelWant: o.model }),
       ...(o.fork && forkCard(o.fork)),
@@ -794,13 +822,13 @@ export async function spawnAgent(
     } catch {}
   }
   if (kind === PI_AGENT && carded && isPiSessionFile(session))
-    moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName)
+    moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName, subLanes && !!o.lane)
   // agy has no pre-assigned --session-id: move the start card's name, lane, profile and model
   // onto its conversation card once ready so the Board shows the requested --name even if native
   // /rename fails or lags (#1248); intentional Board renames still overwrite card.name.
   if (kind === AGY_AGENT && session) {
     if (!o.resume && carded && carded !== session)
-      moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName)
+      moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName, subLanes && !!o.lane)
     else if (!o.resume && (cardName || o.model || cardCategory)) {
       const existing = readCard(session)
       const cat = cardCategory && (o.lane || !existing?.category) ? cardCategory : undefined
@@ -809,9 +837,9 @@ export async function spawnAgent(
         writeCard(session, {
           ...(writeSpawn && { spawnName: writeSpawn }),
           ...(o.model && { modelWant: o.model }),
-          ...(cat && { category: cat }),
+          ...(cat && { category: cat, ...withSub }),
         })
-    } else if (o.resume && o.lane) writeCard(session, { category: o.lane })
+    } else if (o.resume && o.lane) writeCard(session, { category: o.lane, ...withSub })
   }
   if (parent || cardCategory || cardName) {
     const finalKey = session || `pane-${pane}`
@@ -821,7 +849,9 @@ export async function spawnAgent(
       const patch: Partial<Card> = {
         ...(writeSpawn && { spawnName: writeSpawn }),
         ...(parent && (!existing?.parent || by) && { parent, ...(by && { serviceStartBy: by }) }),
-        ...(cardCategory && !(isCodex && text) && (o.lane || !existing?.category) && { category: cardCategory }),
+        ...(cardCategory &&
+          !(isCodex && text) &&
+          (o.lane || !existing?.category) && { category: cardCategory, ...withSub }),
       }
       if (Object.keys(patch).length) writeCard(finalKey, patch)
     }
@@ -931,7 +961,7 @@ export async function spawnAgent(
       throw new Error(`The brief did not reach ${naming.title} in ${pane}. Send it by hand: ${hint(pane, '<brief>')}`)
   }
   if (isCodex && (cardName || o.model || cardCategory) && text)
-    await cardCodex(pane, o.model, cardCategory, !!o.lane, cardName)
+    await cardCodex(pane, o.model, cardCategory, !!o.lane, cardName, cardSub)
   return { pane, name: o.name, agent, kind, session }
 }
 
@@ -1003,6 +1033,7 @@ async function cardCodex(
   category: string | undefined,
   forceCategory: boolean,
   name?: string,
+  subLane?: string,
 ): Promise<void> {
   for (let i = 0; i < 20; i++) {
     const { session } = await paneInfo(pane, 5000).catch(() => ({ session: null }))
@@ -1014,7 +1045,7 @@ async function cardCodex(
         writeCard(session, {
           ...(writeSpawn && { spawnName: writeSpawn }),
           ...(model && { modelWant: model }),
-          ...(cat && { category: cat }),
+          ...(cat && { category: cat, ...(subLane !== undefined && { subLane }) }),
         })
       return
     }

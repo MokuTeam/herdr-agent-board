@@ -19,8 +19,8 @@ import {
   returnToastMs,
   UNDO_MS,
 } from '../models/archive-view.ts'
-import { catOf } from '../models/board-view.ts'
-import { laneShown } from '../models/lane-picks.ts'
+import { catOf, subOf } from '../models/board-view.ts'
+import { itemShown } from '../models/lane-picks.ts'
 import { pickedProfile, profileShown } from '../models/profiles.ts'
 import { reducedMotion, Spring } from '../models/spring.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
@@ -370,7 +370,9 @@ export function useArchive(): Archive {
       const items = data.items.filter(
         it =>
           !isArchiving(it.key) &&
-          (lane ? catOf(ui.moves, it) === lane : laneShown(ui.filter, catOf(ui.moves, it))) &&
+          (lane
+            ? catOf(ui.moves, it) === lane
+            : itemShown(ui.filter, catOf(ui.moves, it), data.subLanes ? subOf(ui.moves, it) : null)) &&
           profileShown(profile, it),
       )
       return tidyList(items, days, data.schedules ?? [])

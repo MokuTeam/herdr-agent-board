@@ -20,6 +20,7 @@ import { DEVICE_ID, LOCAL } from './node-key.ts'
 import { repoAddress, subdirTravels } from './portable.ts'
 import { SESSION_ID } from './resume.ts'
 import type { ScheduleEntry } from './schedule-rules.ts'
+import { SUB_ID } from './sub-lanes.ts'
 import type { WatchEntry } from './watches.ts'
 
 export { LOCAL }
@@ -269,6 +270,8 @@ export interface MovePack {
   session: string
   name: string
   category: string
+  /** Its sub-lane inside `category` (#1251), when it has one: kept on the target with its lane. */
+  subLane?: string
   teamMaster?: boolean
   /** The profile id it is to run in on the target (the master maps it per device). */
   profile: string
@@ -315,6 +318,8 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
   if (name === null) return { field: 'name' }
   const category = line(raw.category ?? '', 64)
   if (category === null) return { field: 'category' }
+  if (raw.subLane !== undefined && (typeof raw.subLane !== 'string' || !SUB_ID.test(raw.subLane)))
+    return { field: 'subLane' }
   const profile = line(raw.profile, 255)
   if (!profile) return { field: 'profile' }
   const workspace = line(raw.workspace ?? '', 60)
@@ -395,6 +400,7 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
     session: raw.session,
     name,
     category,
+    ...(typeof raw.subLane === 'string' && { subLane: raw.subLane }),
     ...(typeof raw.teamMaster === 'boolean' && { teamMaster: raw.teamMaster }),
     profile,
     workspace,

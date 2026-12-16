@@ -38,6 +38,7 @@ import { SETUP_STRINGS } from './setup-strings.ts'
 import { SLASH_STRINGS } from './slash-strings.ts'
 import { SPAWN_STRINGS } from './spawn-strings.ts'
 import { SPEND_STRINGS } from './spend-strings.ts'
+import { SUB_LANE_STRINGS } from './sub-lane-strings.ts'
 import { SWITCH_STRINGS } from './switch-strings.ts'
 import { TEAM_STRINGS } from './team-strings.ts'
 import { TERMINAL_STRINGS } from './terminal-strings.ts'
@@ -1774,6 +1775,7 @@ for (const code of Object.keys(UPDATE_STRINGS) as Lang[]) Object.assign(STRINGS[
 for (const code of Object.keys(DECISION_STRINGS) as Lang[]) Object.assign(STRINGS[code], DECISION_STRINGS[code])
 for (const code of Object.keys(THREAD_STRINGS) as Lang[]) Object.assign(STRINGS[code], THREAD_STRINGS[code])
 for (const code of Object.keys(FEATURE_STRINGS) as Lang[]) Object.assign(STRINGS[code], FEATURE_STRINGS[code])
+for (const code of Object.keys(SUB_LANE_STRINGS) as Lang[]) Object.assign(STRINGS[code], SUB_LANE_STRINGS[code])
 for (const code of Object.keys(VERIFY_STRINGS) as Lang[]) Object.assign(STRINGS[code], VERIFY_STRINGS[code])
 for (const code of Object.keys(SECRET_STRINGS) as Lang[]) Object.assign(STRINGS[code], SECRET_STRINGS[code])
 // And the peer network (#231).

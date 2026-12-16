@@ -4,7 +4,7 @@ import { useCallback } from 'react'
 import type { NewSessionContext } from '../components/Lane.tsx'
 import { useT } from '../i18n/I18nProvider.tsx'
 import type { MenuOrigin } from '../models/board-menus.ts'
-import type { LanePicks } from '../models/lane-picks.ts'
+import { firstPicked, type LanePicks } from '../models/lane-picks.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 
 /** `from`: the element the launch window grows out of, or where a menu was opened (a lane, the board). */
@@ -25,8 +25,10 @@ export function useNewSession(open?: OpenLaunch): OpenLaunch {
 
 /**
  * The context of a session started from the toolbar or Shift+N: the lane on show when one is
- * picked. With none or several picked it names none: the form starts in the first picked and asks
- * (models/launch-form.ts formStart).
+ * picked (a sub-lane's lane, #1251). With none or several picked it names none: the form starts in
+ * the first picked and asks (models/launch-form.ts formStart).
  */
-export const laneContext = (filter: LanePicks): NewSessionContext =>
-  filter.length === 1 && filter[0] ? { category: filter[0] } : {}
+export const laneContext = (filter: LanePicks): NewSessionContext => {
+  const lane = filter.length === 1 ? firstPicked(filter) : null
+  return lane ? { category: lane } : {}
+}

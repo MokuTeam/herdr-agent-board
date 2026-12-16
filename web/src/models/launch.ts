@@ -201,6 +201,8 @@ export function placeholderOf(l: LaunchView): Item {
     launch: l,
     name: l.name,
     category: l.category,
+    // In its sub-lane's group from the start (#1251): a launch has one only while sub-lanes are on.
+    ...(l.subLane ? { subLane: l.subLane } : {}),
     column: launchColumn(l),
     cwd: l.cwd,
     workspace: l.workspace,

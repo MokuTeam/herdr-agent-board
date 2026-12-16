@@ -13,6 +13,7 @@ import {
   type SpendReport,
   spanLength,
 } from '../core/spend.ts'
+import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import type { Config, Item } from '../core/types.ts'
 import type { Deps } from '../services/deps.ts'
 import { collectSpend, spendZone } from '../services/spend.ts'
@@ -32,6 +33,8 @@ export interface SpendCmdContext {
   piRoots?: readonly string[]
   /** Board role (#1003): `'single'` (default), `'master'`, or `'node'`. */
   role?: 'single' | 'master' | 'node'
+  /** Sub-lanes are on (#1251), as the board's gates read them (a node: its master's); default: cfg's. */
+  subLanes?: boolean
   /** HTTP getter against this computer's running board (`GET /api/spend?...`). */
   fetchBoard?: (path: string) => Promise<{ status: number; body: Record<string, unknown> } | null>
 }
@@ -227,7 +230,9 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
     localTo = today
   }
 
-  const lane = parsed.lane?.trim() || null
+  // Spend stays per lane (#1251): while sub-lanes are on, --lane lane/sub is its lane.
+  const typed = parsed.lane?.trim() || null
+  const lane = typed && (ctx.subLanes ?? subLanesOn(ctx.cfg)) ? splitLane(typed).lane.trim() || null : typed
   let report: SpendReport | null = null
   let fallbackNote: string | undefined
 

@@ -186,6 +186,8 @@ interface ArchiveFacts {
   name: string
   autoName: string
   category: string
+  /** Its sub-lane inside `category` (#1251), when it had one (sub-lanes on): Return puts it back there. */
+  subLane?: string
   cwd: string
   workspace: string
   workspaceId: string

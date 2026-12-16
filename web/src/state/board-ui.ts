@@ -109,7 +109,7 @@ export type BoardAction =
   | ({ type: 'toast'; text: string; error: boolean } & ToastOptions)
   | { type: 'toastGone'; id: number }
   | { type: 'toastHide'; token: number }
-  | { type: 'move'; key: string; cat: string | null; column: ColumnId | null; at: number }
+  | { type: 'move'; key: string; cat: string | null; column: ColumnId | null; sub?: string | null; at: number }
   | { type: 'unmove'; key: string }
   | { type: 'settle'; items: Item[]; launches?: LaunchView[]; now: number }
   | { type: 'busy'; key: string; label: string | null }

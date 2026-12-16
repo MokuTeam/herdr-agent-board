@@ -44,8 +44,17 @@ export function writeCard(key: string, patch: CardPatch): Card {
       const now = Date.now()
       // When `doing` was written (#321), so a newer recap can stand over it; cleared with it.
       const at = patch.doing === undefined ? {} : { doingAt: patch.doing ? now : '' }
+      // A card that goes to another lane leaves its sub-lane behind (#1251), sub-lanes on or off: only
+      // a card that has one, as the feature was used, changes.
+      const left =
+        saved?.subLane !== undefined &&
+        patch.subLane === undefined &&
+        patch.category !== undefined &&
+        (patch.category || undefined) !== saved.category
       // The same order as { ...saved, ...patch, updatedAt }; '' values go just below.
-      const card: Card = Object.assign({ ...(saved ?? { key }) }, patch, at, { updatedAt: now })
+      const card: Card = Object.assign({ ...(saved ?? { key }) }, patch, at, left ? { subLane: '' } : {}, {
+        updatedAt: now,
+      })
       for (const [k, v] of Object.entries(card)) if (v === '' || v === null) delete card[k]
       return card
     },

@@ -2070,6 +2070,32 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   So is a sleep once the session is free (`board sleep --when-free`): see
   [Several to sleep at once](#several-to-sleep-at-once).
 
+## Sub-lanes
+
+Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's own page, or with
+`"subLanes": true` in config.json. A sub-lane is a group inside a lane, say a project of a client's
+lane. The lane stays the lane everywhere: time, billing, threads and Team see the lane alone.
+
+A lane lists its sub-lanes in config.json, each with an id (letters, digits, `-` and `_`) and, if
+you like, a title, a color and folders:
+
+```json
+"subLanes": true,
+"categories": [
+  { "id": "acme", "title": "Acme", "paths": ["/work/acme"],
+    "subLanes": [{ "id": "web", "title": "Web", "paths": ["/work/acme/web"] }] }
+]
+```
+
+A sub-lane's folders put a session in it as a lane's folders put it in the lane (the longest folder
+wins, and a sub-lane's folder puts it in the lane too). An agent picks one with `board cat acme/web`
+(with a title, `board cat acme/web "Web"` adds it to config.json; a bare `board cat acme` is the lane
+itself), a start with `spawn-agent --lane acme/web`; on the page, a card's lane menu, a drop on the
+group, the lane's menu (Sub-lanes…) and the lanes control, which can show a sub-lane alone. A
+sub-lane only a card names shows too. Deleting one puts its cards back in the lane itself. A card
+that goes to another lane leaves its sub-lane behind, with the switch on or off; off, the lists in
+config.json and the cards' sub-lanes are kept and not read, and the board is as it was before them.
+
 ## Watches
 
 Off unless you turn it on (#486), in Settings → Watches on the computer's own page, or by hand. A

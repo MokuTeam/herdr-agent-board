@@ -25,7 +25,7 @@ import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } f
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
 import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait, UUID_RE } from '../core/call-start.ts'
 import { chainField, chainOf, earlierSessions } from '../core/card-chain.ts'
-import { categoryFor, categoryInfo } from '../core/categories.ts'
+import { categoryInfo, laneFor } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
 import {
@@ -50,6 +50,7 @@ import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
 import { DEFAULT_PROFILE, sessionProfile } from '../core/profiles.ts'
 import { pendingOf, requestsOf, type SecretView, secretViews } from '../core/secrets.ts'
 import { type MoveView, movesOnBoard } from '../core/session-switch.ts'
+import { subId, subLanesOn } from '../core/sub-lanes.ts'
 import { teamConfig } from '../core/team.ts'
 import { serviceAgents } from '../core/team-services.ts'
 import { numberTodos, type Todo, todosOf } from '../core/todos.ts'
@@ -633,7 +634,8 @@ export async function collect(
     // The name given to a pi session (/name) is what herdr and pi know it by, as a Claude's /rename.
     const rawName = pi?.name || base.name
     const autoName = master ? masterName(rawName, base.session, base.pane) : rawName
-    const guess = categoryFor(cfg, base.cwd)
+    const folder = laneFor(cfg, base.cwd)
+    const guess = folder.lane
     // A Claude session's question form can be the hook's still (core/held-question.ts).
     const tool = pi || codex || agy ? (info.tool ?? null) : waitingTool(base.status, info, card.asking)
     // A fork or call starts from copied transcript history: ignore lost-access errors recorded before it began.
@@ -664,8 +666,19 @@ export async function collect(
     const { modelAt, ...context } = contextOf(codex || agy ? null : base.session, info, home?.root ?? null) // Codex and Antigravity have no Claude status line file.
     // A call agent goes in its parent's lane, unless its own card says another.
     // A service agent (#819) is in the lane the owner gave it in the Team panel, whatever its card says.
-    const category =
-      (base.service && serviceLanes.get(base.key)) || card.category || parent?.category || guess || 'other'
+    const serviceLane = base.service && serviceLanes.get(base.key)
+    const category = serviceLane || card.category || parent?.category || guess || 'other'
+    // Its sub-lane (#1251) comes with whatever gave it its lane: its card, its parent, its folder.
+    const subLane =
+      !subLanesOn(cfg) || serviceLane
+        ? undefined
+        : card.category
+          ? subId(card.subLane)
+          : parent?.category
+            ? parent.subLane
+            : guess
+              ? folder.sub
+              : undefined
     const priorView = card.projectMasterView?.session === base.session ? card.projectMasterView : undefined
     // A verified rekey can carry the display name to another SID, but not its harness or folder.
     const chainedName =
@@ -742,6 +755,7 @@ export async function collect(
       autoName,
       category,
       categorySet: !!card.category,
+      ...(subLane && { subLane }),
       ...(master && { teamMaster: true as const, projectMaster: true as const }),
       ...(typeof card.serviceStartBy === 'string' && card.serviceStartBy && { by: card.serviceStartBy }),
       doing,

@@ -54,6 +54,7 @@ import {
 import { t } from '../core/lang.ts'
 import { isRememberedCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
 import { nodeConfig } from '../core/nodes.ts'
+import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import {
   type Actor,
   billableOf,
@@ -117,8 +118,11 @@ interface Args {
   has(flag: string): boolean
 }
 
-/** The command's words and flags; after `--`, words only. */
-export function parseArgs(rest: readonly string[]): Args {
+/**
+ * The command's words and flags; after `--`, words only. `subLanes` (#1251): time stays per lane, so
+ * while sub-lanes are on --client lane/sub is its lane.
+ */
+export function parseArgs(rest: readonly string[], o: { subLanes?: boolean } = {}): Args {
   const words: string[] = []
   const values = new Map<string, string[]>()
   const bare = new Set<string>()
@@ -129,8 +133,9 @@ export function parseArgs(rest: readonly string[]): Args {
       break
     }
     if (FLAGS_WITH_VALUE.has(a)) {
-      const v = rest[i + 1]
-      if (v === undefined) throw new TimeError('time.err.flagValue', { flag: a })
+      const given = rest[i + 1]
+      if (given === undefined) throw new TimeError('time.err.flagValue', { flag: a })
+      const v = o.subLanes && a === '--client' ? splitLane(given).lane : given
       values.set(a, [...(values.get(a) ?? []), v])
       i++
     } else if (a.startsWith('--')) bare.add(a)
@@ -398,7 +403,7 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
   const conf = timeConfig(ctx.cfg.time)
   if (!conf) throw new TimeError('time.err.off')
   const [sub = 'list', ...more] = rest
-  const a = parseArgs(more)
+  const a = parseArgs(more, { subLanes: subLanesOn(ctx.cfg) })
   const json = a.has('--json')
   const print = (human: string | string[], value: unknown): void => {
     if (json) out(JSON.stringify(value, null, 2))

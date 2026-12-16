@@ -135,6 +135,8 @@ export interface SettingsDeps {
   /** A decision's default may answer it; none: no choice. */
   decisionsDefaults?(): boolean | undefined
   journal?(): boolean | undefined
+  /** Sub-lanes on (#1251); none: no item. */
+  subLanes?(): boolean | undefined
   chooseFeature?(body: FeatureSetting): void
   /** Under Threads: case files and verified done on (#596); none: no item. */
   threadsCases?(): boolean | undefined
@@ -205,6 +207,7 @@ export function settingsMenuFrom(deps: SettingsDeps): (button: HTMLElement, keyb
       decisions: deps.decisions?.(),
       decisionsDefaults: deps.decisionsDefaults?.(),
       journal: deps.journal?.(),
+      subLanes: deps.subLanes?.(),
       threadsCases: deps.threadsCases?.(),
       threadsVerify: deps.threadsVerify?.(),
       ...deps.featureExtras?.(),
@@ -664,6 +667,7 @@ export function useSettingsMenu(
       decisions: () => localFeatures()?.decisions,
       decisionsDefaults: () => localFeatures()?.decisionsDefaults,
       journal: () => localFeatures()?.journal,
+      subLanes: () => (localFeatures() ? latest.current.board.data?.subLanes === true : undefined),
       threadsCases: () => localFeatures()?.threadsCases,
       threadsVerify: () => localFeatures()?.threadsVerify,
       featureExtras: () => {

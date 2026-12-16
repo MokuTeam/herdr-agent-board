@@ -87,8 +87,10 @@ export function Toolbar({
 }: ToolbarProps) {
   const t = useT()
   const { data, ui, dispatch, canMutate, canEdit, toast, now } = useBoardContext()
-  const { visible, categoryOf, anyProfile, anyDevice, lanes: categories } = useBoardView()
-  const lanes = data && laneOptions(categories, visible, ui.filter, categoryOf, t)
+  const { visible, categoryOf, subOf, anyProfile, anyDevice, lanes: categories } = useBoardView()
+  // Sub-lanes on (#1251): the lanes control offers them, and they count by them.
+  const subsOf = data?.subLanes ? subOf : undefined
+  const lanes = data && laneOptions(categories, visible, ui.filter, categoryOf, t, subsOf)
   const profiles = data && profileOptions(data.profiles, anyProfile, t)
   const profile = pickedProfile(ui.profile, data?.profiles)
   const devices = data && deviceOptions(data.devices, anyDevice, t)
@@ -116,7 +118,7 @@ export function Toolbar({
   const collapse = useToolbarCollapse(filters, true)
   useCollapse(filters, collapse.collapsed)
   const parts = data && summaryParts(data.items, t)
-  const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves) : []
+  const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves, subsOf) : []
   useColumnWidths(heads)
 
   useEffect(() => {

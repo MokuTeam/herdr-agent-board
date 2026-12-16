@@ -557,6 +557,8 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
           name,
           cwd,
           category,
+          // Its sub-lane only with the lane it had (#1251); the start reads it only while sub-lanes are on.
+          ...(category === p.category && p.subLane && { subLane: p.subLane }),
           workspace: await workspaceFor((p.workspace || p.category || p.name).slice(0, 40)),
           message: '',
           profile: p.profile,

@@ -154,6 +154,7 @@ async function main(): Promise<void> {
   const cfg = loadConfig()
   // On a node (#775): the features its master has on; without `node` nothing is read and these are cfg's own.
   const flags = nodeMasterFlags(cfg)
+  // Its briefs read sub-lanes (#1251) from it too.
   const gated = withMasterFlags(cfg, flags)
   const via = briefFlags(flags)
   const todos = todosConfig(gated.todos)
@@ -175,7 +176,7 @@ async function main(): Promise<void> {
     if (mcp) {
       const team = teamConfig(cfg.team) !== null || via.team
       context = brief(
-        cfg,
+        gated,
         card,
         cwd,
         process.env,
@@ -196,7 +197,7 @@ async function main(): Promise<void> {
     } else {
       context = [
         brief(
-          cfg,
+          gated,
           card,
           cwd,
           process.env,

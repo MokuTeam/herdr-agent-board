@@ -207,6 +207,15 @@
 :root[data-look="terminal"] .lane.drop .lane-grid { background: none; box-shadow: none; outline: 1px dashed var(--accent); outline-offset: -1px; }
 :root[data-look="terminal"] .col.drop { background: none; box-shadow: none; outline: 1px dashed var(--accent); outline-offset: 3px; }
 
+/* A sub-lane's head (#1251): "▾ name count" in its color, as the lane's own, smaller. */
+:root[data-look="terminal"] .sub-head { height: auto; margin: 2px 0 0; padding: 0 2px; border-radius: 3px; color: var(--sub, var(--lc)); font: 700 12px/1.3 var(--font); letter-spacing: 0; }
+:root[data-look="terminal"] .sub-head:hover, :root[data-look="terminal"] .sub-head:active { background: none; }
+:root[data-look="terminal"] .sub-head:hover .sub-title { text-decoration: underline; }
+:root[data-look="terminal"] .sub-dot { display: none; }
+:root[data-look="terminal"] .sub-head svg { order: -1; margin-left: 0; color: inherit; }
+:root[data-look="terminal"] .sub-count { color: inherit; opacity: 0.75; }
+:root[data-look="terminal"] .sub-group.drop { background: none; box-shadow: none; outline: 1px dashed var(--accent); outline-offset: 3px; }
+
 /* ---------------------------------------------------------------- cards */
 /* An outlined box on the bare background (opaque, for the dragged ghost and a card that unfolds
    over others), each field one line cut with an ellipsis, so rows line up across the columns. */

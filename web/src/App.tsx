@@ -121,10 +121,10 @@ export function App() {
   }
   // The categories and schedule panels, each opened at a lane or a session when asked.
   const [categories, setCategories] = useState(false)
-  const [lane, setLane] = useState<{ id: string } | null>(null)
-  const openCategories = (id?: string) => {
+  const [lane, setLane] = useState<{ id: string; part?: 'subs' } | null>(null)
+  const openCategories = (id?: string, part?: 'subs') => {
     setCategories(true)
-    setLane(id ? { id } : null)
+    setLane(id ? { id, ...(part && { part }) } : null)
   }
   const [schedule, setSchedule] = useState(false)
   const [session, setSession] = useState<{ key: string } | null>(null)

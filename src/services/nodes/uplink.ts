@@ -35,8 +35,8 @@ import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
 import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
 import { postUpload } from '../../adapters/send-files.ts'
 import { AGY_AGENT, AGY_THREAD_TURN, isAgySession } from '../../core/agy.ts'
-import { formatListLines } from '../../core/board-list.ts'
-import { categoryInfo, itemLane } from '../../core/categories.ts'
+import { formatListLines, laneList } from '../../core/board-list.ts'
+import { itemLane } from '../../core/categories.ts'
 import { CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
 import {
   type CardDecision,
@@ -83,6 +83,7 @@ import {
   stamp,
   waitsPart,
 } from '../../core/schedule-cli.ts'
+import { subLanesOn } from '../../core/sub-lanes.ts'
 import { teamConfig } from '../../core/team.ts'
 import { serviceAgents } from '../../core/team-services.ts'
 import type { Actor } from '../../core/time.ts'
@@ -1209,8 +1210,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   }
 
   function catsRun(): UplinkResult {
-    const known = o.cfg.categories.map(c => `${c.id} (${categoryInfo(o.cfg, c.id).title})`).join(', ')
-    return { code: 0, out: [`${known}. A new id makes a new lane.`], err: [] }
+    // With each lane's sub-lanes while they are on (#1251).
+    return { code: 0, out: [`${laneList(o.cfg, subLanesOn(o.cfg))}. A new id makes a new lane.`], err: [] }
   }
 
   function listRun(): UplinkResult {

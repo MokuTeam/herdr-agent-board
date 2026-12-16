@@ -27,6 +27,7 @@ import { forkCard } from '../../core/links.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { isPiItem, piSessionId } from '../../core/pi.ts'
 import { shownProfiles } from '../../core/profiles.ts'
+import { subLanePatch, subLanesOn } from '../../core/sub-lanes.ts'
 import type { Item, LaunchView } from '../../core/types.ts'
 import { raiseTerminal } from '../../integrations/terminal-window.ts'
 import type { Deps } from '../deps.ts'
@@ -164,6 +165,7 @@ const LANE_ONLY = [
   'key',
   'spawnName',
   'category',
+  'subLane',
   'updatedAt',
   'profileWant',
   'modelWant',
@@ -189,6 +191,7 @@ const view = (l: Launch): LaunchView => ({
   cwd: l.cwd,
   ...(l.newFolder && { newFolder: true }),
   category: l.category,
+  ...(l.subLane && { subLane: l.subLane }),
   workspace: l.workspaceLabel,
   workspaceId: l.workspaceId || null,
   state: l.state,
@@ -306,6 +309,8 @@ export function createLaunches({
       ...(codexFork ? { codexFork } : agyFork ? { agyFork } : { profiles: deps.profiles() }),
       items,
       strictFolders: strict && !resume && !fork,
+      // Sub-lanes (#1251): a start's sub-lane is read only while they are on.
+      subLanes: subLanesOn(deps.cfg) ? deps.cfg : null,
       typesCommand: launcher.kind === 'builtin',
       ...(parent && { parent }),
       // A start of the server's own (a fork, a verifier) picks no agent: Claude Code's.
@@ -530,6 +535,7 @@ export function createLaunches({
           const launchName = !l.resume && l.name.trim() ? l.name.trim() : undefined
           writeCard(it.key, {
             category: l.category,
+            ...subLanePatch(l.subLane, l.category, existing),
             ...(writeUserName && { name: priorUserName }),
             ...(launchName && !existing?.spawnName && { spawnName: launchName }),
             // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
@@ -575,7 +581,14 @@ export function createLaunches({
     const starting = l.state !== 'done' && !l.dismissed
     // Until /rename went through, herdr knows it by its terminal's title ("claude"): the card shows the name it was started with.
     const name = starting && item.name === item.autoName ? l.name : item.name
-    return { ...item, name, category: item.categorySet ? item.category : l.category, launch: starting ? view(l) : null }
+    return {
+      ...item,
+      name,
+      category: item.categorySet ? item.category : l.category,
+      // Its sub-lane comes with the launch's lane (#1251), until its card says one.
+      ...(!item.categorySet && l.subLane && { subLane: l.subLane }),
+      launch: starting ? view(l) : null,
+    }
   }
 
   /**
