@@ -832,3 +832,17 @@ test('#1248 native rename survives sleep and wake on the same SID', async () => 
   expect(await engine.wake(ID)).toMatchObject({ ok: true, name: title })
   await check(false, title)
 })
+
+test('#1296 agy wake timeout logs outcome and skips Codex lock-screen pane reads', async () => {
+  const w = world()
+  w.deps.settings = () => wakeConfig({ enabled: true, wakeTimeoutSec: 2 })
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: true })
+  w.io.run = async (paneId, line) => {
+    w.io.calls.push(['pane', 'run', paneId, line])
+  }
+  w.io.calls.length = 0
+  expect(await engine.wake(ID)).toEqual({ ok: false, error: 'it did not start in time' })
+  expect(w.log).toContain('Gemini Dev (agy) did not wake: it did not start in time')
+  expect(w.io.calls.some(c => c[0] === 'pane' && c[1] === 'read')).toBe(false)
+})
