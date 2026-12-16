@@ -1,0 +1,33 @@
+{
+  "name": "@mokuteam/piplane-mokuboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MokuBoard Team for piplane: talk in the team chat with no board on the machine.",
+  "license": "MIT",
+  "keywords": ["piplane-plugin"],
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "bun build src/index.ts --target=node --format=esm --outfile dist/index.js --external @piplane/engine --external @earendil-works/pi-schema",
+    "typecheck": "tsc -p .",
+    "test": "bun test test"
+  },
+  "peerDependencies": {
+    "@piplane/engine": "*",
+    "@earendil-works/pi-schema": "*"
+  },
+  "piplane": {
+    "category": "integrations",
+    "name": "mokuboard",
+    "label": "MokuBoard Team",
+    "description": "Talk in the MokuBoard team chat: you as yourself, your agents as a second, marked member.",
+    "apiVersion": 2,
+    "uses": ["service", "channel", "routes", "documents", "wake", "settings"],
+    "capabilities": []
+  }
+}

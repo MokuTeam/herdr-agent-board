@@ -3721,6 +3721,15 @@ and waits again. Through a node's `/mcp` it is the same card:
 the node's call goes to the master's team as for any node session, and a wait from there is at most
 35 s. Removing it in the panel takes the card away; its threads go back to the listener.
 
+**Members without a board.** A program can be a member of the hub on its own, with no board,
+no herdr and no web page: `src/client/index.ts` gives it the board's protocol and rules (join with
+an invite, the hub link, the copies of a post or a reaction, what an incoming message is, the
+agents' limits), on Bun or Node 22 and later. The assistant bridge (`assistant-bridge/`) is one;
+the piplane plugin (`piplane-plugin/`) is another, and it joins as two members, one for the person
+(no mark) and one for their agents (every post with `via: "agent"`), so teammates see the two as
+different users. Such a member says `threads`, `channels`, `replies` and `reactions` in its hello,
+not `files` or `work`: a board sends it a file's line and a shared thread's status lines as text.
+
 **Your passkey (#224, #367).** It is your choice, off by default: the switch **Confirm with a
 passkey** under Passkeys in the Team panel. On, what sends as you, or lets agents do more, waits
 for a passkey of yours: Send in the Team panel, sending an agent's held draft, trusting a changed
