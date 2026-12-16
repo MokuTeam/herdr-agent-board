@@ -6,7 +6,6 @@
 // line, the box grows with the text; files come in through the clip or Ctrl+V (a screenshot). While
 // the session's turn runs and the box is empty, its send button is Stop (SendButton.tsx, #340).
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { DICTATION_PATH } from '../../../../src/core/dictation.ts'
 import { changesMeter } from '../../../../src/core/effort.ts'
 import { canStop } from '../../../../src/core/turn-keys.ts'
 import type { Item } from '../../../../src/core/types.ts'
@@ -54,7 +53,7 @@ import {
 import { TermIcon } from '../terminal/Terminal.tsx'
 import { AsideToggle, useAsideBox } from './Aside.tsx'
 import { Attachments } from './Attachments.tsx'
-import { Dictation } from './Dictation.tsx'
+import { Dictation, readDictation } from './Dictation.tsx'
 import { displayed, editFragment, type Fragment, mapSelection } from './live-fragment.ts'
 import { SendButton } from './SendButton.tsx'
 import { type FootFold, SessionMeter } from './SessionMeter.tsx'
@@ -145,8 +144,7 @@ export function Composer({
 
   const { ui } = useBoardContext()
   const dictationTarget = JSON.stringify([ui.open, ui.opened, item?.key, item?.device, item?.pane])
-  const [dictationToken, setDictationToken] = useState<string>()
-  const [streaming, setStreaming] = useState(false)
+  const [dictationAvailable, setDictationAvailable] = useState(false)
   const [fragment, setFragment] = useState<(Fragment & { target: string }) | null>(null)
   const live = fragment?.target === dictationTarget ? fragment : null
   const anchor = useRef<Fragment | null>(null)
@@ -176,18 +174,9 @@ export function Composer({
     )
       return
     const abort = new AbortController()
-    void fetch(DICTATION_PATH, {
-      headers: { 'x-board': '1' },
-      redirect: 'error',
-      signal: abort.signal,
+    void readDictation(abort.signal).then(result => {
+      if (!abort.signal.aborted) setDictationAvailable(!!result)
     })
-      .then(async response => {
-        if (!response.ok) return
-        const { token, stream } = await response.json()
-        if (!abort.signal.aborted) setStreaming(stream === true)
-        if (!abort.signal.aborted && typeof token === 'string') setDictationToken(token)
-      })
-      .catch(() => undefined)
     return () => abort.abort()
   }, [])
 
@@ -506,53 +495,48 @@ export function Composer({
           onFocus={() => slash.focus(true)}
           onBlur={() => slash.focus(false)}
         />
-        {dictationToken && item && !item.device && present && canMutate && !av.edit && !aside.on ? (
+        {dictationAvailable && item && !item.device && present && canMutate && !av.edit && !aside.on ? (
           <Dictation
             key={dictationTarget}
-            token={dictationToken}
-            live={
-              streaming
-                ? {
-                    start: () => {
-                      const box = messageRef.current
-                      if (!box) return
-                      const span = { start: box.selectionStart, end: box.selectionEnd, partial: '' }
-                      originalDirection.current = box.selectionDirection
-                      nextCaret.current = [span.start, span.start, 'none']
-                      anchor.current = span
-                      setFragment({ ...span, target: dictationTarget })
-                    },
-                    clear: () => {
-                      const span = anchor.current
-                      if (span) nextCaret.current = [span.start, span.end, originalDirection.current]
-                      anchor.current = null
-                      setFragment(null)
-                    },
-                    update: (partial, final) => {
-                      const span = anchor.current
-                      const box = messageRef.current
-                      if (!span || !box) return
-                      if (!final && partial === span.partial) return
-                      const updated = { ...span, partial }
-                      nextCaret.current = mapSelection(
-                        span,
-                        partial,
-                        box.selectionStart,
-                        box.selectionEnd,
-                        box.selectionDirection,
-                      )
-                      if (final) {
-                        anchor.current = null
-                        dictatedDraft.current = true
-                        composer.input(displayed(text, updated))
-                      } else {
-                        anchor.current = updated
-                        setFragment({ ...updated, target: dictationTarget })
-                      }
-                    },
-                  }
-                : undefined
-            }
+            live={{
+              start: () => {
+                const box = messageRef.current
+                if (!box) return
+                const span = { start: box.selectionStart, end: box.selectionEnd, partial: '' }
+                originalDirection.current = box.selectionDirection
+                nextCaret.current = [span.start, span.start, 'none']
+                anchor.current = span
+                setFragment({ ...span, target: dictationTarget })
+              },
+              clear: () => {
+                const span = anchor.current
+                if (span) nextCaret.current = [span.start, span.end, originalDirection.current]
+                anchor.current = null
+                setFragment(null)
+              },
+              update: (partial, final) => {
+                const span = anchor.current
+                const box = messageRef.current
+                if (!span || !box) return
+                if (!final && partial === span.partial) return
+                const updated = { ...span, partial }
+                nextCaret.current = mapSelection(
+                  span,
+                  partial,
+                  box.selectionStart,
+                  box.selectionEnd,
+                  box.selectionDirection,
+                )
+                if (final) {
+                  anchor.current = null
+                  dictatedDraft.current = true
+                  composer.input(displayed(text, updated))
+                } else {
+                  anchor.current = updated
+                  setFragment({ ...updated, target: dictationTarget })
+                }
+              },
+            }}
             cancelRef={cancelDictation}
             discardDraft={discardDraft}
             onCancel={() => messageRef.current?.focus({ preventScroll: true })}

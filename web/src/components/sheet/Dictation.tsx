@@ -23,6 +23,7 @@ type State =
   | 'timeout'
   | 'engine'
 type Attempt = {
+  token: string
   id: string
   abort: AbortController
   deadline?: ReturnType<typeof setTimeout>
@@ -68,16 +69,34 @@ async function wav(blob: Blob): Promise<ArrayBuffer> {
   return buffer
 }
 
+export async function readDictation(signal: AbortSignal) {
+  try {
+    const response = await fetch(DICTATION_PATH, {
+      headers: { 'x-board': '1' },
+      redirect: 'error',
+      cache: 'no-store',
+      signal,
+    })
+    if (!response.ok) return null
+    const { token, stream } = await response.json()
+    return typeof token === 'string' && token ? { token, stream: stream === true } : null
+  } catch {
+    return null
+  }
+}
+
+function headers(a: Attempt) {
+  return { 'x-board': '1', 'x-board-dictation': a.token, 'x-board-dictation-id': a.id }
+}
+
 export function Dictation({
-  token,
   live,
   cancelRef,
   discardDraft,
   onCancel,
   insert,
 }: {
-  token: string
-  live: undefined | { start: () => void; update: (text: string, final: boolean) => void; clear: () => void }
+  live: { start: () => void; update: (text: string, final: boolean) => void; clear: () => void }
   cancelRef: RefObject<(() => void) | null>
   discardDraft: ReactNode
   onCancel: () => void
@@ -85,6 +104,7 @@ export function Dictation({
 }) {
   const t = useT()
   const [state, setState] = useState<State>('idle')
+  const [streaming, setStreaming] = useState(false)
   const attempt = useRef<Attempt | null>(null)
   const callbacks = useRef(live)
   callbacks.current = live
@@ -93,15 +113,6 @@ export function Dictation({
   const audio = useRef<ReturnType<typeof startLiveAudio> | null>(null)
   const recorderType = ['audio/webm;codecs=opus', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type))
 
-  const headers = useCallback(
-    (a: Attempt) => ({
-      'x-board': '1',
-      'x-board-dictation': token,
-      'x-board-dictation-id': a.id,
-    }),
-    [token],
-  )
-
   const cancel = useCallback(() => {
     const a = attempt.current
     if (!a) return
@@ -109,7 +120,7 @@ export function Dictation({
     if (audio.current) {
       audio.current.cancel()
       audio.current = null
-      callbacks.current?.clear()
+      callbacks.current.clear()
     }
     clearTimeout(a.deadline)
     stopTracks(a.stream)
@@ -128,7 +139,7 @@ export function Dictation({
         keepalive: true,
         headers: { ...headers(a), 'x-board-dictation-cancel': '1' },
       }).catch(() => undefined)
-  }, [headers])
+  }, [])
 
   // The key changes with the target panel, device, session or opening. Cleanup must precede
   // any late callback that could otherwise write into the next panel's draft.
@@ -201,11 +212,20 @@ export function Dictation({
 
   async function start() {
     if (attempt.current || !recorderType) return
-    const a: Attempt = { id: crypto.randomUUID(), abort: new AbortController(), sent: false }
+    const a: Attempt = { token: '', id: crypto.randomUUID(), abort: new AbortController(), sent: false }
     attempt.current = a
     setState('permission')
-    if (live) {
-      live.start()
+    // A tab can outlive the local Board process. Bind each attempt to its current capability
+    // before recording, without replaying audio if the process changes mid-stream.
+    a.deadline = setTimeout(() => finish(a, 'timeout'), 15_000)
+    const current = await readDictation(a.abort.signal)
+    if (attempt.current !== a) return
+    clearTimeout(a.deadline)
+    if (!current) return finish(a, 'engine')
+    a.token = current.token
+    setStreaming(current.stream)
+    if (current.stream) {
+      callbacks.current.start()
       audio.current = startLiveAudio(headers(a), {
         level: (value, time) => {
           meter.current?.style.setProperty('--level', String(value))
@@ -215,7 +235,7 @@ export function Dictation({
         fail: error => finish(a, error),
         text: (value, final) => {
           if (attempt.current !== a) return
-          callbacks.current?.update(value, final)
+          callbacks.current.update(value, final)
           if (final) finish(a, 'idle')
         },
       })
@@ -253,7 +273,7 @@ export function Dictation({
   return (
     <span className="dictation" data-state={state}>
       <span className="dictation-status" role="status">
-        {live && state === 'recording' ? (
+        {streaming && state === 'recording' ? (
           <span className="dictation-live">
             <span className="dictation-dot" aria-hidden="true" />
             {t('dictation.listening')}
@@ -297,7 +317,7 @@ export function Dictation({
         onMouseDown={event => event.preventDefault()}
         onClick={() => (audio.current ? audio.current.stop() : attempt.current ? stop(attempt.current) : void start())}
       >
-        {live && state === 'recording' ? (
+        {streaming && state === 'recording' ? (
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <rect x="4" y="4" width="16" height="16" rx="3" />
           </svg>
