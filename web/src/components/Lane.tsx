@@ -1,14 +1,17 @@
 // One lane of the board: its tag and count, a "new session here" button, and its cards in the
 // columns. Empty or filtered lanes stay in the page, hidden by the stylesheet (a drag shows
-// the empty ones as drop places).
+// the empty ones as drop places). While sub-lanes are on (#1251), a lane that has them shows in
+// each column its own cards first, then a group per sub-lane: a small head (its dot, title, count
+// in the column, a chevron) that folds the sub-lane in every column, and its cards. A group with
+// no cards in a column shows only while a card is dragged, as a drop place.
 import type { ReactNode } from 'react'
 import type { Item } from '../../../src/core/types.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
-import type { DropLit, LaneView } from '../models/board-view.ts'
+import { type ColumnGroup, type ColumnView, type DropLit, foldKey, type LaneView } from '../models/board-view.ts'
 import { durationText } from '../models/time.ts'
 import { COLUMN_COLORS } from '../models/toolbar.ts'
 import { classNames } from './class-names.ts'
-import { PlusIcon } from './icons.tsx'
+import { DownIcon, PlusIcon } from './icons.tsx'
 
 /**
  * Where a new session starts: in a lane, or by a session (its lane and folder: the sheet's "New
@@ -32,20 +35,40 @@ export interface LaneProps {
   /** A click on that total: the Time panel on this client. */
   onTime?: () => void
   renderCard(item: Item): ReactNode
+  /** Its sub-lanes folded (#1251), by foldKey; none given: none. */
+  folded?: ReadonlySet<string>
+  /** A sub-lane's head clicked: it folds, or unfolds, in every column (#1251). */
+  onFold?: (sub: string) => void
 }
 
-export function Lane({ lane, lit, canMutate, onNewSession, onHead, time, timeProblem, onTime, renderCard }: LaneProps) {
+const NO_FOLDS: ReadonlySet<string> = new Set()
+
+export function Lane({
+  lane,
+  lit,
+  canMutate,
+  onNewSession,
+  onHead,
+  time,
+  timeProblem,
+  onTime,
+  renderCard,
+  folded = NO_FOLDS,
+  onFold,
+}: LaneProps) {
   const t = useT()
   const litHere = lit?.lane === lane.id ? lit : null
+  const group = litHere?.group
   return (
     <section
       className={classNames(
         'lane',
         !lane.items.length && 'empty-lane',
         !lane.shown && 'filtered',
-        litHere?.column === null && 'drop',
+        litHere?.column === null && !group && 'drop',
       )}
       data-cat={lane.id}
+      data-subs={lane.subs ? '' : undefined}
       style={{ '--lane': lane.color }}
     >
       <div className="lane-bar">
@@ -79,7 +102,11 @@ export function Lane({ lane, lit, canMutate, onNewSession, onHead, time, timePro
         {lane.columns.map(col => (
           <div
             key={col.id}
-            className={classNames('col', col.items.length > 0 && 'has-cards', litHere?.column === col.id && 'drop')}
+            className={classNames(
+              'col',
+              col.items.length > 0 && 'has-cards',
+              litHere?.column === col.id && !group && 'drop',
+            )}
             data-col={col.id}
           >
             {/* The column's title for a narrow window, where the columns stack; it stays first. */}
@@ -87,10 +114,70 @@ export function Lane({ lane, lit, canMutate, onNewSession, onHead, time, timePro
               <span className="dot" style={{ '--c': COLUMN_COLORS[col.id] }} />
               {t(`col.${col.id}`)}
             </div>
-            {col.items.map(renderCard)}
+            {col.groups ? (
+              <SubGroups lane={lane} col={col} groups={col.groups} folded={folded} lit={group} onFold={onFold}>
+                {renderCard}
+              </SubGroups>
+            ) : (
+              col.items.map(renderCard)
+            )}
           </div>
         ))}
       </div>
     </section>
+  )
+}
+
+interface SubGroupsProps {
+  lane: LaneView
+  col: ColumnView
+  groups: ColumnGroup[]
+  folded: ReadonlySet<string>
+  lit: DropLit['group']
+  onFold: ((sub: string) => void) | undefined
+  children(item: Item): ReactNode
+}
+
+/** A column of a lane drawn with sub-lanes (#1251): the lane's own cards, then each sub-lane's group. */
+function SubGroups({ lane, col, groups, folded, lit, onFold, children: renderCard }: SubGroupsProps) {
+  const t = useT()
+  const [own, ...subs] = groups
+  return (
+    <>
+      {own?.items.map(renderCard)}
+      {subs.map(g => {
+        const sub = lane.subs?.find(s => s.id === g.sub)
+        if (!sub) return null
+        const closed = folded.has(foldKey(lane.id, g.sub))
+        const n = g.items.length
+        return (
+          <div
+            key={g.sub}
+            className={classNames(
+              'sub-group',
+              !n && 'sub-empty',
+              closed && 'folded',
+              lit?.sub === g.sub && (lit.col === null || lit.col === col.id) && 'drop',
+            )}
+            data-sub={g.sub}
+            style={{ '--sub': sub.color }}
+          >
+            <button
+              type="button"
+              className="sub-head"
+              aria-expanded={!closed}
+              title={t(closed ? 'sub.unfold' : 'sub.fold', { title: sub.title })}
+              onClick={() => onFold?.(g.sub)}
+            >
+              <span className="sub-dot" aria-hidden="true" />
+              <span className="sub-title">{sub.title}</span>
+              <span className="sub-count">{n || ''}</span>
+              <DownIcon />
+            </button>
+            {!closed && g.items.map(renderCard)}
+          </div>
+        )
+      })}
+    </>
   )
 }

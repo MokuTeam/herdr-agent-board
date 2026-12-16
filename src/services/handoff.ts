@@ -256,6 +256,7 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
       name,
       cwd,
       category: item.category,
+      ...(item.subLane && { subLane: item.subLane }),
       workspace,
       message: brief.text,
       agent: target.agent,
@@ -314,6 +315,8 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
 
   writeCard(newKey, {
     category: item.category,
+    // Its sub-lane (#1251): only while sub-lanes are on does the item have one.
+    ...(item.subLane && { subLane: item.subLane }),
     parent: item.key,
     handoffFrom,
     ...(name !== item.name && { name }),

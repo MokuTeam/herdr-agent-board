@@ -58,6 +58,7 @@ import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
+import { subLanePatch } from '../../core/sub-lanes.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
 import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
@@ -255,6 +256,8 @@ export function launchRunner({
       // A fork's card says whose fork it is, and since when (core/links.ts).
       writeCard(id, {
         category: l.category,
+        // Its sub-lane (#1251): a start of a board with sub-lanes off reads no more of the card.
+        ...(l.subLane !== undefined && subLanePatch(l.subLane, l.category, readCard(id))),
         ...(launchName && !readCard(id)?.spawnName && { spawnName: launchName }),
         ...(l.codexFork ? { name: l.name } : l.agyFork ? {} : { profileWant: l.profile }),
         ...(l.model && { modelWant: l.model }),

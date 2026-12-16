@@ -92,14 +92,20 @@ interface Drag {
   release(): void
 }
 
-/** The lane and column under the pointer. */
-function placeAt(el: Element | null): DropPlace {
+/**
+ * The lane and column under the pointer; in a lane drawn with sub-lanes (data-subs, #1251) the
+ * group too, the lane itself outside its groups.
+ */
+export function placeAt(el: Element | null): DropPlace {
   const lane = el?.closest<HTMLElement>('.lane')
   const col = el?.closest<HTMLElement>('.col')
-  return { lane: lane?.dataset.cat ?? null, column: col?.dataset.col ?? null }
+  const place = { lane: lane?.dataset.cat ?? null, column: col?.dataset.col ?? null }
+  if (!lane?.hasAttribute('data-subs')) return place
+  return { ...place, sub: el?.closest<HTMLElement>('[data-sub]')?.dataset.sub ?? '' }
 }
 
-const sameLit = (a: DropLit | null, b: DropLit | null) => a?.lane === b?.lane && a?.column === b?.column
+const sameLit = (a: DropLit | null, b: DropLit | null) =>
+  a?.lane === b?.lane && a?.column === b?.column && a?.group?.col === b?.group?.col && a?.group?.sub === b?.group?.sub
 
 /** Over the archive's place while it is drawn (with some slop), or, with `v`, flicked at it from close by. */
 const overPlace = (place: HTMLElement | null | undefined, p: { x: number; y: number }, v?: { x: number; y: number }) =>

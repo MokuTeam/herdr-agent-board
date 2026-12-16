@@ -173,3 +173,20 @@ export function resolveSpawnLane(o: {
 }): string | undefined {
   return o.explicit || o.folderLane || o.callerLane || undefined
 }
+
+/**
+ * The sub-lane for a spawned session (#1251), from whatever gave resolveSpawnLane its lane: the one
+ * --lane names with it (a bare --lane is the lane itself), the folder's, or the caller's.
+ */
+export function resolveSpawnSub(o: {
+  explicit?: string | null | undefined
+  explicitSub?: string | null | undefined
+  folderLane?: string | null | undefined
+  folderSub?: string | null | undefined
+  callerLane?: string | null | undefined
+  callerSub?: string | null | undefined
+}): string | undefined {
+  if (o.explicit) return o.explicitSub || undefined
+  if (o.folderLane) return o.folderSub || undefined
+  return (o.callerLane && o.callerSub) || undefined
+}

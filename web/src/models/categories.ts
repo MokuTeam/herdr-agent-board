@@ -124,6 +124,9 @@ export function laneSuggestions(c: BoardCategory, { sessions, recent }: FolderSo
 /** The lane's folders without the one whose × was clicked (by its exact text). */
 export const withoutPath = (c: BoardCategory, path: string): string[] => c.paths.filter(p => p !== path)
 
+/** How long delete asks before it asks no more (a lane's, a sub-lane's). */
+export const CONFIRM_MS = 4000
+
 /** Delete asks first, saying how many sessions then go by their folder. */
 export const confirmText = (sessions: number, t: Translator): string =>
   sessions ? t('cat.confirmN', { n: sessions }) : t('cat.confirm')

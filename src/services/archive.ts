@@ -381,6 +381,7 @@ export async function askArchive(
     name: item.name,
     autoName: item.autoName ?? '',
     category: item.category,
+    ...(item.subLane && { subLane: item.subLane }),
     cwd: item.cwd ?? '',
     workspace: item.workspace ?? '',
     workspaceId: free.pane?.workspace ?? '',
@@ -935,6 +936,8 @@ export async function bringBack(deps: Deps, app: ReturnApp, key: string): Promis
       name,
       cwd,
       category,
+      // Its sub-lane, with the lane it had (#1251); read by the start only while sub-lanes are on.
+      ...(category === rec.category && typeof rec.subLane === 'string' && rec.subLane && { subLane: rec.subLane }),
       workspace,
       ...profileBody,
       ...(isAgy && { agent: AGY_AGENT }),

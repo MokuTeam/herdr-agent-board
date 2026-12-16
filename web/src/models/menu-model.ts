@@ -253,6 +253,8 @@ export interface MenuCategory {
   color: string
   /** In the config (the board's own lanes), so it can have a usual profile. */
   configured?: boolean | undefined
+  /** Its sub-lanes (#1251), only while sub-lanes are on and it has any. */
+  subLanes?: readonly { id: string; title: string; color: string }[] | undefined
 }
 
 /** A Claude profile as the menus show it: a shown one, its color as hex. */
@@ -276,6 +278,8 @@ export interface CardMenuContext extends MenuContext {
   column: string
   /** The lane the card is in now. */
   category: string
+  /** Its sub-lane in that lane now (#1251), '' for the lane itself. */
+  subLane?: string | undefined
   /** The board offers its terminal (config `terminal`). */
   terminal?: boolean | undefined
   /** The board offers the live browser viewer (config `browserView`). */
@@ -369,17 +373,34 @@ export function statusChoices(
   return columns
 }
 
-/** The lanes a card can be moved to (`cat:<id>`), its own checked. The card's category, and the sheet's pill. */
+/**
+ * The lanes a card can be moved to (`cat:<id>`), its own checked. The card's category, and the
+ * sheet's pill. While sub-lanes are on (#1251) a lane's sub-lanes follow it (`cat:<id>/<sub>`, a
+ * dot in their color), the one the card is in checked instead of its lane.
+ */
 export function categoryChoices({
   categories,
   category,
-}: Pick<CardMenuContext, 'categories' | 'category'>): MenuEntry[] {
-  return (categories ?? []).map(c => ({
-    id: `cat:${c.id}`,
-    label: c.title,
-    checked: c.id === category,
-    swatch: c.color,
-  }))
+  subLane,
+}: Pick<CardMenuContext, 'categories' | 'category' | 'subLane'>): MenuEntry[] {
+  return (categories ?? []).flatMap(c => {
+    const subs = c.subLanes ?? []
+    const inSub = c.id === category && subs.some(s => s.id === subLane)
+    return [
+      {
+        id: `cat:${c.id}`,
+        label: c.title,
+        checked: c.id === category && !inSub,
+        swatch: c.color,
+      },
+      ...subs.map(s => ({
+        id: `cat:${c.id}/${s.id}`,
+        label: s.title,
+        checked: inSub && s.id === subLane,
+        dot: s.color,
+      })),
+    ]
+  })
 }
 
 /**
@@ -658,6 +679,8 @@ export interface LaneMenuContext extends MenuContext {
   moving?: ((id: string) => number) | undefined
   /** The check that makes the profile moved to the lane's usual one too; undefined: no such check (a lane not in the config). */
   usual?: boolean | undefined
+  /** Sub-lanes are on (#1251): a lane in the config offers its sub-lanes' editor. */
+  subLanes?: boolean | undefined
 }
 
 /**
@@ -679,6 +702,12 @@ export function laneMenu(cat: MenuCategory, ctx: LaneMenuContext): MenuEntry[] {
       label: t('menu.editCat', { lane: cat.title }),
       ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
     },
+    ctx.subLanes &&
+      cat.configured && {
+        id: 'subLanes',
+        label: t('menu.subLanes'),
+        ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
+      },
     !alone && { id: 'showOnly', label: t('menu.showOnly', { lane: cat.title }) },
     picked && { id: 'showAll', label: t('menu.showAll') },
     ctx.tidyCount && SEP,

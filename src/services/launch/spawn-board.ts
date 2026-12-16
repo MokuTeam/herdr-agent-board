@@ -17,7 +17,7 @@ import { herdr } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { pause } from '../../adapters/pacing.ts'
 import { type Env, inheritedProfileDir } from '../../adapters/profiles.ts'
-import { categoryFor, itemLane, resolveSpawnLane } from '../../core/categories.ts'
+import { itemLane, laneFor, resolveSpawnLane, resolveSpawnSub } from '../../core/categories.ts'
 import { parentProfile } from '../../core/item-profile.ts'
 import { t } from '../../core/lang.ts'
 import { type SpawnOptions, spawnLine } from '../../core/launch/spawn-args.ts'
@@ -119,10 +119,17 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     return notAsked(`the profile ${target.profile.id} is hidden: the board starts in it only for its own sessions`)
   const here = absoluteDir(o.cwd)
   const cwd = device !== undefined && device !== LOCAL && !isFolder(here) ? writtenDir(o.cwd) : here
-  const category = resolveSpawnLane({
+  const folder = laneFor(cfg, cwd)
+  const callerLane = itemLane(caller, cfg)
+  const category = resolveSpawnLane({ explicit: o.lane, folderLane: folder.lane, callerLane })
+  // Its sub-lane (#1251) comes with whatever gave the lane; the caller's item has one only while on.
+  const subLane = resolveSpawnSub({
     explicit: o.lane,
-    folderLane: categoryFor(cfg, cwd),
-    callerLane: itemLane(caller, cfg),
+    explicitSub: o.subLane,
+    folderLane: folder.lane,
+    folderSub: folder.sub,
+    callerLane,
+    callerSub: caller?.subLane,
   })
   const body = launchBody(device === undefined ? o : { ...o, device }, {
     // A folder this computer lacks may be the pinned device's, as that device writes it.
@@ -130,6 +137,7 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     message,
     workspace: { id: workspace, ...(!o.workspace && caller?.workspace && { label: caller.workspace }) },
     ...(category && { category }),
+    ...(category && subLane && { subLane }),
     ...(profile && { profile }),
     ...(same && caller && { parent: caller.key }),
   })

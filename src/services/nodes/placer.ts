@@ -539,6 +539,8 @@ export function createPlacer(o: PlacerOptions): Placer {
       id: l.sessionGiven,
       name: l.name,
       category: l.category,
+      // Its sub-lane (#1251): the node's card keeps it, and its items bring it back here.
+      ...(l.subLane && { subLane: l.subLane }),
       profile,
       agent: l.agent,
       model: l.model ?? '',

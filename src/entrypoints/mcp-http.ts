@@ -92,7 +92,7 @@ export const HTTP_TOOLS = [
       properties: {
         op: { type: 'string', enum: CARD_OPS },
         text: { type: 'string', description: 'doing, ask, wait, done: the text; cat: the title of a new lane' },
-        lane: { type: 'string', description: 'cat: the lane id' },
+        lane: { type: 'string', description: 'cat: the lane id; lane/sub while sub-lanes are on' },
         options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
         recommend: { type: 'integer', minimum: 1, maximum: 4, description: 'ask: the recommended option' },
         default_after: { type: 'string', description: 'ask: 30m, 2h; needs recommend' },
@@ -214,7 +214,7 @@ export const HTTP_TOOLS = [
         brief: { type: 'string', description: 'its first message' },
         profile: { type: 'string', description: 'a Claude profile id; default: yours' },
         device: { type: 'string', description: 'a device id, or local' },
-        lane: { type: 'string', description: 'its lane id' },
+        lane: { type: 'string', description: 'its lane id; lane/sub while sub-lanes are on' },
         agent: { type: 'string', enum: AGENT_KINDS },
         trust: { type: 'boolean', description: 'answer the folder-trust dialog with Yes' },
       },

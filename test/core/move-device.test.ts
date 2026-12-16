@@ -180,6 +180,10 @@ test('a pack that came over a link is checked field by field, never trusted as a
     const r = movePackOf({ ...pack(), ...over })
     return 'field' in r ? r.field : null
   }
+  // Its sub-lane (#1251): kept when it is a sub-lane id, absent when the source had none.
+  expect(ok).not.toHaveProperty('subLane')
+  expect(movePackOf(pack({ subLane: 'ui' }))).toHaveProperty('subLane', 'ui')
+  expect(fieldOf({ subLane: 'Bad Sub' })).toBe('subLane')
   expect(fieldOf({ session: '../x' })).toBe('session')
   expect(fieldOf({ profile: '' })).toBe('profile')
   // The address must be the URL's own: a node names its checkout by it.

@@ -3021,3 +3021,31 @@ test('the new-session window is told whether the launcher takes a model: its own
     assert.equal(options.takesModel, takes, what)
   }
 }, 90_000)
+
+test('a start names its sub-lane only while sub-lanes are on (#1251)', async () => {
+  useLanguage('en')
+  const here = fileURLToPath(new URL('.', import.meta.url))
+  const ask = (extra: Record<string, unknown>, subLanes?: boolean) =>
+    checkRequest(
+      { name: 'A', cwd: here, workspace: { id: 'w2' }, category: 'work', ...extra },
+      { codexFork: true, ...(subLanes !== undefined && { subLanes }) },
+    )
+  // Off: not looked at, the launch as before.
+  for (const off of [await ask({ subLane: 'ui' }), await ask({ subLane: 'Bad Sub' }, false)]) {
+    assert.ok(off.ok, JSON.stringify(off))
+    assert.equal('subLane' in off.launch, false)
+  }
+  const on = await ask({ subLane: ' UI ' }, true)
+  assert.ok(on.ok, JSON.stringify(on))
+  assert.equal(on.launch.subLane, 'ui')
+  // None named: the lane itself.
+  for (const none of [await ask({}, true), await ask({ subLane: '' }, true), await ask({ subLane: null }, true)]) {
+    assert.ok(none.ok, JSON.stringify(none))
+    assert.equal(none.launch.subLane, '')
+  }
+  assert.deepEqual(await ask({ subLane: 'a/b' }, true), {
+    ok: false,
+    field: 'subLane',
+    error: 'The board has no lane work/a/b',
+  })
+})

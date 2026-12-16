@@ -60,6 +60,7 @@ import { homedir } from 'node:os'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import { loadConfig } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
+import { readMasterFlags } from '../adapters/master-flags-store.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
 import { agyCommand, codexCommand, piCommand } from '../core/launch/agents.ts'
 import {
@@ -74,7 +75,9 @@ import {
   spawnLine,
   withConvertedPaths,
 } from '../core/launch/spawn-args.ts'
+import { withMasterFlags } from '../core/master-flags.ts'
 import type { SpawnParty } from '../core/spawn-limits.ts'
+import { subLanesOn } from '../core/sub-lanes.ts'
 import type { Config } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
@@ -169,6 +172,7 @@ async function startNow(
     log: msg => console.error(`spawn-agent: ${msg}`),
     profiles: loadProfiles({ home }),
     categories: cfg.categories,
+    subLanes: subLanesHere(cfg),
     compact: cfg.compact,
     resumeLarge: wakeConfig(cfg.wake).resumeLarge,
     launcherChild,
@@ -197,6 +201,10 @@ async function startNow(
     child: { pane: r.pane, ...(r.session && { session: r.session }) },
   }
 }
+
+/** Sub-lanes are on (#1251): config.json's switch; on a node, the master's too. */
+const subLanesHere = (c: Config): boolean =>
+  subLanesOn(withMasterFlags(c, c.node !== undefined && c.node !== null && c.node !== false ? readMasterFlags() : null))
 
 /** The pane herdr reported an agent in, once a start here got that far. */
 let opened: string | null = null
@@ -241,7 +249,8 @@ async function start(o: SpawnOptions, cfg: Config): Promise<{ line: string; chil
 }
 
 try {
-  const parsed = parseArgs(process.argv.slice(2))
+  // --lane lane/sub (#1251): the config read for it only for a --lane with a slash.
+  const parsed = parseArgs(process.argv.slice(2), { subLanes: () => subLanesHere(loadConfig()) })
   const o = gitBash && !parsed.help ? withConvertedPaths(parsed, cygpath) : parsed
   if (o.help) {
     // Case files (#488): their option says it needs them on; the config is not read for the help.

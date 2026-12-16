@@ -51,6 +51,7 @@ import { OWNER_THREAD_SUBS } from '../core/master-relay.ts'
 import { hasDecisionFlags, KEPT_SUBS, type UplinkSettled } from '../core/node-uplink.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { OWNER } from '../core/owner-watch.ts'
+import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import { parseTaskFile, TaskFileError } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
 import { caseBriefText, caseHeadLines, caseSessionViews, isCase, sameRef, sameRefNote } from '../core/work-cases.ts'
@@ -259,7 +260,7 @@ export function parseArgs(
   sub: string,
   rest: readonly string[],
   cases = false,
-  o: { decisions?: boolean; verify?: boolean; paired?: boolean } = {},
+  o: { decisions?: boolean; verify?: boolean; paired?: boolean; subLanes?: boolean } = {},
 ): Args {
   const flags = flagsOf(sub, cases, o.verify, o.paired)
   // Decisions off (#487): `ask` takes no value flag, as on main, so what it prints is main's.
@@ -274,8 +275,10 @@ export function parseArgs(
       break
     }
     if (known.values.includes(a)) {
-      const v = rest[i + 1]
-      if (v === undefined) throw new Usage(`${a} needs a value`)
+      const given = rest[i + 1]
+      if (given === undefined) throw new Usage(`${a} needs a value`)
+      // Threads stay per lane (#1251): while sub-lanes are on, --lane lane/sub is its lane.
+      const v = o.subLanes && a === '--lane' ? splitLane(given).lane : given
       values.set(a, [...(values.get(a) ?? []), v])
       i++
     } else if (known.bare.includes(a) || EVERY.includes(a)) bare.add(a)
@@ -298,7 +301,7 @@ export interface ThreadAskSettled {
 
 export interface ThreadCmdContext {
   /** `node`: this board is a node, and every command goes to its master (#508). */
-  cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes'>
+  cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes' | 'subLanes'>
   /** Who runs it: the session (its card key and name), or the owner outside one. */
   actor: Party
   /** The session's lane (its card's category, else the folder's), null outside one. */
@@ -448,6 +451,7 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
       decisions: !!ctx.decisions,
       verify: !!cfg?.verify,
       paired: !!ctx.cfg.nodes || (ctx.actor.kind === 'session' && !!parseNodeKey(ctx.actor.key)),
+      subLanes: subLanesOn(ctx.cfg),
     })
     const base = `http://127.0.0.1:${typeof ctx.cfg.port === 'number' ? ctx.cfg.port : 12422}/`
 

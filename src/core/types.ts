@@ -228,6 +228,8 @@ export interface LaunchView {
   name: string
   cwd: string
   category: string
+  /** Its sub-lane inside `category` (#1251), while sub-lanes are on and the start names one. */
+  subLane?: string
   workspace: string
   workspaceId: string | null
   state: LaunchState

@@ -41,6 +41,7 @@ import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
 import { giveUpHow } from '../../core/session-switch.ts'
+import { subId, subLanesOn } from '../../core/sub-lanes.ts'
 import { MOVING_REFUSED } from '../../core/switch-block.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { Item, Pin } from '../../core/types.ts'
@@ -391,6 +392,15 @@ function card(deps: Deps, item: Item, body: Body): Result {
   const by = body.by === 'agent' ? 'agent' : 'user'
   const patch: CardPatch = {}
   if (typeof body.category === 'string') patch.category = body.category.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+  // Sub-lanes (#1251), read only while they are on: its sub-lane ('' for the lane itself); a lane of
+  // its own without one takes off the sub-lane of the lane it leaves.
+  if (subLanesOn(deps.cfg)) {
+    if (typeof body.subLane === 'string') {
+      const sub = body.subLane.trim() ? subId(body.subLane) : ''
+      if (sub === undefined) return { ok: false, error: t('err.cat.id') }
+      patch.subLane = sub
+    } else if (patch.category !== undefined && patch.category !== item.category) patch.subLane = ''
+  }
   if (typeof body.wait === 'string')
     Object.assign(
       patch,

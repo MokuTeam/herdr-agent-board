@@ -383,3 +383,20 @@ describe('nodePart', () => {
     expect(part?.launches[0]).toMatchObject({ step: 'queue', turn })
   })
 })
+
+describe('sub-lanes (#1251)', () => {
+  test("a node's items and launches keep their sub-lane on the master; one of no sub-lane id's shape is left out", () => {
+    const part = nodePart(
+      {
+        items: [item({ subLane: 'ui' }), item({ key: OTHER, session: OTHER, subLane: 'Bad Sub' })],
+        launches: [launch({ subLane: 'api' }), launch({ id: 'l-2', subLane: 'a/b' })],
+      },
+      'server-1',
+    )
+    expect(part?.items.map(i => i.subLane)).toEqual(['ui', undefined])
+    expect(part?.items[1]).not.toHaveProperty('subLane')
+    expect(part?.launches.map(l => l.subLane)).toEqual(['api', undefined])
+    // Without one, nothing new.
+    expect(nodePart({ items: [item()] }, 'server-1')?.items[0]).not.toHaveProperty('subLane')
+  })
+})

@@ -237,6 +237,8 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
         session,
         name: item.name,
         category: item.category,
+        // Its sub-lane (#1251): the item has one only while sub-lanes are on.
+        ...(item.subLane && { subLane: item.subLane }),
         teamMaster: isProjectMaster(key),
         profile: profile.id,
         workspace: item.workspace ?? '',

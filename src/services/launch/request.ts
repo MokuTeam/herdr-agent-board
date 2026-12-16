@@ -24,6 +24,7 @@ import { profileCommand } from '../../core/launch/spawn-args.ts'
 import { DEVICE_ID, LOCAL } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import { type LaunchTarget, launchTarget, type ProfileSet } from '../../core/profiles.ts'
+import { subId } from '../../core/sub-lanes.ts'
 import type { Item, Vars } from '../../core/types.ts'
 
 const MESSAGE_MAX = 20_000
@@ -55,6 +56,11 @@ export interface LaunchRequest {
   cwd: string
   newFolder?: true
   category: string
+  /**
+   * Its sub-lane inside `category` (#1251): only while sub-lanes are on, '' for the lane itself
+   * (core/sub-lanes.ts subLanePatch says what a card gets of it).
+   */
+  subLane?: string
   workspaceId: string
   workspaceLabel: string
   newWorkspace: boolean
@@ -145,8 +151,11 @@ export async function checkRequest(
     codexFork,
     agyFork,
     strictFolders = false,
+    subLanes = false,
   }: {
     categories?: Set<string> | null
+    /** Sub-lanes are on (#1251): the request's `subLane` is read; off, it is not looked at. */
+    subLanes?: boolean
     items?: Item[]
     typesCommand?: boolean
     parent?: ParentFacts
@@ -222,6 +231,10 @@ export async function checkRequest(
   const category = String(b.category ?? '') || 'other'
   if (!LANE_ID.test(category) || (categories && category !== 'other' && !categories.has(category)))
     return fail('category', 'launch.err.category', { id: category })
+  // Its sub-lane (#1251): any sub-lane id, as a card may name one the lane does not list.
+  const subLane = subLanes ? (given(b.subLane) === undefined ? '' : subId(b.subLane)) : undefined
+  if (subLanes && subLane === undefined)
+    return fail('subLane', 'launch.err.category', { id: `${category}/${String(b.subLane)}` })
   const ws = isRecord(b.workspace) ? b.workspace : {}
   let workspaceId = ''
   let workspaceLabel = ''
@@ -262,6 +275,7 @@ export async function checkRequest(
     label: (pins && labelOf(b.label)) || name,
     cwd,
     category,
+    ...(subLane !== undefined && { subLane }),
     workspaceId,
     workspaceLabel,
     newWorkspace: !workspaceId,

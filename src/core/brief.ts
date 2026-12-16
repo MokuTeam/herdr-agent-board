@@ -1,8 +1,9 @@
 // What a session is told about the board (see entrypoints/hook.ts and codex-hook.ts).
-import { categoryFor } from './categories.ts'
+import { laneFor, subLanesIn } from './categories.ts'
 import type { DecisionsConfig } from './decisions.ts'
 import { languageName } from './lang.ts'
 import { type Presence, presenceBrief } from './presence.ts'
+import { laneLabel, subId, subLanesOn } from './sub-lanes.ts'
 import { type TodosConfig, todosBrief } from './todos.ts'
 import type { Card, Config } from './types.ts'
 import { watchesBrief } from './watches.ts'
@@ -70,7 +71,7 @@ export function herdrLine(env: Env = process.env, agent: 'Claude' | 'Codex' | 'A
 }
 
 export function brief(
-  cfg: Pick<Config, 'categories' | 'workdesk'>,
+  cfg: Pick<Config, 'categories' | 'workdesk' | 'subLanes'>,
   card: Card | null | undefined,
   cwd: string,
   env: Env = process.env,
@@ -108,9 +109,23 @@ export function brief(
         : "  More reliable than CronCreate or ScheduleWakeup: those live in this Claude process and die when the idle session is put to sleep; the board's entries survive sleep and restarts. Use it for anything due later than a few minutes.")
   const full = agent === 'Claude' || agent === 'Antigravity'
   const cat = card?.category
-  const guess = categoryFor(cfg, cwd)
-  const now = cat ? `${cat}` : guess ? `${guess} (guessed from the folder, set it if wrong)` : 'not set, set it now'
-  const known = cfg.categories.map(c => `${c.id} (${c.title})`).join(', ')
+  // Sub-lanes (#1251), only while on: the card's with its lane, the folder's with the folder's, and
+  // each lane's own after its title.
+  const subs = subLanesOn(cfg)
+  const folder = laneFor(cfg, cwd)
+  const guess = folder.lane
+  const sub = !subs ? undefined : cat ? subId(card?.subLane) : folder.sub
+  const now = cat
+    ? laneLabel(cat, sub)
+    : guess
+      ? `${laneLabel(guess, sub)} (guessed from the folder, set it if wrong)`
+      : 'not set, set it now'
+  const known = cfg.categories
+    .map(c => {
+      const named = subs ? subLanesIn(c).map(s => laneLabel(c.id, s.id)) : []
+      return `${c.id} (${c.title}${named.length ? `; ${named.join(', ')}` : ''})`
+    })
+    .join(', ')
   const state = [
     card?.doing && `doing "${card.doing}"`,
     card?.wait && `waiting "${card.wait}"`,

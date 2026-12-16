@@ -36,5 +36,19 @@ export function subId(raw: unknown): string | undefined {
   return SUB_ID.test(id) ? id : undefined
 }
 
+/**
+ * The sub-lane a card gets beside a write of its lane (#1251): `sub`, that sub-lane; '' (sub-lanes on,
+ * none named), a clear of one the card keeps from another lane; undefined (off), nothing at all.
+ */
+export function subLanePatch(
+  sub: string | undefined,
+  lane: string,
+  card: { category?: unknown; subLane?: unknown } | null | undefined,
+): { subLane?: string } {
+  if (sub) return { subLane: sub }
+  if (sub === '' && card?.subLane && card.category !== lane) return { subLane: '' }
+  return {}
+}
+
 /** "lane/sub" for display, the lane alone without a sub-lane. */
 export const laneLabel = (lane: string, sub?: string | null): string => (sub ? `${lane}/${sub}` : lane)

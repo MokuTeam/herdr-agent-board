@@ -145,3 +145,20 @@ describe('a column alone and the search (#161)', () => {
     expect(state.sel).toBe('d')
   })
 })
+
+describe('sub-lanes (#1251)', () => {
+  test('in a lane, cards of one sub-lane sit together, after those of the lane itself; the order inside stays', () => {
+    const state = createState(cfg, true)
+    state.items = [
+      { ...item('a', 'work', 'work'), subLane: 'ui' },
+      item('b', 'work', 'work'),
+      { ...item('c', 'work', 'work'), subLane: 'api' },
+      { ...item('d', 'work', 'work'), subLane: 'ui' },
+      item('e', 'work', 'work'),
+    ]
+    build(state)
+    expect(state.lanes[0]?.cols[0]?.map(i => i.key)).toEqual(['b', 'e', 'c', 'a', 'd'])
+    // Without sub-lanes, the order the items came in.
+    expect(board().lanes[0]?.cols[1]?.map(i => i.key)).toEqual(['b', 'c'])
+  })
+})

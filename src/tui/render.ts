@@ -91,6 +91,13 @@ export function tagOf(state: TuiState, it: Item, max: number): Tag | null {
   return { text: fit(text, Math.min(width(text), max)), color }
 }
 
+/** Its sub-lane (#1251) as a small gray tag, "/ui", at most `max` cells; null without one, or no room. */
+export function subTagOf(it: Item, max: number): Tag | null {
+  if (!it.subLane || max < 2) return null
+  const text = `/${it.subLane}`
+  return { text: fit(text, Math.min(width(text), max)), color: 'gray' }
+}
+
 export function cardLines(state: TuiState, it: Item, w: number, isSel: boolean): string[] {
   const col = colOf(it.column)
   const icon = it.sleeping && it.column === 'idle' ? 'z' : col.icon
@@ -100,12 +107,20 @@ export function cardLines(state: TuiState, it: Item, w: number, isSel: boolean):
   // takes at most half of it.
   const room = w - 3 - width(right)
   const tag = tagOf(state, it, Math.floor((room - 1) / 2))
-  const nameW = Math.max(1, tag ? room - width(tag.text) - 1 : room)
+  const sub = subTagOf(it, Math.floor((room - 1) / 4))
+  const nameW = Math.max(1, room - (tag ? width(tag.text) + 1 : 0) - (sub ? width(sub.text) + 1 : 0))
   const note = noteOf(it)
   // A sleeping session with nothing pending takes one line: it is there to be found, not read. A
   // favorite stays whole, a star before its name.
   const compact = it.sleeping && it.column === 'idle' && !it.favorite
   const name = it.favorite ? `★ ${it.name}` : it.name
+  if (isSel && sub) {
+    const rest = tag
+      ? `${paint(tag.text, tag.color, 'inverse', 'bold')}${paint(` ${right}`, 'inverse', 'bold')}`
+      : paint(right, 'inverse', 'bold')
+    const first = `${paint(`${icon} ${fit(name, nameW)} `, 'inverse', 'bold')}${paint(`${sub.text} `, 'inverse')}${rest}`
+    return compact ? [first] : [first, paint(`  ${fit(note, w - 2)}`, 'inverse')]
+  }
   if (isSel) {
     // The tag keeps its color on the selected card.
     const first = tag
@@ -115,7 +130,8 @@ export function cardLines(state: TuiState, it: Item, w: number, isSel: boolean):
   }
   const dim = it.sleeping ? 'dim' : null
   const shownTag = tag ? `${paint(tag.text, tag.color, dim)} ` : ''
-  const first = `${paint(icon, col.color, dim)} ${paint(fit(name, nameW), compact ? null : 'bold', dim)} ${shownTag}${paint(right, state.busy.has(it.key) ? 'yellow' : 'gray')}`
+  const shownSub = sub ? `${paint(sub.text, sub.color, dim)} ` : ''
+  const first = `${paint(icon, col.color, dim)} ${paint(fit(name, nameW), compact ? null : 'bold', dim)} ${shownSub}${shownTag}${paint(right, state.busy.has(it.key) ? 'yellow' : 'gray')}`
   return compact ? [first] : [first, paint(`  ${fit(note, w - 2)}`, 'gray')]
 }
 
@@ -177,9 +193,12 @@ export function bodyNarrow(state: TuiState, W: number): Body {
       const nameW = Math.min(24, Math.floor(W / 3))
       const stateW = 14
       const room = Math.max(0, W - 2 - 2 - nameW - 1 - stateW - 1 - width(right) - 1)
-      // The profile tag goes before the right-hand part; the note gives it the room it needs.
-      const tag = tagOf(state, it, room - 1)
-      const noteW = tag ? room - width(tag.text) - 1 : room
+      // The profile tag goes before the right-hand part, a sub-lane's (#1251) before it; the note gives
+      // them the room they need.
+      const sub = subTagOf(it, Math.floor((room - 1) / 2))
+      const subW = sub ? width(sub.text) + 1 : 0
+      const tag = tagOf(state, it, room - 1 - subW)
+      const noteW = (tag ? room - width(tag.text) - 1 : room) - subW
       const status = it.column === 'ext' ? t('status.ext') : statusText(it.status)
       const head = `${col.icon} ${fit(it.favorite ? `★ ${it.name}` : it.name, nameW)} ${fit(status, stateW)} ${fit(noteOf(it), noteW)} `
       const dim = it.sleeping && 'dim'
@@ -188,12 +207,12 @@ export function bodyNarrow(state: TuiState, W: number): Body {
         // The tag keeps its color on the selected line.
         lines.push(
           tag
-            ? ` ${paint(head, 'inverse')}${paint(tag.text, tag.color, 'inverse')}${paint(` ${right}`, 'inverse')}`
-            : ` ${paint(head + right, 'inverse')}`,
+            ? ` ${paint(head, 'inverse')}${sub ? paint(`${sub.text} `, 'inverse') : ''}${paint(tag.text, tag.color, 'inverse')}${paint(` ${right}`, 'inverse')}`
+            : ` ${paint(`${head}${sub ? `${sub.text} ` : ''}${right}`, 'inverse')}`,
         )
       else
         lines.push(
-          ` ${paint(col.icon, col.color, dim)}${head.slice(col.icon.length)}${tag ? `${paint(tag.text, tag.color, dim)} ` : ''}${right}`,
+          ` ${paint(col.icon, col.color, dim)}${head.slice(col.icon.length)}${sub ? `${paint(sub.text, sub.color, dim)} ` : ''}${tag ? `${paint(tag.text, tag.color, dim)} ` : ''}${right}`,
         )
       state.hits.push([{ x0: 1, x1: W - 1, key: it.key }])
     }

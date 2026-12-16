@@ -10,7 +10,7 @@ import { ArrowIcon } from './icons.tsx'
 export function NextAttention() {
   const t = useT()
   const { data, ui } = useBoardContext()
-  const { visible, categoryOf } = useBoardView()
+  const { visible, categoryOf, subOf } = useBoardView()
   const openNext = useNextAttention()
   // Before the first board: the button as the page starts.
   if (!data)
@@ -26,7 +26,8 @@ export function NextAttention() {
         <span>{t('attention.next')}</span>
       </button>
     )
-  const n = attentionCount(visible, ui.filter, categoryOf, ui.viewed)
+  // Sub-lanes on (#1251): a lane shown by some of its sub-lanes counts only theirs.
+  const n = attentionCount(visible, ui.filter, categoryOf, ui.viewed, data.subLanes ? subOf : undefined)
   return (
     <button
       type="button"
