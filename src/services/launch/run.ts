@@ -652,8 +652,13 @@ export function launchRunner({
       await pause(1500)
       const agent = await agentNow(l)
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
-      if (held) deadline = Math.max(deadline, held)
-      else if (ready(agent)) {
+      if (typeof held === 'number') deadline = Math.max(deadline, held)
+      else if (held === 'blocked') {
+        if (l.state !== 'waiting') {
+          l.state = 'waiting'
+          step(l, 'dialog')
+        }
+      } else if (ready(agent)) {
         if (agent && !agent.session && (agent.kind === CLAUDE_AGENT || agent.kind === CODEX_AGENT)) {
           const screen = await herdrText(['agent', 'read', paneOf(l), '--source', 'visible', '--ansi'], 3000).catch(
             () => '',
@@ -768,7 +773,15 @@ export function launchRunner({
       await pause(1500)
       const agent = await agentNow(l)
       // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
-      if (agent?.kind === CLAUDE_AGENT && (await large?.step(agent.status))) continue
+      const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      if (typeof held === 'number') continue
+      if (held === 'blocked') {
+        if (l.state === 'trust') {
+          l.state = 'waiting'
+          step(l, 'dialog')
+        }
+        continue
+      }
       if (ready(agent)) {
         l.state = 'starting'
         return agent
