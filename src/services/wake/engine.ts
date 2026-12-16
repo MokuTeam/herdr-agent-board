@@ -417,6 +417,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   let codexOps = deps.codex
   const codexGoing = new Set<string>()
   const codexIdle = new Map<string, { session: string; terminal?: string; since: number }>()
+  const CODEX_LOCK_CACHE_MS = 10_000
+  const codexLockCache = new Map<string, { terminal: string; at: number; locked: boolean }>()
   const saveCodex = () => {
     if (!deps.readOnly) saveAgySleepers(codexes, codexFile)
   }
@@ -580,10 +582,12 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     upIn: (snap: HerdrSnapshot) => HerdrSnapshot['panes'][number] | undefined,
     sleeper: () => S | undefined,
     wakeNow: (s: S, snap: HerdrSnapshot) => Promise<TargetAnswer>,
+    onUp?: (up: HerdrSnapshot['panes'][number]) => Promise<TargetAnswer> | TargetAnswer,
   ): Promise<TargetAnswer> {
     const snap = await snapshotNow()
     const up = upIn(snap)
-    if (up) return { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
+    if (up)
+      return onUp ? onUp(up) : { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
     const s = sleeper()
     return s ? wakeNow(s, snap) : { ok: false, error: `no session named ${String(target)} in herdr` }
   }
@@ -1438,9 +1442,23 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     return { ok: true, pane: outcome.pane, name: s.name }
   }
 
+  async function codexPaneLocked(p: HerdrSnapshot['panes'][number]): Promise<boolean> {
+    const terminal = p.terminal_id ?? ''
+    const hit = codexLockCache.get(p.pane_id)
+    if (hit && hit.terminal === terminal && now() - hit.at < CODEX_LOCK_CACHE_MS) return hit.locked
+    const locked = codexOpenElsewhere(await deps.herdr.screen(p.pane_id).catch(() => ''))
+    codexLockCache.set(p.pane_id, { terminal, at: now(), locked })
+    return locked
+  }
+
   async function rememberCodex(snap: HerdrSnapshot): Promise<void> {
     const ids = Object.keys(codexes).filter(id => !codexGoing.has(id))
-    if (!ids.length) return
+    if (!ids.length) {
+      codexLockCache.clear()
+      return
+    }
+    const present = new Set(snap.panes.map(p => p.pane_id))
+    for (const pane of codexLockCache.keys()) if (!present.has(pane)) codexLockCache.delete(pane)
     const gone = archived(ids)
     const woken = new Set<string>()
     for (const id of agyWoken(snap, codexes, CODEX_AGENT)) {
@@ -1448,8 +1466,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         p => p.agent === CODEX_AGENT && p.agent_session?.value?.toLowerCase() === id.toLowerCase(),
       )
       for (const p of matching) {
-        const locked = codexOpenElsewhere(await deps.herdr.screen(p.pane_id).catch(() => ''))
-        if (!locked) {
+        if (!(await codexPaneLocked(p))) {
           woken.add(id)
           break
         }
@@ -1555,6 +1572,19 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
   }
 
+  async function codexUpAnswer(up: HerdrSnapshot['panes'][number]): Promise<TargetAnswer> {
+    const locked = codexOpenElsewhere(await deps.herdr.screen(up.pane_id).catch(() => ''))
+    const name = up.terminal_title_stripped ?? ''
+    if (locked) {
+      const error = 'this conversation is open in another app'
+      const label = codexName(up.agent_session?.value ?? '', up)
+      deps.log(`existing pane ${up.pane_id} for ${label} (codex) is locked: ${error}`)
+      deps.log(`${label} (codex) did not wake: ${error}`)
+      return { ok: false, error }
+    }
+    return { ok: true, pane: up.pane_id, name, already: true }
+  }
+
   async function wakeCodexTarget(target: unknown, snap: HerdrSnapshot): Promise<TargetAnswer | undefined> {
     const sleeper = findAgySleeper(target, codexes)
     if (sleeper)
@@ -1568,21 +1598,13 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
                 s => agyPane(target, s, CODEX_AGENT),
                 () => findAgySleeper(target, codexes),
                 wakeCodex,
+                codexUpAnswer,
               )
             : wakeCodex(sleeper, snap),
         refusedTarget,
       )
     const up = agyPane(target, snap, CODEX_AGENT)
-    if (up) {
-      const locked = codexOpenElsewhere(await deps.herdr.screen(up.pane_id).catch(() => ''))
-      const name = up.terminal_title_stripped ?? ''
-      if (locked) {
-        const error = 'this conversation is open in another app'
-        deps.log(`${codexName(up.agent_session?.value ?? '', up)} (codex) did not wake: ${error}`)
-        return { ok: false, error }
-      }
-      return { ok: true, pane: up.pane_id, name, already: true }
-    }
+    if (up) return codexUpAnswer(up)
     return undefined
   }
 

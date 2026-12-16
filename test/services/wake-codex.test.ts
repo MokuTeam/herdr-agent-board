@@ -6,6 +6,7 @@ import { resumedCodexSession } from '../../src/core/codex.ts'
 import { codexDraft } from '../../src/core/dialogs/codex-input.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
+import { wakeAgy } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
@@ -289,13 +290,45 @@ test('#1296 recognizes Codex woken in a new tab via cmd.exe resume wrapper, clea
   expect(w.log).toContain(`woke ${label} (codex) in w5:p10 on request`)
 })
 
-test.each(['native', 'argv'] as const)(
-  '#1296 never opens a second tab when a pane already runs Codex on that thread (%s)',
-  async mode => {
-    const w = world()
-    expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
-    w.io.panes.splice(0)
-    w.io.panes.push({
+test('#1296 engine clears sleeper and reuses pane when a live Codex pane already runs that thread', async () => {
+  const w = world()
+  expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+  w.io.panes.splice(0)
+  w.io.panes.push({
+    pane_id: 'w5:p1V',
+    tab_id: 't1V',
+    workspace_id: 'w5',
+    cwd,
+    agent: 'codex',
+    agent_status: 'idle',
+    terminal_title_stripped: label,
+    agent_session: { value: ID },
+  })
+  w.io.screens['w5:p1V'] = '› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts'
+
+  const reopened = createWakeEngine(w.deps)
+  expect(await reopened.wake(ID)).toEqual({ ok: true, pane: 'w5:p1V', name: label, already: true })
+  expect(w.tabs).toEqual([])
+  expect(JSON.parse(readFileSync(w.file, 'utf8'))).toEqual({})
+  expect(w.log).toContain(`${label} (codex) is awake again: no longer asleep in ${PANE}`)
+})
+
+test('#1296 wakeAgy second-tab guard reuses a running Codex pane and skips unrelated session-less panes', async () => {
+  const w = world()
+  expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+  const sleeper = JSON.parse(readFileSync(w.file, 'utf8'))[ID]
+  w.io.panes.splice(0)
+  w.io.panes.push(
+    {
+      pane_id: 'w5:pOther',
+      tab_id: 'tOther',
+      workspace_id: 'w5',
+      cwd,
+      agent: 'codex',
+      agent_status: 'idle',
+      agent_session: null,
+    },
+    {
       pane_id: 'w5:p1V',
       tab_id: 't1V',
       workspace_id: 'w5',
@@ -303,44 +336,26 @@ test.each(['native', 'argv'] as const)(
       agent: 'codex',
       agent_status: 'idle',
       terminal_title_stripped: label,
-      agent_session: mode === 'native' ? { value: ID } : null,
-    })
-    w.io.screens['w5:p1V'] = '› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts'
+      agent_session: { value: ID },
+    },
+  )
+  w.io.screens['w5:p1V'] = '› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts'
+  w.io.calls.length = 0
 
-    const baseIo = w.io
-    const verifyIo: typeof baseIo = {
-      ...baseIo,
-      async pane(id, options) {
-        const p = await baseIo.pane(id, options)
-        if (!p) return null
-        if (mode === 'argv' && options?.verifyCodexResume && id === 'w5:p1V' && !p.agent_session?.value) {
-          const sid = resumedCodexSession([
-            'C:\\WINDOWS\\system32\\cmd.exe',
-            '/c',
-            'codex',
-            '--no-daemon',
-            'resume',
-            ID,
-          ])
-          if (sid) return { ...p, agent_session: { value: sid, source: 'board:codex-resume' } }
-        }
-        return p
-      },
-    }
-    w.deps.herdr = verifyIo
-    w.deps.codex.herdr = verifyIo
-
-    const reopened = createWakeEngine(w.deps)
-    expect(await reopened.wake(ID)).toEqual({ ok: true, pane: 'w5:p1V', name: label, already: true })
-    expect(w.tabs).toEqual([])
-    expect(JSON.parse(readFileSync(w.file, 'utf8'))).toEqual({})
-    expect(w.log).toContain(
-      mode === 'native'
-        ? `${label} (codex) is awake again: no longer asleep in ${PANE}`
-        : `woke ${label} (codex) in w5:p1V on request (already running)`,
-    )
-  },
-)
+  const emptySnap = { workspaces: [{ workspace_id: 'w5', label: 'Workspace' }], panes: [] }
+  const outcome = await wakeAgy(w.deps.codex, sleeper, emptySnap, {
+    timeoutMs: 5000,
+    now: () => w.clock.now,
+    sleep: async ms => {
+      w.clock.now += ms
+    },
+    log: text => w.log.push(text),
+  })
+  expect(outcome).toEqual({ ok: true, pane: 'w5:p1V', already: true })
+  expect(w.tabs).toEqual([])
+  expect(w.io.calls).not.toContainEqual(['pane', 'get', 'w5:pOther'])
+  expect(w.log).toContain(`reusing existing pane w5:p1V for ${label} (codex)`)
+})
 
 test.each(['idle', 'blocked'] as const)(
   '#1296 treats Codex lock screen (%s) in new tab as a failed wake, closes opened tab, keeps sleeper and logs',
@@ -398,7 +413,82 @@ test('#1296 pre-existing locked pane opens no second tab, closes nothing, and lo
   expect(await reopened.wake(ID)).toEqual({ ok: false, error: 'this conversation is open in another app' })
   expect(w.tabs).toEqual([])
   expect(w.io.calls.some(c => c[1] === 'close')).toBe(false)
+  expect(JSON.parse(readFileSync(w.file, 'utf8'))).toHaveProperty(ID)
+  expect(w.log).toContain(
+    `existing pane w5:p1W for ${label} (codex) is locked: this conversation is open in another app`,
+  )
   expect(w.log).toContain(`${label} (codex) did not wake: this conversation is open in another app`)
+})
+
+test('#1296 start-gate afterWait checks lock screen when pane comes up during wait', async () => {
+  const w = world()
+  expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+  w.io.panes.splice(0)
+  const lockScreen = [
+    '  🔒  This conversation is open in another app',
+    '      Close it there and press R to continue here.',
+  ].join('\n')
+  const startGate: NonNullable<WakeEngineDeps['startGate']> = {
+    async take(o) {
+      o.onWait?.({ kind: 'memory', freeMb: 800, needMb: 2048 })
+      w.io.tabs.push({ tab_id: 't1W', workspace_id: 'w5', label })
+      w.io.panes.push({
+        pane_id: 'w5:p1W',
+        tab_id: 't1W',
+        workspace_id: 'w5',
+        cwd,
+        agent: 'codex',
+        agent_status: 'idle',
+        terminal_title_stripped: label,
+        agent_session: { value: ID },
+      })
+      w.io.screens['w5:p1W'] = lockScreen
+      return { ok: true, release() {} }
+    },
+  }
+
+  const reopened = createWakeEngine({ ...w.deps, startGate })
+  expect(await reopened.wake(ID)).toEqual({ ok: false, error: 'this conversation is open in another app' })
+  expect(w.tabs).toEqual([])
+  expect(JSON.parse(readFileSync(w.file, 'utf8'))).toHaveProperty(ID)
+  expect(w.log).toContain(
+    `existing pane w5:p1W for ${label} (codex) is locked: this conversation is open in another app`,
+  )
+  expect(w.log).toContain(`${label} (codex) did not wake: this conversation is open in another app`)
+})
+
+test('#1296 rememberCodex caches lock-screen reads per terminal', async () => {
+  const w = world()
+  expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+  w.io.panes.splice(0)
+  w.io.panes.push({
+    pane_id: 'w5:p1W',
+    tab_id: 't1W',
+    workspace_id: 'w5',
+    terminal_id: 'term-1W',
+    cwd,
+    agent: 'codex',
+    agent_status: 'blocked',
+    agent_session: { value: ID },
+  })
+  w.io.screens['w5:p1W'] = [
+    '  🔒  This conversation is open in another app',
+    '      Close it there and press R to continue here.',
+  ].join('\n')
+  w.io.calls.length = 0
+
+  const reopened = createWakeEngine(w.deps)
+  await reopened.remember()
+  w.clock.now += 1000
+  await reopened.remember()
+  w.clock.now += 1000
+  await reopened.remember()
+  expect(w.io.calls.filter(c => c[0] === 'pane' && c[1] === 'read')).toHaveLength(1)
+
+  w.clock.now += 10_000
+  await reopened.remember()
+  expect(w.io.calls.filter(c => c[0] === 'pane' && c[1] === 'read')).toHaveLength(2)
+  expect(JSON.parse(readFileSync(w.file, 'utf8'))).toHaveProperty(ID)
 })
 
 test.each(['timeout', 'blocked'] as const)('#1296 logs Codex wake failure for %s', async why => {

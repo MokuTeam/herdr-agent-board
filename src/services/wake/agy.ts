@@ -369,7 +369,8 @@ export type AgyWakeOutcome =
 
 /**
  * Any pane already running Codex on `session`, preferring a healthy one over one stopped at
- * Codex's lock screen; checks foreground argv via `verifyCodexResume` when herdr reports no id yet.
+ * Codex's lock screen; relies on the snapshot's resolved `agent_session` and re-verifies only the
+ * matching pane.
  */
 async function findRunningCodexPane(
   io: WakeHerdr,
@@ -379,20 +380,13 @@ async function findRunningCodexPane(
   const want = session.toLowerCase()
   let firstLocked: HerdrPane | null = null
   for (const p of snap.panes) {
-    if (p.agent !== CODEX_AGENT) continue
-    let matched: HerdrPane | null = null
-    if (typeof p.agent_session?.value === 'string') {
-      if (p.agent_session.value.toLowerCase() === want) {
-        matched = (await io.pane(p.pane_id, { verifyCodexResume: true }).catch(() => p as HerdrPane)) ?? null
-      }
-    } else {
-      const checked = await io.pane(p.pane_id, { verifyCodexResume: true }).catch(() => null)
-      if (checked?.agent === CODEX_AGENT && checked.agent_session?.value?.toLowerCase() === want) matched = checked
-    }
-    if (!matched) continue
-    const screen = await io.screen(matched.pane_id).catch(() => '')
-    if (!codexOpenElsewhere(screen)) return { pane: matched, locked: false }
-    firstLocked ??= matched
+    if (p.agent !== CODEX_AGENT || typeof p.agent_session?.value !== 'string') continue
+    if (p.agent_session.value.toLowerCase() !== want) continue
+    const checked = await io.pane(p.pane_id, { verifyCodexResume: true }).catch(() => p as HerdrPane)
+    if (!checked || checked.agent !== CODEX_AGENT || checked.agent_session?.value?.toLowerCase() !== want) continue
+    const screen = await io.screen(checked.pane_id).catch(() => '')
+    if (!codexOpenElsewhere(screen)) return { pane: checked, locked: false }
+    firstLocked ??= checked
   }
   return firstLocked ? { pane: firstLocked, locked: true } : null
 }
@@ -443,7 +437,10 @@ export async function wakeAgy(
   if (ops.codex) {
     const existing = await findRunningCodexPane(ops.herdr, activeSnap, sleeper.session)
     if (existing) {
-      if (existing.locked) return { ok: false, why: 'locked', error: ERRORS.locked }
+      if (existing.locked) {
+        c.log(`existing pane ${existing.pane.pane_id} for ${label} (${kind}) is locked: ${ERRORS.locked}`)
+        return { ok: false, why: 'locked', error: ERRORS.locked }
+      }
       const st = existing.pane.agent_status
       if (st === 'idle' || st === 'done' || st === 'working') {
         c.log(`reusing existing pane ${existing.pane.pane_id} for ${label} (${kind})`)

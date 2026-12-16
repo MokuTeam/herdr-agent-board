@@ -216,14 +216,24 @@ test('the session a codex command line resumes: only `codex resume <id>`, nothin
     ['codex', '--no-daemon'],
     ['codex', 'resume'],
     ['codex', 'resume', '--last'],
+    ['codex', 'resume', '--last', id],
+    ['codex', 'resume', id, '--last'],
+    ['codex', 'resume', 'my-session', id],
     ['codex', 'resume', 'не id'],
+    ['codex', 'exec', 'resume', id],
+    ['codex', 'fork', id],
     ['codex', id],
     ['claude', 'resume', id],
     ['claude', '--resume', id],
     ['cmd.exe', '/c', 'echo', 'codex', 'resume', id],
+    ['cmd.exe', '/c', 'start', 'codex', 'resume', id],
     ['cmd.exe', '/c', 'claude', 'resume', id],
     ['cmd.exe', '/c', `echo hi && codex resume ${id}`],
+    ['pwsh.exe', '-Command', `codex resume ${id}`],
+    ['pwsh.exe', '-NoProfile', '-c', `codex resume ${id}`],
     ['node', '-e', `codex resume ${id}`],
+    ['node', '-pe', `codex resume ${id}`],
+    ['node', '-ep', `codex resume ${id}`],
     ['board', 'resume', id],
     ['board', 'resume', '--agy', id],
     [],
@@ -243,6 +253,16 @@ test('codexOpenElsewhere detects the Codex lock screen without false-matching Re
     '      Close it there and press R to continue here.',
     '   r retry   f fork   ←/esc command center   ctrl+c/q exit   ctrl+t transcript',
   ].join('\n')
+  const lockWrapped = [
+    '  🔒  This conversation is open',
+    '      in another app',
+    '      Close it there and press R to',
+    '      continue here.',
+  ].join('\n')
+  const partialLockOnly = [
+    '  🔒  This conversation is open in another app',
+    '   r retry   f fork   ctrl+c/q exit',
+  ].join('\n')
   const readyWithHistory = [
     '• Found: "This conversation is open in another app" / "Close it there and press R to continue here."',
     '',
@@ -254,6 +274,8 @@ test('codexOpenElsewhere detects the Codex lock screen without false-matching Re
 
   expect(codexOpenElsewhere(lockPlain)).toBe(true)
   expect(codexOpenElsewhere(lockAnsi)).toBe(true)
+  expect(codexOpenElsewhere(lockWrapped)).toBe(true)
+  expect(codexOpenElsewhere(partialLockOnly)).toBe(false)
   expect(codexOpenElsewhere(readyWithHistory)).toBe(false)
   expect(codexOpenElsewhere('› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts')).toBe(false)
 })

@@ -88,12 +88,55 @@ function tokenizeCommandLine(line: string): string[] {
   return out
 }
 
+const CODEX_VALUE_FLAGS = new Set([
+  '-c',
+  '--config',
+  '--enable',
+  '--disable',
+  '--remote',
+  '--remote-auth-token-env',
+  '--env',
+  '-i',
+  '--image',
+  '-m',
+  '--model',
+  '--local-provider',
+  '-p',
+  '--profile',
+  '-s',
+  '--sandbox',
+  '-C',
+  '--cd',
+  '--add-dir',
+  '-a',
+  '--ask-for-approval',
+])
+
 function extractCodexResume(argv: readonly string[]): string | null {
   if (hasChainOp(argv)) return null
-  const at = argv.indexOf('resume')
-  if (at < 1) return null
-  const id = argv.slice(at + 1).find(isCodexSession)
-  return id && isCodexSession(id) ? id.toLowerCase() : null
+  let i = 1
+  for (; i < argv.length; i++) {
+    const arg = argv[i] ?? ''
+    if (arg === '--') return null
+    if (!arg.startsWith('-')) break
+    if (!arg.includes('=') && CODEX_VALUE_FLAGS.has(arg)) i++
+  }
+  if (argv[i] !== 'resume') return null
+  let candidate: string | undefined
+  for (let j = i + 1; j < argv.length; j++) {
+    const arg = argv[j] ?? ''
+    if (arg === '--last') return null
+    if (arg === '--') {
+      candidate ??= argv[j + 1]
+      break
+    }
+    if (arg.startsWith('-')) {
+      if (!arg.includes('=') && CODEX_VALUE_FLAGS.has(arg)) j++
+      continue
+    }
+    candidate ??= arg
+  }
+  return candidate && isCodexSession(candidate) ? candidate.toLowerCase() : null
 }
 
 function extractBoardCodexResume(args: readonly string[]): string | null {
@@ -103,6 +146,7 @@ function extractBoardCodexResume(args: readonly string[]): string | null {
 }
 
 const RUNTIME_EVAL_FLAGS = new Set(['-e', '--eval', '-p', '--print', '-c', '--check'])
+const PWSH_STOP_FLAGS = new Set(['-command', '-c', '-encodedcommand', '-e', '-enc'])
 const PWSH_VALUE_FLAGS = new Set([
   '-executionpolicy',
   '-ep',
@@ -161,7 +205,7 @@ export function resumedCodexSession(argv: readonly string[], depth = 0): string 
     let i = 1
     while (i < argv.length && (argv[i] ?? '').startsWith('-')) {
       const flag = (argv[i] ?? '').split('=')[0]?.toLowerCase() ?? ''
-      if (RUNTIME_EVAL_FLAGS.has(flag)) return null
+      if (RUNTIME_EVAL_FLAGS.has(flag) || /^-[a-z]*[ecp][a-z]*$/i.test(flag)) return null
       i++
     }
     const script = argv[i]
@@ -177,6 +221,7 @@ export function resumedCodexSession(argv: readonly string[], depth = 0): string 
   if (/^(?:pwsh|powershell)(?:\.exe)?$/i.test(program)) {
     for (let i = 1; i < argv.length; i++) {
       const arg = (argv[i] ?? '').toLowerCase()
+      if (PWSH_STOP_FLAGS.has(arg)) return null
       if (arg === '-file' || arg === '-f') {
         const script = argv[i + 1]
         return script && /^codex(?:\.(?:exe|cmd|bat|ps1))?$/i.test(baseOf(script))
@@ -441,14 +486,13 @@ export function codexOpenElsewhere(screen: string): boolean {
     .map(l => l.trim())
     .filter(Boolean)
   if (!lines.length) return false
-  const tail = lines.slice(-6)
+  const tail = lines.slice(-8)
   const footer = lines.slice(-4)
   if (footer.some(l => /\b(?:esc(?:ape)? to interrupt|\? for shortcuts|context left)\b/i.test(l))) return false
-  if (codexInputReady(tail.join('\n'))) return false
-  const text = tail.join('\n')
+  if (codexInputReady(lines.slice(-6).join('\n'))) return false
+  const text = tail.join(' ').replace(/\s+/g, ' ')
   return (
-    /this conversation is open in another app/i.test(text) &&
-    /close it there and press r to continue here|\br\s+(?:to\s+)?retry\b/i.test(text)
+    /this conversation is open in another app/i.test(text) && /close it there and press r to continue here/i.test(text)
   )
 }
 
