@@ -208,7 +208,7 @@ const STARTUP_DIALOG_CACHE_MS = 10_000
 const MAX_WAKING_DIALOG_PROBES = 4
 const startupDialogCache = new Map<
   string,
-  { terminal: string; session: string | null; at: number; title: string | null; resume: number | null }
+  { terminal: string; session: string | null; at: number; title: string | null; resume: number | null | undefined }
 >()
 const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number; invalidated: boolean }>()
 let wakingDialogGen = 0
@@ -223,15 +223,15 @@ async function cachedStartupDialog(
   terminal: string,
   session: string | null,
   now: number,
-): Promise<{ title: string | null; resume: number | null }> {
+): Promise<{ title: string | null; resume: number | null | undefined }> {
   const hit = startupDialogCache.get(pane)
   if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
     return { title: hit.title, resume: hit.resume }
   // Do not start a duplicate read while a background probe for this pane is still in-flight.
-  if (wakingDialogInFlight.has(pane)) return { title: hit?.title ?? null, resume: hit?.resume ?? null }
-  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => '')
+  if (wakingDialogInFlight.has(pane)) return { title: hit?.title ?? null, resume: hit?.resume }
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => null)
   const title = screen ? startupDialogTitle(screen, agent) : null
-  const resume = agent === 'claude' && screen ? resumeQuestion(screen) : null
+  const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
   startupDialogCache.set(pane, { terminal, session, at: now, title, resume })
   return { title, resume }
 }
@@ -249,8 +249,7 @@ export function probeWakingDialogBg(
   terminal: string,
   session: string,
   now: number,
-  read: (pane: string) => Promise<string> = p =>
-    herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000).catch(() => ''),
+  read: (pane: string) => Promise<string> = p => herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000),
 ): string {
   if (!terminal) return ''
   const hit = startupDialogCache.get(pane)
@@ -265,14 +264,20 @@ export function probeWakingDialogBg(
   const gen = ++wakingDialogGen
   const token = { terminal, session, gen, invalidated: false }
   wakingDialogInFlight.set(pane, token)
-  void read(pane)
-    .catch(() => '')
+  const startRead = (): Promise<string | null> => {
+    try {
+      return Promise.resolve(read(pane)).catch(() => null)
+    } catch {
+      return Promise.resolve(null)
+    }
+  }
+  void startRead()
     .then(screen => {
       if (token.invalidated) return
       const cur = wakingDialogInFlight.get(pane)
       if (!cur || cur !== token) return
       const title = screen ? startupDialogTitle(screen, agent) : null
-      const resume = agent === 'claude' && screen ? resumeQuestion(screen) : null
+      const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
       startupDialogCache.set(pane, { terminal, session, at: Date.now(), title, resume })
     })
     .finally(() => {
@@ -851,7 +856,8 @@ export async function collect(
       if (bgTitle) dialogTitles.set(p.pane_id, bgTitle)
       if (p.agent === 'claude') {
         const hit = startupDialogCache.get(p.pane_id)
-        if (hit && hit.terminal === terminal && hit.session === waking.session) startupResume.set(p.pane_id, hit.resume)
+        if (hit && hit.terminal === terminal && hit.session === waking.session && hit.resume !== undefined)
+          startupResume.set(p.pane_id, hit.resume)
       }
     }
   }
@@ -863,7 +869,7 @@ export async function collect(
       const item = probeList[i]
       const res = results[i]
       if (item && res?.title) dialogTitles.set(item.pane, res.title)
-      if (item && res && item.agent === 'claude') startupResume.set(item.pane, res.resume)
+      if (item && res && item.agent === 'claude' && res.resume !== undefined) startupResume.set(item.pane, res.resume)
     }
   }
 

@@ -724,8 +724,13 @@ export async function spawnAgent(
         continue
       }
       if (held === 'blocked') {
+        const after = o.resume
+          ? text
+            ? `send the brief: ${hint(pane, '<brief>')}`
+            : 'the session will resume there'
+          : `${hint(pane, `/rename ${o.name}`)} and send the brief`
         throw new Error(
-          `Claude in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, `/rename ${o.name}`)} and send the brief.`,
+          `Claude in ${pane} waits for the large-session resume dialog. Answer it in that tab, then ${after}.`,
         )
       }
       // Codex: herdr calls it idle while its hooks still run and the input takes nothing yet, and a

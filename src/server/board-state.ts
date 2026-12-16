@@ -390,7 +390,9 @@ export function createBoardState({
 }: Options): BoardState {
   const { cfg, log } = deps
   const observeTeach = teachObserver(deps)
-  const observeResumeLarge = resumeLargeObserver(deps)
+  const observeResumeLarge = resumeLargeObserver(deps, {
+    launchBusy: pane => launches.list().some(l => l.pane === pane && l.state !== 'done' && l.state !== 'failed'),
+  })
   const readCodexLimits = createCodexLimits(deps.codex)
   /** Nodes' cards as this board shows their decisions (#781); as they came without the option. */
   const nodeDecisions = <T extends Item>(list: T[] | undefined): T[] | undefined =>
