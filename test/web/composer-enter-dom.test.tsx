@@ -283,7 +283,24 @@ test('dictation cancel replaces draft discard and keeps the selected text and fi
     }
   }
   Object.defineProperty(dom.window.navigator, 'mediaDevices', { configurable: true, value: media })
-  const fixtures = [dom.window.location, Recorder, class {}, async () => Response.json({ token: 'fixture' })]
+  let probes = 0
+  let nextProbe: 'allow' | 'delay' | 'deny' = 'allow'
+  let delayed: ((r: Response) => void) | undefined
+  const fixtures = [
+    dom.window.location,
+    Recorder,
+    class {},
+    async (url: string, init?: RequestInit) => {
+      if (url !== '/api/local-dictation' || init?.method === 'POST') return Response.json({})
+      probes++
+      if (nextProbe === 'delay')
+        return new Promise<Response>(resolve => {
+          delayed = resolve
+        })
+      if (nextProbe === 'deny') return new Response(null, { status: 403 })
+      return Response.json({ token: `server-${probes}` })
+    },
+  ]
   globals.forEach((key, index) => {
     Object.defineProperty(g, key, {
       configurable: true,
@@ -297,8 +314,10 @@ test('dictation cancel replaces draft discard and keeps the selected text and fi
     const box = dom.window.document.querySelector<HTMLTextAreaElement>('#message')
     if (!box) throw new Error('Missing composer textarea')
     expect(q('#draft-cancel')?.hidden).toBe(false)
-    box.focus()
-    box.setSelectionRange(5, 9)
+    await act(async () => {
+      box.focus()
+      box.setSelectionRange(5, 9)
+    })
     await click(q('.dictation-mic'))
     expect(q('[data-state="permission"]')).toBeTruthy()
     expect(q('#draft-cancel')).toBeNull()
@@ -315,6 +334,18 @@ test('dictation cancel replaces draft discard and keeps the selected text and fi
     expect(q('[data-state="recording"]')).toBeTruthy()
     expect(q('#draft-cancel')).toBeNull()
     await click(q('button[aria-label="Cancel dictation"]'))
+    expect(stopped.count).toBe(2)
+    // A restart changes the local capability. Each click must ask the current process (#1300).
+    expect(probes).toBe(3)
+    nextProbe = 'delay'
+    await click(q('.dictation-mic'))
+    expect(q('[data-state="permission"]')).toBeTruthy()
+    await click(q('button[aria-label="Cancel dictation"]'))
+    await act(async () => delayed?.(Response.json({ token: 'late' })))
+    nextProbe = 'deny'
+    expect(q('[data-state="idle"]')).toBeTruthy()
+    await click(q('.dictation-mic'))
+    expect(q('[data-state="engine"]')).toBeTruthy()
     expect(stopped.count).toBe(2)
     expect([box.value, box.selectionStart, box.selectionEnd]).toEqual(['Keep this draft', 5, 9])
     expect(q('.attachments')?.textContent).toContain('notes.txt')
