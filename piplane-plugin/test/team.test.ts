@@ -236,4 +236,18 @@ describe('the plugin against the real hub', () => {
     await until(() => failing.status().person.state === 'online')
     expect(await failing.sendAsPerson(`${TEAM}/${GENERAL}`, 'still goes')).toMatchObject({ ok: true })
   })
+  test('a session on all conversations hears a team mention and a direct message, and is told where to answer', async () => {
+    const w = await setup({ connected: true, conversation: '*' })
+    await benPosts(w, '@Nicholas agents ping from the team chat')
+    await until(() => w.blocks.length === 1)
+    expect(w.blocks[0]?.text).toContain('conversation "team/general"')
+    await benPosts(w, 'and one just for you', { to: w.saved.value?.members.agents?.pub as string })
+    await until(() => w.blocks.length === 2)
+    expect(w.blocks[1]?.text).toContain('(direct)')
+    expect(w.blocks[1]?.text).toContain(`conversation "${w.benKey.pub}/general"`)
+    // A plain team message is still no trigger for it.
+    await benPosts(w, 'lunch?')
+    await new Promise(r => setTimeout(r, 150))
+    expect(w.blocks).toHaveLength(2)
+  })
 })
