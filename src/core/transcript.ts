@@ -18,6 +18,7 @@ import {
   taskNotice,
 } from './notices.ts'
 import { DEFAULT_PROMPT_FILTERS, type PromptFilter } from './prompt-filters.ts'
+import type { TurnPlace } from './thread-pages.ts'
 import {
   type CallLinks,
   linkOf,
@@ -560,6 +561,14 @@ export function fitThread(turns: ConversationTurn[], budget = THREAD_TEXT_BUDGET
   return turns.map(t => capTurn(t, cap))
 }
 
+/** Where in the lines read a turn came from (ConversationOptions.from). */
+export interface TurnOrigin {
+  /** The index of its line. */
+  line: number
+  /** What tells it from others, for a turn the transcript can hold twice and the thread shows once. */
+  once?: string
+}
+
 export interface ConversationOptions {
   /** A helper's own transcript (adapters/helpers.ts), whose lines are all sidechain lines. */
   sidechain?: boolean
@@ -570,6 +579,10 @@ export interface ConversationOptions {
   compactions?: boolean
   /** Return only user/assistant text turns before applying `limit` (#765). */
   textOnly?: boolean
+  /** Filled with where each turn came from, for a thread read in pages (core/thread-pages.ts). */
+  from?: Map<ConversationTurn, TurnOrigin>
+  /** The calls by their tool_use id, kept by a caller whose later lines may hold a call's result. */
+  calls?: Map<string, ToolTurn>
 }
 
 /** What tells one notice from another: the copy a queued notice leaves when it is sent again matches. */
@@ -615,10 +628,15 @@ function askAnswers(ask: readonly { question: string }[], result: unknown): stri
 export function parseConversation(
   lines: string[],
   limit = 40,
-  { sidechain = false, compactions = false, textOnly = false }: ConversationOptions = {},
+  { sidechain = false, compactions = false, textOnly = false, from, calls }: ConversationOptions = {},
 ): ConversationTurn[] {
   const items: ConversationTurn[] = []
-  const tools = new Map<string, ToolTurn>() // tool_use id -> item
+  let row = -1 // the line being read
+  const add = (turn: ConversationTurn, once?: string) => {
+    items.push(turn)
+    from?.set(turn, { line: row, ...(once && { once }) })
+  }
+  const tools = calls ?? new Map<string, ToolTurn>() // tool_use id -> item
   // Another session's message can be queued into a turn and come again as a line of its own.
   const peers = new Set<string>()
   const pipes = new Map<string, string>() // a sender's message pipe -> its name: a reply goes to the pipe
@@ -628,7 +646,7 @@ export function parseConversation(
     if (peers.has(key)) return
     peers.add(key)
     if (p.pipe && p.from) pipes.set(p.pipe, p.from)
-    items.push({ role: 'peer', ...p, at })
+    add({ role: 'peer', ...p, at }, key)
   }
   // The owner's message through a channel (core/channel-message.ts): queued into a running turn, it
   // comes again as a line of its own; shown once, by its id or else its text right after itself.
@@ -638,7 +656,7 @@ export function parseConversation(
     const prev = items.at(-1)
     if (key ? channels.has(key) : prev?.role === 'user' && prev.via === facts.via && prev.text === text) return
     if (key) channels.add(key)
-    if (text || facts.attached || facts.fileName) items.push({ role: 'user', text, at, ...facts })
+    if (text || facts.attached || facts.fileName) add({ role: 'user', text, at, ...facts }, key)
   }
   // A background task reporting back or a board reminder: a line of its own (core/notices.ts). One
   // can be queued into a running turn and then sent again as a turn of its own: shown once. A
@@ -656,9 +674,10 @@ export function parseConversation(
     shown.add(key)
     const item: NoticeTurn = { role: 'notice', ...n, at }
     keys.set(item, key)
-    items.push(item)
+    add(item, 'id' in n && n.id ? key : undefined)
   }
   for (const line of lines) {
+    row++
     if (
       !line ||
       !(
@@ -720,7 +739,7 @@ export function parseConversation(
       const reminder = boardNotice(text)
       const prev = items.at(-1)
       if (reminder) notice(reminder, when)
-      else if (text && !(prev?.role === 'user' && prev.text === text)) items.push({ role: 'user', text, at: when })
+      else if (text && !(prev?.role === 'user' && prev.text === text)) add({ role: 'user', text, at: when })
       continue
     }
     if (o.type === 'user') {
@@ -766,7 +785,7 @@ export function parseConversation(
       if (n) notice(n, at)
       else if (text) {
         const item: UserTurn = { role: 'user', text, at }
-        items.push(item)
+        add(item)
         const ids = Array.isArray(o.imagePasteIds) ? o.imagePasteIds.filter(n => typeof n === 'number') : []
         lastUser = { prompt: str(o.promptId), ids, item }
       }
@@ -775,7 +794,7 @@ export function parseConversation(
         const b = rec(raw)
         if (!b) continue
         const said = saidIn(o, b)
-        if (said) items.push({ role: 'assistant', text: said, at, ...(str(o.uuid) && { id: str(o.uuid) }) })
+        if (said) add({ role: 'assistant', text: said, at, ...(str(o.uuid) && { id: str(o.uuid) }) })
         else if (b.type === 'tool_use') {
           const name = str(b.name)
           const turn: ToolTurn = {
@@ -798,11 +817,32 @@ export function parseConversation(
           // A reply to the pipe a message came from goes to whoever sent that message.
           if (link?.send?.to.startsWith('uds:')) link.send.name = pipes.get(link.send.to) ?? ''
           tools.set(str(b.id), turn)
-          items.push(turn)
+          add(turn)
         }
       }
     }
   }
   const out = textOnly ? items.filter(i => i.role === 'user' || i.role === 'assistant') : items
   return out.slice(-limit)
+}
+
+/** Consecutive whole lines of a transcript with the offset each begins at. */
+export interface PlacedLines {
+  lines: string[]
+  starts: number[]
+}
+
+/** All the turns of `lines`, with where each is; `digest` shortens what tells two copies of one turn. */
+export function placedTurns(
+  { lines, starts }: PlacedLines,
+  digest: (key: string) => string,
+  opts: ConversationOptions = {},
+): { turns: ConversationTurn[]; places: TurnPlace[] } {
+  const from = new Map<ConversationTurn, TurnOrigin>()
+  const turns = parseConversation(lines, Number.POSITIVE_INFINITY, { ...opts, from })
+  const places = turns.map(turn => {
+    const origin = from.get(turn)
+    return { pos: starts[origin?.line ?? 0] ?? 0, ...(origin?.once && { once: digest(origin.once) }) }
+  })
+  return { turns, places }
 }

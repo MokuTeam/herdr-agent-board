@@ -68,7 +68,7 @@ test("the sheet's data carries the queue of a running Claude only", async () => 
   const detail = await boardOf(box, ['s1', 's2', 's3'])
   const s1 = await detail('s1')
   assert.deepEqual(s1.queued, [{ text: 'also the logs', at: T0 + 10_000 }])
-  // Upstream's order of the detail's keys.
+  // Upstream's order of the detail's keys; then where its older turns are read from.
   assert.deepEqual(Object.keys(s1), [
     'item',
     'conversation',
@@ -78,6 +78,7 @@ test("the sheet's data carries the queue of a running Claude only", async () => 
     'screen',
     'dialog',
     'checkout',
+    'history',
   ])
   assert.deepEqual((await detail('s2')).queued, [])
   assert.deepEqual((await detail('s3')).queued, [])

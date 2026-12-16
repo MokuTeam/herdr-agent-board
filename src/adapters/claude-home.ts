@@ -4,6 +4,7 @@
 // ai-title and the user's last prompt) and the usagebar cache (herdr-usagebar/).
 // Everything the board reads from Claude goes through one ClaudeHome built from a root folder,
 // so several Claude profiles are several homes and nothing else changes.
+import { createHash } from 'node:crypto'
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, type Stats, statSync } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -14,12 +15,14 @@ import { type Limits, parseLimits } from '../core/limits.ts'
 import { isCodeModeTranscriptLine } from '../core/pilot-call.ts'
 import { type QueuedPrompt, type QueueWindow, queuedPrompts } from '../core/queue.ts'
 import { projectFolderName } from '../core/resume.ts'
+import { lineStart, type ThreadHistory, type TurnPlace } from '../core/thread-pages.ts'
 import {
   type ConversationOptions,
   type ConversationTurn,
   fitThread,
   parseConversation,
   parseTranscriptTail,
+  placedTurns,
   saidIn,
   tailComplete,
 } from '../core/transcript.ts'
@@ -70,9 +73,10 @@ export interface ClaudeHome {
   conversation(path: string, limit?: number, opts?: ConversationOptions): ConversationTurn[]
   /**
    * The session's conversation() and its queuedPrompts(), from one read of the transcript;
-   * `opts.compactions`: compactions as lines of their own (#378), for a session auto-compact is in force for.
+   * `opts.compactions`: compactions as lines of their own (#378), for a session auto-compact is in force for;
+   * `opts.places`: with where its turns are, for older pages (adapters/older-turns.ts).
    */
-  sessionThread(path: string, limit?: number, queue?: QueueWindow, opts?: ConversationOptions): SessionThread
+  sessionThread(path: string, limit?: number, queue?: QueueWindow, opts?: ThreadOptions): SessionThread
   searchHistory(cwd: string, query: string | null, excludeSession?: string | null): Promise<HistoryResult>
   recentFolders(limit?: number): Promise<string[]>
   /** The same folders, each with when its project last changed (what puts them newest first). */
@@ -84,6 +88,13 @@ export interface ClaudeHome {
 export interface SessionThread {
   conversation: ConversationTurn[]
   queued: QueuedPrompt[]
+  /** Where the turns are, for reading back from them; only when asked for (`places`). */
+  history?: ThreadHistory
+}
+
+export interface ThreadOptions extends ConversationOptions {
+  /** Says where its turns are too (SessionThread.history). */
+  places?: boolean
 }
 
 /** A folder recent sessions ran in, and when (ms) its project in `projects/` last changed. */
@@ -113,6 +124,11 @@ function asLiveSession(value: unknown): LiveSession | null {
 
 /** The last `bytes` of a file of `size` bytes, from the first whole line on. */
 export function readTail(path: string, size: number, bytes: number): string {
+  return tailAt(path, size, bytes).text
+}
+
+/** readTail's text, and the offset each of its lines begins at when asked for. */
+function tailAt(path: string, size: number, bytes: number, placed = false): { text: string; starts: number[] } {
   const start = Math.max(0, size - bytes)
   const buf = Buffer.alloc(size - start)
   const fd = openSync(path, 'r')
@@ -121,8 +137,15 @@ export function readTail(path: string, size: number, bytes: number): string {
   } finally {
     closeSync(fd)
   }
-  const text = buf.toString('utf8')
-  return start ? text.slice(text.indexOf('\n') + 1) : text
+  const first = start ? buf.indexOf(10) + 1 : 0
+  return { text: buf.toString('utf8', first), starts: placed ? lineStarts(buf, first, start) : [] }
+}
+
+/** The offset in the file each line of `buf` from `first` on begins at, as split('\n') cuts them; `buf` is at `base` there. */
+export function lineStarts(buf: Buffer, first: number, base: number): number[] {
+  const starts = [base + first]
+  for (let i = buf.indexOf(10, first); i >= 0; i = buf.indexOf(10, i + 1)) starts.push(base + i + 1)
+  return starts
 }
 
 /**
@@ -159,32 +182,48 @@ export function readSessionThread(
   path: string,
   limit = 40,
   queue: QueueWindow = {},
-  opts: ConversationOptions = {},
+  opts: ThreadOptions = {},
 ): SessionThread {
-  const { items, text } = readThread(path, limit, opts)
-  return { conversation: items, queued: queuedPrompts(text, queue) }
+  const { items, text, history } = readThread(path, limit, opts)
+  return { conversation: items, queued: queuedPrompts(text, queue), ...(history && { history }) }
 }
 
 /** The last `limit` turns of a transcript (within the thread's budget, fitThread), and the end of it they were read from. */
 function readThread(
   path: string,
   limit: number,
-  opts: ConversationOptions = {},
-): { items: ConversationTurn[]; text: string } {
+  { places: placed = false, ...opts }: ThreadOptions = {},
+): { items: ConversationTurn[]; text: string; history?: ThreadHistory } {
   const st = path && statSync(path, { throwIfNoEntry: false })
   if (!st) return { items: [], text: '' }
   // Screenshots and big tool results can fill megabytes: read further back when the window held few turns.
   let items: ConversationTurn[] = []
+  let places: TurnPlace[] = []
   let text = ''
+  let starts: number[] = []
   const need = opts.textOnly ? limit : limit / 3
   for (const bytes of [2 << 20, 8 << 20]) {
-    text = readTail(path, st.size, bytes)
-    items = parseConversation(text.split('\n'), Number.POSITIVE_INFINITY, opts)
+    ;({ text, starts } = tailAt(path, st.size, bytes, placed))
+    const lines = text.split('\n')
+    if (placed) ({ turns: items, places } = placedTurns({ lines, starts }, onceKey, opts))
+    else items = parseConversation(lines, Number.POSITIVE_INFINITY, opts)
     const count = opts.textOnly ? items.length : items.filter(i => i.role !== 'tool').length
     if (count >= need || bytes >= st.size) break
   }
-  return { items: fitThread(items.slice(-limit)), text }
+  if (!placed) return { items: fitThread(items.slice(-limit)), text }
+  // A window that says where it is begins with a whole line's turns, so what is read back joins it.
+  const cut = lineStart(places, Math.max(0, items.length - limit))
+  const begin = starts[0] ?? 0
+  const before = cut > 0 ? (places[cut]?.pos ?? begin) : begin
+  const history = { file: transcriptId(path, st), places: places.slice(cut), before: before > 0 ? before : null }
+  return { items: fitThread(items.slice(cut)), text, history }
 }
+
+/** Which transcript an offset is of, without saying its path: another one once its file moved or was written anew. */
+export const transcriptId = (path: string, st: Pick<Stats, 'ino'>): string => onceKey(`${st.ino}\n${path}`)
+
+/** A short name for a long key (TurnPlace.once). */
+export const onceKey = (key: string): string => createHash('sha256').update(key).digest('hex').slice(0, 12)
 
 /** The folder a Claude session started in, from its transcript (its first "cwd"); null when it cannot be read. */
 export async function cwdOf(file: string): Promise<string | null> {

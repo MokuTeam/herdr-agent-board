@@ -393,7 +393,8 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   [Answering from the board](#answering-from-the-board)), the conversation (tool calls folded;
   a background command, agent, monitor or MCP task reporting back and a board reminder are a
   quiet line of their own, not your message: an agent's report opens from it, a command's
-  "Output" opens its output file), a message box under a row of actions (as many as the panel's
+  "Output" opens its output file; a Claude session's older messages load as you scroll up, back to
+  its start), a message box under a row of actions (as many as the panel's
   width holds, the most used first, the rest under "⋯"): "Go to herdr" (focuses the pane and
   brings the terminal window up), "Put to sleep" (through wake, idle sessions only; also
   the moon on a card), "Wake" for sleeping sessions, "Restart" (also in a card's menu) for one

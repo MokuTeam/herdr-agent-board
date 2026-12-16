@@ -4,7 +4,7 @@
 // copy and for its file chips, but out of the Tab order: the keyboard reaches "Show all" first. A
 // message the thread's budget cut says so under it (core/transcript.ts fitThread). `plain` keeps
 // the text as it came, for an answer to a question form (#187).
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useThreadsContext } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { markdown } from '../../models/markdown.ts'
@@ -59,6 +59,11 @@ export function MessageText({
     watch.observe(el)
     return () => watch.disconnect()
   }, [text, screen])
+  // Drawn again with every step of its session, a conversation read far back in hundreds: marked up once.
+  const html = useMemo(
+    () => (plain ? '' : decorate ? decorate(markdown(text)) : markdown(text)),
+    [plain, text, decorate],
+  )
   const folded = long && !open
   useLayoutEffect(() => {
     const el = body.current
@@ -85,7 +90,7 @@ export function MessageText({
         <span {...box}>{text}</span>
       ) : (
         // biome-ignore lint/security/noDangerouslySetInnerHtml: markdown() escapes every piece of text itself and makes only known tags
-        <div {...box} dangerouslySetInnerHTML={{ __html: decorate ? decorate(markdown(text)) : markdown(text) }} />
+        <div {...box} dangerouslySetInnerHTML={{ __html: html }} />
       )}
       {cut && <p className="msg-cut">{t('thread.cut')}</p>}
       {long && (

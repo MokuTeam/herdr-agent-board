@@ -2,6 +2,7 @@
 // services/answer.ts, its card). A session that is gone is a 404 whatever is asked of it, before
 // any guard; what else no route here answers goes on to the page's files and the 405 (main's chain).
 import { randomUUID } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import {
   callEndIdentity,
   callStartIdentity,
@@ -11,11 +12,13 @@ import {
   reportIdentity,
 } from '../../adapters/call-receipts.ts'
 import { type CardPatch, readCard, writeCard } from '../../adapters/cards.ts'
+import { type SessionThread, transcriptId } from '../../adapters/claude-home.ts'
 import { windowsChildTranscript } from '../../adapters/claude-windows-transcript.ts'
 import { checkoutChanges, isCheckout } from '../../adapters/git.ts'
 import { helpersOf } from '../../adapters/helpers.ts'
 import { herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { readOlderTurns } from '../../adapters/older-turns.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
 import { paneHolder } from '../../adapters/pane-guard.ts'
@@ -47,6 +50,7 @@ import { picturesBack, type SentPictures } from '../../core/sent-pictures.ts'
 import { giveUpHow } from '../../core/session-switch.ts'
 import { MOVING_REFUSED } from '../../core/switch-block.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
+import { askedPage } from '../../core/thread-pages.ts'
 import type { ConversationTurn } from '../../core/transcript.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
@@ -150,25 +154,48 @@ function tailLimit(params?: URLSearchParams): number | undefined {
   return Number.isSafeInteger(n) && n >= 1 ? Math.min(n, MAX_TAIL_TURNS) : undefined
 }
 
+/** A session's transcript: the one its card knows, else on a node its Windows child's. */
+async function transcriptOf(deps: Deps, item: Item): Promise<string | null> {
+  if (item.transcript != null || !nodeConfig(deps.cfg.node)) return item.transcript ?? null
+  return windowsChildTranscript(item, () => {
+    const profiles = deps.profiles()
+    return deps.homes.liveSessions([profiles.inheritedDir, ...profiles.list.map(profile => profile.dir)])
+  })
+}
+
+/** Whether a session's conversation is a Claude transcript. */
+const isClaudeItem = (item: Item): boolean => !isAgyItem(item) && !isCodexItem(item) && !isPiItem(item)
+
+/**
+ * The page of a Claude session's conversation before a place in it (core/thread-pages.ts), its turns
+ * as the detail shows them. Asked only with what that session's detail or an earlier page said: the
+ * transcript is the session's own, and another one there by now (or no such place in it) is a 409
+ * `cursor`, for the page to start over from the detail.
+ */
+async function older(app: SessionApp, item: Item, at: ReturnType<typeof askedPage>): Promise<Response> {
+  if (!at || at === 'bad') return json(400, { error: 'cursor' })
+  const transcript = isClaudeItem(item) ? await transcriptOf(app.deps, item) : null
+  const st = transcript ? await stat(transcript).catch(() => null) : null
+  if (!transcript || !st || at.before > st.size || at.file !== transcriptId(transcript, st))
+    return json(409, { error: 'cursor' })
+  const page = await readOlderTurns(transcript, at.before, { compactions: !!item.compact })
+  const back = item.session ? picturesBackFor(item.session) : null
+  const turns = back ? page.conversation.map(m => (m.role === 'user' ? back(m) : m)) : page.conversation
+  return json(200, { ...page, conversation: withSessions(app.items(), turns) })
+}
+
 async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const { deps } = app
-  const { transcript: savedTranscript, claudeRoot, alive, since, paneStartedAt: _p, pipe, apiError, ...shown } = item
-  const transcript =
-    savedTranscript ??
-    (nodeConfig(deps.cfg.node)
-      ? await windowsChildTranscript(item, () => {
-          const profiles = deps.profiles()
-          return deps.homes.liveSessions([profiles.inheritedDir, ...profiles.list.map(profile => profile.dir)])
-        })
-      : null)
+  const { transcript: _t, claudeRoot, alive, since, paneStartedAt: _p, pipe, apiError, ...shown } = item
+  const transcript = await transcriptOf(deps, item)
   const tail = tailLimit(params)
   const limit = tail ?? 60
   const textOnly = tail !== undefined
   const textOpts = textOnly ? { textOnly: true } : undefined
   // queued: the user's messages Claude has not taken in yet (queueWindow).
   // A pi session's turns are in its session file, its key.
-  const claude = !isAgyItem(item) && !isCodexItem(item) && !isPiItem(item)
-  const read = isAgyItem(item)
+  const claude = isClaudeItem(item)
+  const read: SessionThread = isAgyItem(item)
     ? deps.agy.sessionThread(item.session ?? '', limit, textOpts)
     : isCodexItem(item)
       ? deps.codex.sessionThread(item.session ?? '', limit, textOpts)
@@ -176,7 +203,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
         ? deps.pi.sessionThread(item.session ?? '', limit, textOpts)
         : deps.claude.sessionThread(transcript ?? '', limit, queueWindow(deps, item), {
             compactions: !!item.compact,
-            ...(textOnly && { textOnly: true }),
+            ...(textOnly ? { textOnly: true } : { places: true }),
           })
   const thread = claude && item.session ? withPicturesBack(read, item.session) : read
   const conversation = withSessions(app.items(), thread.conversation)
@@ -230,6 +257,8 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
     checkout,
     ...(spend ? { spend } : {}),
     ...(browserLog?.length ? { browserLog } : {}),
+    // Where its turns are, for the page to read back from them (core/thread-pages.ts).
+    ...(thread.history && { history: thread.history }),
   }
 }
 
@@ -901,7 +930,11 @@ export function sessionRoutes(app: SessionApp): Route[] {
     {
       method: 'GET',
       path: /^\/api\/session\/([^/]+)$/,
-      handle: withItem(async (item, _req, ctx) => json(200, await detail(app, item, ctx.url.searchParams))),
+      // With `?before=`: an older page of its conversation instead.
+      handle: withItem(async (item, _req, ctx) => {
+        const at = askedPage(ctx.url.searchParams)
+        return at ? older(app, item, at) : json(200, await detail(app, item, ctx.url.searchParams))
+      }),
     },
     helperRoute(app),
     // Answering a dialog presses keys in a session, and so do Stop and Send now (#330), an archive

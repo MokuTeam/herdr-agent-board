@@ -17,9 +17,11 @@ import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { QueuedPrompt } from '../../../src/core/queue.ts'
 import type { SlashCommand } from '../../../src/core/slash-commands.ts'
 import type { CardSpend, ChainSpendCover, SpendCounts } from '../../../src/core/spend.ts'
+import type { OlderPage } from '../../../src/core/thread-pages.ts'
 import type { ConversationTurn } from '../../../src/core/transcript.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { offlineAnswer } from '../models/devices.ts'
+import { hasPlaces } from '../models/thread-history.ts'
 
 export type { BoardCategory, BoardLimits, BoardPayload, BoardProfile, Swatch } from '../../../src/core/payload.ts'
 
@@ -38,6 +40,11 @@ export interface SessionDetail {
   item: Item
   /** Its latest turns, oldest first. */
   conversation: ConversationTurn[]
+  /**
+   * Where its turns are in the transcript (src/core/thread-pages.ts ThreadHistory), for a session
+   * whose older turns can be read; checked where it is used (models/thread-history.ts).
+   */
+  history?: unknown
   /** The user's messages Claude has not taken in yet, oldest first (only while its Claude runs). */
   queued?: QueuedPrompt[]
   /** The terminal's screen while a dialog holds the session. */
@@ -206,6 +213,18 @@ function session(key: string, signal: AbortSignal): Promise<SessionDetail> {
   return get(`/api/session/${encodeURIComponent(key)}`, isSessionDetail, { signal, cache: 'no-store' })
 }
 
+const isOlderPage: Guard<OlderPage> = (value): value is OlderPage & Reply =>
+  isReply(value) &&
+  Array.isArray(value.conversation) &&
+  value.conversation.every(isTurn) &&
+  hasPlaces(value, value.conversation.length)
+
+/** The page of a session's conversation before `before`, an offset in the transcript `file` (its detail's `history`). */
+function older(key: string, at: { before: number; file: string }, signal: AbortSignal): Promise<OlderPage> {
+  const query = new URLSearchParams({ before: String(at.before), file: at.file })
+  return get(`/api/session/${encodeURIComponent(key)}?${query}`, isOlderPage, { signal, cache: 'no-store' })
+}
+
 /** The model and effort the session's screen says now (GET /api/session/<key>/meter). */
 export interface SessionMeterInfo {
   effort: string
@@ -272,6 +291,7 @@ export function pageLog(text: string): void {
 export const api = {
   board,
   get,
+  older,
   post,
   session,
   sessionCommands,

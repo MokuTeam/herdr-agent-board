@@ -29,6 +29,7 @@ import { usePhoneKeyboard } from '../../hooks/usePhoneKeyboard.ts'
 import { useSessionActions } from '../../hooks/useSessionActions.ts'
 import { type DetailSnapshot, useSessionDetail } from '../../hooks/useSessionDetail.ts'
 import { useSheetDensity } from '../../hooks/useSheetDensity.ts'
+import { useThreadHistory } from '../../hooks/useThreadHistory.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { browserButton } from '../../models/browser.ts'
 import { asksInBrowser, inTurn } from '../../models/card.ts'
@@ -67,7 +68,7 @@ import { BrowserFold } from './BrowserFold.tsx'
 import { Composer, type SessionButtons } from './Composer.tsx'
 import type { ScheduleActions } from './ScheduleRow.tsx'
 import { SheetHead } from './SheetHead.tsx'
-import { Thread, Waiting } from './Thread.tsx'
+import { Thread, type ThreadProps, Waiting } from './Thread.tsx'
 import type { ThreadLinks } from './ThreadLinks.tsx'
 
 /** What later tasks hand the sheet. */
@@ -185,6 +186,8 @@ export function Sheet(slots: SheetSlots) {
   const [propertiesOpen, setPropertiesOpen] = useState(false)
   const [browserOpen, setBrowserOpen] = useBrowserFold(ui, itemOf(open)?.desktop?.control === 'owner')
   const [scroll] = useState(() => new ConversationScroll())
+  // The conversation further back than the detail's window, as far as the reader went up in it.
+  const back = useThreadHistory(detail.value, ui, body, scroll)
   // Where the conversation and the message box are beside the browser full size; null: here.
   const [chatHost, setChatHost] = useState<HTMLElement | null>(null)
   // Moved there or back, the conversation (a new box) starts at its foot again.
@@ -242,7 +245,7 @@ export function Sheet(slots: SheetSlots) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are when to look, not what it reads
   useLayoutEffect(() => {
     if (body.current && drawn) upgradeFiles?.(body.current, cwd, shown.key)
-  }, [detail.value.data, drawn, shown.key, cwd, t, upgradeFiles, chatHost])
+  }, [detail.value.data, back.thread, drawn, shown.key, cwd, t, upgradeFiles, chatHost])
   const form = shown.item ? question?.(shown.item, detail.value.data) : null
   const hasForm = form !== null && form !== undefined && form !== false
   // Once its paths are chips: a conversation drawn anew (what upstream's renderSheetBody draws it
@@ -250,6 +253,7 @@ export function Sheet(slots: SheetSlots) {
   useLayoutEffect(() =>
     scroll.rendered(body.current, [
       detail.value,
+      back.thread,
       shown.key,
       ui.opened,
       t,
@@ -316,10 +320,24 @@ export function Sheet(slots: SheetSlots) {
         open={open}
         item={shown.item}
         detail={detail.value}
+        thread={
+          back.thread
+            ? {
+                conversation: back.thread.turns,
+                placeOf: back.thread.placeOf,
+                older: { ...back.older, onRetry: back.retry },
+              }
+            : undefined
+        }
         form={form}
         composer={composer}
         bodyRef={body}
-        onBodyScroll={() => body.current && scroll.scrolled(body.current)}
+        onBodyScroll={() => {
+          const box = body.current
+          if (!box) return
+          scroll.scrolled(box)
+          back.scrolled(box)
+        }}
         onRetry={() => open && detail.load(open)}
         onDismiss={at(actions.dismissAsk)}
         buttons={buttons}
@@ -344,11 +362,15 @@ export interface SheetLinks {
   onPin?(turn: AssistantTurn, el: HTMLElement): void
 }
 
+type ShownThread = Pick<ThreadProps, 'conversation' | 'placeOf' | 'older'>
+
 export interface SheetViewProps {
   /** The open session; null once the sheet closed (it keeps showing `item`). */
   open: string | null
   item: Item | null
   detail: DetailSnapshot
+  /** The conversation as far back as it was read (hooks/useThreadHistory.ts), in place of the detail's window. */
+  thread?: ShownThread | undefined
   /** The form the session waits on, in place of what it asks (SheetSlots.question). */
   form?: ReactNode
   composer: ComposerControls
@@ -462,6 +484,7 @@ export function SheetView(props: SheetViewProps) {
             <div className="thread">
               <Conversation
                 detail={detail}
+                thread={props.thread}
                 item={item}
                 links={props.links}
                 composer={composer}
@@ -558,6 +581,7 @@ function Screen({ screen, form, asking }: { screen: string; form: boolean; askin
 
 interface ConversationProps {
   detail: DetailSnapshot
+  thread?: ShownThread | undefined
   item: Item
   links?: SheetLinks | undefined
   /** The board's own messages at the thread's foot. */
@@ -566,11 +590,11 @@ interface ConversationProps {
   onResize?: (() => void) | undefined
 }
 
-function Conversation({ detail, item, links, composer, onResize }: ConversationProps) {
+function Conversation({ detail, thread: read, item, links, composer, onResize }: ConversationProps) {
   const t = useT()
   const { data } = useBoardContext()
   const actions = useSessionActions()
-  const conversation = detail.data?.conversation
+  const conversation = read?.conversation ?? detail.data?.conversation
   // The foot: the session's queue, then the board's own messages on their way or not sent.
   const queued = detail.data?.queued ?? []
   // What left the queue settles into the conversation (models/settle.ts); a detail not read yet says nothing.
@@ -607,7 +631,7 @@ function Conversation({ detail, item, links, composer, onResize }: ConversationP
   }
   return (
     <>
-      <Thread conversation={conversation} item={item} links={thread} />
+      <Thread conversation={conversation} placeOf={read?.placeOf} older={read?.older} item={item} links={thread} />
       {foot}
     </>
   )

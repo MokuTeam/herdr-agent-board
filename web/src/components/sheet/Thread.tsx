@@ -21,6 +21,7 @@ import { takeSettling } from '../../models/settle.ts'
 import { clockText } from '../../models/sheet.ts'
 import { reducedMotion } from '../../models/spring.ts'
 import { type AskTurn, askState, type ThreadPart, threadParts, uploadThumbs } from '../../models/thread.ts'
+import type { ThreadGap } from '../../models/thread-history.ts'
 import { pinnedCount } from '../../models/todos.ts'
 import { classNames } from '../class-names.ts'
 import {
@@ -48,7 +49,12 @@ import {
 } from './ThreadLinks.tsx'
 
 export interface ThreadProps {
-  conversation: readonly ConversationTurn[]
+  /** With the gaps of one read back in pages (models/thread-history.ts). */
+  conversation: readonly (ConversationTurn | ThreadGap)[]
+  /** Where each turn is in the transcript, when known: what is drawn is told by it, as turns come in above. */
+  placeOf?: ReadonlyMap<ConversationTurn, number> | undefined
+  /** The page on its way or not come, and Retry. */
+  older?: OlderProps | undefined
   item: Partial<Pick<Item, 'column' | 'status'>> & ThreadItem
   /** The session's helpers and the board, for the lines that work with others. */
   links?: ThreadLinks | undefined
@@ -56,18 +62,73 @@ export interface ThreadProps {
   helper?: ThreadHelper
 }
 
-export function Thread({ conversation, item, links = NO_LINKS, helper = null }: ThreadProps) {
+export interface OlderProps {
+  /** The gaps being read and not come, by their offset. */
+  loading: number | null
+  failed: number | null
+  onRetry(before: number): void
+}
+
+export function Thread({ conversation, placeOf, older, item, links = NO_LINKS, helper = null }: ThreadProps) {
   const t = useT()
+  const runs = useRef(new Map<number, string>())
   const parts = threadParts(conversation, item, t, { helper })
   const used = new Set<string>()
   const sameTime = sameTimeOrdinals(parts)
   return parts.map((part, n) => {
     // A task can report twice at one time under one id: the second keeps its own key.
-    const wanted = keyOf(part, n, sameTime[n] ?? 0)
+    const wanted = (placeOf && placeKey(part, placeOf, runs.current)) || keyOf(part, n, sameTime[n] ?? 0)
     const key = used.has(wanted) ? `${wanted}-${n}` : wanted
     used.add(key)
+    if (part.kind === 'gap') return <OlderLine key={key} before={part.before} older={older} />
     return <ThreadTurn key={key} part={part} item={item} links={links} helper={helper} />
   })
+}
+
+/**
+ * The key of what keyOf tells by its order, by its place in the transcript instead: older turns come
+ * in above it. A run of calls grows at both ends, so it goes by the name any of its calls had
+ * (`runs`, by their places). Null for what has a key of its own.
+ */
+function placeKey(
+  part: ThreadPart,
+  placeOf: ReadonlyMap<ConversationTurn, number>,
+  runs: Map<number, string>,
+): string | null {
+  if (part.kind === 'gap') return `gap-${part.before}`
+  if (part.kind === 'tools') {
+    const places = part.calls.flatMap(call => placeOf.get(call) ?? [])
+    if (!places.length) return null
+    const name = places.map(p => runs.get(p)).find(Boolean) ?? `tools-at-${places[0]}`
+    for (const p of places) runs.set(p, name)
+    return name
+  }
+  const own = part.kind === 'ask' || (part.kind === 'notice' && !noticeId(part.turn)) || !part.turn.at
+  const place = own ? placeOf.get(part.turn) : undefined
+  return place === undefined ? null : `${part.kind}-at-${place}`
+}
+
+/** Turns not read yet: an empty line until their page is on its way, then that it is, or that it did not come. */
+function OlderLine({ before, older }: { before: number; older?: OlderProps | undefined }) {
+  const t = useT()
+  return (
+    <div className="thread-older" data-older={before} role="status">
+      {older?.loading === before && (
+        <>
+          <SpinGlyph />
+          {t('thread.older.loading')}
+        </>
+      )}
+      {older?.failed === before && (
+        <>
+          {t('thread.older.failed')}
+          <button type="button" onClick={() => older.onRetry(before)}>
+            {t('detail.retry')}
+          </button>
+        </>
+      )}
+    </div>
+  )
 }
 
 /**
@@ -107,7 +168,7 @@ const noticeId = (m: NoticeTurn): string | null =>
   !isReminder(m) && m.detail ? `notice-${isTask(m) ? m.id : undefined}-${m.at}` : null
 
 interface TurnProps {
-  part: ThreadPart
+  part: Exclude<ThreadPart, { kind: 'gap' }>
   item: ThreadItem
   links: ThreadLinks
   helper: ThreadHelper

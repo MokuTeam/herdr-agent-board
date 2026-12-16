@@ -28,6 +28,11 @@ export class ConversationScroll {
     this.stick = true
   }
 
+  /** The reader is at the bottom, where new messages are followed. */
+  get atFoot(): boolean {
+    return this.stick
+  }
+
   /** The reader scrolled: near the bottom it stays there. */
   scrolled(box: ScrollBox): void {
     this.stick = box.scrollHeight - box.scrollTop - box.clientHeight < NEAR

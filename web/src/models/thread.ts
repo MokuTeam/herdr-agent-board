@@ -13,6 +13,7 @@ import type {
   UserTurn,
 } from '../../../src/core/transcript.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
+import type { ThreadGap } from './thread-history.ts'
 
 export type AskTurn = ToolTurn & { ask: NonNullable<ToolTurn['ask']> }
 
@@ -28,6 +29,8 @@ export type ThreadPart =
   | { kind: 'link'; turn: ToolTurn }
   /** Another session's or a teammate's message; in a helper's conversation, what its session asked. */
   | { kind: 'peer'; turn: PeerTurn | UserTurn }
+  /** Turns not read yet, which end at `before`: they load as the reader comes near. */
+  | { kind: 'gap'; before: number }
 
 const isAsk = (turn: ToolTurn): turn is AskTurn => !!turn.ask
 const isLink = (turn: ToolTurn): boolean => !!(turn.helper || turn.workflow || turn.send || turn.spawn)
@@ -39,7 +42,7 @@ export interface ThreadContext {
 
 /** The conversation in the order it went (web/app.js thread). */
 export function threadParts(
-  conversation: readonly ConversationTurn[],
+  conversation: readonly (ConversationTurn | ThreadGap)[],
   it: Partial<Pick<Item, 'column' | 'status'>>,
   t: Translator,
   ctx: ThreadContext = {},
@@ -68,7 +71,8 @@ export function threadParts(
       continue
     }
     flush()
-    if (turn.role === 'notice') parts.push({ kind: 'notice', turn })
+    if (turn.role === 'gap') parts.push({ kind: 'gap', before: turn.before })
+    else if (turn.role === 'notice') parts.push({ kind: 'notice', turn })
     else if (turn.role === 'peer' || (ctx.helper && turn.role === 'user')) parts.push({ kind: 'peer', turn })
     else parts.push({ kind: 'message', turn })
   }
