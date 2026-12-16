@@ -647,12 +647,15 @@ export function launchRunner({
   /** Wait until the launch's agent waits for input; what herdr then says of it. */
   async function untilReady(l: Launch, limit: number): Promise<HerdrAgent | null> {
     let deadline = Date.now() + limit
+    let idleAgent: HerdrAgent | null = null
     const large = resumeOf(l)
     while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
+      idleAgent = null
       const agent = await agentNow(l)
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
       if (typeof held === 'number') deadline = Math.max(deadline, held)
+      else if (held === 'waiting') idleAgent = agent
       else if (held === 'blocked') {
         if (l.state !== 'waiting') {
           l.state = 'waiting'
@@ -674,6 +677,7 @@ export function launchRunner({
         return agent
       }
     }
+    if (!stopped(l) && idleAgent) return idleAgent
     throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
   }
 
@@ -768,13 +772,19 @@ export function launchRunner({
       if (!a.ok) deps.log(`launch ${l.name}: --trust: ${a.error}`)
     }
     const deadline = Date.now() + 30 * 60_000
+    let idleAgent: HerdrAgent | null = null
     const large = resumeOf(l)
     while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
+      idleAgent = null
       const agent = await agentNow(l)
       // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
       if (typeof held === 'number') continue
+      if (held === 'waiting') {
+        idleAgent = agent
+        continue
+      }
       if (held === 'blocked') {
         if (l.state === 'trust') {
           l.state = 'waiting'
@@ -792,6 +802,10 @@ export function launchRunner({
         l.state = 'waiting'
         step(l, 'dialog')
       }
+    }
+    if (!stopped(l) && idleAgent) {
+      l.state = 'starting'
+      return idleAgent
     }
     throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
   }

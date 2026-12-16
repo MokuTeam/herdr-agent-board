@@ -21,7 +21,7 @@ const STATE = {
   'agent list': { result: { agents: [{ name: 'acme-invoices', pane_id: 'wB:p1' }, { pane_id: 'wA:p9' }] } },
   'agent rename': { result: null },
   'agent prompt': { result: null },
-  'pane read': { text: 'Session renamed to: Acme invoices' },
+  'pane read': { text: `Session renamed to: Acme invoices\n${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}` },
   'pane send-keys': { result: null },
 }
 const PACED = { BOARD_TEST_PACE: '0.02' }

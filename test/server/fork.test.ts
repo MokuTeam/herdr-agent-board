@@ -77,7 +77,7 @@ function herdrWith(box: Sandbox, dir: string, kind = 'claude'): void {
     'agent list': { result: { agents: [] } },
     'agent rename': { result: null },
     'agent prompt': { result: null },
-    'pane read': { text: 'Session renamed to: Probe card · fork' },
+    'pane read': { text: `Session renamed to: Probe card · fork\n${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}` },
   })
 }
 

@@ -195,7 +195,6 @@ export function resumeLargeObserver(deps: Pick<Deps, 'cfg'>, overrides: Partial<
         if (resumeQuestion(screen) === null) {
           if (
             inputDraft(screen) !== null ||
-            pane.agent_session?.value ||
             st.probes >= st.maxProbes ||
             ports.now() - st.startedAt >= STARTUP_WINDOW_MS
           ) {
@@ -216,7 +215,12 @@ export function resumeLargeObserver(deps: Pick<Deps, 'cfg'>, overrides: Partial<
       }
       await answerOnce(pane, st, item)
     } catch {
-      if (states.get(pane.pane_id) === st && !confirming && !readyToAnswer && st.probes >= st.maxProbes)
+      if (
+        states.get(pane.pane_id) === st &&
+        !confirming &&
+        !readyToAnswer &&
+        (st.probes >= st.maxProbes || ports.now() - st.startedAt >= STARTUP_WINDOW_MS)
+      )
         st.phase = 'settled'
     } finally {
       st.inFlight = false

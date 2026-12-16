@@ -26,6 +26,7 @@ import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 // spawn-agent end to end against the sandbox's fake herdr.
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
+const EMPTY_INPUT = `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}`
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const STATE = {
   'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
@@ -35,7 +36,7 @@ const STATE = {
   'agent list': { result: { agents: [{ name: 'acme-invoices', pane_id: 'wB:p1' }, { pane_id: 'wA:p9' }] } },
   'agent rename': { result: null },
   'agent prompt': { result: null },
-  'pane read': { text: 'Session renamed to: Acme invoices' },
+  'pane read': { text: `Session renamed to: Acme invoices\n${EMPTY_INPUT}` },
   'pane send-keys': { result: null },
 }
 
@@ -961,6 +962,27 @@ test('spawn-agent --resume answers the large-session question by wake.resumeLarg
   assert.equal(idle.code, 0, idle.stderr)
   assert.deepEqual(idle.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
   assert.match(wakeLogOf(idle.box), /answered the large-session resume question in BigIdle \(wA:p9\): summary/)
+
+  const idleLate = await (async () => {
+    const box = await sandbox()
+    box.state({
+      ...STATE,
+      'pane get': { seq: [at('idle'), at('idle'), at('idle'), at('working'), at('idle')] },
+      'pane read': {
+        seq: [{ text: '' }, { text: '' }, { text: resumeScreen() }],
+        until: ['pane send-keys'],
+        // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+        then: { text: '' },
+      },
+    })
+    boardConfig(box, {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const r = await runSpawn(box, ['--name', 'BigLate', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+    return { ...r, box, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
+  })()
+  assert.equal(idleLate.code, 0, idleLate.stderr)
+  assert.deepEqual(idleLate.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(wakeLogOf(idleLate.box), /answered the large-session resume question in BigLate \(wA:p9\): summary/)
 
   const ask = await start('ask')
   assert.equal(ask.code, 1)
