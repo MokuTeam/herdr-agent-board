@@ -121,6 +121,7 @@ export interface Launch extends LaunchRequest {
   worktreeMade: boolean
   dismissed: boolean
   closed: boolean
+  abort: AbortController
   trusting: boolean
 }
 
@@ -161,6 +162,7 @@ export function newLaunch(
     worktreeMade: false,
     dismissed: false,
     closed: false,
+    abort: new AbortController(),
     trusting: false,
   }
 }
@@ -207,6 +209,9 @@ function paneOf(l: Launch): string {
   if (!l.pane) throw new LaunchError(t('launch.err.paneGone'), 'other')
   return l.pane
 }
+
+const aborted = (l: Launch): boolean => l.closed || l.abort.signal.aborted
+const stopped = (l: Launch): boolean => l.dismissed || aborted(l)
 
 /** The steps past its agent's start: the launch lets go of its turn of the start gate (#1207). */
 const UP: ReadonlySet<LaunchStep> = new Set<LaunchStep>(['dialog', 'trust', 'rename', 'message'])
@@ -279,7 +284,7 @@ export function launchRunner({
       },
       // A card dismissed while it waits starts nothing; one that stays waits as long as anyone may,
       // its card saying why, not the few seconds a wake asked for over the network has.
-      cancelled: () => l.dismissed || l.closed,
+      cancelled: () => stopped(l),
       waitSec: START_WAIT_MAX_SEC,
     })
     delete l.turn
@@ -295,6 +300,7 @@ export function launchRunner({
   }
 
   async function runLaunchNow(l: Launch): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const node = nodeConfig(deps.cfg.node)
     const policy = node?.folders === 'strict' ? projectFolders(node) : null
     if (policy) {
@@ -319,6 +325,7 @@ export function launchRunner({
     const linked = deps.cfg.launch?.linkedWorkspaces === true
     l.ticketNames = linked
     if (l.worktree) await makeWorktree(l, l.worktree.branch, linked, policy)
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.newWorkspace) {
       step(l, 'workspace')
       const git = linked ? await gitInfo(l.cwd) : null
@@ -353,7 +360,9 @@ export function launchRunner({
       ...(l.agyFork && { agyFork: l.agyFork }),
       codex: l.agent === CODEX_AGENT,
     })
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const r = await launcher.start(l, events(l))
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.codexFork) {
       if (r.failure) throw r.failure
       await finishCodexFork(l)
@@ -430,9 +439,9 @@ export function launchRunner({
     l.state = 'waiting'
     step(l, 'agent')
     for (;;) {
-      if (l.dismissed || l.closed) throw new LaunchError(t('launch.err.dismissed'), 'other')
+      if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
       const agent = await agentNow(l)
-      if (l.dismissed || l.closed) throw new LaunchError(t('launch.err.dismissed'), 'other')
+      if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
       if (agent?.kind && (agent.kind !== 'codex' || agent.session?.toLowerCase() === l.fork?.toLowerCase()))
         throw new LaunchError(t('fork.err.identity'), 'other')
       if (agent?.kind === 'codex' && agent.session && isCodexSession(agent.session)) {
@@ -559,8 +568,8 @@ export function launchRunner({
     const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
     // Once a chooser is confirmed, an unavailable read (!screen) is NOT an answer.
     while (!screen || codexChoiceDialog(screen)) {
-      if (l.dismissed || l.closed || Date.now() >= deadline)
-        throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+      if (stopped(l) || Date.now() >= deadline)
+        throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
       await pause(1500)
       await agentNow(l)
       screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
@@ -570,6 +579,7 @@ export function launchRunner({
 
   /** Claude's /rename and the first message, once the agent herdr started waits for input. */
   async function nameAndBrief(l: Launch, kind: string): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const pane = paneOf(l)
     // A resumed session keeps the name it had.
     let left = false
@@ -607,6 +617,7 @@ export function launchRunner({
     } else if (kind === CODEX_AGENT && l.message) {
       await waitPastCodexDialog(l, pane)
     }
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {
       step(l, 'message')
       if (left) throw new LaunchError(t('launch.err.message.draft'), 'message')
@@ -637,7 +648,7 @@ export function launchRunner({
   async function untilReady(l: Launch, limit: number): Promise<HerdrAgent | null> {
     let deadline = Date.now() + limit
     const large = resumeOf(l)
-    while (Date.now() < deadline && !l.dismissed && !l.closed) {
+    while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
@@ -658,7 +669,7 @@ export function launchRunner({
         return agent
       }
     }
-    throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
   }
 
   /** A resumed or forked session's large-session question, answered by `wake.resumeLarge` (#1226). */
@@ -688,8 +699,8 @@ export function launchRunner({
     const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
     // Once it is answered the box takes a moment to be drawn: a screen with neither is waited out too.
     while (shown?.kind !== 'box') {
-      if (l.dismissed || l.closed || Date.now() >= deadline)
-        throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+      if (stopped(l) || Date.now() >= deadline)
+        throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
       await pause(1500)
       await agentNow(l)
       shown = await screenNow(pane)
@@ -744,6 +755,7 @@ export function launchRunner({
     l.state = 'trust'
     l.error = ''
     step(l, 'trust')
+    if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'dialog')
     // spawn-agent --trust (#798): answered here, as spawn-agent answers it; one that does not take
     // (the cursor not found) is the owner's on the card, as without it.
     if (l.trust) {
@@ -752,7 +764,7 @@ export function launchRunner({
     }
     const deadline = Date.now() + 30 * 60_000
     const large = resumeOf(l)
-    while (Date.now() < deadline && !l.dismissed && !l.closed) {
+    while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
       // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
@@ -768,7 +780,7 @@ export function launchRunner({
         step(l, 'dialog')
       }
     }
-    throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
   }
 
   /**
@@ -777,6 +789,7 @@ export function launchRunner({
    * input box. A name that does not take is no failure; a message that cannot go is.
    */
   async function finishStart(l: Launch, { kind, nameAgent }: { kind: string; nameAgent: boolean }): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const pane = paneOf(l)
     // A resumed session has its name; its herdr name is given when the launcher did not.
     if (kind === 'claude' && l.resume) {
@@ -831,6 +844,7 @@ export function launchRunner({
     } else if (kind === CODEX_AGENT && l.message) {
       await waitPastCodexDialog(l, pane)
     }
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {
       step(l, 'message')
       // The second read is of the visible screen (the first one's recent lines are refused while herdr

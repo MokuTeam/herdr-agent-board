@@ -32,7 +32,7 @@ import type { Deps } from './deps.ts'
 import type { Launches } from './launch/launches.ts'
 
 export interface HandoffApp {
-  launches: Pick<Launches, 'start' | 'list' | 'state'>
+  launches: Pick<Launches, 'start' | 'list' | 'state' | 'dismiss'> & Partial<Pick<Launches, 'cancel' | 'closeTab'>>
   items(): Item[]
   refresh?(): void
   rekeyCardState?: ((from: string, to: string, name: string) => { threads: number; time: number }) | undefined
@@ -262,7 +262,7 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
       ...profileField,
     },
     items,
-    { localOnly: true },
+    { localOnly: true, trust: true },
   )
   if (!started.ok) return { ok: false, error: started.error, field: started.field }
 
@@ -274,6 +274,14 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
     await pause(250)
   }
   if (!settled || (settled.state !== 'done' && settled.state !== 'failed')) {
+    settled = app.launches.state(started.id)
+  }
+  if (!settled || (settled.state !== 'done' && settled.state !== 'failed')) {
+    if (app.launches.cancel) await app.launches.cancel(started.id).catch(() => {})
+    else {
+      await app.launches.closeTab?.(started.id).catch(() => {})
+      app.launches.dismiss(started.id)
+    }
     return { ok: false, why: 'handoff.err.timeout', error: t('handoff.err.timeout') }
   }
   if (settled.state === 'failed') {

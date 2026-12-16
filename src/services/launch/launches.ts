@@ -89,8 +89,9 @@ export interface StartOptions {
    */
   origin?: { device: string; facts: NodeFolderFacts; nodeProfile?: boolean } | null
   /**
-   * spawn-agent --trust (#798): from a node's session (spawn-from.ts), or a master's start for this
-   * node (services/node/launch.ts). The board answers the folder-trust dialog for the launch's folder.
+   * spawn-agent --trust (#798) or handoff (#1287): from a node's session (spawn-from.ts), a
+   * master's start for this node (services/node/launch.ts), or a handoff in the source session's
+   * folder. The board answers the folder-trust dialog for the launch's folder.
    */
   trust?: boolean
   /** Keep this launch local to the current board instead of letting the node placer move it (#634). */
@@ -130,6 +131,7 @@ export interface Launches {
   /** An item a launch started: in the chosen lane until its card says so too, and how the launch goes. */
   decorate(item: Item): Item
   dismiss(id: string): LaunchActionResult
+  cancel(id: string): Promise<LaunchActionResult>
   focus(id: string): Promise<LaunchActionResult>
   trust(id: string): Promise<LaunchActionResult>
   closeTab(id: string): Promise<LaunchActionResult>
@@ -242,6 +244,7 @@ export function createLaunches({
   frozen?: () => boolean
 }): Launches {
   const launches = new Map<string, Launch>()
+  const closedTabs = new WeakSet<Launch>()
   removeLeftoverMessages()
   const changed = (): void => onChange()
   const runner = launchRunner({
@@ -389,14 +392,24 @@ export function createLaunches({
       })
       .catch((err: unknown) => {
         // Waved off, or its tab closed: nothing to show.
-        if (l.dismissed || l.closed) {
+        if (l.dismissed || l.closed || l.abort.signal.aborted) {
           launches.delete(l.id)
+          if (l.abort.signal.aborted && l.step !== 'message') {
+            if (l.pane || l.rootPane) void closeLaunchTab(l).catch(() => {})
+            if (!l.resume) {
+              for (const key of new Set([l.sessionId, l.carded])) {
+                if (key && laneOnly(key)) removeCard(key)
+              }
+            }
+          }
           return
         }
+        const prevState = l.state
         l.state = 'failed'
         l.error = errorText(err)
         l.kind = err instanceof LaunchError ? err.kind : failureKind(l.error, codeOf(err))
-        deps.log(`launch ${l.name}: ${l.error}`)
+        const waited = l.step === 'agent' ? 'ready' : l.step
+        deps.log(`launch ${l.name} [step=${waited}, state=${prevState}]: ${l.error}`)
       })
       .finally(changed)
   }
@@ -408,6 +421,19 @@ export function createLaunches({
     return runner.answerTrust(l)
   }
 
+  async function closeLaunchTab(l: Launch): Promise<void> {
+    if (closedTabs.has(l)) return
+    const pane = l.pane ?? l.rootPane
+    if (!pane) return
+    // A pane that holds another terminal than the one the board opened is not the launch's: herdr
+    // gave its id out again after it started over, and the launch's own tab is gone already.
+    const { tab, terminal } = await paneTabTerminal(pane)
+    const expected = pane === l.pane ? l.terminal : l.rootTerminal
+    const reused = !!expected && !!terminal && terminal !== expected
+    if (tab && !reused) await herdr(['tab', 'close', tab])
+    closedTabs.add(l)
+  }
+
   /**
    * "Close the tab": the launch's tab goes, and the launch with it (and a card nothing but the lane
    * was written to: the board's own fields, and the profile the hooks reported).
@@ -416,11 +442,7 @@ export function createLaunches({
     const l = launches.get(id)
     if (!l?.pane || (l.state !== 'trust' && l.state !== 'waiting')) return { ok: false, error: t('launch.err.gone') }
     try {
-      // A pane that holds another terminal than the one the board opened is not the launch's: herdr
-      // gave its id out again after it started over, and the launch's own tab is gone already.
-      const { tab, terminal } = await paneTabTerminal(l.pane)
-      const reused = !!l.terminal && !!terminal && terminal !== l.terminal
-      if (tab && !reused) await herdr(['tab', 'close', tab])
+      await closeLaunchTab(l)
     } catch (err) {
       return { ok: false, error: t('err.focus', { name: l.name, why: messageOf(err) }) }
     }
@@ -428,6 +450,35 @@ export function createLaunches({
     // A resumed session's card is its own from before: it stays.
     if (l.sessionId && !l.resume && laneOnly(l.sessionId)) removeCard(l.sessionId)
     launches.delete(id)
+    changed()
+    return { ok: true }
+  }
+
+  /**
+   * Cancel a running launch (e.g. a handoff that timed out): abort its launcher and waits so it
+   * never types a brief or registers a card later, and close its tab if no brief was typed yet.
+   */
+  async function cancel(id: string): Promise<LaunchActionResult> {
+    const l = launches.get(id)
+    if (!l || l.state === 'done') return { ok: false, error: t('launch.err.gone') }
+    const noBrief = l.step !== 'message'
+    l.dismissed = true
+    l.closed = true
+    l.abort.abort()
+    if (l.state === 'queued') placer()?.cancel(id)
+    launches.delete(id)
+    if (noBrief) {
+      try {
+        await closeLaunchTab(l)
+      } catch (err) {
+        deps.log(`launch ${l.name}: cancel close tab: ${messageOf(err)}`)
+      }
+      if (!l.resume) {
+        for (const key of new Set([l.sessionId, l.carded])) {
+          if (key && laneOnly(key)) removeCard(key)
+        }
+      }
+    }
     changed()
     return { ok: true }
   }
@@ -599,6 +650,7 @@ export function createLaunches({
     observe,
     decorate,
     dismiss,
+    cancel,
     focus: focusLaunch,
     trust,
     closeTab,
