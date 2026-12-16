@@ -728,10 +728,21 @@ export class TeamService {
     }
   }
 
+  /**
+   * Shows a conversation in the sessions connected to it. piplane refuses a channel's document for
+   * a session whose switch is off, and a mirror that could not be drawn never fails a send.
+   */
   async publish(key: string): Promise<void> {
     for (const s of await this.host.sessions()) {
       const b = await this.host.binding(s.address)
-      if (b.conversation === key) await this.host.publish(s.address, this.chat(key))
+      if (!b.connected || b.conversation !== key) continue
+      try {
+        await this.host.publish(s.address, this.chat(key))
+      } catch (err) {
+        this.host.log(
+          `mokuboard: the chat of ${s.address} was not drawn: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
     }
   }
 

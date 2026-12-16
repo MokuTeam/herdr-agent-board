@@ -221,4 +221,19 @@ describe('the plugin against the real hub', () => {
     await until(() => again.status().person.state === 'online' && again.status().agents.state === 'online')
     expect(again.rows(`${TEAM}/${GENERAL}`).map(r => r.text)).toEqual(['release is out'])
   })
+  test('a session that is not connected gets no mirror, and a mirror that fails never fails a send', async () => {
+    const w = await setup({ connected: false, conversation: `${TEAM}/${GENERAL}` })
+    const before = w.chats.length
+    expect(await w.team.sendAsPerson(`${TEAM}/${GENERAL}`, 'hello')).toMatchObject({ ok: true })
+    expect(w.chats.length).toBe(before)
+    w.settings.connected = true
+    const failing = new TeamService({
+      ...hostOf(w),
+      publish: async () => Promise.reject(new Error('Channel is off for this session')),
+    })
+    await failing.start()
+    world = { ...w, team: failing }
+    await until(() => failing.status().person.state === 'online')
+    expect(await failing.sendAsPerson(`${TEAM}/${GENERAL}`, 'still goes')).toMatchObject({ ok: true })
+  })
 })

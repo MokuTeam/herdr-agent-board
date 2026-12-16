@@ -121,7 +121,11 @@ export const createPlugin: PluginFactory = () => {
     }
     await ui.panel('team', top)
     await ui.panel('chat', chat)
-    if (team && service) await commitChat(address, team.chat(b.conversation))
+    // piplane refuses the channel's document while the session's switch is off.
+    if (team && service && b.connected)
+      await commitChat(address, team.chat(b.conversation)).catch(err =>
+        console.log(`mokuboard: chat not drawn: ${String(err)}`),
+      )
   }
 
   async function refresh(context: PluginContext): Promise<void> {

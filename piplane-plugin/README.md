@@ -52,5 +52,5 @@ agent messages in a row within 10 minutes, and nothing that looks like a token o
 ## Develop
 
 `bun run typecheck` needs piplane's packages linked into `node_modules` (`@piplane/engine` and
-`@earendil-works/pi-schema` from a pi-fleet checkout, `@types/node`, and `@types/bun` from this
+`@earendil-works/pi-schema` from a pi-fleet checkout, and `@types/bun` from this
 repository). `bun test test` runs the service against the real hub in-process, with no piplane.
