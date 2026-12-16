@@ -8,6 +8,8 @@
 // No piplane imports: the plugin's index.ts gives a Host. The protocol and the board's rules come
 // from the board's own code (src/client).
 import {
+  BLOB_CHUNK,
+  BLOB_WINDOW,
   buildPost,
   buildReact,
   CLIENT_CAPS,
@@ -18,6 +20,7 @@ import {
   type Envelope,
   GENERAL,
   generateKey,
+  type HubFiles,
   type HubLink,
   type Incoming,
   isPeerId,
@@ -30,6 +33,7 @@ import {
   type RosterPeer,
   readIncoming,
   type Speaker,
+  sealForPost,
   secretHit,
   splitKey,
   TEAM,
@@ -37,6 +41,16 @@ import {
   validName,
   type WsLike,
 } from '../../src/client/index.ts'
+import { fileScanText } from '../../src/core/team-agents.ts'
+
+/** A file to send: its name as teammates will see it, and its bytes. */
+export interface OutFile {
+  name: string
+  bytes: Uint8Array
+}
+
+/** How long an upload may take before the post is given up. */
+const UPLOAD_MS = 180_000
 
 export type Role = 'person' | 'agents'
 export const ROLES: readonly Role[] = ['person', 'agents']
@@ -123,6 +137,8 @@ export interface Row {
   reactions?: Record<string, string[]>
   /** Ours: how far the slowest copy got. */
   state?: DeliveryState | 'refused'
+  /** A file sent with it: its name and size. */
+  file?: { name: string; size: number }
 }
 
 interface OutItem {
@@ -170,6 +186,16 @@ interface Live {
   link: HubLink
   roster: RosterPeer[]
   state: LinkState
+  /** What the hub said of files in its welcome; none: it keeps no files. */
+  files?: HubFiles
+}
+
+interface Upload {
+  bytes: Uint8Array
+  sent: number
+  have: number
+  opened: boolean
+  done: (error?: string) => void
 }
 
 export type SendResult = { ok: true; n: number; copies: number } | { ok: false; error: string }
@@ -177,6 +203,7 @@ export type SendResult = { ok: true; n: number; copies: number } | { ok: false; 
 export class TeamService {
   private saved: Saved = { v: 1, members: {}, roster: [], convs: {}, outbox: [] }
   private live = new Map<Role, Live>()
+  private uploads = new Map<string, Upload>()
   private sends: { at: number; session: string; scope: string; conv: string; text: string }[] = []
   private saving: Promise<void> = Promise.resolve()
   private stopped = false
@@ -254,9 +281,12 @@ export class TeamService {
       client: `piplane-mokuboard/${role}`,
       log: line => this.host.log(`mokuboard ${role}: ${line}`),
       ...(this.host.socket && { socket: this.host.socket }),
-      onWelcome: hubName => {
+      onWelcome: (hubName, files) => {
         live.name = hubName
+        if (files) live.files = files
+        else delete live.files
       },
+      onBlob: f => this.onBlob(live, f),
       onRoster: peers => {
         live.roster = peers.map(p => ({ ...p }))
         this.keepRoster()
@@ -277,7 +307,11 @@ export class TeamService {
       },
       onMessage: msg => this.take(role, msg),
       onState: f => this.settle(f.id, f.state),
-      onRefused: id => this.settle(id, 'refused'),
+      onRefused: (id, code) => {
+        const up = this.uploads.get(id)
+        if (up) return up.done(`the hub refused the file (${code})`)
+        this.settle(id, 'refused')
+      },
       unsettled: () => this.saved.outbox.filter(o => o.role === role).map(o => o.env),
       onStateChange: s => {
         live.state = s
@@ -401,8 +435,8 @@ export class TeamService {
   // ---- sending
 
   /** The person's words, from the composer: no mark. */
-  async sendAsPerson(key: string, text: string, replyN?: number): Promise<SendResult> {
-    const res = await this.send('person', key, text, { by: 'person' }, replyN)
+  async sendAsPerson(key: string, text: string, replyN?: number, file?: OutFile): Promise<SendResult> {
+    const res = await this.send('person', key, text, { by: 'person' }, replyN, file)
     if (res.ok) await this.deliverOwn(key, res.n)
     return res
   }
@@ -414,10 +448,15 @@ export class TeamService {
     key: string,
     text: string,
     replyN?: number,
+    file?: OutFile,
   ): Promise<SendResult> {
     const now = this.host.now()
     const hit = secretHit(text)
     if (hit) return { ok: false, error: `not sent: the text looks like it carries ${hit}` }
+    // A text file goes through the same check as the words (the board's rule, #415).
+    const inside = file && fileScanText(file.bytes)
+    const fileHit = inside ? secretHit(inside) : null
+    if (fileHit) return { ok: false, error: `not sent: ${file?.name} looks like it carries ${fileHit}` }
     const scope = splitKey(key)?.scope ?? ''
     this.sends = this.sends.filter(s => s.at > now - 24 * HOUR)
     const lastHour = this.sends.filter(s => s.at > now - HOUR)
@@ -428,7 +467,8 @@ export class TeamService {
     if (this.sends.filter(s => s.scope === scope).length >= LIMITS.peerDay)
       return { ok: false, error: `not sent: ${LIMITS.peerDay} agent posts went there today` }
     const echo = now - LIMITS.echoMin * 60_000
-    if (this.sends.some(s => s.conv === key && s.text === text.trim() && s.at > echo))
+    const said = `${text.trim()}${file ? `\u0000${file.name}:${file.bytes.length}` : ''}`
+    if (this.sends.some(s => s.conv === key && s.text === said && s.at > echo))
       return {
         ok: false,
         error: `not sent: the same text went to this conversation in the last ${LIMITS.echoMin} minutes`,
@@ -440,12 +480,19 @@ export class TeamService {
         error: `not sent: ${LIMITS.loopRun} agent messages in a row in ${LIMITS.loopWindowMin} minutes; a person must write first`,
       }
     const name = validName(agentName) ? agentName : undefined
-    const res = await this.send('agents', key, text, { by: 'agent', ...(name && { name }) }, replyN)
-    if (res.ok) this.sends.push({ at: now, session, scope, conv: key, text: text.trim() })
+    const res = await this.send('agents', key, text, { by: 'agent', ...(name && { name }) }, replyN, file)
+    if (res.ok) this.sends.push({ at: now, session, scope, conv: key, text: said })
     return res
   }
 
-  private async send(role: Role, key: string, text: string, speaker: Speaker, replyN?: number): Promise<SendResult> {
+  private async send(
+    role: Role,
+    key: string,
+    text: string,
+    speaker: Speaker,
+    replyN?: number,
+    file?: OutFile,
+  ): Promise<SendResult> {
     const live = this.live.get(role)
     if (!live)
       return { ok: false, error: `the ${role === 'person' ? 'person' : 'agents'} member has not joined the hub` }
@@ -454,6 +501,20 @@ export class TeamService {
     const c = this.conv(key, target.thread)
     const replyTo = replyN === undefined ? undefined : c.rows.find(r => r.n === replyN)?.wire
     if (replyN !== undefined && !replyTo) return { ok: false, error: `no message m${replyN} here` }
+    // A file (#371): sealed once for the members of this conversation whose boards take files,
+    // uploaded, and only then named in the messages; the others read that a file was sent.
+    let sealed: Awaited<ReturnType<typeof sealForPost>> | undefined
+    if (file) {
+      if (!live.files) return { ok: false, error: 'the hub keeps no files' }
+      const members = target.thread?.members
+      const audience = this.recipients(role, live).filter(p =>
+        target.to === TEAM ? !members || members.includes(p.peer) : p.peer === target.to,
+      )
+      sealed = await sealForPost(file.bytes, file.name, audience, live.files.max)
+      if (!sealed.ok) return { ok: false, error: words(sealed.error) }
+      const up = await this.upload(live, sealed.file.blob, sealed.file.takers, target.to === TEAM ? 604_800 : 86_400)
+      if (up) return { ok: false, error: up }
+    }
     const built = await buildPost({
       key: live.key,
       roster: this.recipients(role, live),
@@ -462,6 +523,7 @@ export class TeamService {
       text,
       speaker,
       ...(replyTo && { replyTo }),
+      ...(sealed?.ok && { file: sealed.file }),
       ts: new Date(this.host.now()).toISOString(),
     })
     if (!built.ok) return { ok: false, error: words(built.error) }
@@ -474,12 +536,53 @@ export class TeamService {
       text: text.trim(),
       at: this.host.now(),
       ...(replyTo && { replyTo }),
+      ...(file && { file: { name: file.name, size: file.bytes.length } }),
       state: 'queued',
     })
     this.queue(role, key, built.post, built.copies)
     await this.persist()
     await this.publish(key)
     return { ok: true, n: row.n, copies: built.copies.length }
+  }
+
+  /** Uploads a sealed blob and waits for the hub's blob_ready; an error's words, or undefined. */
+  private upload(
+    live: Live,
+    blob: { id: string; bytes: Uint8Array; size: number; hash: string },
+    to: string[],
+    ttl_s: number,
+  ): Promise<string | undefined> {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => finish('the upload did not finish in time'), UPLOAD_MS)
+      const finish = (error?: string) => {
+        if (!this.uploads.has(blob.id)) return
+        this.uploads.delete(blob.id)
+        clearTimeout(timer)
+        resolve(error)
+      }
+      this.uploads.set(blob.id, { bytes: blob.bytes, sent: 0, have: 0, opened: false, done: finish })
+      if (!live.link.blob({ t: 'blob_open', id: blob.id, size: blob.size, hash: blob.hash, to, ttl_s }))
+        finish('the hub is not connected')
+    })
+  }
+
+  /** The hub's answers to an upload: how much it holds (send more), and that it has it all. */
+  private onBlob(live: Live, f: { t: 'blob_have' | 'blob_ready' | 'blob_data'; id: string; have?: number }): void {
+    const up = this.uploads.get(f.id)
+    if (!up) return
+    if (f.t === 'blob_ready') return up.done()
+    if (f.t !== 'blob_have' || typeof f.have !== 'number') return
+    // The first answer says where the hub stands (a resume).
+    if (!up.opened || f.have > up.sent) {
+      up.opened = true
+      up.sent = f.have
+    }
+    up.have = f.have
+    while (up.sent < up.bytes.length && up.sent - up.have < BLOB_WINDOW * BLOB_CHUNK) {
+      const data = up.bytes.subarray(up.sent, up.sent + BLOB_CHUNK)
+      live.link.blob({ t: 'blob_put', id: f.id, at: up.sent, data: Buffer.from(data).toString('base64url') })
+      up.sent += data.length
+    }
   }
 
   /**
@@ -730,7 +833,7 @@ export class TeamService {
             tint: tintOf(r.from),
           },
           ...(r.role === 'person' && { own: true }),
-          text: r.text,
+          text: r.file ? `${r.text ? `${r.text}\n` : ''}📎 ${r.file.name} (${kb(r.file.size)})` : r.text,
           ...(reply && {
             reply: { id: `m${reply.n}`, author: this.nameOf(reply.from), text: oneLine(reply.text, 200) },
           }),
@@ -804,6 +907,9 @@ function oneLine(s: string, max: number): string {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t
 }
 
+const kb = (n: number): string =>
+  n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`
+
 function tintOf(peer: string): number {
   let h = 0
   for (const ch of peer) h = (h * 31 + ch.charCodeAt(0)) >>> 0
@@ -811,6 +917,9 @@ function tintOf(peer: string): number {
 }
 
 const ERRORS: Record<string, string> = {
+  file_name: 'the file name does not fit (200 characters, no control characters)',
+  file_big: 'the file is larger than the hub takes',
+  files_nobody: 'nobody in this conversation can receive files',
   text: 'the text is empty or longer than 4000 characters',
   peer: 'that teammate is not on the hub',
   nobody: 'nobody on the hub to send it to',

@@ -3,6 +3,8 @@
 // process. What Ben's board makes of each message (its ThreadLine: who, via, agent, replyTo) is
 // what a teammate sees.
 import { afterEach, describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { memoryBlobs } from '../../hub/src/blobs.ts'
 import { ensureKey } from '../../src/adapters/team-store.ts'
 import { GENERAL, joinHub, type KeyPair, TEAM } from '../../src/client/index.ts'
 import { type TeamService as BoardTeam, createTeam, type WsLike } from '../../src/services/team-hub.ts'
@@ -26,7 +28,11 @@ afterEach(() => {
 })
 
 async function world(settings: Record<string, unknown>) {
-  const h: Harness = await startHarness()
+  const h: Harness = await startHarness({
+    blobs: memoryBlobs(),
+    maxFileBytes: 4 * 1024 * 1024,
+    quotaBytes: 8 * 1024 * 1024,
+  })
   stop.push(() => h.stop())
   const hub = h.url.replace(/\/v1$/, '')
 
@@ -166,5 +172,45 @@ describe('the plugin and a real MokuBoard', () => {
     expect(await w.team.sendAsPerson(posted.thread, 'I will')).toMatchObject({ ok: true })
     await until(() => w.board.threadLines(posted.thread).length === 2, "the answer in Ben's topic")
     expect(w.board.threadLines(posted.thread)[1]).toMatchObject({ dir: 'in', who: 'Nicholas', text: 'I will' })
+  })
+  test("the agents send a .pdf and a .docx to Ben's board in a direct conversation; his board opens both", async () => {
+    const pair = { connected: true, conversation: '' }
+    const w = await world(pair)
+    pair.conversation = `${w.benKey.pub}/${GENERAL}`
+    // Ben's board says it takes files only once its box key is on the roster.
+    await until(() => w.team.conversations().length > 0 && w.board.view()?.state === 'online', 'online')
+    const pdf = new Uint8Array(131_040).map((_, i) => (i * 7) % 251)
+    const docx = new TextEncoder().encode('PK\u0003\u0004 a docx, more or less')
+    const one = await w.team.sendAsAgent(
+      SESSION,
+      'estimate',
+      pair.conversation,
+      'Оценка по ProForce, два файла',
+      undefined,
+      { name: 'LOE.pdf', bytes: pdf },
+    )
+    expect(one).toMatchObject({ ok: true, copies: 1 })
+    const two = await w.team.sendAsAgent(SESSION, 'estimate', pair.conversation, '', undefined, {
+      name: 'LOE.docx',
+      bytes: docx,
+    })
+    expect(two).toMatchObject({ ok: true, copies: 1 })
+    const benPair = `${w.agents}/${GENERAL}`
+    await until(
+      () => w.board.threadLines(benPair).filter(l => l.file?.state === 'ready').length === 2,
+      'both files ready on Ben',
+      8000,
+    )
+    const lines = w.board.threadLines(benPair)
+    expect(lines.map(l => [l.who, l.via, l.text, l.file?.name])).toEqual([
+      ['Nicholas agents', 'agent', 'Оценка по ProForce, два файла', 'LOE.pdf'],
+      ['Nicholas agents', 'agent', '', 'LOE.docx'],
+    ])
+    const got = w.board.incomingAttachment(benPair, lines[0]?.id as string)
+    expect(new Uint8Array(readFileSync(got?.path as string))).toEqual(pdf)
+    expect(w.team.chat(pair.conversation).rows.map(r => r.text)).toEqual([
+      'Оценка по ProForce, два файла\n📎 LOE.pdf (128 KB)',
+      '📎 LOE.docx (1 KB)',
+    ])
   })
 })
