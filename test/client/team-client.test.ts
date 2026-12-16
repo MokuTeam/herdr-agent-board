@@ -14,9 +14,12 @@ import {
   newThread,
   type RosterPeer,
   readIncoming,
+  sealForPost,
   TEAM,
 } from '../../src/client/index.ts'
-import { openEnvelope } from '../../src/core/team.ts'
+import { boxBytes, openEnvelope, sign } from '../../src/core/team.ts'
+import { generateBoxKey, unwrapSecret } from '../../src/core/team-box.ts'
+import { fileContext, openFile } from '../../src/core/team-file.ts'
 import { type Client, type Harness, keys, msgOf, startHarness } from '../hub/harness.ts'
 
 const TS = '2026-12-16T10:00:00.000Z'
@@ -319,5 +322,49 @@ describe('two headless members against the real hub', () => {
     while (state.state !== 'acked') state = await ben.take('state')
     expect(state.id).toBe(got.id)
     expect(state.ack?.by).toBe(nick.pub)
+  })
+})
+
+describe('files', () => {
+  test('a file is sealed for the boards that take files, and the others read that one was sent', async () => {
+    const [me, ben, old] = (await keys(3)) as [KeyPair, KeyPair, KeyPair]
+    const benBox = await generateBoxKey()
+    const claim = { key: benBox.pub, sig: await sign(ben.pkcs8, boxBytes({ box: benBox.pub, peer: ben.pub })) }
+    const roster = [{ ...peer(ben, 'Ben', [...BOARD, 'files']), box: claim }, peer(old, 'Old', BOARD)]
+    const bytes = new TextEncoder().encode('%PDF-1.7 the estimate')
+    const sealed = await sealForPost(bytes, 'LOE.pdf', roster, 25 * 1024 * 1024)
+    if (!sealed.ok) throw new Error(sealed.error)
+    expect(sealed.file.takers).toEqual([ben.pub])
+    const built = await buildPost({
+      key: me,
+      roster,
+      to: TEAM,
+      text: '',
+      speaker: { by: 'agent', name: 'estimate' },
+      file: sealed.file,
+      ts: TS,
+    })
+    if (!built.ok) throw new Error(built.error)
+    const toBen = built.copies.find(c => c.msg.to === ben.pub)?.msg as Message
+    const toOld = built.copies.find(c => c.msg.to === old.pub)?.msg as Message
+    expect(toBen.body.text).toBe('')
+    expect(toOld.body.text).toBe('a file was sent; update the board to receive it')
+    // Ben's board opens it with its box key.
+    const ref = toBen.body.file
+    if (!ref) throw new Error('no file')
+    const secret = await unwrapSecret(ref.key, ref.eph, { peer: ben.pub, box: benBox }, fileContext(ref.blob))
+    if (!secret) throw new Error('no secret')
+    const opened = await openFile(ref, sealed.file.blob.bytes, secret)
+    expect(opened.ok && new TextDecoder().decode(opened.bytes)).toBe('%PDF-1.7 the estimate')
+    expect(opened.ok && opened.meta.name).toBe('LOE.pdf')
+    // Nobody who takes files, or a forged box: nothing is sealed.
+    const forged = [
+      {
+        ...peer(ben, 'Ben', [...BOARD, 'files']),
+        box: { key: benBox.pub, sig: claim.sig.replace(/^./, c => (c === 'A' ? 'B' : 'A')) },
+      },
+    ]
+    expect(await sealForPost(bytes, 'LOE.pdf', forged, 25 * 1024 * 1024)).toEqual({ ok: false, error: 'files_nobody' })
+    expect(await sealForPost(bytes, 'LOE.pdf', roster, 10)).toEqual({ ok: false, error: 'file_big' })
   })
 })

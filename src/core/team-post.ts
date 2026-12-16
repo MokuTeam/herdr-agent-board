@@ -15,8 +15,11 @@ import {
   checkMessage,
   DEFAULT_TTL_S,
   type Envelope,
+  FILE_LINE,
+  type FileRef,
   GENERAL,
   hasChannels,
+  hasFiles,
   hasReactions,
   hasReplies,
   hasThreads,
@@ -35,8 +38,11 @@ import {
   validLink,
   validName,
   validTitle,
+  verifyBox,
 } from './team.ts'
 import { inboundKey, legacyText, TEAM, threadKey } from './team-agents.ts'
+import { NONCE_BYTES, TAG_BYTES, wrapSecret } from './team-box.ts'
+import { checkMeta, fileContext, mimeOf, sealFile } from './team-file.ts'
 import { validEmoji } from './team-reactions.ts'
 
 /** One signed copy, for one member. */
@@ -64,6 +70,65 @@ export interface PostSpec {
   ts: string
   /** Fresh UUIDs (tests pass a fixed sequence). */
   uuid?: () => string
+  /** A file sealed with sealForPost: its copy for each member who can take it; the others read FILE_LINE. */
+  file?: SealedForPost
+}
+
+/** A file sealed once for a post (#371): the blob to upload, and the wrapped key for each taker. */
+export interface SealedForPost {
+  /** The hub's id for the blob, and its sealed bytes, size and hash (what blob_open names). */
+  blob: { id: string; bytes: Uint8Array; size: number; hash: string }
+  /** The members it is sealed for: blob_open's `to`. */
+  takers: string[]
+  /** Each taker's FileRef, as its copy of the message carries it. */
+  refs: Record<string, FileRef>
+  name: string
+  size: number
+}
+
+/**
+ * Seals a file for the members of `recipients` whose boards take files: the `files` cap and a box
+ * key signed by their own key (checked here; the hub cannot forge it). Null when nobody can take it
+ * or the name does not fit. `maxBytes`: the hub's welcome `files.max`, for the sealed bytes.
+ */
+export async function sealForPost(
+  bytes: Uint8Array,
+  name: string,
+  recipients: readonly RosterPeer[],
+  maxBytes: number,
+  uuid: () => string = () => crypto.randomUUID(),
+): Promise<{ ok: true; file: SealedForPost } | { ok: false; error: 'file_name' | 'file_big' | 'files_nobody' }> {
+  const meta = checkMeta({ name, type: mimeOf(name), size: bytes.length })
+  if (!meta) return { ok: false, error: 'file_name' }
+  if (bytes.length + NONCE_BYTES + TAG_BYTES > maxBytes) return { ok: false, error: 'file_big' }
+  const takers: { peer: string; box: string }[] = []
+  for (const p of recipients)
+    if (hasFiles(p) && p.box && (await verifyBox(p.peer, p.box))) takers.push({ peer: p.peer, box: p.box.key })
+  if (!takers.length) return { ok: false, error: 'files_nobody' }
+  const blob = uuid()
+  const sealed = await sealFile(bytes, meta, blob)
+  const wrapped = await wrapSecret(sealed.secret, takers, fileContext(blob))
+  sealed.secret.fill(0)
+  const refs: Record<string, FileRef> = Object.create(null)
+  for (const t of takers)
+    refs[t.peer] = {
+      blob,
+      size: sealed.blob.length,
+      hash: sealed.hash,
+      eph: wrapped.eph,
+      key: wrapped.keys[t.peer] as string,
+      meta: sealed.meta,
+    }
+  return {
+    ok: true,
+    file: {
+      blob: { id: blob, bytes: sealed.blob, size: sealed.blob.length, hash: sealed.hash },
+      takers: takers.map(t => t.peer),
+      refs,
+      name: meta.name,
+      size: meta.size,
+    },
+  }
 }
 
 export type Built =
@@ -93,7 +158,8 @@ export function newThread(
 export async function buildPost(s: PostSpec): Promise<Built> {
   const uuid = s.uuid ?? (() => crypto.randomUUID())
   const body = s.text.trim()
-  if (!body || body.length > MAX_TEXT) return { ok: false, error: 'text' }
+  // With a file the text is its caption, and may be left out (#371).
+  if ((!body && !s.file) || body.length > MAX_TEXT) return { ok: false, error: 'text' }
   const team = s.to === TEAM
   const roster = others(s.roster, s.key.pub)
   if (!team && (!isPeerId(s.to) || !roster.some(p => p.peer === s.to))) return { ok: false, error: 'peer' }
@@ -112,9 +178,13 @@ export async function buildPost(s: PostSpec): Promise<Built> {
   const copies: Copy[] = []
   for (const p of recipients) {
     const rich = ref?.members ? hasChannels(p) : hasThreads(p)
-    const words = rich
-      ? body
-      : legacyText(body, ref && { ...(ref.title && { title: ref.title }), group: ref.group === true && !ref.members })
+    const fileRef = s.file?.refs[p.peer]
+    // A board that cannot take the file reads that one was sent, after the text.
+    const said = s.file && !fileRef ? (body ? `${body}\n\n${FILE_LINE}` : FILE_LINE) : body
+    const words =
+      rich || (fileRef && !body)
+        ? said
+        : legacyText(said, ref && { ...(ref.title && { title: ref.title }), group: ref.group === true && !ref.members })
     if (words.length > MAX_TEXT) return { ok: false, error: 'text' }
     const msgBody: Message['body'] = { text: words }
     if (via) msgBody.via = 'agent'
@@ -124,6 +194,7 @@ export async function buildPost(s: PostSpec): Promise<Built> {
       if (s.replyTo && hasReplies(p)) msgBody.replyTo = s.replyTo
       if (team) msgBody.post = postId
     }
+    if (fileRef) msgBody.file = fileRef
     const msg: Message = {
       v: TEAM_PROTOCOL,
       id: copies.length ? uuid() : postId,

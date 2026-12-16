@@ -10,13 +10,17 @@
 
 export { backoffMs } from '../core/backoff.ts'
 export {
+  BLOB_CHUNK,
+  BLOB_WINDOW,
   type DeliveryState,
   type Envelope,
   type ErrorCode,
+  FILE_LINE,
   type Frame,
   fingerprint,
   GENERAL,
   generateKey,
+  type HubFiles,
   isMessageId,
   isPeerId,
   type KeyPair,
@@ -54,7 +58,9 @@ export {
   type PostSpec,
   type ReactSpec,
   readIncoming,
+  type SealedForPost,
   type Speaker,
+  sealForPost,
 } from '../core/team-post.ts'
 export { normalizeEmoji, QUICK_REACTIONS, validEmoji } from '../core/team-reactions.ts'
 export { type JoinOutcome, type JoinRequest, joinHub, TRIES, TRY_MS } from '../services/team-join.ts'

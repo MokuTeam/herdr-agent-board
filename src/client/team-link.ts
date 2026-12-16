@@ -12,6 +12,7 @@ import {
   type Envelope,
   type ErrorCode,
   type Frame,
+  type HubFiles,
   type KeyPair,
   type Message,
   openEnvelope,
@@ -65,8 +66,8 @@ export interface LinkOptions {
   random?: () => number
   socket?: (url: string) => WsLike
   log: (line: string) => void
-  /** Each welcome: this member's roster name. */
-  onWelcome: (name: string) => void
+  /** Each welcome: this member's roster name, and the hub's file limits when it keeps files (#371). */
+  onWelcome: (name: string, files?: HubFiles) => void
   onRoster: (peers: RosterPeer[]) => void
   onPresence: (f: Extract<Frame, { t: 'presence' }>) => void
   /** A message whose signature and shape passed; resolves once it is kept, and the link acks it then. */
@@ -77,6 +78,8 @@ export interface LinkOptions {
   /** What to send again after a welcome. */
   unsettled: () => Envelope[]
   onStateChange?: (s: LinkState) => void
+  /** A file's frames from the hub (#371): blob_have, blob_ready, blob_data. */
+  onBlob?: (f: Extract<Frame, { t: 'blob_have' | 'blob_ready' | 'blob_data' }>) => void
 }
 
 export interface HubLink {
@@ -84,6 +87,8 @@ export interface HubLink {
   stop(): void
   /** Sends a message now when online; false otherwise (it goes after the next welcome). */
   send(env: Envelope): boolean
+  /** Sends a file's frame (blob_open, blob_put, blob_get, blob_done) when online; false otherwise. */
+  blob(f: Extract<Frame, { t: 'blob_open' | 'blob_put' | 'blob_get' | 'blob_done' }>): boolean
   state(): LinkState
 }
 
@@ -203,7 +208,7 @@ export function createHubLink(o: LinkOptions): HubLink {
           frame({ t: 'ping' })
         }, PING_MS)
         setState('online')
-        o.onWelcome(f.name)
+        o.onWelcome(f.name, f.files)
         for (const env of o.unsettled()) frame({ t: 'send', env })
         return
       case 'roster':
@@ -237,6 +242,11 @@ export function createHubLink(o: LinkOptions): HubLink {
       case 'ping':
         frame({ t: 'pong' })
         return
+      case 'blob_have':
+      case 'blob_ready':
+      case 'blob_data':
+        if (authed) o.onBlob?.(f)
+        return
       default:
         return
     }
@@ -257,6 +267,11 @@ export function createHubLink(o: LinkOptions): HubLink {
     send: env => {
       if (!authed || !ws) return false
       frame({ t: 'send', env })
+      return true
+    },
+    blob: f => {
+      if (!authed || !ws) return false
+      frame(f)
       return true
     },
     state: () => state,
