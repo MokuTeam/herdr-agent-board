@@ -75,9 +75,8 @@ import {
   formatCallStartReceiptJson,
 } from '../../services/call-start.ts'
 import type { Deps } from '../../services/deps.ts'
-import { handoffSession } from '../../services/handoff.ts'
+import { type HandoffApp, handoffSession } from '../../services/handoff.ts'
 import { forkSession } from '../../services/launch/fork.ts'
-import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
 import { keptReason } from '../../services/session-switch.ts'
@@ -94,7 +93,7 @@ type Result = { ok: boolean; error?: string; [extra: string]: unknown }
 export interface SessionApp {
   deps: Deps
   /** The board's launches, for a fork or handoff of a session (services/launch/fork.ts, services/handoff.ts). */
-  launches?: Pick<Launches, 'start' | 'list' | 'state'>
+  launches?: HandoffApp['launches']
   find(key: string): Item | undefined
   /** The board's items, for the sessions on the other end of a message. */
   items(): Item[]

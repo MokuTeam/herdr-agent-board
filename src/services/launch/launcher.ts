@@ -125,6 +125,8 @@ export interface LaunchContext {
   readonly trust?: boolean
   /** CLAUDE_CODE_AUTO_COMPACT_WINDOW in tokens for Claude launches, null/undefined when unset. */
   readonly compactWindow?: number | null
+  /** Aborted by launch cancellation (e.g. a handoff that timed out). */
+  readonly abort?: AbortController
 }
 
 /** What a launcher tells the board while it works, so the card can show it and go to it. */
@@ -319,6 +321,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
         herdrCannotResume(spec, l.profileArgs)
       )
         throw new LaunchError(t('archive.err.cannotResume'), 'launcher')
+      if (l.abort?.signal.aborted) throw new LaunchError(t('launch.err.dismissed'), 'other')
       on.step('tab')
       let pane: string
       let terminal: string | null = null
@@ -334,6 +337,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
         notePane(l, pane, opened.terminal)
       }
       on.pane(pane, terminal)
+      if (l.abort?.signal.aborted) throw new LaunchError(t('launch.err.dismissed'), 'other')
       // After launch.args and the profile's: of two --model, the last is the one taken.
       if (l.model && MODEL_AGENTS.has(kind)) args.push(...modelArgs(l.model))
       if (kind === 'codex' && l.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(l.effort)}`)
@@ -583,11 +587,18 @@ async function runLauncher(l: LaunchContext, on: LaunchEvents, run: RunSpec): Pr
     delete env.HERDR_TAB_ID
     // The owner's start (#815): spawn-agent counts none of it against a session's limits.
     env[OWNER_START] = '1'
-    const r = await runTree(exe, args, { timeout: run.timeout, env, cwd: l.cwd })
+    const r = await runTree(exe, args, { timeout: run.timeout, env, cwd: l.cwd, signal: l.abort?.signal })
     const out = parseLauncherOutput(r.stdout)
     if (out.pane) {
       pane = out.pane
       on.pane(pane)
+    }
+    if (l.abort?.signal.aborted) {
+      if (!l.pane) {
+        const e = launcherError(r.stdout, r.stderr)
+        if (e.pane) on.pane(e.pane)
+      }
+      throw new LaunchError(t('launch.err.dismissed'), 'other')
     }
     if (r.code === 0)
       return {
