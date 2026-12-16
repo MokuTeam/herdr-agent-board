@@ -163,6 +163,47 @@ the `board` command as fallback; where it is not registered, the brief keeps the
 To take the entries out of every harness and keep them out: `bun src/entrypoints/install.ts
 --no-mcp` (it writes `"boardMcp": false` into config.json); `--mcp` puts them back.
 
+### Local dictation on macOS
+
+The session composer can dictate into the draft on the Mac that runs the board. To enable it,
+add a top-level `localDictation` command to that board's local `config.json` and restart the
+board manually. Use absolute paths and an existing GigaAM 1.0 Python environment with the
+cached v4 RNNT checkpoint and both tokenizers. For example:
+
+```json
+{
+  "localDictation": [
+    "/absolute/path/to/venv/bin/python",
+    "/absolute/path/to/herdr-agent-board/scripts/dictation-gigaam.py",
+    "/absolute/path/to/gigaam-cache"
+  ]
+}
+```
+
+Open the Mac's board at its `http://127.0.0.1:<port>/` or `http://localhost:<port>/` address
+in Chromium and select a session running on this Mac. If the Mac is a node that normally
+opens the master's board, stay on the Mac's board with `/?local=1`. Click the microphone,
+speak, then click it again to transcribe. The board replaces the current selection or inserts at the
+caret. Use the send arrow when the draft is ready. Remove the setting and restart to disable it.
+
+The board appends a private WAV file path to the command as one argument. The recognizer must
+write only the transcript to stdout and exit successfully. The process runs with network access
+denied. The browser stops recording at 28 seconds and the server accepts only mono 16 kHz PCM16
+WAV of at most 30 seconds. Upload and recognition have a combined 90-second deadline, with one
+request at a time. Use a trusted local executable and model cache.
+
+For live drafts, set `localDictationStream` in the same local file to an argv array
+starting with an absolute executable path. It takes precedence over `localDictation`.
+The board starts the command on the first audio frame. Each stdin frame has a four-byte
+unsigned little-endian byte count followed by 16 kHz mono signed PCM16 LE. Reply to
+each frame with a flushed UTF-8 JSON line like `{"text":"…"}` containing the complete
+current transcript. A zero count requests the final line. Keep each line under 32 KiB.
+The board closes the process group on completion, cancellation, 12 seconds of inactivity
+or the 90-second deadline. There is no model download or background recognizer.
+
+Click the microphone to see the input level and words in the draft. Stop commits the
+transcript. Cancel restores the original selection and retains surrounding manual edits.
+
 ### Owner services
 
 On the master board computer (or a standalone board), open **Settings → Integrations → Owner services**. Name the service and
@@ -2041,6 +2082,32 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   So is a sleep once the session is free (`board sleep --when-free`): see
   [Several to sleep at once](#several-to-sleep-at-once).
 
+## Sub-lanes
+
+Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's own page, or with
+`"subLanes": true` in config.json. A sub-lane is a group inside a lane, say a project of a client's
+lane. The lane stays the lane everywhere: time, billing, threads and Team see the lane alone.
+
+A lane lists its sub-lanes in config.json, each with an id (letters, digits, `-` and `_`) and, if
+you like, a title, a color and folders:
+
+```json
+"subLanes": true,
+"categories": [
+  { "id": "acme", "title": "Acme", "paths": ["/work/acme"],
+    "subLanes": [{ "id": "web", "title": "Web", "paths": ["/work/acme/web"] }] }
+]
+```
+
+A sub-lane's folders put a session in it as a lane's folders put it in the lane (the longest folder
+wins, and a sub-lane's folder puts it in the lane too). An agent picks one with `board cat acme/web`
+(with a title, `board cat acme/web "Web"` adds it to config.json; a bare `board cat acme` is the lane
+itself), a start with `spawn-agent --lane acme/web`; on the page, a card's lane menu, a drop on the
+group, the lane's menu (Sub-lanes…) and the lanes control, which can show a sub-lane alone. A
+sub-lane only a card names shows too. Deleting one puts its cards back in the lane itself. A card
+that goes to another lane leaves its sub-lane behind, with the switch on or off; off, the lists in
+config.json and the cards' sub-lanes are kept and not read, and the board is as it was before them.
+
 ## Watches
 
 Off unless you turn it on (#486), in Settings → Watches on the computer's own page, or by hand. A
@@ -2594,7 +2661,7 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `wakeTimeoutSec` | `120` | how long a wake waits for the session |
 | `pollTimeoutSec` | `25` | the Telegram long poll |
 | `listSleepingDays` | `7` | ListAgents lists sessions asleep for less than this |
-| `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude; also in Settings → Sleep and wake… |
+| `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude, and as a safety net when the question stays on a local Claude pane (after a herdr restart or a manual resume); also in Settings → Sleep and wake… |
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude

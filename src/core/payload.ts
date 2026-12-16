@@ -34,6 +34,23 @@ export interface BoardCategory {
   fallback: boolean
   /** The lane's usual profile, when the config gives it one. */
   profile?: string
+  /**
+   * Its sub-lanes (#1251), only while sub-lanes are on and it has any: the configured ones in their
+   * order, then those only cards name.
+   */
+  subLanes?: BoardSubLane[]
+}
+
+/** A sub-lane as the page shows it (#1251). */
+export interface BoardSubLane {
+  id: string
+  title: string
+  /** The color as hex: its own, else its lane's. */
+  color: string
+  /** The color as the config names it, '' when it takes its lane's. */
+  colorName: string
+  paths: string[]
+  configured: boolean
 }
 
 /** A lane as a device has it (#923): what the page draws while its device switch shows that device. */
@@ -57,6 +74,14 @@ export interface BoardLimits {
   observedAt: number | null
   stale: boolean
   windows: LimitWindow[]
+}
+
+/** Observed Codex subscription quota for one local Codex home. */
+export interface BoardCodexLimit {
+  profile: 'default' | 'dedicated'
+  observedAt: number
+  stale: boolean
+  windows: { minutes: 300 | 10080; usedPercentage: number; resetsAt: number | null }[]
 }
 
 /** A Claude profile (a config folder sessions run in, core/profiles.ts) as the page shows it. */
@@ -107,6 +132,7 @@ export interface BoardPayload {
    * node. Omitted when agy is not installed anywhere; null when installed with no reading yet.
    */
   agyLimits?: BoardAgyLimits | null
+  codexLimits?: BoardCodexLimit[]
   items: Item[]
   launches: LaunchView[]
   categories: BoardCategory[]
@@ -193,6 +219,8 @@ export interface BoardPayload {
   threads?: ThreadsPayload
   /** Watches are on (#486, config.json's `watches`), for Settings' switch (#596): absent while off. */
   watches?: true
+  /** Sub-lanes are on (#1251, config.json's `subLanes`): absent while off. */
+  subLanes?: true
   /** The away journal's strip and the last return (#489), only while config.json has `journal`. */
   journal?: JournalPayload
   /**

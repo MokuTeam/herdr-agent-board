@@ -230,8 +230,9 @@ async function main(): Promise<void> {
     const calendar = calendarConfig(cfg.calendar) !== null || via.calendar
     const mcp = boardMcpRegistered('claude', { rawConfig: readConfigFile(), profileDir: dir })
     const team = teamConfig(cfg.team) !== null || via.team
+    // The lanes as cfg's, sub-lanes (#1251) as the gates read them: `gated` is cfg without `node`.
     context = brief(
-      cfg,
+      gated,
       card,
       text(input.cwd) ?? '',
       process.env,

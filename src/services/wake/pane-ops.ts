@@ -11,6 +11,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { homedir } from 'node:os'
 import type { HerdrSnapshot } from '../../adapters/herdr.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
+import { resumeQuestion } from '../../core/dialogs/claude-resume.ts'
 import { inputDraft } from '../../core/dialogs/input-box.ts'
 import { sameDir } from '../../core/launch/names.ts'
 import { defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
@@ -161,8 +162,10 @@ export async function waitReady(
   const resume = largeResume(io, pane, { resumeLarge: t?.resumeLarge, name: t?.name, now })
   let confirms = 0
   let lastConfirm: number | null = null
+  let idleUnconfirmed = false
   const since = now()
   for (let deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
+    idleUnconfirmed = false
     const p = await io.pane(pane)
     if (!p) return 'timeout'
     if (p.agent !== 'claude') {
@@ -175,7 +178,22 @@ export async function waitReady(
       deadline = Math.max(deadline, held)
       continue
     }
-    if (p.agent_status === 'idle' || p.agent_status === 'done') return 'ready'
+    if (p.agent_status === 'idle' || p.agent_status === 'done') {
+      if (resume.answers) {
+        const screen = await io.screen(pane)
+        const answered = await resume.answer(screen)
+        if (answered !== null) {
+          deadline = Math.max(deadline, answered)
+          continue
+        }
+        if (resumeQuestion(screen) !== null) return 'blocked'
+        if (!resume.answered && inputDraft(screen) === null) {
+          idleUnconfirmed = true
+          continue
+        }
+      }
+      return 'ready'
+    }
     if (p.agent_status !== 'blocked' || (lastConfirm !== null && now() - lastConfirm < CONFIRM_GAP_MS)) continue
     const screen = await io.screen(pane)
     if (isTrustDialog(screen)) return 'trust'
@@ -190,7 +208,7 @@ export async function waitReady(
     confirms++
     lastConfirm = now()
   }
-  return 'timeout'
+  return idleUnconfirmed ? 'ready' : 'timeout'
 }
 
 export function wakeProfileFor(

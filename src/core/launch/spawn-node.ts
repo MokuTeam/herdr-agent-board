@@ -6,6 +6,7 @@
 import { LANE_ID } from '../categories.ts'
 import { type GitIdentity, identityOf } from '../git-access.ts'
 import { DEVICE_ID, LOCAL } from '../node-key.ts'
+import { SUB_ID } from '../sub-lanes.ts'
 import { hasUnprintable } from '../team.ts'
 
 /** Placement turned the start away before anything ran: the node may start it itself (no --device). */
@@ -51,6 +52,8 @@ export interface SpawnCall {
   device?: string
   /** --lane (#903): the lane id to place the session in. */
   lane?: string
+  /** --lane lane/sub (#1251): its sub-lane inside `lane`, sent only while the node's sub-lanes are on. */
+  subLane?: string
   /** --trust (#798): the board that runs it answers Claude's folder-trust dialog for its folder. */
   trust?: true
   newFolder?: true
@@ -118,6 +121,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
     profile,
     device,
     lane,
+    subLane,
     timeoutSec,
     workspace,
     trust,
@@ -132,6 +136,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
   if (profile !== undefined && !text(profile, 64)) return null
   if (device !== undefined && (typeof device !== 'string' || (device !== LOCAL && !DEVICE_ID.test(device)))) return null
   if (lane !== undefined && (typeof lane !== 'string' || !LANE_ID.test(lane))) return null
+  if (subLane !== undefined && (lane === undefined || typeof subLane !== 'string' || !SUB_ID.test(subLane))) return null
   if (typeof timeoutSec !== 'number' || !Number.isFinite(timeoutSec) || timeoutSec <= 0) return null
   if (newFolder !== undefined && newFolder !== true) return null
   if (trust !== undefined && trust !== true) return null
@@ -152,6 +157,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
     ...(profile !== undefined && { profile }),
     ...(device !== undefined && { device }),
     ...(lane !== undefined && { lane }),
+    ...(subLane !== undefined && { subLane: subLane as string }),
     ...(newFolder === true && { newFolder: true as const }),
     ...(trust === true && { trust: true as const }),
   }

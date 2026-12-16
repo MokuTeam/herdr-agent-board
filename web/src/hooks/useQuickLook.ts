@@ -49,6 +49,7 @@ export interface QuickLookEngine {
   grow(): void
   back(): void
   close(): void
+  selectImage(index: number): void
   /** A step to a file or folder. */
   go(path: string): void
   setMode(mode: LookMode): void
@@ -88,6 +89,7 @@ export interface QuickLookEngine {
 
 /** What the quick look reads of a key press. */
 export interface LookKey {
+  repeat?: boolean
   key: string
   altKey: boolean
   ctrlKey: boolean
@@ -147,6 +149,14 @@ export function measureFrom(win: HTMLElement, el: Element | null): From {
     dy: r.top + r.height / 2 - (w.top + w.height / 2),
     s: Math.max(0.06, Math.min(0.5, r.width / w.width)),
   }
+}
+
+export function reportImages(body: HTMLElement, key?: string) {
+  return Array.from(
+    body.querySelectorAll<HTMLElement>(
+      '.ql-md a.fs[data-fs="file"][data-kind="image"][data-abs]:not([data-thread-file])',
+    ),
+  ).filter(el => el.dataset.abs && el.dataset.key === key)
 }
 
 export function quickLookEngine(deps: EngineDeps): QuickLook {
@@ -214,6 +224,31 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
   function lookAt(target: LookTarget, el: Element | null | undefined): void {
     dropZoom()
     if (isOpen()) {
+      const report = nav.view()
+      const body = refs.body.current
+      if (
+        body &&
+        el &&
+        target.kind === 'file' &&
+        report.top?.kind === 'file' &&
+        report.data?.kind === 'markdown' &&
+        !report.loading &&
+        report.mode === 'view' &&
+        report.top.key === target.key
+      ) {
+        const links = reportImages(body, target.key)
+        const index = links.findIndex(link => link === el && link.dataset.abs === target.path)
+        if (index >= 0) {
+          const items = links.map(link => {
+            const path = link.dataset.abs ?? ''
+            const cell = link.closest('tr')?.firstElementChild
+            const row = cell && !cell.contains(link) ? cell.textContent?.trim() : ''
+            const label = link.textContent?.trim() || path
+            return { path, caption: label, label: row ? `${label} · ${row}` : label }
+          })
+          target.gallery = { report, items, index, origin: index }
+        }
+      }
       nav.push(target)
       return
     }
@@ -225,6 +260,10 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
 
   function close(): void {
     const v = nav.view()
+    if (v.top?.kind === 'file' && v.top.gallery) {
+      back()
+      return
+    }
     const win = refs.win.current
     if (v.hidden || v.closing || !win) return
     from = measureFrom(win, origin)
@@ -233,8 +272,11 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
     if (reducedMotion.matches) motion.set(0)
   }
 
-  const back = () => {
-    if (nav.view().depth < 2) return close()
+  const back = (): void => {
+    if (nav.view().depth < 2) {
+      close()
+      return
+    }
     dropZoom()
     nav.back()
   }
@@ -276,6 +318,12 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
     },
     back,
     close,
+    selectImage(index) {
+      const top = nav.view().top
+      if (top?.kind !== 'file' || !top.gallery?.items[index] || top.gallery.index === index) return
+      dropZoom()
+      nav.selectImage(index)
+    },
     go(path) {
       dropZoom()
       const key = topKey()
@@ -335,15 +383,28 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopImmediatePropagation()
-        close()
+        if (!e.repeat) close()
       } else if ((e.key === 'Backspace' && !typing) || (e.key === 'ArrowLeft' && e.altKey)) {
         e.preventDefault()
         e.stopImmediatePropagation()
         back()
       } else if (zoom && !typing && zoom.control.key(e)) {
-        // + − 0 with or without Ctrl: the image zooms, not the page.
+        // A zoomed image keeps its pan keys. At fit the gallery takes them.
         e.preventDefault()
         e.stopImmediatePropagation()
+      } else if (
+        !typing &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.shiftKey &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        const top = nav.view().top
+        if (top?.kind !== 'file' || !top.gallery) return
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        engine.selectImage(top.gallery.index + (e.key === 'ArrowLeft' ? -1 : 1))
       }
     },
     stop: () => void motion.stop(),

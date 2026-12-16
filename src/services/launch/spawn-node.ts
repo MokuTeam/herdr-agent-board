@@ -157,6 +157,7 @@ export async function askMaster(o: SpawnOptions, node: NodeConfig, d: AskMasterD
     ...(target.profile && { profile: target.profile.id }),
     ...(o.device !== undefined && { device: o.device }),
     ...(o.lane !== undefined && { lane: o.lane }),
+    ...(o.lane !== undefined && o.subLane !== undefined && { subLane: o.subLane }),
     ...(o.newFolder && { newFolder: true as const }),
     ...(o.trust && { trust: true as const }),
   }

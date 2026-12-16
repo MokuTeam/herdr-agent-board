@@ -3,7 +3,8 @@
 // session from its folder (the longest match wins) until the agent sets one itself. Agents may
 // use ids that are not listed: they get a lane too.
 import { t } from './lang.ts'
-import type { Category, Config } from './types.ts'
+import { SUB_ID, subLanesOn } from './sub-lanes.ts'
+import type { Category, Config, SubLane } from './types.ts'
 
 // Apple's system colors; a category's color is one of these names or a #hex.
 export const PALETTE: Readonly<Record<string, string>> = {
@@ -87,21 +88,49 @@ const norm = (p: unknown): string =>
     .replace(/\/$/, '')
     .toLowerCase()
 
+type LaneConfig = { categories?: readonly Category[]; subLanes?: unknown } | null | undefined
+
 /** The category id configured for a folder, or null. */
-export function categoryFor(cfg: { categories?: readonly Category[] } | null | undefined, cwd: string): string | null {
+export function categoryFor(cfg: LaneConfig, cwd: string): string | null {
+  return laneFor(cfg, cwd).lane
+}
+
+/**
+ * The lane and sub-lane configured for a folder (#1251): the longest of the lanes' folders and, while
+ * sub-lanes are on, their sub-lanes' folders (a sub-lane's folder puts a session in its lane too).
+ */
+export function laneFor(cfg: LaneConfig, cwd: string): { lane: string | null; sub?: string } {
   const dir = norm(cwd)
-  let best: string | null = null
+  const subs = subLanesOn(cfg)
+  let best: { lane: string | null; sub?: string } = { lane: null }
   let bestLen = -1
-  for (const c of cfg?.categories ?? []) {
-    for (const p of c.paths ?? []) {
+  const match = (paths: Iterable<unknown> | undefined, lane: string, sub?: string) => {
+    for (const p of paths ?? []) {
       const n = norm(p)
       if (n && (dir === n || dir.startsWith(`${n}/`)) && n.length > bestLen) {
-        best = c.id
+        best = { lane, ...(sub && { sub }) }
         bestLen = n.length
       }
     }
   }
+  for (const c of cfg?.categories ?? []) {
+    match(c.paths, c.id)
+    if (subs) for (const s of subLanesIn(c)) match(Array.isArray(s.paths) ? s.paths : [], c.id, s.id)
+  }
   return best
+}
+
+/**
+ * A lane's configured sub-lanes (#1251): the entries with a sub-lane id (SUB_ID), as config.json has
+ * them; a hand-edited id that is none never reaches a card, the payload or the page.
+ */
+export function subLanesIn(c: Pick<Category, 'subLanes'> | null | undefined): SubLane[] {
+  const list = c?.subLanes
+  return Array.isArray(list)
+    ? list.filter(
+        (s): s is SubLane => typeof s === 'object' && s !== null && typeof s.id === 'string' && SUB_ID.test(s.id),
+      )
+    : []
 }
 
 /** Sort key of a lane: config order, with lanes agents made up just before "other". */
@@ -148,4 +177,21 @@ export function resolveSpawnLane(o: {
   callerLane?: string | null | undefined
 }): string | undefined {
   return o.explicit || o.folderLane || o.callerLane || undefined
+}
+
+/**
+ * The sub-lane for a spawned session (#1251), from whatever gave resolveSpawnLane its lane: the one
+ * --lane names with it (a bare --lane is the lane itself), the folder's, or the caller's.
+ */
+export function resolveSpawnSub(o: {
+  explicit?: string | null | undefined
+  explicitSub?: string | null | undefined
+  folderLane?: string | null | undefined
+  folderSub?: string | null | undefined
+  callerLane?: string | null | undefined
+  callerSub?: string | null | undefined
+}): string | undefined {
+  if (o.explicit) return o.explicitSub || undefined
+  if (o.folderLane) return o.folderSub || undefined
+  return (o.callerLane && o.callerSub) || undefined
 }

@@ -217,3 +217,32 @@ test('only explicitly configured native executors get Workdesk guidance in both 
     }
   }
 })
+
+test("brief with sub-lanes on (#1251): its sub-lane with its lane, and each lane's; off, as before", () => {
+  const subs = {
+    categories: [
+      {
+        id: 'acme',
+        title: 'Acme',
+        color: 'blue',
+        paths: ['C:\\Clients'],
+        subLanes: [{ id: 'ui', paths: ['C:\\Clients\\Web'] }],
+      },
+      { id: 'other', title: 'Other', color: 'gray', paths: [] },
+    ],
+  } as unknown as Config
+  const on = { ...subs, subLanes: true } as unknown as Config
+  assert.match(
+    brief(on, { category: 'acme', subLane: 'ui' }, 'C:\\X'),
+    /Now: acme\/ui\. Known: acme \(Acme; acme\/ui\), other \(Other\)\./,
+  )
+  assert.match(brief(on, null, 'C:\\Clients\\Web\\x'), /Now: acme\/ui \(guessed from the folder/)
+  // A sub-lane goes only with the card's own lane.
+  assert.match(brief(on, { subLane: 'ui' }, 'C:\\Clients'), /Now: acme \(guessed/)
+  // Off: nothing of them.
+  assert.match(
+    brief(subs, { category: 'acme', subLane: 'ui' }, 'C:\\X'),
+    /Now: acme\. Known: acme \(Acme\), other \(Other\)\./,
+  )
+  assert.match(brief(subs, null, 'C:\\Clients\\Web\\x'), /Now: acme \(guessed from the folder/)
+})

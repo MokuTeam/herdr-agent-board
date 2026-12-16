@@ -241,6 +241,40 @@ test('preload guard strips inherited HERDR_* and blocks any un-sandboxed herdr c
   }
 })
 
+test('preload guard points board state dirs and wakeLog at a temp dir (#1295)', () => {
+  const guardPath = fileURLToPath(new URL('./herdr-guard.ts', import.meta.url))
+  const fakeReal = join(tmpdir(), 'agent-board-fake-real-home')
+  const script = [
+    "import { wakeLog, wakeLogFile } from './src/adapters/wake-files.ts';",
+    "wakeLog('guard-check');",
+    'console.log(JSON.stringify({ local: process.env.LOCALAPPDATA, app: process.env.APPDATA, xdg: process.env.XDG_STATE_HOME, log: wakeLogFile() }));',
+  ].join(' ')
+  const r = Bun.spawnSync([process.execPath, '--preload', guardPath, '-e', script], {
+    cwd: root,
+    env: {
+      ...process.env,
+      FAKE_HERDR_STATE: '',
+      HOME: fakeReal,
+      USERPROFILE: fakeReal,
+      LOCALAPPDATA: join(fakeReal, 'local'),
+      APPDATA: join(fakeReal, 'roaming'),
+      XDG_STATE_HOME: join(fakeReal, 'xdg'),
+    },
+  })
+  expect(r.exitCode, r.stderr.toString()).toBe(0)
+  const out = JSON.parse(r.stdout.toString().trim()) as {
+    local: string
+    app: string
+    xdg: string
+    log: string
+  }
+  expect(out.local.startsWith(tmpdir())).toBe(true)
+  expect(out.app.startsWith(tmpdir())).toBe(true)
+  expect(out.xdg.startsWith(tmpdir())).toBe(true)
+  expect(out.log.startsWith(out.local)).toBe(true)
+  expect(out.log.startsWith(fakeReal)).toBe(false)
+})
+
 describe('isolatedHome() and enterSandbox() unwind in LIFO order in both nesting orders (#1094)', () => {
   const snapshot = () => ({
     HOME: process.env.HOME,

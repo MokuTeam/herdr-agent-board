@@ -279,3 +279,32 @@ describe('board spend CLI', () => {
     expect(masterDownOut.join('\n')).toContain('spend · 2026-11-23 · total 150')
   })
 })
+
+describe('board spend --lane with sub-lanes (#1251)', () => {
+  test('lane/sub is its lane while they are on: spend stays per lane; off, as typed', async () => {
+    const paths: string[] = []
+    const run = (subLanes: boolean | undefined, cfgOn = false) =>
+      spendCmd(['--lane', 'atlas/ui'], {
+        cfg: { language: 'en', categories: [], ...(cfgOn && { subLanes: true }) } as unknown as Config,
+        deps: {} as never,
+        role: 'node',
+        fetchBoard: async path => {
+          paths.push(path)
+          return { status: 400, body: { error: 'stop here' } }
+        },
+        out: () => {},
+        err: () => {},
+        ...(subLanes !== undefined && { subLanes }),
+      })
+    await run(true)
+    await run(false)
+    await run(undefined, true)
+    await run(false, true)
+    expect(paths).toEqual([
+      '/api/spend?lane=atlas',
+      '/api/spend?lane=atlas%2Fui',
+      '/api/spend?lane=atlas',
+      '/api/spend?lane=atlas%2Fui',
+    ])
+  })
+})

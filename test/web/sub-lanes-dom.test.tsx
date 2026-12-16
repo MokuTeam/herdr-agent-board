@@ -1,0 +1,340 @@
+// Sub-lanes on a real DOM (jsdom, #1251): a sub-lane's head folds it in every column of its lane and
+// this browser keeps it, a click again unfolds it; the list of a lane's sub-lanes in the categories
+// panel (what delete, add, rename and a swatch send; opened at them, their new field has the focus);
+// Settings' switch. With the switch off, neither the board nor the panel has any.
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { JSDOM } from 'jsdom'
+import { act, type ReactNode } from 'react'
+import type { BoardCategory, BoardPayload, BoardSubLane, Swatch } from '../../src/core/payload.ts'
+import type { Item } from '../../src/core/types.ts'
+import type { board as BoardFn, item as ItemFn, payload as PayloadFn } from './support/board.tsx'
+import type { answers as AnswersFn, restoreFetch as RestoreFn, sent as SentFn } from './support/fetch-answers.ts'
+
+let createRoot: typeof import('react-dom/client').createRoot
+let Board: typeof import('../../web/src/components/Board.tsx').Board
+let CategoriesPanel: typeof import('../../web/src/components/categories/CategoriesPanel.tsx').CategoriesPanel
+let SettingsPanel: typeof import('../../web/src/components/settings/SettingsPanel.tsx').SettingsPanel
+let I18nProvider: typeof import('../../web/src/i18n/I18nProvider.tsx').I18nProvider
+let BoardContext: typeof import('../../web/src/state/BoardProvider.tsx').BoardContext
+let PanelProvider: typeof import('../../web/src/state/PanelProvider.tsx').PanelProvider
+let board: typeof BoardFn
+let item: typeof ItemFn
+let payload: typeof PayloadFn
+let answers: typeof AnswersFn
+let restoreFetch: typeof RestoreFn
+let sent: typeof SentFn
+let spring: typeof import('../../web/src/models/spring.ts')
+let reducedBefore: PropertyDescriptor | undefined
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+  url: 'http://localhost/',
+  pretendToBeVisual: true,
+})
+const win = dom.window as unknown as Record<string, unknown> & typeof dom.window
+const g = globalThis as Record<string, unknown>
+const DOM_GLOBALS = [
+  'window',
+  'document',
+  'navigator',
+  'HTMLElement',
+  'HTMLInputElement',
+  'Element',
+  'Node',
+  'Event',
+  'MouseEvent',
+  'KeyboardEvent',
+  'FocusEvent',
+  'MutationObserver',
+  'getComputedStyle',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+  'localStorage',
+] as const
+const OWN = [
+  'addEventListener',
+  'removeEventListener',
+  'matchMedia',
+  'PointerEvent',
+  'ResizeObserver',
+  'devicePixelRatio',
+  'IS_REACT_ACT_ENVIRONMENT',
+]
+const saved = new Map<string, PropertyDescriptor | undefined>()
+
+beforeAll(async () => {
+  for (const k of [...DOM_GLOBALS, ...OWN]) saved.set(k, Object.getOwnPropertyDescriptor(g, k))
+  for (const k of DOM_GLOBALS) Object.defineProperty(g, k, { value: win[k], configurable: true, writable: true })
+  const matchMedia = (q: string) => ({
+    matches: q.includes('reduce'),
+    media: q,
+    addEventListener() {},
+    removeEventListener() {},
+  })
+  win.matchMedia = matchMedia as never
+  // jsdom lays nothing out.
+  ;(win.HTMLElement as typeof HTMLElement).prototype.scrollIntoView = () => {}
+  const own: Record<string, unknown> = {
+    addEventListener: win.addEventListener.bind(win),
+    removeEventListener: win.removeEventListener.bind(win),
+    matchMedia,
+    PointerEvent: win.PointerEvent ?? win.MouseEvent,
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+    devicePixelRatio: 1,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  for (const [k, v] of Object.entries(own))
+    Object.defineProperty(g, k, { value: v, configurable: true, writable: true })
+  ;({ createRoot } = await import('react-dom/client'))
+  ;({ Board } = await import('../../web/src/components/Board.tsx'))
+  ;({ CategoriesPanel } = await import('../../web/src/components/categories/CategoriesPanel.tsx'))
+  ;({ SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx'))
+  ;({ I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx'))
+  ;({ BoardContext } = await import('../../web/src/state/BoardProvider.tsx'))
+  ;({ PanelProvider } = await import('../../web/src/state/PanelProvider.tsx'))
+  ;({ board, item, payload } = await import('./support/board.tsx'))
+  ;({ answers, restoreFetch, sent } = await import('./support/fetch-answers.ts'))
+  // No motion, whatever another file's media query said when the module was first loaded.
+  spring = await import('../../web/src/models/spring.ts')
+  reducedBefore = Object.getOwnPropertyDescriptor(spring.reducedMotion, 'matches')
+  Object.defineProperty(spring.reducedMotion, 'matches', { configurable: true, get: () => true })
+})
+
+afterAll(() => {
+  if (reducedBefore) Object.defineProperty(spring.reducedMotion, 'matches', reducedBefore)
+  else delete (spring.reducedMotion as { matches?: boolean }).matches
+  delete (win.HTMLElement as unknown as { prototype: Record<string, unknown> }).prototype.scrollIntoView
+  for (const [k, d] of saved) {
+    if (d) Object.defineProperty(g, k, d)
+    else delete g[k]
+  }
+})
+
+afterEach(() => {
+  restoreFetch()
+  dom.window.localStorage.clear()
+  dom.window.document.body.innerHTML = ''
+})
+
+const SWATCHES: Swatch[] = [
+  { name: 'blue', hex: '#007AFF' },
+  { name: 'green', hex: '#34C759' },
+]
+const sub = (id: string, title: string): BoardSubLane => ({
+  id,
+  title,
+  color: '#AF52DE',
+  colorName: '',
+  paths: [],
+  configured: true,
+})
+const lane = (id: string, title: string, fields: Partial<BoardCategory> = {}): BoardCategory => ({
+  id,
+  title,
+  color: '#007AFF',
+  colorName: 'blue',
+  paths: [],
+  configured: true,
+  fallback: id === 'other',
+  ...fields,
+})
+const ACME = lane('acme', 'Acme', { subLanes: [sub('web', 'Web'), sub('api', 'API'), sub('ops', 'Ops')] })
+const OTHER = lane('other', 'Other')
+const items = (): Item[] => [
+  item({ key: 'own', category: 'acme', column: 'done' }),
+  item({ key: 'w1', category: 'acme', subLane: 'web', column: 'done' }),
+  item({ key: 'w2', category: 'acme', subLane: 'web', column: 'idle' }),
+  item({ key: 'a1', category: 'acme', subLane: 'api', column: 'done' }),
+]
+const on = (): BoardPayload =>
+  payload({ subLanes: true, categories: [ACME, OTHER], swatches: SWATCHES, items: items() })
+const off = (): BoardPayload =>
+  payload({
+    categories: [lane('acme', 'Acme'), OTHER],
+    swatches: SWATCHES,
+    items: items().map(({ subLane: _, ...it }) => it),
+  })
+
+/** `node` drawn into the page inside the board's providers; the host and a way to act on it. */
+async function mount(node: ReactNode, data: BoardPayload, toasts: string[] = []) {
+  const host = dom.window.document.createElement('div')
+  dom.window.document.body.appendChild(host)
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(
+      <I18nProvider lang="en">
+        <BoardContext.Provider value={board({ data, toast: text => void toasts.push(text) })}>
+          <PanelProvider viewport={() => ({ w: 1440, h: 900 })}>{node}</PanelProvider>
+        </BoardContext.Provider>
+      </I18nProvider>,
+    )
+  })
+  const all = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector)]
+  const one = (selector: string) => {
+    const el = host.querySelector<HTMLElement>(selector)
+    if (!el) throw new Error(`no ${selector}`)
+    return el
+  }
+  const click = (selector: string) =>
+    act(async () => {
+      one(selector).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+  return { host, root, all, one, click }
+}
+
+/** Types `text` into `field` as React hears it. */
+async function type(field: HTMLElement, text: string) {
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')?.set
+  await act(async () => {
+    field.focus()
+    setter?.call(field, text)
+    field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+}
+const key = (field: HTMLElement, k: string) =>
+  act(async () => {
+    field.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true }))
+  })
+
+describe('the board', () => {
+  test("a sub-lane's head folds it in every column, kept in this browser; a click again unfolds it", async () => {
+    const page = await mount(<Board />, on())
+    const web = () => page.all('.lane[data-cat="acme"] .sub-group[data-sub="web"]')
+    expect(web().map(el => el.classList.contains('folded'))).toEqual([false, false, false, false, false])
+    expect(page.all('.card[data-key]').map(el => el.dataset.key)).toEqual(['own', 'w1', 'a1', 'w2'])
+    await page.click('.col[data-col="done"] .sub-group[data-sub="web"] .sub-head')
+    expect(web().map(el => el.classList.contains('folded'))).toEqual([true, true, true, true, true])
+    expect(web().map(el => el.querySelector('.sub-head')?.getAttribute('aria-expanded'))).toEqual(
+      Array(5).fill('false'),
+    )
+    expect(page.all('.card[data-key]').map(el => el.dataset.key)).toEqual(['own', 'a1'])
+    expect(dom.window.localStorage.getItem('board.subFolds')).toBe('["acme/web"]')
+    // Its count stays where it has cards.
+    expect(page.one('.col[data-col="idle"] .sub-group[data-sub="web"] .sub-count').textContent).toBe('1')
+    await page.click('.col[data-col="idle"] .sub-group[data-sub="web"] .sub-head')
+    expect(page.all('.card[data-key]').map(el => el.dataset.key)).toEqual(['own', 'w1', 'a1', 'w2'])
+    expect(dom.window.localStorage.getItem('board.subFolds')).toBe('[]')
+    await act(async () => page.root.unmount())
+  })
+
+  test('off: no groups, the cards in their columns as before', async () => {
+    const page = await mount(<Board />, off())
+    expect(page.all('.sub-group')).toEqual([])
+    expect(page.one('.lane[data-cat="acme"]').hasAttribute('data-subs')).toBe(false)
+    expect(page.all('.lane[data-cat="acme"] .col[data-col="done"] > .card').map(el => el.dataset.key)).toEqual([
+      'own',
+      'w1',
+      'a1',
+    ])
+    await act(async () => page.root.unmount())
+  })
+})
+
+describe('the categories panel', () => {
+  const list = (focus: { id: string; part?: 'subs' } | null = null) => (
+    <CategoriesPanel open={false} focus={focus} onClose={() => {}} onOpen={() => {}} />
+  )
+
+  test('each sub-lane with its count; delete asks first, then sends, its sessions back to the lane', async () => {
+    const toasts: string[] = []
+    const page = await mount(list(), on(), toasts)
+    const row = '.cat-row[data-id="acme"] .sub-row[data-sub="web"]'
+    expect(page.all('.cat-row[data-id="acme"] .sub-row').map(el => el.dataset.sub)).toEqual(['web', 'api', 'ops'])
+    expect(page.one(`${row} .sub-n`).textContent).toBe('2 sessions')
+    expect(page.one('.sub-row[data-sub="ops"] .sub-n').textContent).toBe('empty')
+    const calls = answers()
+    await page.click(`${row} .sub-del`)
+    expect(page.one(row).dataset.confirm).toBe('1')
+    expect(page.one(`${row} .sub-del`).textContent).toBe('Delete? 2 sessions go back to the lane')
+    expect(calls).toEqual([])
+    await page.click(`${row} .sub-del`)
+    expect(sent(calls)).toEqual([['/api/categories', 'POST', '1', { op: 'sub-delete', id: 'acme', sub: 'web' }]])
+    expect(toasts).toEqual(['Sub-lane “Web” deleted'])
+    await act(async () => page.root.unmount())
+  })
+
+  test('add, rename and recolor send the sub-lane ops', async () => {
+    const page = await mount(list(), on())
+    const calls = answers()
+    const add = page.one('.cat-row[data-id="acme"] .sub-add')
+    await type(add, 'Mobile App')
+    await key(add, 'Enter')
+    const name = page.one('.sub-row[data-sub="api"] .sub-name')
+    await type(name, 'Backend ')
+    await act(async () => name.blur())
+    await page.click('.sub-row[data-sub="ops"] .sub-swatch')
+    await page.click('.sub-row[data-sub="ops"] .palette .sw[data-color="green"]')
+    expect(sent(calls)).toEqual([
+      ['/api/categories', 'POST', '1', { op: 'sub-create', id: 'acme', sub: 'mobile-app', title: 'Mobile App' }],
+      ['/api/categories', 'POST', '1', { op: 'sub-update', id: 'acme', sub: 'api', title: 'Backend' }],
+      ['/api/categories', 'POST', '1', { op: 'sub-update', id: 'acme', sub: 'ops', color: 'green' }],
+    ])
+    expect((add as HTMLInputElement).value).toBe('')
+    expect(page.one('.sub-row[data-sub="ops"]').style.getPropertyValue('--sub')).toBe('#34C759')
+    await act(async () => page.root.unmount())
+  })
+
+  test("opened at a lane's sub-lanes (its menu's Sub-lanes…): their new field has the focus; off, none at all", async () => {
+    const page = await mount(list({ id: 'acme', part: 'subs' }), on())
+    expect(dom.window.document.activeElement).toBe(page.one('.cat-row[data-id="acme"] .sub-add'))
+    await act(async () => page.root.unmount())
+    const plain = await mount(list({ id: 'acme' }), off())
+    expect(plain.all('.sub-list, .sub-row, .sub-add')).toEqual([])
+    expect(plain.all('.cat-row').map(el => el.dataset.id)).toEqual(['acme', 'other'])
+    await act(async () => plain.root.unmount())
+  })
+})
+
+describe('Settings', () => {
+  const noop = () => {}
+  const settings = () => (
+    <SettingsPanel
+      open
+      onClose={noop}
+      onOpenProfiles={noop}
+      onOpenWake={noop}
+      onOpenPhones={noop}
+      onOpenMokupilot={noop}
+      onOpenAccess={noop}
+      onOpenBackup={noop}
+      onOpenUpdates={noop}
+      onOpenHousekeeping={noop}
+      onOpenTimeSettings={noop}
+      onOpenCalendarSettings={noop}
+      onOpenLocalPaths={noop}
+      onOpenTeam={noop}
+      onOpenDevices={noop}
+    />
+  )
+  const features = async (page: Awaited<ReturnType<typeof mount>>) => {
+    const tab = page.all('.set-tab').find(el => el.textContent?.includes('Features'))
+    if (!tab) throw new Error('no Features tab')
+    await act(async () => {
+      tab.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    return () => page.one('.set-switch[aria-label="Sub-lanes"]')
+  }
+
+  test('Features: Sub-lanes, Off or On as the payload says; a click asks the board for the other', async () => {
+    const calls = answers()
+    const page = await mount(settings(), off())
+    const sw = await features(page)
+    expect(sw().getAttribute('aria-checked')).toBe('false')
+    expect(sw().closest('.set-row')?.querySelector('small')?.textContent).toBeTruthy()
+    const before = calls.length
+    await page.click('.set-switch[aria-label="Sub-lanes"]')
+    expect(sent(calls.slice(before))).toEqual([['/api/feature-settings', 'POST', '1', { subLanes: true }]])
+    await act(async () => page.root.unmount())
+
+    const onPage = await mount(settings(), on())
+    const onSw = await features(onPage)
+    expect(onSw().getAttribute('aria-checked')).toBe('true')
+    const later = calls.length
+    await onPage.click('.set-switch[aria-label="Sub-lanes"]')
+    expect(sent(calls.slice(later))).toEqual([['/api/feature-settings', 'POST', '1', { subLanes: false }]])
+    await act(async () => onPage.root.unmount())
+  })
+})

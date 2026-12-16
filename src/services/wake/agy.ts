@@ -11,11 +11,11 @@
 import { existsSync } from 'node:fs'
 import { type AgyHome, createAgyHome } from '../../adapters/agy-home.ts'
 import { type AgyProcess, agyProcessIn } from '../../adapters/agy-processes.ts'
-import { herdrText } from '../../adapters/herdr.ts'
+import { type HerdrPane, herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
-import { codexPromptAt } from '../../core/codex.ts'
+import { CODEX_AGENT, codexOpenElsewhere, codexPromptAt } from '../../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../../core/dialogs/agy-dialogs.ts'
 import { stripAnsi } from '../../core/dialogs/input-box.ts'
 import { stillTyped } from '../../core/launch/spawn-args.ts'
@@ -92,6 +92,7 @@ const SURVEY_DISMISS_POLL_MS = 200
 const ERRORS = {
   timeout: 'it did not start in time',
   blocked: 'it waits for an answer in its terminal',
+  locked: 'this conversation is open in another app',
 } as const
 
 const stalled = (err: unknown): boolean => isRecord(err) && /agent_prompt_stalled/.test(`${err.code} ${err.message}`)
@@ -292,7 +293,7 @@ export async function waitAgyReady(
   session: string,
   timeoutMs: number,
   t?: Timing,
-): Promise<'ready' | 'blocked' | 'timeout'> {
+): Promise<'ready' | 'blocked' | 'locked' | 'timeout'> {
   const { sleep, now } = clock(t)
   const want = session.toLowerCase()
   for (const deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
@@ -301,6 +302,10 @@ export async function waitAgyReady(
     if (p.agent !== (ops.codex ? 'codex' : AGY_AGENT)) continue
     const got = p.agent_session?.value
     if (got && got.toLowerCase() !== want) continue
+    if (ops.codex) {
+      const screen = await ops.herdr.screen(pane).catch(() => '')
+      if (codexOpenElsewhere(screen)) return 'locked'
+    }
     if (p.agent_status === 'idle' || p.agent_status === 'done') {
       if (!got) {
         if (ops.codex) continue
@@ -357,7 +362,53 @@ export function agyTabPlace(sleeper: AgySleeper, label: string): TabPlace {
   }
 }
 
-export type AgyWakeOutcome = { ok: true; pane: string } | Exclude<WakeOutcome, { ok: true }>
+export type AgyWakeOutcome =
+  | { ok: true; pane: string; already?: true }
+  | Exclude<WakeOutcome, { ok: true }>
+  | { ok: false; why: 'locked'; error: string }
+
+/**
+ * Any pane already running Codex on `session`, preferring a healthy one over one stopped at
+ * Codex's lock screen; relies on the snapshot's resolved `agent_session` and re-verifies only the
+ * matching pane.
+ */
+async function findRunningCodexPane(
+  io: WakeHerdr,
+  snap: Pick<AgySnapshot, 'panes'>,
+  session: string,
+): Promise<{ pane: HerdrPane; locked: boolean } | null> {
+  const want = session.toLowerCase()
+  let firstLocked: HerdrPane | null = null
+  for (const p of snap.panes) {
+    if (p.agent !== CODEX_AGENT || typeof p.agent_session?.value !== 'string') continue
+    if (p.agent_session.value.toLowerCase() !== want) continue
+    const checked = await io.pane(p.pane_id, { verifyCodexResume: true }).catch(() => p as HerdrPane)
+    if (!checked || checked.agent !== CODEX_AGENT || checked.agent_session?.value?.toLowerCase() !== want) continue
+    const screen = await io.screen(checked.pane_id).catch(() => '')
+    if (!codexOpenElsewhere(screen)) return { pane: checked, locked: false }
+    firstLocked ??= checked
+  }
+  return firstLocked ? { pane: firstLocked, locked: true } : null
+}
+
+async function closeOpenedTab(
+  io: WakeHerdr,
+  pane: string,
+  label: string,
+  kind: string,
+  c: Required<Timing>,
+): Promise<void> {
+  await withPane(pane, async () => {
+    try {
+      const current = await io.pane(pane).catch(() => null)
+      if (current?.tab_id) await io.closeTab(current.tab_id).catch(() => io.closePane(pane))
+      else await io.closePane(pane)
+      c.log(`closed tab for ${label} (${kind}) (${pane}): ${ERRORS.locked}`)
+    } catch (err) {
+      c.log(`could not close tab for ${label} (${kind}) (${pane}): ${err instanceof Error ? err.message : String(err)}`)
+    }
+  })
+}
 
 /**
  * Wakes the sleeper with `board resume --agy <id>`: in its own pane while it is a shell as it was
@@ -374,10 +425,36 @@ export async function wakeAgy(
   const c = clock(o)
   const kind = ops.codex ? 'codex' : AGY_AGENT
   const line = ops.codex ? ops.codex.line(sleeper.session) : agyWakeLine(sleeper.session)
-  if (!line) return { ok: false, why: 'line', error: 'it has no Antigravity conversation id to wake it by' }
+  if (!line)
+    return {
+      ok: false,
+      why: 'line',
+      error: `it has no ${ops.codex ? 'Codex' : 'Antigravity'} conversation id to wake it by`,
+    }
   if (!ops.hasConversation(sleeper.session)) return { ok: false, why: 'line', error: 'its conversation is gone' }
   const label = sleeper.name || kind
-  const own = agySleeperPane(snap, sleeper)
+  const activeSnap = ops.codex ? await ops.herdr.snapshot().catch(() => snap) : snap
+  if (ops.codex) {
+    const existing = await findRunningCodexPane(ops.herdr, activeSnap, sleeper.session)
+    if (existing) {
+      if (existing.locked) {
+        c.log(`existing pane ${existing.pane.pane_id} for ${label} (${kind}) is locked: ${ERRORS.locked}`)
+        return { ok: false, why: 'locked', error: ERRORS.locked }
+      }
+      const st = existing.pane.agent_status
+      if (st === 'idle' || st === 'done' || st === 'working') {
+        c.log(`reusing existing pane ${existing.pane.pane_id} for ${label} (${kind})`)
+        return { ok: true, pane: existing.pane.pane_id, already: true }
+      }
+      if (st === 'blocked') return { ok: false, why: 'blocked', error: ERRORS.blocked }
+      c.log(`waiting on existing pane ${existing.pane.pane_id} for ${label} (${kind})`)
+      const state = await waitAgyReady(ops, existing.pane.pane_id, sleeper.session, o.timeoutMs, o)
+      return state === 'ready'
+        ? { ok: true, pane: existing.pane.pane_id }
+        : { ok: false, why: state, error: ERRORS[state] }
+    }
+  }
+  const own = agySleeperPane(activeSnap, sleeper)
   let pane: string | null = null
   if (own) {
     pane = await withPane(own.pane_id, async () => {
@@ -392,8 +469,10 @@ export async function wakeAgy(
       return own.pane_id
     })
   }
+  let opened = false
   if (!pane) {
-    const fresh = await openTab(ops, agyTabPlace(sleeper, label), snap)
+    const fresh = await openTab(ops, agyTabPlace(sleeper, label), activeSnap)
+    opened = true
     c.log(`waking ${label} (${kind}) in a new tab, ${fresh}: its pane ${sleeper.pane} is not as it was left`)
     await withPane(fresh, async () => {
       if (!ops.codex) return ops.herdr.run(fresh, line)
@@ -403,6 +482,7 @@ export async function wakeAgy(
     pane = fresh
   }
   const state = await waitAgyReady(ops, pane, sleeper.session, o.timeoutMs, o)
+  if (state === 'locked' && opened) await closeOpenedTab(ops.herdr, pane, label, kind, c)
   if (state !== 'ready') return { ok: false, why: state, error: ERRORS[state] }
   return { ok: true, pane }
 }

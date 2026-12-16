@@ -416,3 +416,32 @@ describe('a viewer that zooms itself', () => {
     expect(look.engine.zoom.get().now).toBeNull()
   })
 })
+
+test('report gallery stays on one step and only uses approved images of this exact session', async () => {
+  const { look, chip } = setup()
+  const key = '@win-node:s1'
+  look.look({ path: '/a.md', key }, chip)
+  await Promise.resolve()
+  const link = (path: string, session = key) =>
+    mount(`<a class="fs" data-fs="file" data-kind="image" data-key="${session}" data-abs="${path}">After</a>`)
+  const selected = link('/shot.png')
+  const links = [link('/logo.SVG'), link('/other.png', '@win-node:s2'), selected, link('/gone.png')]
+  look.engine.refs.body.current = { querySelectorAll: () => links } as unknown as HTMLDivElement
+  look.look({ path: '/shot.png', key }, selected)
+  const nav = look.engine.nav
+  look.engine.keydown(press('ArrowLeft'))
+  expect(nav.view().top).toMatchObject({ path: '/logo.SVG', key })
+  look.engine.keydown(press('ArrowRight'))
+  look.engine.keydown(press('ArrowRight'))
+  await Promise.resolve()
+  expect(nav.view().data).toMatchObject({ error: 'missing' })
+  expect(nav.view().depth).toBe(2)
+  look.engine.keydown(press('Escape'))
+  await Promise.resolve()
+  expect(nav.view().top).toMatchObject({ path: '/a.md', key })
+  expect(nav.view().depth).toBe(1)
+  look.engine.keydown({ ...press('Escape'), repeat: true })
+  expect(look.isOpen()).toBe(true)
+  look.engine.keydown(press('Escape'))
+  expect(look.isOpen()).toBe(false)
+})

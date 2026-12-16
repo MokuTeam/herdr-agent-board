@@ -23,6 +23,7 @@ import { SESSION_ID } from './resume.ts'
 import { MAX_REPORT, type ScheduleEntry } from './schedule-rules.ts'
 import { giveUpHow, isMoveKey } from './session-switch.ts'
 import { waitOf } from './start-gate.ts'
+import { SUB_ID } from './sub-lanes.ts'
 import { SWITCH_AGENTS, SWITCH_END_LINES, SWITCH_PHASES } from './switch-block.ts'
 import type { Item, LaunchView } from './types.ts'
 
@@ -79,6 +80,8 @@ const nonEmpty =
   (max: number): Check =>
   v =>
     typeof v === 'string' && v ? (v.length > max ? v.slice(0, max) : v) : undefined
+/** A sub-lane id (#1251, core/sub-lanes.ts SUB_ID): kept whole or not at all. */
+const subLane: Check = v => (typeof v === 'string' && SUB_ID.test(v) ? v : undefined)
 /** A key or a session id of the node: kept whole or not at all, and prefixed. */
 const ref: Check = (v, k) => (typeof v === 'string' && v && v.length <= LEN.key ? k(v) : undefined)
 /** A call parent reference (#700, #730): already device-prefixed parents stay for later validation; bare keys get prefixed. */
@@ -310,6 +313,7 @@ const LAUNCH: Record<string, Check> = {
   name: str(LEN.name),
   cwd: str(LEN.path),
   category: str(LEN.lane),
+  subLane,
   workspace: str(LEN.name),
   workspaceId: orNull(str(LEN.id)),
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
@@ -407,6 +411,8 @@ const switchEnd = shape(
 /** The optional fields of an item (core/types.ts Item). Server-only ones (transcript, pipe, ...) are not among them. */
 const ITEM: Record<string, Check> = {
   by: str(LEN.name),
+  // Its sub-lane (#1251): a node's card keeps it on the master.
+  subLane,
   sleeping: bool,
   queued: v => waitOf(v) ?? undefined,
   movedTo: nonEmpty(LEN.id),

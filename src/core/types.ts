@@ -55,6 +55,8 @@ export interface Card {
   serviceStartBy?: string
   key?: string
   category?: string
+  /** Its sub-lane inside `category` (#1251): read only while config.json turns sub-lanes on. */
+  subLane?: string
   doing?: string
   /** When `doing` was last written (#321): a recap newer than it takes the card's line. */
   doingAt?: number
@@ -146,6 +148,15 @@ export interface HeldQuestion {
   at: number
 }
 
+/** A sub-lane of a lane (#1251): a light grouping inside it, its folders routing sessions to it. */
+export interface SubLane {
+  id: string
+  title?: string
+  /** A color name as lanes have them; without one it takes its lane's. */
+  color?: string
+  paths?: string[]
+}
+
 export interface Category {
   id: string
   title?: string
@@ -153,6 +164,8 @@ export interface Category {
   paths: string[]
   /** The lane's usual profile. */
   profile?: string
+  /** Its sub-lanes (#1251), read only while config.json turns sub-lanes on. */
+  subLanes?: SubLane[]
 }
 
 export interface LaunchSpec {
@@ -217,6 +230,8 @@ export interface LaunchView {
   name: string
   cwd: string
   category: string
+  /** Its sub-lane inside `category` (#1251), while sub-lanes are on and the start names one. */
+  subLane?: string
   workspace: string
   workspaceId: string | null
   state: LaunchState
@@ -254,6 +269,8 @@ export interface Config {
   categories: Category[]
   placement: 'workspace' | 'tab' | 'overlay'
   workspace: string
+  /** Local server only. Set false to leave Teach auto mode dialogs to the user. */
+  autoCancelTeach?: boolean
   refreshSec: number
   wakeUrl: string | null
   scheduleWaitMin: number
@@ -308,6 +325,8 @@ export interface Config {
   threads?: unknown
   /** Watches (#486, `true` or an object), as config.json has it: read through core/watches.ts watchesConfig. */
   watches?: unknown
+  /** Sub-lanes inside lanes (#1251): `true` or an object turns them on (core/sub-lanes.ts subLanesOn). */
+  subLanes?: unknown
   /** Decisions (#487, `true` or `{ defaults: false }`), as config.json has it: read through core/decisions.ts decisionsConfig. */
   decisions?: unknown
   /** Trusted local Workdesk watcher settings, read only by the board server. */
@@ -399,6 +418,8 @@ export interface Item {
   autoName: string
   category: string
   categorySet: boolean
+  /** Its sub-lane inside `category` (#1251): only while sub-lanes are on and it has one. */
+  subLane?: string
   column: ColumnId
   attention: Attention
   sleeping?: boolean

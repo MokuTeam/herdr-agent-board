@@ -8,6 +8,7 @@ import { mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { createStartGate, type StartGate, type StartTake } from '../../src/adapters/start-gate.ts'
 import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
+import { trustScreen } from '../support/trust-screen.ts'
 
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const HERDR = {
@@ -215,4 +216,141 @@ test('#1207: a start waits its turn at the start gate, its card saying why; refu
   // Only the turn held by someone else is left in the queue.
   assert.equal(readdirSync(join(box.dir, 'starts')).filter(n => n.endsWith('.json')).length, 1)
   if (busy.ok) busy.release()
+}, 40_000)
+
+test('#1287: failed launch log names the step and state it failed in; launch without trust stops at trust without sending keys', async () => {
+  const box = await sandbox()
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
+  const home = box.env.HOME ?? ''
+  const own = join(home, '.claude')
+  mkdirSync(own, { recursive: true })
+  const { createLaunches } = await import('../../src/services/launch/launches.ts')
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const { mergeProfiles, profileSet } = await import('../../src/core/profiles.ts')
+  const cfg = normalizeConfig({
+    categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [] }],
+    launch: { agent: 'claude' },
+    wakeUrl: null,
+  })
+  const profiles = profileSet(mergeProfiles([], [], home).list, own)
+  const logged: string[] = []
+  const deps = { cfg, profiles: () => profiles, log: (line: string) => logged.push(line) } as unknown as Parameters<
+    typeof createLaunches
+  >[0]['deps']
+  const body = (name: string) => {
+    const dir = join(box.dir, name)
+    mkdirSync(dir, { recursive: true })
+    return { dir, req: { name, cwd: dir, category: 'acme', workspace: { id: 'wA', label: 'Alpha' }, message: 'Go.' } }
+  }
+
+  // 1. Failing in trust logs [step=trust, state=trust].
+  {
+    const { dir, req } = body('FailTrust')
+    box.state({
+      ...HERDR,
+      'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked' },
+      'pane read': { text: trustScreen(dir) },
+      'agent get': {
+        seq: [{ result: { agent: { agent: 'claude', agent_status: 'blocked' } } }, { error: 'pane not found' }],
+      },
+    })
+    const launches = createLaunches({ deps })
+    const r = await launches.start(req, [])
+    assert.ok(r.ok)
+    await until(() => launches.list()[0]?.state === 'failed', 10_000)
+    assert.ok(
+      logged.some(l => /launch FailTrust \[step=trust, state=trust\]:/.test(l)),
+      logged.join('\n'),
+    )
+  }
+
+  // 2. Failing in dialog logs [step=dialog, state=waiting].
+  {
+    const { req } = body('FailDialog')
+    box.state({
+      ...HERDR,
+      'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked' },
+      'pane read': { text: 'Allow MCP servers? [y/N]' },
+      'agent get': {
+        seq: [{ result: { agent: { agent: 'claude', agent_status: 'blocked' } } }, { error: 'pane not found' }],
+      },
+    })
+    const launches = createLaunches({ deps })
+    const r = await launches.start(req, [])
+    assert.ok(r.ok)
+    await until(() => launches.list()[0]?.state === 'failed', 10_000)
+    assert.ok(
+      logged.some(l => /launch FailDialog \[step=dialog, state=waiting\]:/.test(l)),
+      logged.join('\n'),
+    )
+  }
+
+  // 3. Failing while waiting for agent ready logs [step=ready, state=starting].
+  {
+    const { req } = body('FailReady')
+    box.state({
+      ...HERDR,
+      'agent start': { error: 'timed out waiting for agent' },
+    })
+    const launches = createLaunches({ deps })
+    const r = await launches.start(req, [])
+    assert.ok(r.ok)
+    await until(() => launches.list()[0]?.state === 'failed', 10_000)
+    assert.ok(
+      logged.some(l => /launch FailReady \[step=ready, state=starting\]:/.test(l)),
+      logged.join('\n'),
+    )
+  }
+
+  // 4. Failing while sending the brief logs [step=message, state=starting].
+  {
+    const { req } = body('FailMessage')
+    box.state({
+      ...HERDR,
+      'agent start': { result: null },
+      'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle' } } },
+      'pane read': { text: 'Session renamed to: FailMessage\n❯ ' },
+      'agent read': { text: '❯ ' },
+      'agent prompt': {
+        seq: [
+          { result: null },
+          { code: 'agent_prompt_stalled', error: 'agent_prompt_stalled' },
+          { code: 'agent_prompt_stalled', error: 'agent_prompt_stalled' },
+          { code: 'agent_prompt_stalled', error: 'agent_prompt_stalled' },
+        ],
+      },
+    })
+    const launches = createLaunches({ deps })
+    const r = await launches.start(req, [])
+    assert.ok(r.ok)
+    await until(() => launches.list()[0]?.state === 'failed', 10_000)
+    assert.ok(
+      logged.some(l => /launch FailMessage \[step=message, state=starting\]:/.test(l)),
+      logged.join('\n'),
+    )
+  }
+
+  // 5. Normal launch without trust: true stops at trust without sending keys.
+  {
+    const { dir, req } = body('WaitTrust')
+    box.state({
+      ...HERDR,
+      'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked' },
+      'pane read': { text: trustScreen(dir) },
+      'agent get': { result: { agent: { agent: 'claude', agent_status: 'blocked' } } },
+    })
+    const before = box.calls().length
+    const launches = createLaunches({ deps })
+    const r = await launches.start(req, [])
+    assert.ok(r.ok)
+    await until(() => launches.list()[0]?.state === 'trust', 10_000)
+    assert.deepEqual(
+      box
+        .calls()
+        .slice(before)
+        .filter(c => c[0] === 'pane' && c[1] === 'send-keys'),
+      [],
+    )
+    assert.ok(r.ok && launches.dismiss(r.id).ok)
+  }
 }, 40_000)

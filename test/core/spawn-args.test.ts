@@ -270,6 +270,27 @@ describe('spawn-agent options', () => {
     for (const bad of ['', '   ', '-bad', 'has space', 'bad/slash'])
       expect(() => parseArgs(['--name', 'A', '--cwd', 'x', '--lane', bad])).toThrow('--lane must be a lane id')
   })
+
+  test('--lane lane/sub (#1251): a sub-lane only while sub-lanes are on, asked only for a slash', () => {
+    let asked = 0
+    const on = () => {
+      asked++
+      return true
+    }
+    const args = (lane: string) => ['--name', 'A', '--cwd', 'x', '--lane', lane]
+    expect(parseArgs(args('Acme/UI'), { subLanes: on })).toMatchObject({ lane: 'acme', subLane: 'ui' })
+    expect(parseArgs(args('acme'), { subLanes: on })).not.toHaveProperty('subLane')
+    expect(asked).toBe(1)
+    for (const bad of ['acme/', 'acme/b c', 'acme/a/b', '/ui', 'acme/-x', 'bad lane/ui'])
+      expect(() => parseArgs(args(bad), { subLanes: on })).toThrow('--lane must be a lane id')
+    // Off, or not said: a slash is no lane id's, as before, in the same words.
+    expect(() => parseArgs(args('acme/ui'), { subLanes: () => false })).toThrow(
+      '--lane must be a lane id (letters, digits, - and _), not "acme/ui"',
+    )
+    expect(() => parseArgs(args('acme/ui'))).toThrow('--lane must be a lane id')
+    // --help says so in one line, worded for a board with them off too (it reads no config).
+    expect(HELP).toContain('While sub-lanes are on, --lane <id>/<sub> puts it in that sub-lane.')
+  })
 })
 
 describe('a model a start asks for (#380)', () => {

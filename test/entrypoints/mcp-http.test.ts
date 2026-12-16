@@ -62,6 +62,8 @@ describe('the tools', () => {
     })
     expect(toolRun('card', { op: 'done' }).argv).toEqual(['done'])
     expect(toolRun('card', { op: 'done', text: 'shipped' }).argv).toEqual(['done', '--', 'shipped'])
+    // lane/sub (#1251) goes as typed: the board command reads it by its switch.
+    expect(toolRun('card', { op: 'cat', lane: 'atlas/ui' }).argv).toEqual(['cat', 'atlas/ui'])
     expect(toolRun('card', { op: 'cat', lane: 'atlas', text: 'Atlas work' }).argv).toEqual([
       'cat',
       'atlas',
@@ -255,6 +257,15 @@ describe('the tools', () => {
       '--cwd',
       'C:\\Work\\a b',
     ])
+    // lane/sub (#1251) goes to spawn-agent as typed: it reads it by the board's switch.
+    expect(toolRun('spawn', { name: 'a', cwd: '/w', lane: 'agent-board/ui' }).argv).toEqual([
+      '--name',
+      'a',
+      '--cwd',
+      '/w',
+      '--lane',
+      'agent-board/ui',
+    ])
     expect(bad('spawn', { cwd: '/w' })).toBe('spawn needs name')
     expect(bad('spawn', { name: 'a', cwd: '/w', agent: 'gpt' })).toMatch(/agent is claude, pi, agy, codex/)
     expect(bad('spawn', { name: 'a', cwd: '/w', profile: '--keep-env' })).toMatch(/profile/)
@@ -347,6 +358,31 @@ describe('the caller in the env', () => {
       HERDR_ENV: '1',
       APPDATA: '/cfg',
       HERDR_WORKSPACE_ID: 'w12',
+    })
+  })
+
+  test('a pane-less Codex day caller gets CODEX_THREAD_ID, while non-day/pane Codex keeps main env', () => {
+    expect(callerEnv(board, { session: 'codex-day-1', agent: 'codex', day: true })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      CODEX_THREAD_ID: 'codex-day-1',
+      BOARD_MCP_CALLER: '1',
+    })
+    expect(callerEnv(board, { session: 'codex-sleep-1', agent: 'codex' })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      CLAUDE_CODE_SESSION_ID: 'codex-sleep-1',
+      BOARD_MCP_CALLER: '1',
+    })
+    expect(callerEnv(board, { pane: 'p1', session: 'codex-pane-1', agent: 'codex', day: true })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      HERDR_PANE_ID: 'p1',
+      CLAUDE_CODE_SESSION_ID: 'codex-pane-1',
+      BOARD_MCP_CALLER: '1',
     })
   })
 })

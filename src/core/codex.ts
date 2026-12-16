@@ -1,5 +1,6 @@
 // Codex rollouts contain response items and event copies of those same messages. Read the
 // response items only; system instructions, reasoning and tool outputs stay out of the thread.
+import { stripAnsi } from './dialogs/input-box.ts'
 import { type LostAccess, parseLostAccess } from './lost-access.ts'
 import { boardNotice } from './notices.ts'
 import type { Naming } from './pi.ts'
@@ -19,19 +20,224 @@ export const CODEX_THREAD_TURN = /^codex(?::[a-f0-9]{64})?$/
 export const isCodexItem = (item: { agent?: string | undefined }): boolean => item.agent === CODEX_AGENT
 export const isCodexSession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
 
+export interface CodexSessionMeta {
+  id: string
+  cwd: string
+  subagent: boolean
+}
+
+/** Parse a Codex rollout's `session_meta` line; null for any other record or invalid id. */
+export function parseCodexMeta(line: string): CodexSessionMeta | null {
+  const entry = parse(line)
+  const item = rec(entry?.payload)
+  if (entry?.type !== 'session_meta' || !item) return null
+  const id = str(item.id).trim()
+  if (!isCodexSession(id)) return null
+  const source = rec(item.source)
+  const subagent =
+    (!!source && 'subagent' in source) || (typeof item.source === 'string' && item.source.toLowerCase() === 'subagent')
+  return { id, cwd: str(item.cwd), subagent }
+}
+
+const CHAIN_OPS = new Set(['&&', '||', '|', ';', '&'])
+const hasChainOp = (args: readonly string[]): boolean => args.some(a => CHAIN_OPS.has(a))
+const stripOuterQuotes = (s: string): string => s.replace(/^"+|"+$/g, '')
+const baseOf = (arg: string): string => stripOuterQuotes(arg).split(/[\\/]/).pop() ?? ''
+
 /**
- * The session id in a `codex resume <id>` command line (argv, program first); null for any other
- * command, `resume` with no id (the picker, `--last`) included.
+ * Split a command line string into argv tokens, stripping one outer quote pair when the whole
+ * line is quoted (e.g. `cmd /c "..."` or `""C:\..." ..."`).
  */
-export function resumedCodexSession(argv: readonly string[]): string | null {
-  const program = (argv[0] ?? '')
-    .split(/[\\/]/)
-    .pop()
-    ?.replace(/\.exe$/i, '')
-  if (program !== CODEX_AGENT) return null
-  const at = argv.indexOf('resume')
-  const id = at < 0 ? undefined : argv.slice(at + 1).find(isCodexSession)
+function tokenizeCommandLine(line: string): string[] {
+  let s = line.trim()
+  if (s.startsWith('"') && s.endsWith('"') && (s.startsWith('""') || !s.slice(1, -1).includes('"')))
+    s = s.slice(1, -1).trim()
+  const out: string[] = []
+  let cur = ''
+  let quote: '"' | "'" | null = null
+  let inTok = false
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i] as string
+    if (quote === '"') {
+      if (ch === '\\' && s[i + 1] === '"') {
+        cur += '"'
+        i++
+      } else if (ch === '"') {
+        quote = null
+      } else {
+        cur += ch
+      }
+    } else if (quote === "'") {
+      if (ch === "'") quote = null
+      else cur += ch
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+      inTok = true
+    } else if (/\s/.test(ch)) {
+      if (inTok) {
+        out.push(cur)
+        cur = ''
+        inTok = false
+      }
+    } else {
+      cur += ch
+      inTok = true
+    }
+  }
+  if (inTok) out.push(cur)
+  return out
+}
+
+const CODEX_VALUE_FLAGS = new Set([
+  '-c',
+  '--config',
+  '--enable',
+  '--disable',
+  '--remote',
+  '--remote-auth-token-env',
+  '--env',
+  '-i',
+  '--image',
+  '-m',
+  '--model',
+  '--local-provider',
+  '-p',
+  '--profile',
+  '-s',
+  '--sandbox',
+  '-C',
+  '--cd',
+  '--add-dir',
+  '-a',
+  '--ask-for-approval',
+])
+
+function extractCodexResume(argv: readonly string[]): string | null {
+  if (hasChainOp(argv)) return null
+  let i = 1
+  for (; i < argv.length; i++) {
+    const arg = argv[i] ?? ''
+    if (arg === '--') return null
+    if (!arg.startsWith('-')) break
+    if (!arg.includes('=') && CODEX_VALUE_FLAGS.has(arg)) i++
+  }
+  if (argv[i] !== 'resume') return null
+  let candidate: string | undefined
+  for (let j = i + 1; j < argv.length; j++) {
+    const arg = argv[j] ?? ''
+    if (arg === '--last') return null
+    if (arg === '--') {
+      candidate ??= argv[j + 1]
+      break
+    }
+    if (arg.startsWith('-')) {
+      if (!arg.includes('=') && CODEX_VALUE_FLAGS.has(arg)) j++
+      continue
+    }
+    candidate ??= arg
+  }
+  return candidate && isCodexSession(candidate) ? candidate.toLowerCase() : null
+}
+
+function extractBoardCodexResume(args: readonly string[]): string | null {
+  if (hasChainOp(args) || args[0] !== 'resume' || !args.includes('--codex')) return null
+  const id = args.slice(1).find(isCodexSession)
   return id && isCodexSession(id) ? id.toLowerCase() : null
+}
+
+const RUNTIME_EVAL_FLAGS = new Set(['-e', '--eval', '-p', '--print', '-c', '--check'])
+const PWSH_STOP_FLAGS = new Set(['-command', '-c', '-encodedcommand', '-e', '-enc'])
+const PWSH_VALUE_FLAGS = new Set([
+  '-executionpolicy',
+  '-ep',
+  '-windowstyle',
+  '-w',
+  '-workingdirectory',
+  '-wd',
+  '-configurationname',
+  '-config',
+  '-inputformat',
+  '-if',
+  '-outputformat',
+  '-of',
+])
+
+/**
+ * The session id in a `codex resume <id>` command line (argv, program first), including common
+ * shell/wrapper forms (`cmd.exe /c codex ...`, `node ... codex.js ...`, `pwsh -File codex.ps1 ...`,
+ * `board resume --codex <id>`, `bun ... cli.ts resume --codex <id>`, and `cmdline`-only answers);
+ * null for any other command, `resume` with no id (the picker, `--last`) included.
+ */
+export function resumedCodexSession(argv: readonly string[], depth = 0): string | null {
+  if (depth > 4 || argv.length === 0) return null
+  if (argv.length === 1 && /\s/.test(argv[0] ?? '')) {
+    const parts = tokenizeCommandLine(argv[0] ?? '')
+    return parts.length > 1 ? resumedCodexSession(parts, depth + 1) : null
+  }
+  const program = baseOf(argv[0] ?? '')
+  if (/^codex(?:\.(?:exe|cmd|bat|ps1))?$/i.test(program)) return extractCodexResume(argv)
+  if (/^cmd(?:\.exe)?$/i.test(program)) {
+    let idx = -1
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i] ?? ''
+      if (!arg.startsWith('/')) return null
+      if (/^\/[ck]$/i.test(arg)) {
+        idx = i
+        break
+      }
+    }
+    if (idx < 0) return null
+    const rest = argv.slice(idx + 1)
+    if (rest.length === 0) return null
+    if (rest.length === 1) {
+      const parts = tokenizeCommandLine(rest[0] ?? '')
+      if (!parts.length || hasChainOp(parts)) return null
+      return resumedCodexSession(parts, depth + 1)
+    }
+    return hasChainOp(rest) ? null : resumedCodexSession(rest, depth + 1)
+  }
+  if (/^env$/i.test(program)) {
+    let i = 1
+    while (i < argv.length && ((argv[i] ?? '').startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i] ?? ''))) i++
+    return i < argv.length ? resumedCodexSession(argv.slice(i), depth + 1) : null
+  }
+  if (/^(?:node|bun|deno)(?:\.exe)?$/i.test(program)) {
+    let i = 1
+    while (i < argv.length && (argv[i] ?? '').startsWith('-')) {
+      const flag = (argv[i] ?? '').split('=')[0]?.toLowerCase() ?? ''
+      if (RUNTIME_EVAL_FLAGS.has(flag) || /^-[a-z]*[ecp][a-z]*$/i.test(flag)) return null
+      i++
+    }
+    const script = argv[i]
+    if (!script) return null
+    if (/^codex(?:\.(?:js|mjs|cjs))?$/i.test(baseOf(script))) return extractCodexResume(argv.slice(i))
+    if (
+      /^bun(?:\.exe)?$/i.test(program) &&
+      stripOuterQuotes(script).replace(/\\/g, '/').endsWith('/entrypoints/cli.ts')
+    )
+      return extractBoardCodexResume(argv.slice(i + 1))
+    return null
+  }
+  if (/^(?:pwsh|powershell)(?:\.exe)?$/i.test(program)) {
+    for (let i = 1; i < argv.length; i++) {
+      const arg = (argv[i] ?? '').toLowerCase()
+      if (PWSH_STOP_FLAGS.has(arg)) return null
+      if (arg === '-file' || arg === '-f') {
+        const script = argv[i + 1]
+        return script && /^codex(?:\.(?:exe|cmd|bat|ps1))?$/i.test(baseOf(script))
+          ? extractCodexResume(argv.slice(i + 1))
+          : null
+      }
+      if (PWSH_VALUE_FLAGS.has(arg)) {
+        i++
+        continue
+      }
+      if (!arg.startsWith('-')) return null
+    }
+    return null
+  }
+  if (/^board(?:\.(?:exe|cmd|bat|ps1))?$/i.test(program)) return extractBoardCodexResume(argv.slice(1))
+  return null
 }
 
 type Rec = Record<string, unknown>
@@ -272,6 +478,23 @@ export function codexInputReady(shown: string): boolean {
 
 /** The screen Codex stops at when hooks wait for the user to trust them: "N hooks need review …". */
 export const codexHooksReview = (shown: string): boolean => /\bhooks?\s+needs?\s+review\b/i.test(shown)
+
+/** The screen Codex shows when another app/pane holds the conversation lock. */
+export function codexOpenElsewhere(screen: string): boolean {
+  const lines = stripAnsi(screen)
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+  if (!lines.length) return false
+  const tail = lines.slice(-8)
+  const footer = lines.slice(-4)
+  if (footer.some(l => /\b(?:esc(?:ape)? to interrupt|\? for shortcuts|context left)\b/i.test(l))) return false
+  if (codexInputReady(lines.slice(-6).join('\n'))) return false
+  const text = tail.join(' ').replace(/\s+/g, ' ')
+  return (
+    /this conversation is open in another app/i.test(text) && /close it there and press r to continue here/i.test(text)
+  )
+}
 
 /**
  * Where a sent prompt is: `typed` (in the input field, Enter not taken), `sent` (in the

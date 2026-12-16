@@ -25,6 +25,7 @@ import { CLAUDE_AGENT, type LaunchAgentId } from '../core/launch/agents.ts'
 import { NAME_MAX, sessionWorkspace } from '../core/launch/names.ts'
 import { isPiItem, PI_AGENT, parsePiConversation, piSessionId } from '../core/pi.ts'
 import { shownProfiles } from '../core/profiles.ts'
+import { subLanesOn } from '../core/sub-lanes.ts'
 import { type ConversationTurn, parseConversation } from '../core/transcript.ts'
 import type { Item, LaunchView } from '../core/types.ts'
 import { type AskArchive, askArchive, undoMs } from './archive.ts'
@@ -32,7 +33,7 @@ import type { Deps } from './deps.ts'
 import type { Launches } from './launch/launches.ts'
 
 export interface HandoffApp {
-  launches: Pick<Launches, 'start' | 'list' | 'state'>
+  launches: Pick<Launches, 'start' | 'list' | 'state' | 'dismiss'> & Partial<Pick<Launches, 'cancel' | 'closeTab'>>
   items(): Item[]
   refresh?(): void
   rekeyCardState?: ((from: string, to: string, name: string) => { threads: number; time: number }) | undefined
@@ -256,13 +257,16 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
       name,
       cwd,
       category: item.category,
+      // Its sub-lane (#1251), '' for the lane itself so the folder does not pick another
+      // (launch/request.ts checkRequest); only while sub-lanes are on.
+      ...(subLanesOn(deps.cfg) && { subLane: item.subLane ?? '' }),
       workspace,
       message: brief.text,
       agent: target.agent,
       ...profileField,
     },
     items,
-    { localOnly: true },
+    { localOnly: true, trust: true },
   )
   if (!started.ok) return { ok: false, error: started.error, field: started.field }
 
@@ -274,6 +278,14 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
     await pause(250)
   }
   if (!settled || (settled.state !== 'done' && settled.state !== 'failed')) {
+    settled = app.launches.state(started.id)
+  }
+  if (!settled || (settled.state !== 'done' && settled.state !== 'failed')) {
+    if (app.launches.cancel) await app.launches.cancel(started.id).catch(() => {})
+    else {
+      await app.launches.closeTab?.(started.id).catch(() => {})
+      app.launches.dismiss(started.id)
+    }
     return { ok: false, why: 'handoff.err.timeout', error: t('handoff.err.timeout') }
   }
   if (settled.state === 'failed') {
@@ -306,6 +318,8 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
 
   writeCard(newKey, {
     category: item.category,
+    // Its sub-lane (#1251): only while sub-lanes are on does the item have one.
+    ...(item.subLane && { subLane: item.subLane }),
     parent: item.key,
     handoffFrom,
     ...(name !== item.name && { name }),

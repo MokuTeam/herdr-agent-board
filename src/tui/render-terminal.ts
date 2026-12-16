@@ -11,7 +11,7 @@ import { categoryInfo } from '../core/categories.ts'
 import { t } from '../core/lang.ts'
 import type { ColumnId, Config, Item } from '../core/types.ts'
 import type { Hit } from './input.ts'
-import { alarm, type Body, filtersOn, footer, inputKeys, isWide, tagOf } from './render.ts'
+import { alarm, type Body, filtersOn, footer, inputKeys, isWide, subTagOf, tagOf } from './render.ts'
 import { type Lane, laneOrder, type TuiState } from './state.ts'
 import { age, fit, paint, width } from './terminal.ts'
 
@@ -110,11 +110,14 @@ export function cardBox(state: TuiState, it: Item, w: number, isSel: boolean): s
   const right = busy ?? shortClock + when
   const room = inner - 2 - width(right) - 1
   const tag = tagOf(state, it, Math.floor((room - 1) / 2))
-  const nameW = Math.max(1, tag ? room - width(tag.text) - 1 : room)
+  // Its sub-lane (#1251), a small tag after the name.
+  const sub = subTagOf(it, Math.floor((room - 1) / 4))
+  const nameW = Math.max(1, room - (tag ? width(tag.text) + 1 : 0) - (sub ? width(sub.text) + 1 : 0))
   const name = it.favorite ? `★ ${it.name}` : it.name
   const glyph = isSel ? paint('›', ACCENT, 'bold') : paint(it.sleeping ? 'z' : GLYPH[it.column], COLOR[it.column])
   const shownTag = tag ? `${paint(tag.text, tag.color)} ` : ''
-  const first = `${glyph} ${paint(fit(name, nameW), 'bold')} ${shownTag}${paint(right, busy ? 'yellow' : 'gray')}`
+  const shownSub = sub ? `${paint(sub.text, sub.color)} ` : ''
+  const first = `${glyph} ${paint(fit(name, nameW), 'bold')} ${shownSub}${shownTag}${paint(right, busy ? 'yellow' : 'gray')}`
   const note = noteOf(it)
   const noteColor = it.column === 'ext' ? 'magenta' : it.column === 'me' ? null : 'gray'
   const mark = marker(it, state.now)

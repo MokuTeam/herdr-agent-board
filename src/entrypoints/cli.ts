@@ -188,6 +188,7 @@ import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
 import { asSnapshot, type HerdrPane, herdr, snapshot } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
+import { runningCodexDay } from '../adapters/mokupilot-day.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
@@ -207,7 +208,7 @@ import {
 import { peekAgySleepers, peekPiSleepers, wakeCodexFile } from '../adapters/wake-files.ts'
 import type { AgentView } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
-import { formatListLines } from '../core/board-list.ts'
+import { formatListLines, laneList } from '../core/board-list.ts'
 import { withBoardPaths } from '../core/board-paths.ts'
 import {
   CALL_ID_RE,
@@ -216,7 +217,7 @@ import {
   parseCallStartInput,
   parseHarnessFlag,
 } from '../core/call-start.ts'
-import { categoryFor, categoryInfo, itemLane } from '../core/categories.ts'
+import { categoryFor, categoryInfo, itemLane, laneFor, subLanesIn } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import {
   cardDecisionOf,
@@ -262,6 +263,7 @@ import {
   waitsPart,
 } from '../core/schedule-cli.ts'
 import { cleanName, MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
+import { laneLabel, SUB_ID, splitLane, subId, subLanesOn } from '../core/sub-lanes.ts'
 import { findTodo, numberTodos, sortTodos, type Todo, todoKey, todosConfig, todosOf } from '../core/todos.ts'
 import { boardPorts, publicOrigin, type TestStep, tunnelChecks, tunnelConfig, tunnelProblems } from '../core/tunnel.ts'
 import type { Item } from '../core/types.ts'
@@ -309,9 +311,14 @@ const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend']
  */
 /** `board wait`'s watch flags (#486), in the usage only while config.json turns watches on. */
 const WATCH_FLAGS = '[--probe "<command>" [--every 10m] [--timeout 20s] [--silence 3d]]'
-/** The usage line as this board has it: with the watch flags while watches are on, else as before. */
-const usageText = (): string =>
-  watchesConfig(gate.watches) ? USAGE.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : USAGE
+/**
+ * The usage line as this board has it: with the watch flags while watches are on, and cat's
+ * lane/sub while sub-lanes are on (#1251), else as before.
+ */
+const usageText = (): string => {
+  const usage = watchesConfig(gate.watches) ? USAGE.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : USAGE
+  return subLanesOn(gate) ? usage.replace('[cat <id> ["<Title>"]', '[cat <id>[/<sub>] ["<Title>"]') : usage
+}
 
 function usageOf(command: string): string {
   const usage = usageText()
@@ -448,6 +455,15 @@ const codexCaller = (): boolean => codexCallerOf(process.env, readCard)
 function codexSession(p: HerdrPane | undefined): (Session & { name: string }) | null {
   return codexSessionOf(p, process.env)
 }
+/** A pane-less Codex day session matching MokuPilot's running day state on this device. */
+function codexDaySession(id: string | undefined): (Session & { name: string }) | null {
+  const day = runningCodexDay(id, { disabled: cfg.mokupilot === false })
+  if (!day) return null
+  const card = readCard(day.session)
+  const name = (typeof card?.name === 'string' && card.name) || day.name || day.session.slice(0, 8)
+  const cwd = day.cwd || process.cwd()
+  return { key: day.session, cwd, name, pane: undefined }
+}
 const agyCaller = (): boolean => agyCallerOf(process.env, readCard)
 function agySession(p: HerdrPane | undefined): (Session & { name: string }) | null {
   return agySessionOf(p, process.env, id => deps.agy.rootSession(id))
@@ -514,7 +530,9 @@ async function resolveMasterSession(word: string): Promise<Exclude<MasterHit, { 
 
 function remoteLine(item: Record<string, unknown>, cwd: string): string {
   const cat = (typeof item.category === 'string' && item.category) || categoryFor(cfg, cwd)
-  const parts = [cat ? `${cat}${item.category ? '' : ' (guessed)'}` : 'category: not set']
+  // Its sub-lane (#1251): an item has one only while sub-lanes are on.
+  const sub = subLanesOn(gate) && item.category && typeof item.subLane === 'string' ? item.subLane : undefined
+  const parts = [cat ? `${laneLabel(cat, sub)}${item.category ? '' : ' (guessed)'}` : 'category: not set']
   if (typeof item.doing === 'string' && item.doing) parts.push(`doing: ${item.doing}`)
   if (typeof item.wait === 'string' && item.wait) parts.push(`waiting: ${item.wait}`)
   if (typeof item.ask === 'string' && item.ask) parts.push(`asks the user: ${item.ask}`)
@@ -581,6 +599,10 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
     const codex = codexSession(reported)
     if (codex) return codex
   }
+  if (fromCodex && !pane) {
+    const day = codexDaySession(process.env.CODEX_THREAD_ID)
+    if (day) return day
+  }
   if (fromAgy && pane) {
     reported = await paneOf(pane)
     const agy = agySession(reported)
@@ -609,7 +631,13 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
 
 /** The session running this command, { key, name }, or null outside one. */
 function ownSession(): Promise<SessionRef | null> {
-  return ownSessionOf({ env: process.env, paneOf, readCard, nameOf: key => liveSessions().get(key)?.session.name })
+  return ownSessionOf({
+    env: process.env,
+    paneOf,
+    readCard,
+    nameOf: key => liveSessions().get(key)?.session.name,
+    codexDayOf: codexDaySession,
+  })
 }
 
 /** The node session (key and lane) for forwarded commands; called only while `node` is configured. */
@@ -1240,8 +1268,12 @@ function parkedLines(held: ScheduleEntry[], now: number, withSession: boolean): 
 
 function line(key: string, cwd: string): string {
   const card = readCard(key) ?? {}
-  const cat = card.category || categoryFor(cfg, cwd)
-  const parts = [cat ? `${cat}${card.category ? '' : ' (guessed)'}` : 'category: not set']
+  // Sub-lanes (#1251): the card's own with its lane, else the folder's with the folder's lane.
+  const subsOn = subLanesOn(gate)
+  const guess = subsOn ? laneFor(gate, cwd) : { lane: categoryFor(cfg, cwd) }
+  const cat = card.category || guess.lane
+  const sub = !subsOn ? undefined : card.category ? subId(card.subLane) : guess.sub
+  const parts = [cat ? `${laneLabel(cat, sub)}${card.category ? '' : ' (guessed)'}` : 'category: not set']
   if (card.doing) parts.push(`doing: ${card.doing}`)
   if (card.wait) parts.push(`waiting: ${card.wait}`)
   if (card.ask) parts.push(`asks the user: ${card.ask}`)
@@ -1619,8 +1651,7 @@ async function main(): Promise<void> {
   if (cmd === 'cats') {
     if (await tryNodeRead('cats', "note: the board's computer is not reachable; showing this node's categories only"))
       return
-    const known = cfg.categories.map(c => `${c.id} (${categoryInfo(cfg, c.id).title})`).join(', ')
-    return console.log(`${known}. A new id makes a new lane. Config: ${configFile()}`)
+    return console.log(`${laneList(cfg, subLanesOn(gate))}. A new id makes a new lane. Config: ${configFile()}`)
   }
 
   if (cmd === 'list') {
@@ -2005,27 +2036,51 @@ async function main(): Promise<void> {
       if (s.device) return console.log(`ok · ${remoteLine(s.remoteItem ?? {}, s.cwd)} (on node ${s.device})`)
       break
     case 'cat': {
-      const id = (words[0] ?? '').toLowerCase().replace(/[^a-z0-9_-]/g, '')
+      // Sub-lanes (#1251): while on, "lane/sub" picks a sub-lane of the lane and a bare lane is the
+      // lane itself; off, the word is cleaned as it always was (a/b is ab).
+      const subsOn = subLanesOn(gate)
+      const typed = subsOn ? splitLane(words[0] ?? '') : { lane: words[0] ?? '' }
+      const id = typed.lane.toLowerCase().replace(/[^a-z0-9_-]/g, '')
       if (!id) throw new Error(`usage: board cat <id> ["<Title>"]; known: ${cfg.categories.map(c => c.id).join(', ')}`)
+      const sub = typed.sub?.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+      if (sub !== undefined && !SUB_ID.test(sub))
+        throw new Error('usage: board cat <lane>/<sub> ["<Title>"]; a sub-lane id is letters, digits, - and _')
       // A new id with a title becomes a real category (config.json), not just a lane named by its id.
       const title = words.slice(1).join(' ').trim()
       const known = cfg.categories.some(c => c.id === id)
       if (isOwnerServiceKey(s.key) && !known && id !== 'other')
         throw new Error('Owner services can select an existing lane only')
+      const subKnown = !!sub && subLanesIn(categoryInfo(cfg, id)).some(x => x.id === sub)
+      if (isOwnerServiceKey(s.key) && sub && !subKnown)
+        throw new Error('Owner services can select an existing sub-lane only')
+      // With a sub-lane the title is the sub-lane's: its lane must be in config.json already.
+      if (title && sub && !known)
+        throw new Error(
+          `no lane "${id}" in config.json to make a sub-lane in: board cat ${id} "<Title>" makes it first`,
+        )
       if (title && !known) {
         const r = editCategories({ op: 'create', id, title })
         if (!r.ok) throw new Error(r.error)
         // As editCategories saved it: no color given is blue, no folders.
         cfg.categories.push({ id, title, color: 'blue', paths: [] })
       }
+      if (title && sub && !subKnown) {
+        const r = editCategories({ op: 'sub-create', id, sub, title })
+        if (!r.ok) throw new Error(r.error)
+        // As editCategories saved it, for the line below.
+        const lane = cfg.categories.find(c => c.id === id)
+        if (lane) lane.subLanes = [...subLanesIn(lane), { id: sub, title }]
+      }
+      // A bare lane clears a sub-lane the card had (#1251); off, the card's sub-lane is not touched.
+      const subPatch = subsOn ? { subLane: sub ?? '' } : {}
       if (s.device) {
-        await postRemoteSession(s.key, 'card', { category: id }, s.device, s.name ?? s.key)
+        await postRemoteSession(s.key, 'card', { category: id, ...subPatch }, s.device, s.name ?? s.key)
         const extraCat = !cfg.categories.some(c => c.id === id) ? ` (new lane "${categoryInfo(cfg, id).title}")` : ''
         return console.log(
-          `ok · ${remoteLine({ ...s.remoteItem, category: id }, s.cwd)} (on node ${s.device})${extraCat}`,
+          `ok · ${remoteLine({ ...s.remoteItem, category: id, ...(subsOn && { subLane: sub }) }, s.cwd)} (on node ${s.device})${extraCat}${newSubLane(id, sub)}`,
         )
       }
-      writeCard(s.key, { category: id })
+      writeCard(s.key, { category: id, ...subPatch })
       break
     }
     case 'doing':
@@ -2235,10 +2290,19 @@ async function main(): Promise<void> {
     default:
       throw new Error(`unknown command "${cmd}". ${usageText()}`)
   }
-  const cat = readCard(s.key)?.category
+  const card = readCard(s.key)
+  const cat = card?.category
   const extra = cat && !cfg.categories.some(c => c.id === cat) ? ` (new lane "${categoryInfo(cfg, cat).title}")` : ''
+  // A sub-lane no lane lists, as an agent made it (#1251): only while sub-lanes are on.
+  const extraSub = cat && subLanesOn(gate) ? newSubLane(cat, subId(card?.subLane)) : ''
   // The watch's words first, then the case files' nudge (#488).
-  console.log(`ok · ${line(s.key, s.cwd)}${extra}${ended}${nudge}${tail}`)
+  console.log(`ok · ${line(s.key, s.cwd)}${extra}${extraSub}${ended}${nudge}${tail}`)
+}
+
+/** " (new sub-lane "lane/sub")" for a sub-lane its lane does not list (#1251), else ''. */
+function newSubLane(lane: string, sub: string | undefined): string {
+  if (!sub || subLanesIn(categoryInfo(cfg, lane)).some(x => x.id === sub)) return ''
+  return ` (new sub-lane "${laneLabel(lane, sub)}")`
 }
 
 /**
@@ -4861,7 +4925,7 @@ async function spendCommand(): Promise<void> {
   const hasRemote = !!nodes?.order.some(id => id !== LOCAL && !!nodes.devices[id]?.link && !nodes.devices[id]?.revoked)
   const role = isNode ? 'node' : hasRemote ? 'master' : 'single'
   if (role === 'single') {
-    process.exitCode = await spendCmd(rest, { cfg, deps })
+    process.exitCode = await spendCmd(rest, { cfg, deps, subLanes: subLanesOn(gate) })
     return
   }
   const fetchBoard =
@@ -4871,7 +4935,7 @@ async function spendCommand(): Promise<void> {
           const { boardCall } = await import('./node-remote-cli.ts')
           return boardCall(cfg.port, path, { ms: 35_000 })
         }
-  process.exitCode = await spendCmd(rest, { cfg, deps, role, fetchBoard })
+  process.exitCode = await spendCmd(rest, { cfg, deps, role, fetchBoard, subLanes: subLanesOn(gate) })
 }
 
 /** `board journal …` (#489, entrypoints/journal-cli.ts): what changed on the board since the owner left. */
@@ -4936,7 +5000,9 @@ async function mcpCommand(): Promise<void> {
     const { boardMcpUrl } = await import('../core/mcp-register.ts')
     const relay = createHttpRelay({
       url: boardMcpUrl(loadConfig().port),
-      headers: httpRelayHeaders(process.env, target),
+      headers: httpRelayHeaders(process.env, target, {
+        confirmCodex: id => codexCaller() && !!codexDaySession(id),
+      }),
     })
     await serve(relay, process.stdin, line => process.stdout.write(line))
     return
@@ -5010,8 +5076,8 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   const { threadsConfig } = await import('../core/work-threads.ts')
   if (s && target && UUID.test(target) && !s.cwd && threadsConfig(c.threads)) {
     const { runningDay } = await import('../adapters/mokupilot-day.ts')
-    if (runningDay()?.session === s.key) {
-      const item = (await sessions().catch(() => [])).find(i => i.key === s?.key && i.day)
+    if (runningDay()?.session.toLowerCase() === s.key.toLowerCase()) {
+      const item = (await sessions().catch(() => [])).find(i => i.key.toLowerCase() === s?.key.toLowerCase() && i.day)
       if (item) s = { key: item.key, name: item.name || s.name, cwd: item.cwd }
     }
   }

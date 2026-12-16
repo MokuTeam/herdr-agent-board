@@ -7,6 +7,7 @@ import { journalConfig } from '../../core/journal.ts'
 import type { MasterFlagKey, MasterFlagsWire } from '../../core/master-flags.ts'
 import { type Presence, presenceConfig } from '../../core/presence.ts'
 import { remoteConfig } from '../../core/remote.ts'
+import { subLanesOn } from '../../core/sub-lanes.ts'
 import { teamConfig } from '../../core/team.ts'
 import { timeConfig } from '../../core/time.ts'
 import { todosConfig } from '../../core/todos.ts'
@@ -44,6 +45,7 @@ export function masterFlagsFor(
     workdesk: workdeskConfig(raw.workdesk) !== null,
     remote: remoteConfig(raw.remote).on,
     tunnel: tunnelConfig(raw.tunnel).on,
+    subLanes: subLanesOn(cfg),
   }
   return {
     master,

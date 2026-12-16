@@ -2,7 +2,8 @@
 // with a spring from where the card was (useFlip), and a card can be dragged to another lane or
 // column (useCardDrag); a click opens it, its buttons act on the session. Pointing at a card marks
 // the sessions it works with. A card back from the archive comes out of the Archive button.
-import { type KeyboardEvent, type MouseEvent, useEffect, useRef, useState } from 'react'
+// While sub-lanes are on (#1251), their folds are this browser's (models/sub-lanes.ts).
+import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { Item } from '../../../src/core/types.ts'
 import { type Archive, flyFromArchive } from '../hooks/useArchive.ts'
 import { useBoardView } from '../hooks/useBoardView.ts'
@@ -12,8 +13,9 @@ import { useGoToSession } from '../hooks/useGoToSession.ts'
 import { useSessionActions } from '../hooks/useSessionActions.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { dropWhy } from '../models/archive-drop.ts'
-import { anyShown, dropTarget, lanesOf } from '../models/board-view.ts'
+import { anyShown, drawnItems, dropTarget, foldKey, lanesOf } from '../models/board-view.ts'
 import { relatedKeys } from '../models/helper-model.ts'
+import { loadSubFolds, NO_SUB_FOLDS, saveSubFolds, toggledFold } from '../models/sub-lanes.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { Card, type LaunchSlots } from './Card.tsx'
 import { DropArchive } from './DropArchive.tsx'
@@ -67,6 +69,7 @@ export function Board({
   const root = useRef<HTMLElement>(null)
   const dropPlace = useRef<HTMLDivElement>(null)
   const lanes = data ? lanesOf({ ...data, categories }, visible, ui.filter, ui.moves) : []
+  const folds = useSubFolds(data?.subLanes === true)
   const itemOf = (key: string): Item | undefined => data?.items.find(i => i.key === key)
   // The card whose sessions are marked; a card no longer on show marks none.
   const [relatedTo, setRelatedTo] = useState<string | null>(null)
@@ -78,7 +81,8 @@ export function Board({
 
   useFlip(
     root,
-    lanes.flatMap(lane => lane.items.map(it => it.key)),
+    // A sub-lane folded draws none of its cards: unfolded, they appear (#1251).
+    lanes.flatMap(lane => drawnItems(lane, folds.folded).map(it => it.key)),
     takeovers,
     (key, el) => {
       if (!ui.flyBack.has(key)) return false
@@ -163,9 +167,28 @@ export function Board({
           timeProblem={data?.time?.problems}
           onTime={() => onLaneTime?.(lane.id)}
           renderCard={renderCard}
+          {...(lane.subs && { folded: folds.folded, onFold: (sub: string) => folds.toggle(foldKey(lane.id, sub)) })}
         />
       ))}
       {archive && <DropArchive view={drag.archive} placeRef={dropPlace} />}
     </main>
   )
+}
+
+/**
+ * The sub-lanes folded in this browser (#1251), read once sub-lanes are on; a fold or an unfold is
+ * saved at once. Off: none, and nothing is read.
+ */
+function useSubFolds(on: boolean): { folded: ReadonlySet<string>; toggle(key: string): void } {
+  const saved = useMemo(() => (on ? loadSubFolds() : NO_SUB_FOLDS), [on])
+  const [own, setOwn] = useState<ReadonlySet<string> | null>(null)
+  const folded = on ? (own ?? saved) : NO_SUB_FOLDS
+  return {
+    folded,
+    toggle(key) {
+      const next = toggledFold(folded, key)
+      saveSubFolds(next)
+      setOwn(next)
+    },
+  }
 }

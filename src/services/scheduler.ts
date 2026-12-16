@@ -416,7 +416,7 @@ export function startScheduler({
         flying.add(entry.key)
         let settled = false
         const remoteItem = remoteItems?.().find(i => i.key === entry.key)
-        viaNode(entry, via, device, !!remoteItem && isCodexItem(remoteItem))
+        viaNode(entry, via, device, !!remoteItem && isCodexItem(remoteItem) && !remoteItem.day)
           .then(done => {
             settled = done
           })
@@ -710,7 +710,7 @@ export function startScheduler({
           return
         }
       }
-      const verifyDelivery = isCodexItem(item)
+      const verifyDelivery = isCodexItem(item) && !item.day
       if (r.ok && verifyDelivery && !entry.receipt && !continuation) {
         batch = batch.filter(e => holdCodexDelivery(e, now))
         const left = batch[0]
@@ -956,7 +956,7 @@ export function startScheduler({
       await nameAgain(item)
       if (stopped || !getEntry(entry.id)) return
     }
-    const verifyDelivery = isCodexItem(item)
+    const verifyDelivery = isCodexItem(item) && !item.day
     if (verifyDelivery && !holdCodexDelivery(entry, now)) return
     const r = await send(deps, item, promptOf(entry, Date.now()), { free: true, draft: true, verifyDelivery })
     if (!r.ok) {

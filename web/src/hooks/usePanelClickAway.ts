@@ -20,7 +20,7 @@ export function listenClickAway(place: PanelPlace): () => void {
     const press = down
     down = null
     const open = place.sidebarPanel()
-    if (!open || !outsidePanelPress(press, e, KEEPS)) return
+    if (!open || open.pinned || !outsidePanelPress(press, e, KEEPS)) return
     open.close()
   }
   addEventListener('pointerdown', onDown, true)

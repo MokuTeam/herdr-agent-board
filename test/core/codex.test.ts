@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import {
+  codexOpenElsewhere,
   isCodexItem,
   isCodexSession,
   parseCodexConversation,
@@ -177,16 +178,104 @@ test('the session a codex command line resumes: only `codex resume <id>`, nothin
   expect(resumedCodexSession(['codex', 'resume', id, '--no-daemon', '-m', 'gpt-6.1-sol'])).toBe(id)
   expect(resumedCodexSession(['/opt/bin/codex', '-c', 'x=1', 'resume', '--no-daemon', id.toUpperCase()])).toBe(id)
   expect(resumedCodexSession(['C:\\Tools\\codex.exe', 'resume', id])).toBe(id)
+  expect(resumedCodexSession(['C:\\Tools\\Codex.EXE', 'resume', id])).toBe(id)
+  expect(resumedCodexSession(['C:\\nvm4w\\nodejs\\codex.cmd', '--no-daemon', 'resume', id])).toBe(id)
+  // Windows npm shim wrapped by cmd.exe as herdr pane process-info reports it
+  expect(
+    resumedCodexSession(['C:\\WINDOWS\\system32\\cmd.exe', '/c', 'codex', '--no-daemon', 'resume', id.toUpperCase()]),
+  ).toBe(id)
+  expect(
+    resumedCodexSession(['cmd.exe', '/d', '/s', '/c', `"C:\\nvm4w\\nodejs\\codex.cmd" --no-daemon resume ${id}`]),
+  ).toBe(id)
+  expect(
+    resumedCodexSession([
+      'C:\\nvm4w\\nodejs\\node.exe',
+      'C:\\nvm4w\\nodejs\\node_modules\\@openai\\codex\\bin\\codex.js',
+      '--no-daemon',
+      'resume',
+      id,
+    ]),
+  ).toBe(id)
+  expect(resumedCodexSession(['node', '/usr/local/bin/codex', 'resume', id])).toBe(id)
+  expect(resumedCodexSession(['pwsh.exe', '-NoProfile', '-File', 'C:\\nvm4w\\nodejs\\codex.ps1', 'resume', id])).toBe(
+    id,
+  )
+  expect(
+    resumedCodexSession([
+      'C:\\Users\\Kiba0\\AppData\\Local\\bun\\bun.exe',
+      'C:\\Work\\Personal\\herdr\\agent-board\\src\\entrypoints\\cli.ts',
+      'resume',
+      '--codex',
+      id,
+    ]),
+  ).toBe(id)
+  expect(resumedCodexSession(['board.cmd', 'resume', '--codex', id])).toBe(id)
+  expect(resumedCodexSession([`C:\\WINDOWS\\system32\\cmd.exe /c codex --no-daemon resume ${id}`])).toBe(id)
   for (const argv of [
     ['codex'],
     ['codex', '--no-daemon'],
     ['codex', 'resume'],
     ['codex', 'resume', '--last'],
+    ['codex', 'resume', '--last', id],
+    ['codex', 'resume', id, '--last'],
+    ['codex', 'resume', 'my-session', id],
     ['codex', 'resume', 'не id'],
+    ['codex', 'exec', 'resume', id],
+    ['codex', 'fork', id],
     ['codex', id],
     ['claude', 'resume', id],
     ['claude', '--resume', id],
+    ['cmd.exe', '/c', 'echo', 'codex', 'resume', id],
+    ['cmd.exe', '/c', 'start', 'codex', 'resume', id],
+    ['cmd.exe', '/c', 'claude', 'resume', id],
+    ['cmd.exe', '/c', `echo hi && codex resume ${id}`],
+    ['pwsh.exe', '-Command', `codex resume ${id}`],
+    ['pwsh.exe', '-NoProfile', '-c', `codex resume ${id}`],
+    ['node', '-e', `codex resume ${id}`],
+    ['node', '-pe', `codex resume ${id}`],
+    ['node', '-ep', `codex resume ${id}`],
+    ['board', 'resume', id],
+    ['board', 'resume', '--agy', id],
     [],
   ])
     expect(resumedCodexSession(argv)).toBeNull()
+})
+
+test('codexOpenElsewhere detects the Codex lock screen without false-matching Ready history', () => {
+  const lockPlain = [
+    '  🔒  This conversation is open in another app                                                             r to retry',
+    '      Close it there and press R to continue here.',
+    '',
+    '   r retry   f fork   ←/esc command center   ctrl+c/q exit   ctrl+t transcript',
+  ].join('\n')
+  const lockAnsi = [
+    '  \x1b[33m🔒\x1b[0m  \x1b[1mThis conversation is open in another app\x1b[0m   \x1b[2mr to retry\x1b[0m',
+    '      Close it there and press R to continue here.',
+    '   r retry   f fork   ←/esc command center   ctrl+c/q exit   ctrl+t transcript',
+  ].join('\n')
+  const lockWrapped = [
+    '  🔒  This conversation is open',
+    '      in another app',
+    '      Close it there and press R to',
+    '      continue here.',
+  ].join('\n')
+  const partialLockOnly = [
+    '  🔒  This conversation is open in another app',
+    '   r retry   f fork   ctrl+c/q exit',
+  ].join('\n')
+  const readyWithHistory = [
+    '• Found: "This conversation is open in another app" / "Close it there and press R to continue here."',
+    '',
+    '› Ask Codex to do anything',
+    '',
+    '  GPT-6.3-Astra high · C:\\Work\\Personal\\MokuPilot-wt-crows · Ready · weekly 96% left',
+    '  ← for agents · ? for shortcuts',
+  ].join('\n')
+
+  expect(codexOpenElsewhere(lockPlain)).toBe(true)
+  expect(codexOpenElsewhere(lockAnsi)).toBe(true)
+  expect(codexOpenElsewhere(lockWrapped)).toBe(true)
+  expect(codexOpenElsewhere(partialLockOnly)).toBe(false)
+  expect(codexOpenElsewhere(readyWithHistory)).toBe(false)
+  expect(codexOpenElsewhere('› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts')).toBe(false)
 })

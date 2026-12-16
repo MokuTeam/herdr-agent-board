@@ -25,7 +25,7 @@ import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } f
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
 import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait, UUID_RE } from '../core/call-start.ts'
 import { chainField, chainOf, earlierSessions } from '../core/card-chain.ts'
-import { categoryFor, categoryInfo } from '../core/categories.ts'
+import { categoryInfo, laneFor } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
 import {
@@ -35,6 +35,7 @@ import {
   decisionAnswerOf,
   decisionsConfig,
 } from '../core/decisions.ts'
+import { resumeQuestion } from '../core/dialogs/claude-resume.ts'
 import { startupDialogTitle } from '../core/dialogs/codex-input.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
@@ -49,6 +50,7 @@ import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
 import { DEFAULT_PROFILE, sessionProfile } from '../core/profiles.ts'
 import { pendingOf, requestsOf, type SecretView, secretViews } from '../core/secrets.ts'
 import { type MoveView, movesOnBoard } from '../core/session-switch.ts'
+import { subId, subLanesOn } from '../core/sub-lanes.ts'
 import { teamConfig } from '../core/team.ts'
 import { serviceAgents } from '../core/team-services.ts'
 import { numberTodos, type Todo, todosOf } from '../core/todos.ts'
@@ -207,10 +209,14 @@ const STARTUP_DIALOG_CACHE_MS = 10_000
 const MAX_WAKING_DIALOG_PROBES = 4
 const startupDialogCache = new Map<
   string,
-  { terminal: string; session: string | null; at: number; title: string | null }
+  { terminal: string; session: string | null; at: number; title: string | null; resume: number | null | undefined }
 >()
 const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number; invalidated: boolean }>()
 let wakingDialogGen = 0
+
+export function invalidateStartupDialog(pane: string): void {
+  startupDialogCache.delete(pane)
+}
 
 async function cachedStartupDialog(
   pane: string,
@@ -218,16 +224,17 @@ async function cachedStartupDialog(
   terminal: string,
   session: string | null,
   now: number,
-): Promise<string | null> {
+): Promise<{ title: string | null; resume: number | null | undefined }> {
   const hit = startupDialogCache.get(pane)
   if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
-    return hit.title
+    return { title: hit.title, resume: hit.resume }
   // Do not start a duplicate read while a background probe for this pane is still in-flight.
-  if (wakingDialogInFlight.has(pane)) return hit?.title ?? null
-  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => '')
+  if (wakingDialogInFlight.has(pane)) return { title: hit?.title ?? null, resume: hit?.resume }
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => null)
   const title = screen ? startupDialogTitle(screen, agent) : null
-  startupDialogCache.set(pane, { terminal, session, at: now, title })
-  return title
+  const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
+  startupDialogCache.set(pane, { terminal, session, at: now, title, resume })
+  return { title, resume }
 }
 
 /**
@@ -243,8 +250,7 @@ export function probeWakingDialogBg(
   terminal: string,
   session: string,
   now: number,
-  read: (pane: string) => Promise<string> = p =>
-    herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000).catch(() => ''),
+  read: (pane: string) => Promise<string> = p => herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000),
 ): string {
   if (!terminal) return ''
   const hit = startupDialogCache.get(pane)
@@ -259,14 +265,21 @@ export function probeWakingDialogBg(
   const gen = ++wakingDialogGen
   const token = { terminal, session, gen, invalidated: false }
   wakingDialogInFlight.set(pane, token)
-  void read(pane)
-    .catch(() => '')
+  const startRead = (): Promise<string | null> => {
+    try {
+      return Promise.resolve(read(pane)).catch(() => null)
+    } catch {
+      return Promise.resolve(null)
+    }
+  }
+  void startRead()
     .then(screen => {
       if (token.invalidated) return
       const cur = wakingDialogInFlight.get(pane)
       if (!cur || cur !== token) return
       const title = screen ? startupDialogTitle(screen, agent) : null
-      startupDialogCache.set(pane, { terminal, session, at: Date.now(), title })
+      const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
+      startupDialogCache.set(pane, { terminal, session, at: Date.now(), title, resume })
     })
     .finally(() => {
       if (wakingDialogInFlight.get(pane) === token) wakingDialogInFlight.delete(pane)
@@ -481,7 +494,12 @@ export interface CollectOptions {
   seen?: (panes: ReadonlyMap<string, string | null>) => void
   /** Called when a background agy footer probe observes a task count change (#676). */
   onBgChange?: () => void
-  observed?: (native: Awaited<ReturnType<typeof snapshot>>, items: readonly Item[]) => void
+  observed?: (
+    native: Awaited<ReturnType<typeof snapshot>>,
+    items: readonly Item[],
+    live: ReturnType<Deps['homes']['liveSessions']>,
+    startupResume?: ReadonlyMap<string, number | null>,
+  ) => void
   /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
   moves?: readonly MoveView[] | null
 }
@@ -616,7 +634,8 @@ export async function collect(
     // The name given to a pi session (/name) is what herdr and pi know it by, as a Claude's /rename.
     const rawName = pi?.name || base.name
     const autoName = master ? masterName(rawName, base.session, base.pane) : rawName
-    const guess = categoryFor(cfg, base.cwd)
+    const folder = laneFor(cfg, base.cwd)
+    const guess = folder.lane
     // A Claude session's question form can be the hook's still (core/held-question.ts).
     const tool = pi || codex || agy ? (info.tool ?? null) : waitingTool(base.status, info, card.asking)
     // A fork or call starts from copied transcript history: ignore lost-access errors recorded before it began.
@@ -647,8 +666,19 @@ export async function collect(
     const { modelAt, ...context } = contextOf(codex || agy ? null : base.session, info, home?.root ?? null) // Codex and Antigravity have no Claude status line file.
     // A call agent goes in its parent's lane, unless its own card says another.
     // A service agent (#819) is in the lane the owner gave it in the Team panel, whatever its card says.
-    const category =
-      (base.service && serviceLanes.get(base.key)) || card.category || parent?.category || guess || 'other'
+    const serviceLane = base.service && serviceLanes.get(base.key)
+    const category = serviceLane || card.category || parent?.category || guess || 'other'
+    // Its sub-lane (#1251) comes with whatever gave it its lane: its card, its parent, its folder.
+    const subLane =
+      !subLanesOn(cfg) || serviceLane
+        ? undefined
+        : card.category
+          ? subId(card.subLane)
+          : parent?.category
+            ? parent.subLane
+            : guess
+              ? folder.sub
+              : undefined
     const priorView = card.projectMasterView?.session === base.session ? card.projectMasterView : undefined
     // A verified rekey can carry the display name to another SID, but not its harness or folder.
     const chainedName =
@@ -725,6 +755,7 @@ export async function collect(
       autoName,
       category,
       categorySet: !!card.category,
+      ...(subLane && { subLane }),
       ...(master && { teamMaster: true as const, projectMaster: true as const }),
       ...(typeof card.serviceStartBy === 'string' && card.serviceStartBy && { by: card.serviceStartBy }),
       doing,
@@ -798,9 +829,14 @@ export async function collect(
   // where herdr sees it; typing there reaches MokuPilot's console, not the session, so that pane's
   // card is the day's, with no pane: its messages go to the day's inbox.
   const day = daySessionHere(cfg)
-  const dayReg = day ? live.get(day.session)?.session : undefined
+  const dayReg = day?.provider === 'claude' ? live.get(day.session)?.session : undefined
+  const dayActive = day?.provider === 'claude' ? !!dayReg : day?.provider === CODEX_AGENT
+  const sameSessionId = (a: string | null | undefined, b: string | null | undefined): boolean =>
+    !!a && !!b && a.toLowerCase() === b.toLowerCase()
   const dayPane = (p: (typeof snap.panes)[number], session: string | null): boolean =>
-    !!day && !!dayReg && (session === day.session || (!session && !!day.pane && p.pane_id === day.pane))
+    day?.provider === 'claude' &&
+    dayActive &&
+    (sameSessionId(session, day.session) || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
 
   // Sleeping sessions indexed by pane so a waking Claude/Codex pane blocked on a startup dialog
@@ -815,6 +851,7 @@ export async function collect(
   // with a short per-pane cache keyed by terminal_id + session (#1252).
   // Waking idle panes use non-blocking background probes (probeWakingDialogBg) so collect never waits.
   const dialogTitles = new Map<string, string>()
+  const startupResume = new Map<string, number | null>()
   const probeList: Array<{ pane: string; agent: 'claude' | 'codex'; terminal: string; session: string | null }> = []
   for (const p of snap.panes) {
     if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
@@ -830,18 +867,25 @@ export async function collect(
         session: waking?.session ?? null,
       })
     } else if (waking?.session) {
-      const bgTitle = probeWakingDialogBg(p.pane_id, p.agent, p.terminal_id ?? '', waking.session, now)
+      const terminal = p.terminal_id ?? ''
+      const bgTitle = probeWakingDialogBg(p.pane_id, p.agent, terminal, waking.session, now)
       if (bgTitle) dialogTitles.set(p.pane_id, bgTitle)
+      if (p.agent === 'claude') {
+        const hit = startupDialogCache.get(p.pane_id)
+        if (hit && hit.terminal === terminal && hit.session === waking.session && hit.resume !== undefined)
+          startupResume.set(p.pane_id, hit.resume)
+      }
     }
   }
   if (probeList.length) {
-    const titles = await Promise.all(
+    const results = await Promise.all(
       probeList.map(x => cachedStartupDialog(x.pane, x.agent, x.terminal, x.session, now)),
     )
     for (let i = 0; i < probeList.length; i++) {
       const item = probeList[i]
-      const title = titles[i]
-      if (item && title) dialogTitles.set(item.pane, title)
+      const res = results[i]
+      if (item && res?.title) dialogTitles.set(item.pane, res.title)
+      if (item && res && item.agent === 'claude' && res.resume !== undefined) startupResume.set(item.pane, res.resume)
     }
   }
 
@@ -919,25 +963,51 @@ export async function collect(
     )
   }
 
-  if (day && dayReg && !seen.has(day.session)) {
+  const seenDay = !!day && (seen.has(day.session) || [...seen].some(k => k.toLowerCase() === day.session.toLowerCase()))
+  if (day && dayActive && !seenDay) {
     seen.add(day.session)
-    add({
-      key: day.session,
-      session: day.session,
-      pane: null,
-      workspace: dayWorkspace,
-      agent: 'claude',
-      name: dayReg.name || day.session.slice(0, 8),
-      cwd: dayReg.cwd ?? '',
-      status: dayReg.status === 'busy' ? 'working' : 'idle',
-      sleeping: false,
-      focused: false,
-      activity: numberOf(dayReg.statusUpdatedAt) ?? 0,
-      alive: true,
-      since: numberOf(dayReg.startedAt) ?? null,
-      pipe: typeof dayReg.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
-      day: true,
-    })
+    if (day.provider === CODEX_AGENT) {
+      const saved = cards.get(day.session)
+      const working =
+        typeof saved?.lastPromptAt === 'number' &&
+        saved.lastPromptAt > 0 &&
+        !(typeof saved.lastStopAt === 'number' && saved.lastStopAt >= saved.lastPromptAt)
+      add({
+        key: day.session,
+        session: day.session,
+        pane: null,
+        workspace: dayWorkspace,
+        agent: CODEX_AGENT,
+        name: day.name || day.session.slice(0, 8),
+        cwd: day.cwd || deps.codex.sessionMeta?.(day.session)?.cwd || '',
+        status: working ? 'working' : 'idle',
+        sleeping: false,
+        focused: false,
+        activity: Math.max(saved?.lastPromptAt ?? 0, saved?.lastStopAt ?? 0, saved?.updatedAt ?? 0),
+        alive: true,
+        since: null,
+        pipe: '',
+        day: true,
+      })
+    } else if (dayReg) {
+      add({
+        key: day.session,
+        session: day.session,
+        pane: null,
+        workspace: dayWorkspace,
+        agent: 'claude',
+        name: dayReg.name || day.session.slice(0, 8),
+        cwd: dayReg.cwd ?? '',
+        status: dayReg.status === 'busy' ? 'working' : 'idle',
+        sleeping: false,
+        focused: false,
+        activity: numberOf(dayReg.statusUpdatedAt) ?? 0,
+        alive: true,
+        since: numberOf(dayReg.startedAt) ?? null,
+        pipe: typeof dayReg.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
+        day: true,
+      })
+    }
   }
 
   // The owner's service agents (#819, core/team-services.ts): a card each with no pane, only while
@@ -1178,7 +1248,7 @@ export async function collect(
     }
   }
   panesSeen(paneTerminals(snap))
-  observed?.(snap, items)
+  observed?.(snap, items, live, startupResume)
   return items
 }
 

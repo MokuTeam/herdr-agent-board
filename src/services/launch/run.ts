@@ -58,6 +58,7 @@ import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
+import { subLanePatch } from '../../core/sub-lanes.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
 import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
@@ -121,6 +122,7 @@ export interface Launch extends LaunchRequest {
   worktreeMade: boolean
   dismissed: boolean
   closed: boolean
+  abort: AbortController
   trusting: boolean
 }
 
@@ -161,6 +163,7 @@ export function newLaunch(
     worktreeMade: false,
     dismissed: false,
     closed: false,
+    abort: new AbortController(),
     trusting: false,
   }
 }
@@ -177,6 +180,8 @@ export interface LaunchRunner {
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 /** How long a launch waits for a dialog to be answered in its terminal, as for any dialog on the way up. */
 const DIALOG_WAIT_MS = 15 * 60_000
+/** How long continuous idle without an input box (or resume question) is waited out before counting as ready (#1295). */
+const RESUME_IDLE_WAIT_MS = 60_000
 const ready = (agent: HerdrAgent | null): boolean => agent?.status === 'idle' || agent?.status === 'done'
 
 /**
@@ -207,6 +212,9 @@ function paneOf(l: Launch): string {
   if (!l.pane) throw new LaunchError(t('launch.err.paneGone'), 'other')
   return l.pane
 }
+
+const aborted = (l: Launch): boolean => l.closed || l.abort.signal.aborted
+const stopped = (l: Launch): boolean => l.dismissed || aborted(l)
 
 /** The steps past its agent's start: the launch lets go of its turn of the start gate (#1207). */
 const UP: ReadonlySet<LaunchStep> = new Set<LaunchStep>(['dialog', 'trust', 'rename', 'message'])
@@ -250,6 +258,8 @@ export function launchRunner({
       // A fork's card says whose fork it is, and since when (core/links.ts).
       writeCard(id, {
         category: l.category,
+        // Its sub-lane (#1251): a start of a board with sub-lanes off reads no more of the card.
+        ...(l.subLane !== undefined && subLanePatch(l.subLane, l.category, readCard(id))),
         ...(launchName && !readCard(id)?.spawnName && { spawnName: launchName }),
         ...(l.codexFork ? { name: l.name } : l.agyFork ? {} : { profileWant: l.profile }),
         ...(l.model && { modelWant: l.model }),
@@ -280,7 +290,7 @@ export function launchRunner({
       },
       // A card dismissed while it waits starts nothing; one that stays waits as long as anyone may,
       // its card saying why, not the few seconds a wake asked for over the network has.
-      cancelled: () => l.dismissed || l.closed,
+      cancelled: () => stopped(l),
       waitSec: START_WAIT_MAX_SEC,
     })
     delete l.turn
@@ -296,6 +306,7 @@ export function launchRunner({
   }
 
   async function runLaunchNow(l: Launch): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const node = nodeConfig(deps.cfg.node)
     const policy = node?.folders === 'strict' ? projectFolders(node) : null
     if (policy) {
@@ -324,6 +335,7 @@ export function launchRunner({
     const linked = deps.cfg.launch?.linkedWorkspaces === true
     l.ticketNames = linked
     if (l.worktree) await makeWorktree(l, l.worktree.branch, linked, policy)
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.newWorkspace) {
       step(l, 'workspace')
       const git = linked ? await gitInfo(l.cwd) : null
@@ -358,7 +370,9 @@ export function launchRunner({
       ...(l.agyFork && { agyFork: l.agyFork }),
       codex: l.agent === CODEX_AGENT,
     })
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const r = await launcher.start(l, events(l))
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.codexFork) {
       if (r.failure) throw r.failure
       await finishCodexFork(l)
@@ -435,9 +449,9 @@ export function launchRunner({
     l.state = 'waiting'
     step(l, 'agent')
     for (;;) {
-      if (l.dismissed || l.closed) throw new LaunchError(t('launch.err.dismissed'), 'other')
+      if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
       const agent = await agentNow(l)
-      if (l.dismissed || l.closed) throw new LaunchError(t('launch.err.dismissed'), 'other')
+      if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
       if (agent?.kind && (agent.kind !== 'codex' || agent.session?.toLowerCase() === l.fork?.toLowerCase()))
         throw new LaunchError(t('fork.err.identity'), 'other')
       if (agent?.kind === 'codex' && agent.session && isCodexSession(agent.session)) {
@@ -564,8 +578,8 @@ export function launchRunner({
     const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
     // Once a chooser is confirmed, an unavailable read (!screen) is NOT an answer.
     while (!screen || codexChoiceDialog(screen)) {
-      if (l.dismissed || l.closed || Date.now() >= deadline)
-        throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+      if (stopped(l) || Date.now() >= deadline)
+        throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
       await pause(1500)
       await agentNow(l)
       screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
@@ -575,6 +589,7 @@ export function launchRunner({
 
   /** Claude's /rename and the first message, once the agent herdr started waits for input. */
   async function nameAndBrief(l: Launch, kind: string): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const pane = paneOf(l)
     // A resumed session keeps the name it had.
     let left = false
@@ -612,6 +627,7 @@ export function launchRunner({
     } else if (kind === CODEX_AGENT && l.message) {
       await waitPastCodexDialog(l, pane)
     }
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {
       step(l, 'message')
       if (left) throw new LaunchError(t('launch.err.message.draft'), 'message')
@@ -641,13 +657,29 @@ export function launchRunner({
   /** Wait until the launch's agent waits for input; what herdr then says of it. */
   async function untilReady(l: Launch, limit: number): Promise<HerdrAgent | null> {
     let deadline = Date.now() + limit
+    const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
+    let idleAgent: HerdrAgent | null = null
+    let idleSince: number | null = null
     const large = resumeOf(l)
-    while (Date.now() < deadline && !l.dismissed && !l.closed) {
+    while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
-      if (held) deadline = Math.max(deadline, held)
-      else if (ready(agent)) {
+      if (held === 'waiting') {
+        idleAgent = agent
+        if (idleSince === null) idleSince = Date.now()
+        else if (Date.now() - idleSince >= idleLimit) return agent
+        continue
+      }
+      idleAgent = null
+      idleSince = null
+      if (typeof held === 'number') deadline = Math.max(deadline, held)
+      else if (held === 'blocked') {
+        if (l.state !== 'waiting') {
+          l.state = 'waiting'
+          step(l, 'dialog')
+        }
+      } else if (ready(agent)) {
         if (agent && !agent.session && (agent.kind === CLAUDE_AGENT || agent.kind === CODEX_AGENT)) {
           const screen = await herdrText(['agent', 'read', paneOf(l), '--source', 'visible', '--ansi'], 3000).catch(
             () => '',
@@ -663,7 +695,8 @@ export function launchRunner({
         return agent
       }
     }
-    throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    if (!stopped(l) && idleAgent) return idleAgent
+    throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
   }
 
   /** A resumed or forked session's large-session question, answered by `wake.resumeLarge` (#1226). */
@@ -693,8 +726,8 @@ export function launchRunner({
     const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
     // Once it is answered the box takes a moment to be drawn: a screen with neither is waited out too.
     while (shown?.kind !== 'box') {
-      if (l.dismissed || l.closed || Date.now() >= deadline)
-        throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+      if (stopped(l) || Date.now() >= deadline)
+        throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
       await pause(1500)
       await agentNow(l)
       shown = await screenNow(pane)
@@ -749,6 +782,7 @@ export function launchRunner({
     l.state = 'trust'
     l.error = ''
     step(l, 'trust')
+    if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'dialog')
     // spawn-agent --trust (#798): answered here, as spawn-agent answers it; one that does not take
     // (the cursor not found) is the owner's on the card, as without it.
     if (l.trust) {
@@ -756,12 +790,34 @@ export function launchRunner({
       if (!a.ok) deps.log(`launch ${l.name}: --trust: ${a.error}`)
     }
     const deadline = Date.now() + 30 * 60_000
+    const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
+    let idleAgent: HerdrAgent | null = null
+    let idleSince: number | null = null
     const large = resumeOf(l)
-    while (Date.now() < deadline && !l.dismissed && !l.closed) {
+    while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
       // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
-      if (agent?.kind === CLAUDE_AGENT && (await large?.step(agent.status))) continue
+      const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      if (held === 'waiting') {
+        idleAgent = agent
+        if (idleSince === null) idleSince = Date.now()
+        else if (Date.now() - idleSince >= idleLimit) {
+          l.state = 'starting'
+          return agent
+        }
+        continue
+      }
+      idleAgent = null
+      idleSince = null
+      if (typeof held === 'number') continue
+      if (held === 'blocked') {
+        if (l.state === 'trust') {
+          l.state = 'waiting'
+          step(l, 'dialog')
+        }
+        continue
+      }
       if (ready(agent)) {
         l.state = 'starting'
         return agent
@@ -773,7 +829,11 @@ export function launchRunner({
         step(l, 'dialog')
       }
     }
-    throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    if (!stopped(l) && idleAgent) {
+      l.state = 'starting'
+      return idleAgent
+    }
+    throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
   }
 
   /**
@@ -782,6 +842,7 @@ export function launchRunner({
    * input box. A name that does not take is no failure; a message that cannot go is.
    */
   async function finishStart(l: Launch, { kind, nameAgent }: { kind: string; nameAgent: boolean }): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const pane = paneOf(l)
     // A resumed session has its name; its herdr name is given when the launcher did not.
     if (kind === 'claude' && l.resume) {
@@ -836,6 +897,7 @@ export function launchRunner({
     } else if (kind === CODEX_AGENT && l.message) {
       await waitPastCodexDialog(l, pane)
     }
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {
       step(l, 'message')
       // The second read is of the visible screen (the first one's recent lines are refused while herdr

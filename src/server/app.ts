@@ -117,7 +117,9 @@ import {
 import { NODE_PROGRAMS } from '../core/bundle.ts'
 import { chainOf } from '../core/card-chain.ts'
 import { itemLane } from '../core/categories.ts'
+import { CODEX_AGENT } from '../core/codex.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
+import { DICTATION_PATH } from '../core/dictation.ts'
 import { journalConfig } from '../core/journal.ts'
 import { t } from '../core/lang.ts'
 import { agyCommand } from '../core/launch/agents.ts'
@@ -340,6 +342,7 @@ import { housekeepingRoutes } from './routes/housekeeping.ts'
 import { journalRoutes } from './routes/journal.ts'
 import { launchRoutes } from './routes/launch.ts'
 import { linksRoutes } from './routes/links.ts'
+import { dictationCommand, dictationLoopback, localDictation } from './routes/local-dictation.ts'
 import { mcpRoutes } from './routes/mcp.ts'
 import { mokupilotRoutes } from './routes/mokupilot.ts'
 import { moveRoute } from './routes/move.ts'
@@ -1739,6 +1742,10 @@ export async function startServer({
     ...threadsRoutes(
       {
         cfg,
+        async relayFile(req, ctx) {
+          const get = new Request(req.url, { headers: req.headers, signal: req.signal })
+          return masterRelay?.relay(get, { ...ctx, search: ctx.url.search })
+        },
         changed: () => board.publish(),
         async tell(key, text) {
           key = resolveSessionKey(key)
@@ -2025,15 +2032,19 @@ export async function startServer({
       }),
       find: ref => {
         const items = board.items()
+        const sameRef = (i: (typeof items)[number], s: string): boolean =>
+          i.key === s ||
+          i.session === s ||
+          (i.agent === CODEX_AGENT && !!i.day && i.key.toLowerCase() === s.toLowerCase())
         let it =
           (ref.pane && items.find(i => i.pane === ref.pane)) ||
           (ref.session &&
-            (items.find(i => !i.device && (i.key === ref.session || i.session === ref.session)) ??
-              items.find(i => i.key === ref.session || i.session === ref.session))) ||
+            (items.find(i => !i.device && sameRef(i, ref.session as string)) ??
+              items.find(i => sameRef(i, ref.session as string)))) ||
           null
         let resolvedSession: string | undefined
         if (!it && !ref.pane && !ref.session && ref.workspace) {
-          const days = items.filter(i => i.day && !i.pane && !i.device && !i.sleeping)
+          const days = items.filter(i => i.day && i.agent !== CODEX_AGENT && !i.pane && !i.device && !i.sleeping)
           if (days.length === 1) {
             it = days[0] ?? null
             if (it) resolvedSession = it.key
@@ -2046,6 +2057,7 @@ export async function startServer({
         return {
           ...(it?.pane && { pane: it.pane }),
           ...(resolvedSession && { session: resolvedSession }),
+          ...(it?.agent === CODEX_AGENT && it.day && !it.pane && { agent: CODEX_AGENT, day: true }),
           ...(it?.cwd && { cwd: it.cwd }),
           ...(configDir && { configDir }),
         }
@@ -2080,6 +2092,23 @@ export async function startServer({
     return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`
   }
 
+  // Read only this Mac's raw config. Settings and node/relay configuration never receive the command.
+  const dictation = dictationCommand(readConfigFile()?.localDictation)
+  const streamCommand = dictationCommand(readConfigFile()?.localDictationStream)
+  const dictationRoutes = [localDictation(dictation, port, streamCommand)]
+  const dictationPage =
+    (dictation || streamCommand) &&
+    staticRoute(
+      WEB,
+      bundle,
+      html =>
+        pageWithNodeMaster(page(html), nodeMasterNow()).replace(
+          '</head>',
+          '<meta name="board-local-dictation"><link rel="stylesheet" href="styles/dictation.css"></head>',
+        ),
+      viewerExtras,
+    )
+
   async function answer(req: Request, srv?: ReturnType<typeof Bun.serve>): Promise<Response> {
     // The header first: with an empty, invalid or missing Host, Bun's req.url is a bare path.
     if (!host.test(req.headers.get('host') ?? '')) return json(403, { error: 'host' })
@@ -2098,6 +2127,15 @@ export async function startServer({
       ) {
         return json(503, { error: 'handover-frozen', message: 'master handover in progress; writes are frozen' })
       }
+      if (path === DICTATION_PATH)
+        return await dispatch(dictationRoutes, req, url, path, guards, () => peerOf(srv, req))
+      if (
+        dictationPage &&
+        req.method === 'GET' &&
+        (path === '/' || path === '/index.html') &&
+        dictationLoopback(req, peerOf(srv, req), port)
+      )
+        return await dispatch([dictationPage], req, url, path, guards)
       if (req.method !== 'GET' && path.startsWith('/api/') && path !== '/api/presence' && ownOrigin(req))
         presence.touch()
       // Adding a server or a computer on a node would make a second master by accident (#777): it

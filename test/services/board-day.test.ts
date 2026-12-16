@@ -385,3 +385,158 @@ test("threads (#393): a pi day's task board is in threads within a refresh, and 
   expect(out.code).toBe(1)
   expect(out.stderr).toContain("pi's task board")
 })
+
+test('a Codex day session without herdr: listed in board agents, sends without --session, receives replies via inbox', async () => {
+  const box = await sandbox()
+  const CODEX_DAY = '01a279f4-3909-7e70-bc61-aea44d76877a'
+  const CHILD = '01a279f4-3909-7e70-bc61-aea44d76877b'
+  const codexSessDir = join(home(box), '.codex', 'sessions', '2026', '12', '15')
+  put(
+    join(codexSessDir, `rollout-2026-12-15T08-00-00-${CODEX_DAY}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: CODEX_DAY, cwd: 'C:\\Work', source: 'cli' } })}\n`,
+  )
+  herdrState(box)
+  dayState(box, {
+    provider: 'codex',
+    model: 'gpt-5.4',
+    cwd: 'C:\\Work',
+    name: 'work-c0',
+    herdr_pane: '',
+    fork_session: CODEX_DAY,
+  })
+  const { url, items } = await board(box, { scheduleTickSec: 0.2 })
+  // Update config.json port so `board agents` and `board send` hit the test server.
+  const port = Number(new URL(url).port)
+  put(join(configDir(box), 'config.json'), { language: 'en', port, scheduleTickSec: 0.2 })
+
+  const day = items.find(i => i.key === CODEX_DAY)
+  expect(day).toMatchObject({
+    session: CODEX_DAY,
+    pane: null,
+    name: 'work-c0',
+    cwd: 'C:\\Work',
+    agent: 'codex',
+    status: 'idle',
+    sleeping: false,
+    day: true,
+  })
+
+  // `board agents` without HERDR_PANE_ID lists the Codex day as (this session) (case-insensitive).
+  const agentsSelf = await cli(box, ['agents'], { CODEX_THREAD_ID: CODEX_DAY.toUpperCase(), HERDR_PANE_ID: '' })
+  expect(agentsSelf).toContain(`work-c0 [${CODEX_DAY.slice(0, 8)}]`)
+  expect(agentsSelf).toContain('(this session)')
+
+  // Unconfirmed/child CODEX_THREAD_ID is not marked (this session) and cannot send without --session.
+  const agentsChild = await cli(box, ['agents'], { CODEX_THREAD_ID: CHILD, HERDR_PANE_ID: '' })
+  expect(agentsChild).not.toContain('(this session)')
+  const childSend = await box.run('cli', {
+    args: ['send', OTHER, 'hello from child'],
+    env: { CODEX_THREAD_ID: CHILD, HERDR_PANE_ID: '' },
+  }).exited
+  expect(childSend.code).toBe(1)
+  expect(childSend.stderr).toContain('cannot tell which session this is')
+
+  // /mcp with X-Board-Workspace alone must not resolve to a pane-less Codex day.
+  const mcpRes = (await (
+    await fetch(`${url}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board-workspace': 'w1' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'card', arguments: { op: 'doing', text: 'wrong ws' } },
+      }),
+    })
+  ).json()) as { result?: { isError?: boolean } }
+  expect(mcpRes.result?.isError).toBe(true)
+  expect(existsSync(join(box.cards, `${CODEX_DAY}.json`))).toBe(false)
+
+  // Matching Codex day sends without --session to OTHER; signed with work-c0 [ref].
+  const sent = await cli(box, ['send', OTHER, 'ping from codex day'], {
+    CODEX_THREAD_ID: CODEX_DAY.toUpperCase(),
+    HERDR_PANE_ID: '',
+  })
+  expect(sent).toContain('ok · queued for')
+
+  // OTHER replies to work-c0 (name and key); scheduler delivers to MokuPilot inbox once without codexDeliveryConfirmed.
+  const reply = await cli(box, ['send', 'work-c0', 'reply from other'], { CLAUDE_CODE_SESSION_ID: OTHER })
+  expect(reply).toContain('ok · queued for work-c0')
+  const schedDir = join(stateDir(box), 'schedule')
+  for (const f of readdirSync(schedDir).filter(x => /^[0-9a-f]{6}\.json$/.test(x))) {
+    const e = JSON.parse(readFileSync(join(schedDir, f), 'utf8')) as Record<string, unknown>
+    if (e.key === CODEX_DAY) writeFileSync(join(schedDir, f), JSON.stringify({ ...e, next: Date.now() - 1000 }))
+  }
+  for (let tries = 0; inbox(box).length < 1; tries++) {
+    if (tries > 200) throw new Error('the reply did not reach the Codex day inbox')
+    await Bun.sleep(50)
+  }
+  expect(inbox(box)).toEqual([
+    { from: 'agent board', text: expect.stringContaining('reply from other'), at: expect.any(Number) },
+  ])
+  expect(box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt')).toEqual([])
+
+  // Rollout cwd fallback applies when state.json lacks cwd, and dayPane leaves herdr panes untouched.
+  const box2 = await sandbox()
+  const codexSessDir2 = join(home(box2), '.codex', 'sessions', '2026', '12', '15')
+  put(
+    join(codexSessDir2, `rollout-2026-12-15T08-00-00-${CODEX_DAY}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: CODEX_DAY, cwd: 'C:\\Work\\FromRollout', source: 'cli' } })}\n`,
+  )
+  const paneCodex = '01a279f4-3909-7e70-bc61-aea44d76877c'
+  box2.state({
+    'api snapshot': {
+      result: {
+        snapshot: {
+          workspaces: [{ workspace_id: 'w1', label: 'Main' }],
+          tabs: [{ tab_id: 't1', workspace_id: 'w1' }],
+          panes: [
+            { pane_id: 'p-mp', tab_id: 't1', workspace_id: 'w1', agent: 'claude', agent_status: 'idle', cwd: 'C:\\MP' },
+            {
+              pane_id: 'p-codex',
+              tab_id: 't1',
+              workspace_id: 'w1',
+              agent: 'codex',
+              agent_session: { value: paneCodex },
+              agent_status: 'idle',
+              cwd: 'C:\\Pane',
+            },
+          ],
+        },
+      },
+    },
+  })
+  dayState(box2, { provider: 'codex', cwd: '', name: 'work-c0', herdr_pane: 'p-mp', fork_session: CODEX_DAY })
+  const { items: items2 } = await board(box2)
+  expect(items2.find(i => i.key === CODEX_DAY)).toMatchObject({ cwd: 'C:\\Work\\FromRollout', pane: null, day: true })
+  expect(items2.find(i => i.key === 'pane-p-mp')).toBeDefined()
+  expect(items2.find(i => i.key === paneCodex)).toMatchObject({ pane: 'p-codex', agent: 'codex' })
+
+  // A herdr pane running the same session id (even with different UUID case) does not get a duplicate pane-less day card.
+  const box3 = await sandbox()
+  box3.state({
+    'api snapshot': {
+      result: {
+        snapshot: {
+          workspaces: [{ workspace_id: 'w1', label: 'Main' }],
+          tabs: [{ tab_id: 't1', workspace_id: 'w1' }],
+          panes: [
+            {
+              pane_id: 'p-same',
+              tab_id: 't1',
+              workspace_id: 'w1',
+              agent: 'codex',
+              agent_session: { value: CODEX_DAY.toUpperCase() },
+              agent_status: 'idle',
+              cwd: 'C:\\Pane',
+            },
+          ],
+        },
+      },
+    },
+  })
+  dayState(box3, { provider: 'codex', cwd: 'C:\\Work', name: 'work-c0', herdr_pane: '', fork_session: CODEX_DAY })
+  const { items: items3 } = await board(box3)
+  expect(items3.filter(i => typeof i.session === 'string' && i.session.toLowerCase() === CODEX_DAY)).toHaveLength(1)
+  expect(items3.find(i => i.pane === 'p-same')).toMatchObject({ agent: 'codex', pane: 'p-same' })
+})

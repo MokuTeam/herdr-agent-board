@@ -224,7 +224,10 @@ describe('Hybrid B+C header markup (#651)', () => {
     expect(text).toContain('5 sessions')
     expect(findAll([pop], el => hasClass(el, 'status-seg-btn')).length).toBeGreaterThanOrEqual(2)
     expect(findAll([pop], el => hasClass(el, 'status-pop-alert')).length).toBeGreaterThanOrEqual(2)
-    // LimitsReport is still rendered beneath the status summary.
-    expect(textOf(pop)).toContain('92%')
+    const [mode] = findAll([pop], el => hasClass(el, 'quota-mode'))
+    if (!mode) throw new Error('expected quota-mode')
+    const selected = findAll([mode], el => el.attrs.get('aria-pressed') === 'true')
+    expect(selected.map(textOf)).toEqual(['Remaining'])
+    expect(findAll([pop], el => hasClass(el, 'quota-value')).map(textOf)).toEqual(['8%', '59.6%'])
   })
 })

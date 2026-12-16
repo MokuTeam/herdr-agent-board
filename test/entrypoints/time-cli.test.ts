@@ -77,6 +77,14 @@ test('flags with values, repeated ones, bare ones and words', () => {
   assert.throws(() => parseArgs(['--project']), TimeError)
 })
 
+test('--client lane/sub is its lane while sub-lanes are on (#1251): time stays per lane; off, as typed', () => {
+  assert.equal(parseArgs(['--client', 'bb/ui'], { subLanes: true }).one('--client'), 'bb')
+  assert.equal(parseArgs(['--client', 'bb'], { subLanes: true }).one('--client'), 'bb')
+  assert.equal(parseArgs(['--client', 'bb/ui']).one('--client'), 'bb/ui')
+  // Only --client: a project's or a description's slash is its own.
+  assert.equal(parseArgs(['--project', 'a/b'], { subLanes: true }).one('--project'), 'a/b')
+})
+
 test('time off: the command says how to turn it on', async () => {
   isolatedHome()
   assert.equal(await keyOf(run({ language: 'en' } as unknown as Config, ['list'])), 'time.err.off')

@@ -15,7 +15,7 @@ import { appendEntry, findThread, threadsRev } from '../../src/adapters/work-thr
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { MAX_PER_SESSION, promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
-import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
+import { parseArgs, type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import {
   CONTINUATION_KIND,
@@ -1541,4 +1541,15 @@ test('#1192 heardSince skips entry notified under resolvedSession (@device:key) 
   } finally {
     db.close()
   }
+})
+
+test('--lane lane/sub is its lane while sub-lanes are on (#1251): threads stay per lane; off, as typed', () => {
+  for (const sub of ['new', 'set', 'list', 'import'])
+    expect(parseArgs(sub, ['--lane', 'atlas/ui'], false, { subLanes: true }).one('--lane')).toBe('atlas')
+  expect(parseArgs('watch', ['--lane', 'atlas/ui', '--what', 'all'], false, { subLanes: true }).one('--lane')).toBe(
+    'atlas',
+  )
+  expect(parseArgs('list', ['--lane', 'atlas/ui']).one('--lane')).toBe('atlas/ui')
+  // A title's slash stays.
+  expect(parseArgs('new', ['--lane', 'atlas', 'a/b'], false, { subLanes: true }).words).toEqual(['a/b'])
 })

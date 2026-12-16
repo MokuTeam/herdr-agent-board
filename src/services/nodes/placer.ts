@@ -379,6 +379,8 @@ export function createPlacer(o: PlacerOptions): Placer {
       label: l.label,
       cwd: l.cwd,
       category: l.category,
+      // Its sub-lane (#1251), kept across a restart with the rest of the queued start.
+      ...(l.subLane !== undefined && { subLane: l.subLane }),
       workspaceId: l.workspaceId,
       workspaceLabel: l.workspaceLabel,
       newWorkspace: l.newWorkspace,
@@ -540,6 +542,8 @@ export function createPlacer(o: PlacerOptions): Placer {
       id: l.sessionGiven,
       name: l.name,
       category: l.category,
+      // Its sub-lane (#1251): the node's card keeps it, and its items bring it back here.
+      ...(l.subLane && { subLane: l.subLane }),
       profile,
       agent: l.agent,
       model: l.model ?? '',

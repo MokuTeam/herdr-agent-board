@@ -4,9 +4,10 @@
 // and the sheet's More lists the buttons its row hides. Which menu, and what its items
 // do, is models/board-menus.ts; one menu is open at a time (components/menu/menu-engine.ts).
 import { useEffect, useRef, useState } from 'react'
+import { splitLane } from '../../../src/core/sub-lanes.ts'
 import type { ColumnId, Item, Translator } from '../../../src/core/types.ts'
 import { api, errorText } from '../api/client.ts'
-import { filesApi } from '../api/files.ts'
+import { filesApi, resolveThreadAttachment } from '../api/files.ts'
 import { focusLaunch } from '../api/launch.ts'
 import { isFocusable, MenuEngine, type MenuSource } from '../components/menu/menu-engine.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -29,7 +30,7 @@ import {
   sheetMoreMenu,
   typingIn,
 } from '../models/board-menus.ts'
-import { catOf, colOf } from '../models/board-view.ts'
+import { catOf, colOf, subOf } from '../models/board-view.ts'
 import { moveCardToDevice } from '../models/device-move.ts'
 import { categoryChoices, type MenuCategory, type Point, statusChoices } from '../models/menu-model.ts'
 import { type MoveDeps, moveCard, moveLane } from '../models/profile-move.ts'
@@ -185,8 +186,8 @@ export interface ActionDeps {
   actions: SessionActions
   quickLook: Pick<QuickLook, 'look' | 'lookChanges' | 'lookHistory'>
   newSession: OpenLaunch
-  /** The categories panel, at a lane. */
-  openCategories(id?: string): void
+  /** The categories panel, at a lane; `part` 'subs': at its sub-lanes (#1251). */
+  openCategories(id?: string, part?: 'subs'): void
   /** Rename where the name is: the session's, or its workspace's (hooks/useRenameInPlace.ts). */
   rename(key: string, el: Element | null, kind?: RenameKind): void
   /** The terminal window of a session, grown from `el` (hooks/useTerminal.ts). */
@@ -271,7 +272,12 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
         folded ? REVEAL_SETTLE_MS : 380,
       )
     },
-    move: (key, to) => actions().moveCard(key, { cat: to.cat ?? null, column: columnOf(to.column) }),
+    move: (key, to) =>
+      actions().moveCard(key, {
+        cat: to.cat ?? null,
+        column: columnOf(to.column),
+        ...(to.sub !== undefined && { sub: to.sub }),
+      }),
     dismiss: key => actions().dismissAsk(key),
     favorite: key => actions().setFavorite(key, !deps.item(key)?.favorite),
     projectMaster: async key => {
@@ -311,11 +317,12 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     tidy: (days, lane) => deps.archive?.archiveMany((deps.archive?.tidyItems(days, lane) ?? []).map(i => i.key)),
     archiveOpen: () => deps.archive?.openPanel(),
     newSession: (ctx, from) => deps.newSession(ctx, from),
-    cats: id => deps.openCategories(id),
+    cats: (id, part) => (part ? deps.openCategories(id, part) : deps.openCategories(id)),
     filter: id => dispatch({ type: 'filter', id }),
     sleepers: () => dispatch({ type: 'toggleSleepers' }),
     search: () => document.getElementById('search')?.focus(),
     copy,
+    resolveAttachment: chip => resolveThreadAttachment(chip, deps.t(), text => toast(text, true)),
     openPath: async (path, how, key) => {
       if (!deps.canEdit()) return toast(deps.t()('live.off'), true)
       const error = await filesApi(() => deps.t()).open(path, how, key)
@@ -396,9 +403,16 @@ export type SheetPick = 'status' | 'category'
 export interface SheetPickDeps {
   menu: MenuOpener
   t(): Translator
-  /** The open session's card: its pin, its column and lane now, the lanes there are. */
-  card(): { key: string; item: Item; column: string; category: string; categories: readonly MenuCategory[] } | null
-  move(key: string, to: { cat: string | null; column: ColumnId | null }): void
+  /** The open session's card: its pin, its column, lane (and sub-lane, #1251) now, the lanes there are. */
+  card(): {
+    key: string
+    item: Item
+    column: string
+    category: string
+    subLane?: string
+    categories: readonly MenuCategory[]
+  } | null
+  move(key: string, to: { cat: string | null; column: ColumnId | null; sub?: string }): void
   coarse(): boolean
 }
 
@@ -414,7 +428,7 @@ export function sheetPickMenuFrom(
     const items =
       kind === 'status'
         ? statusChoices(card.item, { t, column: card.column })
-        : categoryChoices({ categories: card.categories, category: card.category })
+        : categoryChoices({ categories: card.categories, category: card.category, subLane: card.subLane })
     deps.menu.open(items, {
       x: rect.left,
       y: rect.bottom + 4,
@@ -423,7 +437,9 @@ export function sheetPickMenuFrom(
       label: t(kind === 'status' ? 'menu.status' : 'row.category'),
       onPick: id => {
         const [what = '', arg = ''] = id.split(':')
-        if (what === 'cat') deps.move(card.key, { cat: arg, column: null })
+        // "lane/sub": a sub-lane of the lane (#1251).
+        const { lane, sub } = splitLane(arg)
+        if (what === 'cat') deps.move(card.key, { cat: lane, column: null, ...(sub !== undefined && { sub }) })
         else if (what === 'col') deps.move(card.key, { cat: null, column: arg as ColumnId })
       },
     })
@@ -433,7 +449,7 @@ export function sheetPickMenuFrom(
 export interface ContextMenusOptions {
   quickLook: Pick<QuickLook, 'look' | 'lookChanges' | 'lookHistory'>
   newSession: OpenLaunch
-  openCategories(id?: string): void
+  openCategories(id?: string, part?: 'subs'): void
   rename(key: string, el: Element | null, kind?: RenameKind): void
   /** Sessions on their way and what their menu does that is the launch window's (hooks/useLaunch.ts). */
   launch?: LaunchMenus | null
@@ -515,6 +531,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
       item: itemOf,
       column: it => colOf(page().board.ui.moves, it),
       category: it => catOf(page().board.ui.moves, it),
+      subLane: it => subOf(page().board.ui.moves, it),
       state: () => {
         const { ui, data } = page().board
         return {
@@ -536,6 +553,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
             // Where a session can move to the other agent (#1119); none on a node's own page.
             switchTo: data?.switchTo,
             nodeMaster: data?.nodeMaster,
+            subLanes: data?.subLanes,
           },
         }
       },
@@ -562,7 +580,8 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
           lookHistory: (key, cwd, el) => page().options.quickLook.lookHistory(key, cwd, el),
         },
         newSession: (ctx, from) => page().options.newSession(ctx, from),
-        openCategories: id => page().options.openCategories(id),
+        openCategories: (id, part) =>
+          part ? page().options.openCategories(id, part) : page().options.openCategories(id),
         rename: (key, el, kind) => page().options.rename(key, el, kind),
         terminal: (key, el) => page().options.terminal?.(key, el),
         browser: (key, el) => page().options.browser?.(key, el),
@@ -609,7 +628,14 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
         if (!item) return null
         const { moves } = ui
         const categories = data?.categories ?? []
-        return { key: item.key, item, column: colOf(moves, item), category: catOf(moves, item), categories }
+        return {
+          key: item.key,
+          item,
+          column: colOf(moves, item),
+          category: catOf(moves, item),
+          subLane: subOf(moves, item),
+          categories,
+        }
       },
       move: (key, to) => void latest.current.actions.moveCard(key, to),
       coarse: () => matchMedia('(pointer: coarse)').matches,

@@ -16,7 +16,7 @@
 import { hostname } from 'node:os'
 import { isRecord } from '../../adapters/json-store.ts'
 import { pause } from '../../adapters/pacing.ts'
-import { categoryFor, resolveSpawnLane } from '../../core/categories.ts'
+import { laneFor, resolveSpawnLane, resolveSpawnSub } from '../../core/categories.ts'
 import { parentProfile } from '../../core/item-profile.ts'
 import { t } from '../../core/lang.ts'
 import { type Followed, outcomeOf } from '../../core/launch/spawn-board.ts'
@@ -24,6 +24,7 @@ import { SPAWN_FOLLOW_MAX_SEC, SPAWN_NOT_STARTED, spawnCallOf } from '../../core
 import type { UplinkCall, UplinkResult } from '../../core/node-uplink.ts'
 import { LOCAL, nodesConfig } from '../../core/nodes.ts'
 import type { ProfileSet } from '../../core/profiles.ts'
+import { subLanesOn } from '../../core/sub-lanes.ts'
 import type { Config, Item, LaunchView } from '../../core/types.ts'
 import type { StartOptions, StartResult } from '../launch/launches.ts'
 
@@ -143,11 +144,20 @@ export async function spawnFrom(
     who.item && (nodeProfile || (profile !== undefined && parentProfile(who.item, set.list)?.id === profile))
       ? who.key
       : undefined
-  const category = resolveSpawnLane({
-    explicit: req.lane,
-    folderLane: categoryFor(d.cfg, req.cwd),
-    callerLane: who.lane,
-  })
+  const folder = laneFor(d.cfg, req.cwd)
+  const category = resolveSpawnLane({ explicit: req.lane, folderLane: folder.lane, callerLane: who.lane })
+  // Its sub-lane (#1251), from what gave the lane: --lane lane/sub, the folder, or the caller's item
+  // here (it has one only while sub-lanes are on); none for a lane only the node named.
+  const subLane = subLanesOn(d.cfg)
+    ? resolveSpawnSub({
+        explicit: req.lane,
+        explicitSub: req.subLane,
+        folderLane: folder.lane,
+        folderSub: folder.sub,
+        callerLane: who.lane,
+        callerSub: who.item && who.item.category === who.lane ? who.item.subLane : undefined,
+      })
+    : undefined
   const body = {
     name: req.name,
     cwd: req.cwd,
@@ -156,6 +166,7 @@ export async function spawnFrom(
     message: req.message,
     workspace,
     ...(category && { category }),
+    ...(category && subLane && { subLane }),
     ...(profile !== undefined && { profile }),
     ...(parent && { parent }),
     ...(req.model && { model: req.model }),

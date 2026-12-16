@@ -21,6 +21,7 @@ import {
   canonical,
   type Element,
   find,
+  findAll,
   hasClass,
   type Node,
   OLD_PAGE_ONLY,
@@ -213,6 +214,10 @@ test('a single remembered card view applies to master, ordinary Claude and pi se
     const master = view(cards[0].key)
     expect(asideOf(master, 'sheet').attrs.get('data-dock')).toBe('modal')
     const ordinary = view(cards[1].key)
+    const backgrounds = (nodes: typeof ordinary) => findAll(nodes, el => el.attrs.get('class') === 'card-window-scrim')
+    const pins = (nodes: typeof ordinary) => findAll(nodes, el => el.attrs.has('data-chat-pin'))
+    expect(pins(ordinary)).toHaveLength(0)
+    expect(backgrounds(ordinary)).toHaveLength(1)
     expect(asideOf(ordinary, 'sheet').attrs.get('data-dock')).toBe('modal')
     expect(asideOf(ordinary, 'sheet').attrs.get('role')).toBe('dialog')
     expect(asideOf(ordinary, 'sheet').attrs.has('aria-modal')).toBe(false)
@@ -222,6 +227,13 @@ test('a single remembered card view applies to master, ordinary Claude and pi se
     saved.set('board.cardWindow.master', 'modal')
     saved.set('board.cardWindow.session', 'panel')
     saved.set('board.cardWindow.thread', 'modal')
+    for (const card of cards) {
+      const buttons = pins(view(card.key))
+      expect(buttons).toHaveLength(1)
+      expect(buttons[0]?.attrs.get('aria-pressed')).toBe('false')
+      expect(buttons[0]?.attrs.get('title')).toContain('Switching chats')
+    }
+    expect(backgrounds(view(cards[1].key))).toHaveLength(0)
     expect(asideOf(view(cards[0].key), 'sheet').attrs.get('data-dock')).toBe('left')
     expect(asideOf(view(cards[1].key), 'sheet').attrs.get('data-dock')).toBe('left')
     expect(asideOf(view(cards[1].key), 'threads-sheet').attrs.get('data-dock')).toBe('modal')

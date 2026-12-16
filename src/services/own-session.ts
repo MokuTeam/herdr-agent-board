@@ -57,6 +57,12 @@ export function agySessionOf(
   throw new Error('cannot tell which Antigravity session this is: use its herdr pane, or pass --session')
 }
 
+export interface CodexDayMatch {
+  key: string
+  name: string
+  cwd: string
+}
+
 /** The session running this command, { key, name }, or null outside one. */
 export async function ownSessionOf(deps: {
   env: Env
@@ -64,6 +70,8 @@ export async function ownSessionOf(deps: {
   readCard: typeof readCardFn
   /** A Claude session's name as the board knows it. */
   nameOf: (key: string) => string | undefined
+  /** Confirm a pane-less root Codex session (MokuPilot day), or null. */
+  codexDayOf?: (id: string) => CodexDayMatch | null
 }): Promise<{ key: string; name: string } | null> {
   const { env } = deps
   const own = env.CLAUDE_CODE_SESSION_ID
@@ -81,6 +89,10 @@ export async function ownSessionOf(deps: {
     try {
       const codex = codexSessionOf(p, env)
       if (codex) return { key: codex.key, name: codex.name }
+      if (!pane) {
+        const day = env.CODEX_THREAD_ID ? deps.codexDayOf?.(env.CODEX_THREAD_ID) : null
+        if (day) return { key: day.key, name: day.name }
+      }
       if (!p) return null
     } catch {
       return null

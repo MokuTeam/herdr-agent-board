@@ -8,7 +8,7 @@ import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { parseNodeKey } from '../../../../src/core/node-key.ts'
 import type { Translator } from '../../../../src/core/types.ts'
-import type { LookRefs, QuickLookEngine } from '../../hooks/useQuickLook.ts'
+import { type LookRefs, type QuickLookEngine, reportImages } from '../../hooks/useQuickLook.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import {
   actionsOff,
@@ -19,6 +19,7 @@ import {
   NO_ZOOM,
   parentOf,
   previewFoot,
+  rawUrl,
   type ZoomFoot,
   zoomBar,
 } from '../../models/files.ts'
@@ -33,6 +34,7 @@ import {
   type LookMode,
   type LookTarget,
   type LookView,
+  type ReportGallery,
 } from '../../models/quick-look.ts'
 import { remotePage } from '../../models/remote-page.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
@@ -49,6 +51,7 @@ export interface LookHandlers {
   refresh(): void
   mode(mode: LookMode): void
   act(how: 'open' | 'reveal' | 'copy' | 'local'): void
+  selectImage(index: number): void
   go(path: string): void
   search(query: string): void
   upgrade(root: HTMLElement, cwd: string, key?: string | null): void
@@ -130,6 +133,72 @@ export function footOf(
   return foot.join(' · ')
 }
 
+function Gallery({
+  gallery,
+  token,
+  nodeKey,
+  select,
+}: {
+  gallery: ReportGallery
+  token: string | null
+  nodeKey: string | undefined
+  select: LookHandlers['selectImage'] | undefined
+}) {
+  const t = useT()
+  const { items, index } = gallery
+  const current = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const button = current.current
+    if (!button || button.dataset.index !== String(index)) return
+    button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (button.parentElement?.contains(document.activeElement)) button.focus({ preventScroll: true })
+  }, [index])
+  return (
+    <div className="ql-gallery">
+      <button type="button" aria-label={t('ql.prevImage')} disabled={index === 0} onClick={() => select?.(index - 1)}>
+        ←
+      </button>
+      <div className="ql-strip">
+        {items.map(({ path, caption, label }, i) => (
+          <button
+            type="button"
+            key={String(i) + path}
+            ref={i === index ? current : null}
+            data-index={i}
+            aria-current={i === index ? 'true' : undefined}
+            tabIndex={i === index ? 0 : -1}
+            title={label}
+            aria-label={label}
+            onClick={() => select?.(i)}
+          >
+            <img
+              loading="lazy"
+              src={rawUrl(path, token, nodeKey)}
+              alt=""
+              onError={e => {
+                e.currentTarget.hidden = true
+              }}
+            />
+            <span>{caption}</span>
+          </button>
+        ))}
+      </div>
+      <span aria-live="polite" aria-atomic="true">
+        {index + 1} / {items.length}
+        <span className="ql-caption">{items[index]?.label}</span>
+      </span>
+      <button
+        type="button"
+        aria-label={t('ql.nextImage')}
+        disabled={index === items.length - 1}
+        onClick={() => select?.(index + 1)}
+      >
+        →
+      </button>
+    </div>
+  )
+}
+
 export function QuickLookView({
   view,
   canEdit,
@@ -150,6 +219,8 @@ export function QuickLookView({
   // The past sessions say so in the page's language as it is now (the old page's relabel drew them again).
   const head = view.top?.kind === 'history' && !view.hidden ? { ...view.head, name: t('history.title') } : view.head
   const nodeKey = view.top?.key && parseNodeKey(view.top.key) ? view.top.key : undefined
+  const gallery = view.top?.kind === 'file' ? view.top.gallery : undefined
+  const base = gallery?.report ?? view
   const off = actionsOff(view.data, canEdit, !!nodeKey)
   const file = view.data && isFileLook(view.data) && !view.hidden && !view.loading ? view.data : null
   const remote = remoteTools(file, local, token, nodeKey)
@@ -181,7 +252,10 @@ export function QuickLookView({
             <FileIcon name={lookIcon(head)} />
           </span>
           <div className="ql-titles">
-            <h3 id="ql-name">{head.name ?? ''}</h3>
+            <h3 id="ql-name">
+              {gallery && <>{gallery.items[gallery.index]?.label} · </>}
+              {head.name ?? ''}
+            </h3>
             <Crumbs head={head} drawn={view.drawn} onGo={on.go} />
           </div>
           <div className="ql-tools">
@@ -258,9 +332,9 @@ export function QuickLookView({
             <FileIcon name="close" />
           </button>
         </header>
-        <div className={bodyClassOf(view)} ref={refs.body}>
+        <div className={bodyClassOf(base)} ref={refs.body} hidden={!!gallery}>
           <LookBody
-            view={view}
+            view={base}
             token={token}
             onImage={onImage}
             onImageGone={onImageGone}
@@ -270,6 +344,14 @@ export function QuickLookView({
             on={on}
           />
         </div>
+        {gallery && (
+          <>
+            <div className={bodyClassOf(view)}>
+              <LookBody view={view} token={token} onImage={onImage} onImageGone={onImageGone} on={on} />
+            </div>
+            <Gallery gallery={gallery} token={token} nodeKey={nodeKey} select={on.selectImage} />
+          </>
+        )}
         <LookFoot text={footOf(view, t, image, pages)} zoom={zoom} onZoom={on.zoom} />
       </section>
     </div>
@@ -392,11 +474,23 @@ export function QuickLook({ engine }: { engine: QuickLookEngine }) {
   const { refs } = engine
   // Just opened: drawn now, it grows out of where it came from.
   useLayoutEffect(() => engine.grow())
+  const previousGallery = useRef<ReportGallery | undefined>(undefined)
   // What it shows drawn anew: the line it was opened at a third down, else the top; a Markdown
   // file's paths become chips.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are when it was drawn anew, not what it reads
   useLayoutEffect(() => {
     const body = refs.body.current
+    const gallery = view.top?.kind === 'file' ? view.top.gallery : undefined
+    const previous = previousGallery.current
+    previousGallery.current = gallery
+    if (gallery) {
+      if (!previous) refs.win.current?.focus({ preventScroll: true })
+      return
+    }
+    if (previous && body && previous.report.top === view.top && !view.hidden) {
+      reportImages(body, view.top?.key)[previous.origin]?.focus({ preventScroll: true })
+      return
+    }
     if (!body || view.hidden || view.loading || !view.data || view.top?.kind === 'history') return
     const hit = body.querySelector<HTMLElement>('.ql-ln.hit')
     if (hit)
@@ -409,7 +503,7 @@ export function QuickLook({ engine }: { engine: QuickLookEngine }) {
       if (nodeKey) engine.upgrade(body, parentOf(view.data.path ?? ''), nodeKey)
       else engine.upgrade(body, parentOf(view.data.path ?? ''))
     }
-  }, [view.data, view.mode, view.loading, view.hidden])
+  }, [view.data, view.mode, view.loading, view.hidden, view.top])
   if (typeof document === 'undefined') return null
   return createPortal(
     <QuickLookView
@@ -436,6 +530,7 @@ export function QuickLook({ engine }: { engine: QuickLookEngine }) {
         mode: engine.setMode,
         act: engine.act,
         go: engine.go,
+        selectImage: engine.selectImage,
         search: query => engine.nav.search(query),
         upgrade: engine.upgrade,
         zoom: engine.toggleZoom,

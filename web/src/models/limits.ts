@@ -92,14 +92,31 @@ const agyWindowGroup = (id: string): number => {
   return 1
 }
 
+const isGeminiWindow = (w: AgyLimitReading): boolean => agyWindowGroup(w.id) === 0
+
+export const isExhaustedGemini = (w: AgyLimitReading): boolean => w.usedPercentage === 100 && isGeminiWindow(w)
+
+export const agyResetAt = (w: AgyLimitReading): number | null =>
+  typeof w.resetsAt === 'number' && w.resetsAt > 0 && Number.isFinite(new Date(w.resetsAt).getTime())
+    ? w.resetsAt
+    : null
+
 /** Antigravity (Gemini) usage reading (#647); null when `agyLimits` is omitted (agy not installed). */
-export function agyLimitInfo(agyLimits: unknown, { connected = true, now = Date.now() } = {}): AgyLimitInfo | null {
+export function agyLimitInfo(
+  agyLimits: unknown,
+  { connected = true, now = Date.now(), showExhausted = false, showElapsedGemini = false } = {},
+): AgyLimitInfo | null {
   if (agyLimits === undefined) return null
   const l = fields(agyLimits)
   const windows = (Array.isArray(l.windows) ? l.windows : [])
     .filter(isAgyReading)
     .map(w => ({ ...w, minutes: typeof w.minutes === 'number' ? w.minutes : null }))
-    .filter(w => !(typeof w.resetsAt === 'number' && Number.isFinite(w.resetsAt) && w.resetsAt <= now))
+    .filter(
+      w =>
+        (showElapsedGemini && isGeminiWindow(w)) ||
+        (showExhausted && isExhaustedGemini(w)) ||
+        !(typeof w.resetsAt === 'number' && Number.isFinite(w.resetsAt) && w.resetsAt <= now),
+    )
     .filter(w => !(isAgyThirdParty(w.id) && w.usedPercentage <= 0))
     .sort((a, b) => {
       const g = agyWindowGroup(a.id) - agyWindowGroup(b.id)
@@ -121,6 +138,35 @@ export function agyLimitInfo(agyLimits: unknown, { connected = true, now = Date.
     stale,
     recent: windows.length > 0 && !stale,
   }
+}
+
+/**
+ * The API can drop an expired bucket from the same observation, or return null when all
+ * buckets disappear. Keep only the expired evidence from this open popover. A different
+ * observation or plan replaces it; undefined means Gemini is absent from the payload.
+ */
+export function pendingAgyWindows(
+  current: AgyLimitInfo | null,
+  previous: AgyLimitInfo | null,
+  now: number,
+  includePartial = false,
+) {
+  if (
+    !current ||
+    !previous?.observedAt ||
+    (current.observedAt !== null &&
+      (current.observedAt !== previous.observedAt || current.planTier !== previous.planTier))
+  )
+    return []
+  return previous.windows.filter(w => {
+    const reset = agyResetAt(w)
+    return (
+      (includePartial ? isGeminiWindow(w) : isExhaustedGemini(w)) &&
+      reset !== null &&
+      reset <= now &&
+      !current.windows.some(next => next.id === w.id)
+    )
+  })
 }
 
 /** A shown profile's usage: `recent` when it has windows and they are not stale. */

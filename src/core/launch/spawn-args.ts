@@ -5,6 +5,7 @@
 import { LANE_ID } from '../categories.ts'
 import { t } from '../lang.ts'
 import { DEVICE_ID, LOCAL } from '../node-key.ts'
+import { SUB_ID } from '../sub-lanes.ts'
 import { MODEL_MAX, readModel } from './model.ts'
 import { checkName } from './names.ts'
 
@@ -35,7 +36,7 @@ devices, or local for the board's own computer (the master). On a node the start
 which places it. Without it the board places the session by its rules, as before.
 
 --lane <id> puts the session in that lane outright; without it, a folder matching a category wins,
-else the spawning session's own lane.`
+else the spawning session's own lane. While sub-lanes are on, --lane <id>/<sub> puts it in that sub-lane.`
 
 /**
  * Set by the board's own launcher on the spawn-agent it runs (services/launch/launcher.ts): that one
@@ -133,6 +134,8 @@ export interface SpawnOptions {
   device?: string
   /** The lane id to place the session in (#903), overriding folder category and spawner inheritance. */
   lane?: string
+  /** Its sub-lane inside `lane` (#1251): --lane lane/sub, taken only while sub-lanes are on. */
+  subLane?: string
   help?: never
 }
 
@@ -216,8 +219,11 @@ export function withConvertedPaths(o: SpawnOptions, convert: (paths: string[]) =
 export const drivePath = (p: string): string =>
   p.replace(/^\/([A-Za-z])(?=\/|$)/, (_, d: string) => `${d.toUpperCase()}:`).replace(/^([A-Z]:)$/, '$1/')
 
-/** The command line as options; throws with what is wrong and the usage. */
-export function parseArgs(argv: readonly string[]): SpawnArgs {
+/**
+ * The command line as options; throws with what is wrong and the usage. `subLanes`: whether sub-lanes
+ * are on (#1251), asked only for a --lane with a slash; without it --lane takes a lane id alone.
+ */
+export function parseArgs(argv: readonly string[], opts: { subLanes?: () => boolean } = {}): SpawnArgs {
   const out: Partial<Record<Key, string>> = {}
   let help = false
   let keepEnv = false
@@ -358,8 +364,18 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     ]
     if (fixed.length) throw new Error(`--device places a new session: give it no ${fixed.join(', ')}`)
   }
-  const lane = out.lane?.trim().toLowerCase()
-  if (out.lane !== undefined && (!lane || !LANE_ID.test(lane)))
+  // lane/sub (#1251) only while sub-lanes are on, asked only for a --lane with a slash; off, the
+  // slash is no lane id's, as before.
+  const typed = out.lane?.trim().toLowerCase()
+  const at = typed?.indexOf('/') ?? -1
+  const lane = at < 0 ? typed : typed?.slice(0, at)
+  const subLane = at < 0 ? undefined : typed?.slice(at + 1)
+  if (
+    out.lane !== undefined &&
+    (!lane ||
+      !LANE_ID.test(lane) ||
+      (subLane !== undefined && (!SUB_ID.test(subLane) || !(opts.subLanes?.() ?? false))))
+  )
     throw new Error(`--lane must be a lane id (letters, digits, - and _), not "${out.lane}"`)
   return {
     name,
@@ -388,6 +404,7 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     ...(thread && { thread }),
     ...(device !== undefined && { device }),
     ...(lane !== undefined && { lane }),
+    ...(subLane !== undefined && { subLane }),
   }
 }
 

@@ -198,6 +198,19 @@ describe('cliWakeHerdr', () => {
 
   test.each([
     ['codex', [], ['C:\\Program Files\\Codex\\codex.exe', '--no-daemon', 'resume', SID], SID],
+    ['codex', [], ['C:\\WINDOWS\\system32\\cmd.exe', '/c', 'codex', '--no-daemon', 'resume', SID], SID],
+    [
+      'codex',
+      [],
+      [
+        'C:\\nvm4w\\nodejs\\node.exe',
+        'C:\\nvm4w\\nodejs\\node_modules\\@openai\\codex\\bin\\codex.js',
+        '--no-daemon',
+        'resume',
+        SID,
+      ],
+      SID,
+    ],
     ['codex', [], ['codex', 'resume', '--last'], null],
     ['codex', [SID], ['codex', 'resume', '--last'], SID],
     ['claude', [], ['codex', 'resume', SID], null],
@@ -227,6 +240,31 @@ describe('cliWakeHerdr', () => {
       ])
     },
   )
+
+  test('recognizes a resumed codex pane when process-info provides cmdline without argv', async () => {
+    const box = await sandbox()
+    const pane = { ...PANE, agent: 'codex' }
+    box.state({
+      'pane get': { result: { pane } },
+      'pane process-info': {
+        result: {
+          process_info: {
+            shell_pid: 10,
+            foreground_processes: [
+              { pid: 11, cmdline: `C:\\WINDOWS\\system32\\cmd.exe /c codex --no-daemon resume ${SID}` },
+            ],
+          },
+        },
+      },
+    })
+    expect(await call(box, 'pane', PANE.pane_id, { verifyCodexResume: true })).toEqual({
+      code: 0,
+      out: {
+        ...pane,
+        agent_session: { value: SID, source: 'board:codex-resume' },
+      },
+    })
+  })
 
   test('a pane herdr no longer has is none; another herdr error is passed on', async () => {
     const box = await sandbox()

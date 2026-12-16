@@ -26,6 +26,7 @@ import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 // spawn-agent end to end against the sandbox's fake herdr.
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
+const EMPTY_INPUT = `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}`
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const STATE = {
   'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
@@ -35,7 +36,7 @@ const STATE = {
   'agent list': { result: { agents: [{ name: 'acme-invoices', pane_id: 'wB:p1' }, { pane_id: 'wA:p9' }] } },
   'agent rename': { result: null },
   'agent prompt': { result: null },
-  'pane read': { text: 'Session renamed to: Acme invoices' },
+  'pane read': { text: `Session renamed to: Acme invoices\n${EMPTY_INPUT}` },
   'pane send-keys': { result: null },
 }
 
@@ -931,7 +932,8 @@ test('spawn-agent --resume answers the large-session question by wake.resumeLarg
     box.state({
       ...STATE,
       'pane get': { seq: [at('blocked'), at('blocked'), at('working'), at('idle')] },
-      'pane read': { text: resumeScreen() },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
     })
     boardConfig(box, resumeLarge ? { wake: { resumeLarge } } : {})
     transcript(join(box.env.HOME as string, '.claude'), box.dir)
@@ -944,11 +946,50 @@ test('spawn-agent --resume answers the large-session question by wake.resumeLarg
   assert.deepEqual(summary.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
   assert.match(wakeLogOf(summary.box), /answered the large-session resume question in Big \(wA:p9\): summary/)
 
+  const idle = await (async () => {
+    const box = await sandbox()
+    box.state({
+      ...STATE,
+      'pane get': { seq: [at('idle'), at('working'), at('idle')] },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
+    })
+    boardConfig(box, {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const r = await runSpawn(box, ['--name', 'BigIdle', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+    return { ...r, box, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
+  })()
+  assert.equal(idle.code, 0, idle.stderr)
+  assert.deepEqual(idle.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(wakeLogOf(idle.box), /answered the large-session resume question in BigIdle \(wA:p9\): summary/)
+
   const ask = await start('ask')
   assert.equal(ask.code, 1)
   assert.match(ask.stderr, /waits for a dialog/)
   assert.deepEqual(ask.keys, [])
   assert.equal(wakeLogOf(ask.box), '')
+}, 30_000)
+
+test('spawn-agent --resume waits when idle starts with an empty screen and answers a late resume question (#1295)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const box = await sandbox()
+  box.state({
+    ...STATE,
+    'pane get': { seq: [at('idle'), at('idle'), at('idle'), at('working'), at('idle')] },
+    'pane read': {
+      seq: [{ text: '' }, { text: '' }, { text: resumeScreen() }],
+      until: ['pane send-keys'],
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      then: { text: '' },
+    },
+  })
+  boardConfig(box, {})
+  transcript(join(box.env.HOME as string, '.claude'), box.dir)
+  const r = await runSpawn(box, ['--name', 'BigLate', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+  const keys = box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text')
+  assert.equal(r.code, 0, r.stderr)
+  assert.deepEqual(keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(wakeLogOf(box), /answered the large-session resume question in BigLate \(wA:p9\): summary/)
 }, 30_000)
 
 test('a Return through the board’s own launcher leaves its answer in wake.log, spawn-agent’s stderr dropped (#1226)', async () => {
@@ -957,7 +998,8 @@ test('a Return through the board’s own launcher leaves its answer in wake.log,
   box.state({
     ...STATE,
     'pane get': { seq: [at('blocked'), at('blocked'), at('working'), at('idle')] },
-    'pane read': { text: resumeScreen() },
+    // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+    'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
   })
   boardConfig(box, {})
   const claude = join(box.env.HOME as string, '.claude')
@@ -2380,3 +2422,39 @@ test('#1145 direct CLI checks the canonical parent of a new project before creat
   const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create')
   assert.equal(tab?.[tab.indexOf('--cwd') + 1], realpathSync.native(wanted))
 })
+
+test('spawn-agent --lane: bare, the lane itself while sub-lanes are on, so an old sub-lane goes; off, only another lane takes it off (#1251)', async () => {
+  for (const [on, lane, kept] of [
+    [true, 'acme', undefined],
+    [false, 'acme', 'ui'],
+    [false, 'other', undefined],
+  ] as const) {
+    const box = await sandbox()
+    box.state(STATE)
+    const dir = join(box.dir, 'work')
+    mkdirSync(dir)
+    boardConfig(box, {
+      port: 9,
+      wakeUrl: FAKE_WAKE,
+      categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [], subLanes: [{ id: 'ui' }] }],
+      ...(on && { subLanes: true }),
+    })
+    mkdirSync(box.cards, { recursive: true })
+    writeFileSync(join(box.cards, `${SID}.json`), JSON.stringify({ key: SID, category: 'acme', subLane: 'ui' }))
+    const r = await runSpawn(box, [
+      '--name',
+      'Worker',
+      '--cwd',
+      dir,
+      '--workspace',
+      'wA',
+      '--session-id',
+      SID,
+      '--lane',
+      lane,
+    ])
+    assert.equal(r.code, 0, r.stderr)
+    const card = cardOf(box, SID)
+    assert.deepEqual([card?.category, card?.subLane], [lane, kept], JSON.stringify({ on, lane }))
+  }
+}, 60_000)

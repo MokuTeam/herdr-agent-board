@@ -11,6 +11,7 @@ import { itemProfile, shownProfiles } from '../../../src/core/item-profile.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { BoardDevice, SwitchTargets } from '../../../src/core/payload.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
+import { splitLane } from '../../../src/core/sub-lanes.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { deviceTitle, nodeLook, reachable } from './devices.ts'
 import type { LanePicks } from './lane-picks.ts'
@@ -114,15 +115,18 @@ export interface BoardMenuActions {
   rename(key: string, name: Element | null): unknown
   /** Rename its herdr workspace where that name is (`name`: in the sheet's head; null from a card). */
   renameWorkspace(key: string, name: Element | null): unknown
-  move(key: string, to: { cat?: string; column?: string }): unknown
+  /** To a lane and/or column; `sub`: a sub-lane of that lane (#1251). */
+  move(key: string, to: { cat?: string; column?: string; sub?: string }): unknown
   newSession(ctx: MenuLaunchContext, from: MenuOrigin): unknown
-  /** The categories panel, at a lane. */
-  cats(id?: string): unknown
+  /** The categories panel, at a lane; `part` 'subs': at its sub-lanes (#1251). */
+  cats(id?: string, part?: 'subs'): unknown
   /** That lane alone on show ('all': every lane). */
   filter(id: string): unknown
   sleepers(): unknown
   search(): unknown
   copy(text: string | null | undefined, done: string): unknown
+  /** Resolve a thread attachment after a menu item is selected. */
+  resolveAttachment?(chip: HTMLElement): Promise<string | null>
   openPath(path: string, how: 'open' | 'reveal', key?: string): unknown
   look(target: { path: string; line: number | null; key?: string }, el: Element): unknown
   focusLaunch(id: string): unknown
@@ -147,6 +151,8 @@ export interface BoardMenuDeps {
   column(it: Item): string
   /** The lane a card is in now (with the user's move). */
   category(it: Item): string
+  /** Its sub-lane in that lane now (#1251, with the user's move), '' for the lane itself. */
+  subLane?: ((it: Item) => string) | undefined
   state(): {
     open: string | null
     /** The lanes picked (models/lane-picks.ts). */
@@ -170,6 +176,8 @@ export interface BoardMenuDeps {
       switchTo?: SwitchTargets | undefined
       /** A node's own page (#744): its sessions move only through its master. */
       nodeMaster?: unknown
+      /** Sub-lanes are on (#1251). */
+      subLanes?: true | undefined
     }
   }
   /** A card's kept move was given up from this page and the board has not dropped it yet (#1119). */
@@ -218,18 +226,29 @@ export function menuFor(target: unknown, at: Point, board: BoardMenuDeps): Board
   const t = board.t()
   const chip = el.closest<HTMLElement>('[data-fs="file"], [data-fs="dir"]')
   if (chip) {
-    const path = chip.dataset.abs ?? ''
+    const threadFile = chip.dataset.threadFile !== undefined
+    const path = threadFile ? '' : (chip.dataset.abs ?? '')
     const key = chip.dataset.key || undefined
     const remote = !!key && !!parseNodeKey(key)
+    const items = chipMenu({ dir: chip.dataset.fs === 'dir', ...(remote && { remote: true }) }, ctxOf(board))
+    const act = (id: string, filePath: string) => {
+      if (id === 'look')
+        board.do.look({ path: filePath, line: Number(chip.dataset.line) || null, ...(key && { key }) }, chip)
+      else if (id === 'open' || id === 'reveal')
+        key ? board.do.openPath(filePath, id, key) : board.do.openPath(filePath, id)
+      else if (id === 'copyPath')
+        board.do.copy(chip.dataset.line ? `${filePath}:${chip.dataset.line}` : filePath, t('ql.copied'))
+      else if (id === 'newHere') board.do.newSession({ cwd: filePath }, chip)
+    }
     return {
-      items: chipMenu({ dir: chip.dataset.fs === 'dir', ...(remote && { remote: true }) }, ctxOf(board)),
-      label: path,
+      items,
+      label: threadFile ? (chip.textContent?.trim() ?? '') : path,
       pick: id => {
-        if (id === 'look') board.do.look({ path, line: Number(chip.dataset.line) || null, ...(key && { key }) }, chip)
-        else if (id === 'open' || id === 'reveal') key ? board.do.openPath(path, id, key) : board.do.openPath(path, id)
-        else if (id === 'copyPath')
-          board.do.copy(chip.dataset.line ? `${path}:${chip.dataset.line}` : path, t('ql.copied'))
-        else if (id === 'newHere') board.do.newSession({ cwd: path }, chip)
+        if (!threadFile) return act(id, path)
+        if (!items.some(item => 'id' in item && item.id === id && !item.disabled)) return
+        return board.do.resolveAttachment?.(chip).then(filePath => {
+          if (filePath) act(id, filePath)
+        })
       },
     }
   }
@@ -319,6 +338,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       categories: state.data.categories,
       column: board.column(it),
       category: board.category(it),
+      ...(board.subLane && { subLane: board.subLane(it) }),
       restarting: (state.data.schedules ?? []).some(e => e.kind === 'restart' && e.key === key && !e.failed),
       archiveWhy: manualArchiveBlock(it, state.data.schedules ?? []),
       canMarkProjectMaster: !!board.do.projectMaster,
@@ -334,7 +354,11 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
     pick: id => {
       const [what, arg = ''] = id.split(/:(.*)/s)
       const from: MenuOrigin = el.isConnected ? el : pointRect(at.x, at.y)
-      if (what === 'cat') return void board.do.move(key, { cat: arg })
+      if (what === 'cat') {
+        // "lane/sub": a sub-lane of the lane (#1251).
+        const { lane, sub } = splitLane(arg)
+        return void board.do.move(key, sub === undefined ? { cat: lane } : { cat: lane, sub })
+      }
       if (what === 'profile')
         return void (arg !== itemProfile(it, state.data.profiles ?? [])?.id && board.do.profile(key, arg))
       if (what === 'device')
@@ -417,6 +441,7 @@ function forLane(board: BoardMenuDeps, cat: MenuCategory, at: Point): BoardMenu 
       ...ctxOf(board),
       filter: state.filter,
       tidyCount: days => board.tidyCount(days, cat.id),
+      ...(state.data.subLanes && { subLanes: true }),
       ...(profiles && {
         profiles,
         moving: (id: string) => outside(id).length,
@@ -445,6 +470,7 @@ function forLane(board: BoardMenuDeps, cat: MenuCategory, at: Point): BoardMenu 
       if (id === 'new') board.do.newSession({ category: cat.id }, from)
       else if (id === 'newWorkspace') board.do.newSession({ category: cat.id, newWorkspace: true }, from)
       else if (id === 'editCat') board.do.cats(cat.id)
+      else if (id === 'subLanes') board.do.cats(cat.id, 'subs')
       else if (id === 'showOnly') board.do.filter(cat.id)
       else if (id === 'showAll') board.do.filter('all')
     },

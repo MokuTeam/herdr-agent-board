@@ -41,6 +41,7 @@ import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
 import { giveUpHow } from '../../core/session-switch.ts'
+import { subId, subLanesOn } from '../../core/sub-lanes.ts'
 import { MOVING_REFUSED } from '../../core/switch-block.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { Item, Pin } from '../../core/types.ts'
@@ -75,9 +76,8 @@ import {
   formatCallStartReceiptJson,
 } from '../../services/call-start.ts'
 import type { Deps } from '../../services/deps.ts'
-import { handoffSession } from '../../services/handoff.ts'
+import { type HandoffApp, handoffSession } from '../../services/handoff.ts'
 import { forkSession } from '../../services/launch/fork.ts'
-import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
 import { keptReason } from '../../services/session-switch.ts'
@@ -94,7 +94,7 @@ type Result = { ok: boolean; error?: string; [extra: string]: unknown }
 export interface SessionApp {
   deps: Deps
   /** The board's launches, for a fork or handoff of a session (services/launch/fork.ts, services/handoff.ts). */
-  launches?: Pick<Launches, 'start' | 'list' | 'state'>
+  launches?: HandoffApp['launches']
   find(key: string): Item | undefined
   /** The board's items, for the sessions on the other end of a message. */
   items(): Item[]
@@ -263,7 +263,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
   const draft = agy || body.draft === true
-  const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item)
+  const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item) && !item.day
   const free = agy || (verifyDelivery && (continued || body.idleOnly === true))
   const payload = [
     body.session ?? null,
@@ -392,6 +392,13 @@ function card(deps: Deps, item: Item, body: Body): Result {
   const by = body.by === 'agent' ? 'agent' : 'user'
   const patch: CardPatch = {}
   if (typeof body.category === 'string') patch.category = body.category.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+  // Sub-lanes (#1251), read only while they are on: its sub-lane ('' for the lane itself). Another lane
+  // without one takes off the sub-lane of the lane it leaves, on or off (adapters/cards.ts writeCard).
+  if (subLanesOn(deps.cfg) && typeof body.subLane === 'string') {
+    const sub = body.subLane.trim() ? subId(body.subLane) : ''
+    if (sub === undefined) return { ok: false, error: t('err.cat.id') }
+    patch.subLane = sub
+  }
   if (typeof body.wait === 'string')
     Object.assign(
       patch,

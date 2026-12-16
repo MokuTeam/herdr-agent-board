@@ -36,6 +36,7 @@ import type { NodeConfig } from '../../core/nodes.ts'
 import type { NodeTurn } from '../../core/placement.ts'
 import { subdirTravels } from '../../core/portable.ts'
 import type { ProfileSet } from '../../core/profiles.ts'
+import { subId } from '../../core/sub-lanes.ts'
 import { validName } from '../../core/team.ts'
 import type { LaunchView } from '../../core/types.ts'
 import type { StartResult } from '../launch/launches.ts'
@@ -56,6 +57,8 @@ export interface NodeLaunchRequest {
   id: string
   name: string
   category: string
+  /** Its sub-lane inside `category` (#1251), when the master's start names one. */
+  subLane?: string
   profile: string
   agent: string
   model: string
@@ -157,6 +160,8 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
       return { field: 'workspaceId' }
   }
   if (b.effort !== undefined && b.effort !== null && !text(b.effort, 32)) return { field: 'effort' }
+  const subLane = b.subLane === undefined || b.subLane === null || b.subLane === '' ? undefined : subId(b.subLane)
+  if (b.subLane !== undefined && b.subLane !== null && b.subLane !== '' && !subLane) return { field: 'subLane' }
   const worktree = worktreeOf(s.worktree)
   if (worktree === undefined) return { field: 'source.worktree' }
   let source: NodeLaunchRequest['source']
@@ -187,6 +192,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
     id: b.id,
     name: str(b.name),
     category: str(b.category),
+    ...(subLane && { subLane }),
     profile: str(b.profile),
     agent: str(b.agent),
     model: str(b.model),
@@ -328,6 +334,7 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
           cwd,
           ...(newFolder && { newFolder: true }),
           category: r.category,
+          ...(r.subLane && { subLane: r.subLane }),
           workspace,
           message: r.message,
           worktree,

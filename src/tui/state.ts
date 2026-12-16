@@ -164,7 +164,14 @@ export function build(state: TuiState): void {
         cat,
         num: n + 1,
         info: categoryInfo(cfg, cat),
-        cols: COLUMNS.map(col => items.filter(i => i.category === cat && i.column === col.id)),
+        cols: COLUMNS.map(col => {
+          const cards = items.filter(i => i.category === cat && i.column === col.id)
+          // Cards of one sub-lane sit together, after those in the lane itself (#1251): a stable sort,
+          // and only where a card has one (items have one only while sub-lanes are on).
+          return cards.some(i => i.subLane)
+            ? cards.sort((a, b) => (a.subLane ?? '').localeCompare(b.subLane ?? ''))
+            : cards
+        }),
       }),
     )
     .filter(l => (!filter || l.cat === filter) && (l.cols.some(c => c.length) || (!state.column && !state.query)))
