@@ -274,10 +274,8 @@ export function forwardAccepted(line: string, socket: string): boolean {
   return false
 }
 
-/** The wait before attempt `attempt` (1, 2, …): 1 s doubling up to 60 s, ±20 %. */
-export function backoffMs(attempt: number, random: () => number = Math.random): number {
-  return Math.min(60_000, Math.round(1000 * 2 ** (attempt - 1) * (0.8 + 0.4 * random())))
-}
+// The reconnect wait lives in core/backoff.ts, which a headless team client imports without the tunnel.
+export { backoffMs } from './backoff.ts'
 
 export type TunnelState = 'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'
 

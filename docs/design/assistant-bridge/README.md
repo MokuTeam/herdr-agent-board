@@ -782,8 +782,8 @@ assistant-bridge/
   README.md                     how to run it, the config, the socket protocol
   assistant-bridge.service      a systemd user unit sample, for the user NanoClaw runs as
   src/                          main.ts, cli.ts, bridge.ts (routing, wake, batch, tools), policy.ts (the pure
-                                rules and lines), store.ts, hub-link.ts, module-socket.ts, protocol.ts,
-                                config.ts, files.ts
+                                rules and lines), store.ts, module-socket.ts, protocol.ts,
+                                config.ts, files.ts; the hub link is src/client/team-link.ts
   nanoclaw/                     the NanoClaw part, as a NanoClaw utility skill
     SKILL.md                    what to copy where, the env key, how to check it
     src/modules/hub/            the module: socket client, delivery actions, injection, notices

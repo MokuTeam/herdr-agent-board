@@ -1,9 +1,11 @@
-// The bridge's one connection to the hub (#384, design 3.1): the board's protocol, the board's
-// shape (src/services/team-hub.ts): hello, challenge, auth, welcome; a ping every PING_MS and the
-// connection dropped after DEAD_MS without a word; backoff between tries; what the hub has not
-// settled sent again after each welcome; every delivery acked once it is kept, a redelivery too.
-// The link keeps nothing itself: the bridge's store does.
+// One member's connection to the team hub, for a program that is a hub member without a board: the
+// assistant bridge (#384) and other headless clients (src/client/index.ts). The board's protocol,
+// the board's shape (src/services/team-hub.ts): hello, challenge, auth, welcome; a ping every
+// PING_MS and the connection dropped after DEAD_MS without a word; backoff between tries; what the
+// hub has not settled sent again after each welcome; every delivery acked once it is kept, a
+// redelivery too. The link keeps nothing itself: its owner's store does.
 
+import { backoffMs } from '../core/backoff.ts'
 import {
   ackBytes,
   authBytes,
@@ -17,8 +19,7 @@ import {
   type RosterPeer,
   sign,
   TEAM_PROTOCOL,
-} from '../../src/core/team.ts'
-import { backoffMs } from '../../src/core/tunnel.ts'
+} from '../core/team.ts'
 
 export interface Clock {
   now(): number
@@ -58,12 +59,13 @@ export interface LinkOptions {
   hub: string
   key: KeyPair
   caps: string[]
-  version: string
+  /** What the hello names as the client, `<program>/<version>` (the hub logs it). */
+  client: string
   clock?: Clock
   random?: () => number
   socket?: (url: string) => WsLike
   log: (line: string) => void
-  /** Each welcome: the bridge's roster name. */
+  /** Each welcome: this member's roster name. */
   onWelcome: (name: string) => void
   onRoster: (peers: RosterPeer[]) => void
   onPresence: (f: Extract<Frame, { t: 'presence' }>) => void
@@ -151,7 +153,7 @@ export function createHubLink(o: LinkOptions): HubLink {
     w.onopen = () => {
       if (mine !== gen) return
       lastRx = clock.now()
-      frame({ t: 'hello', v: TEAM_PROTOCOL, peer: o.key.pub, client: `assistant-bridge/${o.version}`, caps: o.caps })
+      frame({ t: 'hello', v: TEAM_PROTOCOL, peer: o.key.pub, client: o.client, caps: o.caps })
     }
     w.onmessage = e => {
       if (mine !== gen || typeof e.data !== 'string') return
@@ -164,13 +166,13 @@ export function createHubLink(o: LinkOptions): HubLink {
       if (mine !== gen) return
       drop()
       if (e.code === CLOSE_REVOKED) {
-        o.log('hub: this bridge was revoked by the hub')
+        o.log('hub: this member was revoked by the hub')
         running = false
         setState('revoked')
         return
       }
       if (e.code === CLOSE_UNKNOWN) {
-        o.log('hub: the hub does not know this key; run assistant-bridge join <invite>')
+        o.log('hub: the hub does not know this key; join with an invite first')
         again(UNKNOWN_RETRY_MS, 'unknown')
         return
       }
@@ -217,7 +219,7 @@ export function createHubLink(o: LinkOptions): HubLink {
         if (!authed) return
         const opened = await openEnvelope(f.env)
         if (!opened.ok || opened.msg.to !== o.key.pub) {
-          o.log(`hub: dropped a delivery (${opened.ok ? 'not for this bridge' : opened.code})`)
+          o.log(`hub: dropped a delivery (${opened.ok ? 'not for this member' : opened.code})`)
           return
         }
         await o.onMessage(opened.msg)

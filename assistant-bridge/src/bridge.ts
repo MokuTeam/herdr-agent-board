@@ -10,6 +10,14 @@
 // hub_inbox shows only its own; the host assistant keeps reaching everything.
 import { randomUUID } from 'node:crypto'
 import {
+  type Clock,
+  createHubLink,
+  type HubLink,
+  type LinkState,
+  realClock,
+  type WsLike,
+} from '../../src/client/team-link.ts'
+import {
   ackBytes,
   DEFAULT_TTL_S,
   type Envelope,
@@ -38,7 +46,6 @@ import {
   threadKey,
 } from '../../src/core/team-agents.ts'
 import type { BridgeConfig, Role } from './config.ts'
-import { type Clock, createHubLink, type HubLink, type LinkState, realClock, type WsLike } from './hub-link.ts'
 import { listenModule, type ModuleSocket } from './module-socket.ts'
 import {
   batchRow,
@@ -632,7 +639,7 @@ export function createBridge(o: BridgeOptions): Bridge {
     hub: cfg.hub,
     key: o.key,
     caps: BRIDGE_CAPS,
-    version: o.version ?? 'dev',
+    client: `assistant-bridge/${o.version ?? 'dev'}`,
     clock,
     ...(o.random && { random: o.random }),
     ...(o.socket && { socket: o.socket }),
