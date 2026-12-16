@@ -963,32 +963,33 @@ test('spawn-agent --resume answers the large-session question by wake.resumeLarg
   assert.deepEqual(idle.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
   assert.match(wakeLogOf(idle.box), /answered the large-session resume question in BigIdle \(wA:p9\): summary/)
 
-  const idleLate = await (async () => {
-    const box = await sandbox()
-    box.state({
-      ...STATE,
-      'pane get': { seq: [at('idle'), at('idle'), at('idle'), at('working'), at('idle')] },
-      'pane read': {
-        seq: [{ text: '' }, { text: '' }, { text: resumeScreen() }],
-        until: ['pane send-keys'],
-        // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
-        then: { text: '' },
-      },
-    })
-    boardConfig(box, {})
-    transcript(join(box.env.HOME as string, '.claude'), box.dir)
-    const r = await runSpawn(box, ['--name', 'BigLate', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
-    return { ...r, box, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
-  })()
-  assert.equal(idleLate.code, 0, idleLate.stderr)
-  assert.deepEqual(idleLate.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
-  assert.match(wakeLogOf(idleLate.box), /answered the large-session resume question in BigLate \(wA:p9\): summary/)
-
   const ask = await start('ask')
   assert.equal(ask.code, 1)
   assert.match(ask.stderr, /waits for a dialog/)
   assert.deepEqual(ask.keys, [])
   assert.equal(wakeLogOf(ask.box), '')
+}, 30_000)
+
+test('spawn-agent --resume waits when idle starts with an empty screen and answers a late resume question (#1295)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const box = await sandbox()
+  box.state({
+    ...STATE,
+    'pane get': { seq: [at('idle'), at('idle'), at('idle'), at('working'), at('idle')] },
+    'pane read': {
+      seq: [{ text: '' }, { text: '' }, { text: resumeScreen() }],
+      until: ['pane send-keys'],
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      then: { text: '' },
+    },
+  })
+  boardConfig(box, {})
+  transcript(join(box.env.HOME as string, '.claude'), box.dir)
+  const r = await runSpawn(box, ['--name', 'BigLate', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+  const keys = box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text')
+  assert.equal(r.code, 0, r.stderr)
+  assert.deepEqual(keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(wakeLogOf(box), /answered the large-session resume question in BigLate \(wA:p9\): summary/)
 }, 30_000)
 
 test('a Return through the board’s own launcher leaves its answer in wake.log, spawn-agent’s stderr dropped (#1226)', async () => {

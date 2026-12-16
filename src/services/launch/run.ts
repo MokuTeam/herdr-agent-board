@@ -179,6 +179,8 @@ export interface LaunchRunner {
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 /** How long a launch waits for a dialog to be answered in its terminal, as for any dialog on the way up. */
 const DIALOG_WAIT_MS = 15 * 60_000
+/** How long continuous idle without an input box (or resume question) is waited out before counting as ready (#1295). */
+const RESUME_IDLE_WAIT_MS = 60_000
 const ready = (agent: HerdrAgent | null): boolean => agent?.status === 'idle' || agent?.status === 'done'
 
 /**
@@ -647,15 +649,23 @@ export function launchRunner({
   /** Wait until the launch's agent waits for input; what herdr then says of it. */
   async function untilReady(l: Launch, limit: number): Promise<HerdrAgent | null> {
     let deadline = Date.now() + limit
+    const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
     let idleAgent: HerdrAgent | null = null
+    let idleSince: number | null = null
     const large = resumeOf(l)
     while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
-      idleAgent = null
       const agent = await agentNow(l)
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      if (held === 'waiting') {
+        idleAgent = agent
+        if (idleSince === null) idleSince = Date.now()
+        else if (Date.now() - idleSince >= idleLimit) return agent
+        continue
+      }
+      idleAgent = null
+      idleSince = null
       if (typeof held === 'number') deadline = Math.max(deadline, held)
-      else if (held === 'waiting') idleAgent = agent
       else if (held === 'blocked') {
         if (l.state !== 'waiting') {
           l.state = 'waiting'
@@ -772,19 +782,27 @@ export function launchRunner({
       if (!a.ok) deps.log(`launch ${l.name}: --trust: ${a.error}`)
     }
     const deadline = Date.now() + 30 * 60_000
+    const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
     let idleAgent: HerdrAgent | null = null
+    let idleSince: number | null = null
     const large = resumeOf(l)
     while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
-      idleAgent = null
       const agent = await agentNow(l)
       // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
-      if (typeof held === 'number') continue
       if (held === 'waiting') {
         idleAgent = agent
+        if (idleSince === null) idleSince = Date.now()
+        else if (Date.now() - idleSince >= idleLimit) {
+          l.state = 'starting'
+          return agent
+        }
         continue
       }
+      idleAgent = null
+      idleSince = null
+      if (typeof held === 'number') continue
       if (held === 'blocked') {
         if (l.state === 'trust') {
           l.state = 'waiting'

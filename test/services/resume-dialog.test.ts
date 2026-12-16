@@ -808,8 +808,21 @@ test('does not settle a new resumed pane on agent_session alone: answers a late 
   expect(h.sent).toEqual([])
   expect(h.reads).toEqual(['p1'])
 
-  // Poll 2 at t+2000: screen still empty; must continue probing instead of settling on agent_session.
-  h.advance(2_000)
+  // Rapid event-driven refreshes within 3s must be skipped without burning probe budget.
+  for (let i = 0; i < 5; i++) {
+    h.advance(500)
+    h.observe(
+      h.snapOf([steady, p1]),
+      [h.itemFor('p0', 'Steady', SID_STEADY), h.itemFor('p1', 'Master', SID)],
+      liveMap(SID_STEADY),
+      new Map(),
+    )
+    await h.flush()
+    expect(h.reads).toEqual(['p1'])
+  }
+
+  // Poll 2 at t+3000: screen still empty; must continue probing instead of settling on agent_session.
+  h.advance(500)
   h.observe(
     h.snapOf([steady, p1]),
     [h.itemFor('p0', 'Steady', SID_STEADY), h.itemFor('p1', 'Master', SID)],
@@ -820,8 +833,8 @@ test('does not settle a new resumed pane on agent_session alone: answers a late 
   expect(h.sent).toEqual([])
   expect(h.reads).toEqual(['p1', 'p1'])
 
-  // Poll 3 at t+4000: resume question appears; records questionSince without keying before standMs.
-  h.advance(2_000)
+  // Poll 3 at t+6000: resume question appears; records questionSince without keying before standMs.
+  h.advance(3_000)
   h.screens.set('p1', resumeScreen(1))
   h.observe(
     h.snapOf([steady, p1]),
@@ -878,7 +891,7 @@ test('settles a starting pane with agent_session on input box, probe budget, or 
   expect(caseA.reads).toHaveLength(1)
   expect(caseA.sent).toEqual([])
 
-  // Case B: probe budget (MAX_STARTUP_PROBES = 5) bounds reads when screen stays empty within startup window.
+  // Case B: probe budget (MAX_STARTUP_PROBES = 5) bounds reads when screen stays empty across 3s intervals.
   const caseB = unitHarness('summary', 0)
   caseB.observe(caseB.snapOf([]), [], new Map(), new Map())
   const pB: HerdrPane = {
@@ -893,7 +906,7 @@ test('settles a starting pane with agent_session on input box, probe budget, or 
   for (let i = 0; i < 8; i++) {
     caseB.observe(caseB.snapOf([pB]), [caseB.itemFor('p1', 'B')], new Map(), new Map())
     await caseB.flush()
-    caseB.advance(1_000)
+    caseB.advance(3_000)
   }
   expect(caseB.reads).toHaveLength(5)
   expect(caseB.sent).toEqual([])
@@ -915,7 +928,7 @@ test('settles a starting pane with agent_session on input box, probe budget, or 
   caseC.advance(15_000)
   caseC.observe(caseC.snapOf([pC]), [caseC.itemFor('p1', 'C')], new Map(), new Map())
   await caseC.flush()
-  caseC.advance(1_000)
+  caseC.advance(4_000)
   caseC.observe(caseC.snapOf([pC]), [caseC.itemFor('p1', 'C')], new Map(), new Map())
   await caseC.flush()
   expect(caseC.reads).toHaveLength(2)

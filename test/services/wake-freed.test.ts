@@ -168,6 +168,7 @@ function startsOnRun(io: FakeWakeHerdr, dir: string, s: { id: string; name: stri
       p.agent_status = 'idle'
       p.agent_session = { value: s.id }
       io.busy.add(p.pane_id)
+      io.screens[p.pane_id] = EMPTY_BOX
       runningSession(dir, { ...s, cwd: PROJECT })
     },
   )
