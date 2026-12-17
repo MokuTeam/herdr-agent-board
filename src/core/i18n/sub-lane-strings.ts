@@ -21,6 +21,10 @@ export const SUB_LANE_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'sub.confirmN': ['Delete? {n} session goes back to the lane', 'Delete? {n} sessions go back to the lane'],
     'sub.deleted': 'Sub-lane {title} deleted',
     'sub.keep': 'Add to the lane',
+    // A sub-lane's "+ folder" (#1315): its name for assistive technology, and why a folder is not added.
+    'sub.pathAddLabel': 'Add a folder to {title}',
+    'sub.pathLane': "Already the lane's folder",
+    'sub.pathOther': 'Already the folder of sub-lane {title}',
   },
   ru: {
     'set.subLanes': 'Поддорожки',
@@ -43,5 +47,8 @@ export const SUB_LANE_STRINGS: Record<Lang, Record<string, string | string[]>> =
     ],
     'sub.deleted': 'Поддорожка {title} удалена',
     'sub.keep': 'Добавить в дорожку',
+    'sub.pathAddLabel': 'Добавить папку в {title}',
+    'sub.pathLane': 'Это уже папка дорожки',
+    'sub.pathOther': 'Это уже папка поддорожки {title}',
   },
 }

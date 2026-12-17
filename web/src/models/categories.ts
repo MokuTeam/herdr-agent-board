@@ -3,7 +3,7 @@
 // and the folders it offers to add, delete, usual profile). The editor is components/categories;
 // the server keeps the categories in config.json.
 import { folderSuggestions, sameDir } from '../../../src/core/launch/names.ts'
-import type { BoardCategory, BoardProfile, Swatch } from '../../../src/core/payload.ts'
+import type { BoardCategory, BoardProfile, BoardSubLane, Swatch } from '../../../src/core/payload.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 
 // A category titled in Cyrillic gets a latin id agents can type: "Ромашка" -> "romashka".
@@ -96,6 +96,17 @@ export function renamed(c: BoardCategory | undefined, value: string): string | n
 export function withPath(c: Pick<BoardCategory, 'paths'>, value: string): string[] | null {
   const path = value.trim()
   return path && !c.paths.some(p => sameDir(p, path)) ? [...c.paths, path] : null
+}
+
+/**
+ * Who has a folder already that a sub-lane's "+ folder" would add (#1315): its lane, or another of
+ * the lane's sub-lanes, however it is written; null when neither. Added, it would leave one of the
+ * two without sessions (core/categories.ts laneFor: the lane's folders first, then its sub-lanes' in
+ * order, a tie kept by the first).
+ */
+export function subPathTaken(c: BoardCategory, sub: string, path: string): 'lane' | BoardSubLane | null {
+  if (c.paths.some(p => sameDir(p, path))) return 'lane'
+  return (c.subLanes ?? []).find(s => s.id !== sub && s.paths.some(p => sameDir(p, path))) ?? null
 }
 
 /** Where a lane's "+ folder" finds folders to offer: the board's sessions, in the lanes they show in, and recent ones. */

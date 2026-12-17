@@ -3,14 +3,15 @@
 // is there, its suggestions while it is empty (models/categories.ts laneSuggestions) and the
 // columns to browse. Enter, or a folder chosen in the columns, adds the folder to the lane or the
 // sub-lane, as the server resolved it, once the server says it is a folder there; the field is then
-// empty for the next one. A folder not there is not added: the note under the field says why.
+// empty for the next one. A folder not there is not added: the note under the field says why; nor,
+// for a sub-lane, one its lane or another of its sub-lanes has already.
 // Escape closes the list, then the columns, then empties the field and leaves it; it never closes
 // the panel. What it draws is the row's (CategoryRow.tsx, SubLanes.tsx).
 import type { BoardCategory, BoardSubLane } from '../../../../src/core/payload.ts'
 import { laneLabel } from '../../../../src/core/sub-lanes.ts'
 import type { Translator } from '../../../../src/core/types.ts'
 import type { LaunchApi } from '../../api/launch.ts'
-import { type FolderSources, laneSuggestions, withPath } from '../../models/categories.ts'
+import { type FolderSources, laneSuggestions, subPathTaken, withPath } from '../../models/categories.ts'
 import { suggestionItems } from '../../models/launch.ts'
 import { Store } from '../../state/store.ts'
 import { type FieldKey, type FieldNote, folderField, NO_NOTE } from '../launch/folder-field.ts'
@@ -101,7 +102,17 @@ export function laneFolder(deps: LaneFolderDeps) {
     const c = deps.category()
     const sub = deps.sub?.()
     // As the server resolved it (~ at home, the folder's own case), so the lane's sessions match it.
-    const paths = withPath(sub ?? c, check.path || typed)
+    const path = check.path || typed
+    // A sub-lane's: one its lane or another sub-lane of it has would leave one of the two without
+    // sessions. Not added, the note says whose; the field keeps it, as a folder not there.
+    const taken = sub ? subPathTaken(c, sub.id, path) : null
+    if (taken) {
+      const t = deps.t()
+      const text = taken === 'lane' ? t('sub.pathLane') : t('sub.pathOther', { title: t('q', { s: taken.title }) })
+      view.set({ ...view.get(), note: { text, hidden: false, error: true } })
+      return
+    }
+    const paths = withPath(sub ?? c, path)
     clear()
     if (paths)
       await deps.edit(sub ? { op: 'sub-update', id: c.id, sub: sub.id, paths } : { op: 'update', id: c.id, paths })

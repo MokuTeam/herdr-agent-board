@@ -138,6 +138,8 @@ describe('sub-lanes on the server', () => {
   })
 })
 
+// An end-to-end regression test: it passes on main too, routing by a sub-lane's folder being older
+// than the panel's field; it pins that what the field sends puts the session where the issue says.
 describe('a sub-lane folder set in the categories panel (#1315)', () => {
   const sandbox = sharedSandbox()
   const pane = (n: number, cwd: string) => ({
