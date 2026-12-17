@@ -100,6 +100,7 @@ describe('board spend CLI', () => {
     const yesterdayJson = await run(['--day', 'yesterday', '--json'])
     expect(yesterdayJson.code).toBe(0)
     const parsed = JSON.parse(yesterdayJson.out) as SpendReport
+    expect(parsed.schemaVersion).toBe(2)
     expect(parsed.breakdown?.profiles[0]).toMatchObject({ name: 'default', tokens: 350 })
     expect(parsed.breakdown?.providers[0]?.models[0]).toMatchObject({ name: 'claude-sonnet-4-6', estimateUsd: 0.00165 })
     expect(parsed.from).toBe('2026-11-22')

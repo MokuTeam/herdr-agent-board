@@ -252,7 +252,7 @@ describe('Spend UI and detail', () => {
         estimateUsd: 2,
       },
     ]
-    sampleReport.breakdown = spendBreakdown(sampleReport.sessions, sampleReport.from, sampleReport.to)
+    sampleReport.breakdown = spendBreakdown(sampleReport.sessions, sampleReport.from, sampleReport.to, [], ['agy'])
     sampleReport.hourly = [{ lane: 'atlas', day: '2026-11-23', seconds: 1800, estimateUsd: 2, estimateUsdPerHour: 4 }]
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       fetched.push(String(input))
@@ -323,15 +323,34 @@ describe('Spend UI and detail', () => {
     expect(text).toContain('Personal')
     expect(text).toContain('anna-api')
     expect(text).toContain('AntigravityNo data')
-    expect(text).toContain('claude-opus-5-5')
+    expect(text).toContain('Opus 5.5')
+    expect(host.querySelector('[title="claude-opus-5-5"]')?.textContent).toBe('Opus 5.5')
+    expect(text).not.toContain('Codex')
+    expect(host.querySelector('.spend-legend')?.textContent).toContain('Claude Code 100%')
+    const bars = host.querySelectorAll('.spend-model .spend-spark button')
+    expect(bars).toHaveLength(7)
+    expect(bars[0]?.getAttribute('aria-label')).toContain('No data')
+    expect(bars[6]?.getAttribute('aria-label')).toContain('$2.00 · Tokens')
+    expect(host.querySelector('.time-total')?.textContent).toBe('$2.00')
+    await act(async () => {
+      ;(bars[0] as HTMLButtonElement).focus()
+    })
+    expect(host.querySelector('.spend-model td')?.textContent).toBe('No data')
+    await act(async () => {
+      ;(bars[6] as HTMLButtonElement).focus()
+    })
+    expect(host.querySelector('.spend-model td:nth-child(3)')?.textContent).toBe('$2.00')
     expect(text).toContain('work')
-    expect(text).toContain('API estimate $2.00')
+    expect(text).toContain('Subscriptions have a fixed fee.')
     expect(text).toContain('$4.00/h')
+    sampleReport.from = '2026-10-13'
     const weeks = host.querySelector<HTMLButtonElement>('[data-id="weeks"]')
     await act(async () => {
       weeks?.click()
     })
     expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-13&to=2026-11-23')
+    expect(host.querySelectorAll('.spend-model .spend-spark button')).toHaveLength(6)
+    expect(host.querySelector('.spend-model button:last-child')?.getAttribute('aria-label')).toContain('$2.00')
   })
 
   test('SpendPanel clears prior error immediately when reloading starts', async () => {

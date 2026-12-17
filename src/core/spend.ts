@@ -106,6 +106,8 @@ export interface DeviceSpendPart {
 }
 
 export interface SpendReport {
+  /** Absent on nodes predating provider and price breakdowns. */
+  schemaVersion?: 2
   from: string
   to: string
   zone: string
@@ -196,6 +198,7 @@ interface TokenEntry {
   day: string
   model: string
   hourWrite?: number
+  fast?: boolean
   input: number
   output: number
   cacheRead: number
@@ -304,6 +307,7 @@ export function createClaudeSpendParser(opts: SpendParseOptions = {}): SpendPars
       const cacheRead = nonNegInt(u.cache_read_input_tokens)
       const cacheWrite = nonNegInt(u.cache_creation_input_tokens)
       const hourWrite = nonNegInt(rec(u.cache_creation)?.ephemeral_1h_input_tokens)
+      const fast = u.speed === 'fast'
       const at = Date.parse(str(o.timestamp))
       if (minAt > 0 && Number.isFinite(at) && at < minAt) return
       const day = Number.isFinite(at) ? dateIn(at, zone) : fallbackDay
@@ -314,13 +318,14 @@ export function createClaudeSpendParser(opts: SpendParseOptions = {}): SpendPars
       if (prev) {
         prev.model ||= str(message.model)
         prev.hourWrite = Math.max(prev.hourWrite ?? 0, hourWrite)
+        prev.fast ||= fast
         prev.day ||= day
         prev.input = Math.max(prev.input, input)
         prev.output = Math.max(prev.output, output)
         prev.cacheRead = Math.max(prev.cacheRead, cacheRead)
         prev.cacheWrite = Math.max(prev.cacheWrite, cacheWrite)
       } else {
-        byResponse.set(key, { day, model: str(message.model), input, output, cacheRead, cacheWrite, hourWrite })
+        byResponse.set(key, { day, model: str(message.model), input, output, cacheRead, cacheWrite, hourWrite, fast })
       }
     },
     result() {
@@ -540,20 +545,27 @@ function sliceByDay(
   return { counts, byDay }
 }
 
+export interface SpendPeriod {
+  tokens: number
+  usd: number | null
+  partial?: true
+}
+
 export interface SpendSeries {
   name: string
   tokens: number | null
   estimateUsd: number | null
   unpricedTokens: number
-  byDay: Record<string, number>
+  byDay: Record<string, SpendPeriod>
   /** Seven-day periods ending on the report's last day, keyed by their first day. */
-  byWeek: Record<string, number>
+  byWeek: Record<string, SpendPeriod>
 }
 
 export interface SpendBreakdown {
   total: SpendSeries
   providers: (SpendSeries & { models: SpendSeries[] })[]
   profiles: SpendSeries[]
+  lanes: SpendSeries[]
 }
 
 interface MissingModel {
@@ -581,8 +593,14 @@ function addUsage(s: SpendSeries, u: SpendUsage, week: string) {
   s.tokens = (s.tokens ?? 0) + tokens
   if (u.estimateUsd === null) s.unpricedTokens += tokens
   else s.estimateUsd = (s.estimateUsd ?? 0) + u.estimateUsd
-  s.byDay[u.day] = (s.byDay[u.day] ?? 0) + tokens
-  s.byWeek[week] = (s.byWeek[week] ?? 0) + tokens
+  const add = (period: SpendPeriod): SpendPeriod => {
+    if (period.tokens && (period.usd === null) !== (u.estimateUsd === null)) period.partial = true
+    period.tokens += tokens
+    if (u.estimateUsd !== null) period.usd = (period.usd ?? 0) + u.estimateUsd
+    return period
+  }
+  s.byDay[u.day] = add(s.byDay[u.day] ?? { tokens: 0, usd: null })
+  s.byWeek[week] = add(s.byWeek[week] ?? { tokens: 0, usd: null })
 }
 
 /** Rebuild after device deduplication and on lane selection, without reading any files. */
@@ -591,10 +609,12 @@ export function spendBreakdown(
   from: string,
   to: string,
   missing: readonly MissingModel[] = [],
+  seen: Iterable<string> = [],
 ): SpendBreakdown {
   const total = series('total')
   const providers: SpendBreakdown['providers'] = []
   const profiles: SpendSeries[] = []
+  const lanes: SpendSeries[] = []
   const provider = (name: string) => {
     let p = providers.find(x => x.name === name)
     if (!p) {
@@ -603,7 +623,7 @@ export function spendBreakdown(
     }
     return p
   }
-  for (const agent of ['claude', 'agy', 'codex']) provider(agent)
+  for (const agent of seen) provider(agent)
   const group = (list: SpendSeries[], name: string) => {
     const found = list.find(x => x.name === name)
     if (found) return found
@@ -617,13 +637,21 @@ export function spendBreakdown(
       const week = start < from ? from : start
       const p = provider(u.agent)
       addUsage(total, u, week)
+      addUsage(group(lanes, row.lane), u, week)
       addUsage(p, u, week)
       addUsage(group(p.models, u.model), u, week)
-      if (u.profile) addUsage(group(profiles, u.profile), u, week)
+      addUsage(group(profiles, u.profile ?? ''), u, week)
     }
   }
   for (const m of missing) group(provider(m.agent).models, m.model)
-  return { total, providers, profiles }
+  const accounts = profiles.filter(p => p.name.startsWith('Codex · ')).sort((a, b) => a.name.localeCompare(b.name))
+  accounts.forEach((p, i) => {
+    p.name = accounts.length === 1 ? 'Codex' : `Codex ${i + 1}`
+  })
+  const order = ['claude', 'agy', 'codex', 'pi']
+  providers.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))
+  profiles.sort((a, b) => Number(!a.name) - Number(!b.name) || (b.tokens ?? 0) - (a.tokens ?? 0))
+  return { total, providers, profiles, lanes }
 }
 
 function legacyUsage(agent: SpendAgent, days: Record<string, SpendCounts>): SpendUsage[] {
@@ -644,6 +672,7 @@ function buildReportFromRows(input: {
   lane: string | null
   rows: SpendSessionRow[]
   missingModels: MissingModel[]
+  seen: Iterable<string>
 }): SpendReport {
   const { from, to, zone, lane, rows } = input
   const total = emptyCounts()
@@ -679,6 +708,7 @@ function buildReportFromRows(input: {
 
   const missingModels = input.missingModels.filter(m => m.day >= from && m.day <= to && (!lane || m.lane === lane))
   return {
+    schemaVersion: 2,
     from,
     to,
     zone,
@@ -688,7 +718,7 @@ function buildReportFromRows(input: {
     days,
     sessions,
     ...(missingModels.length && { missingModels }),
-    breakdown: spendBreakdown(sessions, from, to, missingModels),
+    breakdown: spendBreakdown(sessions, from, to, missingModels, input.seen),
   }
 }
 
@@ -699,6 +729,7 @@ export function aggregateSpend(input: {
   zone: string
   lane?: string | null
   sessions: readonly AggregateSessionInput[]
+  seen?: Iterable<SpendAgent>
 }): SpendReport {
   const { from, to, zone, lane = null } = input
   // A card's earlier sessions (#1119) go into the row of the card's own session, with its name and
@@ -748,7 +779,9 @@ export function aggregateSpend(input: {
     })
   }
 
-  return buildReportFromRows({ from, to, zone, lane, rows, missingModels })
+  const seen = new Set(input.seen)
+  for (const s of input.sessions) seen.add(s.agent)
+  return buildReportFromRows({ from, to, zone, lane, rows, missingModels, seen })
 }
 
 const nonNegNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -799,7 +832,19 @@ function isSeries(value: unknown): boolean {
     nonNegNum(s.unpricedTokens) &&
     [s.byDay, s.byWeek].every(v => {
       const map = rec(v)
-      return !!map && Object.entries(map).every(([d, n]) => isDate(d) && nonNegNum(n))
+      return (
+        !!map &&
+        Object.entries(map).every(([d, value]) => {
+          const period = rec(value)
+          return (
+            isDate(d) &&
+            !!period &&
+            nonNegNum(period.tokens) &&
+            (period.usd === null || nonNegNum(period.usd)) &&
+            (period.partial === undefined || period.partial === true)
+          )
+        })
+      )
     })
   )
 }
@@ -809,6 +854,8 @@ function isBreakdown(value: unknown): boolean {
   return (
     !!b &&
     isSeries(b.total) &&
+    Array.isArray(b.lanes) &&
+    b.lanes.every(isSeries) &&
     Array.isArray(b.profiles) &&
     b.profiles.every(isSeries) &&
     Array.isArray(b.providers) &&
@@ -838,6 +885,7 @@ export function isSpendReport(v: unknown): v is SpendReport {
     typeof o.zone === 'string' &&
     (o.lane === null || typeof o.lane === 'string') &&
     isSpendCounts(o.total) &&
+    (o.schemaVersion === undefined || o.schemaVersion === 2) &&
     (o.breakdown === undefined || isBreakdown(o.breakdown)) &&
     (o.missingModels === undefined ||
       (Array.isArray(o.missingModels) &&
@@ -1020,6 +1068,7 @@ export function mergeSpendReports(input: {
     zone,
     lane,
     rows: winners.map(w => w.row),
+    seen: parts.flatMap(p => (p.status === 'ok' ? (p.report?.breakdown?.providers.map(s => s.name) ?? []) : [])),
     missingModels: parts.flatMap(p => (p.status === 'ok' ? (p.report?.missingModels ?? []) : [])),
   })
   return { ...base, devices }

@@ -4,10 +4,12 @@
 // A card with no chain, or a chain of one link, reads as before.
 
 import { Database } from 'bun:sqlite'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { createAgyHome } from '../../src/adapters/agy-home.ts'
+import { readAgySpend } from '../../src/adapters/agy-spend.ts'
 import { rewriteCard } from '../../src/adapters/cards.ts'
 import { createCodexHome } from '../../src/adapters/codex-home.ts'
 import { openDb } from '../../src/adapters/db.ts'
@@ -16,13 +18,14 @@ import { clearSpendCache } from '../../src/adapters/spend-reader.ts'
 import { addEntry } from '../../src/adapters/time-store.ts'
 import { timestampField } from '../../src/core/agy-steps.ts'
 import { type ChainLink, chainView } from '../../src/core/card-chain.ts'
+import { nodesConfig } from '../../src/core/nodes.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { encodeFields, messageField, stringField, varintField } from '../../src/core/protobuf.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { parseClaudeSpend } from '../../src/core/spend.ts'
 import { timeConfig } from '../../src/core/time.ts'
 import type { Config, Item } from '../../src/core/types.ts'
-import { collectSpend, sessionSpend } from '../../src/services/spend.ts'
+import { collectBoardSpend, collectSpend, sessionSpend } from '../../src/services/spend.ts'
 import { isolatedHome } from '../support/env.ts'
 
 afterEach(() => {
@@ -436,21 +439,50 @@ test('agy counts the WAL, skips copied steps and reads a closed database without
     step(0)
     expect(await sessionSpend(all, item, { zone: 'UTC' })).toBeNull()
     step(1)
-    const live = await sessionSpend(all, item, { zone: 'UTC' })
-    expect(live?.total).toEqual({ input: 100, output: 30, cacheRead: 500, cacheWrite: 0, total: 630, responses: 1 })
-    expect(live?.models?.[0]?.estimateUsd).toBeCloseTo(0.000825, 8)
-    step(2, 23, 'checkpoint')
-    step(3)
-    expect((await sessionSpend(all, item, { zone: 'America/Los_Angeles' }))?.total.total).toBe(1260)
+    clearSpendCache()
+    const original = fs.copyFile
+    const copy = spyOn(fs, 'copyFile')
+    const clock = spyOn(Date, 'now')
+    try {
+      const [live, second] = await Promise.all(['UTC', 'Asia/Tokyo'].map(zone => sessionSpend(all, item, { zone })))
+      expect(copy).toHaveBeenCalledTimes(2)
+      expect(second?.total.total).toBe(630)
+      expect(live?.total).toEqual({ input: 100, output: 30, cacheRead: 500, cacheWrite: 0, total: 630, responses: 1 })
+      expect(live?.models?.[0]?.estimateUsd).toBeCloseTo(0.000825, 8)
+      step(2, 23, 'checkpoint')
+      expect((await sessionSpend(all, item, { zone: 'UTC' }))?.total.total).toBe(630)
+      expect(copy).toHaveBeenCalledTimes(2)
+      const now = Date.now()
+      clock.mockReturnValue(now + 31000)
+      copy.mockImplementationOnce(async (...args) => {
+        await original(...args)
+        step(3)
+      })
+      // A write between the main and WAL copies invalidates the snapshot. Keep the last good one.
+      expect((await sessionSpend(all, item, { zone: 'UTC' }))?.total.total).toBe(630)
+      expect(copy).toHaveBeenCalledTimes(4)
+      clock.mockReturnValue(now + 62000)
+      expect((await sessionSpend(all, item, { zone: 'America/Los_Angeles' }))?.total.total).toBe(1260)
+    } finally {
+      copy.mockRestore()
+      clock.mockRestore()
+    }
   } finally {
     db.close()
   }
   clearSpendCache()
   const range = { from: '2026-11-23', to: '2026-11-23', zone: 'UTC', codexRoots: [], piRoots: [], cfg, deps: all }
   // With no board card or item the unrelated conversation is not read.
-  expect((await collectSpend(range)).breakdown?.providers.find(p => p.name === 'agy')?.tokens).toBeNull()
+  expect((await collectSpend(range)).breakdown?.providers.find(p => p.name === 'agy')).toBeUndefined()
   rewriteCard(C, () => ({ key: C, name: 'Moved', category: 'atlas', chain: CHAIN }))
-  const report = await collectSpend(range)
+  const copy = spyOn(fs, 'copyFile')
+  let report: Awaited<ReturnType<typeof collectSpend>>
+  try {
+    report = await collectSpend(range)
+    expect(copy).not.toHaveBeenCalled()
+  } finally {
+    copy.mockRestore()
+  }
   expect(report.sessions.find(s => s.key === C)?.counts.total).toBe(220 + 330 + 1260)
   expect(report.breakdown?.providers.find(p => p.name === 'agy')?.models[0]).toMatchObject({
     name: 'gemini-4-neon',
@@ -466,6 +498,26 @@ test('agy counts the WAL, skips copied steps and reads a closed database without
   expect(sheet?.total.total).toBe(1960)
   expect(existsSync(`${file}-wal`)).toBe(false)
   expect(existsSync(`${file}-shm`)).toBe(false)
+})
+
+test('an unreadable agy schema is cached until its stamp changes', async () => {
+  const { cwd } = setup({})
+  const file = join(cwd, 'unknown.db')
+  using db = new Database(file)
+  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE unknown(idx INTEGER)')
+  const copy = spyOn(fs, 'copyFile')
+  try {
+    expect(await readAgySpend(file, 'UTC', 0)).toBeNull()
+    expect(await readAgySpend(file, 'UTC', 0)).toBeNull()
+    expect(copy).toHaveBeenCalledTimes(2)
+    db.exec(
+      'CREATE TABLE steps(idx INTEGER,step_type INTEGER,metadata BLOB); CREATE TABLE gen_metadata(idx INTEGER,data BLOB); CREATE TABLE parent_references(idx INTEGER,data BLOB)',
+    )
+    expect((await readAgySpend(file, 'UTC', 0))?.total.total).toBe(0)
+    expect(copy).toHaveBeenCalledTimes(4)
+  } finally {
+    copy.mockRestore()
+  }
 })
 
 test('only matches unrounded board time in the same lane, day and zone, excluding held entries', async () => {
@@ -504,4 +556,24 @@ test('only matches unrounded board time in the same lane, day and zone, excludin
     { lane: 'atlas', day: '2026-11-23', seconds: 1800, estimateUsd: 0.00135, estimateUsdPerHour: 0.0027 },
   ])
   expect((await collectSpend({ ...opts, zone: 'Asia/Tokyo' })).hourly).toBeUndefined()
+  const nodes = nodesConfig(
+    {
+      id: 'laptop',
+      order: ['local', 'remote'],
+      devices: {
+        local: { title: 'Laptop' },
+        remote: { title: 'Remote', link: { kind: 'direct', url: 'http://127.0.0.1:1' } },
+      },
+    },
+    'laptop',
+  )
+  if (!nodes) throw new Error('test setup')
+  const incomplete = await collectBoardSpend({
+    ...opts,
+    zone: 'UTC',
+    nodes: { conf: nodes, links: { link: () => null } },
+  })
+  expect(incomplete.devices?.[1]?.status).toBe('offline')
+  expect(incomplete.total).toEqual(report.total)
+  expect(incomplete.hourly).toBeUndefined()
 })

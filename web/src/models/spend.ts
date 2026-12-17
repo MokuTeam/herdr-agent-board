@@ -74,3 +74,16 @@ export function cellTooltip(c: SpendCounts, t: Translator): string {
     t('spend.responses', { n: c.responses }),
   ].join(' · ')
 }
+
+export function spendModelName(model: string): string {
+  if (!/^(claude|gemini|gpt)-/.test(model)) return model
+  return model
+    .replace(/^claude-/, '')
+    .replace(/-\d{8}$/, '')
+    .replace(/(\d)-(\d)/, '$1.$2')
+    .replace(/-tiered-/, '-')
+    .split('-')
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+    .replace(/^Gpt /, 'GPT-')
+}

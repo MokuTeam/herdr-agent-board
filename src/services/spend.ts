@@ -299,6 +299,11 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
   const seenPaths = new Set<string>()
   const seenIds = new Set<string>()
   const candidates: Candidate[] = []
+  // Remember providers even when their last transcript predates the requested range.
+  const seen = new Set<SpendAgent>()
+  const remember = (agent?: string) => {
+    if (agent === 'claude' || agent === 'agy' || agent === 'codex' || agent === 'pi') seen.add(agent)
+  }
 
   const addCandidate = (c: Candidate): void => {
     const resolved = resolve(c.path)
@@ -316,6 +321,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
   // The sessions a card was before it followed its session to another id (#1118): counted into
   // that card's row, with its name and lane (#1119). No card with a chain: none.
   const earlier = earlierLinks(cards)
+  for (const { link } of earlier.values()) remember(link.provider)
   const itemsByKey = new Map(items.map(item => [item.key, item]))
   const profiles = deps.profiles()
   const dirs = profileDirs(profiles)
@@ -338,6 +344,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
       agent = 'claude'
       path = item.transcript
     }
+    remember(agent ?? item.agent)
     if (!agent || !path) continue
     const card = cards.get(item.key) ?? (item.session ? cards.get(item.session) : undefined)
     const movedTo = opts.includeMoved && agent === 'claude' ? movedTargetOf(card, item.movedTo) : undefined
@@ -359,6 +366,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
   const archivedBySession = new Map<string, (typeof archived)[number]>()
   const archivedByNorm = new Map<string, (typeof archived)[number]>()
   for (const rec of archived) {
+    remember(rec.agent)
     if (rec.session && !archivedBySession.has(rec.session)) archivedBySession.set(rec.session, rec)
     if (rec.key && !archivedBySession.has(rec.key)) archivedBySession.set(rec.key, rec)
     if (rec.session) archivedByNorm.set(normDir(rec.session), rec)
@@ -376,6 +384,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
       const card = past?.card ?? cards.get(key)
       const arch = archivedBySession.get(key)
       if (!card && arch?.agent !== AGY_AGENT) continue
+      seen.add('agy')
       const path = deps.agy.conversationDbPath(key)
       if (!path) continue
       const main = await stat(path).catch(() => null)
@@ -410,6 +419,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
         if (!file.isFile() || !file.name.endsWith('.jsonl')) continue
         const sessionId = file.name.slice(0, -6)
         if (!sessionId || seenIds.has(sessionId)) continue
+        seen.add('claude')
         const full = join(projDir, file.name)
         const st = await stat(full).catch(() => null)
         if (!st?.isFile() || st.size === 0 || st.mtimeMs < cutoffMs) continue
@@ -462,6 +472,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
             if (!file.isFile() || !file.name.startsWith('rollout-') || !file.name.endsWith('.jsonl')) continue
             const id = file.name.slice(-42, -6).toLowerCase()
             if (!isCodexSession(id) || seenIds.has(id)) continue
+            seen.add('codex')
             const full = join(dyDir, file.name)
             const st = await stat(full).catch(() => null)
             if (!st?.isFile() || st.size === 0 || st.mtimeMs < cutoffMs) continue
@@ -483,6 +494,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
   // pi sessions: <root>/*.jsonl or <root>/<proj>/*.jsonl
   const piRoots = opts.piRoots ?? defaultPiRoots()
   const inspectPiFile = async (full: string): Promise<void> => {
+    seen.add('pi')
     const resolved = resolve(full)
     const normRes = normDir(resolved)
     const normFull = normDir(full)
@@ -547,6 +559,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     to,
     zone,
     lane,
+    seen,
     sessions: readSessions.filter((s): s is AggregateSessionInput => s !== null),
   })
   return opts.includeMoved ? report : withHours(report, cfg)

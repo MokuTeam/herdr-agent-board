@@ -594,18 +594,57 @@ describe('spend comparison', () => {
     })
     const p = report.breakdown?.providers.find(x => x.name === 'codex')
     expect(p?.tokens).toBe(310300)
-    expect(p?.byWeek).toEqual({ '2026-11-10': 300100, '2026-11-17': 10200 })
+    expect(p?.byWeek).toEqual({
+      '2026-11-10': { tokens: 300100, usd: 1.766 },
+      '2026-11-17': { tokens: 10200, usd: 0.08, partial: true },
+    })
+    expect(p?.byDay['2026-11-23']).toEqual({ tokens: 200, usd: null })
+    expect(report.breakdown?.profiles).toMatchObject([{ name: '', tokens: 310300 }])
     expect(p?.models.map(m => [m.name, m.tokens])).toEqual([
       ['gpt-6.3-astra', 310100],
       ['new', 200],
       ['silent', null],
     ])
-    expect(p?.estimateUsd).toBeCloseTo((100000 * 16 + 200000 * 0.8 + 100 * 80 + 10000 * 8) / 1e6, 8)
+    expect(p?.estimateUsd).toBeCloseTo((100000 * 16 + 200000 * 0.8 + 100 * 60 + 10000 * 8) / 1e6, 8)
     expect(p?.unpricedTokens).toBe(200)
-    expect(report.breakdown?.providers.find(x => x.name === 'agy')?.tokens).toBeNull()
+    expect(report.breakdown?.providers.map(p => p.name)).toEqual(['codex'])
+    expect(isSpendReport({ ...report, schemaVersion: 3 })).toBe(false)
+    expect(
+      isSpendReport({
+        ...report,
+        breakdown: { ...report.breakdown, total: { ...p, byWeek: { '2026-11-10': 300100 } } },
+      }),
+    ).toBe(false)
     expect(isSpendReport(report)).toBe(true)
     expect(isSpendReport({ ...report, breakdown: { ...report.breakdown, providers: [{ models: null }] } })).toBe(false)
     expect(isSpendReport({ ...report, sessions: [{ ...report.sessions[0], usage: [null] }] })).toBe(false)
+  })
+
+  test('applies Fast pricing to supported Claude models including the 1M context label', () => {
+    const spend = parseClaudeSpend(
+      ['claude-opus-5-5[1m]', 'claude-sonnet-5', 'claude-haiku-5-5'].map((model, index) =>
+        line({
+          type: 'assistant',
+          timestamp: '2026-11-23',
+          message: {
+            id: String(index),
+            model,
+            usage: {
+              speed: 'fast',
+              input_tokens: 100000,
+              output_tokens: 100,
+              cache_read_input_tokens: 100,
+            },
+          },
+        }),
+      ),
+      range,
+    )
+    expect(spend.models?.map(m => m.estimateUsd)).toEqual([
+      ((400000 + 2000 + 20) * 2) / 1e6,
+      (200000 + 1000 + 20) / 1e6,
+      ((10000 + 50 + 1) * 5) / 1e6,
+    ])
   })
 
   test('keeps the original profile and model under a moved card, once across devices', () => {

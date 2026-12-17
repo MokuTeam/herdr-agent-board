@@ -187,10 +187,11 @@ describe('spend service', () => {
     expect(report.breakdown?.providers.find(p => p.name === 'pi')?.models[0]).toMatchObject({
       name: 'claude-sonnet-5-5',
       tokens: 130,
-      byDay: { '2026-11-23': 130 },
+      byDay: { '2026-11-23': { tokens: 130, usd: 0.00015 } },
       estimateUsd: 0.00015,
     })
-    expect(report.breakdown?.profiles.some(p => /^Codex · [a-f0-9]{10}$/.test(p.name) && p.tokens === 430)).toBe(true)
+    expect(report.breakdown?.profiles.some(p => p.name === 'Codex' && p.tokens === 430)).toBe(true)
+    expect(report.breakdown?.profiles.find(p => !p.name)?.tokens).toBe(130)
     expect(JSON.stringify(report)).not.toContain('private-id')
   })
 
@@ -379,6 +380,10 @@ describe('spend service', () => {
 
     // movedId counted once (on server-1: 600), resumedId counted on laptop (250); movedTo stripped
     expect(merged.total.total).toBe(850)
+    // The old node sends no usage or breakdown. Its winning row still contributes to the comparison.
+    expect(merged.breakdown?.total.unpricedTokens).toBe(850)
+    expect(merged.breakdown?.profiles.find(p => !p.name)).toMatchObject({ tokens: 600, estimateUsd: null })
+    expect(merged.breakdown?.providers[0]?.models.find(m => !m.name)?.tokens).toBe(850)
     expect(merged.sessions.every(s => !('movedTo' in s))).toBe(true)
     expect(merged.devices?.map(d => [d.id, d.status, d.counts?.total, d.detail])).toEqual([
       ['laptop', 'ok', 250, undefined],

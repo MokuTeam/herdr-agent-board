@@ -1,11 +1,12 @@
 // Token spend panel (#636): per-lane, per-day token spend beside Time.
 // Fetches GET /api/spend only when opened; nothing runs for setups that never open it.
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   addCounts,
   emptyCounts,
   formatTokens,
   type SpendCounts,
+  type SpendPeriod,
   type SpendReport,
   type SpendSeries,
   spendBreakdown,
@@ -15,7 +16,15 @@ import { useLaneFades } from '../../hooks/useLaneFades.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useSegmentThumb } from '../../hooks/useSegmentThumb.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { cellTooltip, isSpendReport, SPEND_VIEWS, type SpendView, shortDayHead, weekRange } from '../../models/spend.ts'
+import {
+  cellTooltip,
+  isSpendReport,
+  SPEND_VIEWS,
+  type SpendView,
+  shortDayHead,
+  spendModelName,
+  weekRange,
+} from '../../models/spend.ts'
 import { askedInTurn, dateName, dayTitle, shiftDate } from '../../models/time.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { ChevIcon } from '../icons.tsx'
@@ -126,7 +135,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
   const shown = report && report.from === range.from && report.to === range.to ? report : null
   const lanes = shown?.lanes ?? []
   const filteredLanes = lane ? lanes.filter(l => l.lane === lane) : lanes
-  const filteredSessions = (shown?.sessions ?? []).filter(s => !lane || s.lane === lane)
+  const filteredSessions = useMemo(() => (shown?.sessions ?? []).filter(s => !lane || s.lane === lane), [shown, lane])
   const summaryCounts: SpendCounts =
     lane && filteredLanes.length === 1
       ? (filteredLanes[0]?.counts ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, responses: 0 })
@@ -141,20 +150,23 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
   const navTitle =
     view === 'day' ? dayTitle(date, t.lang) : `${dateName(range.from, t.lang)} - ${dateName(range.to, t.lang)}`
 
-  const activeDayCols = shown?.days.filter(d => !lane || (d.byLane[lane]?.total ?? 0) > 0).map(d => d.day) ?? []
-  const breakdown =
-    shown &&
-    (lane
-      ? spendBreakdown(
-          filteredSessions,
-          shown.from,
-          shown.to,
-          shown.missingModels?.filter(m => m.lane === lane),
-        )
-      : shown.breakdown)
+  const breakdown = useMemo(() => {
+    if (!shown?.breakdown || !lane) return shown?.breakdown
+    return spendBreakdown(
+      filteredSessions,
+      shown.from,
+      shown.to,
+      shown.missingModels?.filter(m => m.lane === lane),
+      shown.breakdown.providers.map(p => p.name),
+    )
+  }, [shown, lane, filteredSessions])
+  const openPeriod = (day: string) => {
+    setDate(view === 'weeks' ? shiftDate(day, 6) : day)
+    setView(view === 'weeks' ? 'week' : 'day')
+  }
   const hours = shown?.hourly?.filter(h => !lane || lane === h.lane) ?? []
   const seconds = hours.reduce((n, h) => n + h.seconds, 0)
-  const hourly = seconds ? (hours.reduce((n, h) => n + h.estimateUsd, 0) * 3600) / seconds : null
+  const hourly = seconds && !shown?.localOnly ? (hours.reduce((n, h) => n + h.estimateUsd, 0) * 3600) / seconds : null
 
   const devices = shown?.devices ?? []
   const deviceTitles = new Map(devices.map(d => [d.id, d.title || d.id]))
@@ -171,6 +183,21 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
     return { ...d, counts, sessions }
   })
   const showDevices = deviceRows.length > 0 && (summaryCounts.total > 0 || deviceRows.some(d => d.status !== 'ok'))
+  const comparison = breakdown && breakdown.providers.length > 0 && (
+    <Comparison
+      breakdown={breakdown}
+      view={view}
+      days={range.days}
+      onPeriod={openPeriod}
+      lanes={filteredLanes.map(l => ({
+        id: l.lane,
+        label: laneTitle(l.lane),
+        color: laneColor(l.lane),
+        title: cellTooltip(l.counts, t),
+      }))}
+      onLane={id => setLane(was => (was === id ? null : id))}
+    />
+  )
   const devicesSection = showDevices ? (
     <section className="spend-section">
       <h4 className="spend-heading">{t('spend.byDevice')}</h4>
@@ -279,7 +306,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         {shown && summaryCounts.total === 0 && (
           <>
             <p className="time-empty">{t('spend.empty')}</p>
-            {breakdown && <Comparison breakdown={breakdown} view={view} days={range.days} />}
+            {comparison}
             {devicesSection}
           </>
         )}
@@ -294,113 +321,38 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
                     {' · '}
                   </>
                 )}
-                {t('spend.total')}
+                {t(breakdown ? 'spend.estimate' : 'spend.total')}
               </p>
-              <p className="time-total">{formatTokens(summaryCounts.total)}</p>
-              <p className="time-about">
+              <p className="time-total">{breakdown ? money(breakdown.total, t) : formatTokens(summaryCounts.total)}</p>
+              {breakdown && <p className="time-about">{t('spend.fixed')}</p>}
+              <p className="time-about" title={cellTooltip(summaryCounts, t)}>
+                {breakdown && (
+                  <strong>
+                    {t('spend.tokens')} {formatTokens(summaryCounts.total)} ·{' '}
+                  </strong>
+                )}
                 {t('spend.in')} {formatTokens(summaryCounts.input)} · {t('spend.out')}{' '}
                 {formatTokens(summaryCounts.output)} · {t('spend.cache')}{' '}
-                {formatTokens(summaryCounts.cacheRead + summaryCounts.cacheWrite)} ·{' '}
-                {t('spend.responses', { n: summaryCounts.responses })}
+                {formatTokens(summaryCounts.cacheRead + summaryCounts.cacheWrite)}
               </p>
               {breakdown && (
-                <p className="time-about">
-                  {t('spend.estimate')} {money(breakdown.total, t)}
-                  {hourly !== null && (
-                    <> · {t('spend.hourly', { rate: usd(hourly), hours: (seconds / 3600).toFixed(2) })}</>
-                  )}
-                </p>
-              )}
-              {!lane && lanes.length > 1 && (
-                <div className="time-bar" aria-hidden="true">
-                  {lanes
-                    .filter(l => l.counts.total > 0)
-                    .map(l => (
-                      <span
-                        key={l.lane}
-                        style={{ '--lane': laneColor(l.lane), flexGrow: l.counts.total } as CSSProperties}
-                      />
-                    ))}
-                </div>
+                <>
+                  <p className="time-about">
+                    {hourly !== null
+                      ? t('spend.hourly', { rate: usd(hourly), hours: (seconds / 3600).toFixed(2) })
+                      : t(
+                          shown.localOnly || devices.some(d => d.status !== 'ok')
+                            ? 'spend.incomplete'
+                            : 'spend.noHours',
+                        )}
+                  </p>
+                  <ProviderShares providers={breakdown.providers} />
+                </>
               )}
             </div>
 
-            {breakdown && <Comparison breakdown={breakdown} view={view} days={range.days} />}
-            {view === 'week' ? (
-              <section className="spend-section">
-                <h4 className="spend-heading">{t('spend.byLaneAndDay')}</h4>
-                <div className="spend-table-wrap">
-                  <table className="spend-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">{t('spend.col.lane')}</th>
-                        {activeDayCols.map(d => (
-                          <th scope="col" key={d} className="num">
-                            <button
-                              type="button"
-                              className="spend-day-btn"
-                              onClick={() => {
-                                setDate(d)
-                                setView('day')
-                              }}
-                            >
-                              {shortDayHead(d, t.lang)}
-                            </button>
-                          </th>
-                        ))}
-                        <th scope="col" className="num">
-                          {t('spend.col.total')}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredLanes.map(l => (
-                        <tr key={l.lane}>
-                          <th scope="row" style={{ '--lane': laneColor(l.lane) } as CSSProperties}>
-                            <button
-                              type="button"
-                              className="spend-lane-btn"
-                              onClick={() => setLane(was => (was === l.lane ? null : l.lane))}
-                            >
-                              <span className="time-dot">{laneTitle(l.lane)}</span>
-                            </button>
-                          </th>
-                          {activeDayCols.map(d => {
-                            const c = l.byDay[d]
-                            return (
-                              <td key={d} className="num" title={c ? cellTooltip(c, t) : undefined}>
-                                {c && c.total > 0 ? formatTokens(c.total) : '-'}
-                              </td>
-                            )
-                          })}
-                          <td className="num total-col" title={cellTooltip(l.counts, t)}>
-                            {formatTokens(l.counts.total)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    {filteredLanes.length > 1 && (
-                      <tfoot>
-                        <tr>
-                          <th scope="row">{t('spend.col.total')}</th>
-                          {activeDayCols.map(d => {
-                            const dayRow = shown.days.find(x => x.day === d)
-                            return (
-                              <td key={d} className="num" title={dayRow ? cellTooltip(dayRow.counts, t) : undefined}>
-                                {dayRow && dayRow.counts.total > 0 ? formatTokens(dayRow.counts.total) : '-'}
-                              </td>
-                            )
-                          })}
-                          <td className="num total-col" title={cellTooltip(summaryCounts, t)}>
-                            {formatTokens(summaryCounts.total)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    )}
-                  </table>
-                </div>
-              </section>
-            ) : (
+            {comparison}
+            {(!breakdown || view === 'day') && (
               <section className="spend-section">
                 <h4 className="spend-heading">{t('spend.byLane')}</h4>
                 <div className="spend-table-wrap">
@@ -508,31 +460,84 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
 }
 
 const agents = new Map([
-  ['claude', 'Claude Code'],
-  ['agy', 'Antigravity'],
-  ['codex', 'Codex'],
-  ['pi', 'pi'],
+  ['claude', { label: 'Claude Code', color: 'var(--orange)' }],
+  ['agy', { label: 'Antigravity', color: 'var(--blue)' }],
+  ['codex', { label: 'Codex', color: 'var(--green)' }],
+  ['pi', { label: 'pi', color: 'var(--purple)' }],
 ])
-const usd = (n: number) => (n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`)
-function money(s: SpendSeries, t: ReturnType<typeof useT>) {
-  if (s.estimateUsd === null) return t('spend.noData')
-  return usd(s.estimateUsd) + (s.unpricedTokens ? '*' : '')
+const usd = (n: number) => (n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`)
+function money(s: SpendSeries | SpendPeriod, t: ReturnType<typeof useT>) {
+  const price = 'usd' in s ? s.usd : s.estimateUsd
+  const partial = 'usd' in s ? s.partial : s.unpricedTokens
+  return price === null ? t('spend.noData') : usd(price) + (partial ? '*' : '')
+}
+
+function ProviderShares({ providers }: { providers: SpendSeries[] }) {
+  const priced = providers.filter(p => p.estimateUsd)
+  const total = priced.reduce((sum, p) => sum + (p.estimateUsd ?? 0), 0)
+  if (!total) return null
+  return (
+    <>
+      <div className="time-bar" aria-hidden="true">
+        {priced.map(p => (
+          <span
+            key={p.name}
+            style={{ '--lane': agents.get(p.name)?.color, flexGrow: p.estimateUsd } as CSSProperties}
+          />
+        ))}
+      </div>
+      <div className="spend-legend">
+        {priced.map(p => {
+          const agent = agents.get(p.name)
+          const share = ((p.estimateUsd ?? 0) * 100) / total
+          return (
+            <span key={p.name} className="time-dot" style={{ '--lane': agent?.color } as CSSProperties}>
+              {agent?.label ?? p.name} {share < 1 ? '<1' : Math.round(share)}%
+            </span>
+          )
+        })}
+      </div>
+    </>
+  )
+}
+
+interface ComparisonRow {
+  key: string
+  label: string
+  title?: string
+  value: SpendSeries
+  color?: string | undefined
+  child?: boolean
+  onClick?(): void
 }
 
 function Comparison({
   breakdown,
   view,
   days,
+  onPeriod,
+  lanes,
+  onLane,
 }: {
   breakdown: NonNullable<SpendReport['breakdown']>
   view: SpendView
   days: string[]
+  onPeriod(day: string): void
+  lanes: { id: string; label: string; color: string; title: string }[]
+  onLane(id: string): void
 }) {
   const t = useT()
+  const [selected, setSelected] = useState<string | null>(null)
   const dates = view === 'day' ? [] : view === 'week' ? days : days.filter((_, i) => i % 7 === 0)
-  const table = (heading: string, rows: { key: string; label: string; value: SpendSeries; child?: boolean }[]) => (
-    <section className="spend-section">
-      <div className="spend-table-wrap">
+  const active = selected && dates.includes(selected) ? selected : null
+  const periods = dates.map(day => ({
+    day,
+    label:
+      view === 'weeks' ? `${dateName(day, t.lang)} - ${dateName(shiftDate(day, 6), t.lang)}` : dateName(day, t.lang),
+  }))
+  const table = (heading: string, rows: ComparisonRow[]) =>
+    rows.length > 0 && (
+      <section className="spend-section">
         <table className="spend-table spend-comparison">
           <thead>
             <tr>
@@ -540,80 +545,128 @@ function Comparison({
               <th className="num" scope="col">
                 {t('spend.tokens')}
               </th>
-              <th className="num" scope="col">
+              <th className="num spend-price" scope="col">
                 {t('spend.api')}
               </th>
-              {dates.map(d => (
-                <th key={d} scope="col" className="num">
-                  {view === 'weeks' ? t('spend.weekOf', { date: d.slice(5) }) : shortDayHead(d, t.lang)}
+              {periods.length > 0 && (
+                <th className="num spend-history" scope="col" title={t('spend.history')}>
+                  {active ? shortDayHead(active, t.lang) : t(view === 'weeks' ? 'spend.weeks' : 'spend.days')}
                 </th>
-              ))}
+              )}
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ key, label, value, child }) => (
-              <tr key={key} className={child ? 'spend-model' : undefined}>
-                <th scope="row">{label}</th>
-                {value.tokens === null ? (
-                  <td className="num" colSpan={2}>
-                    {t('spend.noData')}
-                  </td>
-                ) : (
-                  <>
-                    <td className="num" title={value.tokens.toLocaleString()}>
-                      {formatTokens(value.tokens)}
+            {rows.map(({ key, label, title, value, color, child, onClick }) => {
+              const values = view === 'weeks' ? value.byWeek : value.byDay
+              const point = active ? values[active] : null
+              const tokens = active ? point?.tokens : value.tokens
+              const peak = Math.max(1, ...Object.values(values).map(v => v.tokens))
+              const name = <span className={color && !child ? 'time-dot' : undefined}>{label}</span>
+              return (
+                <tr
+                  key={key}
+                  className={child ? 'spend-model' : undefined}
+                  style={{ '--lane': color ?? 'var(--label-2)' } as CSSProperties}
+                >
+                  <th scope="row" title={title ?? label}>
+                    {onClick ? (
+                      <button type="button" className="spend-lane-btn" onClick={onClick}>
+                        {name}
+                      </button>
+                    ) : (
+                      name
+                    )}
+                  </th>
+                  {tokens == null ? (
+                    <td className="num" colSpan={2}>
+                      {t('spend.noData')}
                     </td>
-                    <td className="num">{money(value, t)}</td>
-                  </>
-                )}
-                {dates.map(d => {
-                  const n = (view === 'weeks' ? value.byWeek : value.byDay)[d]
-                  return (
-                    <td className="num" key={d} title={n?.toLocaleString() ?? t('spend.noData')}>
-                      {n ? (
-                        formatTokens(n)
-                      ) : (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="sr-only">{t('spend.noData')}</span>
-                        </>
-                      )}
+                  ) : (
+                    <>
+                      <td className="num" title={tokens.toLocaleString(t.lang)}>
+                        {formatTokens(tokens)}
+                      </td>
+                      <td className="num">{money(point ?? value, t)}</td>
+                    </>
+                  )}
+                  {periods.length > 0 && (
+                    <td>
+                      <div className="spend-spark">
+                        {periods.map(({ day, label }) => {
+                          const point = values[day]
+                          const detail = point
+                            ? `${money(point, t)} · ${t('spend.tokens')} ${point.tokens.toLocaleString(t.lang)}`
+                            : t('spend.noData')
+                          return (
+                            <button
+                              type="button"
+                              key={day}
+                              data-active={active === day || undefined}
+                              onPointerEnter={() => setSelected(day)}
+                              onPointerLeave={() => setSelected(null)}
+                              onFocus={() => setSelected(day)}
+                              onBlur={() => setSelected(null)}
+                              onClick={() => onPeriod(day)}
+                              aria-label={`${label} · ${detail}`}
+                            >
+                              <span
+                                className="spend-mark"
+                                data-empty={!point || undefined}
+                                style={
+                                  point ? { height: Math.max(2, Math.round((18 * point.tokens) / peak)) } : undefined
+                                }
+                              />
+                            </button>
+                          )
+                        })}
+                      </div>
                     </td>
-                  )
-                })}
-              </tr>
-            ))}
+                  )}
+                </tr>
+              )
+            })}
           </tbody>
         </table>
-      </div>
-    </section>
-  )
+      </section>
+    )
   return (
     <>
       {table(
         t('spend.provider'),
-        breakdown.providers.flatMap(p => [
-          { key: p.name, label: agents.get(p.name) ?? p.name, value: p },
-          ...p.models.map(m => ({
-            key: `${p.name}/${m.name}`,
-            label: m.name || t('spend.unknownModel'),
-            value: m,
-            child: true,
-          })),
-        ]),
+        breakdown.providers.flatMap(p => {
+          const agent = agents.get(p.name)
+          return [
+            { key: p.name, label: agent?.label ?? p.name, value: p, color: agent?.color },
+            ...p.models.map(m => ({
+              key: `${p.name}/${m.name}`,
+              label: spendModelName(m.name) || t('spend.unknownModel'),
+              title: m.name,
+              value: m,
+              color: agent?.color,
+              child: true,
+            })),
+          ]
+        }),
       )}
-      {breakdown.profiles.length > 0 &&
+      {table(
+        t('spend.profile'),
+        breakdown.profiles.map(p => ({ key: p.name, label: p.name || t('spend.noProfile'), value: p })),
+      )}
+      {view !== 'day' &&
         table(
-          t('spend.profile'),
-          breakdown.profiles.map(p => ({ key: p.name, label: p.name, value: p })),
+          t('spend.col.lane'),
+          lanes.flatMap(l => {
+            const value = breakdown.lanes.find(v => v.name === l.id)
+            return value ? [{ ...l, key: l.id, value, onClick: () => onLane(l.id) }] : []
+          }),
         )}
-      {breakdown.total.tokens !== null && (
-        <p className="time-zone spend-estimate">
-          {t('spend.explain')}
-          {breakdown.total.unpricedTokens > 0 &&
-            ` ${t('spend.unpriced', { tokens: formatTokens(breakdown.total.unpricedTokens) })}`}
-        </p>
-      )}
+      <p className="time-zone spend-estimate">
+        {periods.length > 0 && t('spend.history')} {breakdown.total.tokens !== null && t('spend.explain')}{' '}
+        {breakdown.providers.some(p => p.name === 'codex') && t('spend.long')}{' '}
+        {breakdown.providers.some(p => p.name === 'agy') && t('spend.agy')}{' '}
+        {breakdown.total.unpricedTokens > 0 &&
+          t('spend.unpriced', { tokens: formatTokens(breakdown.total.unpricedTokens) })}
+      </p>
     </>
   )
 }
