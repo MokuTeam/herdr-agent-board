@@ -1,4 +1,4 @@
-// Weather lives in a shallow strip behind the cards. Storms reuse the rain canvas instead.
+// Weather lives in a shallow strip behind the cards. Only the falling rain crosses them.
 // Bake all gradients, cloud edges and fine lines once, then move the pictures at different depths.
 import type { Weather } from '../../../src/core/seasons.ts'
 import { crosswind, type SkyScene } from '../models/seasons.ts'
@@ -25,55 +25,47 @@ function haze(ctx: Ink, x: number, y: number, w: number, h: number, color: strin
   ctx.scale(w, h)
   const tint = ctx.createRadialGradient(0, 0, 0, 0, 0, 1)
   tint.addColorStop(0, color)
-  tint.addColorStop(0.52, color + '80')
-  tint.addColorStop(1, color + '00')
+  tint.addColorStop(0.27, `${color}de`)
+  tint.addColorStop(0.55, `${color}79`)
+  tint.addColorStop(0.8, `${color}1c`)
+  tint.addColorStop(1, `${color}00`)
   ctx.globalAlpha = alpha
   ctx.fillStyle = tint
   ctx.fillRect(-1, -1, 2, 2)
   ctx.restore()
 }
 
-// Cool cores with light spilling over the upper right edges. Flatten the same banks into
-// long veils near the ground in fog. The footprint fades all the way out on both sides.
+// Broad overlapping lobes, lit from above and a little to the right. Shade the whole
+// underside together so the light continues across the bank.
 function bank(dark: boolean, storm: boolean) {
   return sprite(384, 128, ctx => {
-    const shade = storm ? (dark ? '#6877ad' : '#3f507d') : dark ? '#6987b0' : '#7791ad'
-    const light = storm ? '#b5c5ed' : dark ? '#c8dff8' : '#fffefa'
-    haze(ctx, 183, 80, 182, 46, shade, 0.55)
+    const shade = storm ? (dark ? '#526494' : '#647ca8') : dark ? '#54739d' : '#b0c9df'
+    const light = storm ? (dark ? '#acbde2' : '#ebf1ff') : dark ? '#d5eaff' : '#fffffe'
+    haze(ctx, 186, 78, 185, 48, shade, 0.52)
     for (const [x, y, w, h] of [
-      [83, 78, 70, 28],
-      [136, 66, 51, 36],
-      [184, 59, 65, 53],
-      [222, 52, 33, 33],
-      [259, 70, 54, 41],
-      [301, 79, 60, 25],
+      [80, 75, 74, 30],
+      [138, 64, 57, 39],
+      [191, 55, 74, 52],
+      [244, 62, 54, 39],
+      [301, 76, 77, 29],
     ] as const) {
-      haze(ctx, x + 5, y - 3, w, h, light, 0.88)
-      haze(ctx, x - 4, y + 6, w, h * 0.94, shade, 0.8)
-      // Break up the sunlit rim with smaller overlapping folds, then shade their undersides.
-      for (let i = 0; i < 9; i++) {
-        const angle = 3.6 + i * 0.32
-        const r = (0.32 + 0.13 * Math.sin(x + i * 4)) * h
-        const cx = x + w * 0.66 * Math.cos(angle)
-        const cy = y + h * 0.61 * Math.sin(angle)
-        haze(ctx, cx, cy, r, r, light, 0.82)
-        haze(ctx, cx - r * 0.26, cy + r * 0.52, r, r, shade, 0.68)
-      }
+      haze(ctx, x, y, w, h, light, 1)
+      haze(ctx, x + w * 0.26, y - h * 0.34, w * 0.72, h * 0.63, light, 0.82)
+      haze(ctx, x - 9, y + h * 0.38, w * 0.94, h * 0.76, shade, dark ? 0.72 : 0.32)
     }
-    haze(ctx, 215, 83, 147, 32, shade, 0.76)
-    haze(ctx, 145, 95, 135, 14, light, 0.48)
-    haze(ctx, 281, 89, 98, 11, light, 0.42)
+    haze(ctx, 194, 85, 172, 36, shade, storm ? 0.84 : 0.6)
+    haze(ctx, 254, 79, 103, 27, light, 0.34)
   })
 }
 
 function luminary(night: boolean, dark: boolean) {
   return sprite(192, 192, ctx => {
     ctx.translate(96, 96)
-    const light = night ? (dark ? '#e1efff' : '#6879ac') : dark ? '#ffda91' : '#ffae48'
-    haze(ctx, 0, 0, 94, 94, light, 0.24)
-    haze(ctx, 0, 0, 48, 48, light, 0.5)
+    const light = night ? (dark ? '#e1efff' : '#405a87') : dark ? '#ffda91' : '#ffc776'
+    if (!night || dark) haze(ctx, 0, 0, 94, 94, light, 0.22)
+    if (!night) haze(ctx, 0, 0, 57, 57, light, 0.5)
     const disc = ctx.createLinearGradient(-14, -19, 10, 23)
-    disc.addColorStop(0, night ? (dark ? '#ffffff' : '#879cdc') : '#fffef3')
+    disc.addColorStop(0, night ? (dark ? '#ffffff' : '#658bc0') : '#fffef3')
     disc.addColorStop(1, light)
     ctx.fillStyle = disc
     ctx.beginPath()
@@ -87,51 +79,58 @@ function luminary(night: boolean, dark: boolean) {
 }
 
 function current(dark: boolean) {
-  return sprite(480, 84, ctx => {
-    const tint = ctx.createLinearGradient(0, 0, 480, 0)
-    const color = dark ? '#bdebf4' : '#427f99'
-    tint.addColorStop(0, color + '00')
+  return sprite(768, 72, ctx => {
+    const tint = ctx.createLinearGradient(0, 0, 768, 0)
+    const color = dark ? '#c9f3ff' : '#377da1'
+    tint.addColorStop(0, `${color}00`)
     tint.addColorStop(0.68, color)
-    tint.addColorStop(1, color + '00')
+    tint.addColorStop(1, `${color}00`)
     ctx.fillStyle = tint
-    haze(ctx, 322, 36, 152, 26, color, 0.17)
-    for (const dy of [0, 9, 24]) {
-      ctx.beginPath()
-      ctx.moveTo(0, 18 + dy)
-      ctx.bezierCurveTo(180, 90 - dy, 284, -24 + dy, 480, 34 + dy)
-      ctx.bezierCurveTo(284, -20 + dy, 180, 91 - dy, 0, 18 + dy)
-      ctx.fill()
-    }
+    haze(ctx, 508, 31, 244, 28, color, 0.18)
+    ctx.beginPath()
+    ctx.moveTo(0, 29)
+    ctx.bezierCurveTo(296, 118, 431, -48, 768, 54)
+    ctx.bezierCurveTo(431, -45, 296, 119, 0, 29)
+    ctx.fill()
   })
 }
 
 function pictures(scene: SkyScene, dark: boolean, night: boolean) {
   const storm = scene === 'storm'
   const clear = scene === 'day' || scene === 'night' || scene === 'partly'
-  const air = sprite(8, 160, ctx => {
+  const fog = scene === 'fog'
+  const air = sprite(fog ? 256 : 8, 160, ctx => {
     const tint = ctx.createLinearGradient(0, 0, 0, 160)
-    const color = storm ? '#5669a1' : night ? '#536cc1' : clear ? '#68baf6' : '#83a4bc'
+    const color = storm ? '#5669a1' : night ? '#516ba8' : clear ? '#68baf6' : '#79a7c7'
     tint.addColorStop(0, color)
-    tint.addColorStop(0.48, color + '90')
-    tint.addColorStop(1, color + '00')
+    tint.addColorStop(0.42, `${color}a4`)
+    tint.addColorStop(0.69, `${color}42`)
+    tint.addColorStop(0.88, `${color}0c`)
+    tint.addColorStop(1, `${color}00`)
     ctx.fillStyle = tint
-    ctx.fillRect(0, 0, 8, 160)
+    ctx.fillRect(0, 0, fog ? 256 : 8, 160)
+    if (fog) {
+      const edge = dark ? '#d4e5f4' : '#99afbe'
+      haze(ctx, 0, 22, 107, 136, edge, 0.52)
+      haze(ctx, 256, 8, 126, 128, edge, 0.48)
+    }
   })
-  const cloud = scene === 'partly' || scene === 'overcast' || storm || scene === 'fog' ? bank(dark, storm) : null
+  const cloud = scene === 'partly' || scene === 'overcast' || storm ? bank(dark, storm) : null
+  const mist = fog ? sprite(256, 64, ctx => haze(ctx, 128, 32, 128, 32, '#f4fbff', 1)) : null
   const glow =
     clear || storm
       ? sprite(192, 128, ctx => {
-          const color = storm ? '#dddfff' : night ? '#96bfff' : '#ffcb75'
+          const color = storm ? '#c2d6ff' : night ? (dark ? '#96bfff' : '#ffffff') : '#ffcb75'
           haze(ctx, 96, 64, 96, 64, color, 0.75)
           if (storm) {
             haze(ctx, 96, 65, 48, 27, '#ffffff', 1)
-            haze(ctx, 85, 76, 52, 8, '#b8c5ff', 0.66)
+            haze(ctx, 76, 70, 46, 14, '#f1f3ff', 0.76)
           }
         })
       : null
   const sun = clear ? luminary(night, dark) : null
   const stream = scene === 'wind' ? current(dark) : null
-  return { air, cloud, glow, sun, stream }
+  return { air, cloud, mist, glow, sun, stream }
 }
 
 export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean) {
@@ -154,46 +153,57 @@ export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean)
       theme = dark
       assets = pictures(scene, dark, night)
     }
-    const { air, cloud, glow, sun, stream } = assets
+    const { air, cloud, mist, glow, sun, stream } = assets
     ctx.save()
-    ctx.globalAlpha = alpha * (storm ? 0.08 : night ? 0.24 : 0.21)
+    ctx.globalAlpha = alpha * (storm ? 0.46 : dark ? 0.2 : cloud ? 0.39 : 0.24)
     if (fog) {
       ctx.translate(0, SKY_HEIGHT)
       ctx.scale(1, -1)
     }
     ctx.drawImage(air, 0, 0, width, SKY_HEIGHT)
+    if (mist) {
+      // The ground is at y=0 after the reflection above. Each veil spans both edges.
+      for (let i = 0; i < (light ? 2 : 3); i++) {
+        const phase = i * 2.4 + time * drift * (0.13 + i * 0.05)
+        const x = width * (0.5 + 0.44 * Math.sin(phase))
+        const h = 156 - i * 21
+        ctx.globalAlpha = alpha * (dark ? 0.075 : 0.45)
+        ctx.drawImage(mist, x - width, 16 + i * 55 - h / 2 + 7 * Math.cos(phase), width * 2, h)
+      }
+    }
     if (sun && glow) {
       const x = width * 0.82
       const y = 138 + 3 * Math.sin(time * 0.08)
       ctx.globalAlpha = alpha * (0.32 + 0.04 * Math.sin(time * 0.21))
-      ctx.drawImage(glow, x - 276, y - 125, 552, 250)
-      ctx.globalAlpha = alpha * (dark ? 0.58 : 0.72)
+      ctx.drawImage(glow, x - 310, y - 151, 620, 302)
+      ctx.globalAlpha = alpha * (night ? 0.86 : dark ? 0.54 : 0.68)
       ctx.drawImage(sun, x - 64, y - 64, 128, 128)
       if (night) {
         // Fixed pinpoints, a few brighter pairs. Only their light changes.
         ctx.fillStyle = dark ? '#f5faff' : '#445d9e'
         const count = Math.min(light ? 12 : 38, Math.ceil(width / 34))
         for (let i = 0; i < count; i++) {
-          const size = i % 5 === 0 ? 1.8 : 1.1
-          ctx.globalAlpha = alpha * (0.36 + 0.14 * Math.sin(i * 3.7 + time * (0.32 + (i % 3) * 0.1)))
-          ctx.fillRect(Math.round(((i * 0.618 + 0.1) % 1) * width), 86 + ((i * 71) % 139), size, size)
+          const size = i % 5 === 0 ? 2 : 1
+          ctx.globalAlpha = alpha * (0.48 + 0.14 * Math.sin(i * 3.7 + time * (0.22 + (i % 3) * 0.07)))
+          const y = 116 + ((i * i * 31 + i * 19 + 5) % 113)
+          ctx.fillRect(Math.round(((i * 0.618 + 0.1) % 1) * width), y, size, size)
         }
       }
     }
     if (cloud) {
       const partial = scene === 'partly'
       const span = Math.max(420, Math.min(840, width * 0.61))
-      const count = partial ? 2 : light ? 3 : 5
+      const count = partial ? 2 : light ? 3 : 4
       for (let i = 0; i < count; i++) {
         const near = i % 2 === 1
-        const w = span * (partial ? 0.68 : fog ? 1.6 : near ? 1.06 : 0.8)
-        const h = fog ? (near ? 42 : 106) : near ? 198 : 148
-        const speed = drift * (near ? 24 : 11) * (fog ? 0.48 : 1)
-        const offset = (partial ? 0.22 + i * 0.49 : (i * 0.6 + 0.1) % 1) * width
+        const w = span * (partial ? 0.68 : near ? 1.06 : 0.8)
+        const h = near ? 198 : 148
+        const speed = drift * (near ? 10 : 4)
+        const offset = (partial ? 0.22 + i * 0.49 : (i * 0.63 + 0.15) % 1) * width
         const loop = width + w
         const x = ((((offset + w / 2 + time * speed) % loop) + loop) % loop) - w
-        const y = (fog ? 40 + i * 31 : 140 + ((i * 47) % 63)) - h / 2 + 5 * Math.sin(time * 0.13 + i)
-        ctx.globalAlpha = alpha * (storm ? 0.085 : near ? 0.32 : 0.21)
+        const y = 140 + ((i * 47) % 63) - h / 2 + 4 * Math.sin(time * 0.09 + i)
+        ctx.globalAlpha = alpha * (dark ? (near ? 0.25 : 0.15) : near ? 0.74 : 0.52)
         ctx.drawImage(cloud, x, y, w, h)
       }
     }
@@ -202,22 +212,22 @@ export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean)
       const cycle = (time + 31 - FIRST_LIGHTNING) / 31
       const age = (cycle % 1) * 31
       if (age < 2.4) {
-        const x = width * (0.51 + 0.29 * Math.cos(Math.floor(cycle) * 2.4))
-        const size = Math.min(520, width * 0.68)
+        const x = width * (0.52 + 0.28 * Math.sin((Math.floor(cycle) - 1) * 2.4))
+        const size = Math.min(520, width * 0.62)
         const pulse = Math.min(age / RISE, (2.4 - age) / (2.4 - RISE))
-        ctx.globalAlpha = alpha * 0.13 * Math.sin((Math.PI / 2) * pulse) ** 2
-        ctx.drawImage(glow, x - size / 2, 48, size, 172)
+        ctx.globalAlpha = alpha * (dark ? 0.34 : 0.76) * Math.sin((Math.PI / 2) * pulse) ** 2
+        ctx.drawImage(glow, x - size / 2, 70, size, 214)
       }
     }
     if (stream) {
-      ctx.translate(width / 2, 188)
+      ctx.translate(width / 2, 182)
       ctx.rotate(bearing)
-      const reach = Math.min(560, width * 0.55, 96 / Math.max(0.01, Math.abs(Math.sin(bearing))))
-      for (let i = 0; i < (light ? 2 : 3); i++) {
-        const phase = (0.44 + i * 0.36 + (time * (0.55 + strength)) / (13 + i * 3)) % 1
-        const w = Math.min(480, reach * 1.6) * (1 - 0.12 * i)
-        ctx.globalAlpha = alpha * (0.32 + 0.3 * strength) * Math.sin(phase * Math.PI) ** 2
-        ctx.drawImage(stream, (phase * 2 - 1) * reach - w / 2, i * 27 - 54, w, 64)
+      const reach = Math.min(720, width * 0.6, 116 / Math.max(0.01, Math.abs(Math.sin(bearing))))
+      for (let i = 0; i < (light ? 3 : 5); i++) {
+        const phase = (0.37 + i * 0.41 + (time * (0.45 + strength)) / (17 + i * 2)) % 1
+        const w = Math.min(1040, reach * 2.1) * (1 - 0.065 * i)
+        ctx.globalAlpha = alpha * (0.14 + 0.14 * strength) * Math.sin(phase * Math.PI) ** 2
+        ctx.drawImage(stream, (phase * 2 - 1) * reach - w / 2, i * 30 - 85, w, 48 + i * 4)
       }
     }
     ctx.restore()

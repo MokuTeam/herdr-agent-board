@@ -9,8 +9,7 @@ import { stepFade, viewScale } from '../models/snow.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useSeasons } from '../state/SeasonProvider.tsx'
 import { seasonPainter } from './SeasonPainter.ts'
-import { SkyCanvas } from './SkyCanvas.tsx'
-import { skyPainter } from './SkyPainter.ts'
+import { SkyCanvas, type SkyFrame } from './SkyCanvas.tsx'
 import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { FROG_MARGIN, FROG_W, SnowFrog } from './SnowFrog.tsx'
 import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport } from './season-engine.ts'
@@ -46,6 +45,7 @@ export function SeasonLayer() {
 function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefined }) {
   const intensity = weather?.intensity ?? 0.72
   const storm = weather?.sky === 'storm' ? weather : undefined
+  const stormFrame = useRef<SkyFrame | null>(null)
   const wind = crosswind(weather?.wind)
   const t = useT()
   const reduced = useReducedMotion()
@@ -73,7 +73,6 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     if (!ctx) return
     const world = new SeasonParticles(sky)
     const paint = seasonPainter(sky)
-    const clouds = storm && skyPainter('storm', storm.wind, storm.day)
     let dark = isDarkTheme()
     let floor = 0
     let left = 0
@@ -232,6 +231,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       },
       frame(_now, dt, awake, x, y) {
         alpha = stepFade(alpha, awake ? 1 : 0, dt, 0.8, 0.6)
+        stormFrame.current?.(dt, alpha, engine.clock)
         if (!awake && alpha <= 0.001 && !world.clearing) {
           if (canvas.width !== 0) {
             canvas.width = 0
@@ -250,7 +250,6 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
               canvas.height = wantH
             }
             paint(ctx, world, dpr, alpha, dark, x, y)
-            clouds?.paint(ctx, world.width, world.time, alpha, dark, true)
           }
           elapsed = 0
           return true
@@ -269,7 +268,6 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
           canvas.height = wantH
         }
         paint(ctx, world, dpr, alpha, dark, x, y)
-        clouds?.paint(ctx, world.width, world.time, alpha, dark, options.current.light)
         return true
       },
     })
@@ -339,7 +337,6 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       if (resizeRaf) cancelAnimationFrame(resizeRaf)
       engine.dispose()
       paint.dispose()
-      clouds?.dispose()
       observer.disconnect()
       media?.removeEventListener?.('change', theme)
       window.removeEventListener('resize', schedule)
@@ -347,7 +344,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       resize?.disconnect()
       layout.current = clear.current = null
     }
-  }, [sky, reduced, storm])
+  }, [sky, reduced])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure a changed board or particle budget after commit.
   useEffect(() => {
@@ -357,6 +354,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
   if (reduced) return storm ? <SkyCanvas scene="storm" weather={storm} still /> : null
   return (
     <>
+      {storm && <SkyCanvas scene="storm" weather={storm} rainClock={stormFrame} />}
       <div ref={anchorRef} className="snow-layer" style={seasonAnchor} data-season={sky} aria-hidden="true">
         <canvas ref={canvasRef} className="snow-canvas" style={seasonViewport} />
       </div>
