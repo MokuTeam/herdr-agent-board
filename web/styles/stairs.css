@@ -4,35 +4,50 @@
    card's width (--stair-card) and each column's step (--stair-<column>). The cards go in one list,
    lane by lane, top to bottom, in the columns' order and each column's own, every one a card's
    width, its left edge at its column's step, the steps small and in the columns' order; a card's
-   coloured dot is its column's, as its head's is. The four columns but Idle fill what the board
-   shows; Idle starts past its right edge. The heads are a legend in one row: the four in their
-   order, Idle's at the right end with a ›. The board scrolls sideways and each lane's title stays at
-   its left. Every rule here starts with :root[data-stairs] and, but the card's least width, holds
-   where the page lays its board out in columns (a page over 960px), as the attribute does: a phone,
-   a narrow window's stacked column and a board with room are as they were. Linked before
-   beside.css, outranking its rule for the heads; the Terminal style comes after, outranked where it
-   would undo them, its own sizes here given by --stair-bar and --stair-gap (look-terminal.css). */
+   coloured dot is its column's, as its head's is. The columns fill what the board shows, Idle's
+   cards ending at its right edge, and nothing scrolls sideways. Where the board has no room for all
+   the steps (beside a wide docked panel) the attribute is data-stairs="aside": the four columns but
+   Idle fill it, Idle starts past its right edge, and the board scrolls sideways to it, each lane's
+   title staying at its left and its scrollbar at the window's bottom. The heads are a legend in one
+   row: the four in their order, Idle's at the right end, with a › while Idle is out of sight. Every
+   rule here starts with :root[data-stairs] and, but the card's least width and the page's height,
+   holds where the page lays its board out in columns (a page over 960px), as the attribute does: a
+   phone, a narrow window's stacked column and a board with room are as they were. Linked before
+   beside.css, outranking its rules for the heads and the sideways scroll; the Terminal style comes
+   after, outranked where it would undo them, its own sizes here given by --stair-bar and
+   --stair-gap (look-terminal.css). */
 
 :root[data-stairs] { --stair-card: 320px; }
+
+/* Idle out of sight: the page is as high as the window at least, for the board to reach its bottom
+   (below). Not in the container's rule: the page is the container. */
+:root[data-stairs="aside"] .page { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
 
 @container page (min-width: 961px) {
   /* The heads: a legend in one row, the four in their order, each with its coloured dot (the
      Terminal style's too) and its count, a longer name giving way first; Idle's never gives way, at
-     the row's right end with a ›, its dot a ring as its cards' are. Placed by the row itself, never
-     past its edge: a head beyond the row's clipped edge is not drawn. */
+     the row's right end, its dot a ring as its cards' are, with a › while its cards are past the
+     board's edge. Placed by the row itself, never past its edge: a head beyond the row's clipped
+     edge is not drawn. */
   :root[data-stairs] .toolbar .columns-head { display: flex; overflow: hidden; }
   :root[data-stairs] .columns-head > .col-head { flex: 0 1 auto; }
   :root[data-stairs] .columns-head > .col-head > .dot { display: block; }
   :root[data-stairs] .columns-head > [data-col="idle"] { flex: none; margin-left: auto; }
   :root[data-stairs] .columns-head > [data-col="idle"] > .dot { background: none; box-shadow: inset 0 0 0 1.5px var(--c, var(--gray)); }
-  :root[data-stairs] .columns-head > [data-col="idle"]::after { content: "›"; content: "›" / ""; color: var(--label-3); font-weight: 500; }
+  :root[data-stairs="aside"] .columns-head > [data-col="idle"]::after { content: "›"; content: "›" / ""; color: var(--label-3); font-weight: 500; }
 
-  /* The board scrolls sideways; its lanes are all as wide as the widest one's steps, so a lane lit
-     as a drop place, and its title, go all the way. */
-  :root[data-stairs] .board {
-    display: grid;
-    grid-template-columns: minmax(max-content, 1fr);
-    align-content: start;
+  /* The lanes are all as wide as the widest one's steps, so a lane lit as a drop place, and its
+     title, go all the way. All of it fits: no scrolling sideways, beside a docked panel either
+     (beside.css), whatever a fraction of a px rounds to. */
+  :root[data-stairs] .board { display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; }
+  :root[data-stairs]:not([data-stairs="aside"]) .board { overflow-x: visible; }
+  /* Idle past the edge: the board scrolls sideways. It ends at the window's bottom, or at a panel
+     docked there, where its cards end higher: its scrollbar is never up in the middle of the window.
+     The room under the last card is app.css's, the panel's part of it outside the board. */
+  :root[data-stairs="aside"] .board {
+    flex: 1 0 auto;
+    margin-bottom: var(--room-bottom, 0px);
+    padding-bottom: max(28px, calc(140px - var(--room-bottom, 0px)));
     overflow-x: auto;
     overscroll-behavior-x: contain;
   }
@@ -56,6 +71,6 @@
 
   /* A finger never drags a card (models/board-view.ts mayDrag): on one it scrolls the board sideways too. */
   @media (pointer: coarse) {
-    :root[data-stairs] .card { touch-action: pan-x pan-y; }
+    :root[data-stairs="aside"] .card { touch-action: pan-x pan-y; }
   }
 }

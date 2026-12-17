@@ -1476,7 +1476,7 @@ export function drawDynamicIcicles(
   if (masterAlpha <= 0.01) return
   ctx.save()
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.translate(-snow.viewX, -snow.viewY)
+  ctx.translate(-snow.viewX - snow.cardX, -snow.viewY)
 
   const viewTop = snow.viewY - 80
   const viewBottom = snow.height > 0 ? snow.viewY + snow.height + 80 : Infinity

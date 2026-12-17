@@ -271,11 +271,15 @@
 /* The two layers of the snow itself (components/SnowCanvas.tsx). The heaps lie in the page and
    scroll with it: a box of no height over the board, under the toolbar, holds them, so no card
    moves for it and a toolbar that folds moves the heaps with the cards. The flakes are fixed to
-   the window. Neither takes a click. */
+   the window. Neither takes a click. While the board scrolls sideways the heaps and the ice show
+   its box only and move with its cards, and the floor's drift stays, on a canvas of its own
+   (components/snow-sideways.ts). */
 .snow-layer { position: relative; z-index: 15; height: 0; pointer-events: none; user-select: none; }
 .snow-heaps { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; opacity: 1; transition: opacity 500ms ease; }
 .snow-heaps.away { opacity: 0; transition-duration: 140ms; }
 .snow-heaps > canvas { display: block; }
+.snow-floor { position: absolute; left: 0; opacity: 1; transition: opacity 500ms ease; }
+.snow-heaps.away + .snow-floor { opacity: 0; transition-duration: 140ms; }
 .snow-icicles { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; pointer-events: none; opacity: 1; transition: opacity 500ms ease; }
 .snow-icicles.away { opacity: 0; transition-duration: 140ms; }
 .snow-icicles > canvas { display: block; pointer-events: none; }
@@ -298,14 +302,15 @@
 .snow-frog-sparkle { pointer-events: none; }
 /* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
    either, so the board is drawn as it is without snow (#1065). */
-:root[data-snow-rest] .snow-heaps { opacity: 0; }
+:root[data-snow-rest] .snow-heaps,
+:root[data-snow-rest] .snow-floor { opacity: 0; }
 :root[data-snow-rest] .snow-icicles { opacity: 0; }
 :root[data-snow-rest] .snow-frog-stage { opacity: 0; visibility: hidden; pointer-events: none; }
 :root[data-snow-rest] .snow-frog { pointer-events: none; }
 :root[data-snow="1"][data-snow-rest] .card::before { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .snow-heaps { transition: none; }
+  .snow-heaps, .snow-floor { transition: none; }
   .snow-icicles { transition: none; }
   .snow-frog { transition: opacity 120ms ease; }
   .snow-frog:active { opacity: 0.78; }

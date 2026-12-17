@@ -1,11 +1,12 @@
 // The staircase (models/stairs.ts, styles/stairs.css): while the board is too narrow to give each
 // column with cards a card's readable width, <html> has data-stairs and the staircase's sizes
 // (models/stairs.ts stairsLayout): the card's width (--stair-card) and each column's step, where its
-// cards start (--stair-<column>). What it goes by: the page's and the board's widths (the window, a
-// panel docked at a side), from a ResizeObserver on the toolbar (the page's width) and its row of
-// heads (as wide as the board's cards), neither of which grows or shrinks with the staircase's
-// cards; and which columns have cards on show (every draw of the toolbar). A board with room, a
-// phone and a narrow window never get the attribute: their page is as it was.
+// cards start (--stair-<column>); data-stairs="aside" where Idle's is past the board's right edge.
+// What it goes by: the page's and the board's widths (the window, a panel docked at a side), from a
+// ResizeObserver on the toolbar (the page's width) and its row of heads (as wide as the board's
+// cards), neither of which grows or shrinks with the staircase's cards; and which columns have cards
+// on show (every draw of the toolbar). A board with room, a phone and a narrow window never get the
+// attribute: their page is as it was.
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { type BoardRoom, type StairsLayout, stairsLayout, stairsWanted } from '../models/stairs.ts'
 import type { ColumnHead } from '../models/toolbar.ts'
@@ -14,7 +15,7 @@ import type { ColumnHead } from '../models/toolbar.ts'
 export interface StairsPage {
   /** data-stairs on <html>; off, the sizes go with it. */
   turn(on: boolean): void
-  /** The staircase's sizes (--stair-*). */
+  /** The staircase's sizes (--stair-*), and whether Idle is out of sight (data-stairs="aside"). */
   sizes(layout: StairsLayout): void
 }
 
@@ -29,19 +30,28 @@ export function stairs(page: StairsPage): Stairs {
   let room: BoardRoom | null = null
   let heads: readonly Pick<ColumnHead, 'id' | 'vacant'>[] = []
   let on = false
+  /** Idle is out of sight, and the widest the page's scrollbar was. */
+  let aside = false
+  let bar = 0
   let written = ''
   const apply = () => {
     const want = room !== null && stairsWanted(heads, room)
     if (want !== on) {
       on = want
+      aside = false
       written = ''
       page.turn(on)
     }
     if (!on || !room) return
+    // Idle out of sight makes the cards wider and the page lower. Where the page has its scrollbar
+    // only with Idle in sight, Idle would come and go with it for ever: it comes back once there is
+    // room for the scrollbar too.
     const layout = stairsLayout(
       heads.map(h => h.id),
       room,
+      aside ? bar : 0,
     )
+    aside = layout.aside
     const key = JSON.stringify(layout)
     if (key === written) return
     written = key
@@ -50,6 +60,7 @@ export function stairs(page: StairsPage): Stairs {
   return {
     room(next) {
       room = next
+      bar = Math.max(bar, next?.bar ?? 0)
       apply()
     },
     fit(next) {
@@ -76,7 +87,8 @@ export function documentStairs(): StairsPage {
         written.clear()
       }
     },
-    sizes({ card, steps }) {
+    sizes({ card, steps, aside }) {
+      document.documentElement.setAttribute('data-stairs', aside ? 'aside' : '')
       set('--stair-card', `${card}px`)
       for (const [id, px] of Object.entries(steps)) set(`--stair-${id}`, `${px}px`)
     },
@@ -97,6 +109,7 @@ export function roomNow(): BoardRoom | null {
     colMin: px(style.getPropertyValue('--col-min')),
     gap: px(style.getPropertyValue('--gap')),
     gutter: px(style.paddingRight),
+    bar: Math.max(0, window.innerWidth - document.documentElement.clientWidth || 0),
   }
 }
 

@@ -237,6 +237,8 @@ export interface SnowWorld {
   /** Content px = viewport px + view. */
   viewX: number
   viewY: number
+  /** And this for the cards, not the floor, on a board that scrolls sideways (components/snow-sideways.ts). */
+  cardX: number
   cols: number
   /** Rows in use: the floor is the last of them. */
   rows: number
@@ -545,6 +547,7 @@ export function createSnowWorld(
     maxFlakes,
     viewX: 0,
     viewY: 0,
+    cardX: 0,
     cols: 0,
     rows: 0,
     capRows: 0,
@@ -813,6 +816,19 @@ export function drainDirty(
   w.dirtyLen = kept
   return painted
 }
+
+/** The first tile row of the floor's drift at its highest: on a board that scrolls sideways it is the floor's alone from here down. */
+export const floorTileRow = (w: SnowWorld): number =>
+  w.floor ? Math.max(0, (w.floor.row - FLOOR_CAP_MAX - REACH_UP) >> TILE_SHIFT) : w.tilesY
+
+/** The floor's tiles, all to be drawn in the next frame. */
+export function markFloorDirty(w: SnowWorld): void {
+  if (w.floor) markRect(w, 0, w.floor.row - FLOOR_CAP_MAX, w.cols - 1, w.floor.row, true)
+}
+
+/** How much further on than the window's the content px at height `y` (content px) are: the cards' by cardX, the floor's not. */
+export const alongX = (w: SnowWorld, y: number): number =>
+  w.cardX !== 0 && y < floorTileRow(w) * TILE * CELL ? w.cardX : 0
 
 function queue(w: SnowWorld, i: number): void {
   const k = w.kind[i]
@@ -1979,7 +1995,7 @@ function stepFlakes(w: SnowWorld, dt: number, rand: () => number): void {
 
     let landed = false
     if (cols > 0 && f.depth >= LAND_DEPTH_MIN && f.y >= w.toolbarBottom && f.y <= w.height) {
-      const x = Math.floor((f.x + w.viewX) / CELL)
+      const x = Math.floor((f.x + w.viewX + alongX(w, f.y + w.viewY)) / CELL)
       let y = Math.floor((f.y + w.viewY) / CELL)
       if (x >= 0 && x < cols && y >= 0) {
         let ledge: Ledge | undefined

@@ -2,8 +2,9 @@
 // narrow to give each column with cards a card's readable width beside the empty ones' heads lays
 // its cards out in one list, lane by lane, each a card's width, its left edge at its column's step,
 // the steps small and in the columns' order, a card's dot its column's colour as its head's dot is;
-// the four columns but Idle in sight and Idle past the board's right edge; the heads a legend in one
-// row, Idle's at its right end; the lane titles staying at the left as the board scrolls sideways.
+// Idle on the last step, its cards ending at the board's right edge, or, on a board with no room for
+// all the steps, past that edge, where the board scrolls sideways, its scrollbar at the window's
+// bottom and the lane titles staying at the left; the heads a legend in one row, Idle's at its right end.
 // When it applies, by the board's own width; the sizes; where each column's cards start; their
 // order; the stylesheet and its gate; dragging a card in it; the keys. A board with room, a phone
 // and a narrow window's stacked column are as they were.
@@ -38,6 +39,8 @@ const WEB = join(import.meta.dir, '..', '..', 'web')
 const read = (sheet: string) => readFileSync(join(WEB, 'styles', sheet), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
 const css = read('stairs.css')
 const GATE = ':root[data-stairs]'
+/** With Idle past the board's right edge. */
+const ASIDE = ':root[data-stairs="aside"]'
 const CONTAINER = '@container page (min-width: 961px)'
 const COLUMNS = Object.keys(COLUMN_COLORS) as ColumnId[]
 
@@ -106,6 +109,7 @@ const at = (w: number, boardWidth = w): BoardRoom => ({
   room: boardWidth - 2 * GUTTER,
   ...SIZES,
   gutter: GUTTER,
+  bar: 0,
 })
 /** Beside a side panel of its default 560px: the board makes it room (a wide window) or keeps clear of it all the same (styles/beside.css). */
 const beside = (w: number) => at(w, w - 560)
@@ -143,7 +147,7 @@ describe('when the board is a staircase: by its own width', () => {
   test('the switch point: every column with cards at 210px, every empty one at its head’s, and the gaps', () => {
     // Three with cards, two empty: 3 × 210 + 2 × 136 + 4 × 12 = 950.
     const need = 3 * 210 + 2 * 136 + 4 * 12
-    const r = (room: number): BoardRoom => ({ page: 1200, room, ...SIZES, gutter: GUTTER })
+    const r = (room: number): BoardRoom => ({ page: 1200, room, ...SIZES, gutter: GUTTER, bar: 0 })
     expect(stairsWanted(heads(3), r(need - 1))).toBe(true)
     expect(stairsWanted(heads(3), r(need))).toBe(false)
     // A laptop 1440 wide with the panel over the board (880 left): one column with cards fits, two do not.
@@ -172,25 +176,69 @@ describe('when the board is a staircase: by its own width', () => {
 
 /** The owner's iPad in landscape, the panel docked at a side: the board 590 wide. */
 const OWNER = { room: 590 - 2 * GUTTER, gutter: GUTTER }
+/** The same with the panel made wider: no room for all five steps. */
+const TIGHT = { room: 540 - 2 * GUTTER, gutter: GUTTER }
+/** What five columns need: the least card, and the least step for each but the first. */
+const ALL = STAIRS.card.min + 4 * STAIRS.indent
 
-describe('the sizes: wide cards, small steps in the columns’ order, Idle past the edge', () => {
-  test('on the owner’s iPad: cards 378 wide, the steps 52 apart, Idle past the board’s edge', () => {
-    const l = stairsLayout(COLUMNS, OWNER)
-    expect(l).toEqual({ card: 378, steps: { work: 0, me: 52, ext: 104, done: 156, idle: 534 + GUTTER } })
-    // Done's cards end at the board's right edge, Idle's start past it and its padding.
-    expect((l.steps.done ?? 0) + l.card).toBe(OWNER.room)
+describe('the sizes: wide cards, small steps in the columns’ order, Idle’s the last', () => {
+  test('a tall window (a board 1066 for its cards): five steps, Idle’s cards ending at the board’s edge', () => {
+    const l = stairsLayout(COLUMNS, { room: 1066, gutter: 20 })
+    expect(l).toEqual({ card: 420, steps: { work: 0, me: 161.5, ext: 323, done: 484.5, idle: 646 }, aside: false })
+    expect((l.steps.idle ?? 0) + l.card).toBe(1066)
   })
 
-  test('a card is 320 to 420 wide, the four columns fill what the board shows, Idle out of sight', () => {
-    for (let room = 300; room <= 1100; room += 7) {
+  test('on the owner’s iPad beside the panel: five steps 52 apart', () => {
+    const l = stairsLayout(COLUMNS, OWNER)
+    expect(l).toEqual({ card: 326, steps: { work: 0, me: 52, ext: 104, done: 156, idle: 208 }, aside: false })
+    expect((l.steps.idle ?? 0) + l.card).toBe(OWNER.room)
+  })
+
+  test('Idle goes past the edge with less than the least card and its four steps: 528 fits, 527 does not', () => {
+    expect(ALL).toBe(528)
+    expect(stairsLayout(COLUMNS, { room: 528, gutter: GUTTER })).toEqual({
+      card: 320,
+      steps: { work: 0, me: 52, ext: 104, done: 156, idle: 208 },
+      aside: false,
+    })
+    // The four others share it: the cards wider again, Done's ending at the edge, Idle's past it.
+    const l = stairsLayout(COLUMNS, { room: 527, gutter: GUTTER })
+    expect(l).toEqual({
+      card: 371,
+      steps: { work: 0, me: 52, ext: 104, done: 156, idle: 527 + GUTTER },
+      aside: true,
+    })
+    expect((l.steps.done ?? 0) + l.card).toBe(527)
+    // Fewer columns need less.
+    expect(stairsLayout(COLUMNS.slice(1), { room: 476, gutter: GUTTER }).aside).toBe(false)
+    expect(stairsLayout(COLUMNS.slice(1), { room: 475, gutter: GUTTER }).aside).toBe(true)
+  })
+
+  test('with room for all: a card 320 to 420 wide, even steps, nothing past the board’s edge by any fraction', () => {
+    for (let room = ALL; room <= 1100; room += 0.37) {
+      const l = stairsLayout(COLUMNS, { room, gutter: GUTTER })
+      expect(l.aside).toBe(false)
+      expect(l.card).toBeGreaterThanOrEqual(STAIRS.card.min)
+      expect(l.card).toBeLessThanOrEqual(STAIRS.card.max)
+      const five = COLUMNS.map(id => l.steps[id] ?? Number.NaN)
+      expect(five[0]).toBe(0)
+      for (let i = 1; i < 5; i++)
+        expect((five[i] ?? 0) - (five[i - 1] ?? 0)).toBeGreaterThanOrEqual(STAIRS.indent - 0.011)
+      const end = (five[4] ?? 0) + l.card
+      expect(end).toBeLessThanOrEqual(room + 1e-6)
+      expect(end).toBeGreaterThan(room - 0.03)
+    }
+  })
+
+  test('with less: the four columns fill what the board shows, Idle out of sight', () => {
+    for (let room = 300; room < ALL; room += 7) {
       const l = stairsLayout(COLUMNS, { room, gutter: GUTTER })
       const s = l.steps
+      expect(l.aside).toBe(true)
       expect(l.card).toBeGreaterThanOrEqual(STAIRS.card.min)
       expect(l.card).toBeLessThanOrEqual(STAIRS.card.max)
       const four = [s.work, s.me, s.ext, s.done].map(v => v ?? Number.NaN)
-      expect(four[0]).toBe(0)
-      for (let i = 1; i < 4; i++)
-        expect((four[i] ?? 0) - (four[i - 1] ?? 0)).toBeGreaterThanOrEqual(STAIRS.indent - 0.01)
+      expect(four).toEqual([0, 52, 104, 156])
       const last = (s.done ?? 0) + l.card
       if (l.card > STAIRS.card.min) expect(last).toBeLessThanOrEqual(room + 0.01)
       expect(s.idle ?? 0).toBeGreaterThanOrEqual(room + GUTTER - 0.01)
@@ -201,10 +249,11 @@ describe('the sizes: wide cards, small steps in the columns’ order, Idle past 
   test('a wider board: the card at its widest, the steps wider; a narrower one: the card at its least', () => {
     const wide = stairsLayout(COLUMNS, { room: 905, gutter: GUTTER })
     expect(wide.card).toBe(420)
-    expect(wide.steps.me).toBeCloseTo((905 - 420) / 3, 1)
+    expect(wide.steps.me).toBeCloseTo((905 - 420) / 4, 1)
     expect(stairsLayout(COLUMNS, { room: 420, gutter: GUTTER })).toEqual({
       card: 320,
       steps: { work: 0, me: 52, ext: 104, done: 156, idle: 320 + 156 + GUTTER },
+      aside: true,
     })
   })
 })
@@ -254,6 +303,43 @@ describe('turning it on and off', () => {
     expect(p.log.at(-1)).toEqual(['sizes', stairsLayout(COLUMNS, { room: 620 - 56, gutter: GUTTER })])
   })
 
+  test('Idle past the edge and back where the page’s scrollbar comes and goes with it: it does not flicker', () => {
+    const p = fakePage()
+    const s = stairs(p.page)
+    const room = (px: number, bar = 0) => s.room({ ...at(1180), room: px, bar })
+    const shown = () => (p.log.at(-1) as [string, { aside: boolean }])[1].aside
+    s.fit(heads(5))
+    room(530)
+    expect(shown()).toBe(false)
+    // The page is taller than the window: its scrollbar takes 10px of the board, and Idle goes.
+    room(520, 10)
+    expect(shown()).toBe(true)
+    // With wider cards the page fits, and the scrollbar's room is the board's again: Idle stays away.
+    room(530)
+    expect(shown()).toBe(true)
+    room(537)
+    expect(shown()).toBe(true)
+    // It comes back once there is room for it with the scrollbar.
+    room(538)
+    expect(shown()).toBe(false)
+    room(530)
+    expect(shown()).toBe(false)
+  })
+
+  test('where a scrollbar takes no room (an iPad), Idle is back at the width it left at', () => {
+    const p = fakePage()
+    const s = stairs(p.page)
+    s.fit(heads(5))
+    for (const [px, aside] of [
+      [528, false],
+      [527, true],
+      [528, false],
+    ] as const) {
+      s.room({ ...at(1180), room: px })
+      expect((p.log.at(-1) as [string, { aside: boolean }])[1].aside).toBe(aside)
+    }
+  })
+
   test('off again when the panel closes, the columns empty, or the board goes', () => {
     for (const away of [
       (s: ReturnType<typeof stairs>) => s.room(at(1180)),
@@ -284,7 +370,7 @@ const HEADS: ColumnHead[] = COLUMNS.map(id => ({ id, title: id, color: COLUMN_CO
 /** Steps in the window, for the drop place's own rules. */
 const HEAD_LEFT: Record<string, number> = { work: 28, me: 128, ext: 232, done: 366, idle: 453 }
 /** The owner's iPad: the board 590 wide at the window's left, its heads' row at its gutter. */
-const BOARD = box(0, 0, 590, 2000)
+let boardWidth = 590
 const HEADS_ROW = box(GUTTER, 90, 590 - 2 * GUTTER, 44)
 
 let world: FakeWorld
@@ -306,12 +392,13 @@ const card = (key: string) => el(`.card[data-key="${key}"]`) as unknown as Eleme
 const under = (selector: string) => el(selector) as unknown as Element
 
 beforeEach(() => {
+  boardWidth = 590
   world = new FakeWorld({
     viewport: { w: 1180, h: 820 },
     rects: (e: FakeElement): RectBox | null => {
       const col = e.getAttribute('data-col')
       if (e.getAttribute('class')?.split(' ').includes('col-head') && col) return box(HEAD_LEFT[col] ?? 0, 96, 90, 20)
-      if (e.getAttribute('id') === 'board') return BOARD
+      if (e.getAttribute('id') === 'board') return box(0, 0, boardWidth, 2000)
       if (e.getAttribute('id') === 'columns-head') return HEADS_ROW
       return null
     },
@@ -334,8 +421,14 @@ describe('where each column’s cards start, and what ties them to their head', 
     page.sizes(stairsLayout(COLUMNS, OWNER))
     expect(html().getAttribute('data-stairs')).toBe('')
     const written = (name: string) => htmlStyle().getPropertyValue(name)
-    expect(written('--stair-card')).toBe('378px')
-    expect(COLUMNS.map(id => written(`--stair-${id}`))).toEqual(['0px', '52px', '104px', '156px', '562px'])
+    expect(written('--stair-card')).toBe('326px')
+    expect(COLUMNS.map(id => written(`--stair-${id}`))).toEqual(['0px', '52px', '104px', '156px', '208px'])
+    // No room for all the steps: the attribute says Idle is out of sight, and takes it back.
+    page.sizes(stairsLayout(COLUMNS, TIGHT))
+    expect(html().getAttribute('data-stairs')).toBe('aside')
+    expect(written('--stair-idle')).toBe('512px')
+    page.sizes(stairsLayout(COLUMNS, OWNER))
+    expect(html().getAttribute('data-stairs')).toBe('')
     page.turn(false)
     expect(html().hasAttribute('data-stairs')).toBe(false)
     for (const name of ['--stair-card', ...COLUMNS.map(id => `--stair-${id}`)]) expect(written(name)).toBe('')
@@ -409,7 +502,7 @@ describe('where each column’s cards start, and what ties them to their head', 
       board(),
     )
     if (page?.kind === 'element') world.mount(page)
-    expect(roomNow()).toEqual({ page: 1180, room: 620 - 56, colMin: 136, gap: 12, gutter: 28 })
+    expect(roomNow()).toEqual({ page: 1180, room: 620 - 56, colMin: 136, gap: 12, gutter: 28, bar: 0 })
   })
 })
 
@@ -463,11 +556,14 @@ describe('the cards’ order: lane by lane, by column, then each column’s own'
 })
 
 describe('the stylesheet', () => {
-  test('every rule under :root[data-stairs], all but the card’s width where the page lays out columns', () => {
+  test('every rule under :root[data-stairs], all but the card’s width and the page’s height where the page lays out columns', () => {
     expect(rules.length).toBeGreaterThan(15)
-    for (const r of rules) for (const s of r.selectors) expect(s.startsWith(GATE)).toBe(true)
     for (const r of rules)
-      if (!r.selectors.includes(GATE)) expect([r.selectors[0], r.at[0]]).toEqual([r.selectors[0], CONTAINER])
+      for (const s of r.selectors) expect([s, s.startsWith(GATE) || s.startsWith(ASIDE)]).toEqual([s, true])
+    // The page is the container: no rule in its own container's query reaches it.
+    for (const r of rules)
+      if (!r.selectors.includes(GATE) && !r.selectors.includes(`${ASIDE} .page`))
+        expect([r.selectors[0], r.at[0]]).toEqual([r.selectors[0], CONTAINER])
     // Nothing for a phone or a narrow window's stacked column.
     expect(css).not.toContain('760px')
     expect(css).not.toMatch(/\(max-width/)
@@ -500,13 +596,14 @@ describe('the stylesheet', () => {
     expect(app).toMatch(/\.dot \{ position: relative; flex: none;/)
   })
 
-  test('Idle’s head at the row’s right end with a ›, placed by the row: never past its clipped edge', () => {
+  test('Idle’s head at the row’s right end, with a › while Idle is out of sight, placed by the row: never past its clipped edge', () => {
     // bf18743 put it at Idle's step, past the row, by its margin and made it sticky at the right: a
     // sticky box keeps its margin box inside its containing block, so with the margin taking all the
     // room to its left it could not move back in, and the row's overflow clipped it away.
     const idle = of(`${GATE} .columns-head > [data-col="idle"]`)
     expect(idle).toEqual({ flex: 'none', 'margin-left': 'auto' })
-    expect(of(`${GATE} .columns-head > [data-col="idle"]::after`).content).toBe('"›" / ""')
+    expect(of(`${ASIDE} .columns-head > [data-col="idle"]::after`).content).toBe('"›" / ""')
+    expect(of(`${GATE} .columns-head > [data-col="idle"]::after`)).toEqual({})
     const headRules = rules.filter(r => r.selectors.some(sel => sel.includes('.columns-head')))
     expect(headRules.length).toBeGreaterThan(4)
     for (const r of headRules) {
@@ -516,16 +613,32 @@ describe('the stylesheet', () => {
     expect(STAIRS.aside).toBe('idle')
   })
 
-  test('the board scrolls sideways, its lanes as wide as the widest one’s steps', () => {
+  test('the lanes as wide as the widest one’s steps; with Idle on screen the board does not scroll sideways', () => {
     expect(of(`${GATE} .board`)).toEqual({
       display: 'grid',
       'grid-template-columns': 'minmax(max-content, 1fr)',
       'align-content': 'start',
+    })
+    const fits = `${GATE}:not([data-stairs="aside"]) .board`
+    expect(of(fits)).toEqual({ 'overflow-x': 'visible' })
+    // Beside a docked panel beside.css lets the board scroll, and is linked after: this outranks it.
+    expect(read('beside.css')).toContain(':root[data-panel-side] .board { overflow-x: auto;')
+    expect(outranks(fits, ':root[data-panel-side] .board')).toBe(true)
+  })
+
+  test('with Idle out of sight it scrolls sideways, its scrollbar at the window’s bottom, over a panel docked there', () => {
+    expect(of(`${ASIDE} .page`)).toEqual({ display: 'flex', 'flex-direction': 'column', 'min-height': '100dvh' })
+    expect(of(`${ASIDE} .board`)).toEqual({
+      flex: '1 0 auto',
+      'margin-bottom': 'var(--room-bottom, 0px)',
+      'padding-bottom': 'max(28px, calc(140px - var(--room-bottom, 0px)))',
       'overflow-x': 'auto',
       'overscroll-behavior-x': 'contain',
     })
+    // The room under the last card is as it was: the board's own and the panel's are app.css's one.
+    expect(app).toContain('max(140px, calc(var(--room-bottom, 0px) + 28px))')
     // A finger on a card scrolls it sideways too.
-    const touch = rules.find(r => r.selectors.includes(`${GATE} .card`))
+    const touch = rules.find(r => r.selectors.includes(`${ASIDE} .card`))
     expect(touch?.at).toEqual([CONTAINER, '@media (pointer: coarse)'])
     expect(touch?.decls).toEqual({ 'touch-action': 'pan-x pan-y' })
   })
@@ -592,9 +705,19 @@ describe('dragging a card in the staircase', () => {
     expect(dropPlaceAt(card('a4'), grabbed, 30)).toEqual({ lane: 'proj', column: 'done' })
     expect(dropPlaceAt(under('[data-cat="other"] .lane-head'), grabbed, 366)).toEqual({ lane: 'other', column: null })
     expect(dropPlaceAt(under('#columns-head [data-col="idle"]'), grabbed, 128)).toEqual({ lane: null, column: null })
-    // The staircase on the owner's iPad: steps at the gutter (28) and 52 apart, Idle's at 590, the board's edge.
-    html().setAttribute('data-stairs', '')
+    // The staircase on the owner's iPad: steps at the gutter (28) and 52 apart, Idle's the last of them.
     documentStairs().sizes(stairsLayout(COLUMNS, OWNER))
+    expect(dropPlaceAt(card('b1'), grabbed, 28 + 104)).toEqual({ lane: 'other', column: 'ext' })
+    expect(dropPlaceAt(card('a4'), grabbed, 28 + 170)).toEqual({ lane: 'proj', column: 'done' })
+    expect(dropPlaceAt(card('a4'), grabbed, 28 + 200)).toEqual({ lane: 'proj', column: 'idle' })
+    expect(dropPlaceAt(card('b3'), grabbed, 450)).toEqual({ lane: 'other', column: 'idle' })
+    expect(dropPlaceAt(under('#columns-head [data-col="idle"] .t'), grabbed, 128)).toEqual({
+      lane: 'proj',
+      column: 'idle',
+    })
+    // With no room for all of them (the panel wider, the board 540): Idle's starts at the board's edge.
+    boardWidth = 540
+    documentStairs().sizes(stairsLayout(COLUMNS, TIGHT))
     expect(dropPlaceAt(card('b1'), grabbed, 28 + 104)).toEqual({ lane: 'other', column: 'ext' })
     expect(dropPlaceAt(card('b2'), grabbed, 28 + 60)).toEqual({ lane: 'other', column: 'me' })
     expect(dropPlaceAt(card('a4'), grabbed, 28 + 170)).toEqual({ lane: 'proj', column: 'done' })
@@ -609,7 +732,7 @@ describe('dragging a card in the staircase', () => {
     expect(dropPlaceAt(null, grabbed, 128)).toEqual({ lane: null, column: null })
     // The board scrolled to Idle (the heads stay, a legend): Idle's step in sight takes the card.
     Object.defineProperty(el('#board'), 'scrollLeft', { value: 400, configurable: true })
-    expect(dropPlaceAt(card('b3'), grabbed, 28 + 562 - 400)).toEqual({ lane: 'other', column: 'idle' })
+    expect(dropPlaceAt(card('b3'), grabbed, 28 + 512 - 400)).toEqual({ lane: 'other', column: 'idle' })
     expect(dropPlaceAt(card('b3'), grabbed, 28 + 156 - 400)).toEqual({ lane: 'other', column: 'done' })
   })
 

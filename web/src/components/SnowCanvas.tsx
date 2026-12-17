@@ -10,7 +10,8 @@
 // draws anew), never on a scroll and never in a frame: a frame reads one number, how far the
 // page is scrolled, to tell what lies under a flake. Frames run only while the tab is visible,
 // somebody was here in the last three minutes and the computer keeps up with them (#1065); with
-// reduced motion there are none.
+// reduced motion there are none. A board that scrolls sideways takes the heaps and the ice along
+// with its cards (snow-sideways.ts).
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useOptionalT } from '../i18n/I18nProvider.tsx'
@@ -36,6 +37,7 @@ import {
   tapSnapIcicle,
 } from '../models/icicles.ts'
 import {
+  alongX,
   BRUSH_RADIUS_PX,
   brushSnow,
   type CardCol,
@@ -109,6 +111,7 @@ import {
   SNOWMAN_W,
   SnowFrog,
 } from './SnowFrog.tsx'
+import { sidewaysSnow } from './snow-sideways.ts'
 
 /** A page that changes width (a panel docking, the window dragged) gets its heaps back once it holds still this long. */
 const RELAYOUT_MS = 160
@@ -582,6 +585,7 @@ export function SnowCanvas() {
   const anchorRef = useRef<HTMLDivElement>(null)
   const heapsRef = useRef<HTMLDivElement>(null)
   const heapCanvasRef = useRef<HTMLCanvasElement>(null)
+  const floorCanvasRef = useRef<HTMLCanvasElement>(null)
   const iciclesRef = useRef<HTMLDivElement>(null)
   const icicleCanvasRef = useRef<HTMLCanvasElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -657,10 +661,11 @@ export function SnowCanvas() {
     const anchor = anchorRef.current
     const heaps = heapsRef.current
     const heapCanvas = heapCanvasRef.current
+    const floorCanvas = floorCanvasRef.current
     const icicleLayer = iciclesRef.current
     const icicleCanvas = icicleCanvasRef.current
     const canvas = canvasRef.current
-    if (!anchor || !heaps || !heapCanvas || !icicleLayer || !icicleCanvas || !canvas) return
+    if (!anchor || !heaps || !heapCanvas || !floorCanvas || !icicleLayer || !icicleCanvas || !canvas) return
     const ctx = canvas.getContext('2d')
     const heapCtx = heapCanvas.getContext('2d')
     const icicleCtx = icicleCanvas.getContext('2d')
@@ -684,6 +689,15 @@ export function SnowCanvas() {
       maxFlakes: lightRef.current ? LIGHT_MAX_FLAKES : MAX_FLAKES,
     })
     if (reducedMotion) seedStaticSnow(world)
+    const boardEl = document.getElementById('board')
+    const sideways = sidewaysSnow(world, {
+      board: boardEl,
+      heaps,
+      heapCanvas,
+      icicles: icicleLayer,
+      icicleCanvas,
+      floorCanvas,
+    })
     const fastIcicles = isFastIcicles(typeof window !== 'undefined' ? window.location.search : '')
     // A review of the ice (?icicles=age): the cards look cold for these ages in turn (#1203).
     const reviewAges = iceReviewAges(typeof window !== 'undefined' ? window.location.search : '')
@@ -828,6 +842,7 @@ export function SnowCanvas() {
     const drawHeaps = (most?: number, frameMs = 0) => {
       if (world.wiped) {
         heapCtx.clearRect(0, 0, heapCanvas.width, heapCanvas.height)
+        sideways.wipe()
         world.wiped = false
       }
       const until = performance.now() + tileBudget(frameMs)
@@ -835,6 +850,7 @@ export function SnowCanvas() {
         world,
         t => {
           paintTile(world, t, tile.data, dark)
+          if (sideways.put(tile, t)) return
           heapCtx.putImageData(tile, (t % world.tilesX) * TILE * SCALE, ((t / world.tilesX) | 0) * TILE * SCALE)
         },
         most,
@@ -950,6 +966,8 @@ export function SnowCanvas() {
         }
       }
 
+      // On a board that scrolls sideways the cards are taken from its left edge, wherever it scrolled to.
+      const boardLeft = boardEl ? sideways.fit(placeOf(boardEl).left - origin.x) : 0
       const rects: CardRect[] = []
       let frostLead: HTMLElement | undefined
       const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
@@ -971,7 +989,7 @@ export function SnowCanvas() {
         const cold = age !== undefined ? nowMs - age * 1000 : coldByKeyRef.current.get(id)
         rects.push({
           id,
-          left: at.left - origin.x,
+          left: at.left - origin.x - boardLeft,
           top: at.top - origin.y,
           width,
           height,
@@ -1005,6 +1023,7 @@ export function SnowCanvas() {
           paintIce()
         }
       }
+      if (sideways.floor()) drawHeaps(0)
       if (rects.length) hadCards = true
       if (reducedMotion) drawFlakes(ctx, world, sprites, dark, dpr, 1)
       drawSoon()
@@ -1093,9 +1112,9 @@ export function SnowCanvas() {
           knocked = swipeIcicles(
             icicles,
             world,
-            swipeX0 + world.viewX,
+            swipeX0 + world.viewX + world.cardX,
             swipeY0 + world.viewY,
-            swipeX1 + world.viewX,
+            swipeX1 + world.viewX + world.cardX,
             swipeY1 + world.viewY,
             dtSwipe,
           )
@@ -1296,7 +1315,11 @@ export function SnowCanvas() {
         const masterAlpha = smoothFade(world.fade)
         const icicleAlpha = isEnabled && awake ? 1 : masterAlpha
         drawFlakes(ctx, world, sprites, dark, dpr, masterAlpha)
-        if (hasDynamicIcicles) drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha)
+        if (hasDynamicIcicles) {
+          const clipped = sideways.clip(ctx)
+          drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha)
+          if (clipped) ctx.restore()
+        }
       }
       // The heaps in the same frames as the flakes. A heap in flight is drawn in every frame (its
       // tiles do not wait), and so is a board that changed all over, until it is drawn.
@@ -1411,7 +1434,7 @@ export function SnowCanvas() {
         if (rafId === 0) return
       }
       icicles.still = lightRef.current
-      const cx = e.clientX + (window.scrollX || 0) - origin.x
+      const cx = e.clientX + (window.scrollX || 0) - origin.x + world.cardX
       const cy = e.clientY + (window.scrollY || 0) - origin.y
       if (tapSnapIcicle(icicles, world, cx, cy)) {
         if (bellsOnRef.current) {
@@ -1532,7 +1555,8 @@ export function SnowCanvas() {
       const top = (window.scrollY || 0) - origin.y
       for (let n = 1; n <= steps; n++) {
         const t = n / steps
-        brushSnow(world, e.clientX - dx * (1 - t) + left, e.clientY - dy * (1 - t) + top, BRUSH_RADIUS_PX, dir)
+        const y = e.clientY - dy * (1 - t) + top
+        brushSnow(world, e.clientX - dx * (1 - t) + left + alongX(world, y), y, BRUSH_RADIUS_PX, dir)
       }
     }
 
@@ -1592,7 +1616,9 @@ export function SnowCanvas() {
       }
     }, 15_000)
 
-    // No scroll listener: the heaps scroll with the page, and the flakes do not scroll.
+    // No listener on the page's scroll: the heaps scroll with the page, and the flakes do not scroll.
+    // Only a board that scrolls sideways takes its heaps along.
+    boardEl?.addEventListener('scroll', sideways.along, { passive: true })
     window.addEventListener('resize', scheduleMeasure, { passive: true })
     window.addEventListener('pointerdown', onInput, { passive: true })
     window.addEventListener('pointermove', onInput, { passive: true })
@@ -1639,6 +1665,7 @@ export function SnowCanvas() {
       observer.disconnect()
       schemeMql?.removeEventListener?.('change', refreshTheme)
       layoutResize?.disconnect()
+      boardEl?.removeEventListener('scroll', sideways.along)
       window.removeEventListener('resize', scheduleMeasure)
       window.removeEventListener('pointerdown', onInput)
       window.removeEventListener('pointermove', onInput)
@@ -1724,6 +1751,7 @@ export function SnowCanvas() {
         <div ref={heapsRef} className="snow-heaps away">
           <canvas ref={heapCanvasRef} />
         </div>
+        <canvas ref={floorCanvasRef} className="snow-floor" hidden />
         <div ref={iciclesRef} className="snow-icicles away">
           <canvas ref={icicleCanvasRef} />
         </div>

@@ -105,9 +105,9 @@ function placeAt(el: Element | null): DropPlace {
 /**
  * The staircase's steps in sight, in the window: where each column's cards start (--stair-<column>,
  * from the left edge of the board's cards, the heads' row's, less how far the board scrolled
- * sideways), those starting before the board's right edge. So Idle, past it, takes a card once the
- * board scrolls to it (or over its head, at the right end of the heads' row): a card never lands
- * where it cannot be seen.
+ * sideways), those starting before the board's right edge. So Idle, where the board has no room for
+ * its step, takes a card once the board scrolls to it (or over its head, at the right end of the
+ * heads' row): a card never lands where it cannot be seen.
  */
 function stepEdges(): { id: string; left: number }[] {
   const heads = document.getElementById('columns-head')

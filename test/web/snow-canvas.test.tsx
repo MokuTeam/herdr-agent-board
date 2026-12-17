@@ -266,6 +266,44 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
+  test('a board that scrolls sideways takes its heaps and ice along, with no measure and nothing drawn anew', async () => {
+    const boardEl = win.document.getElementById('board')
+    if (!boardEl) throw new Error('no board')
+    const at = { x: 0 }
+    Object.defineProperties(boardEl, {
+      scrollWidth: { value: 1360, configurable: true },
+      scrollLeft: { get: () => at.x, configurable: true },
+    })
+    win.document.documentElement.setAttribute('data-stairs', 'aside')
+    page.reducedMotion = true
+    const { settle, unmount } = await mount()
+    const moved = (layer: string) =>
+      win.document.querySelector<HTMLElement>(`.${layer} > canvas`)?.style.getPropertyValue('transform')
+    try {
+      await frames(60)
+      expect([moved('snow-heaps'), moved('snow-icicles')]).toEqual(['', ''])
+      // The floor's drift on a canvas of its own, which stays where it is.
+      const floor = win.document.querySelector<HTMLCanvasElement>('.snow-floor')
+      expect(floor?.hidden).toBe(false)
+      const before = { ...counts }
+      const drawn = seen.puts
+      for (at.x of [40, 200, 360]) boardEl.dispatchEvent(new win.Event('scroll'))
+      await settle()
+      await frames(10)
+      expect([moved('snow-heaps'), moved('snow-icicles')]).toEqual(['translateX(-360px)', 'translateX(-360px)'])
+      expect(floor?.style.getPropertyValue('transform')).toBe('')
+      expect({ ...counts, frames: 0 }).toEqual({ ...before, frames: 0 })
+      expect(seen.puts).toBe(drawn)
+    } finally {
+      page.reducedMotion = false
+      win.document.documentElement.removeAttribute('data-stairs')
+      const own = boardEl as unknown as Record<string, unknown>
+      delete own.scrollWidth
+      delete own.scrollLeft
+      await unmount()
+    }
+  })
+
   test('the toolbar folds on a scroll: the layer lies under it and moves with the cards, so no heap is drawn anew (#1065)', async () => {
     // Reduced motion: no snow falls, so the only tiles drawn are those a measure changed.
     page.reducedMotion = true
