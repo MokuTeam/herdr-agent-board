@@ -4931,9 +4931,9 @@ async function spendCommand(): Promise<void> {
   const fetchBoard =
     cfg.web === false
       ? async () => null
-      : async (path: string) => {
+      : async (path: string, ms: number) => {
           const { boardCall } = await import('./node-remote-cli.ts')
-          return boardCall(cfg.port, path, { ms: 35_000 })
+          return boardCall(cfg.port, path, { ms })
         }
   process.exitCode = await spendCmd(rest, { cfg, deps, role, fetchBoard, subLanes: subLanesOn(gate) })
 }

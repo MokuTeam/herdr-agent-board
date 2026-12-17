@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { projectFolderName } from '../../src/core/resume.ts'
+import { addDays } from '../../src/core/spend.ts'
 import { isSessionDetail } from '../../web/src/api/client.ts'
 import { isSpendReport } from '../../web/src/models/spend.ts'
 import { serveBoard } from '../support/board-server.ts'
@@ -133,13 +134,22 @@ describe('spend HTTP routes', () => {
 
     const month = await fetch(`${url}/api/spend?month=${y}-${m}`)
     expect(await month.json()).toMatchObject({ from: `${y}-${m}-01`, to: today, total: report.total })
-    const max = await fetch(`${url}/api/spend?from=2026-10-01&to=2026-12-31`)
+    const leap = await fetch(`${url}/api/spend?month=2024-02&zone=Asia/Tokyo`)
+    expect(await leap.json()).toMatchObject({ from: '2024-02-01', to: '2024-02-29', zone: 'Asia/Tokyo' })
+    const future = addDays(today, 32)
+    const max = await fetch(`${url}/api/spend?from=${addDays(today, -91)}&to=${future}`)
     expect(max.status).toBe(200)
-    const tooLong = await fetch(`${url}/api/spend?from=2026-09-30&to=2026-12-31`)
+    expect(await max.json()).toMatchObject({ from: addDays(today, -91), to: today })
+    const tooLong = await fetch(`${url}/api/spend?from=${addDays(today, -92)}&to=${today}`)
     expect(tooLong.status).toBe(400)
     expect(await tooLong.json()).toMatchObject({ error: expect.stringContaining('92') })
 
     // Invalid query parameters return 400.
+    for (const query of [`month=${future.slice(0, 7)}`, `day=${future}`, `from=${future}`]) {
+      const res = await fetch(`${url}/api/spend?${query}`)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ error: expect.stringContaining('future') })
+    }
     expect((await fetch(`${url}/api/spend?month=2026-13`)).status).toBe(400)
     expect((await fetch(`${url}/api/spend?month=2026-11&day=today`)).status).toBe(400)
     expect((await fetch(`${url}/api/spend?month=2026-11&from=${today}`)).status).toBe(400)

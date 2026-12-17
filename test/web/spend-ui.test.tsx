@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -410,6 +410,9 @@ describe('Spend UI and detail', () => {
     await click('.spend-model button:last-child')
     expect(fetched.at(-1)).toBe('/api/spend?day=2026-11-23')
     expect(host.querySelector('[data-id="day"]')?.getAttribute('aria-selected')).toBe('true')
+    const dates = () => Array.from(host.querySelectorAll<HTMLInputElement>('input[type=date]'), input => input.value)
+    await click('[data-id="custom"]')
+    expect(dates()).toEqual(['2026-11-23', '2026-11-23'])
     await click('[data-id="month"]')
     await click('[aria-label="Previous month"]')
     expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-01&to=2026-10-31')
@@ -423,6 +426,13 @@ describe('Spend UI and detail', () => {
     expect(host.textContent).toContain('$4.00/h')
 
     await click('[data-id="custom"]')
+    expect(dates()).toEqual(['2026-11-01', '2026-11-23'])
+    const beforeFuture = fetched.length
+    await edit(1, '2026-12-01')
+    expect(dates()).toEqual(['2026-11-01', '2026-11-23'])
+    await edit(0, '2026-11-24')
+    expect(host.textContent).toContain('start date cannot be in the future')
+    expect(fetched).toHaveLength(beforeFuture)
     sampleReport.from = '2026-10-24'
     await edit(0, sampleReport.from)
     expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-24&to=2026-11-23')
@@ -457,6 +467,49 @@ describe('Spend UI and detail', () => {
     expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-17&to=2026-11-23')
     expect(host.querySelector('[data-id="week"]')?.getAttribute('aria-selected')).toBe('true')
   })
+
+  for (const [zone, at, month] of [
+    ['America/Los_Angeles', '2027-01-01T04:00:00Z', 'from=2026-12-01&to=2026-12-31'],
+    ['Asia/Tokyo', '2026-12-31T18:00:00Z', 'from=2027-01-01&to=2027-01-01'],
+  ] as const) {
+    test(`Month follows the first report's day without Time in ${zone}`, async () => {
+      const fetched: string[] = []
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        fetched.push(String(input))
+        const params = new URL(String(input), 'http://localhost').searchParams
+        return Response.json({
+          from: params.get('from'),
+          to: params.get('to'),
+          zone,
+          lane: null,
+          total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, responses: 0 },
+          lanes: [],
+          days: [],
+          sessions: [],
+        })
+      }) as typeof fetch
+      const host = dom.window.document.getElementById('root') as HTMLElement
+      root = createRoot(host)
+      setSystemTime(Date.parse(at))
+      try {
+        await act(async () => {
+          root?.render(
+            <I18nProvider lang="en">
+              <BoardContext.Provider value={board()}>
+                <PanelProvider>
+                  <SpendPanel open={true} onClose={() => {}} />
+                </PanelProvider>
+              </BoardContext.Provider>
+            </I18nProvider>,
+          )
+        })
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-id="month"]')?.click())
+        expect(fetched.at(-1)).toBe(`/api/spend?${month}`)
+      } finally {
+        setSystemTime()
+      }
+    })
+  }
 
   test('SpendPanel clears prior error immediately when reloading starts', async () => {
     let resolveSecond: ((res: Response) => void) | null = null
@@ -618,6 +671,8 @@ describe('Spend UI and detail', () => {
         },
         { id: 'server-2', title: 'Server 2', status: 'offline' },
         { id: 'server-3', title: 'Server 3', status: 'old' },
+        { id: 'server-4', title: 'Server 4', status: 'old', detail: 'range' },
+        { id: 'server-5', title: 'Server 5', status: 'error', detail: 'timeout' },
       ],
     }
 
@@ -691,6 +746,9 @@ describe('Spend UI and detail', () => {
     expect(text).toContain('not counted, offline')
     expect(text).toContain('Server 3')
     expect(text).toContain('not counted, too old')
+    expect(text).toContain("This computer's board is too old for ranges over 6 weeks.")
+    expect(text).toContain('Still counting, try again in a minute.')
+    expect(text).not.toContain('not counted, error')
     expect(text).toContain('1.5k')
 
     const accounts = () =>

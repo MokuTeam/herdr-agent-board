@@ -36,6 +36,7 @@ import {
   SESSION_HEADER,
 } from '../../core/master-relay.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
+import { longSpendQuery } from '../../core/spend.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { Answer } from './bundle.ts'
 
@@ -364,8 +365,16 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         ...(large && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
       }
       const entryHeadMs = match.kind === 'table' ? match.entry.headMs : undefined
-      const waitMs =
+      let waitMs =
         entryHeadMs !== undefined ? (deps.moveHeadMs ?? knobMs('BOARD_RELAY_MOVE_HEAD_MS', entryHeadMs)) : headMs
+      // The master itself can wait 45 seconds for a long spend report from another device.
+      if (
+        match.kind === 'table' &&
+        match.entry.group === 'spend' &&
+        longSpendQuery(new URLSearchParams(caller.search))
+      ) {
+        waitMs = knobMs('BOARD_RELAY_HEAD_MS', 60_000)
+      }
       return new Promise<Response>(resolve => {
         const onAbort = (): void => {
           const w = waiting.get(id)

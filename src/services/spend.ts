@@ -34,6 +34,7 @@ import {
   type SessionSpend,
   type SpendAgent,
   type SpendReport,
+  spanLength,
   sumSpends,
 } from '../core/spend.ts'
 import { secondsOf, timeConfig, zoneOf } from '../core/time.ts'
@@ -615,13 +616,16 @@ export interface CollectBoardSpendOptions extends CollectSpendOptions {
   nodeTimeoutMs?: number
 }
 
-const DEFAULT_NODE_SPEND_MS = 15_000
+export function nodeSpendTimeoutMs(days: number): number {
+  return days > 7 ? 45_000 : 15_000
+}
 
 async function fetchNodeSpend(
   id: string,
   title: string,
   nodes: SpendNodesSource,
   nodePath: string,
+  days: number,
   timeoutMs: number,
   callerSignal?: AbortSignal,
 ): Promise<DeviceSpendPart> {
@@ -653,9 +657,12 @@ async function fetchNodeSpend(
     }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {})
+      // Earlier versions accept the same validated dates but stop at six weeks.
+      if (res.status === 400 && days > 42) return { id, title, status: 'old', detail: 'range' }
       return { id, title, status: 'error', detail: `HTTP ${res.status}` }
     }
     const body: unknown = await res.json().catch(() => null)
+    ac.signal.throwIfAborted()
     if (!isSpendReport(body)) return { id, title, status: 'error', detail: 'invalid response' }
     return { id, title, status: 'ok', report: body }
   } catch {
@@ -685,13 +692,16 @@ export async function collectBoardSpend(opts: CollectBoardSpendOptions): Promise
   const params = new URLSearchParams({ from: opts.from, to: opts.to, zone, local: '1', moved: '1' })
   if (lane) params.set('lane', lane)
   const nodePath = `/api/spend?${params.toString()}`
-  const timeoutMs = opts.nodeTimeoutMs ?? knobMs('BOARD_NODE_SPEND_MS', DEFAULT_NODE_SPEND_MS)
+  const days = spanLength(opts.from, opts.to)
+  const timeoutMs = opts.nodeTimeoutMs ?? knobMs('BOARD_NODE_SPEND_MS', nodeSpendTimeoutMs(days))
   const nodes = opts.nodes
 
   const [localReport, remoteParts] = await Promise.all([
     collectSpend({ ...opts, zone, lane, includeMoved: true }),
     Promise.all(
-      remoteIds.map(id => fetchNodeSpend(id, conf.devices[id]?.title || id, nodes, nodePath, timeoutMs, opts.signal)),
+      remoteIds.map(id =>
+        fetchNodeSpend(id, conf.devices[id]?.title || id, nodes, nodePath, days, timeoutMs, opts.signal),
+      ),
     ),
   ])
 

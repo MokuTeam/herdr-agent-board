@@ -4,8 +4,12 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import {
   addCounts,
   codexProfiles,
+  dateIn,
   emptyCounts,
   formatTokens,
+  knownZone,
+  MAX_SPEND_DAYS,
+  resolveSpendRange,
   type SpendCounts,
   type SpendPeriod,
   type SpendReport,
@@ -21,8 +25,8 @@ import { useT } from '../../i18n/I18nProvider.tsx'
 import { stepDate } from '../../models/calendar.ts'
 import {
   cellTooltip,
+  deviceNote,
   isSpendReport,
-  rangeError,
   SPEND_VIEWS,
   type SpendRange,
   type SpendView,
@@ -57,19 +61,24 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
   const t = useT()
   const { data, dispatch } = useBoardContext()
   const latest = useLatest({ t })
-  const today = data?.time?.date ?? localToday()
-  const [date, setDate] = useState(today)
+  const [report, setReport] = useState<SpendReport | null>(null)
+  // Without Time, the browser learns the server's calendar from the first report.
+  const zone = report?.zone
+  const today = data?.time?.date ?? (zone && knownZone(zone) ? dateIn(Date.now(), zone) : localToday())
+  const [anchor, setAnchor] = useState<string | null>(null)
+  const date = anchor && anchor < today ? anchor : today
   const [view, setView] = useState<SpendView>('week')
   const [custom, setCustom] = useState<SpendRange | null>(null)
   const [lane, setLane] = useState<string | null>(null)
-  const [report, setReport] = useState<SpendReport | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const turns = useRef(askedInTurn())
 
-  const range = spendRange(view, date, today, custom)
+  const requested = spendRange(view, date, today, custom)
+  const resolved = resolveSpendRange(requested.from, requested.to, today)
+  const invalid = typeof resolved === 'string' ? t(resolved, { n: MAX_SPEND_DAYS }) : null
+  const range = typeof resolved === 'string' ? requested : resolved
   const { from, to } = range
-  const invalid = rangeError(range, t)
   const url = view === 'day' ? `/api/spend?day=${date}` : `/api/spend?from=${from}&to=${to}`
 
   const load = useCallback(
@@ -115,12 +124,11 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
   )
 
   // Reset to today and default 7-day view each time the panel opens.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: on opening and closing only
   useEffect(() => {
     if (open) {
-      setDate(today)
       setLane(null)
     } else {
+      setAnchor(null)
       setView('week')
       setCustom(null)
       setError(null)
@@ -155,18 +163,21 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         : (shown?.total ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, responses: 0 })
 
   const selectView = (v: SpendView) => {
-    if (v === 'custom' && !custom) setCustom(range)
-    if (view === 'custom' && !invalid) setDate(to)
+    if (v === 'custom') setCustom(range)
+    if (view === 'custom' && !invalid) setAnchor(to)
     setView(v)
   }
   const step = (dir: number) => {
-    if (view !== 'custom') return setDate(stepDate(view, date, dir))
+    if (view !== 'custom') {
+      const next = stepDate(view, date, dir)
+      return setAnchor(next >= today ? null : next)
+    }
     const delta = dir * spanLength(from, to)
     setCustom({ from: shiftDate(from, delta), to: shiftDate(to, delta) })
   }
   const goToday = () => {
     if (view === 'custom') setCustom({ from: shiftDate(today, 1 - (invalid ? 7 : spanLength(from, to))), to: today })
-    else setDate(today)
+    else setAnchor(null)
   }
   const prev = t(steps[view][0])
   const next = t(steps[view][1])
@@ -184,7 +195,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
     )
   }, [shown, lane, filteredSessions])
   const openPeriod = (period: SpendRange) => {
-    setDate(period.to)
+    setAnchor(period.to)
     if (period.from === period.to) setView('day')
     else if (spanLength(period.from, period.to) === 7) setView('week')
     else setCustom(period)
@@ -230,18 +241,10 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         {deviceRows.map(d => {
           const label = d.title || d.id
           if (d.status !== 'ok') {
-            const note =
-              d.status === 'offline'
-                ? t('spend.device.offline')
-                : d.status === 'old'
-                  ? t('spend.device.old')
-                  : d.detail
-                    ? `${t('spend.device.error')}: ${d.detail}`
-                    : t('spend.device.error')
             return (
               <li key={d.id} className="spend-device-row spend-device-down">
                 <span className="spend-device-name">{label}</span>
-                <span className="spend-device-note">{note}</span>
+                <span className="spend-device-note">{deviceNote(d, t)}</span>
               </li>
             )
           }
@@ -288,6 +291,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
                   {t(`spend.${field}`)}
                   <input
                     type="date"
+                    max={today}
                     value={range[field]}
                     aria-invalid={!!invalid}
                     onChange={e => setCustom({ ...range, [field]: e.target.value })}
@@ -326,7 +330,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
             className="icon-button time-step"
             title={next}
             aria-label={next}
-            disabled={!!invalid}
+            disabled={!!invalid || onToday}
             onClick={() => step(1)}
           >
             <ChevIcon />
@@ -603,7 +607,7 @@ function Comparison({
     if (!rows.length) return null
     let peak = 0
     for (const { value } of rows) {
-      for (const { from } of periods) peak = Math.max(peak, value[history][from]?.usd ?? 0)
+      for (const { from: day } of periods) peak = Math.max(peak, value[history][day]?.usd ?? 0)
     }
     return (
       <section className="spend-section">

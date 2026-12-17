@@ -3,11 +3,10 @@ import {
   addDays,
   type CardSpend,
   formatTokens,
-  isDate,
   isSpendReport,
-  MAX_SPEND_DAYS,
   type SessionSpend,
   type SpendCounts,
+  type SpendDeviceRow,
   spanLength,
   spendMonth,
 } from '../../../src/core/spend.ts'
@@ -62,11 +61,11 @@ export function spendRange(view: SpendView, date: string, today: string, custom:
   return { from: view === 'day' ? date : addDays(date, -6), to: date }
 }
 
-export function rangeError({ from, to }: SpendRange, t: Translator): string | null {
-  if (!isDate(from) || !isDate(to)) return t('spend.err.dates')
-  if (from > to) return t('spend.err.order')
-  if (spanLength(from, to) > MAX_SPEND_DAYS) return t('spend.err.range', { n: MAX_SPEND_DAYS })
-  return null
+export function deviceNote(d: SpendDeviceRow, t: Translator): string {
+  if (d.status === 'offline') return t('spend.device.offline')
+  if (d.status === 'old') return t(d.detail === 'range' ? 'spend.device.range' : 'spend.device.old')
+  if (d.detail === 'timeout') return t('spend.device.counting')
+  return d.detail ? `${t('spend.device.error')}: ${d.detail}` : t('spend.device.error')
 }
 
 /** Match SpendSeries.byWeek: count back from the end, clipping the first week to the range. */

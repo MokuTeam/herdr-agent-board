@@ -11,7 +11,7 @@ import { projectFolderName } from '../../src/core/resume.ts'
 import type { SpendReport } from '../../src/core/spend.ts'
 import type { Config, Item } from '../../src/core/types.ts'
 import type { Link } from '../../src/services/nodes/link.ts'
-import { collectBoardSpend, collectSpend, sessionSpend } from '../../src/services/spend.ts'
+import { collectBoardSpend, collectSpend, nodeSpendTimeoutMs, sessionSpend } from '../../src/services/spend.ts'
 import { isolatedHome } from '../support/env.ts'
 
 afterEach(() => {
@@ -225,6 +225,13 @@ describe('spend service', () => {
     ).toBeNull()
   })
 
+  test('node spend waits 15 seconds through a week and 45 for longer reports', () => {
+    expect(nodeSpendTimeoutMs(1)).toBe(15_000)
+    expect(nodeSpendTimeoutMs(7)).toBe(15_000)
+    expect(nodeSpendTimeoutMs(8)).toBe(45_000)
+    expect(nodeSpendTimeoutMs(92)).toBe(45_000)
+  })
+
   test('collectSpend tags card.moved.to unless modified after move, and collectBoardSpend merges online/offline/old/timeout nodes', async () => {
     const dir = isolatedHome()
     const home = join(dir, 'home')
@@ -392,5 +399,26 @@ describe('spend service', () => {
       ['server-3', 'old', undefined, undefined],
       ['server-4', 'error', undefined, 'timeout'],
     ])
+
+    // A previous release rejects an otherwise valid 43-day request. Preserve ordinary 400s.
+    const rejecting = {
+      state: () => ({ state: 'online', since: 1, heardAt: 1 }),
+      fetch: async () => new Response(null, { status: 400 }),
+    } as unknown as Link
+    const rejected = async (from: string) => {
+      const report = await collectBoardSpend({
+        cfg,
+        deps,
+        from,
+        to: '2026-11-23',
+        zone: 'UTC',
+        codexRoots: [],
+        piRoots: [],
+        nodes: { conf, links: { link: id => (id === 'server-1' ? rejecting : null) } },
+      })
+      return report.devices?.find(d => d.id === 'server-1')
+    }
+    expect(await rejected('2026-10-12')).toMatchObject({ status: 'old', detail: 'range' })
+    expect(await rejected('2026-10-13')).toMatchObject({ status: 'error', detail: 'HTTP 400' })
   })
 })
