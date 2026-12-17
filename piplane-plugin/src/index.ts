@@ -28,6 +28,7 @@ import {
   personInviteSetting,
   personNameSetting,
   settings,
+  viewingSetting,
 } from './settings.ts'
 import { ALL, type ChatDoc, HOME, type OutFile, type Role, type Saved, TeamService } from './team.ts'
 
@@ -59,6 +60,14 @@ const parameters = obj({
 })
 
 type UiOf = Pick<PluginContext, 'ui'>['ui']
+
+/**
+ * What the tab's Show picker changes: always the shown conversation; the one the session listens to
+ * only when it listens to one (then the two are the same). Showing never narrows a session on all.
+ */
+export function showChange(listening: unknown, value: string): { viewing: string; conversation?: string } {
+  return listening === ALL ? { viewing: value } : { viewing: value, conversation: value }
+}
 
 /** A short stable key for a conversation, for a panel key. */
 function keyOf(conversation: string): string {
@@ -115,7 +124,11 @@ export const createPlugin: PluginFactory = () => {
   async function panels(address: string, ui: UiOf, values: Readonly<Record<string, unknown>>): Promise<void> {
     const team = running
     const b = bindingOf(values)
-    const shown = b.conversation === ALL ? HOME : b.conversation
+    const all = b.conversation === ALL
+    const viewing = typeof values.viewing === 'string' ? values.viewing : ''
+    // What the tab shows; listening is `conversation` and only the switch below changes it.
+    const shown =
+      viewing && (all || viewing === b.conversation) && team?.known(viewing) ? viewing : all ? HOME : b.conversation
     const status = team?.status()
     const row = (role: Role) => {
       const s = status?.[role]
@@ -146,16 +159,27 @@ export const createPlugin: PluginFactory = () => {
         row('person'),
         row('agents'),
         {
-          label: 'Conversation',
+          label: 'Show',
           text: '',
           control: {
             kind: 'choice',
-            value: b.conversation,
-            options: (team?.conversations() ?? [{ key: 'team/general', label: 'Team chat' }]).map(c => ({
+            value: shown,
+            options: (team?.conversations() ?? [{ key: HOME, label: 'Team chat' }]).map(c => ({
               value: c.key,
               label: c.label,
             })),
-            action: { plugin: NAME, id: 'conversation', label: 'Conversation' },
+            action: { plugin: NAME, id: 'conversation', label: 'Show' },
+          },
+        },
+        {
+          label: 'Listen to all conversations',
+          text: all
+            ? 'Mentions, replies and direct messages anywhere start turns here'
+            : `Only ${team ? team.label(b.conversation) : 'the shown conversation'} starts turns here`,
+          control: {
+            kind: 'switch',
+            value: all,
+            action: { plugin: NAME, id: 'listen-all', label: 'Listen to all conversations' },
           },
         },
         {
@@ -201,7 +225,8 @@ export const createPlugin: PluginFactory = () => {
     const { address } = await context.session.info()
     uis.set(address, context.ui)
     const values: Record<string, unknown> = {}
-    for (const k of [connectedSetting.key, conversationSetting.key]) values[k] = await context.setting(k)
+    for (const k of [connectedSetting.key, conversationSetting.key, viewingSetting.key])
+      values[k] = await context.setting(k)
     await context.ui.tab?.(TAB, values.connected === true)
     await panels(address, context.ui, values)
   }
@@ -541,9 +566,23 @@ export const createPlugin: PluginFactory = () => {
           id: 'conversation',
           async execute(args, context) {
             const value = (args as { value?: unknown }).value
-            if (typeof value !== 'string' || (value !== ALL && !running?.conversations().some(c => c.key === value)))
+            if (typeof value !== 'string' || !running?.conversations().some(c => c.key === value))
               throw new ValidationError('Choose a conversation.')
-            await context.setSetting(conversationSetting.key, value, { scope: 'session' })
+            const change = showChange(await context.setting(conversationSetting.key), value)
+            await context.setSetting(viewingSetting.key, change.viewing, { scope: 'session' })
+            if (change.conversation)
+              await context.setSetting(conversationSetting.key, change.conversation, { scope: 'session' })
+            await refresh(context)
+          },
+        },
+        {
+          id: 'listen-all',
+          async execute(args, context) {
+            const value = (args as { value?: unknown }).value
+            if (typeof value !== 'boolean') throw new ValidationError('Choose on or off.')
+            const viewing = await context.setting(viewingSetting.key)
+            const one = typeof viewing === 'string' && viewing && running?.known(viewing) ? viewing : HOME
+            await context.setSetting(conversationSetting.key, value ? ALL : one, { scope: 'session' })
             await refresh(context)
           },
         },

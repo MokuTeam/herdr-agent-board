@@ -67,7 +67,21 @@ export const conversationSetting = {
   maxLength: 200,
   layered: true,
   label: 'Conversation',
-  description: 'Chosen in the MokuBoard tab.',
+  description:
+    'Where this session listens and answers: one conversation, or * for all of them. Set by the tab’s “Listen to all conversations” switch.',
+  advanced: true,
+} satisfies SettingSpec
+
+/** What the tab shows; never what the session listens to (that is `conversation`). */
+export const viewingSetting = {
+  key: 'viewing',
+  scope: 'session',
+  kind: 'text',
+  default: '',
+  maxLength: 200,
+  sessionOnly: true,
+  label: 'Shown conversation',
+  description: 'The conversation the MokuBoard tab shows. Chosen in the tab.',
   advanced: true,
 } satisfies SettingSpec
 
@@ -144,6 +158,7 @@ export const settings: SettingSpec[] = [
   agentsInviteSetting,
   connectedSetting,
   conversationSetting,
+  viewingSetting,
   triggerMentionSetting,
   triggerReplySetting,
   triggerDirectSetting,
