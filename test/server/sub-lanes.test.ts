@@ -2,12 +2,14 @@
 // sub-lane comes with whatever gave it its lane (its card, its folder), the payload lists each lane's
 // sub-lanes, and the card route sets or clears one. Off, none of it: no field, no list, the route's
 // subLane not read; only a card that goes to another lane leaves a sub-lane it had behind, on or off.
+// A sub-lane's folder set as the categories panel sets it (#1315) puts a session started there in
+// its lane and sub-lane; off, in the lane alone.
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BoardPayload } from '../../src/core/payload.ts'
 import { serveBoard, sharedSandbox } from '../support/board-server.ts'
-import type { Sandbox } from '../support/sandbox.ts'
+import { type Sandbox, until } from '../support/sandbox.ts'
 
 const cardsDir = (box: Sandbox) => join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/cards')
 
@@ -134,4 +136,98 @@ describe('sub-lanes on the server', () => {
     expect(await set(offUrl, 's2', { category: 'other' })).toEqual({ ok: true })
     expect(card(off, 's2')).not.toHaveProperty('subLane')
   })
+})
+
+describe('a sub-lane folder set in the categories panel (#1315)', () => {
+  const sandbox = sharedSandbox()
+  const pane = (n: number, cwd: string) => ({
+    pane_id: `p${n}`,
+    agent: 'claude',
+    agent_session: { value: `s${n}` },
+    agent_status: 'idle',
+    cwd,
+  })
+  const snapshot = (...panes: unknown[]) => ({ result: { snapshot: { panes, tabs: [], workspaces: [] } } })
+
+  /**
+   * A board that reads config.json as it changes (TEST_LIVE_CONFIG), lane Centium with its folder
+   * and a session there; the panel makes sub-lane Zevra and adds the Zevra folder inside Centium's
+   * to it, as its "+ folder" does; then a session starts in a folder of Zevra's. The board once it
+   * shows that session, and config.json as the edits left it.
+   */
+  async function startedInSubFolder(on: boolean) {
+    const box = await sandbox()
+    const centium = join(box.dir, 'centium')
+    const zevra = join(centium, 'Zevra')
+    mkdirSync(join(zevra, 'src'), { recursive: true })
+    const cfg = {
+      language: 'en',
+      categories: [
+        { id: 'centium', title: 'Centium', color: 'blue', paths: [centium] },
+        { id: 'other', title: 'Other', color: 'gray', paths: [] },
+      ],
+      wakeUrl: null,
+      refreshSec: 3600,
+      browserView: false,
+      ...(on && { subLanes: true }),
+    }
+    const configPath = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+    mkdirSync(join(configPath, '..'), { recursive: true })
+    writeFileSync(configPath, JSON.stringify(cfg, null, 2))
+    box.state({ 'api snapshot': snapshot(pane(1, centium)) })
+    const { url, proc } = await serveBoard(box, cfg, { TEST_LIVE_CONFIG: '1' })
+    const reloads = () => proc.messages.filter(m => (m as { reloaded?: boolean }).reloaded).length
+    const edit = (body: unknown) =>
+      fetch(`${url}/api/categories`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(body),
+      }).then(r => r.json())
+    // Each edit as the panel sends it, once the board has read it again.
+    for (const body of [
+      { op: 'sub-create', id: 'centium', sub: 'zevra', title: 'Zevra' },
+      { op: 'sub-update', id: 'centium', sub: 'zevra', paths: [zevra] },
+    ]) {
+      const n = reloads()
+      expect(await edit(body)).toEqual({ ok: true })
+      await until(() => reloads() > n, 10_000)
+    }
+    // A new session, in a folder of the sub-lane's.
+    box.state({ 'api snapshot': snapshot(pane(1, centium), pane(2, join(zevra, 'src'))) })
+    let board: BoardPayload | null = null
+    for (const deadline = Date.now() + 10_000; ; await Bun.sleep(50)) {
+      const n = proc.messages.length
+      proc.send('refresh')
+      await until(() => proc.messages.slice(n).some(m => (m as { refreshed?: boolean }).refreshed), 10_000)
+      board = (await (await fetch(`${url}/api/board`)).json()) as BoardPayload
+      if (board.items.some(i => i.key === 's2') || Date.now() > deadline) break
+    }
+    const saved = JSON.parse(readFileSync(configPath, 'utf8')) as { categories: Record<string, unknown>[] }
+    return { board, zevra, lane: saved.categories.find(c => c.id === 'centium') }
+  }
+
+  test("on: a session started in the folder lands in the lane and the sub-lane; one in the lane's folder, in the lane", async () => {
+    const { board, zevra, lane } = await startedInSubFolder(true)
+    expect(lane?.subLanes).toEqual([{ id: 'zevra', title: 'Zevra', paths: [zevra] }])
+    expect(board?.items.map(i => [i.key, i.category, i.subLane])).toEqual([
+      ['s1', 'centium', undefined],
+      ['s2', 'centium', 'zevra'],
+    ])
+    const centium = board?.categories.find(c => c.id === 'centium')
+    expect(centium?.subLanes?.map(s => [s.id, s.title, s.paths, s.configured])).toEqual([
+      ['zevra', 'Zevra', [zevra], true],
+    ])
+  }, 30_000)
+
+  test('off: the same folder in config.json, the session lands in the lane alone, as before', async () => {
+    const { board, zevra, lane } = await startedInSubFolder(false)
+    expect(lane?.subLanes).toEqual([{ id: 'zevra', title: 'Zevra', paths: [zevra] }])
+    expect(board).not.toHaveProperty('subLanes')
+    expect(board?.items.map(i => [i.key, i.category])).toEqual([
+      ['s1', 'centium'],
+      ['s2', 'centium'],
+    ])
+    expect(board?.items.some(i => 'subLane' in i)).toBe(false)
+    expect(board?.categories.some(c => 'subLanes' in c)).toBe(false)
+  }, 30_000)
 })

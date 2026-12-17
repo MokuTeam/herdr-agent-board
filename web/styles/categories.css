@@ -91,7 +91,8 @@ body.dragging .sub-group.sub-empty .sub-head { opacity: 0.6; }
 
 /* In the categories panel (web/src/components/categories/SubLanes.tsx): a compact list under the
    lane, from where its line starts: each sub-lane a dot in its color, its title, its count and
-   delete; its folders and swatches under it; the field that adds one last. */
+   delete; under it, from where its title starts, its folders with the lane's "+ folder" (#1315),
+   its note and columns as the lane's, and its swatches; the field that adds one last. */
 .sub-list { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 0 58px; padding-left: 10px; box-shadow: inset 1.5px 0 0 color-mix(in srgb, var(--lane) 35%, transparent); }
 .sub-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sub-swatch {
@@ -128,7 +129,9 @@ button.sub-swatch:active { transform: scale(0.85); }
 .sub-del:hover { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
 .sub-row[data-confirm] .sub-del { color: #fff; background: var(--red); padding: 0 8px 0 6px; }
 .sub-keep { flex: none; height: 22px; padding: 0 8px; font-size: 11.5px; }
-.sub-paths { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 0 2px 18px; }
+.sub-paths { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 2px 0 2px 18px; }
+.cat-row .sub-row .field-note { padding: 2px 0 0 18px; }
+.cat-row .sub-row .folder-cols { margin: 6px 0 2px 18px; }
 .sub-row .palette { gap: 7px; padding: 6px 0 4px 18px; }
 .sub-add { width: 100%; padding: 3px 6px; border: 0; border-radius: 6px; outline: 0; background: none; font: 12px var(--font); }
 .sub-add:focus { background: var(--fill-2); }

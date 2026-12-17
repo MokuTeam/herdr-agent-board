@@ -2113,10 +2113,12 @@ A sub-lane's folders put a session in it as a lane's folders put it in the lane 
 wins, and a sub-lane's folder puts it in the lane too). An agent picks one with `board cat acme/web`
 (with a title, `board cat acme/web "Web"` adds it to config.json; a bare `board cat acme` is the lane
 itself), a start with `spawn-agent --lane acme/web`; on the page, a card's lane menu, a drop on the
-group, the lane's menu (Sub-lanes…) and the lanes control, which can show a sub-lane alone. A
-sub-lane only a card names shows too. Deleting one puts its cards back in the lane itself. A card
-that goes to another lane leaves its sub-lane behind, with the switch on or off; off, the lists in
-config.json and the cards' sub-lanes are kept and not read, and the board is as it was before them.
+group, the lane's menu (Sub-lanes…) and the lanes control, which can show a sub-lane alone.
+Sub-lanes… opens the Categories panel at the lane's sub-lanes, where each one's folders are added
+with "+ folder" and taken off with ×, as a lane's are (#1315). A sub-lane only a card names shows
+too. Deleting one puts its cards back in the lane itself. A card that goes to another lane leaves
+its sub-lane behind, with the switch on or off; off, the lists in config.json and the cards'
+sub-lanes are kept and not read, and the board is as it was before them.
 
 ## Watches
 

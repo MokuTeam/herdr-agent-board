@@ -1,12 +1,13 @@
-// A lane's "+ folder" in the categories panel: the new-session window's folder field
-// (launch/folder-field.ts), with its completion, the mark that says whether the folder is there,
-// its suggestions while it is empty (models/categories.ts laneSuggestions) and the columns to
-// browse. Enter, or a folder chosen in the columns, adds the folder to the lane, as the server
-// resolved it, once the server says it is a folder there; the field is then empty for the next
-// one. A folder not there is not added: the note under the field says why. Escape closes the list,
-// then the columns, then empties the field and leaves it; it never closes the panel. What it draws
-// is the row's (CategoryRow.tsx).
-import type { BoardCategory } from '../../../../src/core/payload.ts'
+// A lane's "+ folder" in the categories panel, and a sub-lane's (#1315): the new-session window's
+// folder field (launch/folder-field.ts), with its completion, the mark that says whether the folder
+// is there, its suggestions while it is empty (models/categories.ts laneSuggestions) and the
+// columns to browse. Enter, or a folder chosen in the columns, adds the folder to the lane or the
+// sub-lane, as the server resolved it, once the server says it is a folder there; the field is then
+// empty for the next one. A folder not there is not added: the note under the field says why.
+// Escape closes the list, then the columns, then empties the field and leaves it; it never closes
+// the panel. What it draws is the row's (CategoryRow.tsx, SubLanes.tsx).
+import type { BoardCategory, BoardSubLane } from '../../../../src/core/payload.ts'
+import { laneLabel } from '../../../../src/core/sub-lanes.ts'
 import type { Translator } from '../../../../src/core/types.ts'
 import type { LaunchApi } from '../../api/launch.ts'
 import { type FolderSources, laneSuggestions, withPath } from '../../models/categories.ts'
@@ -20,6 +21,8 @@ export interface LaneFolderDeps {
   dirs: LaunchApi['dirs']
   /** The lane as the board has it now. */
   category(): BoardCategory
+  /** A sub-lane's field (#1315): the sub-lane as the board has it now; none, the lane's own field. */
+  sub?(): BoardSubLane
   /** What its suggestions come from. */
   folders(): FolderSources
   edit: CategoryEdit
@@ -39,14 +42,22 @@ export function laneFolder(deps: LaneFolderDeps) {
   const view = new Store<LaneFolderView>({ note: NO_NOTE, seq: 0 })
   const waiting: (() => void)[] = []
   const field = () => deps.find('input[name="cwd"]')
+  /**
+   * What its suggestions leave out: a lane's, its own folders; a sub-lane's, its lane's and every
+   * sub-lane's of that lane too, as a session there would land in the lane or that other sub-lane.
+   */
+  const taken = (): readonly string[] => {
+    const c = deps.category()
+    return deps.sub ? [...c.paths, ...(c.subLanes ?? []).flatMap(s => s.paths)] : c.paths
+  }
 
   const folder = folderField({
-    id: `cat-${deps.category().id}`,
+    id: `cat-${laneLabel(deps.category().id, deps.sub?.().id)}`,
     t: () => deps.t(),
     dirs: (path, git) => deps.dirs(path, git),
     // A lane's field is there as long as its row.
     live: () => true,
-    suggestions: () => suggestionItems(laneSuggestions(deps.category(), deps.folders()), deps.t()),
+    suggestions: () => suggestionItems(laneSuggestions(deps.category(), deps.folders(), taken()), deps.t()),
     apply(path) {
       folder.setText(path)
       folder.checkFolder()
@@ -75,7 +86,7 @@ export function laneFolder(deps: LaneFolderDeps) {
     folder.closeBrowse()
   }
 
-  /** The folder in the field goes to the lane once the server says it is a folder there. */
+  /** The folder in the field goes to the lane, or the sub-lane, once the server says it is a folder there. */
   async function add(): Promise<void> {
     const typed = text().trim()
     if (!typed) return
@@ -88,10 +99,12 @@ export function laneFolder(deps: LaneFolderDeps) {
     const check = folder.check()
     if (!check?.exists || !check.dir) return
     const c = deps.category()
+    const sub = deps.sub?.()
     // As the server resolved it (~ at home, the folder's own case), so the lane's sessions match it.
-    const paths = withPath(c, check.path || typed)
+    const paths = withPath(sub ?? c, check.path || typed)
     clear()
-    if (paths) await deps.edit({ op: 'update', id: c.id, paths })
+    if (paths)
+      await deps.edit(sub ? { op: 'sub-update', id: c.id, sub: sub.id, paths } : { op: 'update', id: c.id, paths })
   }
 
   /** Esc: the list first, then the columns, then the field empties and is left; the panel stays. */

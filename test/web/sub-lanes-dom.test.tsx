@@ -1,8 +1,9 @@
 // Sub-lanes on a real DOM (jsdom, #1251): a sub-lane's head folds its whole band and
 // this browser keeps it, a click again unfolds it; the list of a lane's sub-lanes in the categories
-// panel (what delete, add, rename and a swatch send; opened at them, their new field has the focus);
-// Settings' switch. With the switch off, neither the board nor the panel has any.
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+// panel (what delete, add, rename and a swatch send; opened at them, their new field has the focus;
+// each one's folders, added with the lane's "+ folder" and taken off by ×, #1315); Settings' switch.
+// With the switch off, neither the board nor the panel has any.
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act, type ReactNode, useContext, useReducer } from 'react'
 import type { BoardCategory, BoardPayload, BoardSubLane, Swatch } from '../../src/core/payload.ts'
@@ -472,12 +473,170 @@ describe('the categories panel', () => {
     await act(async () => page.root.unmount())
   })
 
+  /**
+   * The board as the page asks it about folders (POST /api/fs/dirs): `there` maps each folder that is
+   * there, as typed, to the folder as the server resolves it; any other is not there. Every other
+   * call is answered ok and kept, with what it sent.
+   */
+  function folderBoard(there: Record<string, string>) {
+    const posts: unknown[][] = []
+    const fake = async (url: string | URL | Request, init?: RequestInit) => {
+      const body = init?.body === undefined ? undefined : JSON.parse(String(init.body))
+      if (String(url) === '/api/fs/dirs') {
+        const at = there[String(body.path).replace(/\/+$/, '')]
+        return Response.json(at ? { path: at, exists: true, dir: true, entries: [], sep: '/' } : { exists: false })
+      }
+      posts.push([String(url), body])
+      return Response.json({ ok: true })
+    }
+    const spy = spyOn(globalThis, 'fetch').mockImplementation(Object.assign(fake, { preconnect: fetch.preconnect }))
+    return { posts, restore: () => spy.mockRestore() }
+  }
+  /** The folder field's answers and what follows them come in. */
+  const settle = () => act(() => Bun.sleep(30))
+  const WEB = '.cat-row[data-id="acme"] .sub-row[data-sub="web"]'
+  const withFolders = (): BoardPayload => {
+    const data = on()
+    data.categories = [
+      lane('acme', 'Acme', {
+        paths: ['/work/acme'],
+        subLanes: [
+          { ...sub('web', 'Web'), paths: ['/work/acme/web'] },
+          sub('api', 'API'),
+          { ...sub('mob', 'mob'), configured: false },
+        ],
+      }),
+      OTHER,
+    ]
+    return data
+  }
+
+  /**
+   * The page taken down once the field that has the focus is left and has closed its list, a moment
+   * later (folder-field.ts BLUR_MS): its timer would find no page after this file.
+   */
+  async function leave(page: Awaited<ReturnType<typeof mount>>) {
+    const { BLUR_MS } = await import('../../web/src/components/launch/folder-field.ts')
+    await act(async () => (dom.window.document.activeElement as HTMLElement | null)?.blur())
+    await act(() => Bun.sleep(BLUR_MS + 30))
+    expect(page.all('.folder-pop').every(el => el.hidden)).toBe(true)
+    await act(async () => page.root.unmount())
+  }
+
+  test('a sub-lane\'s folders: the lane\'s "+ folder" on each in the settings; Enter adds the folder as the server resolved it, × takes one off', async () => {
+    const board = folderBoard({ '/work/acme/zevra': '/work/acme/Zevra' })
+    try {
+      const page = await mount(list(), withFolders())
+      // As the lane's field: the path, its mark and Browse, the list under it; none on one only cards name.
+      const field = page.one(`${WEB} .sub-paths .cat-folder input[name="cwd"]`) as HTMLInputElement
+      expect([field.className, field.placeholder, field.getAttribute('aria-label')]).toEqual([
+        'path-add',
+        '+ folder, Enter',
+        'Add a folder',
+      ])
+      expect(field.getAttribute('aria-controls')).toBe('cat-acme/web-pop')
+      expect(
+        page.all(`${WEB} .folder-state, ${WEB} .folder-browse, ${WEB} .folder-pop, ${WEB} .folder-cols`),
+      ).toHaveLength(4)
+      expect(page.all('.sub-row[data-sub="api"] input[name="cwd"]')).toHaveLength(1)
+      expect(page.all('.sub-row[data-sub="mob"] input[name="cwd"], .sub-row[data-sub="mob"] .sub-paths')).toEqual([])
+      expect(page.all(`${WEB} .path > span`).map(el => el.textContent)).toEqual(['/work/acme/web'])
+
+      await type(field, '/work/acme/zevra')
+      await key(field, 'Enter')
+      await settle()
+      expect(board.posts).toEqual([
+        [
+          '/api/categories',
+          { op: 'sub-update', id: 'acme', sub: 'web', paths: ['/work/acme/web', '/work/acme/Zevra'] },
+        ],
+      ])
+      expect(field.value).toBe('')
+      await page.click(`${WEB} .path button[data-path="/work/acme/web"]`)
+      expect(board.posts.slice(1)).toEqual([
+        ['/api/categories', { op: 'sub-update', id: 'acme', sub: 'web', paths: [] }],
+      ])
+      await leave(page)
+    } finally {
+      board.restore()
+    }
+  })
+
+  test("focused empty, a sub-lane's field offers its lane's sessions' folders, none of the lane's or its sub-lanes'", async () => {
+    const data = withFolders()
+    const acme = data.categories[0]
+    if (acme?.subLanes?.[1]) acme.subLanes[1].paths = ['/work/acme/api']
+    data.items = [
+      item({ key: 'l', category: 'acme', cwd: '/work/acme', column: 'done' }),
+      item({ key: 'w', category: 'acme', subLane: 'web', cwd: '/work/acme/web', column: 'done' }),
+      item({ key: 'a', category: 'acme', subLane: 'api', cwd: '/work/acme/api', column: 'done' }),
+      item({ key: 'z', category: 'acme', cwd: '/work/acme/zevra', column: 'done' }),
+    ]
+    const board = folderBoard({})
+    try {
+      const page = await mount(list(), data)
+      const offered = (row: string) => {
+        const pop = page.one(`${row} .folder-pop`)
+        return pop.hidden ? null : [...pop.querySelectorAll('.pop-name')].map(el => el.textContent)
+      }
+      await act(async () => page.one(`${WEB} input[name="cwd"]`).focus())
+      expect(offered(WEB)).toEqual(['zevra'])
+      // The lane's own field leaves out its own folder alone, as before.
+      await act(async () => page.one('.cat-row[data-id="acme"] > .cat-sub input[name="cwd"]').focus())
+      expect(offered('.cat-row[data-id="acme"] > .cat-sub')?.sort()).toEqual(['api', 'web', 'zevra'])
+      expect(board.posts).toEqual([])
+      await leave(page)
+    } finally {
+      board.restore()
+    }
+  })
+
+  test("a folder that is not there, or one the sub-lane has, is not added, the note says why; the lane's field still adds to the lane", async () => {
+    const board = folderBoard({ '/work/acme/web': '/work/acme/web', '/work/beta': '/work/beta' })
+    try {
+      const page = await mount(list(), withFolders())
+      const field = page.one(`${WEB} input[name="cwd"]`) as HTMLInputElement
+      const note = () => page.one(`${WEB} .field-note`)
+      expect(note().hidden).toBe(true)
+      await type(field, '/work/nope')
+      await key(field, 'Enter')
+      await settle()
+      expect(board.posts).toEqual([])
+      expect([note().hidden, note().classList.contains('error'), note().textContent]).toEqual([
+        false,
+        true,
+        'No such folder: /work/nope',
+      ])
+      expect(field.value).toBe('/work/nope')
+      // The one it has, however it is written: nothing to add.
+      await type(field, '/work/acme/web/')
+      await key(field, 'Enter')
+      await settle()
+      expect(board.posts).toEqual([])
+      expect(field.value).toBe('')
+      // The lane's own field is the lane's, as before.
+      const own = page.one('.cat-row[data-id="acme"] > .cat-sub input[name="cwd"]') as HTMLInputElement
+      expect(own.getAttribute('aria-controls')).toBe('cat-acme-pop')
+      await type(own, '/work/beta')
+      await key(own, 'Enter')
+      await settle()
+      expect(board.posts).toEqual([
+        ['/api/categories', { op: 'update', id: 'acme', paths: ['/work/acme', '/work/beta'] }],
+      ])
+      await leave(page)
+    } finally {
+      board.restore()
+    }
+  })
+
   test("opened at a lane's sub-lanes (its menu's Sub-lanes…): their new field has the focus; off, none at all", async () => {
     const page = await mount(list({ id: 'acme', part: 'subs' }), on())
     expect(dom.window.document.activeElement).toBe(page.one('.cat-row[data-id="acme"] .sub-add'))
     await act(async () => page.root.unmount())
     const plain = await mount(list({ id: 'acme' }), off())
     expect(plain.all('.sub-list, .sub-row, .sub-add')).toEqual([])
+    // The lane's own "+ folder" alone, as before sub-lanes.
+    expect(plain.all('.cat-row[data-id="acme"] input[name="cwd"]')).toHaveLength(1)
     expect(plain.all('.cat-row').map(el => el.dataset.id)).toEqual(['acme', 'other'])
     await act(async () => plain.root.unmount())
   })
