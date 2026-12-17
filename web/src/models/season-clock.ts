@@ -8,6 +8,9 @@ const PAINT_MS = 1000 / 30
 const SCROLL_TAIL_MS = 110
 
 export class SeasonClock {
+  constructor(private readonly software = false) {}
+  particleDue = false
+  private nextParticle = 0
   private readonly pace: SnowPace = { n: 0, avg: 0 }
   private readonly full: SnowPace = { n: 0, avg: 0 }
   private warmUntil = 0
@@ -26,7 +29,7 @@ export class SeasonClock {
 
   /** Start of a visible interval. Keep a pending retry, but forget the old frame samples. */
   resume(): void {
-    this.last = this.nextDraw = this.scrollingUntil = this.warmUntil = 0
+    this.last = this.nextParticle = this.nextDraw = this.scrollingUntil = this.warmUntil = 0
     this.pace.n = this.full.n = 0
     this.scrolling = this.deferred = false
   }
@@ -66,6 +69,11 @@ export class SeasonClock {
     this.deferred = this.due && !this.deferred && lagMs > PAINT_MS
     if (this.deferred) this.due = false
     if (this.due) this.nextDraw = (now - this.nextDraw >= PAINT_MS ? now : this.nextDraw) + PAINT_MS
+
+    // A full viewport costs the software compositor even at a smaller backing scale.
+    const interval = this.software ? 50 : light ? PAINT_MS : 0
+    this.particleDue = !this.deferred && now + 1 >= this.nextParticle
+    if (this.particleDue) this.nextParticle = (now - this.nextParticle >= interval ? now : this.nextParticle) + interval
 
     if (!auto) this.retryAt = 0
     if (this.retryAt && now >= this.retryAt && now >= this.restUntil) {

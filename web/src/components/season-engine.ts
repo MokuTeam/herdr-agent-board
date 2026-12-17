@@ -3,6 +3,7 @@
 import { SeasonClock } from '../models/season-clock.ts'
 import { IDLE_TIMEOUT_MS, MAX_DT, shouldAnimateSnow } from '../models/snow.ts'
 import { Store } from '../state/store.ts'
+import { seasonTier } from './season-tier.ts'
 
 // These dimensions are part of the renderer. If a phone misses snow.css, an in-flow
 // canvas as tall as the page would increase its own next measurement indefinitely (#1262).
@@ -23,6 +24,10 @@ export type WinterContext = CanvasRenderingContext2D | OffscreenCanvasRenderingC
 // Let the compositor scroll the ice and heaps independently of falling flakes on touch
 // screens. A reduced-motion change can reuse a node, but it can only be transferred once.
 const surfaces = new WeakMap<HTMLCanvasElement, OffscreenCanvas>()
+
+export function backingSurface(element: HTMLCanvasElement) {
+  return surfaces.get(element) ?? element
+}
 
 export function winterSurface(element: HTMLCanvasElement) {
   let canvas = surfaces.get(element)
@@ -83,7 +88,7 @@ interface Renderer {
 }
 
 export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
-  const clock = new SeasonClock()
+  const clock = new SeasonClock(!renderer.reduced && seasonTier().software)
   const root = document.documentElement
   let request = 0
   let idleTimer = 0

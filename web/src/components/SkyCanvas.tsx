@@ -3,9 +3,11 @@ import type { Weather } from '../../../src/core/seasons.ts'
 import type { SeasonClock } from '../models/season-clock.ts'
 import { crosswind, type SkyScene } from '../models/seasons.ts'
 import { stepFade, viewScale } from '../models/snow.ts'
-import { flashAge, LIGHTNING_PEAK, SKY_HEIGHT, skyPainter } from './SkyPainter.ts'
+import { LIGHTNING_PEAK, SKY_HEIGHT, skyPainter } from './SkyPainter.ts'
 import { isDarkTheme, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { seasonContext, seasonEngine } from './season-engine.ts'
+import { skyPainted } from './season-hud.ts'
+import { seasonTier } from './season-tier.ts'
 
 export type SkyFrame = (dt: number, opacity: number, clock: SeasonClock) => void
 
@@ -18,6 +20,7 @@ interface Props {
 
 export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
   const ref = useRef<HTMLCanvasElement>(null)
+  const layers = useRef<HTMLDivElement>(null)
   const reduced = useReducedMotion()
   const { light, auto } = useSnowQuality()
   const { day } = weather
@@ -43,16 +46,48 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
     const painter = skyPainter(scene, day)
     let time = fixed && scene === 'storm' ? LIGHTNING_PEAK : 0
     let alpha = fixed ? 1 : 0
-    let elapsed = 0
+    const group = layers.current
+    if (!group) return
+    const gpu =
+      !fixed &&
+      !seasonTier().software &&
+      typeof group.animate === 'function' &&
+      typeof group.getAnimations === 'function'
+    let dirty = true
+    let previousLight = false
+    let previousWind = wind.current
+    const strip = group.parentElement
+    if (!strip) return
+    const clearLayers = () => {
+      for (const child of group.children) for (const animation of child.getAnimations()) animation.cancel()
+      group.replaceChildren()
+    }
     let dark = isDarkTheme()
     let w = window.innerWidth
     const draw = () => {
       if (document.hidden) return
       const small = fixed ? fixedLight : quality.current.light
       const scale = Math.min(
+        // Diagonal streaks need a larger transparent bounding box after rotation.
+        fixed ? Infinity : !gpu && scene === 'wind' ? 0.68 : 1,
         viewScale(window.devicePixelRatio, small, w, SKY_HEIGHT),
         Math.sqrt(900_000 / (w * SKY_HEIGHT)),
       )
+      if (!fixed) {
+        const changed =
+          previousLight !== small ||
+          previousWind?.from !== wind.current?.from ||
+          previousWind?.speed !== wind.current?.speed
+        previousWind = wind.current
+        previousLight = small
+        if (!painter.needsPaint(time, scale, gpu, dirty || changed)) {
+          if (gpu && scene === 'storm') painter.updateFlash(time, w, dark)
+          return
+        }
+        if (gpu) clearLayers()
+      }
+      dirty = false
+      skyPainted?.()
       const width = Math.floor(w * scale)
       const height = Math.floor(SKY_HEIGHT * scale)
       if (canvas.width !== width || canvas.height !== height) {
@@ -61,7 +96,7 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
       }
       ctx.setTransform(scale, 0, 0, scale, 0, 0)
       ctx.clearRect(0, 0, w, SKY_HEIGHT)
-      painter.paint(ctx, w, time, alpha, dark, small, wind.current)
+      painter.paint(ctx, w, time, dark, small, wind.current, gpu ? group : undefined, scale)
       // Moving drops belong to the spring canvas. Only a still storm needs these streaks.
       if (fixed && scene === 'storm') {
         const slope = (crosswind(wind.current) ?? -0.22) * 0.54
@@ -79,25 +114,25 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
     }
     const resize = () => {
       w = window.innerWidth
+      dirty = true
       if (fixed) draw()
     }
     // Storms take the rain clock's fade and scroll state, but keep the dry sky's paint budget.
     const advance: SkyFrame = (dt, opacity, clock) => {
+      if (alpha !== opacity || dirty) {
+        strip.style.opacity = String(opacity)
+      }
       alpha = opacity
       if (alpha <= 0.001) {
+        clearLayers()
+        dirty = true
         if (canvas.width !== 0) canvas.width = canvas.height = 0
         return
       }
-      if (clock.scrolling && quality.current.light) return
+      if (!gpu && clock.scrolling && quality.current.light) return
       time += dt
-      elapsed += dt
-      if (!clock.due) return
-      const flashing = scene === 'storm' && flashAge(time) !== null
-      const interval = flashing ? (quality.current.light ? 0.095 : 0.06) : 0.25
-      if (elapsed >= interval) {
-        draw()
-        elapsed = 0
-      }
+      painter.advance(time, wind.current)
+      if (gpu || clock.due) draw()
     }
     if (rainClock && !fixed) rainClock.current = advance
     const engine =
@@ -115,13 +150,19 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
           })
     const theme = () => {
       dark = isDarkTheme()
+      dirty = true
       if (fixed) draw()
     }
     const observer = new MutationObserver(theme)
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     const media = window.matchMedia?.('(prefers-color-scheme: dark)')
     media?.addEventListener?.('change', theme)
+    const visible = () => {
+      if (gpu) dirty = true
+    }
+    document.addEventListener('visibilitychange', visible)
     window.addEventListener('resize', resize)
+    strip.style.opacity = String(alpha)
     if (fixed) {
       redrawStill.current = draw
       document.addEventListener('visibilitychange', draw)
@@ -131,36 +172,47 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
       redrawStill.current = null
       if (rainClock) rainClock.current = null
       engine?.dispose()
+      document.removeEventListener('visibilitychange', visible)
       observer.disconnect()
       media?.removeEventListener?.('change', theme)
       window.removeEventListener('resize', resize)
       document.removeEventListener('visibilitychange', draw)
+      clearLayers()
       painter.dispose()
       if (canvas.width !== 0) canvas.width = canvas.height = 0
     }
   }, [scene, day, fixed, fixedLight, rainClock])
 
+  // The page behind the sky is a solid --bg. A stationary gradient over the
+  // pictures gives the same fade without masking or re-rasterizing any of them.
+  const edge =
+    scene === 'wind'
+      ? 'linear-gradient(transparent 68%, var(--bg))'
+      : scene === 'night' || scene === 'day'
+        ? undefined
+        : 'linear-gradient(to right, var(--bg), color-mix(in srgb,var(--bg) 86.67%,transparent) min(22%,160px), transparent min(60%,390px))'
   return (
-    <canvas
-      ref={ref}
+    <div
       inert
-      data-season={scene}
+      data-sky={scene}
       style={{
         position: 'fixed',
         pointerEvents: 'none',
+        overflow: 'hidden',
         zIndex: -1,
         left: 0,
         width: '100%',
         height: SKY_HEIGHT,
-        // Fade slanted currents at the strip boundary. Keep the left margin quiet under titles.
-        maskImage:
-          scene === 'wind'
-            ? 'linear-gradient(black 68%, transparent)'
-            : scene === 'day' || scene === 'night'
-              ? undefined
-              : 'linear-gradient(to right, transparent, #0002 min(22%, 160px), black min(60%, 390px))',
         ...(scene === 'fog' ? { bottom: 0 } : { top: 0 }),
       }}
-    />
+    >
+      <canvas
+        ref={ref}
+        data-season={scene}
+        style={{ position: 'absolute', inset: 0, zIndex: -1, width: '100%', height: '100%' }}
+      />
+      <div ref={layers} />
+      {edge && <div style={{ position: 'absolute', inset: 0, background: edge }} />}
+    </div>
   )
 }

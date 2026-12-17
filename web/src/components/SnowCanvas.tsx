@@ -119,6 +119,7 @@ import {
   type WinterContext,
   winterSurface,
 } from './season-engine.ts'
+import { particleScale } from './season-tier.ts'
 
 /** A page that changes width (a panel docking, the window dragged) gets its heaps back once it holds still this long. */
 const RELAYOUT_MS = 160
@@ -846,7 +847,7 @@ export function SnowCanvas({
     const width = window.innerWidth || 0
     const height = window.innerHeight || 0
     const heapPx = SCALE / CELL
-    let dpr = viewScale(window.devicePixelRatio || 1, lightRef.current, width, height)
+    let dpr = (reducedMotion ? viewScale : particleScale)(window.devicePixelRatio || 1, lightRef.current, width, height)
     let icicleDpr = dpr
     // Page-space canvases cover a sliding band on long boards.
     let iceW = 0
@@ -1246,7 +1247,7 @@ export function SnowCanvas({
       const nextH = env ? env.innerH : window.innerHeight || 0
       const deviceDpr = window.devicePixelRatio || 1
       const scrollY = snap ? snap.scrollY : window.scrollY || 0
-      const nextDpr = viewScale(deviceDpr, lightRef.current, nextW, nextH)
+      const nextDpr = (reducedMotion ? viewScale : particleScale)(deviceDpr, lightRef.current, nextW, nextH)
       const target = count(nextW, nextH)
       const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
       const at = env
@@ -1567,7 +1568,7 @@ export function SnowCanvas({
     function tick(now: number, dt: number, awake: boolean, x: number, y: number) {
       const isEnabled = enabledRef.current
       if (awake) lastAwakeAt = now
-      const { gap, due } = clock
+      const { gap, due, particleDue } = clock
 
       world.fade = stepFade(world.fade, awake ? 1 : 0, dt, FADE_IN_SEC, isEnabled ? FADE_OUT_SEC : 0.45)
 
@@ -1612,9 +1613,8 @@ export function SnowCanvas({
       world.viewX = x - origin.x
       world.viewY = y - origin.y
       pendingTime += dt
-      // Gate snow riders and tile redraws behind the 30 fps `due` cadence so moving cards never
-      // force 60+ fps canvas redraws on top of React/FLIP layout work.
-      if (!due && !frogBusy && !swipePending && !world.sprayCount && !world.wiped) return true
+      // Keep direct gestures responsive between particle paints.
+      if (!particleDue && !frogBusy && !swipePending && !world.sprayCount && !world.wiped) return true
       const elapsed = pendingTime
       pendingTime = 0
 
@@ -1798,9 +1798,9 @@ export function SnowCanvas({
       const shatters = iciclesActive ? stepIcicles(icicles, world, elapsed, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       let paintedIce = false
-      if (due) {
+      if (particleDue) {
         if (lightRef.current) refreshIdleAge()
-        if (iciclesActive && icicles.staticDirty && icicleCtx) {
+        if (due && iciclesActive && icicles.staticDirty && icicleCtx) {
           paintIce()
           paintedIce = true
         }

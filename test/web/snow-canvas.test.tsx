@@ -203,9 +203,10 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         return Reflect.get(target, key)
       },
     })
-    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string) {
+      if (type === 'webgl') return { getExtension: () => null, getParameter: () => 'Apple GPU' }
       return this.classList.contains('snow-canvas') ? overlay : ctx
-    } as typeof getContext
+    } as unknown as typeof getContext
     restore.push(() => {
       win.HTMLCanvasElement.prototype.getContext = getContext
     })
@@ -1505,7 +1506,7 @@ describe('snow cost optimizations (#1072)', () => {
 })
 
 describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', () => {
-  test('icicles layer is pointer-events none, card clicks still fire, clicking an icicle pixel snaps it, and 30 fps gate holds', async () => {
+  test('icicles layer is pointer-events none, card clicks still fire, clicking an icicle pixel snaps it, and the software paint cap holds', async () => {
     // Pick a card id whose ice (the card asleep six hours, #1203) hangs an icicle of 30+ px at width 260.
     const coldSince = Date.now() - 6 * 3_600_000
     const level = coldLevel('done', coldSince, Date.now())
@@ -1653,7 +1654,8 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
         },
       )
     const origGetCtx = win.HTMLCanvasElement.prototype.getContext
-    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string) {
+      if (type === 'webgl') return null
       return makeCtx(this)
     } as unknown as typeof origGetCtx
 
@@ -1719,14 +1721,14 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       expect(overlayRotates).toBe(0)
 
       // 3. Clicking directly on the seeded long icicle pixel below the card snaps it (falling rotates on overlay).
-      // Also verify the 30 fps draw gate holds during dynamic motion: 60 frames at 60 Hz draw <= 35 times.
+      // With no WebGL, dynamic motion commits at most 20 frames per second plus a boundary frame.
       const clickX = 40 + first.offsetX
       const clickY = 180 + Math.max(6, icicleLength(first, level) * 0.5)
       const drawsBefore = overlayDraws
       win.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: clickX, clientY: clickY }))
       await stepFrames(60, 1000 / 60)
       expect(overlayRotates).toBeGreaterThan(0)
-      expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(35)
+      expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(21)
 
       // 4. When the loop rests (tooSlow -> data-snow-rest), a card push via resize still draws static icicles
       // instead of hiding them into dynamic mode with no running frame.
@@ -2004,7 +2006,8 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
           },
         )
       const origGetCtx = win.HTMLCanvasElement.prototype.getContext
-      win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string) {
+        if (type === 'webgl') return null
         return makeCtx(this)
       } as unknown as typeof origGetCtx
 
@@ -2129,7 +2132,7 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
         await stepFrames(60, 1000 / 60)
         expect(staticDraws).toBeGreaterThan(staticBeforeMove)
         expect(overlayRotates).toBeGreaterThan(0)
-        expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(35)
+        expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(21)
 
         // Advance past IDLE_TIMEOUT_MS so the loop rests naturally (not data-snow-rest), then wake by click.
         clock += IDLE_TIMEOUT_MS + 1000

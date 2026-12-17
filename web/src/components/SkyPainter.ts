@@ -3,6 +3,7 @@
 import type { Weather } from '../../../src/core/seasons.ts'
 import { crosswind, type SkyScene } from '../models/seasons.ts'
 import { smoothFade } from '../models/snow.ts'
+import { layer, loop, wave } from './sky-layers.ts'
 
 export const SKY_HEIGHT = 320
 const FIRST_LIGHTNING = 8
@@ -18,12 +19,14 @@ export function flashAge(time: number) {
 const tau = 2 * Math.PI
 type Ink = CanvasRenderingContext2D
 
-function sprite(w: number, h: number, draw: (ctx: Ink) => void) {
+function sprite(w: number, h: number, draw?: (ctx: Ink) => void) {
   const canvas = document.createElement('canvas')
   canvas.width = w
   canvas.height = h
-  const ctx = canvas.getContext('2d')
-  if (ctx) draw(ctx)
+  if (draw) {
+    const ctx = canvas.getContext('2d')
+    if (ctx) draw(ctx)
+  }
   return canvas
 }
 
@@ -190,19 +193,75 @@ export function skyPainter(scene: SkyScene, day: boolean) {
   let travel = 0
   let assets: ReturnType<typeof pictures> | undefined
   let theme: boolean | undefined
+  const baked = new Map<number, HTMLCanvasElement>()
+  let lastWidth = 0
+  let lastBearing = NaN
+  let flash: HTMLCanvasElement | undefined
+  let lastFlash = -1
   function dispose() {
+    baked.clear()
+    flash = undefined
     if (assets) for (const image of Object.values(assets)) if (image) image.width = image.height = 0
     assets = undefined
+  }
+
+  let far = NaN,
+    nearShift = NaN,
+    lastPulse = -1
+  let flashed = false
+  function needsPaint(time: number, scale: number, gpu: boolean, dirty: boolean) {
+    if (gpu) return dirty
+    const nextFar = Math.round(drift * 2.5 * scale)
+    const nextNear = Math.round(drift * 6 * scale)
+    const flash = storm && flashAge(time) !== null
+    // A six-Hz sample changes the disc by at most 0.04 CSS pixels.
+    const clear = scene === 'night' || scene === 'day'
+    const pulse = clear || scene === 'partly' ? Math.floor(time * 6) : 0
+    const moved = !clear && (far !== nextFar || nearShift !== nextNear)
+    const due = dirty || scene === 'wind' || flash || flashed || pulse !== lastPulse || moved
+    far = nextFar
+    nearShift = nextNear
+    flashed = flash
+    lastPulse = pulse
+    return due
+  }
+
+  function advance(time: number, wind: Weather['wind']) {
+    const dt = time - lastTime
+    lastTime = time
+    drift += dt * (crosswind(wind) ?? 0.25)
+    travel += dt * (0.45 + Math.min(1, (wind?.speed ?? 32) / 60))
+  }
+
+  function lightning(time: number, width: number, dark: boolean) {
+    const age = flashAge(time)
+    if (age === null) return
+    const cycle = Math.floor((time - FIRST_LIGHTNING) / PERIOD)
+    const x = width * (0.52 + 0.28 * Math.sin(cycle * 2.4))
+    const size = Math.min(520, width * 0.62)
+    const pulse = Math.min(age / RISE, (DURATION - age) / (DURATION - RISE))
+    return { left: x - size / 2, size, opacity: (dark ? 0.34 : 0.76) * Math.sin((Math.PI / 2) * pulse) ** 2 }
+  }
+
+  function updateFlash(time: number, width: number, dark: boolean) {
+    if (!flash) return
+    const light = lightning(time, width, dark)
+    if (light && lastFlash !== light.left) {
+      lastFlash = light.left
+      flash.style.transform = `translateX(${light.left}px)`
+    }
+    if (light || flash.style.opacity !== '0') flash.style.opacity = String(light?.opacity ?? 0)
   }
 
   function paint(
     ctx: Ink,
     width: number,
     time: number,
-    alpha: number,
     dark: boolean,
     light: boolean,
     wind: Weather['wind'],
+    host?: HTMLElement,
+    scale = 1,
   ) {
     if (!assets || theme !== dark) {
       dispose()
@@ -210,12 +269,10 @@ export function skyPainter(scene: SkyScene, day: boolean) {
       assets = pictures(scene, dark, night)
     }
     const { air, cloud, distant, glow, sun, stream } = assets
-    // Apply the new wind only to the distance since the last paint, preserving each bank's position.
-    const dt = time - lastTime
-    lastTime = time
-    if (cloud) drift += dt * (crosswind(wind) ?? 0.25)
+    if (width !== lastWidth) baked.clear()
+    lastWidth = width
     ctx.save()
-    ctx.globalAlpha = alpha * (storm ? 0.36 : dark ? 0.2 : cloud ? 0.39 : 0.24)
+    ctx.globalAlpha = storm ? 0.36 : dark ? 0.2 : cloud ? 0.39 : 0.24
     if (fog) {
       ctx.save()
       ctx.translate(0, SKY_HEIGHT)
@@ -226,19 +283,33 @@ export function skyPainter(scene: SkyScene, day: boolean) {
     if (sun && glow) {
       const x = width * 0.82
       const y = 138 + 3 * Math.sin(time * 0.08)
-      ctx.globalAlpha = alpha * (0.32 + 0.04 * Math.sin(time * 0.21))
-      ctx.drawImage(glow, x - 310, y - 151, 620, 302)
-      ctx.globalAlpha = alpha * (night ? 0.86 : dark ? 0.54 : 0.68)
-      ctx.drawImage(sun, x - 64, y - 64, 128, 128)
+      const discAlpha = night ? 0.86 : dark ? 0.54 : 0.68
+      if (host) {
+        layer(host, glow, x - 310, 138 - 151, 620, 302, 0.32)
+        layer(host, sun, x - 64, 138 - 64, 128, 128, discAlpha)
+        for (const disc of [glow, sun]) wave(disc, time, 0.08, 0, v => ({ transform: `translateY(${3 * v}px)` }))
+        wave(glow, time, 0.21, 0, v => ({ opacity: 0.32 + 0.04 * v }))
+      } else {
+        ctx.globalAlpha = 0.32 + 0.04 * Math.sin(time * 0.21)
+        ctx.drawImage(glow, x - 310, y - 151, 620, 302)
+        ctx.globalAlpha = discAlpha
+        ctx.drawImage(sun, x - 64, y - 64, 128, 128)
+      }
       if (night) {
         // Fixed pinpoints, a few brighter pairs. Only their light changes.
         ctx.fillStyle = dark ? '#f5faff' : '#445d9e'
         const count = Math.min(light ? 12 : 38, Math.ceil(width / 34))
         for (let i = 0; i < count; i++) {
           const size = i % 5 === 0 ? 2 : 1
-          ctx.globalAlpha = alpha * (0.48 + 0.14 * Math.sin(i * 3.7 + time * (0.22 + (i % 3) * 0.07)))
+          ctx.globalAlpha = 0.48 + 0.14 * Math.sin(i * 3.7 + time * (0.22 + (i % 3) * 0.07))
           const y = 116 + ((i * i * 31 + i * 19 + 5) % 113)
-          ctx.fillRect(Math.round(((i * 0.618 + 0.1) % 1) * width), y, size, size)
+          const left = Math.round(((i * 0.618 + 0.1) % 1) * width)
+          if (host) {
+            const star = document.createElement('span')
+            star.style.cssText = `position:absolute;left:${left}px;top:${y}px;width:${size}px;height:${size}px;background:${ctx.fillStyle}`
+            host.append(star)
+            wave(star, time, 0.22 + (i % 3) * 0.07, i * 3.7, v => ({ opacity: 0.48 + 0.14 * v }))
+          } else ctx.fillRect(left, y, size, size)
         }
       }
     }
@@ -246,6 +317,7 @@ export function skyPainter(scene: SkyScene, day: boolean) {
       const partial = scene === 'partly'
       const overcast = scene === 'overcast'
       const count = partial ? 2 : light ? 3 : 4
+      let strip: HTMLCanvasElement | undefined
       const span = Math.max(340, Math.min(960, width * (partial ? 0.38 : fog ? 0.74 : 0.56)))
       for (let i = 0; i < count; i++) {
         const near = i >= count / 2
@@ -253,45 +325,116 @@ export function skyPainter(scene: SkyScene, day: boolean) {
         const w = overcast ? Math.max(340, width * (near ? 0.66 : 0.8)) : span * (i % 2 ? 0.88 : 1)
         const h = (fog ? 108 : partial ? 150 : storm ? 167 : 142) * (near ? 1 : 0.78)
         const offset = partial ? (near ? 0.28 : 0.72) : (near ? 0.26 : 0.53) + (i % 2) * 0.47
-        const shift = drift * (near ? 6 : 2.5)
+        const shift = host ? drift * (near ? 6 : 2.5) : Number.isNaN(far) ? 0 : (near ? nearShift : far) / scale
         // Wrap each depth independently, including the part still crossing the edge.
         const x = ((((offset * width + shift) % width) + width) % width) - w / 2
         const top = (fog ? (near ? 200 : 177) : near ? 144 : 120) + (i % 2) * 12
         const y = Math.min(top, SKY_HEIGHT - h)
-        ctx.globalAlpha = alpha * (dark ? (near ? 0.23 : 0.12) : near ? 0.74 : 0.53) * (fog ? 0.62 : 1)
+        ctx.globalAlpha = (dark ? (near ? 0.23 : 0.12) : near ? 0.74 : 0.53) * (fog ? 0.62 : 1)
         const image = near ? cloud : distant
-        ctx.drawImage(image, x, y, w, h)
-        if (x > width - w) ctx.drawImage(image, x - width, y, w, h)
-        if (x < 0) ctx.drawImage(image, x + width, y, w, h)
+        if (host) {
+          // A double strip wraps seamlessly in either direction, including a wind reversal.
+          const top = fog ? 170 : 114
+          const height = SKY_HEIGHT - top
+          if (!strip || i === Math.ceil(count / 2)) {
+            strip = sprite(Math.round(2 * width * scale), Math.round(height * scale))
+            layer(host, strip, 0, top, 2 * width, height, 1)
+            const speed = (crosswind(wind) ?? 0.25) * (near ? 6 : 2.5)
+            if (Math.abs(speed) > 0.00001)
+              loop(
+                strip,
+                speed > 0
+                  ? [{ transform: 'translateX(-50%)' }, { transform: 'translateX(0)' }]
+                  : [{ transform: 'translateX(0)' }, { transform: 'translateX(-50%)' }],
+                width / Math.abs(speed),
+                0,
+              )
+          }
+          const ink = strip.getContext('2d')
+          if (ink) {
+            ink.setTransform(strip.width / (2 * width), 0, 0, strip.height / height, 0, 0)
+            ink.globalAlpha = ctx.globalAlpha
+            for (let j = -1; j <= 2; j++) ink.drawImage(image, x + j * width, y - top, w, h)
+          }
+        } else {
+          let bitmap = baked.get(i)
+          const bw = Math.round(w * scale),
+            bh = Math.round(h * scale)
+          if (!bitmap || bitmap.width !== bw || bitmap.height !== bh) {
+            bitmap = sprite(bw, bh, c => c.drawImage(image, 0, 0, bw, bh))
+            baked.set(i, bitmap)
+          }
+          const left = Math.round(x * scale),
+            row = Math.round(y * scale),
+            period = Math.round(width * scale)
+          ctx.setTransform(1, 0, 0, 1, 0, 0)
+          ctx.drawImage(bitmap, left, row)
+          if (left + bw > period) ctx.drawImage(bitmap, left - period, row)
+          if (left < 0) ctx.drawImage(bitmap, left + period, row)
+          ctx.setTransform(scale, 0, 0, scale, 0, 0)
+        }
       }
     }
     if (storm && glow) {
       // Distant sheet lightning, one soft rise and a long tail, confined to one cloud bank.
-      const age = flashAge(time)
-      if (age !== null) {
-        const cycle = Math.floor((time - FIRST_LIGHTNING) / PERIOD)
-        const x = width * (0.52 + 0.28 * Math.sin(cycle * 2.4))
-        const size = Math.min(520, width * 0.62)
-        const pulse = Math.min(age / RISE, (DURATION - age) / (DURATION - RISE))
-        ctx.globalAlpha = alpha * (dark ? 0.34 : 0.76) * Math.sin((Math.PI / 2) * pulse) ** 2
-        ctx.drawImage(glow, x - size / 2, 70, size, 214)
+      const light = lightning(time, width, dark)
+      if (host) {
+        flash = layer(host, glow, 0, 70, Math.min(520, width * 0.62), 214, 0)
+        flash.style.transform = ''
+        lastFlash = -1
+        updateFlash(time, width, dark)
+      } else if (light) {
+        ctx.globalAlpha = light.opacity
+        ctx.drawImage(glow, light.left, 70, light.size, 214)
       }
     }
     if (stream) {
       const bearing = ((wind?.from ?? 270) * Math.PI) / 180 + Math.PI / 2
       const strength = Math.min(1, (wind?.speed ?? 32) / 60)
-      travel += dt * (0.45 + strength)
-      ctx.translate(width / 2, 182)
-      ctx.rotate(bearing)
+
+      if (lastBearing !== bearing) baked.clear()
+      lastBearing = bearing
+      const cos = Math.cos(bearing),
+        sin = Math.sin(bearing)
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
       const reach = Math.min(720, width * 0.6, 116 / Math.max(0.01, Math.abs(Math.sin(bearing))))
       for (let i = 0; i < (light ? 3 : 5); i++) {
         const phase = (0.37 + i * 0.41 + travel / (17 + i * 2)) % 1
         const w = Math.min(1040, reach * 2.1) * (1 - 0.065 * i)
-        ctx.globalAlpha = alpha * (0.14 + 0.14 * strength) * Math.sin(phase * Math.PI) ** 2
-        ctx.drawImage(stream, (phase * 2 - 1) * reach - w / 2, i * 30 - 85, w, 48 + i * 4)
+        ctx.globalAlpha = (0.14 + 0.14 * strength) * Math.sin(phase * Math.PI) ** 2
+        const h = 48 + i * 4
+        const row = i * 30 - 85
+        const dx = (phase * 2 - 1) * reach
+        if (host) {
+          const image = sprite(Math.round(w), h, c => c.drawImage(stream, 0, 0, w, h))
+          layer(host, image, width / 2, 182, w, h, 0)
+          image.style.transformOrigin = '0 0'
+          const frames = Array.from({ length: 33 }, (_, j) => ({
+            transform: `rotate(${bearing}rad) translate(${(j / 16 - 1) * reach - w / 2}px,${row}px)`,
+            opacity: (0.14 + 0.14 * strength) * Math.sin((j * Math.PI) / 32) ** 2,
+          }))
+          loop(image, frames, (17 + i * 2) / (0.45 + strength), phase)
+        } else {
+          // Rotate once, then copy the tight bounding box at whole backing pixels.
+          let image = baked.get(i)
+          const bw = Math.ceil((Math.abs(w * cos) + Math.abs(h * sin)) * scale)
+          const bh = Math.ceil((Math.abs(w * sin) + Math.abs(h * cos)) * scale)
+          if (!image || image.width !== bw || image.height !== bh) {
+            image = sprite(bw, bh, c => {
+              c.translate(bw / 2, bh / 2)
+              c.rotate(bearing)
+              c.scale(scale, scale)
+              c.drawImage(stream, -w / 2, -h / 2, w, h)
+            })
+            baked.set(i, image)
+          }
+          const x = width / 2 + dx * cos - (row + h / 2) * sin
+          const y = 182 + dx * sin + (row + h / 2) * cos
+          ctx.drawImage(image, Math.round(x * scale - bw / 2), Math.round(y * scale - bh / 2))
+        }
       }
     }
     ctx.restore()
   }
-  return { paint, dispose }
+  return { paint, dispose, advance, updateFlash, needsPaint }
 }
