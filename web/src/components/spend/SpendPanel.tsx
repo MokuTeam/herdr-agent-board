@@ -3,6 +3,7 @@
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   addCounts,
+  codexProfiles,
   emptyCounts,
   formatTokens,
   type SpendCounts,
@@ -158,6 +159,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
       shown.to,
       shown.missingModels?.filter(m => m.lane === lane),
       shown.breakdown.providers.map(p => p.name),
+      shown.codexProfiles ?? codexProfiles(shown.sessions),
     )
   }, [shown, lane, filteredSessions])
   const openPeriod = (day: string) => {
@@ -469,7 +471,8 @@ const usd = (n: number) => (n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`)
 function money(s: SpendSeries | SpendPeriod, t: ReturnType<typeof useT>) {
   const price = 'usd' in s ? s.usd : s.estimateUsd
   const partial = 'usd' in s ? s.partial : s.unpricedTokens
-  return price === null ? t('spend.noData') : usd(price) + (partial ? '*' : '')
+  if (price === null) return t(s.tokens ? 'spend.noPrice' : 'spend.noData')
+  return usd(price) + (partial ? '*' : '')
 }
 
 function ProviderShares({ providers }: { providers: SpendSeries[] }) {
@@ -535,8 +538,14 @@ function Comparison({
     label:
       view === 'weeks' ? `${dateName(day, t.lang)} - ${dateName(shiftDate(day, 6), t.lang)}` : dateName(day, t.lang),
   }))
-  const table = (heading: string, rows: ComparisonRow[]) =>
-    rows.length > 0 && (
+  const history = view === 'weeks' ? 'byWeek' : 'byDay'
+  const table = (heading: string, rows: ComparisonRow[]) => {
+    if (!rows.length) return null
+    let peak = 0
+    for (const { value } of rows) {
+      for (const day of dates) peak = Math.max(peak, value[history][day]?.usd ?? 0)
+    }
+    return (
       <section className="spend-section">
         <table className="spend-table spend-comparison">
           <thead>
@@ -557,10 +566,10 @@ function Comparison({
           </thead>
           <tbody>
             {rows.map(({ key, label, title, value, color, child, onClick }) => {
-              const values = view === 'weeks' ? value.byWeek : value.byDay
+              const values = value[history]
               const point = active ? values[active] : null
               const tokens = active ? point?.tokens : value.tokens
-              const peak = Math.max(1, ...Object.values(values).map(v => v.tokens))
+              const empty = t(value.tokens === null ? 'spend.noData' : 'spend.noUsage')
               const name = <span className={color && !child ? 'time-dot' : undefined}>{label}</span>
               return (
                 <tr
@@ -579,7 +588,7 @@ function Comparison({
                   </th>
                   {tokens == null ? (
                     <td className="num" colSpan={2}>
-                      {t('spend.noData')}
+                      {empty}
                     </td>
                   ) : (
                     <>
@@ -596,7 +605,7 @@ function Comparison({
                           const point = values[day]
                           const detail = point
                             ? `${money(point, t)} · ${t('spend.tokens')} ${point.tokens.toLocaleString(t.lang)}`
-                            : t('spend.noData')
+                            : empty
                           return (
                             <button
                               type="button"
@@ -611,9 +620,10 @@ function Comparison({
                             >
                               <span
                                 className="spend-mark"
-                                data-empty={!point || undefined}
+                                data-empty={point ? undefined : value.tokens === null ? 'missing' : 'idle'}
+                                data-unpriced={point?.usd === null || undefined}
                                 style={
-                                  point ? { height: Math.max(2, Math.round((18 * point.tokens) / peak)) } : undefined
+                                  point?.usd ? { height: Math.max(1, Math.round((18 * point.usd) / peak)) } : undefined
                                 }
                               />
                             </button>
@@ -629,6 +639,7 @@ function Comparison({
         </table>
       </section>
     )
+  }
   return (
     <>
       {table(

@@ -195,7 +195,7 @@ describe('Spend UI and detail', () => {
       to: '2026-11-23',
       zone: 'UTC',
       lane: null,
-      total: { input: 1000, output: 500, cacheRead: 4000, cacheWrite: 0, total: 5500, responses: 4 },
+      total: { input: 1000, output: 500, cacheRead: 4000, cacheWrite: 0, total: 5500, responses: 5 },
       lanes: [
         {
           lane: 'atlas',
@@ -207,9 +207,9 @@ describe('Spend UI and detail', () => {
         },
         {
           lane: 'personal',
-          counts: { input: 200, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1300, responses: 1 },
+          counts: { input: 200, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1300, responses: 2 },
           byDay: {
-            '2026-11-22': { input: 200, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1300, responses: 1 },
+            '2026-11-22': { input: 200, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1300, responses: 2 },
           },
           sessions: 1,
         },
@@ -217,8 +217,8 @@ describe('Spend UI and detail', () => {
       days: [
         {
           day: '2026-11-22',
-          counts: { input: 200, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1300, responses: 1 },
-          byLane: { personal: { input: 200, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1300, responses: 1 } },
+          counts: { input: 200, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1300, responses: 2 },
+          byLane: { personal: { input: 200, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1300, responses: 2 } },
         },
         {
           day: '2026-11-23',
@@ -252,7 +252,36 @@ describe('Spend UI and detail', () => {
         estimateUsd: 2,
       },
     ]
-    sampleReport.breakdown = spendBreakdown(sampleReport.sessions, sampleReport.from, sampleReport.to, [], ['agy'])
+    const personal = sampleReport.lanes[1]
+    if (!personal) throw new Error('test setup')
+    // Fewer tokens than Claude but twice the cost. The unpriced model still has real usage.
+    sampleReport.sessions.push({
+      key: 's2',
+      name: 'other',
+      lane: personal.lane,
+      agent: 'agy',
+      counts: personal.counts,
+      byDay: personal.byDay,
+      usage: [
+        {
+          agent: 'agy',
+          model: 'gemini-4-neon',
+          day: '2026-11-22',
+          profile: null,
+          counts: { ...personal.counts, input: 100, total: 1200, responses: 1 },
+          estimateUsd: 4,
+        },
+        {
+          agent: 'agy',
+          model: 'new-model',
+          day: '2026-11-22',
+          profile: null,
+          counts: { input: 100, output: 0, cacheRead: 0, cacheWrite: 0, total: 100, responses: 1 },
+          estimateUsd: null,
+        },
+      ],
+    })
+    sampleReport.breakdown = spendBreakdown(sampleReport.sessions, sampleReport.from, sampleReport.to, [], ['pi'])
     sampleReport.hourly = [{ lane: 'atlas', day: '2026-11-23', seconds: 1800, estimateUsd: 2, estimateUsdPerHour: 4 }]
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       fetched.push(String(input))
@@ -322,22 +351,34 @@ describe('Spend UI and detail', () => {
     expect(text).toContain('Atlas')
     expect(text).toContain('Personal')
     expect(text).toContain('anna-api')
-    expect(text).toContain('AntigravityNo data')
+    expect(text).toContain('piNo data')
     expect(text).toContain('Opus 5.5')
     expect(host.querySelector('[title="claude-opus-5-5"]')?.textContent).toBe('Opus 5.5')
     expect(text).not.toContain('Codex')
-    expect(host.querySelector('.spend-legend')?.textContent).toContain('Claude Code 100%')
-    const bars = host.querySelectorAll('.spend-model .spend-spark button')
+    expect(host.querySelector('.spend-legend')?.textContent).toContain('Claude Code 33%')
+    const rowBars = (title: string) =>
+      host.querySelectorAll<HTMLButtonElement>(`[title="${title}"] ~ td .spend-spark button`)
+    const height = (title: string, index: number) =>
+      rowBars(title)[index]?.querySelector<HTMLElement>('.spend-mark')?.style.height
+    const bars = rowBars('claude-opus-5-5')
     expect(bars).toHaveLength(7)
-    expect(bars[0]?.getAttribute('aria-label')).toContain('No data')
+    expect(height('Claude Code', 6)).toBe('9px')
+    expect(height('Antigravity', 5)).toBe('18px')
+    expect(height('claude-opus-5-5', 6)).toBe('9px')
+    expect(rowBars('pi')[0]?.getAttribute('aria-label')).toContain('No data')
+    expect(rowBars('pi')[0]?.querySelector('[data-empty="missing"]')).toBeTruthy()
+    expect(rowBars('new-model')[5]?.getAttribute('aria-label')).toContain('No price · Tokens 100')
+    expect(rowBars('new-model')[5]?.querySelector('[data-unpriced]')).toBeTruthy()
+    expect(bars[0]?.getAttribute('aria-label')).toContain('No usage')
+    expect(bars[0]?.querySelector('[data-empty="idle"]')).toBeTruthy()
     expect(bars[6]?.getAttribute('aria-label')).toContain('$2.00 · Tokens')
-    expect(host.querySelector('.time-total')?.textContent).toBe('$2.00')
+    expect(host.querySelector('.time-total')?.textContent).toBe('$6.00*')
     await act(async () => {
-      ;(bars[0] as HTMLButtonElement).focus()
+      bars[0]?.focus()
     })
-    expect(host.querySelector('.spend-model td')?.textContent).toBe('No data')
+    expect(host.querySelector('.spend-model td')?.textContent).toBe('No usage')
     await act(async () => {
-      ;(bars[6] as HTMLButtonElement).focus()
+      bars[6]?.focus()
     })
     expect(host.querySelector('.spend-model td:nth-child(3)')?.textContent).toBe('$2.00')
     expect(text).toContain('work')
@@ -349,7 +390,9 @@ describe('Spend UI and detail', () => {
       weeks?.click()
     })
     expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-13&to=2026-11-23')
-    expect(host.querySelectorAll('.spend-model .spend-spark button')).toHaveLength(6)
+    expect(rowBars('claude-opus-5-5')).toHaveLength(6)
+    expect(height('Claude Code', 5)).toBe('9px')
+    expect(height('Antigravity', 5)).toBe('18px')
     expect(host.querySelector('.spend-model button:last-child')?.getAttribute('aria-label')).toContain('$2.00')
   })
 
@@ -516,6 +559,21 @@ describe('Spend UI and detail', () => {
       ],
     }
 
+    for (const row of multiReport.sessions) {
+      row.agent = 'codex'
+      row.usage = [
+        {
+          agent: 'codex',
+          day: multiReport.to,
+          counts: row.counts,
+          model: 'gpt-6.3-astra',
+          profile: row.lane === 'atlas' ? 'Codex · bbbbbbbbbb' : 'Codex · aaaaaaaaaa',
+          estimateUsd: 1,
+        },
+      ]
+    }
+    multiReport.breakdown = spendBreakdown(multiReport.sessions, multiReport.from, multiReport.to)
+
     globalThis.fetch = (async () =>
       new Response(JSON.stringify(multiReport), {
         status: 200,
@@ -573,6 +631,9 @@ describe('Spend UI and detail', () => {
     expect(text).toContain('not counted, too old')
     expect(text).toContain('1.5k')
 
+    const accounts = () =>
+      Array.from(host.querySelectorAll('.spend-comparison th[title^="Codex "]'), th => th.textContent)
+    expect(accounts()).toEqual(['Codex 2', 'Codex 1'])
     // Click Atlas lane chip -> Laptop updates from 900 to 300
     const atlasBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('Atlas'))
     expect(atlasBtn).toBeTruthy()
@@ -582,6 +643,7 @@ describe('Spend UI and detail', () => {
     const laptopRow = Array.from(host.querySelectorAll('.spend-device-row')).find(el =>
       el.textContent?.includes('Laptop'),
     )
+    expect(accounts()).toEqual(['Codex 2'])
     expect(laptopRow?.textContent).toContain('300')
     expect(laptopRow?.textContent).toContain('1 session')
   })

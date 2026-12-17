@@ -274,7 +274,13 @@
   border-radius: 1.5px;
   background: var(--lane);
 }
-.spend-mark[data-empty] { background: none; border: 1px solid var(--label-3); }
+.spend-mark[data-empty="missing"] { background: none; border: 1px solid var(--label-3); }
+.spend-mark[data-empty="idle"] { width: 4px; height: 2px; background: var(--label-3); }
+.spend-mark[data-unpriced] {
+  height: 9px;
+  border: 1px solid var(--lane);
+  background: repeating-linear-gradient(135deg, transparent 0 2px, var(--lane) 2px 3px);
+}
 .spend-model .spend-mark { opacity: 0.78; }
 .spend-spark button[data-active] { background: var(--fill-2); }
 .spend-spark button:is(:hover, :focus-visible)::after {

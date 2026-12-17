@@ -44,11 +44,11 @@ const MOVED_1 = Date.parse('2026-11-23T08:00:00Z')
 const MOVED_2 = Date.parse('2026-11-23T09:00:00Z')
 
 const line = (obj: unknown): string => JSON.stringify(obj)
-const turn = (id: string, at: string, input: number, output: number): string =>
+const turn = (id: string, at: string, input: number, output: number, model = 'claude-sonnet-4-6'): string =>
   line({
     type: 'assistant',
     timestamp: at,
-    message: { id, model: 'claude-sonnet-4-6', usage: { input_tokens: input, output_tokens: output } },
+    message: { id, model, usage: { input_tokens: input, output_tokens: output } },
   })
 const rendered = (id: string, at: string): string =>
   line({
@@ -521,8 +521,16 @@ test('an unreadable agy schema is cached until its stamp changes', async () => {
 })
 
 test('only matches unrounded board time in the same lane, day and zone, excluding held entries', async () => {
-  const { cfg, deps } = setup({ [C]: 'default' })
+  const { cfg, deps, paths } = setup({ [C]: 'default', [D]: 'default' })
   rewriteCard(C, () => ({ key: C, category: 'atlas' }))
+  rewriteCard(D, () => ({ key: D, category: 'atlas' }))
+  const other = paths[D]
+  if (!other) throw new Error('test setup')
+  const timestamp = '2026-11-23T11:00:00Z'
+  const silent = ['claude-sonnet-4-6', 'unknown'].map(model =>
+    line({ type: 'assistant', timestamp, message: { model } }),
+  )
+  writeFileSync(other, `${silent.join('\n')}\n`)
   cfg.time = { zone: 'UTC' }
   const conf = timeConfig(cfg.time)
   const db = openDb()
@@ -552,6 +560,7 @@ test('only matches unrounded board time in the same lane, day and zone, excludin
   }
   const opts = { cfg, deps, from: '2026-11-22', to: '2026-11-23', codexRoots: [], piRoots: [] }
   const report = await collectSpend({ ...opts, zone: 'UTC' })
+  expect(report.missingModels?.map(m => m.model)).toEqual(['claude-sonnet-4-6', 'unknown'])
   expect(report.hourly).toEqual([
     { lane: 'atlas', day: '2026-11-23', seconds: 1800, estimateUsd: 0.00135, estimateUsdPerHour: 0.0027 },
   ])
@@ -576,4 +585,8 @@ test('only matches unrounded board time in the same lane, day and zone, excludin
   expect(incomplete.devices?.[1]?.status).toBe('offline')
   expect(incomplete.total).toEqual(report.total)
   expect(incomplete.hourly).toBeUndefined()
+  await fs.appendFile(other, `${turn('unpriced', timestamp, 10, 5, 'unknown')}\n`)
+  const partial = await collectSpend({ ...opts, zone: 'UTC' })
+  expect(partial.breakdown?.total.unpricedTokens).toBe(15)
+  expect(partial.hourly).toBeUndefined()
 })

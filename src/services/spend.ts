@@ -560,6 +560,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     zone,
     lane,
     seen,
+    forMerge: !!opts.includeMoved,
     sessions: readSessions.filter((s): s is AggregateSessionInput => s !== null),
   })
   return opts.includeMoved ? report : withHours(report, cfg)
@@ -570,17 +571,9 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
 function withHours(report: SpendReport, cfg: Config): SpendReport {
   const conf = timeConfig(cfg.time)
   if (!conf || conf.problems.length || !report.sessions.length) return report
-  const costs = new Map<string, number | null>()
-  for (const s of report.sessions) {
-    if (!s.usage) return report
-    for (const u of s.usage) {
-      const key = u.day + s.lane
-      const prev = costs.get(key)
-      costs.set(key, prev === null || u.estimateUsd === null ? null : (prev ?? 0) + u.estimateUsd)
-    }
-  }
+  // Only actual token usage can make a lane-day unpriced. A model name alone costs nothing.
+  const costs = new Map(report.breakdown?.lanes.map(l => [l.name, l.byDay]))
   const matched = new Map<string, HourlySpend>()
-  for (const m of report.missingModels ?? []) costs.delete(m.day + m.lane)
   try {
     const db = openDb({ create: false })
     if (!db) return report
@@ -588,9 +581,10 @@ function withHours(report: SpendReport, cfg: Config): SpendReport {
       for (const e of listEntries(db, { from: report.from, to: report.to })) {
         if (zoneOf(conf, e.client) !== report.zone || e.tags.some(tag => conf.excludeTags.includes(tag))) continue
         const key = e.date + e.client
-        const usd = costs.get(key)
+        const period = costs.get(e.client)?.[e.date]
         const seconds = secondsOf(e)
-        if (usd == null || seconds <= 0) continue
+        if (period?.usd == null || period.partial || seconds <= 0) continue
+        const usd = period.usd
         const sum = (matched.get(key)?.seconds ?? 0) + seconds
         matched.set(key, {
           lane: e.client,

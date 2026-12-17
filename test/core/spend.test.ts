@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   aggregateSpend,
+  codexProfiles,
   formatTokens,
   isSpendReport,
   mergeSpendReports,
@@ -8,6 +9,7 @@ import {
   parseCodexSpend,
   parsePiSpend,
   type SpendReport,
+  spendBreakdown,
 } from '../../src/core/spend.ts'
 
 const line = (obj: unknown): string => JSON.stringify(obj)
@@ -565,6 +567,58 @@ describe('mergeSpendReports (#1003)', () => {
 
 describe('spend comparison', () => {
   const range = { from: '2026-11-10', to: '2026-11-23', zone: 'UTC', lane: null }
+  test('keeps Codex numbers when the first account is hidden by a lane filter or device deduplication', () => {
+    const account = (lane: string, profile: string, total: number) => {
+      const counts = { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total, responses: 1 }
+      return {
+        key: lane,
+        name: lane,
+        lane,
+        agent: 'codex' as const,
+        profile,
+        spend: { total: counts, byDay: { [range.to]: counts } },
+      }
+    }
+    const first = account('atlas', 'Codex · aaaaaaaaaa', 100)
+    const second = account('personal', 'Codex · bbbbbbbbbb', 200)
+    const sessions = [second, first]
+    const all = aggregateSpend({ ...range, sessions })
+    expect(all.breakdown?.profiles.map(p => p.name)).toEqual(['Codex 2', 'Codex 1'])
+    expect(all.codexProfiles).toBeUndefined()
+    const lane = 'personal'
+    const filtered = aggregateSpend({ ...range, lane, sessions })
+    expect(filtered.breakdown?.profiles).toMatchObject([{ name: 'Codex 2', tokens: 200 }])
+    expect(filtered.codexProfiles).toBeUndefined()
+    expect(
+      spendBreakdown(filtered.sessions, range.from, range.to, [], [], codexProfiles(all.sessions)).profiles,
+    ).toEqual(filtered.breakdown?.profiles ?? [])
+
+    const node = aggregateSpend({ ...range, lane, sessions: [first], forMerge: true })
+    expect(node.sessions).toEqual([])
+    expect(isSpendReport(node)).toBe(true)
+    expect(isSpendReport({ ...node, codexProfiles: ['private-id'] })).toBe(false)
+    const merge = (report: SpendReport, lane: string | null) =>
+      mergeSpendReports({
+        ...range,
+        lane,
+        parts: [
+          {
+            id: 'local',
+            title: 'Local',
+            local: true,
+            status: 'ok',
+            report: aggregateSpend({ ...range, sessions: [second] }),
+          },
+          { id: 'node', title: 'Node', status: 'ok', report },
+        ],
+      })
+    expect(merge(node, lane).breakdown?.profiles).toEqual(filtered.breakdown?.profiles ?? [])
+    const hidden = aggregateSpend({ ...range, sessions: [{ ...first, key: second.key }] })
+    const merged = merge(hidden, null)
+    expect(merged.breakdown?.profiles).toEqual(filtered.breakdown?.profiles ?? [])
+    expect(merged.codexProfiles?.sort()).toEqual([first.profile, second.profile])
+  })
+
   test('prices each request before grouping, keeps unpriced tokens and models without counters distinct', () => {
     const turn = (model: string, day: string, input_tokens: number, cached_input_tokens: number) => [
       line({ type: 'turn_context', timestamp: day, payload: { model } }),

@@ -117,6 +117,8 @@ export interface SpendReport {
   days: SpendDayRow[]
   sessions: SpendSessionRow[]
   breakdown?: SpendBreakdown
+  /** Hashed account tags when filtering or deduplication hid some from the returned rows. */
+  codexProfiles?: string[]
   missingModels?: MissingModel[]
   hourly?: HourlySpend[]
   /** Per-device breakdown when the board has configured remote devices (#1003). */
@@ -603,6 +605,20 @@ function addUsage(s: SpendSeries, u: SpendUsage, week: string) {
   s.byWeek[week] = add(s.byWeek[week] ?? { tokens: 0, usd: null })
 }
 
+function isCodexProfile(name: unknown): name is string {
+  return typeof name === 'string' && /^Codex · [a-f0-9]{10}$/.test(name)
+}
+
+export function codexProfiles(rows: readonly SpendSessionRow[]): string[] {
+  const names = new Set<string>()
+  for (const row of rows) {
+    for (const u of row.usage ?? []) {
+      if (u.agent === 'codex' && isCodexProfile(u.profile)) names.add(u.profile)
+    }
+  }
+  return [...names]
+}
+
 /** Rebuild after device deduplication and on lane selection, without reading any files. */
 export function spendBreakdown(
   rows: readonly SpendSessionRow[],
@@ -610,6 +626,7 @@ export function spendBreakdown(
   to: string,
   missing: readonly MissingModel[] = [],
   seen: Iterable<string> = [],
+  allAccounts: readonly string[] = codexProfiles(rows),
 ): SpendBreakdown {
   const total = series('total')
   const providers: SpendBreakdown['providers'] = []
@@ -644,10 +661,12 @@ export function spendBreakdown(
     }
   }
   for (const m of missing) group(provider(m.agent).models, m.model)
-  const accounts = profiles.filter(p => p.name.startsWith('Codex · ')).sort((a, b) => a.name.localeCompare(b.name))
-  accounts.forEach((p, i) => {
-    p.name = accounts.length === 1 ? 'Codex' : `Codex ${i + 1}`
-  })
+  // Keep the same account number when a lane hides some of the other accounts.
+  const accounts = [...allAccounts].sort()
+  for (const p of profiles) {
+    const i = accounts.indexOf(p.name)
+    if (i >= 0) p.name = accounts.length === 1 ? 'Codex' : `Codex ${i + 1}`
+  }
   const order = ['claude', 'agy', 'codex', 'pi']
   providers.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))
   profiles.sort((a, b) => Number(!a.name) - Number(!b.name) || (b.tokens ?? 0) - (a.tokens ?? 0))
@@ -673,6 +692,7 @@ function buildReportFromRows(input: {
   rows: SpendSessionRow[]
   missingModels: MissingModel[]
   seen: Iterable<string>
+  accounts: string[]
 }): SpendReport {
   const { from, to, zone, lane, rows } = input
   const total = emptyCounts()
@@ -718,7 +738,7 @@ function buildReportFromRows(input: {
     days,
     sessions,
     ...(missingModels.length && { missingModels }),
-    breakdown: spendBreakdown(sessions, from, to, missingModels, input.seen),
+    breakdown: spendBreakdown(sessions, from, to, missingModels, input.seen, input.accounts),
   }
 }
 
@@ -730,6 +750,7 @@ export function aggregateSpend(input: {
   lane?: string | null
   sessions: readonly AggregateSessionInput[]
   seen?: Iterable<SpendAgent>
+  forMerge?: boolean
 }): SpendReport {
   const { from, to, zone, lane = null } = input
   // A card's earlier sessions (#1119) go into the row of the card's own session, with its name and
@@ -756,7 +777,6 @@ export function aggregateSpend(input: {
   const rows: SpendSessionRow[] = []
   const missingModels: MissingModel[] = []
   for (const { head: s, parts } of groups) {
-    if (lane && s.lane !== lane) continue
     for (const p of parts) {
       for (const m of p.spend.missingModels ?? []) missingModels.push({ ...m, agent: p.agent, lane: s.lane })
     }
@@ -781,7 +801,19 @@ export function aggregateSpend(input: {
 
   const seen = new Set(input.seen)
   for (const s of input.sessions) seen.add(s.agent)
-  return buildReportFromRows({ from, to, zone, lane, rows, missingModels, seen })
+  const accounts = codexProfiles(rows)
+  const report = buildReportFromRows({
+    from,
+    to,
+    zone,
+    lane,
+    rows: lane ? rows.filter(s => s.lane === lane) : rows,
+    missingModels,
+    seen,
+    accounts,
+  })
+  if (input.forMerge && lane && accounts.length > codexProfiles(report.sessions).length) report.codexProfiles = accounts
+  return report
 }
 
 const nonNegNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -887,6 +919,7 @@ export function isSpendReport(v: unknown): v is SpendReport {
     isSpendCounts(o.total) &&
     (o.schemaVersion === undefined || o.schemaVersion === 2) &&
     (o.breakdown === undefined || isBreakdown(o.breakdown)) &&
+    (o.codexProfiles === undefined || (Array.isArray(o.codexProfiles) && o.codexProfiles.every(isCodexProfile))) &&
     (o.missingModels === undefined ||
       (Array.isArray(o.missingModels) &&
         o.missingModels.every(
@@ -1062,14 +1095,23 @@ export function mergeSpendReports(input: {
     }
   })
 
+  const rows = winners.map(w => w.row)
+  const visible = codexProfiles(rows)
+  const accounts = new Set(visible)
+  for (const p of parts) {
+    if (p.status !== 'ok' || !p.report) continue
+    for (const name of p.report.codexProfiles ?? codexProfiles(p.report.sessions)) accounts.add(name)
+  }
   const base = buildReportFromRows({
     from,
     to,
     zone,
     lane,
-    rows: winners.map(w => w.row),
+    rows,
+    accounts: [...accounts],
     seen: parts.flatMap(p => (p.status === 'ok' ? (p.report?.breakdown?.providers.map(s => s.name) ?? []) : [])),
     missingModels: parts.flatMap(p => (p.status === 'ok' ? (p.report?.missingModels ?? []) : [])),
   })
+  if (!lane && accounts.size > visible.length) base.codexProfiles = [...accounts]
   return { ...base, devices }
 }
