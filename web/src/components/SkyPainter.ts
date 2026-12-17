@@ -38,7 +38,7 @@ function haze(ctx: Ink, x: number, y: number, w: number, h: number, color: strin
 function bank(dark: boolean, storm: boolean) {
   return sprite(384, 128, ctx => {
     const shade = storm ? (dark ? '#6877ad' : '#3f507d') : dark ? '#6987b0' : '#7791ad'
-    const light = storm ? '#b5c5ed' : '#fffefa'
+    const light = storm ? '#b5c5ed' : dark ? '#c8dff8' : '#fffefa'
     haze(ctx, 183, 80, 182, 46, shade, 0.55)
     for (const [x, y, w, h] of [
       [83, 78, 70, 28],
@@ -50,10 +50,15 @@ function bank(dark: boolean, storm: boolean) {
     ] as const) {
       haze(ctx, x + 5, y - 3, w, h, light, 0.88)
       haze(ctx, x - 4, y + 6, w, h * 0.94, shade, 0.8)
-      // Small folds where the rim turns into shadow.
-      haze(ctx, x + w * 0.31, y - h * 0.62, w * 0.46, h * 0.34, light, 0.46)
-      haze(ctx, x + w * 0.58, y - h * 0.37, w * 0.32, h * 0.39, light, 0.38)
-      haze(ctx, x + w * 0.18, y - h * 0.28, w * 0.51, h * 0.39, shade, 0.44)
+      // Break up the sunlit rim with smaller overlapping folds, then shade their undersides.
+      for (let i = 0; i < 9; i++) {
+        const angle = 3.6 + i * 0.32
+        const r = (0.32 + 0.13 * Math.sin(x + i * 4)) * h
+        const cx = x + w * 0.66 * Math.cos(angle)
+        const cy = y + h * 0.61 * Math.sin(angle)
+        haze(ctx, cx, cy, r, r, light, 0.82)
+        haze(ctx, cx - r * 0.26, cy + r * 0.52, r, r, shade, 0.68)
+      }
     }
     haze(ctx, 215, 83, 147, 32, shade, 0.76)
     haze(ctx, 145, 95, 135, 14, light, 0.48)
@@ -72,16 +77,12 @@ function luminary(night: boolean, dark: boolean) {
     disc.addColorStop(1, light)
     ctx.fillStyle = disc
     ctx.beginPath()
-    ctx.arc(0, 0, 21, 0, tau)
-    ctx.fill()
     if (night) {
-      // A little earthshine on the unlit side.
-      ctx.globalCompositeOperation = 'destination-out'
-      ctx.globalAlpha = 0.88
-      ctx.beginPath()
-      ctx.arc(8, -7, 20, 0, tau)
-      ctx.fill()
-    }
+      // The inner arc meets the rim at the tips, leaving the halo untouched.
+      ctx.arc(0, 0, 21, 0.58, 4.3)
+      ctx.bezierCurveTo(-15, 2, 4, 17, 21 * Math.cos(0.58), 21 * Math.sin(0.58))
+    } else ctx.arc(0, 0, 21, 0, tau)
+    ctx.fill()
   })
 }
 
@@ -185,14 +186,14 @@ export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean)
       const count = partial ? 2 : light ? 3 : 5
       for (let i = 0; i < count; i++) {
         const near = i % 2 === 1
-        const w = span * (partial ? 0.85 : fog ? 1.6 : near ? 1.24 : 1)
-        const h = fog ? (near ? 42 : 106) : near ? 168 : 128
+        const w = span * (partial ? 0.68 : fog ? 1.6 : near ? 1.06 : 0.8)
+        const h = fog ? (near ? 42 : 106) : near ? 198 : 148
         const speed = drift * (near ? 24 : 11) * (fog ? 0.48 : 1)
         const offset = (partial ? 0.22 + i * 0.49 : (i * 0.6 + 0.1) % 1) * width
         const loop = width + w
         const x = ((((offset + w / 2 + time * speed) % loop) + loop) % loop) - w
-        const y = (fog ? 40 + i * 31 : 95 + ((i * 47) % 87)) - h / 2 + 5 * Math.sin(time * 0.13 + i)
-        ctx.globalAlpha = alpha * (storm ? 0.085 : near ? 0.28 : 0.2)
+        const y = (fog ? 40 + i * 31 : 140 + ((i * 47) % 63)) - h / 2 + 5 * Math.sin(time * 0.13 + i)
+        ctx.globalAlpha = alpha * (storm ? 0.085 : near ? 0.32 : 0.21)
         ctx.drawImage(cloud, x, y, w, h)
       }
     }
@@ -209,14 +210,14 @@ export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean)
       }
     }
     if (stream) {
-      ctx.translate(width / 2, 152)
+      ctx.translate(width / 2, 188)
       ctx.rotate(bearing)
       const reach = Math.min(560, width * 0.55, 96 / Math.max(0.01, Math.abs(Math.sin(bearing))))
       for (let i = 0; i < (light ? 2 : 3); i++) {
         const phase = (0.44 + i * 0.36 + (time * (0.55 + strength)) / (13 + i * 3)) % 1
-        const w = Math.min(340, reach * 1.4) * (1 - 0.14 * i)
-        ctx.globalAlpha = alpha * (0.24 + 0.25 * strength) * Math.sin(phase * Math.PI) ** 2
-        ctx.drawImage(stream, (phase * 2 - 1) * reach - w / 2, i * 38 - 60, w, 52)
+        const w = Math.min(480, reach * 1.6) * (1 - 0.12 * i)
+        ctx.globalAlpha = alpha * (0.32 + 0.3 * strength) * Math.sin(phase * Math.PI) ** 2
+        ctx.drawImage(stream, (phase * 2 - 1) * reach - w / 2, i * 27 - 54, w, 64)
       }
     }
     ctx.restore()
