@@ -16,6 +16,15 @@ export function spendRoutes({
   items: () => Item[]
   nodes?: () => SpendNodesSource | null
 }): Route[] {
+  // Share an in-progress scan, but let each caller disconnect independently.
+  const running = new Map<
+    string,
+    {
+      controller: AbortController
+      report: ReturnType<typeof collectBoardSpend>
+      callers: number
+    }
+  >()
   return [
     {
       method: 'GET',
@@ -57,18 +66,39 @@ export function spendRoutes({
           return json(400, { ok: false, error: t(range, { n: MAX_SPEND_DAYS }) })
         }
 
-        const report = await collectBoardSpend({
-          cfg,
-          deps,
-          items: items(),
-          ...range,
-          lane,
-          zone,
-          includeMoved,
-          nodes: localOnlyReq ? null : (nodes?.() ?? null),
-          signal: req.signal,
-        })
-        return json(200, report)
+        if (req.signal.aborted) return new Response(null, { status: 499 })
+        const key = JSON.stringify([range.from, range.to, zone, lane, localOnlyReq, includeMoved])
+        let scan = running.get(key)
+        if (!scan) {
+          const controller = new AbortController()
+          const report = collectBoardSpend({
+            cfg,
+            deps,
+            items: items(),
+            ...range,
+            lane,
+            zone,
+            includeMoved,
+            nodes: localOnlyReq ? null : (nodes?.() ?? null),
+            signal: controller.signal,
+          })
+          scan = { controller, report, callers: 0 }
+          running.set(key, scan)
+        }
+        scan.callers++
+        const cancelled = Promise.withResolvers<null>()
+        const onAbort = () => cancelled.resolve(null)
+        req.signal.addEventListener('abort', onAbort, { once: true })
+        try {
+          const report = await Promise.race([scan.report, cancelled.promise])
+          return report ? json(200, report) : new Response(null, { status: 499 })
+        } finally {
+          req.signal.removeEventListener('abort', onAbort)
+          if (--scan.callers === 0) {
+            running.delete(key)
+            if (req.signal.aborted) scan.controller.abort()
+          }
+        }
       },
     },
   ]

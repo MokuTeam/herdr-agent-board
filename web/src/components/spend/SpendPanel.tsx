@@ -82,14 +82,15 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
   const url = view === 'day' ? `/api/spend?day=${date}` : `/api/spend?from=${from}&to=${to}`
 
   const load = useCallback(
-    async (url: string) => {
+    async (url: string, signal: AbortSignal) => {
       const n = turns.current.ask()
+      const current = () => !signal.aborted && turns.current.last(n)
       setLoading(true)
       setError(null)
       try {
-        const res = await fetch(url, { cache: 'no-store' })
+        const res = await fetch(url, { cache: 'no-store', signal })
         const body = await replyOf(res)
-        if (!turns.current.last(n)) return
+        if (!current()) return
         if (res.ok && isSpendReport(body)) {
           setReport(body)
           setError(null)
@@ -103,9 +104,9 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
             errCode === 'node-master-offline' ||
             errCode.startsWith('master-relay-')
           if (relayFailed) {
-            const localRes = await fetch(`${url}&local=1`, { cache: 'no-store' })
+            const localRes = await fetch(`${url}&local=1`, { cache: 'no-store', signal })
             const localBody = await replyOf(localRes)
-            if (!turns.current.last(n)) return
+            if (!current()) return
             if (localRes.ok && isSpendReport(localBody)) {
               setReport({ ...localBody, localOnly: true })
               setError(null)
@@ -115,9 +116,9 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
           setError(errCode || String(res.status))
         }
       } catch (err) {
-        if (turns.current.last(n)) setError(errorText(err, latest.current.t))
+        if (current()) setError(errorText(err, latest.current.t))
       } finally {
-        if (turns.current.last(n)) setLoading(false)
+        if (current()) setLoading(false)
       }
     },
     [latest],
@@ -137,7 +138,9 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
 
   useEffect(() => {
     if (!open || invalid) return
-    void load(url)
+    const controller = new AbortController()
+    void load(url, controller.signal)
+    return () => controller.abort()
   }, [open, invalid, url, load])
 
   const viewsControl = useRef<HTMLDivElement>(null)

@@ -511,6 +511,64 @@ describe('Spend UI and detail', () => {
     })
   }
 
+  test('SpendPanel cancels superseded requests, including a pending local fallback', async () => {
+    const calls: { url: string; signal: AbortSignal; reply(res: Response): void }[] = []
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal
+      if (!signal) throw new Error('missing signal')
+      return new Promise<Response>(reply => {
+        calls.push({ url: String(input), signal, reply })
+      })
+    }) as typeof fetch
+
+    const host = dom.window.document.getElementById('root') as HTMLElement
+    const ctx = board({ data: payload({ time: { seq: 1, date: '2026-11-23', today: {} } }) })
+    root = createRoot(host)
+    const render = (open: boolean) =>
+      act(async () => {
+        root?.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={ctx}>
+              <PanelProvider>
+                <SpendPanel open={open} onClose={() => {}} />
+              </PanelProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+    const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click())
+    const offline = () => Response.json({ error: 'node-master-offline' }, { status: 503 })
+    await render(true)
+    await click('[data-id="month"]')
+    expect(calls[0]?.signal.aborted).toBe(true)
+    await act(async () => calls[1]?.reply(offline()))
+    expect(calls[2]?.url).toBe('/api/spend?from=2026-11-01&to=2026-11-23&local=1')
+    expect(calls[2]?.signal.aborted).toBe(false)
+    await click('.time-prev')
+    expect(calls[2]?.signal.aborted).toBe(true)
+    expect(calls[3]?.signal.aborted).toBe(false)
+
+    await click('[data-id="custom"]')
+    const input = host.querySelector<HTMLInputElement>('input[type=date]')
+    if (!input) throw new Error('missing date field')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')?.set?.call(input, '')
+      input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    })
+    expect(calls[3]?.signal.aborted).toBe(true)
+    // A delayed response must not start a local read while the dates are invalid.
+    await act(async () => calls[3]?.reply(offline()))
+    expect(calls).toHaveLength(4)
+
+    await click('[data-id="week"]')
+    await render(false)
+    expect(calls[4]?.signal.aborted).toBe(true)
+    await render(true)
+    act(() => root?.unmount())
+    root = null
+    expect(calls[5]?.signal.aborted).toBe(true)
+  })
+
   test('SpendPanel clears prior error immediately when reloading starts', async () => {
     let resolveSecond: ((res: Response) => void) | null = null
     let call = 0

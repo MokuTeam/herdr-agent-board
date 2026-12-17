@@ -1,14 +1,101 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createCodexHome } from '../../src/adapters/codex-home.ts'
+import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
+import { nodesConfig } from '../../src/core/nodes.ts'
+import { profileSet } from '../../src/core/profiles.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { addDays } from '../../src/core/spend.ts'
+import type { Config } from '../../src/core/types.ts'
+import { dispatch } from '../../src/server/http.ts'
+import { spendRoutes } from '../../src/server/routes/spend.ts'
+import type { Link } from '../../src/services/nodes/link.ts'
 import { isSessionDetail } from '../../web/src/api/client.ts'
 import { isSpendReport } from '../../web/src/models/spend.ts'
 import { serveBoard } from '../support/board-server.ts'
+import { isolatedHome, pushEnvRestore } from '../support/env.ts'
 import { sandbox } from '../support/sandbox.ts'
 
 describe('spend HTTP routes', () => {
+  test('shares simultaneous reports until the last caller disconnects', async () => {
+    const home = join(isolatedHome(), 'home')
+    for (const key of ['CODEX_HOME', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR']) {
+      const previous = process.env[key]
+      delete process.env[key]
+      pushEnvRestore(() => {
+        if (previous !== undefined) process.env[key] = previous
+      })
+    }
+    const conf = nodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server'],
+        devices: {
+          local: { title: 'Laptop' },
+          server: { title: 'Server', link: { kind: 'direct', url: 'http://127.0.0.1:1' } },
+        },
+      },
+      'laptop',
+    )
+    if (!conf) throw new Error('expected valid nodesConfig')
+    const calls: { signal: AbortSignal; release(): void }[] = []
+    const link = {
+      state: () => ({ state: 'online' }),
+      fetch: (_: string, { signal }: { signal: AbortSignal }) =>
+        new Promise<Response>((resolve, reject) => {
+          calls.push({ signal, release: () => resolve(new Response(null, { status: 503 })) })
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        }),
+    } as unknown as Link
+    let scans = 0
+    const routes = spendRoutes({
+      cfg: { categories: [] } as unknown as Config,
+      items: () => {
+        scans++
+        return []
+      },
+      deps: {
+        profiles: () => profileSet([], join(home, '.claude')),
+        homes: createProfileHomes(),
+        codex: createCodexHome(join(home, '.codex')),
+      },
+      nodes: () => ({ conf, links: { link: () => link } }),
+    })
+    const ask = (query: string, controller = new AbortController()) => {
+      const url = new URL(`http://localhost/api/spend?zone=UTC&${query}`)
+      return dispatch(routes, new Request(url, { signal: controller.signal }), url, url.pathname, {
+        port: 13001,
+        token: '',
+        stale: () => false,
+      })
+    }
+    const month = 'month=2026-01'
+    const first = new AbortController()
+    const a = ask(month, first)
+    const b = ask('from=2026-01-01&to=2026-01-31')
+    expect(scans).toBe(1)
+    expect(calls).toHaveLength(1)
+    first.abort()
+    expect((await a).status).toBe(499)
+    expect(calls[0]?.signal.aborted).toBe(false)
+    const local = ask(`${month}&local=1`)
+    expect(scans).toBe(2)
+    calls[0]?.release()
+    expect((await b).status).toBe(200)
+    expect((await local).status).toBe(200)
+
+    const last = new AbortController()
+    const next = ask(month, last)
+    last.abort()
+    expect((await next).status).toBe(499)
+    expect(calls[1]?.signal.aborted).toBe(true)
+    const retry = ask(month)
+    expect(calls).toHaveLength(3)
+    calls[2]?.release()
+    expect((await retry).status).toBe(200)
+  })
+
   test('GET /api/spend and GET /api/session/<key> return spend while /api/board stays unchanged and agy has no spend', async () => {
     const box = await sandbox()
     const home = box.env.HOME as string

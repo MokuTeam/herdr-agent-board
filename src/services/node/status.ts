@@ -14,6 +14,7 @@ import { CLAUDE_AGENT, launchAgents } from '../../core/launch/agents.ts'
 import { NODE_API } from '../../core/node-door.ts'
 import type { NodeConfig, NodeStatus } from '../../core/nodes.ts'
 import type { Profile } from '../../core/profiles.ts'
+import { MAX_SPEND_DAYS } from '../../core/spend.ts'
 import type { Item, LaunchSpec, LaunchView } from '../../core/types.ts'
 import { agyOnPath, codexOnPath, piOnPath } from '../launch/launches.ts'
 
@@ -174,6 +175,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         // Its own profiles (#802): the master starts here without a bundle. Absent: as before.
         ...(node.ownProfiles && { ownProfiles: true as const }),
         ...(functions && { functions }),
+        spendMaxDays: MAX_SPEND_DAYS,
         at: (src.now ?? Date.now)(),
       }
     },

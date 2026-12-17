@@ -10,6 +10,8 @@ import {
   longSpendQuery,
   MAX_SPEND_DAYS,
   resolveSpendRange,
+  SPEND_LONG_MS,
+  SPEND_SHORT_MS,
   type SpendCounts,
   type SpendDeviceRow,
   type SpendReport,
@@ -245,7 +247,7 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
     if (lane) params.set('lane', lane)
     const qs = params.toString()
     const path = qs ? `/api/spend?${qs}` : '/api/spend'
-    const res = await ctx.fetchBoard(path, longSpendQuery(params) ? 65_000 : 35_000)
+    const res = await ctx.fetchBoard(path, longSpendQuery(params) ? SPEND_LONG_MS.cli : SPEND_SHORT_MS.cli)
     if (res?.status === 200 && isSpendReport(res.body)) {
       // Older masters ignore the month parameter and return just today.
       if (parsed.month !== undefined && res.body.from !== localFrom) {

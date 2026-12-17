@@ -87,9 +87,20 @@ describe('the status', () => {
         { id: 'work', loggedIn: false, bundle: null },
       ],
       agents: ['claude'],
+      spendMaxDays: 92,
       at: 1795210000000,
     })
     expect(asked.replaceAll('\\', '/')).toMatch(/\/home\/owner\/work$/)
+  })
+
+  test('keeps a positive spend limit and accepts older nodes without one (#1324)', async () => {
+    const s = await createNodeStatus(sources()).answer()
+    expect(nodeStatusOf(s)?.spendMaxDays).toBe(92)
+    const older = JSON.parse(JSON.stringify({ ...s, spendMaxDays: undefined }))
+    expect(nodeStatusOf(older)).toEqual(older)
+    for (const spendMaxDays of [0, -1, 1.5, '92', null]) {
+      expect(nodeStatusOf({ ...s, spendMaxDays })).toEqual(older)
+    }
   })
 
   test('macOS: memory from vm_stat; a profile without the file may still be logged in (the Keychain)', async () => {

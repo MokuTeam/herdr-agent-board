@@ -397,6 +397,12 @@ describe('the master away, or slow', () => {
   })
 
   test('only spend ranges longer than a week need extra time to hear back from the master', async () => {
+    const previous = process.env.BOARD_RELAY_HEAD_MS
+    process.env.BOARD_RELAY_HEAD_MS = '50'
+    onTestFinished(() => {
+      if (previous === undefined) delete process.env.BOARD_RELAY_HEAD_MS
+      else process.env.BOARD_RELAY_HEAD_MS = previous
+    })
     const r = await rig({ headMs: 120 })
     let release = (): void => {}
     r.master.setHang(new Promise<void>(resolve => (release = resolve)))
