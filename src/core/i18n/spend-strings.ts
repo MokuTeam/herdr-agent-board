@@ -10,7 +10,7 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'spend.view.day': 'Day',
     'spend.view.week': '7 days',
     'spend.view.month': 'Month',
-    'spend.view.custom': 'Custom',
+    'spend.view.custom': 'Range',
     'spend.from': 'From',
     'spend.to': 'To',
     'spend.prevRange': 'Previous date range',

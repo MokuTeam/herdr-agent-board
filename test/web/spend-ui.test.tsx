@@ -345,6 +345,9 @@ describe('Spend UI and detail', () => {
       await Promise.resolve()
     })
     expect(fetched).toEqual(['/api/spend?from=2026-11-17&to=2026-11-23'])
+    const tabs = Array.from(host.querySelectorAll('.time-views [role="tab"]'))
+    expect(tabs.map(tab => tab.textContent)).toEqual(['Day', '7 days', 'Month', 'Range'])
+    expect(tabs.map(tab => tab.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false', 'false'])
     const text = host.textContent ?? ''
     expect(text).toContain('Token spend')
     expect(text).toContain('5.5k')
@@ -397,7 +400,6 @@ describe('Spend UI and detail', () => {
         input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
       })
     }
-    expect(host.querySelector('[data-id="weeks"]')).toBeNull()
     sampleReport.from = '2026-11-01'
     await click('[data-id="month"]')
     expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-01&to=2026-11-23')

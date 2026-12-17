@@ -14,8 +14,8 @@ import {
 import type { Lang, Translator } from '../../../src/core/types.ts'
 
 export { isSpendReport }
-export type SpendView = 'week' | 'day' | 'month' | 'custom'
-export const SPEND_VIEWS: readonly SpendView[] = ['week', 'day', 'month', 'custom']
+export type SpendView = 'day' | 'week' | 'month' | 'custom'
+export const SPEND_VIEWS: readonly SpendView[] = ['day', 'week', 'month', 'custom']
 export type SpendRange = { from: string; to: string }
 
 export function spendSheetLine(spend: SessionSpend, today: string, t: Translator): string {
