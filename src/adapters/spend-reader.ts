@@ -1,6 +1,7 @@
 // Incremental streaming reader and bounded cache for transcript token spend (#636).
 // Reads only new appended bytes when a transcript grows in place; skips half-written trailing
 // lines until completed; resets cleanly when a file is replaced or truncated.
+import { createHash } from 'node:crypto'
 import { open, stat } from 'node:fs/promises'
 import {
   createSpendParser,
@@ -10,19 +11,18 @@ import {
   type SpendAgent,
   type SpendParser,
 } from '../core/spend.ts'
+import { clearAgySpendCache, readAgySpend } from './agy-spend.ts'
 
 const CHUNK_BYTES = 256 * 1024
 const MAX_CACHE = 2000
 const EMPTY_BUF = Buffer.alloc(0)
 
-interface CacheEntry {
+interface CacheEntry extends TranscriptSpendRead {
   mtimeMs: number
   size: number
   ino: number
   offset: number
   parser: SpendParser
-  spend: SessionSpend
-  title: string
 }
 
 const cache = new Map<string, CacheEntry>()
@@ -38,11 +38,13 @@ function setCached(key: string, entry: CacheEntry): void {
 
 export function clearSpendCache(): void {
   cache.clear()
+  clearAgySpendCache()
 }
 
 export interface TranscriptSpendRead {
   spend: SessionSpend
   title: string
+  profile?: string
 }
 
 /**
@@ -57,6 +59,10 @@ export async function readTranscriptSpend(
   if (!file) return null
   const zone = opts.zone || localZone()
   const minAt = opts.minAt ?? 0
+  if (agent === 'agy') {
+    const spend = await readAgySpend(file, zone, minAt)
+    return spend && { spend, title: '' }
+  }
   let st: Awaited<ReturnType<typeof stat>>
   try {
     st = await stat(file)
@@ -68,7 +74,7 @@ export async function readTranscriptSpend(
   const key = `${agent}|${zone}|${minAt}|${file}`
   const prev = cache.get(key)
   if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size && prev.ino === st.ino) {
-    return { spend: prev.spend, title: prev.title }
+    return { spend: prev.spend, title: prev.title, ...(prev.profile && { profile: prev.profile }) }
   }
 
   const append = !!prev && prev.ino === st.ino && st.size > prev.size && prev.offset <= st.size
@@ -129,14 +135,16 @@ export async function readTranscriptSpend(
 
   const spend = parser.result()
   const title = parser.title()
+  const account = parser.account?.()
+  const profile = account && `Codex · ${createHash('sha256').update(account).digest('hex').slice(0, 10)}`
+  const read = { spend, title, ...(profile && { profile }) }
   setCached(key, {
     mtimeMs: st.mtimeMs,
     size: st.size,
     ino: st.ino,
     offset: completeOffset,
     parser,
-    spend,
-    title,
+    ...read,
   })
-  return { spend, title }
+  return read
 }

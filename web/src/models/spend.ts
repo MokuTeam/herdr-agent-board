@@ -10,8 +10,8 @@ import {
 import type { Lang, Translator } from '../../../src/core/types.ts'
 
 export { isSpendReport }
-export type SpendView = 'week' | 'day'
-export const SPEND_VIEWS: readonly SpendView[] = ['week', 'day']
+export type SpendView = 'week' | 'day' | 'weeks'
+export const SPEND_VIEWS: readonly SpendView[] = ['week', 'day', 'weeks']
 
 export function spendSheetLine(spend: SessionSpend, today: string, t: Translator): string {
   const c = spend.total
@@ -51,9 +51,9 @@ export function spendSheetTooltip(spend: CardSpend, today: string, t: Translator
   return parts.join(' · ')
 }
 
-export function weekRange(anchorDay: string): { from: string; to: string; days: string[] } {
-  const from = addDays(anchorDay, -6)
-  const days = Array.from({ length: 7 }, (_, i) => addDays(from, i))
+export function weekRange(anchorDay: string, weeks = 1): { from: string; to: string; days: string[] } {
+  const from = addDays(anchorDay, 1 - weeks * 7)
+  const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(from, i))
   return { from, to: anchorDay, days }
 }
 
@@ -73,4 +73,17 @@ export function cellTooltip(c: SpendCounts, t: Translator): string {
     `${t('spend.cache')}: ${(c.cacheRead + c.cacheWrite).toLocaleString()}`,
     t('spend.responses', { n: c.responses }),
   ].join(' · ')
+}
+
+export function spendModelName(model: string): string {
+  if (!/^(claude|gemini|gpt)-/.test(model)) return model
+  return model
+    .replace(/^claude-/, '')
+    .replace(/-\d{8}$/, '')
+    .replace(/(\d)-(\d)/, '$1.$2')
+    .replace(/-tiered-/, '-')
+    .split('-')
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+    .replace(/^Gpt /, 'GPT-')
 }

@@ -115,7 +115,7 @@ describe('spend service', () => {
         JSON.stringify({
           timestamp: '2026-11-23T12:00:00Z',
           type: 'session_meta',
-          payload: { id: codexId, cwd: atlasDir },
+          payload: { id: codexId, cwd: atlasDir, account_scoped: true, creator_account_id: 'private-id' },
         }),
         JSON.stringify({
           timestamp: '2026-11-23T12:01:00Z',
@@ -144,6 +144,7 @@ describe('spend service', () => {
           timestamp: '2026-11-23T13:01:00Z',
           message: {
             role: 'assistant',
+            model: 'claude-sonnet-5-5',
             content: [{ type: 'text', text: 'ok' }],
             usage: { input: 20, output: 10, cacheRead: 100, cacheWrite: 0 },
           },
@@ -183,6 +184,15 @@ describe('spend service', () => {
     expect(report.sessions.find(s => s.key === fId)?.counts.total).toBe(70)
     expect(report.sessions.find(s => s.key === codexId)?.name).toBe('cleo-codex')
     expect(report.sessions.find(s => s.key === piFile)?.name).toBe('atlas-pi')
+    expect(report.breakdown?.providers.find(p => p.name === 'pi')?.models[0]).toMatchObject({
+      name: 'claude-sonnet-5-5',
+      tokens: 130,
+      byDay: { '2026-11-23': { tokens: 130, usd: 0.00015 } },
+      estimateUsd: 0.00015,
+    })
+    expect(report.breakdown?.profiles.some(p => p.name === 'Codex' && p.tokens === 430)).toBe(true)
+    expect(report.breakdown?.profiles.find(p => !p.name)?.tokens).toBe(130)
+    expect(JSON.stringify(report)).not.toContain('private-id')
   })
 
   test('sessionSpend returns null for agy items, transcript-less panes, and setups without Codex/pi dirs', async () => {
@@ -370,6 +380,10 @@ describe('spend service', () => {
 
     // movedId counted once (on server-1: 600), resumedId counted on laptop (250); movedTo stripped
     expect(merged.total.total).toBe(850)
+    // The old node sends no usage or breakdown. Its winning row still contributes to the comparison.
+    expect(merged.breakdown?.total.unpricedTokens).toBe(850)
+    expect(merged.breakdown?.profiles.find(p => !p.name)).toMatchObject({ tokens: 600, estimateUsd: null })
+    expect(merged.breakdown?.providers[0]?.models.find(m => !m.name)?.tokens).toBe(850)
     expect(merged.sessions.every(s => !('movedTo' in s))).toBe(true)
     expect(merged.devices?.map(d => [d.id, d.status, d.counts?.total, d.detail])).toEqual([
       ['laptop', 'ok', 250, undefined],

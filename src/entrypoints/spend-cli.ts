@@ -1,5 +1,5 @@
 // `board spend [--day <d>] [--lane <id>] [--json]` (#636, #1003): token spend per session and per lane,
-// by local day, read directly from Claude, Codex, and pi transcripts on demand; board-wide on master/nodes.
+// by local day, read from Claude, agy, Codex and pi on demand; board-wide on master/nodes.
 import {
   addDays,
   dateIn,
@@ -15,15 +15,14 @@ import {
 } from '../core/spend.ts'
 import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import type { Config, Item } from '../core/types.ts'
-import type { Deps } from '../services/deps.ts'
-import { collectSpend, spendZone } from '../services/spend.ts'
+import { collectSpend, type SpendDeps, spendZone } from '../services/spend.ts'
 
 export const SPEND_USAGE =
   'usage: board spend [--day <YYYY-MM-DD|today|yesterday> | --from <YYYY-MM-DD> [--to <YYYY-MM-DD>]] [--lane <id>] [--json]'
 
 export interface SpendCmdContext {
   cfg: Config
-  deps: Pick<Deps, 'profiles' | 'homes' | 'codex'>
+  deps: SpendDeps
   items?: readonly Item[]
   out?: (line: string) => void
   err?: (line: string) => void
