@@ -262,8 +262,8 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
         frames(120, 120)
         expect(rainPaints).toBe(240)
         const rain = rootEl.querySelector<HTMLCanvasElement>('.snow-layer[data-season=spring] canvas')
-        expect(rain?.width).toBeLessThan(win.innerWidth)
-        expect(rain?.height).toBeLessThan(win.innerHeight)
+        expect(rain?.width).toBe(win.innerWidth)
+        expect(rain?.height).toBe(win.innerHeight)
       }
       if (process.env.BOARD_WEATHER_COST) {
         const samples = []
@@ -290,6 +290,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
         clock = performance.now()
         frames(120)
         expect(rainPaints).toBe(60)
+        expect(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas')?.width).toBe(win.innerWidth)
         await show(null)
         if (kind === 'rain') continue
       }
@@ -334,6 +335,52 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       }
       await show(null)
       delete win.document.documentElement.dataset.theme
+    }
+    // The worker keeps painting after the fade. A stationary page needs only the idle timer.
+    dom.reconfigure({ url: 'http://localhost/?weather=rain' })
+    reduced = phone = false
+    const messages: unknown[] = []
+    let terminated = false
+    class RainWorker {
+      postMessage(data: unknown) {
+        messages.push(data)
+      }
+      terminate() {
+        terminated = true
+      }
+    }
+    const timers = spyOn(win, 'setTimeout')
+    Object.assign(win, { Worker: RainWorker, OffscreenCanvasRenderingContext2D: Context })
+    Object.assign(proto, { transferControlToOffscreen: () => ({}) })
+    try {
+      await show(<SeasonLayer />)
+      clock = performance.now()
+      frames(120)
+      expect(messages[1]).toMatchObject({ scale: 1, width: win.innerWidth })
+      expect(messages.at(-1)).toMatchObject({ alpha: 1 })
+      expect(next).toBeUndefined()
+      win.dispatchEvent(new win.Event('scroll'))
+      expect(next).toBeDefined()
+      frames(2)
+      expect(next).toBeUndefined()
+      const idle = timers.mock.calls.findLast(([, delay]) => delay && delay > IDLE_TIMEOUT_MS - 1000)?.[0]
+      if (typeof idle !== 'function') throw new Error('Missing rain idle timer')
+      clock += IDLE_TIMEOUT_MS
+      idle()
+      frames(60)
+      expect(messages.at(-1)).toBeNull()
+      expect(next).toBeUndefined()
+      clock = performance.now()
+      win.dispatchEvent(new win.Event('pointerdown'))
+      frames(60)
+      expect(messages.at(-1)).toMatchObject({ alpha: 1 })
+      await show(null)
+      expect(terminated).toBe(true)
+    } finally {
+      timers.mockRestore()
+      Reflect.deleteProperty(win, 'Worker')
+      Reflect.deleteProperty(win, 'OffscreenCanvasRenderingContext2D')
+      Reflect.deleteProperty(proto, 'transferControlToOffscreen')
     }
     savedPrefs({ choice: 'off' })
     await show(<SeasonLayer />)

@@ -190,10 +190,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       const { light, intensity } = options.current
       const w = env ? env.innerW : window.innerWidth,
         h = env ? env.innerH : window.innerHeight
-      // Streaks and rings stay in CSS pixels. Four samples per five pixels keep
-      // the near streaks about one sample wide and save 36% of a 1x buffer.
-      const density = viewScale(window.devicePixelRatio, light, w, h)
-      const scale = sky === 'spring' ? Math.min(density, 0.8) : density
+      const scale = viewScale(window.devicePixelRatio, light, w, h)
       const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
       const at = env
         ? { left: env.anchorLeft + env.scrollX, top: 0 }
@@ -238,7 +235,10 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
             resize.observe(col)
           }
       }
-      if (worker) return
+      if (worker) {
+        engine.start()
+        return
+      }
       if (world.width !== w || world.height !== h || dpr !== scale) {
         engine.clock.rebuilt()
         dpr = scale
@@ -298,6 +298,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
         if (stale && !engine.clock.scrolling) schedule()
         if (worker) {
           worker.frame(x, y, alpha, dark)
+          if (!stormFrame.current && alpha === 1 && !engine.clock.scrolling) return 'worker'
           return true
         }
         if (!ctx) return false
@@ -340,6 +341,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     }
     const theme = () => {
       dark = isDarkTheme()
+      if (worker) engine.start()
     }
     const observer = new MutationObserver(theme)
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
@@ -390,6 +392,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     const board = document.getElementById('board')
     if (board) resize?.observe(board)
     window.addEventListener('resize', schedule, { passive: true })
+    if (worker) window.addEventListener('scroll', engine.start, { passive: true })
     layout.current = schedule
     schedule()
     engine.start()
@@ -402,6 +405,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       observer.disconnect()
       media?.removeEventListener?.('change', theme)
       window.removeEventListener('resize', schedule)
+      if (worker) window.removeEventListener('scroll', engine.start)
       unobserveFlip?.()
       resize?.disconnect()
       layout.current = clear.current = null
@@ -411,7 +415,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
   // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure a changed board or particle budget after commit.
   useEffect(() => {
     layout.current?.()
-  }, [quality.light, intensity, wind, data?.items, ui.column, ui.query, ui.filter, ui.sleepers])
+  }, [quality.light, intensity, wind, weather?.sky, data?.items, ui.column, ui.query, ui.filter, ui.sleepers])
   const onClearClick = useCallback(() => clear.current?.(), [])
   if (reduced) return storm ? <SkyCanvas scene="storm" weather={storm} still /> : null
   return (
