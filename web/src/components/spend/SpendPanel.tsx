@@ -1,7 +1,15 @@
 // Token spend panel (#636): per-lane, per-day token spend beside Time.
 // Fetches GET /api/spend only when opened; nothing runs for setups that never open it.
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
-import { addCounts, emptyCounts, formatTokens, type SpendCounts, type SpendReport } from '../../../../src/core/spend.ts'
+import {
+  addCounts,
+  emptyCounts,
+  formatTokens,
+  type SpendCounts,
+  type SpendReport,
+  type SpendSeries,
+  spendBreakdown,
+} from '../../../../src/core/spend.ts'
 import { errorText, replyOf } from '../../api/client.ts'
 import { useLaneFades } from '../../hooks/useLaneFades.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
@@ -36,7 +44,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
   const [loading, setLoading] = useState(false)
   const turns = useRef(askedInTurn())
 
-  const range = view === 'day' ? { from: date, to: date, days: [date] } : weekRange(date)
+  const range = view === 'day' ? { from: date, to: date, days: [date] } : weekRange(date, view === 'weeks' ? 6 : 1)
 
   const load = useCallback(
     async (v: SpendView, d: string) => {
@@ -48,7 +56,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
           v === 'day'
             ? `/api/spend?day=${encodeURIComponent(d)}`
             : (() => {
-                const r = weekRange(d)
+                const r = weekRange(d, v === 'weeks' ? 6 : 1)
                 return `/api/spend?from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}`
               })()
         const res = await fetch(url, { cache: 'no-store' })
@@ -126,12 +134,27 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, responses: 0 }
         : (shown?.total ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, responses: 0 })
 
-  const step = (dir: number) => setDate(d => shiftDate(d, view === 'day' ? dir : dir * 7))
+  const step = (dir: number) => setDate(d => shiftDate(d, dir * range.days.length))
+  const prev = t(view === 'day' ? 'spend.prevDay' : view === 'weeks' ? 'spend.prevWeeks' : 'spend.prevWeek')
+  const next = t(view === 'day' ? 'spend.nextDay' : view === 'weeks' ? 'spend.nextWeeks' : 'spend.nextWeek')
   const onToday = view === 'day' ? date === today : range.days.includes(today)
   const navTitle =
     view === 'day' ? dayTitle(date, t.lang) : `${dateName(range.from, t.lang)} - ${dateName(range.to, t.lang)}`
 
   const activeDayCols = shown?.days.filter(d => !lane || (d.byLane[lane]?.total ?? 0) > 0).map(d => d.day) ?? []
+  const breakdown =
+    shown &&
+    (lane
+      ? spendBreakdown(
+          filteredSessions,
+          shown.from,
+          shown.to,
+          shown.missingModels?.filter(m => m.lane === lane),
+        )
+      : shown.breakdown)
+  const hours = shown?.hourly?.filter(h => !lane || lane === h.lane) ?? []
+  const seconds = hours.reduce((n, h) => n + h.seconds, 0)
+  const hourly = seconds ? (hours.reduce((n, h) => n + h.estimateUsd, 0) * 3600) / seconds : null
 
   const devices = shown?.devices ?? []
   const deviceTitles = new Map(devices.map(d => [d.id, d.title || d.id]))
@@ -209,8 +232,8 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
           <button
             type="button"
             className="icon-button time-step time-prev"
-            title={t(view === 'day' ? 'spend.prevDay' : 'spend.prevWeek')}
-            aria-label={t(view === 'day' ? 'spend.prevDay' : 'spend.prevWeek')}
+            title={prev}
+            aria-label={prev}
             onClick={() => step(-1)}
           >
             <ChevIcon />
@@ -221,8 +244,8 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
           <button
             type="button"
             className="icon-button time-step"
-            title={t(view === 'day' ? 'spend.nextDay' : 'spend.nextWeek')}
-            aria-label={t(view === 'day' ? 'spend.nextDay' : 'spend.nextWeek')}
+            title={next}
+            aria-label={next}
             onClick={() => step(1)}
           >
             <ChevIcon />
@@ -256,6 +279,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         {shown && summaryCounts.total === 0 && (
           <>
             <p className="time-empty">{t('spend.empty')}</p>
+            {breakdown && <Comparison breakdown={breakdown} view={view} days={range.days} />}
             {devicesSection}
           </>
         )}
@@ -279,6 +303,14 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
                 {formatTokens(summaryCounts.cacheRead + summaryCounts.cacheWrite)} ·{' '}
                 {t('spend.responses', { n: summaryCounts.responses })}
               </p>
+              {breakdown && (
+                <p className="time-about">
+                  {t('spend.estimate')} {money(breakdown.total, t)}
+                  {hourly !== null && (
+                    <> · {t('spend.hourly', { rate: usd(hourly), hours: (seconds / 3600).toFixed(2) })}</>
+                  )}
+                </p>
+              )}
               {!lane && lanes.length > 1 && (
                 <div className="time-bar" aria-hidden="true">
                   {lanes
@@ -293,6 +325,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
               )}
             </div>
 
+            {breakdown && <Comparison breakdown={breakdown} view={view} days={range.days} />}
             {view === 'week' ? (
               <section className="spend-section">
                 <h4 className="spend-heading">{t('spend.byLaneAndDay')}</h4>
@@ -471,5 +504,116 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         )}
       </div>
     </Panel>
+  )
+}
+
+const agents = new Map([
+  ['claude', 'Claude Code'],
+  ['agy', 'Antigravity'],
+  ['codex', 'Codex'],
+  ['pi', 'pi'],
+])
+const usd = (n: number) => (n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`)
+function money(s: SpendSeries, t: ReturnType<typeof useT>) {
+  if (s.estimateUsd === null) return t('spend.noData')
+  return usd(s.estimateUsd) + (s.unpricedTokens ? '*' : '')
+}
+
+function Comparison({
+  breakdown,
+  view,
+  days,
+}: {
+  breakdown: NonNullable<SpendReport['breakdown']>
+  view: SpendView
+  days: string[]
+}) {
+  const t = useT()
+  const dates = view === 'day' ? [] : view === 'week' ? days : days.filter((_, i) => i % 7 === 0)
+  const table = (heading: string, rows: { key: string; label: string; value: SpendSeries; child?: boolean }[]) => (
+    <section className="spend-section">
+      <div className="spend-table-wrap">
+        <table className="spend-table spend-comparison">
+          <thead>
+            <tr>
+              <th scope="col">{heading}</th>
+              <th className="num" scope="col">
+                {t('spend.tokens')}
+              </th>
+              <th className="num" scope="col">
+                {t('spend.api')}
+              </th>
+              {dates.map(d => (
+                <th key={d} scope="col" className="num">
+                  {view === 'weeks' ? t('spend.weekOf', { date: d.slice(5) }) : shortDayHead(d, t.lang)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ key, label, value, child }) => (
+              <tr key={key} className={child ? 'spend-model' : undefined}>
+                <th scope="row">{label}</th>
+                {value.tokens === null ? (
+                  <td className="num" colSpan={2}>
+                    {t('spend.noData')}
+                  </td>
+                ) : (
+                  <>
+                    <td className="num" title={value.tokens.toLocaleString()}>
+                      {formatTokens(value.tokens)}
+                    </td>
+                    <td className="num">{money(value, t)}</td>
+                  </>
+                )}
+                {dates.map(d => {
+                  const n = (view === 'weeks' ? value.byWeek : value.byDay)[d]
+                  return (
+                    <td className="num" key={d} title={n?.toLocaleString() ?? t('spend.noData')}>
+                      {n ? (
+                        formatTokens(n)
+                      ) : (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="sr-only">{t('spend.noData')}</span>
+                        </>
+                      )}
+                    </td>
+                  )
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+  return (
+    <>
+      {table(
+        t('spend.provider'),
+        breakdown.providers.flatMap(p => [
+          { key: p.name, label: agents.get(p.name) ?? p.name, value: p },
+          ...p.models.map(m => ({
+            key: `${p.name}/${m.name}`,
+            label: m.name || t('spend.unknownModel'),
+            value: m,
+            child: true,
+          })),
+        ]),
+      )}
+      {breakdown.profiles.length > 0 &&
+        table(
+          t('spend.profile'),
+          breakdown.profiles.map(p => ({ key: p.name, label: p.name, value: p })),
+        )}
+      {breakdown.total.tokens !== null && (
+        <p className="time-zone spend-estimate">
+          {t('spend.explain')}
+          {breakdown.total.unpricedTokens > 0 &&
+            ` ${t('spend.unpriced', { tokens: formatTokens(breakdown.total.unpricedTokens) })}`}
+        </p>
+      )}
+    </>
   )
 }

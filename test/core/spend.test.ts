@@ -562,3 +562,90 @@ describe('mergeSpendReports (#1003)', () => {
     ])
   })
 })
+
+describe('spend comparison', () => {
+  const range = { from: '2026-11-10', to: '2026-11-23', zone: 'UTC', lane: null }
+  test('prices each request before grouping, keeps unpriced tokens and models without counters distinct', () => {
+    const turn = (model: string, day: string, input_tokens: number, cached_input_tokens: number) => [
+      line({ type: 'turn_context', timestamp: day, payload: { model } }),
+      line({
+        type: 'event_msg',
+        timestamp: day,
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: { input_tokens, cached_input_tokens, output_tokens: 100 },
+          },
+        },
+      }),
+    ]
+    const spend = parseCodexSpend(
+      [
+        ...turn('gpt-6.3-astra', '2026-11-16', 300000, 200000),
+        ...turn('gpt-6.3-astra', '2026-11-17', 310000, 200000),
+        ...turn('new', '2026-11-23', 310200, 200050),
+        line({ type: 'turn_context', timestamp: '2026-11-23', payload: { model: 'silent' } }),
+      ],
+      range,
+    )
+    const report = aggregateSpend({
+      ...range,
+      sessions: [{ key: 'pane-1', lane: 'work', name: 'Проект 100%', agent: 'codex', spend }],
+    })
+    const p = report.breakdown?.providers.find(x => x.name === 'codex')
+    expect(p?.tokens).toBe(310300)
+    expect(p?.byWeek).toEqual({ '2026-11-10': 300100, '2026-11-17': 10200 })
+    expect(p?.models.map(m => [m.name, m.tokens])).toEqual([
+      ['gpt-6.3-astra', 310100],
+      ['new', 200],
+      ['silent', null],
+    ])
+    expect(p?.estimateUsd).toBeCloseTo((100000 * 16 + 200000 * 0.8 + 100 * 80 + 10000 * 8) / 1e6, 8)
+    expect(p?.unpricedTokens).toBe(200)
+    expect(report.breakdown?.providers.find(x => x.name === 'agy')?.tokens).toBeNull()
+    expect(isSpendReport(report)).toBe(true)
+    expect(isSpendReport({ ...report, breakdown: { ...report.breakdown, providers: [{ models: null }] } })).toBe(false)
+    expect(isSpendReport({ ...report, sessions: [{ ...report.sessions[0], usage: [null] }] })).toBe(false)
+  })
+
+  test('keeps the original profile and model under a moved card, once across devices', () => {
+    const spend = parseClaudeSpend(
+      [
+        line({
+          type: 'assistant',
+          timestamp: '2026-11-23',
+          message: {
+            model: 'claude-opus-5-5',
+            usage: {
+              input_tokens: 100,
+              output_tokens: 50,
+              cache_read_input_tokens: 200,
+              cache_creation_input_tokens: 80,
+              cache_creation: { ephemeral_1h_input_tokens: 30 },
+            },
+          },
+        }),
+      ],
+      range,
+    )
+    const report = aggregateSpend({
+      ...range,
+      sessions: [
+        { key: 'card', lane: 'atlas', name: 'card', agent: 'agy', spend: { total: spend.total, byDay: spend.byDay } },
+        { key: 'old', lane: 'other', name: 'old', agent: 'claude', profile: 'work', spend, card: 'card' },
+      ],
+    })
+    const merged = mergeSpendReports({
+      ...range,
+      parts: [
+        { id: 'master', title: 'Master', local: true, status: 'ok', report },
+        { id: 'node', title: 'Node', status: 'ok', report },
+      ],
+    })
+    expect(merged.breakdown?.profiles[0]).toMatchObject({ name: 'work', tokens: 430 })
+    expect(merged.breakdown?.total.tokens).toBe(860)
+    expect(merged.breakdown?.total.unpricedTokens).toBe(430)
+    expect(merged.breakdown?.total.estimateUsd).toBeCloseTo((400 + 1000 + 40 + 250 + 240) / 1e6, 8)
+    expect(merged.breakdown?.providers.find(p => p.name === 'claude')?.models[0]?.name).toBe('claude-opus-5-5')
+  })
+})

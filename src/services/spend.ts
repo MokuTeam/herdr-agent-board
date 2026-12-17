@@ -1,5 +1,5 @@
 // On-demand token spend service (#636): single-session spend for card detail and cross-lane
-// aggregation across Claude, Codex, and pi transcripts. Nothing runs until asked.
+// aggregation across Claude, agy, Codex, and pi. Nothing runs until asked.
 import { open, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -7,9 +7,11 @@ import { listArchive } from '../adapters/archive-store.ts'
 import { allCards } from '../adapters/cards.ts'
 import { cwdOf } from '../adapters/claude-home.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
+import { openDb } from '../adapters/db.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { readTranscriptSpend } from '../adapters/spend-reader.ts'
+import { listEntries } from '../adapters/time-store.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { type ChainLink, type ChainLinkView, chainOf, earlierLinks } from '../core/card-chain.ts'
 import { categoryFor } from '../core/categories.ts'
@@ -25,6 +27,7 @@ import {
   aggregateSpend,
   type CardSpend,
   type DeviceSpendPart,
+  type HourlySpend,
   isSpendReport,
   localZone,
   mergeSpendReports,
@@ -33,13 +36,14 @@ import {
   type SpendReport,
   sumSpends,
 } from '../core/spend.ts'
-import { timeConfig } from '../core/time.ts'
+import { secondsOf, timeConfig, zoneOf } from '../core/time.ts'
 import type { Card, Config, Item } from '../core/types.ts'
 import type { Deps } from './deps.ts'
 import type { NodeLinks } from './nodes/links.ts'
 
 const DAY_MS = 86_400_000
 const READ_CONCURRENCY = 8
+export type SpendDeps = Pick<Deps, 'codex' | 'profiles' | 'homes'> & Partial<Pick<Deps, 'agy'>>
 
 /** Time zone used to bucket spend into local days: configured time zone, else the computer's own. */
 export function spendZone(cfg: Pick<Config, 'time'>): string {
@@ -51,23 +55,24 @@ export function spendZone(cfg: Pick<Config, 'time'>): string {
  * to other ids (#1118), the sum over its chain (#1119), with what that covers. Null for no spend.
  */
 export async function sessionSpend(
-  deps: Pick<Deps, 'cfg' | 'codex' | 'profiles' | 'homes'>,
+  deps: SpendDeps & Pick<Deps, 'cfg'>,
   item: Item,
   opts: { zone?: string } = {},
 ): Promise<CardSpend | null> {
   const zone = opts.zone ?? spendZone(deps.cfg)
   if (item.chain && item.chain.length >= 2) return chainSpend(deps, item, item.chain, zone)
-  if (isAgyItem(item)) return null
   const own = await ownSpend(deps, item, zone)
   return own && own.total.total > 0 ? own : null
 }
 
-/** The item's own session's spend, as its transcript says (none for agy, which has no spend yet). */
-async function ownSpend(deps: Pick<Deps, 'codex'>, item: Item, zone: string): Promise<SessionSpend | null> {
-  if (isAgyItem(item)) return null
+/** The item's own session's spend, as its transcript or conversation says. */
+async function ownSpend(deps: SpendDeps, item: Item, zone: string): Promise<SessionSpend | null> {
   let agent: SpendAgent
   let path: string | null = null
-  if (isCodexItem(item)) {
+  if (isAgyItem(item)) {
+    agent = 'agy'
+    path = deps.agy?.conversationDbPath(item.session) ?? null
+  } else if (isCodexItem(item)) {
     agent = 'codex'
     path = deps.codex.transcriptPath(item.session)
   } else if (isPiItem(item)) {
@@ -86,16 +91,16 @@ async function ownSpend(deps: Pick<Deps, 'codex'>, item: Item, zone: string): Pr
 }
 
 /**
- * The sum over a card's chain: its own session as sessionSpend reads it, each earlier Claude Code
- * session from its file in its own profile (a fork from where it forked, as its link's card says).
+ * The sum over a card's chain: its own session and each earlier agy or Claude Code session
+ * from its own file (a fork from where it forked, as its link's card says).
  * An earlier session is counted here only when it is this card's past by the rule the report goes
  * by (core/card-chain.ts earlierLinks): one with a card of its own again, or one another card has,
- * is counted there. An agy session is not counted (#1152). `chain` says which went where. A session
+ * is counted there. `chain` says which went where. A session
  * the chain names twice counts once. A history the board rendered into a new Claude Code file holds
  * zero usage, which the parser skips: it is not counted twice.
  */
 async function chainSpend(
-  deps: Pick<Deps, 'codex' | 'profiles' | 'homes'>,
+  deps: SpendDeps,
   item: Item,
   view: readonly ChainLinkView[],
   zone: string,
@@ -107,13 +112,14 @@ async function chainSpend(
   const links: readonly (ChainLinkView & Pick<ChainLink, 'card'>)[] = chainOf(cards.get(item.key)) ?? view
   const past = earlierLinks(cards)
   const parts: SessionSpend[] = []
-  let agy = isAgyItem(item) ? 1 : 0
+  let agy = 0
   let elsewhere = 0
   // Not read: a file not there (Claude Code removes old ones), or a session of another agent.
   let missing = 0
   const own = await ownSpend(deps, item, zone)
-  if (own) parts.push(own)
-  else if (!agy) missing++
+  if (isAgyItem(item) && !own?.total.total) agy++
+  else if (own) parts.push(own)
+  else missing++
   const seen = new Set([item.session ?? item.key])
   for (const link of links) {
     if (seen.has(link.session)) continue
@@ -126,21 +132,19 @@ async function chainSpend(
       elsewhere++
       continue
     }
-    if (link.provider === AGY_AGENT) {
-      agy++
-      continue
-    }
-    if (link.provider !== CLAUDE_AGENT) {
+    if (link.provider !== CLAUDE_AGENT && link.provider !== AGY_AGENT) {
       missing++
       continue
     }
-    const file = claudeFile(deps, link, item.cwd)
+    const file =
+      link.provider === AGY_AGENT ? deps.agy?.conversationDbPath(link.session) : claudeFile(deps, link, item.cwd)
     const forkAt = link.card?.forkAt
     const minAt = typeof forkAt === 'number' && forkAt > 0 ? forkAt : undefined
     const read = file
-      ? await readTranscriptSpend(file, 'claude', { zone, ...(minAt !== undefined && { minAt }) })
+      ? await readTranscriptSpend(file, link.provider, { zone, ...(minAt !== undefined && { minAt }) })
       : null
-    if (read) parts.push(read.spend)
+    if (link.provider === AGY_AGENT && !read?.spend.total.total) agy++
+    else if (read) parts.push(read.spend)
     else missing++
   }
   const spend = sumSpends(parts)
@@ -184,7 +188,7 @@ function claudeFile(
 
 export interface CollectSpendOptions {
   cfg: Config
-  deps: Pick<Deps, 'profiles' | 'homes' | 'codex'>
+  deps: SpendDeps
   /** Active and sleeping board items when called from the server; optional for CLI. */
   items?: readonly Item[]
   from: string
@@ -204,6 +208,7 @@ interface Candidate {
   lane: string
   agent: SpendAgent
   path: string
+  profile?: string
   minAt?: number
   movedTo?: string
   /** The card it is an earlier session of (#1119). */
@@ -282,7 +287,7 @@ async function mapConcurrent<T, R>(items: readonly T[], limit: number, fn: (item
 }
 
 /**
- * Scan active and past Claude, Codex, and pi transcripts modified within the range and aggregate
+ * Scan active and past transcripts and board-owned agy conversations and aggregate
  * their token spend by session, lane, and local day.
  */
 export async function collectSpend(opts: CollectSpendOptions): Promise<SpendReport> {
@@ -312,12 +317,18 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
   // that card's row, with its name and lane (#1119). No card with a chain: none.
   const earlier = earlierLinks(cards)
   const itemsByKey = new Map(items.map(item => [item.key, item]))
+  const profiles = deps.profiles()
+  const dirs = profileDirs(profiles)
+  const profileOf = (path: string) =>
+    profiles.list.find(p => normDir(path).startsWith(`${normDir(join(p.dir, 'projects'))}/`))?.id
 
   for (const item of items) {
-    if (isAgyItem(item)) continue
     let agent: SpendAgent | null = null
     let path: string | null = null
-    if (isCodexItem(item)) {
+    if (isAgyItem(item)) {
+      agent = 'agy'
+      path = deps.agy?.conversationDbPath(item.session) ?? null
+    } else if (isCodexItem(item)) {
       agent = 'codex'
       path = deps.codex.transcriptPath(item.session)
     } else if (isPiItem(item)) {
@@ -330,12 +341,14 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     if (!agent || !path) continue
     const card = cards.get(item.key) ?? (item.session ? cards.get(item.session) : undefined)
     const movedTo = opts.includeMoved && agent === 'claude' ? movedTargetOf(card, item.movedTo) : undefined
+    const profile = agent === 'claude' ? item.profile || card?.profile || profileOf(path) : undefined
     addCandidate({
       key: item.key,
       name: item.name,
       lane: item.category || 'other',
       agent,
       path,
+      ...(profile && { profile }),
       ...(item.fork?.at && item.fork.at > 0 && { minAt: item.fork.at }),
       ...(movedTo && { movedTo }),
     })
@@ -352,7 +365,39 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     if (rec.key) archivedByNorm.set(normDir(rec.key), rec)
   }
 
-  const dirs = profileDirs(deps.profiles())
+  // The CLI has no live items. Only open conversations known to a card, its chain or the archive.
+  if (deps.agy && (cards.size || archived.length)) {
+    const root = join(deps.agy.root, 'conversations')
+    for (const file of await safeDir(root)) {
+      if (!file.isFile() || !file.name.endsWith('.db')) continue
+      const key = file.name.slice(0, -3)
+      if (seenIds.has(key)) continue
+      const past = earlier.get(key)
+      const card = past?.card ?? cards.get(key)
+      const arch = archivedBySession.get(key)
+      if (!card && arch?.agent !== AGY_AGENT) continue
+      const path = deps.agy.conversationDbPath(key)
+      if (!path) continue
+      const main = await stat(path).catch(() => null)
+      if (
+        !main ||
+        (main.mtimeMs < cutoffMs && ((await stat(`${path}-wal`).catch(() => null))?.mtimeMs ?? 0) < cutoffMs)
+      )
+        continue
+      const head = past && itemsByKey.get(past.key)
+      const minAt = past ? past.link.card?.forkAt : card?.forkAt
+      addCandidate({
+        key,
+        path,
+        agent: 'agy',
+        name: head?.name || card?.name || arch?.name || '',
+        lane: head?.category || card?.category || arch?.category || 'other',
+        ...(minAt && { minAt }),
+        ...(past && { card: past.key }),
+      })
+    }
+  }
+
   const live = deps.homes.liveSessions(dirs)
 
   // Claude projects: <profileDir>/projects/<encoded>/<sessionId>.jsonl
@@ -383,12 +428,15 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
         const forkAt = past ? past.link.card?.forkAt : card?.forkAt
         const minAt = typeof forkAt === 'number' && forkAt > 0 ? forkAt : undefined
         const movedTo = opts.includeMoved ? movedTargetOf(card, undefined, st.mtimeMs) : undefined
+        const profile =
+          (past ? past.link.profile || past.link.card?.profile : card?.profile) || arch?.profile || profileOf(full)
         addCandidate({
           key: sessionId,
           name,
           lane: sessionLane,
           agent: 'claude',
           path: full,
+          ...(profile && { profile }),
           ...(minAt !== undefined && { minAt }),
           ...(movedTo && { movedTo }),
           ...(past && { card: past.key }),
@@ -477,28 +525,76 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
         zone,
         ...(c.minAt !== undefined && { minAt: c.minAt }),
       })
-      if (!read || read.spend.total.total <= 0) return null
+      if (!read || (!read.spend.total.total && !read.spend.missingModels?.length)) return null
       const fallbackName = c.agent === 'pi' ? piSessionId(c.path).slice(0, 8) || c.key : c.key.slice(0, 8)
       const name = c.name || read.title || fallbackName
+      const profile = c.profile || read.profile
       return {
         key: c.key,
         name,
         lane: c.lane,
         agent: c.agent,
         spend: read.spend,
+        ...(profile && { profile }),
         ...(c.movedTo && { movedTo: c.movedTo }),
         ...(c.card && { card: c.card }),
       }
     },
   )
 
-  return aggregateSpend({
+  const report = aggregateSpend({
     from,
     to,
     zone,
     lane,
     sessions: readSessions.filter((s): s is AggregateSessionInput => s !== null),
   })
+  return opts.includeMoved ? report : withHours(report, cfg)
+}
+
+/** Match board time once, on the reporting board, after device deduplication. Use the same
+ * unrounded seconds and excluded tags as board time. Never divide a partial price by a full day. */
+function withHours(report: SpendReport, cfg: Config): SpendReport {
+  const conf = timeConfig(cfg.time)
+  if (!conf || conf.problems.length || !report.sessions.length) return report
+  const costs = new Map<string, number | null>()
+  for (const s of report.sessions) {
+    if (!s.usage) return report
+    for (const u of s.usage) {
+      const key = u.day + s.lane
+      const prev = costs.get(key)
+      costs.set(key, prev === null || u.estimateUsd === null ? null : (prev ?? 0) + u.estimateUsd)
+    }
+  }
+  const matched = new Map<string, HourlySpend>()
+  for (const m of report.missingModels ?? []) costs.delete(m.day + m.lane)
+  try {
+    const db = openDb({ create: false })
+    if (!db) return report
+    try {
+      for (const e of listEntries(db, { from: report.from, to: report.to })) {
+        if (zoneOf(conf, e.client) !== report.zone || e.tags.some(tag => conf.excludeTags.includes(tag))) continue
+        const key = e.date + e.client
+        const usd = costs.get(key)
+        const seconds = secondsOf(e)
+        if (usd == null || seconds <= 0) continue
+        const sum = (matched.get(key)?.seconds ?? 0) + seconds
+        matched.set(key, {
+          lane: e.client,
+          day: e.date,
+          seconds: sum,
+          estimateUsd: usd,
+          estimateUsdPerHour: (usd * 3600) / sum,
+        })
+      }
+    } finally {
+      db.close()
+    }
+  } catch {
+    // A missing or unreadable time store must not prevent a token report.
+    return report
+  }
+  return matched.size ? { ...report, hourly: [...matched.values()] } : report
 }
 
 export interface SpendNodesSource {
@@ -613,7 +709,7 @@ export async function collectBoardSpend(opts: CollectBoardSpendOptions): Promise
   }
   if (!sawLocal) parts.unshift(localPart)
 
-  return mergeSpendReports({
+  const report = mergeSpendReports({
     from: opts.from,
     to: opts.to,
     zone,
@@ -621,4 +717,5 @@ export async function collectBoardSpend(opts: CollectBoardSpendOptions): Promise
     parts,
     masterId: conf.id,
   })
+  return parts.every(p => p.status === 'ok') ? withHours(report, opts.cfg) : report
 }

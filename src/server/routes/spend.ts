@@ -2,8 +2,7 @@
 import { t } from '../../core/lang.ts'
 import { addDays, dateIn, isDate, knownZone, MAX_SPEND_DAYS, spanLength } from '../../core/spend.ts'
 import type { Config, Item } from '../../core/types.ts'
-import type { Deps } from '../../services/deps.ts'
-import { collectBoardSpend, type SpendNodesSource, spendZone } from '../../services/spend.ts'
+import { collectBoardSpend, type SpendDeps, type SpendNodesSource, spendZone } from '../../services/spend.ts'
 import { json, type Route } from '../http.ts'
 
 export function spendRoutes({
@@ -13,7 +12,7 @@ export function spendRoutes({
   nodes,
 }: {
   cfg: Config
-  deps: Pick<Deps, 'profiles' | 'homes' | 'codex'>
+  deps: SpendDeps
   items: () => Item[]
   nodes?: () => SpendNodesSource | null
 }): Route[] {

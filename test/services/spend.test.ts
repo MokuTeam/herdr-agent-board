@@ -115,7 +115,7 @@ describe('spend service', () => {
         JSON.stringify({
           timestamp: '2026-11-23T12:00:00Z',
           type: 'session_meta',
-          payload: { id: codexId, cwd: atlasDir },
+          payload: { id: codexId, cwd: atlasDir, account_scoped: true, creator_account_id: 'private-id' },
         }),
         JSON.stringify({
           timestamp: '2026-11-23T12:01:00Z',
@@ -144,6 +144,7 @@ describe('spend service', () => {
           timestamp: '2026-11-23T13:01:00Z',
           message: {
             role: 'assistant',
+            model: 'claude-sonnet-5-5',
             content: [{ type: 'text', text: 'ok' }],
             usage: { input: 20, output: 10, cacheRead: 100, cacheWrite: 0 },
           },
@@ -183,6 +184,14 @@ describe('spend service', () => {
     expect(report.sessions.find(s => s.key === fId)?.counts.total).toBe(70)
     expect(report.sessions.find(s => s.key === codexId)?.name).toBe('cleo-codex')
     expect(report.sessions.find(s => s.key === piFile)?.name).toBe('atlas-pi')
+    expect(report.breakdown?.providers.find(p => p.name === 'pi')?.models[0]).toMatchObject({
+      name: 'claude-sonnet-5-5',
+      tokens: 130,
+      byDay: { '2026-11-23': 130 },
+      estimateUsd: 0.00015,
+    })
+    expect(report.breakdown?.profiles.some(p => /^Codex · [a-f0-9]{10}$/.test(p.name) && p.tokens === 430)).toBe(true)
+    expect(JSON.stringify(report)).not.toContain('private-id')
   })
 
   test('sessionSpend returns null for agy items, transcript-less panes, and setups without Codex/pi dirs', async () => {

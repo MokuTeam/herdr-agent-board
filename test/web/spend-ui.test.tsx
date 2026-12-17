@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { missingKeys, translator } from '../../src/core/i18n/translator.ts'
-import type { SpendReport } from '../../src/core/spend.ts'
+import { type SpendReport, spendBreakdown } from '../../src/core/spend.ts'
 import { isSessionDetail } from '../../web/src/api/client.ts'
 import { Card } from '../../web/src/components/Card.tsx'
 import { NavRail } from '../../web/src/components/NavRail.tsx'
@@ -240,6 +240,20 @@ describe('Spend UI and detail', () => {
       ],
     }
 
+    const first = sampleReport.sessions[0]
+    if (!first) throw new Error('test setup')
+    first.usage = [
+      {
+        agent: 'claude',
+        model: 'claude-opus-5-5',
+        profile: 'work',
+        day: '2026-11-23',
+        counts: first.counts,
+        estimateUsd: 2,
+      },
+    ]
+    sampleReport.breakdown = spendBreakdown(sampleReport.sessions, sampleReport.from, sampleReport.to)
+    sampleReport.hourly = [{ lane: 'atlas', day: '2026-11-23', seconds: 1800, estimateUsd: 2, estimateUsdPerHour: 4 }]
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       fetched.push(String(input))
       return new Response(JSON.stringify(sampleReport), {
@@ -308,6 +322,16 @@ describe('Spend UI and detail', () => {
     expect(text).toContain('Atlas')
     expect(text).toContain('Personal')
     expect(text).toContain('anna-api')
+    expect(text).toContain('AntigravityNo data')
+    expect(text).toContain('claude-opus-5-5')
+    expect(text).toContain('work')
+    expect(text).toContain('API estimate $2.00')
+    expect(text).toContain('$4.00/h')
+    const weeks = host.querySelector<HTMLButtonElement>('[data-id="weeks"]')
+    await act(async () => {
+      weeks?.click()
+    })
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-13&to=2026-11-23')
   })
 
   test('SpendPanel clears prior error immediately when reloading starts', async () => {

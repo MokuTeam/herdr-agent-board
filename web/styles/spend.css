@@ -212,3 +212,23 @@
   color: var(--label-2);
   font-size: 11.5px;
 }
+
+/* Keep the model visible as the dates scroll under it on narrow sheets. */
+.spend-comparison th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 9em;
+}
+
+.spend-comparison .spend-model th {
+  padding-left: 1.4em;
+  font-weight: 400;
+  font-size: 0.94em;
+}
+
+.spend-comparison .spend-model,
+.spend-estimate { color: var(--label-2); }
+.spend-body .spend-estimate { margin: -8px 2px 18px; }

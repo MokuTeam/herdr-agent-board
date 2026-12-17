@@ -99,11 +99,9 @@ describe('board spend CLI', () => {
 
     const yesterdayJson = await run(['--day', 'yesterday', '--json'])
     expect(yesterdayJson.code).toBe(0)
-    const parsed = JSON.parse(yesterdayJson.out) as {
-      from: string
-      total: { total: number }
-      lanes: { lane: string }[]
-    }
+    const parsed = JSON.parse(yesterdayJson.out) as SpendReport
+    expect(parsed.breakdown?.profiles[0]).toMatchObject({ name: 'default', tokens: 350 })
+    expect(parsed.breakdown?.providers[0]?.models[0]).toMatchObject({ name: 'claude-sonnet-4-6', estimateUsd: 0.00165 })
     expect(parsed.from).toBe('2026-11-22')
     expect(parsed.total.total).toBe(350)
     expect(parsed.lanes.map(l => l.lane)).toEqual(['personal'])
