@@ -179,10 +179,9 @@ export async function paneInfo(pane: string, timeoutMs?: number) {
 }
 
 /**
- * On Windows (#888), closes a newly opened spawn tab (or pane) when startup failed before any agent
- * ever came up in it: captures the last 10 non-empty screen lines for error diagnostics first, then
- * closes only if no agent, matching terminal_id, idle foreground, and nothingUnder in the process
- * table. Returns the captured screen tail (or empty string if blank), or null when left open.
+ * Closes a new tab (or pane) on a Codex trust error or if Windows startup failed before any
+ * agent came up (#888). Checks the agent, terminal id, foreground and, when supplied, the
+ * process table. Returns the last 10 non-empty screen lines, or null when left open.
  */
 async function cleanupEmptySpawnTab(
   created: {
@@ -661,7 +660,10 @@ export async function spawnAgent(
     if (compactTokens !== null) own[COMPACT_WINDOW_ENV] = String(compactTokens)
     // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
     const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
-    if (isCodex && o.trust) own.CODEX_HOME = codexHome || vars?.CODEX_HOME || env.CODEX_HOME || join(home, '.codex')
+    if (isCodex && o.trust) {
+      const configured = codexHome || vars?.CODEX_HOME || env.CODEX_HOME
+      if (configured) own.CODEX_HOME = configured
+    }
     const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
     try {
       opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
@@ -690,9 +692,15 @@ export async function spawnAgent(
     // there, and the record of an earlier pane of this id (herdr started over) is not this one's.
     if (configDir !== null && profile) recordProfilePane(pane, profile.id, opened.terminal)
     else forgetProfilePane(pane)
-    if (isCodex && o.trust && own.CODEX_HOME) {
-      const { trustCodexProject } = await import('../../adapters/mcp-register.ts')
-      await trustCodexProject(cwd, own.CODEX_HOME)
+    if (isCodex && o.trust) {
+      try {
+        const { trustCodexProject } = await import('../../adapters/mcp-register.ts')
+        await trustCodexProject(cwd, tabEnv?.CODEX_HOME || join(home, '.codex'))
+      } catch (err) {
+        // No pane run yet. Check the terminal and foreground before closing the new shell.
+        await cleanupEmptySpawnTab(createdTab, null, winPlatform).catch(() => null)
+        throw err
+      }
     }
   }
   // The profile it is meant to be in, for the board to check against the one its hooks report: a

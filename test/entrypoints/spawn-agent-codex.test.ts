@@ -397,6 +397,7 @@ test('Codex accepts effort on the default model and trusts only the named folder
   ]
   const r = await runSpawn(box, args, { CODEX_HOME: home })
   assert.equal(r.code, 0, r.stderr)
+  expect(box.calls()[0]).toContain(`CODEX_HOME=${home}`)
   expect(callList(box)[1]).toBe(
     'pane run wA:p9 codex --no-daemon -c model_reasoning_effort=high -a never -s danger-full-access',
   )
@@ -441,13 +442,32 @@ test('Codex --trust refuses an existing pane and leaves trust alone if a new tab
   expect(existsSync(`${file}.bak-agent-board`)).toBe(false)
 })
 
-test('a malformed Codex config stops --trust after opening the tab but before running Codex (#1309)', async () => {
+test('Codex --trust uses ~/.codex without requiring herdr --env by default (#1309)', async () => {
   const { box, dir } = await codexBox()
+  const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex', '--trust'])
+  assert.equal(r.code, 0, r.stderr)
+  expect(callList(box)[0]).toBe(`tab create --workspace wA --cwd ${dir} --label Helper --no-focus`)
+  expect(readFileSync(join(box.env.HOME as string, '.codex/config.toml'), 'utf8')).toContain('trust_level = "trusted"')
+})
+
+test('a malformed Codex config closes the new idle tab before running Codex (#1309)', async () => {
+  const pane = { pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', terminal_id: 'term-9', agent: null }
+  const { box, dir } = await codexBox(
+    {},
+    {
+      ...STATE,
+      'pane get': { result: { pane } },
+      'pane process-info': { result: { process_info: { shell_pid: 4000, foreground_processes: [{ pid: 4000 }] } } },
+      'pane list': { result: { panes: [pane] } },
+      'tab close': { result: null },
+    },
+  )
   const file = join(box.env.HOME as string, '.codex/config.toml')
   writeFileSync(file, '[broken')
   const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex', '--trust'])
   expect(r.code).toBe(1)
-  expect(box.calls().map(args => args.slice(0, 2))).toEqual([['tab', 'create']])
+  expect(callList(box)).toContain('tab close wA:t9')
+  expect(box.calls().some(args => args[1] === 'run')).toBe(false)
   expect(readFileSync(file, 'utf8')).toBe('[broken')
 })
 

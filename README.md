@@ -287,12 +287,13 @@ at unknown paths are preserved because ownership cannot be proved; review those 
 when moving an installation. Unrelated hooks and shell wrappers are never replaced just because
 their text mentions the board's script.
 
-Enable hooks if disabled (`codex features enable hooks`). On Codex 0.178.x the installer records the board's hooks
-and herdr's session hook in `config.toml` under `hooks.state`. With board MCP enabled it sets
+Enable hooks if disabled (`codex features enable hooks`). The installer checks the version of
+`launch.codex` (default `codex`). On Codex 0.178.x it records the board's hooks and herdr's session
+hook in `config.toml` under `hooks.state`. On other or unknown versions, review the installed hooks
+in `/hooks`. With board MCP enabled, the installer registers the server on all versions and sets
 `approval_mode = "approve"` for the board's tools, keeping explicit per-tool policies. Other
 hooks and servers keep their own review settings. A dedicated home's config link shares these
-entries with the global home. On other or unknown versions, `--codex` leaves `config.toml` alone.
-Review the installed hooks in `/hooks` and use `install.ts --mcp` if you need to register the board's MCP server.
+entries with the global home.
 In a pane herdr
 reports as this Codex session, SessionStart supplies the card brief; UserPromptSubmit clears a
 question the user answered and a pinned column, and reminds the agent when its card says it waits.

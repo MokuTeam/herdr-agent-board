@@ -141,18 +141,35 @@ test('--codex trusts only installed handlers and board tools, preserving explici
   expect(readFileSync(config, 'utf8')).toBe(after)
 })
 
-test('untested Codex versions leave config.toml untouched and ask for review (#1309)', async () => {
-  const box = await sandbox()
-  const config = join(box.dir, 'config.toml')
+test('untested Codex versions keep hook state and still register and approve board tools (#1309)', async () => {
   const before = '[hooks.state.mine]\ntrusted_hash = "own"\n'
-  writeFileSync(config, before)
   for (const version of ['0.179.0', '0.180.1', '0.178.0-alpha.1']) {
+    const box = await sandbox()
+    const config = join(box.dir, 'config.toml')
+    writeFileSync(config, before)
     const r = await install(box, ['--codex'], { CODEX_HOME: box.dir, ...codexVersion(box, version) })
     expect(r.code, r.stderr).toBe(0)
     expect(r.stdout).toContain('review hooks in /hooks')
-    expect(readFileSync(config, 'utf8')).toBe(before)
-    expect(existsSync(`${config}.bak-agent-board`)).toBe(false)
+    const parsed = Bun.TOML.parse(readFileSync(config, 'utf8')) as Record<string, unknown>
+    expect(parsed.hooks).toEqual({ state: { mine: { trusted_hash: 'own' } } })
+    expect(parsed.mcp_servers).toMatchObject({
+      'agent-board': { url: expect.stringMatching(/^http:.*\/mcp$/), tools: { spawn: { approval_mode: 'approve' } } },
+    })
+    expect(readFileSync(`${config}.bak-agent-board`, 'utf8')).toBe(before)
   }
+})
+
+test('hook trust checks launch.codex with its arguments even when PATH has a different version (#1309)', async () => {
+  const box = await sandbox()
+  const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  mkdirSync(dirname(config), { recursive: true })
+  const wrapper = join(box.dir, 'my codex.ts')
+  writeFileSync(wrapper, "if (process.argv.slice(2).join(' ') === 'cli --version') console.log('codex-cli 0.178.1')")
+  writeFileSync(config, JSON.stringify({ launch: { codex: ['bun', wrapper, 'cli'] } }))
+  const r = await install(box, ['--codex'], { CODEX_HOME: box.dir, ...codexVersion(box, '0.179.0') })
+  expect(r.code, r.stderr).toBe(0)
+  expect(r.stdout).not.toContain('version unknown')
+  expect(readFileSync(join(box.dir, 'config.toml'), 'utf8').match(/trusted_hash/g)).toHaveLength(3)
 })
 
 test('an unexpected herdr hook is reported and spawn remains approved on Codex 0.178.x (#1309)', async () => {
