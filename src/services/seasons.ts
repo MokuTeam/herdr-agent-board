@@ -16,6 +16,13 @@ import {
 type Fetch = (url: URL, options: RequestInit) => Promise<Response>
 const DAY = 86_400_000
 const MAX_CACHE = 128
+/** Rain and drizzle turn to snow at or below this wet-bulb temperature (°C). Chosen from 2594 METAR
+ * reports at 51 airports in 34 countries (#1325): the share of right answers peaks here, 3.6 points
+ * above today's. Warmer than this rain is the better guess even when some flakes fall: at +1 °C the
+ * board would be wrong more often than it is now. */
+export const SNOW_WET_BULB_MAX = -0.2
+/** Freezing drizzle and freezing rain: liquid that freezes on the ground, whatever the wet-bulb says. */
+const FREEZING = new Set([56, 57, 66, 67])
 
 function cities(raw: unknown): Place[] {
   if (!isRecord(raw)) throw new Error('Invalid city list')
@@ -42,6 +49,7 @@ export function currentWeather(raw: unknown): Weather {
   const current = isRecord(raw) ? raw.current : null
   if (!isRecord(current)) throw new Error('Missing weather')
   const { weather_code: code, temperature_2m: temp, precipitation, snowfall, is_day: day, interval } = current
+  const wetBulb = current.wet_bulb_temperature_2m
   if (
     typeof code !== 'number' ||
     !Number.isInteger(code) ||
@@ -58,8 +66,17 @@ export function currentWeather(raw: unknown): Weather {
     (day !== 0 && day !== 1)
   )
     throw new Error('Invalid weather')
-  const snow = snowfall > 0 || (code >= 71 && code <= 77) || code === 85 || code === 86
   const rain = precipitation > 0 || (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95
+  // Rain or drizzle that falls through air this cold is snow. A thunderstorm and freezing rain keep their
+  // meaning, and a missing or bad wet-bulb value changes nothing: the sky is what it was before (#1325).
+  const wet =
+    rain &&
+    code < 95 &&
+    !FREEZING.has(code) &&
+    typeof wetBulb === 'number' &&
+    Number.isFinite(wetBulb) &&
+    wetBulb <= SNOW_WET_BULB_MAX
+  const snow = snowfall > 0 || (code >= 71 && code <= 77) || code === 85 || code === 86 || wet
   const rate =
     (Math.max(precipitation, snowfall) * 3600) / (typeof interval === 'number' && interval > 0 ? interval : 900)
   const intensity = snow || rain ? Math.min(1, 0.22 + Math.sqrt(rate / (snow ? 4 : 10))) : 0
@@ -151,7 +168,7 @@ export function seasonService(request: Fetch = fetch, now: () => number = Date.n
       url.searchParams.set('longitude', String(point.lon))
       url.searchParams.set(
         'current',
-        'temperature_2m,precipitation,snowfall,snow_depth,weather_code,is_day,wind_speed_10m,wind_direction_10m',
+        'temperature_2m,wet_bulb_temperature_2m,precipitation,snowfall,snow_depth,weather_code,is_day,wind_speed_10m,wind_direction_10m',
       )
       return read(url, WEATHER_MS, raw => ({ weather: currentWeather(raw) }))
     }
