@@ -1,4 +1,4 @@
-// Only Codex's hooks.json and its backup. Configuration, trust and herdr's hooks stay theirs.
+// Codex's hooks.json and its backup. The installer records trust after herdr has added its hook.
 import { constants, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { labelHerdrHook, planCodexHooks } from '../core/codex-hooks.ts'
@@ -41,7 +41,7 @@ export function installCodexHooks(plan: ReturnType<typeof codexHooksPlan>): void
 }
 
 /** herdr's Codex hook in `dir`'s hooks.json named `label` in /hooks; false when it was already, or is not there. */
-export function labelHerdrHookIn(dir: string, label: string): boolean {
+export function labelHerdrHookIn(dir: string, label: string, command: string): boolean {
   const file = join(dir, 'hooks.json')
   let settings: unknown
   try {
@@ -49,7 +49,7 @@ export function labelHerdrHookIn(dir: string, label: string): boolean {
   } catch {
     return false
   }
-  const next = labelHerdrHook(settings, label)
+  const next = labelHerdrHook(settings, label, command)
   if (!next) return false
   writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`)
   return true

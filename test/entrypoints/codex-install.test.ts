@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { codexHookHashes, planCodexHooks } from '../../src/core/codex-hooks.ts'
+import { HTTP_TOOLS } from '../../src/entrypoints/mcp-http.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 async function install(box: Sandbox, args = ['--codex'], extra = {}) {
@@ -34,7 +36,7 @@ test('--codex installs only Codex hooks and commands, preserving herdr and the o
     const result = await install(box, ['--codex'], { CODEX_HOME: dir })
     expect(result.code).toBe(0)
     expect(result.stderr).toBe('')
-    expect(result.stdout).toContain('review and trust these hooks in /hooks')
+    expect(result.stdout).not.toContain('review and trust')
     const text = readFileSync(file, 'utf8')
     expect(text).toContain('herdr-state')
     expect(text.match(/codex-hook\.ts/g)).toHaveLength(3)
@@ -53,6 +55,96 @@ test('--codex installs only Codex hooks and commands, preserving herdr and the o
     ['integration', 'install', 'codex'],
     ['integration', 'install', 'codex'],
   ])
+})
+
+test('Codex 0.178 trusted hashes match all four recorded on server-2 (#1309)', () => {
+  const file = '/home/agent-board/.codex/hooks.json'
+  const script = '/home/agent-board/agent-board/src/entrypoints/codex-hook.ts'
+  const command = "bash '/home/agent-board/.codex/herdr-agent-state.sh' session"
+  const settings = planCodexHooks({}, script)
+  const hooks = settings.hooks as Record<string, unknown[]>
+  hooks.SessionStart?.push({ hooks: [{ type: 'command', command, timeout: 10 }] })
+  expect(Object.fromEntries(codexHookHashes(settings, file, script, command))).toEqual({
+    [`${file}:session_start:0:0`]: 'sha256:4705ac8e72a02beb20d6cd01470690cb92420fb555390bef4c0cef73228607cc',
+    [`${file}:session_start:1:0`]: 'sha256:463973674ced86b1f0f2baaff87a809aaeab858d3655a61fc196121d8f4ae4bc',
+    [`${file}:user_prompt_submit:0:0`]: 'sha256:8680943a4b3efa0e22743d5d870899c353d0cb295d669bea68110d89c43a71a7',
+    [`${file}:stop:0:0`]: 'sha256:1032a8d6d4b09e974bf36594676319506859461faa23249f18bc400effb36f80',
+  })
+})
+
+test('--codex trusts only installed handlers and board tools, preserving explicit owner policies (#1309)', async () => {
+  const box = await sandbox()
+  box.state({ 'integration install codex': { text: 'installed' } })
+  const dir = join(realpathSync(box.dir), 'Codex дом 100%')
+  mkdirSync(dir)
+  const file = join(dir, 'hooks.json')
+  const command = `bash '${join(dir, 'herdr-agent-state.sh')}' session`
+  const herdr = { command, type: 'command', timeout: 10 }
+  const foreign = [
+    { ...herdr, command: `echo ${command}` },
+    { ...herdr, command: `${command} && other` },
+    { ...herdr, commandWindows: 'other' },
+    { ...herdr, command: "bash '/other/herdr-agent-state.sh' session" },
+  ]
+  writeFileSync(file, JSON.stringify({ hooks: { SessionStart: [{ hooks: [...foreign, herdr] }] } }))
+  const config = join(dir, 'config.toml')
+  const before = [
+    '# keep this',
+    '[hooks.state.mine]',
+    'trusted_hash = "own"',
+    '[mcp_servers.other.tools.card]',
+    'approval_mode = "prompt"',
+    '[mcp_servers.agent-board.tools.spawn]',
+    'approval_mode = "prompt"',
+    '[mcp_servers.agent-board.tools.card]',
+    'enabled = true',
+    '',
+  ].join('\n')
+  writeFileSync(config, before)
+  const run = () => install(box, ['--codex'], { CODEX_HOME: dir })
+  const result = await run()
+  expect(result.code, result.stderr).toBe(0)
+  const after = readFileSync(config, 'utf8')
+  const parsed = Bun.TOML.parse(after) as {
+    hooks: { state: Record<string, { trusted_hash: string }> }
+    mcp_servers: Record<string, { tools: Record<string, { approval_mode: string }> }>
+  }
+  expect(Object.keys(parsed.hooks.state).sort()).toEqual(
+    [
+      'mine',
+      `${file}:session_start:0:4`,
+      `${file}:session_start:1:0`,
+      `${file}:user_prompt_submit:0:0`,
+      `${file}:stop:0:0`,
+    ].sort(),
+  )
+  expect(parsed.hooks.state.mine?.trusted_hash).toBe('own')
+  expect(parsed.mcp_servers.other?.tools).toEqual({ card: { approval_mode: 'prompt' } })
+  const tools = parsed.mcp_servers['agent-board']?.tools
+  expect(Object.keys(tools ?? {}).sort()).toEqual(HTTP_TOOLS.map(t => t.name).sort())
+  for (const { name } of HTTP_TOOLS) expect(tools?.[name]?.approval_mode).toBe(name === 'spawn' ? 'prompt' : 'approve')
+  expect(tools?.card).toMatchObject({ enabled: true })
+  expect(readFileSync(`${config}.bak-agent-board`, 'utf8')).toBe(before)
+  expect((await run()).code).toBe(0)
+  expect(readFileSync(config, 'utf8')).toBe(after)
+})
+
+test('with MCP off and herdr install failed, only board hooks get trust (#1309)', async () => {
+  const box = await sandbox()
+  const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, '{"boardMcp":false}')
+  const dir = join(box.dir, 'codex')
+  mkdirSync(dir)
+  const command = `bash '${join(dir, 'herdr-agent-state.sh')}' session`
+  const hooks = { SessionStart: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] }
+  writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks }))
+  const r = await install(box, ['--codex'], { CODEX_HOME: dir })
+  expect(r.code, r.stderr).toBe(0)
+  const text = readFileSync(join(dir, 'config.toml'), 'utf8')
+  expect(text).not.toContain('mcp_servers')
+  expect(text).not.toContain(':session_start:0:0')
+  expect(text.match(/trusted_hash/g)).toHaveLength(3)
 })
 
 test('an empty Codex hooks file is a new configuration, and the first backup is never overwritten', async () => {

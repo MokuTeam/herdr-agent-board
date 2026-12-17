@@ -42,7 +42,7 @@ import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
 import { noDaemonArgs } from '../../adapters/codex-flags.ts'
-import { cachedCodexModels } from '../../adapters/codex-home.ts'
+import { cachedCodexModels, trustCodexProject } from '../../adapters/codex-home.ts'
 import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { ownerServices } from '../../adapters/owner-services.ts'
@@ -526,7 +526,7 @@ export async function spawnAgent(
       : isAgy
         ? [...agy]
         : [...(profileCommand(profile?.command) ?? claude), ...(profile?.args ?? [])]
-  if (isCodex && o.effort) await checkEffort(o.model, o.effort)
+  if (isCodex && o.model && o.effort) await checkEffort(o.model, o.effort)
   // A launch.claude/launch.agy that picks its own session (--resume, --continue, --conversation) cannot resume another one.
   if (o.resume && choosesSession(program))
     throw new Error(
@@ -650,6 +650,7 @@ export async function spawnAgent(
     const live = new Map([[pane, p.terminal]])
     const opened = configDir !== null ? provenProfilePanes(live) : possibleProfilePanes(live)
     paneCheck(pane, opened.get(pane), start)
+    if (isCodex && o.trust) await trustCodexProject(cwd, env.CODEX_HOME || undefined)
     if (p.tab) await herdr(['tab', 'rename', p.tab, label]).catch(() => {})
   } else {
     let opened: Awaited<ReturnType<typeof tabCreateRoot>>
@@ -659,11 +660,16 @@ export async function spawnAgent(
     if (compactTokens !== null) own[COMPACT_WINDOW_ENV] = String(compactTokens)
     // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
     const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
+    if (isCodex && o.trust) {
+      const dir = codexHome || vars?.CODEX_HOME || env.CODEX_HOME
+      await trustCodexProject(cwd, dir || undefined)
+      if (dir) own.CODEX_HOME = dir
+    }
     const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
     try {
       opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
     } catch (err) {
-      if (isCodex && codexHome && envRejected(err))
+      if (isCodex && own.CODEX_HOME && envRejected(err))
         throw new Error(
           'herdr cannot set CODEX_HOME for the new tab (--env needs herdr 0.9.5 or newer): nothing was started',
         )
@@ -779,7 +785,7 @@ export async function spawnAgent(
         break
       }
       if (p.status === 'blocked') {
-        if (o.trust && answered < 4 && (await answerStartup(pane, cwd, home, claudeDirs, kind))) {
+        if (!isCodex && o.trust && answered < 4 && (await answerStartup(pane, cwd, home, claudeDirs, kind))) {
           answered++
           continue
         }
@@ -1015,10 +1021,11 @@ function codexOptions(o: SpawnOptions): string[] {
   ]
 }
 
-/** An effort only for a model whose levels Codex's cache lists, as the board's own start checks it. */
-async function checkEffort(model: string | undefined, effort: string): Promise<void> {
-  const levels = model ? (await cachedCodexModels())[model] : undefined
-  if (!model) throw new Error('--effort needs --model: the levels are those of the model')
+/** Check a named model when Codex has populated its cache. On first start Codex checks it. */
+async function checkEffort(model: string, effort: string): Promise<void> {
+  const models = await cachedCodexModels()
+  if (!Object.keys(models).length) return
+  const levels = models[model]
   if (!levels) throw new Error(`--effort: Codex's model list has no model ${model}`)
   if (!levels.includes(effort)) throw new Error(`--effort ${effort}: ${model} takes ${levels.join(', ') || 'none'}`)
 }

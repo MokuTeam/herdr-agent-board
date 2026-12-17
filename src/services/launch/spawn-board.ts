@@ -79,6 +79,9 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     return null
   }
   if (nodesConfig(cfg.nodes) === null || !placeable(o)) return notAsked('this board has no other devices')
+  // As on a node, keep a start here when the placer cannot carry its Codex options (#769).
+  if (o.agent === 'codex' && (o.effort || o.approval || o.sandbox))
+    return notAsked('Codex effort, approval and sandbox options require a local start')
   // The board would start it with the owner's own launcher, which takes another path than this one
   // (and may run spawn-agent itself, unmarked): such a board's agent starts stay as they were.
   if (cfg.launch?.command || cfg.launch?.agent)

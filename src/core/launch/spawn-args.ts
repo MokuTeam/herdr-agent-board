@@ -21,9 +21,10 @@ form (provider/id). Do not type /model into the new session for that: Claude sav
 default of every later session in the profile.
 
 --agent codex starts Codex CLI: new sessions only (no --resume, --fork or --session-id: Codex picks its
-own id), no Claude profile (--profile, --config-dir, --keep-env) and no --trust (Codex asks about the
-folder in its own dialog). --model is Codex's -m; --effort <level> is model_reasoning_effort for that
-model; --approval and --sandbox are Codex's -a and -s. Without them Codex runs on the user's
+own id), no Claude profile (--profile, --config-dir, --keep-env). --trust records the folder or its
+repository root in Codex's config.toml. --model is Codex's -m. --effort <level> sets model_reasoning_effort
+even with the default model. --approval and --sandbox are Codex's -a and -s. These last three options
+and --trust keep the start on this computer. Without overrides Codex runs on the user's
 config.toml. If config.json sets \`codexHome\`, the tab gets CODEX_HOME=<that folder>.
 
 --device <id|local> starts the session on that machine of the board's (#760): an id from the board's
@@ -106,7 +107,7 @@ export interface SpawnOptions {
   /** Codex: `-s`, what a command it runs may touch. */
   sandbox?: string
   /**
-   * Answer two startup dialogs with Yes instead of stopping there: the folder-trust dialog for
+   * Codex records the project in config.toml. Claude answers two dialogs with Yes: folder trust for
    * --cwd itself, and "Allow external CLAUDE.md file imports?" when every file it lists is in the
    * user's own Claude folders. Any other dialog still stops the start.
    */
@@ -311,7 +312,6 @@ export function parseArgs(argv: readonly string[], opts: { subLanes?: () => bool
   if (codex) {
     const claudes = [...CLAUDE_ONLY.filter(([key]) => out[key] !== undefined).map(([, flag]) => flag)]
     if (keepEnv) claudes.push('--keep-env')
-    if (trust) claudes.push('--trust')
     if (claudes.length) throw new Error(`--agent codex starts a new Codex session: give it no ${claudes.join(', ')}`)
   } else {
     for (const key of ['effort', 'approval', 'sandbox'] as const)

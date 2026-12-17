@@ -26,7 +26,7 @@
 //                                               the same in a CODEX_HOME of its own for the sessions
 //                                               herdr runs (default ~/.config/herdr/codex), linked to
 //                                               ~/.codex for auth and config; ~/.codex is not written
-//                                               but for the board's MCP table in config.toml, which
+//                                               but for the board's MCP table and hook trust, which
 //                                               goes in through that link (#814)
 //   bun src/entrypoints/install.ts --no-mcp     takes the board's MCP server out of every harness and
 //                                               keeps it out (config.json "boardMcp": false)
@@ -34,7 +34,7 @@
 //
 // Every install (but --no-mcp) also registers the board's MCP server (#814, adapters/mcp-register.ts)
 // in each shown profile's user scope and in Codex, agy and pi where they are the board's.
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { installSkill } from '../adapters/agents-skill.ts'
@@ -67,14 +67,16 @@ import {
 import { agyIntegrationInstall, claudeIntegrationInstall, codexIntegrationInstall } from '../adapters/herdr.ts'
 import { installInto, readSettings } from '../adapters/hook-settings.ts'
 import { installLaunchers } from '../adapters/launchers.ts'
-import { editCodexToml, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
+import { editCodexConfig, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
 import { ROOT } from '../adapters/paths.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { gatherFacts, herdrConfigFile, readText } from '../adapters/setup-facts.ts'
+import { codexHookHashes } from '../core/codex-hooks.ts'
 import { type InstallPaths, planSettings, planShims } from '../core/install-plan.ts'
 import { t } from '../core/lang.ts'
-import { boardMcpOff, boardMcpUrl } from '../core/mcp-register.ts'
+import { BOARD_MCP, boardMcpOff, boardMcpUrl, codexSetting, planCodexToml } from '../core/mcp-register.ts'
 import { DEFAULT_PROFILE, shownProfiles } from '../core/profiles.ts'
+import { shQuote } from '../core/server-shell.ts'
 import { boardFiles, checkSetup, report, SKILL, TEAM_SKILL, THREADS_SKILL, tomlValue } from '../core/setup.ts'
 import type { LaunchSpec } from '../core/types.ts'
 import { wakeSwitch } from '../core/wake/config.ts'
@@ -268,26 +270,37 @@ if (args.includes('--codex')) {
     installCodexHooks(plan)
     installShims()
     console.log(`Codex hooks: SessionStart, UserPromptSubmit, Stop -> ${script} in ${plan.file}`)
-    if (mcpOn()) {
-      const mcp = editCodexToml(join(dir, 'config.toml'), boardMcpUrl(loadConfig().port))
-      if (mcp.action !== 'same') console.log(registeredLine(mcp))
-    }
     if (Bun.which('bun') === null)
       console.log('Codex hooks: warning: bun is not on PATH; add Bun to PATH before starting Codex.')
-    console.log(
-      'Codex: enable hooks if disabled (codex features enable hooks), then review and trust these hooks in /hooks.',
-    )
+    console.log('Codex: enable hooks if disabled (codex features enable hooks).')
     if (dedicated)
       console.log(`Codex: the board's New session window and spawn-agent start Codex with CODEX_HOME=${dedicated}.`)
+    const home = realpathSync(dir)
+    let herdrCommand: string | null = null
     try {
       await codexIntegrationInstall(dir)
-      if (dedicated) labelHerdrHookIn(dir, t('setup.codexHook.herdr'))
+      herdrCommand = `bash ${shQuote(join(home, 'herdr-agent-state.sh'))} session`
+      if (dedicated) labelHerdrHookIn(dir, t('setup.codexHook.herdr'), herdrCommand)
       console.log(`herdr's hook: codex integration in ${dir}`)
     } catch (err) {
       console.log(
         `herdr's Codex hook: not installed: ${messageOf(err).split(/\r?\n/)[0]}. Run herdr integration install codex.`,
       )
     }
+    // herdr can reorder the groups. Trust the final indices and labels, after both installers.
+    const settings = JSON.parse(readFileSync(plan.file, 'utf8').replace(/^\uFEFF/, ''))
+    const hashes = codexHookHashes(settings, join(home, 'hooks.json'), script, herdrCommand)
+    const url = mcpOn() ? boardMcpUrl(loadConfig().port) : null
+    const tools = url ? (await import('./mcp-http.ts')).HTTP_TOOLS : []
+    const config = join(dir, 'config.toml')
+    const changed = editCodexConfig(config, before => {
+      let text = url ? (planCodexToml(before, url) ?? before) : before
+      for (const { name } of tools)
+        text = codexSetting(text, ['mcp_servers', BOARD_MCP, 'tools', name], 'approval_mode', 'approve')
+      for (const [key, hash] of hashes) text = codexSetting(text, ['hooks', 'state', key], 'trusted_hash', hash)
+      return text
+    })
+    if (changed) console.log(`Codex: updated hook trust${url ? ' and board MCP tools' : ''} in ${config}`)
   } catch (err) {
     console.error(`agent-board install: ${messageOf(err)}`)
     process.exit(1)

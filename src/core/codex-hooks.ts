@@ -1,4 +1,6 @@
 // Codex hooks use the same matcher groups as Claude, but live in their own hooks.json.
+import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { BOARD_EVENTS, normPath, quote, withOurHook } from './install-plan.ts'
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -7,6 +9,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 // does not consume argv. Unmarked hooks from an unknown old folder stay: a filename alone is
 // not proof that another command belongs to the board.
 const MARKER = '--herdr-agent-board-hook'
+const boardCommand = (script: string): string => `bun ${quote(script)} ${MARKER}`
 const installedCommand = /^bun[ \t]+(?:"([^"\r\n]+)"|([^\s"'`$();&|<>]+))(?:[ \t]+(--herdr-agent-board-hook))?[ \t]*$/
 
 function ourCommand(command: string, script: string): boolean {
@@ -35,7 +38,7 @@ export function planCodexHooks(
   next.hooks = hooks
   const ours = (command: string): boolean => ourCommand(command, script)
   // Codex runs Windows commands through a shell; a quoted executable path can be misparsed.
-  const command = `bun ${quote(script)} ${MARKER}`
+  const command = boardCommand(script)
   for (const event of BOARD_EVENTS) {
     const label = labels?.[event]
     const hook = { hooks: [{ type: 'command', command, timeout: 10, ...(label ? { statusMessage: label } : {}) }] }
@@ -56,25 +59,56 @@ export function planCodexHooks(
   return next
 }
 
+const eventKeys = { SessionStart: 'session_start', UserPromptSubmit: 'user_prompt_submit', Stop: 'stop' }
+
+/** Codex 0.178 hook_hash and version_for_toml: one normalized handler, recursively sorted JSON.
+ * Only the exact commands we installed, never a wrapper, matcher or commandWindows override. */
+export function codexHookHashes(
+  settings: unknown,
+  file: string,
+  script: string,
+  herdrCommand: string | null,
+): Map<string, string> {
+  const hashes = new Map<string, string>()
+  if (!isRecord(settings) || !isRecord(settings.hooks)) return hashes
+  for (const event of BOARD_EVENTS) {
+    const groups = settings.hooks[event]
+    if (!Array.isArray(groups)) continue
+    for (const [i, group] of groups.entries()) {
+      if (!isRecord(group) || !Array.isArray(group.hooks) || group.matcher !== undefined) continue
+      for (const [j, hook] of group.hooks.entries()) {
+        if (!isRecord(hook) || typeof hook.command !== 'string') continue
+        const command = hook.command
+        if (command !== boardCommand(script) && !(event === 'SessionStart' && command === herdrCommand)) continue
+        const status = typeof hook.statusMessage === 'string' ? { statusMessage: hook.statusMessage } : {}
+        const handler = { command, ...status, timeout: 10, type: 'command' }
+        if (!isDeepStrictEqual(hook, handler)) continue
+        const eventName = eventKeys[event]
+        const json = JSON.stringify({ event_name: eventName, hooks: [{ async: false, ...handler }] })
+        hashes.set(`${file}:${eventName}:${i}:${j}`, `sha256:${createHash('sha256').update(json).digest('hex')}`)
+      }
+    }
+  }
+  return hashes
+}
+
 /**
  * herdr's own Codex hook (`herdr integration install codex`) with a name in /hooks, as the board's:
  * the entries whose command runs its `herdr-agent-state.sh` get `label` as their `statusMessage`.
  * Null when there is nothing to change.
  */
-export function labelHerdrHook(settings: unknown, label: string): Record<string, unknown> | null {
+export function labelHerdrHook(settings: unknown, label: string, command: string): Record<string, unknown> | null {
   if (!isRecord(settings) || !isRecord(settings.hooks)) return null
   const next = structuredClone(settings) as Record<string, unknown> & { hooks: Record<string, unknown> }
   let changed = false
-  for (const entries of Object.values(next.hooks)) {
-    if (!Array.isArray(entries)) continue
-    for (const e of entries) {
-      if (!isRecord(e) || !Array.isArray(e.hooks)) continue
-      for (const h of e.hooks) {
-        if (!isRecord(h) || typeof h.command !== 'string' || !h.command.includes('herdr-agent-state.sh')) continue
-        if (h.statusMessage === label) continue
-        h.statusMessage = label
-        changed = true
-      }
+  const entries = next.hooks.SessionStart
+  if (!Array.isArray(entries)) return null
+  for (const e of entries) {
+    if (!isRecord(e) || !Array.isArray(e.hooks)) continue
+    for (const h of e.hooks) {
+      if (!isRecord(h) || h.command !== command || h.statusMessage === label) continue
+      h.statusMessage = label
+      changed = true
     }
   }
   return changed ? next : null

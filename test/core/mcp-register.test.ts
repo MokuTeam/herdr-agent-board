@@ -5,6 +5,7 @@ import {
   boardMcpUrl,
   claudeMcpEntry,
   codexMcpBlock,
+  codexSetting,
   hasCodexMcpEntry,
   hasJsonMcpEntry,
   planCodexToml,
@@ -83,6 +84,20 @@ describe('planMcpServers', () => {
     expect(() => planMcpServers({ mcpServers: [] }, entry, 'f.json')).toThrow('mcpServers is not an object')
     expect(() => planMcpServers({ mcpServers: 'x' }, null)).toThrow('mcpServers is not an object')
   })
+})
+
+test('Codex trust updates quoted Windows paths without rewriting other entries (#1309)', () => {
+  const cwd = 'C:\\Работа 100%\\[one]'
+  const before = `[projects.'${cwd}']\ntrust_level = 'untrusted' # here\n[projects.other]\ntrust_level = "untrusted"\n`
+  const trusted = codexSetting(before, ['projects', cwd], 'trust_level', 'trusted')
+  expect(trusted).toBe(before.replace("'untrusted'", '"trusted"'))
+  expect(codexSetting(trusted, ['projects', cwd], 'trust_level', 'trusted')).toBe(trusted)
+  const key = `${cwd}\\hooks.json:session_start:0:0`
+  const after = codexSetting(trusted, ['hooks', 'state', key], 'trusted_hash', 'sha256:abc')
+  expect(Bun.TOML.parse(after)).toMatchObject({ hooks: { state: { [key]: { trusted_hash: 'sha256:abc' } } } })
+  expect(codexSetting(after, ['hooks', 'state', key], 'trusted_hash', 'sha256:def')).toBe(
+    after.replace('sha256:abc', 'sha256:def'),
+  )
 })
 
 describe('planCodexToml', () => {

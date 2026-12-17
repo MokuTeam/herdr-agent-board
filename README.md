@@ -275,7 +275,7 @@ To install the board's Codex hooks and the `board` command, run from this checko
 bun src/entrypoints/install.ts --codex
 ```
 
-This adds SessionStart and UserPromptSubmit to Codex's `hooks.json`, preserving herdr's and other
+This adds SessionStart, UserPromptSubmit and Stop to Codex's `hooks.json`, preserving herdr's and other
 hooks, with the first `hooks.json.bak-agent-board` kept beside it. It also asks herdr to install its Codex identity
 hook. Hook commands use `bun` from PATH (including on Windows); keep Bun on PATH. Empty hooks files
 are treated as new configurations; malformed JSON stops the install before anything is written. The ordinary install
@@ -287,8 +287,11 @@ at unknown paths are preserved because ownership cannot be proved; review those 
 when moving an installation. Unrelated hooks and shell wrappers are never replaced just because
 their text mentions the board's script.
 
-Enable hooks if disabled (`codex features enable hooks`) and review and trust the new definitions
-in Codex's `/hooks`. The board does not change Codex's configuration or hook trust. In a pane herdr
+Enable hooks if disabled (`codex features enable hooks`). The installer records the board's hooks
+and herdr's session hook in `config.toml` under `hooks.state`. With board MCP enabled it sets
+`approval_mode = "approve"` for the board's tools, keeping explicit per-tool policies. Other
+hooks and servers keep their own review settings. A dedicated home's config link shares these
+entries with the global home. In a pane herdr
 reports as this Codex session, SessionStart supplies the card brief; UserPromptSubmit clears a
 question the user answered and a pinned column, and reminds the agent when its card says it waits.
 A board reminder preserves the question. A start that races herdr's identity hook receives its
@@ -305,7 +308,7 @@ explicit `board --session <id>` form for Codex. A Codex child under a Claude roo
 that root's card as before; it must use an explicit target when coordinating a different card.
 
 To remove these hooks, delete only the command handlers running `src/entrypoints/codex-hook.ts`
-from SessionStart and UserPromptSubmit in Codex's `hooks.json`; remove an enclosing matcher group
+from SessionStart, UserPromptSubmit and Stop in Codex's `hooks.json`. Remove an enclosing matcher group
 only if it is then empty. Keep herdr's and other handlers. Do not restore the whole backup over
 hooks installed later. The shared `board` and `spawn-agent` commands can stay for Claude.
 
@@ -1167,11 +1170,13 @@ pane=<pane id> name=<Name> agent=<herdr name>
 
 `--agent codex` starts Codex CLI: `launch.codex` (default `codex`) typed into a new tab, for a new
 session only. It takes no `--resume`, `--fork`, `--session-id`, `--profile`, `--config-dir`,
-`--keep-env` or `--trust` (Codex picks its own session id, has no Claude profile and asks about the
-folder in its own dialog), and is refused with them. `--model` is Codex's own; `--effort <level>`
-is `-c model_reasoning_effort=<level>` and needs a `--model` whose levels Codex's `models_cache.json`
-lists; `--approval` (`on-request`, `never`) and `--sandbox` (`read-only`, `workspace-write`,
-`danger-full-access`) are `-a` and `-s`. With none of them Codex runs on the user's `config.toml`;
+or `--keep-env`. Codex picks its own session id and has no Claude profile. `--trust` persists
+trust for the folder in the Codex home's `config.toml`. In a Git worktree this trusts the
+main checkout, which also covers its other worktrees. `--model` selects the model and
+`--effort <level>` passes `-c model_reasoning_effort=<level>` even on the default model.
+`--approval` (`on-request`, `never`) and `--sandbox` (`read-only`, `workspace-write`,
+`danger-full-access`) are `-a` and `-s`. Starts with `--trust`, `--effort`, `--approval` or
+`--sandbox` stay on this computer. With no overrides Codex runs on the user's `config.toml`.
 `--dangerously-bypass-approvals-and-sandbox` is not offered. Codex is started with `--no-daemon`
 when it takes the option: without it the session runs in Codex's shared background server, in its
 env, and herdr never learns the session's id (no card, no hooks, no `board` for the agent). When

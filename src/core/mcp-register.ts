@@ -131,13 +131,18 @@ const ARRAY_HEADER = /^\s*\[\[/
 const KEY_LINE =
   /^\s*((?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)(?:\s*\.\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))*)\s*=/
 
-function updateCodexTable(text: string, start: number, end: number, url: string, eol: string): string | null {
-  const [header, ...fields] = codexMcpBlock(url)
+function updateCodexTable(
+  text: string,
+  start: number,
+  end: number,
+  [header, ...fields]: string[],
+  eol: string,
+  path: string[],
+): string | null {
   const desired = Bun.TOML.parse(fields.join('\n')) as Rec
   const before = Bun.TOML.parse(text) as Rec
-  const servers = before.mcp_servers
-  const current = isRecord(servers) ? servers[BOARD_MCP] : undefined
-  if (!isRecord(current)) throw new Error('config.toml has an unexpected MCP table')
+  const current = tableAt(before, path)
+  if (!current) throw new Error(`config.toml has an unexpected ${header} table`)
   if (Object.keys(desired).every(name => isDeepStrictEqual(current[name], desired[name]))) return null
   const remaining = new Map(fields.map(field => [field.slice(0, field.indexOf(' ')), field]))
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? []
@@ -197,8 +202,49 @@ function updateCodexTable(text: string, start: number, end: number, url: string,
     : next
   Object.assign(current, desired)
   if (!isDeepStrictEqual(Bun.TOML.parse(output), before))
-    throw new Error('config.toml defines the board MCP fields another way; left as it was')
+    throw new Error(`config.toml defines ${header} another way; left as it was`)
   return output
+}
+
+function tableAt(root: Rec, path: string[]): Rec | undefined {
+  let table = root
+  for (const part of path) {
+    const child = table[part]
+    if (!Object.hasOwn(table, part) || !isRecord(child)) return undefined
+    table = child
+  }
+  return table
+}
+
+/** One string in a Codex project, hook state or tool table. Keep comments and other keys intact. */
+export function codexSetting(text: string, path: string[], name: string, value: string): string {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const header = `[${path.map(p => (/^[\w-]+$/.test(p) ? p : tomlString(p))).join('.')}]`
+  const field = `${name} = ${tomlString(value)}`
+  const before = Bun.TOML.parse(text) as Rec
+  const current = tableAt(before, path)
+  // Keep the owner's explicit per-tool policy on reinstall (#1127).
+  if (current?.[name] === value || (name === 'approval_mode' && current?.[name] !== undefined)) return text
+  if (!current) {
+    const next = text + (text && !text.endsWith('\n') ? eol : '') + (text ? eol : '') + header + eol + field + eol
+    if (tableAt(Bun.TOML.parse(next) as Rec, path)?.[name] === value) return next
+  } else {
+    const lines = text.split(/\r?\n/)
+    for (const [i, line] of lines.entries()) {
+      if (!/^\s*\[(?!\[)/.test(line)) continue
+      // Parse the header to compare quoted paths, including backslashes and literal strings.
+      try {
+        const table = tableAt(Bun.TOML.parse(line) as Rec, path)
+        if (!table || Object.keys(table).length) continue
+      } catch {
+        continue
+      }
+      let end = i + 1
+      while (end < lines.length && !/^\s*\[/.test(lines[end] ?? '')) end++
+      return updateCodexTable(text, i, end, [header, field], eol, path) ?? text
+    }
+  }
+  throw new Error(`config.toml defines ${header} another way; left as it was`)
 }
 
 /**
@@ -272,7 +318,7 @@ export function planCodexToml(text: string | null, url: string | null): string |
   } else if (text !== null && firstBoardTable >= 0) {
     const start = parent >= 0 ? parent : firstBoardTable
     const end = parent < 0 ? start : parentEnd < 0 ? lines.length : parentEnd
-    return updateCodexTable(text, start, end, url, eol)
+    return updateCodexTable(text, start, end, codexMcpBlock(url), eol, ['mcp_servers', BOARD_MCP])
   } else {
     out = [...kept]
     while (out.length && !out[out.length - 1]?.trim()) out.pop()

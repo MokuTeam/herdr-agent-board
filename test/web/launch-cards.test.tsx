@@ -100,12 +100,25 @@ const look = (t: Translator, pressed: Pressed = new Map()): LaunchLook => ({
 })
 
 const oldMarkup = (html: unknown): string => {
-  const nodes = parseHtml(String(html))
+  // The old page's dialogs always named Claude and passed no agent to the translator.
+  const nodes = parseHtml(String(html).replaceAll('{agent}', 'Claude'))
   addButtonTypes(nodes)
   return canonical(nodes)
 }
 
 describe('the markup of a launch on the board', () => {
+  test('waiting and failed dialogs name the session agent in both languages (#1309)', () => {
+    for (const lang of ['en', 'ru']) {
+      const slots = launchSlots(look(translator(lang)), () => false)
+      for (const [agent, title] of Object.entries({ codex: 'Codex', claude: 'Claude', agy: 'Antigravity' })) {
+        for (const state of ['waiting', 'failed'] as const) {
+          const note = slots.note(launch({ agent, state, step: 'dialog', kind: 'dialog' }))
+          expect(canonical(reactMarkup(note))).toContain(`${title} ${lang === 'en' ? 'asks' : 'о чём-то'}`)
+        }
+      }
+    }
+  })
+
   for (const lang of ['en', 'ru'])
     test(`its card and its lines on a session's card, every state (${lang})`, async () => {
       const t = translator(lang)
