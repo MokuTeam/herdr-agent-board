@@ -2,6 +2,7 @@
 // other effects or quietly enable a lookup.
 import {
   isPlace,
+  isWeather,
   type Place,
   pointAt,
   SEASONS,
@@ -71,14 +72,43 @@ export function weatherLabel(t: Translator, weather: Weather): string {
   return weather.snowDepthCm ? t('season.groundSnow', { sky, cm: weather.snowDepthCm }) : sky
 }
 
-/** A clear sky stops falling flakes. The ground can still be frozen or covered in snow. */
-export function sceneAt(settings: SeasonSettings, now: number, weather?: Weather): Season | null {
+export type SkyScene = Exclude<Weather['sky'], 'rain' | 'snow' | 'clear'> | 'day' | 'night'
+
+export function skyScene(weather: Weather): SkyScene | null {
+  if (weather.sky === 'snow' || weather.sky === 'rain') return null
+  if (weather.sky === 'clear') return weather.day ? 'day' : 'night'
+  return weather.sky
+}
+
+/** Meteorological bearings point upwind. Only the east-west component tilts precipitation. */
+export function crosswind(wind: Weather['wind']): number | undefined {
+  if (!wind) return undefined
+  return -Math.sin((wind.from * Math.PI) / 180) * Math.min(1, wind.speed / 60)
+}
+
+/** A loopback-only review like ?icicles=age. Never saves a place or starts a lookup. */
+export function previewWeather({ hostname, search }: Pick<Location, 'hostname' | 'search'>): Weather | undefined {
+  if (!search || (hostname !== 'localhost' && hostname !== '127.0.0.1')) return
+  const kind = new URLSearchParams(search).get('weather')
+  const weather = {
+    sky: kind === 'day' || kind === 'night' ? 'clear' : kind,
+    temperature: kind === 'snow' ? -3 : 16,
+    day: kind !== 'night',
+    intensity: kind === 'storm' || kind === 'rain' || kind === 'snow' ? 0.72 : 0,
+    wind: { speed: kind === 'wind' ? 42 : 18, from: 255 },
+  }
+  return isWeather(weather) ? weather : undefined
+}
+
+/** The ground can still be frozen or covered in snow under a dry sky. */
+export function sceneAt(settings: SeasonSettings, now: number, weather?: Weather): Season | SkyScene | null {
   const { choice, home } = settings
   if (choice === 'off') return null
   if (settings.weather && weather) {
     if (weather.sky === 'rain') return 'spring'
+    if (weather.sky === 'storm') return 'storm'
     if (weather.sky === 'snow' || weather.temperature <= 0 || weather.snowDepthCm) return 'winter'
-    return null
+    return skyScene(weather)
   }
   return choice === 'auto' ? seasonAt(now, home) : choice
 }

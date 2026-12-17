@@ -6,6 +6,7 @@ import {
   isHoliday,
   isPlace,
   isPoint,
+  isWind,
   type Place,
   pointAt,
   WEATHER_MS,
@@ -62,14 +63,25 @@ export function currentWeather(raw: unknown): Weather {
   const rate =
     (Math.max(precipitation, snowfall) * 3600) / (typeof interval === 'number' && interval > 0 ? interval : 900)
   const intensity = snow || rain ? Math.min(1, 0.22 + Math.sqrt(rate / (snow ? 4 : 10))) : 0
-  // Snowfall is a sum in cm over the interval. The existing cover is a depth in metres.
+  const wind = { speed: current.wind_speed_10m, from: current.wind_direction_10m }
+  // Keep the reported sky in a breeze. A strong wind gets its own scene on an otherwise clear day.
+  let sky: Weather['sky'] = 'clear'
+  if (snow) sky = 'snow'
+  else if (code >= 95) sky = 'storm'
+  else if (rain) sky = 'rain'
+  else if (code === 45 || code === 48) sky = 'fog'
+  else if (code === 3) sky = 'overcast'
+  else if (code === 2) sky = 'partly'
+  else if (isWind(wind) && wind.speed >= 25) sky = 'wind'
   // Keep air temperature unrounded until display, so +0.3 °C is still above freezing.
   const weather: Weather = {
-    sky: snow ? 'snow' : rain ? 'rain' : 'clear',
+    sky,
     temperature: temp,
     intensity,
     day: day === 1,
   }
+  if (isWind(wind)) weather.wind = wind
+  // Snowfall is a sum in cm over the interval. The existing cover is a depth in metres.
   const depth = current.snow_depth
   if (typeof depth === 'number' && Number.isFinite(depth) && depth >= 0) weather.snowDepthCm = Math.round(depth * 100)
   return weather
@@ -137,7 +149,10 @@ export function seasonService(request: Fetch = fetch, now: () => number = Date.n
       const url = new URL('https://api.open-meteo.com/v1/forecast')
       url.searchParams.set('latitude', String(point.lat))
       url.searchParams.set('longitude', String(point.lon))
-      url.searchParams.set('current', 'temperature_2m,precipitation,snowfall,snow_depth,weather_code,is_day')
+      url.searchParams.set(
+        'current',
+        'temperature_2m,precipitation,snowfall,snow_depth,weather_code,is_day,wind_speed_10m,wind_direction_10m',
+      )
       return read(url, WEATHER_MS, raw => ({ weather: currentWeather(raw) }))
     }
     const { country, year } = body

@@ -74,7 +74,8 @@ describe('season providers (#1223)', () => {
     expect(read({ op: 'weather', point: { lat: 52.52, lon: 13.41 } })).toBe(first)
     expect(await first).toEqual({ weather: { sky: 'clear', temperature: 3.2, intensity: 0, day: true } })
     expect(sent[0]?.origin).toBe('https://api.open-meteo.com')
-    expect(sent[0]?.searchParams.get('current')?.split(',')).toContain('snow_depth')
+    const fields = sent[0]?.searchParams.get('current')?.split(',')
+    for (const name of ['snow_depth', 'wind_speed_10m', 'wind_direction_10m']) expect(fields).toContain(name)
     expect(sent[0]?.searchParams.get('longitude')).toBe('13.41')
     expect(sent[0]?.searchParams.get('latitude')).toBe('52.52')
     expect(sent[0]?.href).not.toContain('peer')
@@ -102,12 +103,52 @@ describe('season providers (#1223)', () => {
     expect(currentWeather({ current: { ...dry, temperature_2m: 0.3 } }).temperature).toBeGreaterThan(0)
   })
 
+  test('current WMO sky and wind share the forecast. Missing or bad wind leaves a usable sky (#1320)', () => {
+    const read = (weather_code: number, more = {}) => currentWeather({ current: { ...dry, weather_code, ...more } })
+    const windy = { wind_speed_10m: 25, wind_direction_10m: 270 }
+    for (const [sky, codes] of [
+      ['clear', [0, 1]],
+      ['partly', [2]],
+      ['overcast', [3]],
+      ['fog', [45, 48]],
+      ['storm', [95, 96, 97, 99]],
+      ['rain', [51, 56, 61, 67, 82]],
+      ['snow', [71, 77, 85, 86]],
+    ] as const) {
+      for (const code of codes) {
+        const result = read(code, { is_day: 0 })
+        expect(result.sky).toBe(sky)
+        expect(result.day).toBe(false)
+        expect(result.intensity > 0).toBe(['rain', 'snow', 'storm'].includes(sky))
+        expect(isWeather(result)).toBe(true)
+        const gust = read(code, windy)
+        expect(gust.sky).toBe(sky === 'clear' ? 'wind' : sky)
+        expect(gust.wind).toEqual({ speed: 25, from: 270 })
+        expect(isWeather(gust)).toBe(true)
+      }
+    }
+    expect(read(0, { ...windy, wind_speed_10m: 24.9 }).sky).toBe('clear')
+    expect(read(95, { snowfall: 1 }).sky).toBe('snow')
+    expect(read(2, { precipitation: 0.1 }).sky).toBe('rain')
+    for (const [speed, from] of [
+      [-1, 0],
+      [Infinity, 90],
+      [30, null],
+      [3, 361],
+      [2, -1],
+      [1, '2'],
+    ]) {
+      const current = read(3, { wind_speed_10m: speed, wind_direction_10m: from })
+      expect(current.wind).toBeUndefined()
+      expect(isWeather({ ...current, wind: { speed, from } })).toBe(false)
+    }
+    expect(isWeather({ ...read(0), sky: 'unknown' })).toBe(false)
+  })
+
   test('the same amount over a shorter interval is stronger. Snow wins over rain, rounded precipitation still has a WMO code', () => {
     const sky = (values: object) => currentWeather({ current: { ...dry, ...values } })
     expect(sky({ weather_code: 61 }).sky).toBe('rain')
     expect(sky({ weather_code: 85 }).sky).toBe('snow')
-    expect(sky({ weather_code: 95 }).sky).toBe('rain')
-    expect(sky({ weather_code: 3 }).sky).toBe('clear')
     expect(sky({ is_day: 0, temperature_2m: -1.8, snowfall: 2, precipitation: 1 })).toEqual({
       sky: 'snow',
       temperature: -1.8,

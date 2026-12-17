@@ -239,6 +239,7 @@ export interface SnowWorld {
   maxFlakes: number
   /** A flake budget of zero still allows fine snow. A dry forecast stops both. */
   snowing: boolean
+  crosswind?: number | undefined
   snowDepthCm?: number
   staticSize?: { width: number; height: number } | undefined
   /** Content px = viewport px + view. */
@@ -2054,7 +2055,7 @@ function dust(w: SnowWorld, l: Ledge, rand: () => number): void {
 
 function stepFlakes(w: SnowWorld, dt: number, rand: () => number): void {
   if (w.width <= 0 || w.height <= 0) return
-  const wind = Math.sin(w.time * 0.11) * 5.5 + Math.sin(w.time * 0.043) * 3
+  const wind = Math.sin(w.time * 0.11) * 5.5 + Math.sin(w.time * 0.043) * 3 + (w.crosswind ?? 0) * 46
   const target = targetFlakeCount(w.width, w.height, w.maxFlakes)
   if (w.flakes.length > w.maxFlakes) w.flakes.length = w.maxFlakes
   let spawns = Math.min(2, Math.max(0, target - w.flakes.length))

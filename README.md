@@ -662,8 +662,9 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
   Phones start with lighter effects. A slow computer can switch to light effects and will try
   again after five minutes. A manual quality choice applies to all seasons until you select
   **Use automatic quality**. The system setting for reduced motion stops the animation.
-- **Live weather** shows the local temperature and matches the effects to rain or snow.
-  When snowfall stops, the sky clears. Frost stays at or below freezing, and snow on
+- **Live weather** shows the local temperature and follows the sky by day and night.
+  Clouds, fog and distant lightning follow the forecast. Wind tilts rain and snow
+  and gets its own scene in clear weather from 25 km/h. Frost stays at or below freezing, and snow on
   the ground can last into a thaw. The reported snow depth sets the size of the drifts.
   The still scene needs no animation loop. Offline the selected season returns. You can
   leave weather and **Public holidays** on with seasonal effects off.

@@ -2,14 +2,26 @@ import { describe, expect, test } from 'bun:test'
 import type { Place, Weather } from '../../src/core/seasons.ts'
 import { SeasonClock } from '../../web/src/models/season-clock.ts'
 import { particleCount, SeasonParticles } from '../../web/src/models/season-particles.ts'
-import { defaults, forecastKey, localClock, sceneAt, seasonAt, seasonSettings } from '../../web/src/models/seasons.ts'
 import {
+  crosswind,
+  defaults,
+  forecastKey,
+  localClock,
+  previewWeather,
+  sceneAt,
+  seasonAt,
+  seasonSettings,
+  skyScene,
+} from '../../web/src/models/seasons.ts'
+import {
+  createSnowWorld,
   LIGHT_AFTER,
   MAX_ROWS,
   SCALE,
   SLOW_REST_MS,
   snowBandHeight,
   snowBandTop,
+  stepSnow,
   TILE,
   viewScale,
 } from '../../web/src/models/snow.ts'
@@ -66,7 +78,7 @@ describe('viewer settings and local date (#1223)', () => {
     const prefs = { ...defaults, home: south, weather: true }
     expect(sceneAt(prefs, now, weather)).toBe('spring')
     expect(sceneAt(prefs, now, { ...weather, sky: 'snow' })).toBe('winter')
-    expect(sceneAt(prefs, now, { ...weather, sky: 'clear' })).toBeNull()
+    expect(sceneAt(prefs, now, { ...weather, sky: 'clear' })).toBe('day')
     expect(sceneAt(prefs, now)).toBe('summer')
     expect(sceneAt({ ...prefs, choice: 'off' }, now, weather)).toBeNull()
     expect(sceneAt({ ...prefs, choice: 'autumn' }, now)).toBe('autumn')
@@ -79,9 +91,25 @@ describe('viewer settings and local date (#1223)', () => {
     expect(sceneAt(prefs, now, dry)).toBe('winter')
     expect(sceneAt(prefs, now, { ...dry, temperature: 0, snowDepthCm: 0 })).toBe('winter')
     expect(sceneAt(prefs, now, { ...dry, temperature: 2, snowDepthCm: 6 })).toBe('winter')
-    expect(sceneAt(prefs, now, { ...dry, temperature: 0.3, snowDepthCm: 0 })).toBeNull()
+    expect(sceneAt(prefs, now, { ...dry, temperature: 0.3, snowDepthCm: 0 })).toBe('day')
     expect(sceneAt({ ...prefs, choice: 'off' }, now, dry)).toBeNull()
     expect(sceneAt({ ...prefs, weather: false, choice: 'summer' }, now, dry)).toBe('summer')
+  })
+  test('live skies, still winter backdrops, Off and local previews (#1320)', () => {
+    const live = { ...defaults, weather: true }
+    const preview = (sky: string, hostname = 'localhost') => previewWeather({ hostname, search: `?weather=${sky}` })
+    for (const kind of ['day', 'night', 'partly', 'overcast', 'fog', 'wind', 'storm'] as const) {
+      const weather = preview(kind)
+      if (!weather) throw new Error(kind)
+      expect(sceneAt(live, 0, weather)).toBe(kind)
+      expect(sceneAt({ ...live, choice: 'off' }, 0, weather)).toBeNull()
+      expect(sceneAt({ ...defaults, choice: 'summer' }, 0, weather)).toBe('summer')
+      const cold = { ...weather, snowDepthCm: 3 }
+      expect(sceneAt(live, 0, cold)).toBe(kind === 'storm' ? 'storm' : 'winter')
+      expect(skyScene(cold)).toBe(kind)
+    }
+    expect(preview('other')).toBeUndefined()
+    expect(preview('wind', 'example.com')).toBeUndefined()
   })
   test('a forecast uses coarse coordinates even if a stored fix has extra digits', () => {
     expect(forecastKey({ ...north, point: { lat: 52.52413, lon: 13.41182 } })).toBe('52.52,13.41')
@@ -191,6 +219,33 @@ describe('season engine frame budget (#1215, #1216)', () => {
 })
 
 describe('season particles', () => {
+  test('wind from the west carries drops and flakes east. Rain trails follow the same slope as the drops', () => {
+    const motion = (from: number, speed: number) => {
+      const wind = crosswind({ from, speed })
+      const rain = new SeasonParticles('spring', () => 0.5)
+      rain.crosswind = wind
+      rain.resize(600, 400, false, 1)
+      const snow = createSnowWorld(600, 400, { rand: () => 0.5 })
+      snow.crosswind = wind
+      rain.step(0.04, 0, 0, 400)
+      stepSnow(snow, 0.04, () => 0.5)
+      const drop = rain.particles[0]
+      const flake = snow.flakes[0]
+      if (!drop || !flake) throw new Error('Missing precipitation')
+      expect(drop.x - 300).toBeCloseTo(-rain.rainSlope * (drop.y - 200))
+      return [drop.x, flake.x] as const
+    }
+    const west = motion(270, 60)
+    const east = motion(90, 60)
+    const breeze = motion(270, 20)
+    for (const i of [0, 1] as const) {
+      expect(west[i]).toBeGreaterThan(breeze[i])
+      expect(breeze[i]).toBeGreaterThan(300)
+      expect(east[i]).toBeLessThan(300)
+    }
+    expect(motion(0, 60)[0]).toBe(300)
+    expect(crosswind(undefined)).toBeUndefined()
+  })
   test('light mode and weaker rain reduce particle counts. No new pool on a repeated resize', () => {
     for (const sky of ['spring', 'summer', 'autumn'] as const) {
       const world = new SeasonParticles(sky)
