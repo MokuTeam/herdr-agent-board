@@ -2,7 +2,7 @@
 import { bgTaskActive, bgTaskLabel, isBgTaskStuck } from '../../../src/core/bg-task.ts'
 import { type ChecklistItem, checklistActive } from '../../../src/core/checklist.ts'
 import type { FormQuestion } from '../../../src/core/dialogs/question-form.ts'
-import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
+import { heldByPrompt, type ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { longWhen, shortWhen } from '../../../src/core/when-format.ts'
 import { attentionTime } from './attention.ts'
@@ -119,6 +119,27 @@ export function cardBgTask(it: Pick<Item, 'bgTasks'>, now: number, t: Translator
   const hint = stuck && bg.stuckMin > 0 ? t('card.bgTaskStuckHint', { min: bg.stuckMin }) : ''
   const tooltip = [label, detail, hint].filter(Boolean).join('\n')
   return { count: bg.count, label, detail, stuck, tooltip }
+}
+
+export interface CardPromptHeld {
+  n: number
+  label: string
+  tooltip: string
+}
+
+/**
+ * What a session's card says when its input box holds unsent text that messages wait behind
+ * (#1327): how many wait. Nothing unless the scheduler flagged them held (the same text there for
+ * HELD_PROMPT_MS) and the session is not at work. The text itself is never shown or touched.
+ */
+export function cardPromptHeld(
+  it: Pick<Item, 'key' | 'status'>,
+  schedules: readonly ScheduleEntry[],
+  t: Translator,
+): CardPromptHeld | null {
+  if (it.status !== 'done' && it.status !== 'idle') return null
+  const n = heldByPrompt(schedules, it.key)
+  return n ? { n, label: t('card.promptHeld', { n }), tooltip: t('card.promptHeldHint') } : null
 }
 
 /** "5 min ago" and the like, against the board's clock `now`; nothing for no time. */

@@ -55,8 +55,17 @@ import { beginReport, deferReport, settleReport, verifyReport } from '../adapter
 import { readCard } from '../adapters/cards.ts'
 import { type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
+import { knobMs } from '../adapters/pacing.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
-import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
+import {
+  addEntry,
+  getEntry,
+  listEntries,
+  listWatches,
+  logRun,
+  removeEntry,
+  updateEntry,
+} from '../adapters/schedule-store.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
@@ -70,9 +79,11 @@ import { inQuietWindow, quietWindowOf } from '../core/quiet-window.ts'
 import {
   CODEX_DELIVERY_UNKNOWN,
   cleanText,
+  HELD_PROMPT_MS,
   NODE_OFFLINE_WHY,
   promptOf,
   type ScheduleEntry,
+  type SessionRef,
   targetOf,
 } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
@@ -140,6 +151,9 @@ const waitsForWake = (item: Item, r: ActionResult): boolean =>
 /** A number an entry keeps (the scheduler's own fields), else undefined. */
 const numberOf = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
 
+/** What a wait that is not behind unsent text (#1327) says of it: nothing, whatever an earlier one said. */
+const NOT_BEHIND_DRAFT = { draftId: undefined, draftSince: undefined, held: undefined, told: undefined }
+
 /** A plain one-off reminder, which goes in one prompt with others due beside it (#306). */
 const joins = (e: ScheduleEntry): boolean => !e.kind && !e.cron && !e.receipt && e.decision === undefined
 // The texts of a joined prompt, at most: herdr gets the prompt as one argument, and Windows refuses
@@ -163,6 +177,8 @@ export type RemoteSent =
       offline?: boolean
       end?: boolean
       deliveryUnknown?: true
+      /** Typed into its input box there, its Enter not confirmed (#1327); it is not typed again. */
+      unsent?: true
       beforeSend?: true
       /** Being moved to the other agent there (#1117); busy too, so it waits as for a session at work. */
       moving?: boolean
@@ -684,6 +700,8 @@ export function startScheduler({
     let why = !item ? other || 'gone' : held ? (item.status === 'blocked' ? 'dialog' : 'busy') : ''
     // All of them wait together, so they are tried together again.
     let batch = [entry, ...more]
+    // The unsent text that holds them back, when that is why they wait (#1327).
+    let draftId: string | undefined
     if (item && !why) {
       batch = batch.filter(e => claim(e.id, now))
       // Followed into the session that took its pane: the card and the log say the new one, the
@@ -774,6 +792,12 @@ export function startScheduler({
           return
         }
       }
+      // Typed into the input box, its Enter not confirmed (#1327): the text is there, typing it again
+      // would double it. It counts as sent; the box that still holds it is what the next ones wait on.
+      if (!r.ok && r.unsent) {
+        for (const e of batch) sent(e, 'sent', 'typed, Enter not confirmed')
+        return
+      }
       if (continuation && !r.ok && !r.deliveryUnknown) settleContinuation(entry, 'retry')
       if (continuation && !r.ok && r.deliveryUnknown) return
       if (r.ok) {
@@ -782,8 +806,73 @@ export function startScheduler({
       }
       if (r.deliveryUnknown) return
       why = whyNot(r)
+      if (why === 'draft') draftId = r.draftId
     }
-    for (const e of batch) wait(e, now, why, !item)
+    const behind = item && draftId ? heldFields(item, draftId, now) : NOT_BEHIND_DRAFT
+    for (const e of batch) wait(e, now, why, !item, behind)
+    if (item && draftId) tellSenders(item, now)
+  }
+
+  /** How long the same unsent text must sit in an input box before the board says so (HELD_PROMPT_MS). */
+  const heldMs = (): number => knobMs('BOARD_HELD_PROMPT_MS', HELD_PROMPT_MS)
+
+  /**
+   * What a wait behind unsent text in the input box says about it (#1327): which text it is (a
+   * fingerprint, never the text), since when the same one has been there (the oldest wait of the
+   * session on it), and `held` once that is long enough for the card to say so and the senders to
+   * be told, while the session itself is not at work.
+   */
+  function heldFields(item: Item, draftId: string, now: number): Record<string, unknown> {
+    const sinces = listEntries()
+      .filter(e => e.key === item.key && e.draftId === draftId)
+      .map(e => numberOf(e.draftSince))
+      .filter((n): n is number => n !== undefined)
+    const since = Math.min(now, ...sinces)
+    const settled = item.status === 'done' || item.status === 'idle'
+    return { draftId, draftSince: since, held: settled && now - since >= heldMs() }
+  }
+
+  /**
+   * Whoever sent entries that unsent text in the input box has held back long is told, once for each
+   * stretch of the same text: how many of theirs wait, for how long, and that the board does not clear
+   * or send that text. A later message of a sender already told is not told again. A session's own
+   * reminders to itself and the owner's have no one to tell; a sleeping sender is not woken for it,
+   * so it hears when it is awake.
+   */
+  function tellSenders(item: Item, now: number): void {
+    const behind = listEntries().filter(e => e.key === item.key && e.why === 'draft' && e.held === true)
+    const told = new Set(behind.filter(e => e.told !== undefined && e.from).map(e => `${e.from?.key}|${e.draftId}`))
+    const bySender = new Map<string, { from: SessionRef; ids: string[]; since: number }>()
+    for (const e of behind) {
+      if (e.told !== undefined || !e.from || e.from.key === item.key || e.by === 'user') continue
+      if (told.has(`${e.from.key}|${e.draftId}`)) {
+        // Told already for this text: marked, not told again.
+        updateEntry(e.id, x => ({ ...x, told: now }))
+        continue
+      }
+      const at = bySender.get(e.from.key) ?? { from: e.from, ids: [], since: now }
+      at.ids.push(e.id)
+      at.since = Math.min(at.since, numberOf(e.draftSince) ?? now)
+      bySender.set(e.from.key, at)
+    }
+    for (const { from, ids, since } of bySender.values()) {
+      // Marked first: a notice that cannot be made is not tried again on every tick.
+      for (const id of ids) updateEntry(id, e => ({ ...e, told: now }))
+      try {
+        const text = t('sched.held.told', {
+          n: ids.length,
+          name: item.name,
+          min: Math.max(1, Math.round((now - since) / 60_000)),
+        })
+        addEntry(
+          { key: from.key, name: from.name, text, at: now, next: now, idle: true, noWake: true, by: 'agent' },
+          { overCap: true },
+        )
+        log(`schedule: ${from.name || from.key} told: ${ids.length} message(s) wait behind unsent text in ${item.name}`)
+      } catch (err) {
+        log(`schedule: telling ${from.name || from.key}: ${messageOf(err)}`)
+      }
+    }
   }
 
   /**
@@ -858,6 +947,11 @@ export function startScheduler({
     })
     if (r.ok) {
       sent(entry)
+      return true
+    }
+    // Typed into its input box there, its Enter not confirmed (#1327): it is there, not typed again.
+    if (r.unsent) {
+      sent(entry, 'sent', 'typed, Enter not confirmed')
       return true
     }
     if (r.deliveryUnknown) {
@@ -959,7 +1053,8 @@ export function startScheduler({
     const verifyDelivery = isCodexItem(item) && !item.day
     if (verifyDelivery && !holdCodexDelivery(entry, now)) return
     const r = await send(deps, item, promptOf(entry, Date.now()), { free: true, draft: true, verifyDelivery })
-    if (!r.ok) {
+    // Typed in with its Enter unconfirmed (#1327) counts as typed: not again.
+    if (!r.ok && !r.unsent) {
       if (!r.deliveryUnknown) wait(entry, now, whyNot(r), false)
       return
     }
@@ -1227,7 +1322,7 @@ export function startScheduler({
 
   /** A cron entry after a run: its next time, the waiting fields cleared. */
   function settle(e: ScheduleEntry, now: number, counts: Record<string, unknown>): ScheduleEntry | undefined {
-    const { pendingSince, tried, waited, why, claim, gone, ...rest } = e
+    const { pendingSince, tried, waited, why, claim, gone, draftId, draftSince, held, told, ...rest } = e
     // On the owner's clock (#806): config.json's time.zone, else this computer's.
     const next = e.cron ? nextRun(e.cron, now, scheduleZone(cfg.time)) : null
     // null deletes the file; the store's type only names the "no change" case.

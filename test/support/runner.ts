@@ -19,7 +19,7 @@ type RunnerInput = {
   patch: Record<string, unknown>
   release?: string
   failPatch?: boolean
-  opts?: { look?: boolean; anyway?: boolean; urgent?: boolean }
+  opts?: { look?: boolean; anyway?: boolean; urgent?: boolean; logs?: boolean }
 }
 const input = <T = RunnerInput>(): T => JSON.parse(process.env.TEST_INPUT ?? 'null') as T
 const send = (message: unknown): void => {
@@ -42,9 +42,9 @@ if (mode === 'open') {
   const { item, cfg, text, opts } = input()
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   if (cfg.language) (await import('../../src/core/lang.ts')).useLanguage(cfg.language)
-  const out = opts?.urgent
-    ? await sendUrgent(defaultDeps(cfg), item, text)
-    : await sendText(defaultDeps(cfg), item, text, opts)
+  // `logs`: what the board writes to its log goes to stderr, a line each.
+  const deps = defaultDeps(cfg, opts?.logs ? (line: string) => console.error(line) : undefined)
+  const out = opts?.urgent ? await sendUrgent(deps, item, text) : await sendText(deps, item, text, opts)
   console.log(JSON.stringify(out))
 } else if (mode === 'answer') {
   // services/answer.ts against the fake herdr: a question form, a permission prompt, or one own answer typed.

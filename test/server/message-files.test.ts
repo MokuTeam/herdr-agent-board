@@ -4,13 +4,14 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { serveBoard } from '../support/board-server.ts'
-import { type Sandbox, sandbox } from '../support/sandbox.ts'
+import { logged, serveBoard } from '../support/board-server.ts'
+import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 type Board = { items: { key?: string }[] }
 
 describe('a message with files', () => {
   let box: Sandbox
+  let proc: Child
   let base = ''
   let state = ''
   let uploads = ''
@@ -33,7 +34,9 @@ describe('a message with files', () => {
     mkdirSync(join(uploads, '2026-11-20'), { recursive: true })
     upload = join(uploads, '2026-11-20', 'notes.txt')
     writeFileSync(upload, 'anna')
-    base = (await serveBoard(box)).url
+    const board = await serveBoard(box)
+    base = board.url
+    proc = board.proc
     for (let i = 0; i < 250; i++) {
       const board = (await (await fetch(`${base}/api/board`)).json()) as Board
       if (board.items[0]?.key === 'pane-p') return
@@ -75,6 +78,17 @@ describe('a message with files', () => {
     const odd = join(uploads, '2026-11-20', 'заметки 100% ben.png')
     writeFileSync(odd, 'ben')
     await typed([upload, odd])
+  })
+
+  test('a message typed in is logged with its size and none of its words (#1327)', async () => {
+    const r = await send([])
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    await until(() => logged(proc, ': typed in (2 characters, 0 files)'))
+    // The words ('hi') are not in the log, only how long they were.
+    expect(proc.messages.some(m => /message [^:]*: typed in \(2 characters, 0 files\)/.test(JSON.stringify(m)))).toBe(
+      true,
+    )
+    expect(proc.messages.some(m => JSON.stringify(m).includes('typed in hi'))).toBe(false)
   })
 
   test('a sibling folder whose name starts like the uploads is refused, and so is the whole message', async () => {

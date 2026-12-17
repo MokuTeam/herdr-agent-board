@@ -36,6 +36,7 @@ import {
   cardBgTask,
   cardChecklist,
   cardMeter,
+  cardPromptHeld,
   cardWords,
   compact,
   dismissable,
@@ -467,13 +468,20 @@ function RecapLine({ item, words, checklist }: { item: Item; words: CardWords; c
 /** What it said last, what it runs, a restart, its helpers and partners, how its start goes. */
 function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefined }) {
   const t = useT()
-  const { now } = useBoardContext()
+  const { now, data } = useBoardContext()
   const words = cardWords(item)
   const started = launchOf(item)
   const bgTask = cardBgTask(item, now, t)
+  const promptHeld = cardPromptHeld(item, data?.schedules ?? [], t)
   return (
     <>
       {words.said && <div className="said">{words.said}</div>}
+      {promptHeld && (
+        <div className="now bg-task stuck prompt-held" title={promptHeld.tooltip}>
+          <ClockGlyph />
+          <span className="tool">{promptHeld.label}</span>
+        </div>
+      )}
       {item.column === 'work' ? (
         item.tool?.pending ? (
           <>

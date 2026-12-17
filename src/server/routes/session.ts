@@ -285,10 +285,13 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       fresh.session !== item.session ||
       (fresh.pane !== item.pane && !moved) ||
       (continued && (fresh.key !== item.key || !exactAgent(fresh) || !canContinue()))
-    )
+    ) {
+      deps.log(`message ${item.name}: not typed, the session is not in that pane any more`)
       return changed(item)
+    }
     const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
-    return send(deps, fresh, text, {
+    // The send says how it went in the log, whichever way (#1327); only what it was, never the words.
+    const sent = await send(deps, fresh, text, {
       look: true,
       anyway,
       verifyDelivery,
@@ -318,6 +321,10 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
           ? { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }
           : {}),
     })
+    deps.log(
+      `message ${fresh.name}: ${sent.ok ? 'typed in' : sent.error} (${text.length} characters, ${files.length} files)`,
+    )
+    return sent
   })
 }
 

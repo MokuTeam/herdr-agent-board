@@ -126,6 +126,24 @@ describe('nodePart', () => {
     ])
   })
 
+  test("a node's wait behind unsent text keeps its held flag for the master's card (#1327)", () => {
+    const got = nodePart(
+      {
+        items: [item()],
+        launches: [],
+        schedules: [
+          { id: 'a1b2c3', key: SID, text: 'check', next: 5, why: 'draft', held: true },
+          { id: 'd4e5f6', key: SID, text: 'check', next: 5, why: 'draft', held: 'yes' },
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.schedules.map(e => [e.id, e.why, e.held])).toEqual([
+      ['@server-1:a1b2c3', 'draft', true],
+      ['@server-1:d4e5f6', 'draft', undefined],
+    ])
+  })
+
   test('a field that is not what the type says is dropped, not passed on', () => {
     const got = nodePart(
       {

@@ -21,6 +21,19 @@ const LATE_MS = 2 * 60_000
 /** Why a master entry for a node session is held without expiring (#695). */
 export const NODE_OFFLINE_WHY = 'node-offline'
 export const CODEX_DELIVERY_UNKNOWN = 'delivery-unknown'
+/**
+ * How long the same unsent text must sit in a session's input box, with entries waiting behind it,
+ * before the board says so (#1327): the card shows it and the senders are told.
+ */
+export const HELD_PROMPT_MS = 5 * 60_000
+
+/**
+ * How many entries of `key` an input box with unsent text holds back: waiting on it (`why` 'draft')
+ * and flagged `held` by the scheduler, which does that once the same text had been there for
+ * HELD_PROMPT_MS (services/scheduler.ts).
+ */
+export const heldByPrompt = (entries: readonly { key: string; why?: unknown; held?: unknown }[], key: string): number =>
+  entries.filter(e => e.key === key && e.why === 'draft' && e.held === true).length
 
 /** Master schedule entries held while each device is offline (#695), keyed by device id. */
 export function heldByDevice(entries: readonly { key: string; why?: unknown }[]): Record<string, number> {
