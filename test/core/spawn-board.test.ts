@@ -53,6 +53,19 @@ test('--trust goes with a placed Claude or Antigravity start (#798, #898); with 
   expect('trust' in launchBody(opts(), facts)).toBe(false)
 })
 
+test('a waiting launch names its agent here and on a node (#1309)', () => {
+  for (const [agent, title] of Object.entries({ codex: 'Codex', claude: 'Claude', agy: 'Antigravity', pi: 'pi' })) {
+    const waiting = launch({ state: 'waiting', pane: 'wA:p9', agent })
+    expect(outcomeOf({ launches: [waiting] }, followed, en)).toMatchObject({
+      error: expect.stringContaining(`${title} in wA:p9 waits`),
+    })
+    const node = { ...waiting, id: `@server-1:${SID}`, device: 'server-1' }
+    expect(outcomeOf({ launches: [node] }, followed, en)).toMatchObject({
+      error: expect.stringContaining(`${title} on server-1 waits`),
+    })
+  }
+})
+
 test('the caller is found by its session id (including headless day cards), else by its pane, never among a node’s items', () => {
   const items = [
     { key: '@server-1:x', session: 'x', pane: 'wA:p1', device: 'server-1' },

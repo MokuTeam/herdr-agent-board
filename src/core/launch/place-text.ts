@@ -5,6 +5,10 @@ import type { Blocker, Refusal, Unfit } from '../placement.ts'
 import type { PortableWhy } from '../portable.ts'
 import type { Translator } from '../types.ts'
 
+/** The agent waiting for an answer. Older launches omit the agent for Claude. */
+export const dialogAgent = (agent?: string): string =>
+  agent === 'codex' ? 'Codex' : agent === 'agy' ? 'Antigravity' : agent === 'pi' ? 'pi' : 'Claude'
+
 /** Device titles keyed by device id, or the payload's device rows. */
 export type DeviceTitles = Readonly<Record<string, string>> | readonly { id: string; title: string; selfId?: string }[]
 

@@ -22,7 +22,8 @@
 // with no profile start command or arguments (those are Claude's), in the profile's env all the same.
 //
 // --agent codex starts Codex CLI: `launch.codex` (default: codex) typed into a new tab, a new
-// session only (no --resume/--fork/--session-id, no Claude profile, no --trust). --model, --effort,
+// session only (no --resume/--fork/--session-id, no Claude profile). --trust records the project
+// in the Codex home's config.toml before starting. --model, --effort,
 // --approval and --sandbox become Codex's own options; none given, Codex runs on its config.toml.
 // config.json's `codexHome` (install.ts --codex-home) becomes CODEX_HOME of the tab.
 //

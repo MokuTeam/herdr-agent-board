@@ -50,7 +50,7 @@ describe('--device on the command line', () => {
       /--device places a new session: give it no --trust/,
     )
     expect(() => parsed('--device', 'server-2', '--trust', '--agent', 'codex')).toThrow(
-      /--agent codex starts a new Codex session: give it no --trust/,
+      /--device places a new session: give it no --trust/,
     )
   })
 
