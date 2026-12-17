@@ -188,21 +188,25 @@ caret. Use the send arrow when the draft is ready. Remove the setting and restar
 
 The board appends a private WAV file path to the command as one argument. The recognizer must
 write only the transcript to stdout and exit successfully. The process runs with network access
-denied. The browser stops recording at 28 seconds and the server accepts only mono 16 kHz PCM16
-WAV of at most 30 seconds. Upload and recognition have a combined 90-second deadline, with one
-request at a time. Use a trusted local executable and model cache.
+denied. The browser keeps recording until you stop or cancel. It prefers to split at a pause
+after 16 seconds and starts a new segment at about 28 seconds even without a pause. The microphone
+stays open while the board recognizes each segment and joins the results in one draft.
+The 30-second limit on mono 16 kHz PCM16 WAV and the 90-second deadline apply to each segment.
+Use a trusted local executable and model cache.
 
 For live drafts, set `localDictationStream` in the same local file to an argv array
 starting with an absolute executable path. It takes precedence over `localDictation`.
 The board starts the command on the first audio frame. Each stdin frame has a four-byte
 unsigned little-endian byte count followed by 16 kHz mono signed PCM16 LE. Reply to
 each frame with a flushed UTF-8 JSON line like `{"text":"…"}` containing the complete
-current transcript. A zero count requests the final line. Keep each line under 32 KiB.
+transcript for this segment. A zero count requests the final line. Keep each line under 32 KiB.
 The board closes the process group on completion, cancellation, 12 seconds of inactivity
-or the 90-second deadline. There is no model download or background recognizer.
+or the 90-second deadline for that segment. There is no model download or background recognizer.
 
 Click the microphone to see the input level and words in the draft. Stop commits the
 transcript. Cancel restores the original selection and retains surrounding manual edits.
+If the page reloads or the microphone or recognizer fails, the last visible text remains editable. The browser
+stops on excessive processing backlog instead of buffering unbounded audio.
 
 ### Owner services
 

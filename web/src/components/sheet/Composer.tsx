@@ -169,8 +169,7 @@ export function Composer({
       location.protocol !== 'http:' ||
       (location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') ||
       !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder !== 'function' ||
-      typeof OfflineAudioContext !== 'function'
+      typeof AudioContext !== 'function'
     )
       return
     const abort = new AbortController()
@@ -540,16 +539,6 @@ export function Composer({
             cancelRef={cancelDictation}
             discardDraft={discardDraft}
             onCancel={() => messageRef.current?.focus({ preventScroll: true })}
-            insert={recognized => {
-              const box = messageRef.current
-              if (!box) return
-              const { value, selectionStart, selectionEnd } = box
-              dictatedDraft.current = true
-              const end = selectionStart + recognized.length
-              box.focus()
-              nextCaret.current = [end, end, 'none']
-              composer.input(value.slice(0, selectionStart) + recognized + value.slice(selectionEnd))
-            }}
           />
         ) : (
           discardDraft
