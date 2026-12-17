@@ -196,6 +196,7 @@ export function useFlip(
   keys: string[],
   aliases: ReadonlyMap<string, string> = NO_ALIASES,
   comeBack?: (key: string, el: HTMLElement) => boolean,
+  appearLimit = Infinity,
 ): void {
   const motions = useRef(new WeakMap<HTMLElement, Motion>())
   const shown = useRef<ReadonlySet<string> | null>(null)
@@ -208,9 +209,11 @@ export function useFlip(
     if (!root) return
     const cards = cardsIn(root)
     flip(cards, first.current, motions.current)
-    for (const key of appearing(keys, shown.current, aliases)) {
+    // Archive returns have their own motion even when a large batch skips the fade.
+    const added = appearing(keys, shown.current, aliases)
+    for (const key of added) {
       const el = cards.get(key)
-      if (el && !comeBack?.(key, el)) appear(el)
+      if (el && !comeBack?.(key, el) && added.length <= appearLimit) appear(el)
     }
     shown.current = new Set(keys)
     // React writes `class` whole when it changes: a card still in flight keeps `moving`.

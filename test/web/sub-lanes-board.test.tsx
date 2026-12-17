@@ -1,5 +1,5 @@
 // Sub-lanes on the board (#1251), drawn and acted on: a lane with three sub-lanes, cards in each and
-// in none, drawn as the lane's own cards then a group per sub-lane in every column (a small head with
+// in none, drawn as the lane's own cards then one band per sub-lane (a small head with
 // its count, the empty ones kept for a drag), one folded in this browser; a card moved between them
 // by a drag, by its menu and by the sheet's pill, and what each sends; the lane's menu opening its
 // sub-lanes in the panel. With the switch off, the same board draws and sends as before.
@@ -65,51 +65,66 @@ const laneOf = (nodes: Node[], id: string) =>
   find(nodes, el => el.tag === 'section' && hasClass(el, 'lane') && el.attrs.get('data-cat') === id)
 const colOf = (laneEl: Element, col: string) =>
   find([laneEl], el => hasClass(el, 'col') && el.attrs.get('data-col') === col)
-/** A column as it reads: its cards by key, each group as "sub classes title count expanded [cards]". */
-function shapeOf(col: Element): string[] {
-  return els(col).flatMap(el => {
-    if (hasClass(el, 'col-label')) return []
-    if (el.tag === 'article') return [el.attrs.get('data-key') ?? '?']
-    if (!hasClass(el, 'sub-group')) return [el.tag]
-    const head = find([el], e => hasClass(e, 'sub-head'))
-    const part = (name: string) => textOf(find([head], e => hasClass(e, name)))
-    const cards = els(el)
-      .filter(e => e.tag === 'article')
-      .map(e => e.attrs.get('data-key'))
-    return [
-      `${el.attrs.get('data-sub')} .${el.attrs.get('class')?.split(' ').join('.')} ${part('sub-title')} ${part('sub-count') || '-'} ${head.attrs.get('aria-expanded')} [${cards.join(',')}]`,
-    ]
-  })
-}
+const cardsOf = (el: Element) => findAll([el], e => e.tag === 'article').map(e => e.attrs.get('data-key'))
+const bandOf = (lane: Element, id: string) => find([lane], el => el.attrs.get('data-sub') === id)
 const drawn = (data: BoardPayload) => renderInBoard(<Board />, board({ data }))
 
 describe('drawn', () => {
-  test("a lane with three sub-lanes: in each column its own cards, then each sub-lane's group in order", () => {
+  test('one grid per band, one total across columns and empty cells kept for drops', () => {
     const acme = laneOf(drawn(ON), 'acme')
     expect(acme.attrs.get('data-subs')).toBe('')
     expect(textOf(find([acme], el => hasClass(el, 'lane-count')))).toBe('5')
-    expect(shapeOf(colOf(acme, 'done'))).toEqual([
-      'own',
-      'web .sub-group Web 1 true [w1]',
-      'api .sub-group API 1 true [a1]',
-      'ops .sub-group.sub-empty Ops - true []',
+    expect(cardsOf(colOf(acme, 'done'))).toEqual(['own'])
+    expect(findAll([acme], el => hasClass(el, 'sub-head')).map(textOf)).toEqual(['Web2', 'API1', 'Ops1'])
+    expect(
+      findAll([acme], el => hasClass(el, 'lane-grid')).map(grid =>
+        els(grid).map(cell => [cell.attrs.get('data-col'), cardsOf(cell)]),
+      ),
+    ).toEqual([
+      [
+        ['work', []],
+        ['me', []],
+        ['ext', []],
+        ['done', ['own']],
+        ['idle', []],
+      ],
+      [
+        ['work', []],
+        ['me', []],
+        ['ext', []],
+        ['done', ['w1']],
+        ['idle', ['w2']],
+      ],
+      [
+        ['work', []],
+        ['me', []],
+        ['ext', []],
+        ['done', ['a1']],
+        ['idle', []],
+      ],
+      [
+        ['work', []],
+        ['me', ['o1']],
+        ['ext', []],
+        ['done', []],
+        ['idle', []],
+      ],
     ])
-    expect(shapeOf(colOf(acme, 'idle'))).toEqual([
-      'web .sub-group Web 1 true [w2]',
-      'api .sub-group.sub-empty API - true []',
-      'ops .sub-group.sub-empty Ops - true []',
-    ])
-    expect(shapeOf(colOf(acme, 'me'))).toEqual([
-      'web .sub-group.sub-empty Web - true []',
-      'api .sub-group.sub-empty API - true []',
-      'ops .sub-group Ops 1 true [o1]',
-    ])
-    // Each group in its own color; the head says what a click does.
-    const api = find([colOf(acme, 'done')], el => el.attrs.get('data-sub') === 'api')
+    const api = bandOf(acme, 'api')
     expect(api.attrs.get('style')).toBe('--sub:#34C759')
     expect(find([api], el => hasClass(el, 'sub-head')).attrs.get('title')).toBe('Fold API')
-    // The DOM the keys, the drag and the menus walk stays .lane > .lane-grid > .col.
-    expect(els(find([acme], el => hasClass(el, 'lane-grid'))).every(el => hasClass(el, 'col'))).toBe(true)
+  })
+
+  test('an empty own row and an empty sub-lane keep all five drop targets for a drag', () => {
+    const acme = laneOf(drawn({ ...ON, items: ITEMS.filter(it => it.key !== 'own' && it.key !== 'o1') }), 'acme')
+    const own = find([acme], el => hasClass(el, 'lane-grid'))
+    const ops = bandOf(acme, 'ops')
+    for (const row of [own, ops]) {
+      expect(hasClass(row, 'sub-empty')).toBe(true)
+      expect(findAll([row], el => hasClass(el, 'col'))).toHaveLength(5)
+      expect(cardsOf(row)).toEqual([])
+    }
+    expect(hasClass(bandOf(acme, 'web'), 'sub-empty')).toBe(false)
   })
 
   test('a sub-lane folded in this browser: no cards in any column, its counts and head kept', () => {
@@ -123,14 +138,13 @@ describe('drawn', () => {
     })
     try {
       const acme = laneOf(drawn(ON), 'acme')
-      expect(shapeOf(colOf(acme, 'done')).slice(0, 2)).toEqual(['own', 'web .sub-group.folded Web 1 false []'])
-      expect(shapeOf(colOf(acme, 'idle'))[0]).toBe('web .sub-group.folded Web 1 false []')
-      expect(find([colOf(acme, 'idle')], el => hasClass(el, 'sub-head')).attrs.get('title')).toBe('Unfold Web')
-      expect(findAll([acme], el => el.tag === 'article').map(el => el.attrs.get('data-key'))).toEqual([
-        'o1',
-        'own',
-        'a1',
-      ])
+      const web = bandOf(acme, 'web')
+      expect(els(web)).toHaveLength(1)
+      const head = find([web], el => hasClass(el, 'sub-head'))
+      expect(head.attrs.get('title')).toBe('Unfold Web')
+      expect(head.attrs.get('aria-expanded')).toBe('false')
+      expect(textOf(head)).toBe('Web2')
+      expect(cardsOf(acme)).toEqual(['own', 'a1', 'o1'])
       // Off, a fold kept from before folds nothing.
       expect(findAll([laneOf(drawn(PLAIN), 'acme')], el => el.tag === 'article')).toHaveLength(5)
     } finally {
@@ -143,8 +157,11 @@ describe('drawn', () => {
     const offWithSubs = payload({ categories: [ACME, OTHER], items: ITEMS })
     expect(canonical(drawn(offWithSubs))).toBe(canonical(drawn(PLAIN)))
     expect(canonical(drawn(offWithSubs))).not.toContain('sub-')
-    // On, a lane without sub-lanes draws as it did.
-    expect(canonical([laneOf(drawn(ON), 'other')])).toBe(canonical([laneOf(drawn(PLAIN), 'other')]))
+    expect(canonical(drawn(offWithSubs))).toContain('idle-toggle')
+    // On, a lane without sub-lanes still has just its own grid.
+    const other = laneOf(drawn(ON), 'other')
+    expect(findAll([other], el => hasClass(el, 'lane-grid'))).toHaveLength(1)
+    expect(cardsOf(colOf(other, 'done'))).toEqual(['x'])
   })
 })
 
@@ -248,8 +265,9 @@ describe('moving', () => {
       const html =
         '<section class="lane" data-cat="acme" data-subs=""><div class="lane-grid"><div class="col" data-col="done" id="col">' +
         '<article class="card" data-key="own" id="own"></article>' +
-        '<div class="sub-group" data-sub="web" id="group"><button class="sub-head" id="head">Web</button><article class="card" data-key="w1" id="w1"></article></div>' +
-        '</div></div></section>' +
+        '</div></div><div class="sub-group" data-sub="web" id="group"><button class="sub-head" id="head">Web</button>' +
+        '<div class="lane-grid"><div class="col" data-col="done"><article class="card" data-key="w1" id="w1"></article></div>' +
+        '<div class="col" data-col="idle" id="cell"></div></div></div></section>' +
         '<section class="lane" data-cat="other"><div class="lane-grid"><div class="col" data-col="idle" id="plain"></div></div></section>'
       for (const node of parseHtml(html)) if (node.kind === 'element') w.mount(node)
       const at = (id: string) => {
@@ -257,7 +275,9 @@ describe('moving', () => {
         if (!el) throw new Error(`no #${id}`)
         return placeAt(asDom(el))
       }
-      for (const id of ['w1', 'head', 'group']) expect(at(id)).toEqual({ lane: 'acme', column: 'done', sub: 'web' })
+      expect(at('w1')).toEqual({ lane: 'acme', column: 'done', sub: 'web' })
+      expect(at('cell')).toEqual({ lane: 'acme', column: 'idle', sub: 'web' })
+      for (const id of ['head', 'group']) expect(at(id)).toEqual({ lane: 'acme', column: null, sub: 'web' })
       for (const id of ['own', 'col']) expect(at(id)).toEqual({ lane: 'acme', column: 'done', sub: '' })
       expect(at('plain')).toEqual({ lane: 'other', column: 'idle' })
       expect(placeAt(null)).toEqual({ lane: null, column: null })
@@ -355,7 +375,7 @@ describe('menus', () => {
   test("the lane's menu, from its head or a sub-lane's: Sub-lanes… opens the panel at them, only while on", () => {
     const w = world(
       '<section class="lane" data-cat="acme"><div class="lane-bar"><header class="lane-head" id="head">Acme</header></div>' +
-        '<div class="lane-grid"><div class="col" data-col="done"><div class="sub-group" data-sub="web"><button class="sub-head" id="sub">Web</button></div></div></div></section>',
+        '<div class="sub-group" data-sub="web"><button class="sub-head" id="sub">Web</button></div></section>',
     )
     try {
       const calls: unknown[] = []

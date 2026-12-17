@@ -1,7 +1,7 @@
 // What the board shows of the payload: the items on show, the lane and column each card is in
 // (with the user's drops the server has not confirmed yet), the lanes in category order, and the
 // pure parts of dragging a card and of cards appearing. While sub-lanes are on (#1251), a lane that
-// has them splits each column into the lane itself and a group per sub-lane.
+// has them has one row of columns for its own cards and one per sub-lane.
 import type { BoardCategory, BoardDevice } from '../../../src/core/payload.ts'
 import type { ColumnId, Item } from '../../../src/core/types.ts'
 import { type LanePicks, laneShown, pickedSubs } from './lane-picks.ts'
@@ -170,17 +170,11 @@ export function settleMoves(moves: PendingMoves, items: Placed[], now: number): 
 
 // ---------------------------------------------------------------- lanes
 
-/** A column's cards in one part of a lane drawn with sub-lanes (#1251): `sub` '' is the lane itself. */
-export interface ColumnGroup {
-  sub: string
-  items: Item[]
-}
-
 export interface ColumnView {
   id: ColumnId
   items: Item[]
-  /** Only in a lane drawn with sub-lanes (#1251): its cards by part, the lane itself first, then each sub-lane. */
-  groups?: ColumnGroup[]
+  /** Idle cards represented by a count instead of drawn (#1308). */
+  hidden?: number
 }
 
 /** A sub-lane of a lane drawn with them (#1251). */
@@ -190,6 +184,9 @@ export interface SubLaneView {
   color: string
   /** Its cards on show, every column. */
   n: number
+  columns: ColumnView[]
+  /** Why this band stays open temporarily, without changing its saved fold. */
+  revealed: 'sub.search' | 'sub.onlyIdle' | 'sub.open' | null
 }
 
 export interface LaneView {
@@ -200,6 +197,7 @@ export interface LaneView {
   items: Item[]
   /** The lanes control shows it. */
   shown: boolean
+  /** The lane's own cards, above its sub-lanes. */
   columns: ColumnView[]
   /** Only while sub-lanes are on and it has any (#1251): its sub-lanes, in its order. */
   subs?: SubLaneView[]
@@ -212,13 +210,41 @@ export interface BoardShape {
   subLanes?: true | undefined
 }
 
+interface IdleView {
+  idleCollapsed: boolean
+  query: string
+  column: ColumnId | null
+  open: string | null
+}
+
+/** Search and Terminal's Idle-only view need the full column. Opening a sheet keeps it narrow. */
+export const narrowIdle = (view: IdleView): boolean =>
+  view.idleCollapsed && !view.query.trim() && view.column !== 'idle'
+
 /**
  * One lane per category in the payload's order, its cards split into the columns; `filter`: the
- * lanes picked. While sub-lanes are on (#1251), a lane that has them splits each column into the
- * lane itself and its sub-lanes, and a lane shown only by some of its sub-lanes has only their cards.
+ * lanes picked. Split the lane into bands before splitting each band into columns (#1308).
+ * A lane shown only by some of its sub-lanes has only their cards.
  */
-export function lanesOf(board: BoardShape, visible: Item[], filter: LanePicks, moves: PendingMoves): LaneView[] {
+export function lanesOf(
+  board: BoardShape,
+  visible: Item[],
+  filter: LanePicks,
+  moves: PendingMoves,
+  view?: IdleView,
+): LaneView[] {
   const on = board.subLanes === true
+  const searching = !!view?.query.trim()
+  const narrow = view && narrowIdle(view)
+  const columnsOf = (cards: Item[]): ColumnView[] =>
+    board.columns.map(({ id }) => {
+      const items = cards.filter(it => colOf(moves, it) === id)
+      if (id === 'idle' && narrow) {
+        const selected = items.filter(it => it.key === view?.open)
+        return { id, items: selected, hidden: items.length - selected.length }
+      }
+      return { id, items }
+    })
   return board.categories.map(({ id, title, color, subLanes }) => {
     const subs = on ? (subLanes ?? []) : []
     // A card's part of the lane: a sub-lane it lists, else the lane itself.
@@ -231,26 +257,31 @@ export function lanesOf(board: BoardShape, visible: Item[], filter: LanePicks, m
     const picked = known?.length ? known : null
     const inLane = visible.filter(it => catOf(moves, it) === id)
     const items = picked ? inLane.filter(it => picked.includes(partOf(it))) : inLane
-    const columns = board.columns.map((c): ColumnView => {
-      const its = items.filter(it => colOf(moves, it) === c.id)
-      if (!subs.length) return { id: c.id, items: its }
-      const parts = ['', ...subs.map(s => s.id)]
-      return { id: c.id, items: its, groups: parts.map(sub => ({ sub, items: its.filter(it => partOf(it) === sub) })) }
-    })
     return {
       id,
       title,
       color,
       items,
       shown: laneShown(filter, id),
-      columns,
+      columns: columnsOf(subs.length ? items.filter(it => !partOf(it)) : items),
       ...(subs.length > 0 && {
-        subs: subs.map(s => ({
-          id: s.id,
-          title: s.title,
-          color: s.color,
-          n: items.filter(it => partOf(it) === s.id).length,
-        })),
+        subs: subs.map(({ id, title, color }) => {
+          const cards = items.filter(it => subOf(moves, it) === id)
+          return {
+            id,
+            title,
+            color,
+            n: cards.length,
+            columns: columnsOf(cards),
+            revealed: searching
+              ? 'sub.search'
+              : view?.column === 'idle'
+                ? 'sub.onlyIdle'
+                : cards.some(it => it.key === view?.open)
+                  ? 'sub.open'
+                  : null,
+          }
+        }),
       }),
     }
   })
@@ -259,12 +290,17 @@ export function lanesOf(board: BoardShape, visible: Item[], filter: LanePicks, m
 /** The key of a sub-lane's fold (#1251): "lane/sub". */
 export const foldKey = (lane: string, sub: string): string => `${lane}/${sub}`
 
-/** The cards a lane draws (#1251): all of them, but none of a sub-lane folded. */
+export const bandFolded = (lane: LaneView, sub: SubLaneView, folded: ReadonlySet<string>): boolean =>
+  !sub.revealed && folded.has(foldKey(lane.id, sub.id))
+
+/** The cards actually drawn, for the springs when a band or Idle folds or unfolds. */
 export function drawnItems(lane: LaneView, folded: ReadonlySet<string>): Item[] {
-  if (!lane.subs) return lane.items
-  return lane.columns.flatMap(c =>
-    (c.groups ?? []).flatMap(g => (g.sub && folded.has(foldKey(lane.id, g.sub)) ? [] : g.items)),
-  )
+  if (!lane.subs && !lane.columns.some(c => c.hidden)) return lane.items
+  const cards = lane.columns.flatMap(c => c.items)
+  for (const sub of lane.subs ?? []) {
+    if (!bandFolded(lane, sub, folded)) cards.push(...sub.columns.flatMap(c => c.items))
+  }
+  return cards
 }
 
 /** Some lane on show has cards (else the board says why it is empty). */

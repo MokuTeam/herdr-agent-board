@@ -19,6 +19,7 @@ import type { SetupNoteState } from '../hooks/useSetupNote.ts'
 import { useToolbarCollapse } from '../hooks/useToolbarCollapse.ts'
 import type { ToolbarMenu } from '../hooks/useToolbarMore.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
+import { narrowIdle } from '../models/board-view.ts'
 import { deviceOptions, pickedDevice } from '../models/devices.ts'
 import { litLanes } from '../models/lane-picks.ts'
 import { isMokupilotLaunchReply, launchToastLine, mokupilotToolbarTarget } from '../models/mokupilot.ts'
@@ -119,7 +120,7 @@ export function Toolbar({
   useCollapse(filters, collapse.collapsed)
   const parts = data && summaryParts(data.items, t)
   const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves, subsOf) : []
-  useColumnWidths(heads)
+  useColumnWidths(narrowIdle(ui) ? heads.map(h => (h.id === 'idle' ? { ...h, vacant: true } : h)) : heads)
 
   useEffect(() => {
     if (data) document.title = documentTitle(data.items)
@@ -349,7 +350,12 @@ export function Toolbar({
           {data.workdesk.problem && <> · {t(`workdesk.problem.${data.workdesk.problem}`)}</>}
         </p>
       )}
-      <ColumnsHead heads={heads} only={ui.column} />
+      <ColumnsHead
+        heads={heads}
+        only={ui.column}
+        collapsed={ui.idleCollapsed}
+        onToggle={() => dispatch({ type: 'toggleIdle' })}
+      />
     </header>
   )
 }

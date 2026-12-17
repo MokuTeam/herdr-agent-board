@@ -3,7 +3,7 @@
 // column (useCardDrag); a click opens it, its buttons act on the session. Pointing at a card marks
 // the sessions it works with. A card back from the archive comes out of the Archive button.
 // While sub-lanes are on (#1251), their folds are this browser's (models/sub-lanes.ts).
-import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Item } from '../../../src/core/types.ts'
 import { type Archive, flyFromArchive } from '../hooks/useArchive.ts'
 import { useBoardView } from '../hooks/useBoardView.ts'
@@ -17,6 +17,7 @@ import { anyShown, drawnItems, dropTarget, foldKey, lanesOf } from '../models/bo
 import { relatedKeys } from '../models/helper-model.ts'
 import { loadSubFolds, NO_SUB_FOLDS, saveSubFolds, toggledFold } from '../models/sub-lanes.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
+import { usePersisted } from '../state/usePersisted.ts'
 import { Card, type LaunchSlots } from './Card.tsx'
 import { DropArchive } from './DropArchive.tsx'
 import { Lane, type NewSessionContext } from './Lane.tsx'
@@ -68,8 +69,16 @@ export function Board({
   const goToSession = useGoToSession()
   const root = useRef<HTMLElement>(null)
   const dropPlace = useRef<HTMLDivElement>(null)
-  const lanes = data ? lanesOf({ ...data, categories }, visible, ui.filter, ui.moves) : []
+  const lanes = data ? lanesOf({ ...data, categories }, visible, ui.filter, ui.moves, ui) : []
   const folds = useSubFolds(data?.subLanes === true)
+  usePersisted('board.idleCollapsed', ui.idleCollapsed ? '1' : '0')
+  const idle = { collapsed: ui.idleCollapsed, onToggle: () => dispatch({ type: 'toggleIdle' }) }
+  // Both the toolbar and the stacked labels can expand Idle. Only limit fades on that commit.
+  const wasCollapsed = useRef(ui.idleCollapsed)
+  const expandingIdle = wasCollapsed.current && !ui.idleCollapsed
+  useLayoutEffect(() => {
+    wasCollapsed.current = ui.idleCollapsed
+  }, [ui.idleCollapsed])
   const itemOf = (key: string): Item | undefined => data?.items.find(i => i.key === key)
   // The card whose sessions are marked; a card no longer on show marks none.
   const [relatedTo, setRelatedTo] = useState<string | null>(null)
@@ -90,6 +99,7 @@ export function Board({
       dispatch({ type: 'flewBack', key })
       return true
     },
+    expandingIdle ? 30 : undefined,
   )
   const drag = useCardDrag({
     canEdit: () => canEdit,
@@ -159,6 +169,7 @@ export function Board({
         <Lane
           key={lane.id}
           lane={lane}
+          idle={idle}
           lit={drag.lit}
           canMutate={canMutate}
           onNewSession={(ctx, from) => onNewSession?.(ctx, from)}

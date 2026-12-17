@@ -24,11 +24,12 @@
 .cat-row > .cat-profile { display: flex; width: fit-content; max-width: calc(100% - 58px); margin: 6px 0 0 58px; font-size: 12px; }
 
 /* ---------------------------------------------------------------- sub-lanes (#1251) */
-/* On the board (web/src/components/Lane.tsx): a light grouping inside a lane's column, never a
-   column of its own. A small head per sub-lane (its dot, title, count in the column, a chevron) and
-   its cards under it; no border or fill. A group with no cards in a column shows only while a card
-   is dragged, as a compact place to drop it. */
-.sub-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; border-radius: var(--radius); transition: background 160ms ease, box-shadow 160ms ease; }
+/* One grid per band (#1308) shares --cols with the column heads. Its tallest cell sets the
+   height. Keep the chevron beside the count even on a wide board. */
+.sub-group { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; min-width: 0; border-radius: var(--radius); transition: background 160ms ease, box-shadow 160ms ease; }
+.lane[data-subs] .lane-grid { min-height: 0; }
+.lane-grid.sub-empty { display: none; }
+body.dragging .lane-grid.sub-empty { display: grid; }
 .sub-head {
   display: flex;
   align-items: center;
@@ -47,14 +48,14 @@
   text-align: left;
   transition: background 120ms ease;
 }
-.sub-head:hover { background: var(--fill-2); }
-.sub-head:active { background: var(--fill); }
-.sub-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sub-head:enabled:hover, .idle-toggle:hover { background: var(--fill-2); }
+.sub-head:enabled:active, .idle-toggle:active { background: var(--fill); transition: none; }
+.sub-head:focus-visible, .idle-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sub-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--sub, var(--lane)); }
 .sub-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sub-count { flex: none; font-weight: 500; color: var(--label-3); font-variant-numeric: tabular-nums; }
-.sub-head svg { flex: none; width: 12px; height: 12px; margin-left: auto; color: var(--label-3); transition: transform 180ms ease; }
-.sub-group.folded .sub-head svg { transform: rotate(-90deg); }
+.sub-head svg, .idle-toggle svg { flex: none; width: 12px; height: 12px; color: var(--label-3); transition: transform 180ms ease; }
+.sub-group.folded .sub-head svg, .idle-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .sub-group.folded .sub-head { color: var(--label-3); }
 .sub-group.sub-empty { display: none; }
 body.dragging .sub-group.sub-empty { display: flex; }
@@ -64,6 +65,24 @@ body.dragging .sub-group.sub-empty .sub-head { opacity: 0.6; }
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--sub) 11%, transparent), 0 0 0 5.5px color-mix(in srgb, var(--sub) 45%, transparent);
 }
 .sub-group.drop .sub-head { opacity: 1; }
+
+.idle-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 6px;
+  margin: -5px 0 -5px -6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-variant-numeric: tabular-nums;
+}
+.idle-count { align-self: flex-start; margin: 0; font-size: 12px; color: var(--label-2); }
+@container page (max-width: 960px) {
+  .idle-count { display: none; }
+  .col-label .idle-toggle { min-height: 36px; }
+}
 
 /* The lanes control: a sub-lane right after its lane, smaller and quieter. */
 .lane-tab.lane-sub { padding: 0 6px; font-size: 11.5px; color: var(--label-3); }
@@ -116,7 +135,7 @@ button.sub-swatch:active { transform: scale(0.85); }
 .sub-add::placeholder { color: var(--label-3); }
 
 /* A finger needs more than the head's line. */
-@media (pointer: coarse) { .sub-head { height: 32px; } }
+@media (pointer: coarse) { .sub-head, .idle-toggle { min-height: 36px; } }
 @media (prefers-reduced-motion: reduce) {
-  .sub-group, .sub-head, .sub-head svg, .sub-swatch, .sub-del { transition: none; }
+  .sub-group, .sub-head, .sub-head svg, .idle-toggle svg, .sub-swatch, .sub-del { transition: none; }
 }
