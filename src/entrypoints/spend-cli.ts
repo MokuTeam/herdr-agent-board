@@ -1,4 +1,4 @@
-// `board spend [--day <d>] [--lane <id>] [--json]` (#636, #1003): token spend per session and per lane,
+// `board spend` (#636, #1003, #1324): token spend per session and per lane,
 // by local day, read from Claude, agy, Codex and pi on demand; board-wide on master/nodes.
 import {
   addDays,
@@ -12,13 +12,14 @@ import {
   type SpendDeviceRow,
   type SpendReport,
   spanLength,
+  spendMonth,
 } from '../core/spend.ts'
 import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import type { Config, Item } from '../core/types.ts'
 import { collectSpend, type SpendDeps, spendZone } from '../services/spend.ts'
 
-export const SPEND_USAGE =
-  'usage: board spend [--day <YYYY-MM-DD|today|yesterday> | --from <YYYY-MM-DD> [--to <YYYY-MM-DD>]] [--lane <id>] [--json]'
+export const SPEND_USAGE = `usage: board spend [--day <YYYY-MM-DD|today|yesterday> | --month <YYYY-MM> | --from <YYYY-MM-DD> [--to <YYYY-MM-DD>]] [--lane <id>] [--json]
+The current month and ranges without --to end today. Ranges include both dates (${MAX_SPEND_DAYS} days max).`
 
 export interface SpendCmdContext {
   cfg: Config
@@ -38,10 +39,11 @@ export interface SpendCmdContext {
   fetchBoard?: (path: string) => Promise<{ status: number; body: Record<string, unknown> } | null>
 }
 
-const VALUE_FLAGS = new Set(['--day', '--from', '--to', '--lane'])
+const VALUE_FLAGS = new Set(['--day', '--month', '--from', '--to', '--lane'])
 
 interface ParsedSpendArgs {
   day?: string
+  month?: string
   from?: string
   to?: string
   lane?: string
@@ -65,6 +67,7 @@ function parseSpendArgs(rest: readonly string[]): ParsedSpendArgs {
       const v = rest[i + 1]
       if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`)
       if (a === '--day') out.day = v
+      else if (a === '--month') out.month = v
       else if (a === '--from') out.from = v
       else if (a === '--to') out.to = v
       else if (a === '--lane') out.lane = v
@@ -185,7 +188,11 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
     return 0
   }
 
-  if (parsed.day !== undefined && (parsed.from !== undefined || parsed.to !== undefined)) {
+  const range = parsed.from !== undefined || parsed.to !== undefined
+  if (parsed.month !== undefined && (parsed.day !== undefined || range)) {
+    return fail('usage', `cannot combine --month with --day, --from or --to\n${SPEND_USAGE}`)
+  }
+  if (parsed.day !== undefined && range) {
     return fail('usage', `cannot combine --day with --from or --to\n${SPEND_USAGE}`)
   }
 
@@ -202,7 +209,12 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
     const resolved = resolveDayToken(parsed.day, today)
     localFrom = resolved
     localTo = resolved
-  } else if (parsed.from !== undefined || parsed.to !== undefined) {
+  } else if (parsed.month !== undefined) {
+    const month = spendMonth(parsed.month, today)
+    if (!month) return fail('usage', `invalid month "${parsed.month}"\n${SPEND_USAGE}`)
+    localFrom = month.from
+    localTo = month.to
+  } else if (range) {
     const rawFrom = parsed.from ?? ''
     if (!isDate(rawFrom)) {
       return fail('usage', `invalid date range (${MAX_SPEND_DAYS} days max)\n${SPEND_USAGE}`)
@@ -239,6 +251,7 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
     const params = new URLSearchParams()
     if (role === 'node') {
       if (parsed.day !== undefined) params.set('day', parsed.day)
+      else if (parsed.month !== undefined) params.set('month', parsed.month)
       else if (parsed.from !== undefined) {
         params.set('from', parsed.from)
         if (parsed.to !== undefined) params.set('to', parsed.to)
@@ -254,7 +267,12 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
     const path = qs ? `/api/spend?${qs}` : '/api/spend'
     const res = await ctx.fetchBoard(path)
     if (res?.status === 200 && isSpendReport(res.body)) {
-      report = res.body
+      // Older masters ignore the month parameter and return just today.
+      if (parsed.month !== undefined && res.body.from !== localFrom) {
+        fallbackNote = 'local only: master does not support monthly spend'
+      } else {
+        report = res.body
+      }
     } else if (res?.status === 400) {
       return fail('usage', typeof res.body.error === 'string' ? res.body.error : SPEND_USAGE)
     } else {

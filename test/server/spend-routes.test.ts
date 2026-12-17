@@ -131,7 +131,18 @@ describe('spend HTTP routes', () => {
     expect(report.total.total).toBe(650 + 450 + 130)
     expect(report.lanes.map(l => [l.lane, l.sessions])).toEqual([['atlas', 3]])
 
+    const month = await fetch(`${url}/api/spend?month=${y}-${m}`)
+    expect(await month.json()).toMatchObject({ from: `${y}-${m}-01`, to: today, total: report.total })
+    const max = await fetch(`${url}/api/spend?from=2026-10-01&to=2026-12-31`)
+    expect(max.status).toBe(200)
+    const tooLong = await fetch(`${url}/api/spend?from=2026-09-30&to=2026-12-31`)
+    expect(tooLong.status).toBe(400)
+    expect(await tooLong.json()).toMatchObject({ error: expect.stringContaining('92') })
+
     // Invalid query parameters return 400.
+    expect((await fetch(`${url}/api/spend?month=2026-13`)).status).toBe(400)
+    expect((await fetch(`${url}/api/spend?month=2026-11&day=today`)).status).toBe(400)
+    expect((await fetch(`${url}/api/spend?month=2026-11&from=${today}`)).status).toBe(400)
     expect((await fetch(`${url}/api/spend?day=not-a-date`)).status).toBe(400)
     expect((await fetch(`${url}/api/spend?day=${today}&from=${today}`)).status).toBe(400)
   }, 20_000)

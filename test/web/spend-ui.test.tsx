@@ -384,16 +384,76 @@ describe('Spend UI and detail', () => {
     expect(text).toContain('work')
     expect(text).toContain('Subscriptions have a fixed fee.')
     expect(text).toContain('$4.00/h')
-    sampleReport.from = '2026-10-13'
-    const weeks = host.querySelector<HTMLButtonElement>('[data-id="weeks"]')
-    await act(async () => {
-      weeks?.click()
-    })
-    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-13&to=2026-11-23')
-    expect(rowBars('claude-opus-5-5')).toHaveLength(6)
-    expect(height('Claude Code', 5)).toBe('9px')
-    expect(height('Antigravity', 5)).toBe('18px')
-    expect(host.querySelector('.spend-model button:last-child')?.getAttribute('aria-label')).toContain('$2.00')
+    const click = async (selector: string) => {
+      const button = host.querySelector<HTMLButtonElement>(selector)
+      if (!button) throw new Error(`missing ${selector}`)
+      await act(async () => button.click())
+    }
+    const edit = async (field: number, date: string) => {
+      const input = host.querySelectorAll<HTMLInputElement>('input[type=date]')[field]
+      if (!input) throw new Error('missing date field')
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')?.set?.call(input, date)
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      })
+    }
+    expect(host.querySelector('[data-id="weeks"]')).toBeNull()
+    sampleReport.from = '2026-11-01'
+    await click('[data-id="month"]')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-01&to=2026-11-23')
+    expect(host.querySelector('.time-date')?.textContent).toBe('November 2026')
+    expect(rowBars('claude-opus-5-5')).toHaveLength(23)
+    expect(height('Claude Code', 22)).toBe('9px')
+    expect(height('Antigravity', 21)).toBe('18px')
+    await click('.spend-model button:last-child')
+    expect(fetched.at(-1)).toBe('/api/spend?day=2026-11-23')
+    expect(host.querySelector('[data-id="day"]')?.getAttribute('aria-selected')).toBe('true')
+    await click('[data-id="month"]')
+    await click('[aria-label="Previous month"]')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-01&to=2026-10-31')
+    await click('[aria-label="Next month"]')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-01&to=2026-11-23')
+    await click('.time-prev')
+    await click('.time-today')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-01&to=2026-11-23')
+    await click('.time-chips button:nth-child(2)')
+    expect(host.querySelector('.time-total')?.textContent).toBe('$2.00')
+    expect(host.textContent).toContain('$4.00/h')
+
+    await click('[data-id="custom"]')
+    sampleReport.from = '2026-10-24'
+    await edit(0, sampleReport.from)
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-24&to=2026-11-23')
+    expect(rowBars('Claude Code')).toHaveLength(31)
+    expect(host.querySelector('.time-total')?.textContent).toBe('$2.00')
+    await click('.time-chips button')
+    sampleReport.from = '2026-10-23'
+    await edit(0, sampleReport.from)
+    expect(rowBars('Claude Code')).toHaveLength(5)
+    expect(height('Claude Code', 4)).toBe('9px')
+    expect(height('Antigravity', 4)).toBe('18px')
+    expect(rowBars('Claude Code')[0]?.getAttribute('aria-label')).toContain('Fri, Oct 23 - Mon, Oct 26')
+    await click('.spend-model button:first-child')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-23&to=2026-10-26')
+    await click('.time-prev')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-19&to=2026-10-22')
+    await click('.time-today')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-20&to=2026-11-23')
+    const count = fetched.length
+    await edit(1, '2026-11-19')
+    expect(host.textContent).toContain('on or after')
+    await edit(1, '')
+    expect(host.textContent).toContain('Choose a start and end date')
+    await edit(0, '2026-08-23')
+    await edit(1, '2026-11-23')
+    expect(host.textContent).toContain('92 days')
+    expect(fetched).toHaveLength(count)
+    sampleReport.from = '2026-08-24'
+    await edit(0, sampleReport.from)
+    expect(rowBars('Claude Code')).toHaveLength(14)
+    await click('.spend-model button:last-child')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-17&to=2026-11-23')
+    expect(host.querySelector('[data-id="week"]')?.getAttribute('aria-selected')).toBe('true')
   })
 
   test('SpendPanel clears prior error immediately when reloading starts', async () => {

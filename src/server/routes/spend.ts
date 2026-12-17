@@ -1,6 +1,6 @@
-// On-demand token spend route (#636, #1003): GET /api/spend?[day=<d>|from=<d>&to=<d>][&lane=<id>][&zone=<tz>][&local=1]
+// GET /api/spend?[day=<d>|month=<YYYY-MM>|from=<d>&to=<d>][&lane=<id>][&zone=<tz>][&local=1]
 import { t } from '../../core/lang.ts'
-import { addDays, dateIn, isDate, knownZone, MAX_SPEND_DAYS, spanLength } from '../../core/spend.ts'
+import { addDays, dateIn, isDate, knownZone, MAX_SPEND_DAYS, spanLength, spendMonth } from '../../core/spend.ts'
 import type { Config, Item } from '../../core/types.ts'
 import { collectBoardSpend, type SpendDeps, type SpendNodesSource, spendZone } from '../../services/spend.ts'
 import { json, type Route } from '../http.ts'
@@ -29,6 +29,7 @@ export function spendRoutes({
         const zone = rawZone || spendZone(cfg)
         const today = dateIn(Date.now(), zone)
         const day = url.searchParams.get('day')
+        const month = url.searchParams.get('month')
         const from = url.searchParams.get('from')
         const to = url.searchParams.get('to')
         const lane = url.searchParams.get('lane')?.trim() || null
@@ -37,7 +38,14 @@ export function spendRoutes({
 
         let rangeFrom: string
         let rangeTo: string
-        if (day !== null) {
+        if (month !== null) {
+          const range = spendMonth(month, today)
+          if (!range || day !== null || from !== null || to !== null) {
+            return json(400, { ok: false, error: t('spend.err.usage') })
+          }
+          rangeFrom = range.from
+          rangeTo = range.to
+        } else if (day !== null) {
           const resolvedDay = day === 'today' ? today : day === 'yesterday' ? addDays(today, -1) : day
           if (from !== null || to !== null || !isDate(resolvedDay)) {
             return json(400, { ok: false, error: t('spend.err.usage') })
@@ -48,8 +56,9 @@ export function spendRoutes({
           rangeFrom = from ?? ''
           rangeTo = to ?? today
           const len = isDate(rangeFrom) && isDate(rangeTo) ? spanLength(rangeFrom, rangeTo) : 0
-          if (len < 1 || len > MAX_SPEND_DAYS) {
-            return json(400, { ok: false, error: t('spend.err.usage') })
+          if (len < 1) return json(400, { ok: false, error: t('spend.err.usage') })
+          if (len > MAX_SPEND_DAYS) {
+            return json(400, { ok: false, error: t('spend.err.range', { n: MAX_SPEND_DAYS }) })
           }
         } else {
           rangeFrom = today

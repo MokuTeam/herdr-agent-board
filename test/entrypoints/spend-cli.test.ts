@@ -111,6 +111,35 @@ describe('board spend CLI', () => {
     expect(filtered.code).toBe(0)
     expect(filtered.out).toContain('lane atlas · total 1.2k')
 
+    const month = await run(['--month', '2026-11', '--json'])
+    expect(month.code).toBe(0)
+    expect(JSON.parse(month.out)).toMatchObject({
+      from: '2026-11-01',
+      to: '2026-11-23',
+      schemaVersion: 2,
+      total: { total: 1550 },
+    })
+    const leap = await run(['--month', '2024-02'])
+    expect(leap.out).toContain('2024-02-01..2024-02-29')
+    const quarter = await run(['--from', '2026-08-24', '--to', '2026-11-23', '--lane', 'atlas', '--json'])
+    expect(quarter.code).toBe(0)
+    expect(JSON.parse(quarter.out)).toMatchObject({ schemaVersion: 2, lane: 'atlas', total: { total: 1200 } })
+    const tooLong = await run(['--from', '2026-08-23', '--to', '2026-11-23', '--json'])
+    expect(tooLong.code).toBe(1)
+    expect(JSON.parse(tooLong.out).message).toContain('92 days max')
+
+    for (const args of [
+      ['--month', '2026-13'],
+      ['--month', '2026-2'],
+      ['--month', '2026-11', '--day', 'today'],
+      ['--month', '2026-11', '--from', '2026-11-01'],
+      ['--month', '2026-11', '--to', '2026-11-23'],
+    ]) {
+      const rejected = await run([...args, '--json'])
+      expect(rejected.code).toBe(1)
+      expect(JSON.parse(rejected.out)).toMatchObject({ ok: false, error: 'usage' })
+    }
+
     const bad = await run(['--day', '2026-11-23', '--from', '2026-11-22', '--json'])
     expect(bad.code).toBe(1)
     expect(JSON.parse(bad.out)).toMatchObject({ ok: false, error: 'usage' })
@@ -240,6 +269,24 @@ describe('board spend CLI', () => {
     expect(text1).toContain('server-2 (Server 2): not counted, offline')
     expect(text1).toContain('server-3 (Server 3): not counted, too old')
     expect(text1).toContain('remote-sess (server-1)')
+
+    // Let the master apply its own today, but don't accept a day from an older master as a month.
+    const monthly: string[] = []
+    await spendCmd(['--month', '2026-11', '--json'], {
+      cfg,
+      deps,
+      now,
+      codexRoots: [],
+      piRoots: [],
+      role: 'node',
+      fetchBoard: async path => {
+        asked.push(path)
+        return { status: 200, body: { ...boardReport } }
+      },
+      out: l => monthly.push(l),
+    })
+    expect(asked.at(-1)).toBe('/api/spend?month=2026-11')
+    expect(JSON.parse(monthly.join(''))).toMatchObject({ localOnly: true, from: '2026-11-01', total: { total: 150 } })
 
     // Node offline fallback -> local only with note
     const offlineOut: string[] = []

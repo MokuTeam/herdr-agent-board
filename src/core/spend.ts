@@ -142,7 +142,17 @@ export interface SpendParser {
   account?(): string
 }
 
-export const MAX_SPEND_DAYS = 42
+export const MAX_SPEND_DAYS = 92
+
+/** Calendar month in the report's time zone, through today for the current month. */
+export function spendMonth(month: string, today: string): { from: string; to: string } | null {
+  const from = `${month}-01`
+  if (!isDate(from)) return null
+  if (month === today.slice(0, 7)) return { from, to: today }
+  const last = new Date(`${from}T12:00:00Z`)
+  last.setUTCMonth(last.getUTCMonth() + 1, 0)
+  return { from, to: last.toISOString().slice(0, 10) }
+}
 
 type Rec = Record<string, unknown>
 const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)

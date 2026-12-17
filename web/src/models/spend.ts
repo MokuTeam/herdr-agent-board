@@ -3,15 +3,20 @@ import {
   addDays,
   type CardSpend,
   formatTokens,
+  isDate,
   isSpendReport,
+  MAX_SPEND_DAYS,
   type SessionSpend,
   type SpendCounts,
+  spanLength,
+  spendMonth,
 } from '../../../src/core/spend.ts'
 import type { Lang, Translator } from '../../../src/core/types.ts'
 
 export { isSpendReport }
-export type SpendView = 'week' | 'day' | 'weeks'
-export const SPEND_VIEWS: readonly SpendView[] = ['week', 'day', 'weeks']
+export type SpendView = 'week' | 'day' | 'month' | 'custom'
+export const SPEND_VIEWS: readonly SpendView[] = ['week', 'day', 'month', 'custom']
+export type SpendRange = { from: string; to: string }
 
 export function spendSheetLine(spend: SessionSpend, today: string, t: Translator): string {
   const c = spend.total
@@ -51,10 +56,28 @@ export function spendSheetTooltip(spend: CardSpend, today: string, t: Translator
   return parts.join(' · ')
 }
 
-export function weekRange(anchorDay: string, weeks = 1): { from: string; to: string; days: string[] } {
-  const from = addDays(anchorDay, 1 - weeks * 7)
-  const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(from, i))
-  return { from, to: anchorDay, days }
+export function spendRange(view: SpendView, date: string, today: string, custom: SpendRange | null): SpendRange {
+  if (view === 'custom' && custom) return custom
+  if (view === 'month') return spendMonth(date.slice(0, 7), today) ?? { from: date, to: date }
+  return { from: view === 'day' ? date : addDays(date, -6), to: date }
+}
+
+export function rangeError({ from, to }: SpendRange, t: Translator): string | null {
+  if (!isDate(from) || !isDate(to)) return t('spend.err.dates')
+  if (from > to) return t('spend.err.order')
+  if (spanLength(from, to) > MAX_SPEND_DAYS) return t('spend.err.range', { n: MAX_SPEND_DAYS })
+  return null
+}
+
+/** Match SpendSeries.byWeek: count back from the end, clipping the first week to the range. */
+export function spendPeriods({ from, to }: SpendRange): SpendRange[] {
+  const days = spanLength(from, to)
+  const stride = days > 31 ? 7 : 1
+  const periods: SpendRange[] = []
+  for (let i = 0; i < days; i += stride) {
+    periods.push({ from: addDays(from, Math.max(0, days - i - stride)), to: addDays(to, -i) })
+  }
+  return periods.reverse()
 }
 
 export function shortDayHead(date: string, lang: Lang): string {
