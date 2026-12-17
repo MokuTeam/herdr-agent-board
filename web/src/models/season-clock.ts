@@ -8,7 +8,10 @@ const PAINT_MS = 1000 / 30
 const SCROLL_TAIL_MS = 110
 
 export class SeasonClock {
-  constructor(private readonly software = false) {}
+  constructor(
+    private readonly software = false,
+    private readonly limitParticles?: () => boolean,
+  ) {}
   particleDue = false
   private nextParticle = 0
   private readonly pace: SnowPace = { n: 0, avg: 0 }
@@ -71,9 +74,14 @@ export class SeasonClock {
     if (this.due) this.nextDraw = (now - this.nextDraw >= PAINT_MS ? now : this.nextDraw) + PAINT_MS
 
     // A full viewport costs the software compositor even at a smaller backing scale.
-    const interval = this.software ? 50 : light ? PAINT_MS : 0
-    this.particleDue = !this.deferred && now + 1 >= this.nextParticle
-    if (this.particleDue) this.nextParticle = (now - this.nextParticle >= interval ? now : this.nextParticle) + interval
+    if (this.software) {
+      const interval = 50
+      this.particleDue = !this.deferred && now + 1 >= this.nextParticle
+      if (this.particleDue)
+        this.nextParticle = (now - this.nextParticle >= interval ? now : this.nextParticle) + interval
+    } else {
+      this.particleDue = this.due || (!this.deferred && !light && !this.limitParticles?.())
+    }
 
     if (!auto) this.retryAt = 0
     if (this.retryAt && now >= this.retryAt && now >= this.restUntil) {

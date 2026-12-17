@@ -82,6 +82,10 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     expect(slopes).toHaveLength(particleCount('spring', 600, 500, true, 0.4))
     expect(slopes.every(dx => dx > 0)).toBe(true)
 
+    const beforeLight = step.mock.calls.length
+    for (let i = 1; i <= 120; i++) draw(116 + (i * 1000) / 120)
+    expect(step.mock.calls.length - beforeLight).toBe(30)
+
     receiveRain(null)
     expect(next).toBeUndefined()
     expect([canvas.width, canvas.height]).toEqual([1, 1])

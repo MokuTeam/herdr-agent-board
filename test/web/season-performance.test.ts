@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test'
 import { skyPainter } from '../../web/src/components/SkyPainter.ts'
+import { seasonEngine } from '../../web/src/components/season-engine.ts'
 import { seasonHud } from '../../web/src/components/season-hud.ts'
 import { particleScale, softwareRenderer } from '../../web/src/components/season-tier.ts'
 import { SeasonClock } from '../../web/src/models/season-clock.ts'
+import { PHONE_QUERY } from '../../web/src/models/snow.ts'
 
 test('full GPU particles follow the display, light and software bound viewport commits (#1331)', () => {
   for (const hz of [60, 120, 144]) {
@@ -20,6 +22,74 @@ test('full GPU particles follow the display, light and software bound viewport c
       }
       expect(paints).toBe(rate)
     }
+  }
+})
+
+test('full GPU snow at 120 Hz respects phone, touch, moving cards and dragging (#1331)', () => {
+  let next: FrameRequestCallback | undefined
+  let media = ''
+  let drag = false
+  const moving: object[] = []
+  const events = { addEventListener() {}, removeEventListener() {} }
+  const globals = {
+    window: { ...events, matchMedia: (query: string) => ({ matches: query === media }) },
+    document: {
+      ...events,
+      documentElement: { dataset: {} },
+      body: { classList: { contains: (name: string) => drag && name === 'dragging' } },
+      getElementsByClassName: (name: string) => (name === 'card moving' ? moving : []),
+      createElement: () => ({ getContext: () => ({ getExtension: () => null, getParameter: () => 'Apple GPU' }) }),
+    },
+    requestAnimationFrame: (fn: FrameRequestCallback) => {
+      next = fn
+      return 1
+    },
+    cancelAnimationFrame: () => {
+      next = undefined
+    },
+  }
+  const old = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  Object.assign(globalThis, globals)
+  try {
+    const rates: number[] = []
+    for (media of [PHONE_QUERY, '(any-pointer: coarse)', '']) {
+      let paints = 0
+      const engine = seasonEngine({} as HTMLCanvasElement, {
+        snow: true,
+        reduced: false,
+        enabled: () => true,
+        auto: () => false,
+        light: () => false,
+        frame() {
+          if (engine.clock.particleDue) paints++
+          return true
+        },
+      })
+      engine.start()
+      const start = performance.now()
+      let i = 0
+      const second = () => {
+        paints = 0
+        for (let j = 0; j < 120; j++) next?.(start + (i++ * 1000) / 120)
+        rates.push(paints)
+      }
+      second()
+      if (!media) {
+        moving.push({})
+        second()
+        moving.pop()
+        drag = true
+        second()
+        drag = false
+        second()
+      }
+      engine.dispose()
+    }
+    expect(rates).toEqual([30, 30, 120, 30, 30, 120])
+  } finally {
+    for (const [key, descriptor] of old)
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
   }
 })
 
@@ -105,7 +175,10 @@ test('ambient GPU layers schedule transform and opacity only, including wind and
 
 test('HUD off requires neither a document listener nor a frame (#1331)', () => {
   const old = Object.getOwnPropertyDescriptor(globalThis, 'window')
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { search: '?weather=snow' } } })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { location: { search: '?weather=snow&glass=0' } },
+  })
   try {
     expect(seasonHud()).toBeUndefined()
   } finally {
@@ -118,10 +191,14 @@ test('HUD samples visible intervals, reuses the null-context decision and cleans
   let next: FrameRequestCallback | undefined
   let probes = 0,
     listeners = 0
+  const classes = new Set<string>()
   const panel = { style: {}, textContent: '', remove() {} }
   const globals = {
     window: { location: { search: '?perf=1' }, devicePixelRatio: 2 },
     document: {
+      documentElement: {
+        classList: { add: (name: string) => classes.add(name), remove: (name: string) => classes.delete(name) },
+      },
       createElement: (tag: string) =>
         tag === 'pre'
           ? panel
@@ -151,7 +228,12 @@ test('HUD samples visible intervals, reuses the null-context decision and cleans
   const old = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
   Object.assign(globalThis, globals)
   try {
+    globals.window.location.search = '?glass=0'
+    expect(seasonHud()).toBeUndefined()
+    expect(classes.size).toBe(0)
+    globals.window.location.search = '?perf=1'
     const cleanup = seasonHud()
+    expect(classes.size).toBe(0)
     for (let i = 0; i <= 500; i++) next?.(20 * i)
     expect(panel.textContent).toContain('Software · no WebGL')
     expect(panel.textContent).toContain('50.0 fps · p50/p95/max 20.0/20.0/20.0 ms')
@@ -160,7 +242,16 @@ test('HUD samples visible intervals, reuses the null-context decision and cleans
     expect(particleScale(2, false, 1000, 600)).toBe(0.75)
     expect(particleScale(2, false, 3840, 2160) ** 2 * 3840 * 2160).toBeCloseTo(900000)
     expect(probes).toBe(1)
+    expect(panel.textContent).toContain('glass on')
     cleanup?.()
+    globals.window.location.search = '?perf=1&glass=0'
+    const stop = seasonHud()
+    expect(classes.has('perf-no-glass')).toBe(true)
+    next?.(100)
+    next?.(1100)
+    expect(panel.textContent).toContain('glass off')
+    stop?.()
+    expect(classes.size).toBe(0)
     expect(next).toBeUndefined()
     expect(listeners).toBe(0)
   } finally {

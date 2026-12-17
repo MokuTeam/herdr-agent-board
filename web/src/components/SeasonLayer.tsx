@@ -14,7 +14,15 @@ import { seasonPainter } from './SeasonPainter.ts'
 import { SkyCanvas, type SkyFrame } from './SkyCanvas.tsx'
 import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { FROG_MARGIN, FROG_W, SnowFrog } from './SnowFrog.tsx'
-import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport, winterSurface } from './season-engine.ts'
+import {
+  placeOf,
+  seasonAnchor,
+  seasonContext,
+  seasonEngine,
+  seasonViewport,
+  touchScreen,
+  winterSurface,
+} from './season-engine.ts'
 import { seasonHud } from './season-hud.ts'
 import { particleScale, seasonTier } from './season-tier.ts'
 
@@ -122,7 +130,9 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     const page = anchor?.parentElement
     if (reduced || !element || !anchor || !page) return
     const worker =
-      desktop && !seasonTier().software && !fallback ? desktopRain(element, () => setFallback(true)) : undefined
+      desktop && !touchScreen() && !seasonTier().software && !fallback
+        ? desktopRain(element, () => setFallback(true))
+        : undefined
     // On phones use the same independently composited surface as falling snow.
     const { canvas, ctx, emptySize } =
       sky === 'spring' && !worker

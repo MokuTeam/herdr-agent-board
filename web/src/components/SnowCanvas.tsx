@@ -1544,6 +1544,7 @@ export function SnowCanvas({
     }
 
     const engine = seasonEngine(canvas, {
+      snow: true,
       needsFrame,
       reduced: reducedMotion,
       enabled: () => enabledRef.current,

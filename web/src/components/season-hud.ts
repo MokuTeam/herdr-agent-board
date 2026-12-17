@@ -4,7 +4,10 @@ import { seasonTier } from './season-tier.ts'
 export let skyPainted: (() => void) | undefined
 
 export function seasonHud() {
-  if (new URLSearchParams(window.location.search).get('perf') !== '1') return
+  const query = new URLSearchParams(window.location.search)
+  if (query.get('perf') !== '1') return
+  const glassOff = query.get('glass') === '0'
+  if (glassOff) document.documentElement.classList.add('perf-no-glass')
   const { renderer, software } = seasonTier()
   const hud = document.createElement('pre')
   hud.inert = true
@@ -38,7 +41,7 @@ export function seasonHud() {
       },
     )
     hud.textContent = [
-      `${software ? 'Software' : 'GPU likely'} · ${renderer}`,
+      `${software ? 'Software' : 'GPU likely'} · ${renderer} · glass ${glassOff ? 'off' : 'on'}`,
       `${(gaps.length / seconds).toFixed(1)} fps · p50/p95/max ${[0.5, 0.95, 1].map(percentile).join('/')} ms`,
       gaps.filter(ms => ms > 25).length +
         ' >25 ms in ' +
@@ -57,6 +60,7 @@ export function seasonHud() {
     skyPainted = undefined
     cancelAnimationFrame(request)
     document.removeEventListener('visibilitychange', reset)
+    if (glassOff) document.documentElement.classList.remove('perf-no-glass')
     hud.remove()
   }
 }
