@@ -2,6 +2,7 @@
 // board's <article class="card launch-card">), and the lines a launch adds to a card — how it
 // goes, or why it failed and what to do. Their buttons are the board's card clicks
 // (hooks/useLaunch.ts launchCards reads their data-launch).
+import { dialogAgent } from '../../../../src/core/launch/place-text.ts'
 import type { BoardDevice } from '../../../../src/core/payload.ts'
 import type { LaunchView, Translator } from '../../../../src/core/types.ts'
 import { nodeLook, placingText } from '../../models/devices.ts'
@@ -76,7 +77,7 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
     return (
       <div className="launch-note failed">
         <Why text={l.error || placeRefusal(l, t, look.devices) || t('launch.failed')} />
-        <div className="ln-hint">{t(failureHint(l))}</div>
+        <div className="ln-hint">{t(failureHint(l), { agent: dialogAgent(l.agent) })}</div>
         <div className="ln-actions">
           {retries(l) && (
             <button type="button" className="button" data-launch="retry" data-id={l.id}>
@@ -143,7 +144,7 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
     return (
       <div className="launch-note waiting">
         <Why text={t('launch.step.dialog')} />
-        <div className="ln-hint">{t('launch.hint.dialog')}</div>
+        <div className="ln-hint">{t('launch.hint.dialog', { agent: dialogAgent(l.agent) })}</div>
         <div className="ln-actions">{go}</div>
       </div>
     )

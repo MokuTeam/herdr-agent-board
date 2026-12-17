@@ -68,7 +68,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.effort': 'Reasoning effort',
     'launch.effortDefault': 'Codex default',
     'launch.err.codexEffort': 'Choose an effort supported by this Codex model.',
-    'launch.step.agent': 'Claude is starting…',
+    'launch.step.agent': 'Agent is starting…',
     'launch.step.dialog': 'Waits for you in herdr: a dialog holds it',
     'launch.step.rename': 'Naming the session…',
     'launch.step.message': 'Sending your first message…',
@@ -95,9 +95,9 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.forget': 'Stop following it here',
     'launch.copyError': 'Copy the error',
     'launch.hint.dialog':
-      'Claude asks something before it starts, usually whether to trust this folder. Go to herdr and answer it; the board goes on by itself.',
+      '{agent} asks something before it starts, usually whether to trust this folder. Answer in herdr and the board will continue.',
     'launch.hint.dialogFailed':
-      'Claude asks something before it starts, usually whether to trust this folder. Answer it in herdr; then name the session and send the first message there, or dismiss this and retry.',
+      '{agent} asks something before it starts, usually whether to trust this folder. Answer in herdr, then name the session and send the first message there, or dismiss this and retry.',
     'launch.hint.timeout':
       'It took too long. Look at its tab in herdr: it may still be loading, or wait for an answer.',
     'launch.hint.folder': 'Pick a folder that exists, then retry.',
@@ -277,7 +277,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.effort': 'Уровень рассуждения',
     'launch.effortDefault': 'По умолчанию в Codex',
     'launch.err.codexEffort': 'Выбери уровень рассуждения, который поддерживает эта модель Codex.',
-    'launch.step.agent': 'Claude запускается…',
+    'launch.step.agent': 'Агент запускается…',
     'launch.step.dialog': 'Ждёт тебя в herdr: висит диалог',
     'launch.step.rename': 'Даю сессии имя…',
     'launch.step.message': 'Отправляю первое сообщение…',
@@ -304,9 +304,9 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.forget': 'Не следить здесь',
     'launch.copyError': 'Скопировать ошибку',
     'launch.hint.dialog':
-      'Claude о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Перейди в herdr и ответь, дальше доска продолжит сама.',
+      '{agent} о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Перейди в herdr и ответь, дальше доска продолжит сама.',
     'launch.hint.dialogFailed':
-      'Claude о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Ответь в herdr, потом дай сессии имя и отправь первое сообщение там, или убери это и повтори.',
+      '{agent} о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Ответь в herdr, потом дай сессии имя и отправь первое сообщение там, или убери это и повтори.',
     'launch.hint.timeout': 'Слишком долго. Посмотри её вкладку в herdr: она может ещё грузиться или ждать ответа.',
     'launch.hint.folder': 'Выбери существующую папку и повтори.',
     'launch.hint.launcher': 'Запускатель из config.json (launch.command) не запустился. Проверь путь к нему.',

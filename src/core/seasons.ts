@@ -19,12 +19,16 @@ export interface Place {
   point?: Coordinates
 }
 
+const skies = ['snow', 'rain', 'clear', 'partly', 'overcast', 'fog', 'storm', 'wind'] as const
+
 export interface Weather {
-  sky: 'snow' | 'rain' | 'clear'
+  sky: (typeof skies)[number]
   intensity: number
   temperature: number
   /** Depth on the ground, independent of the precipitation rate. Some models omit it. */
   snowDepthCm?: number
+  /** Speed in km/h, direction the wind comes from in degrees clockwise from north. */
+  wind?: { speed: number; from: number }
   day: boolean
 }
 
@@ -53,11 +57,18 @@ export function isPlace(value: unknown): value is Place {
   )
 }
 
+export function isWind(value: unknown): value is NonNullable<Weather['wind']> {
+  if (!value || typeof value !== 'object') return false
+  const { speed, from } = value as NonNullable<Weather['wind']>
+  return Number.isFinite(speed) && speed >= 0 && Number.isFinite(from) && from >= 0 && from <= 360
+}
+
 export function isWeather(value: unknown): value is Weather {
   if (!value || typeof value !== 'object') return false
-  const { sky, intensity, temperature, day, snowDepthCm } = value as Weather
+  const { sky, intensity, temperature, day, snowDepthCm, wind } = value as Weather
   return (
-    (sky === 'clear' || sky === 'snow' || sky === 'rain') &&
+    skies.includes(sky) &&
+    (wind === undefined || isWind(wind)) &&
     typeof day === 'boolean' &&
     Number.isFinite(temperature) &&
     (snowDepthCm === undefined || (Number.isFinite(snowDepthCm) && snowDepthCm >= 0)) &&

@@ -204,7 +204,7 @@
 :root[data-look="terminal"] .col { gap: 10px; }
 
 /* Where a dragged card would land: a dashed outline, nothing filled. */
-:root[data-look="terminal"] .lane.drop .lane-grid { background: none; box-shadow: none; outline: 1px dashed var(--accent); outline-offset: -1px; }
+:root[data-look="terminal"] .lane.drop > .lane-grid { background: none; box-shadow: none; outline: 1px dashed var(--accent); outline-offset: -1px; }
 :root[data-look="terminal"] .col.drop { background: none; box-shadow: none; outline: 1px dashed var(--accent); outline-offset: 3px; }
 
 /* A sub-lane's head (#1251): "▾ name count" in its color, as the lane's own, smaller. */

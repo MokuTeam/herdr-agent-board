@@ -60,7 +60,6 @@
 .spend-table .num { text-align: right; }
 .spend-table .total-col { font-weight: 600; }
 
-.spend-day-btn,
 .spend-lane-btn {
   padding: 0;
   border: 0;
@@ -70,7 +69,6 @@
   cursor: pointer;
 }
 
-.spend-day-btn:hover,
 .spend-lane-btn:hover { color: var(--accent); }
 
 .spend-sessions {
@@ -211,4 +209,99 @@
 .spend-session-sub {
   color: var(--label-2);
   font-size: 11.5px;
+}
+
+
+.spend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 7px;
+  font-size: 12px;
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.spend-comparison {
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.spend-comparison th,
+.spend-comparison td { padding: 5px 4px; }
+.spend-comparison th:first-child {
+  overflow: hidden;
+  padding-left: 12px;
+  text-overflow: ellipsis;
+}
+.spend-comparison :is(th, td):last-child { padding-right: 12px; }
+.spend-comparison thead th { padding-block: 8px; }
+.spend-comparison thead .num { width: 16%; }
+.spend-comparison thead .spend-price { width: 21%; }
+.spend-comparison thead .spend-history { width: 22%; }
+.spend-comparison tbody tr { font-weight: 600; }
+.spend-comparison .spend-model th { padding-left: 26px; }
+.spend-comparison .spend-model,
+.spend-comparison .spend-model th {
+  color: var(--label-2);
+  font-weight: 400;
+  font-size: 12px;
+}
+.spend-spark {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  height: 20px;
+}
+.spend-spark button {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  flex: 1;
+  max-width: 13px;
+  min-width: 0;
+  padding: 0 0 1px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.spend-mark {
+  width: 62%;
+  height: 5px;
+  border-radius: 1.5px;
+  background: var(--lane);
+}
+.spend-mark[data-empty="missing"] { background: none; border: 1px solid var(--label-3); }
+.spend-mark[data-empty="idle"] { width: 4px; height: 2px; background: var(--label-3); }
+.spend-mark[data-unpriced] {
+  height: 9px;
+  border: 1px solid var(--lane);
+  background: repeating-linear-gradient(135deg, transparent 0 2px, var(--lane) 2px 3px);
+}
+.spend-model .spend-mark { opacity: 0.78; }
+.spend-spark button[data-active] { background: var(--fill-2); }
+.spend-spark button:is(:hover, :focus-visible)::after {
+  content: attr(aria-label);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 1;
+  width: max-content;
+  max-width: min(320px, 80vw);
+  padding: 5px 9px;
+  border-radius: 7px;
+  box-shadow: var(--shadow-card);
+  color: var(--label);
+  background: var(--surface);
+  font: 500 12px/1.35 var(--font);
+  white-space: normal;
+  pointer-events: none;
+}
+.spend-body .spend-estimate {
+  margin: -6px 2px 18px;
+  line-height: 1.45;
+  color: var(--label-2);
 }

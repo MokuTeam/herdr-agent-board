@@ -169,22 +169,26 @@ test('labels name the board hooks in /hooks (statusMessage); without them the en
 })
 
 test("herdr's Codex hook gets its label once; nothing to change is null", () => {
+  const command = "bash '/x/herdr-agent-state.sh' session"
   const input = {
     hooks: {
       SessionStart: [
-        { hooks: [{ type: 'command', command: "bash '/x/herdr-agent-state.sh' session" }] },
-        { hooks: [{ type: 'command', command: 'keep-me' }] },
+        { hooks: [{ type: 'command', command }] },
+        { hooks: [{ type: 'command', command: `echo ${command}` }] },
       ],
     },
   }
-  const next = labelHerdrHook(input, 'herdr: статус агента')
+  const next = labelHerdrHook(input, 'herdr: статус агента', command)
   expect(next).toMatchObject({
     hooks: {
-      SessionStart: [{ hooks: [{ statusMessage: 'herdr: статус агента' }] }, { hooks: [{ command: 'keep-me' }] }],
+      SessionStart: [
+        { hooks: [{ statusMessage: 'herdr: статус агента' }] },
+        { hooks: [{ command: `echo ${command}` }] },
+      ],
     },
   })
   expect(JSON.stringify(next?.hooks).match(/statusMessage/g)).toHaveLength(1)
-  expect(labelHerdrHook(next, 'herdr: статус агента')).toBeNull()
-  expect(labelHerdrHook({ hooks: {} }, 'x')).toBeNull()
-  expect(labelHerdrHook('nope', 'x')).toBeNull()
+  expect(labelHerdrHook(next, 'herdr: статус агента', command)).toBeNull()
+  expect(labelHerdrHook({ hooks: {} }, 'x', command)).toBeNull()
+  expect(labelHerdrHook('nope', 'x', command)).toBeNull()
 })

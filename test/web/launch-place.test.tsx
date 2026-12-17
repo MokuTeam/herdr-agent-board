@@ -64,7 +64,7 @@ test('the steps: choosing a device, cloning on it, starting on it', () => {
   )
   // A start without a place reads as before.
   const { place: _, ...plain } = launch({ step: 'agent' })
-  expect(stepText(plain, en, '')).toBe('Claude is starting…')
+  expect(stepText(plain, en, '')).toBe('Agent is starting…')
 })
 
 test('what a start waits on, why it stays here, why it was refused', () => {

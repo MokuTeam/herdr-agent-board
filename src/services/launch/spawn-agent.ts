@@ -37,7 +37,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { cleanupAgyClone, cloneAgyConversation, probeAgyForkSync } from '../../adapters/agy-fork.ts'
 import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
@@ -180,10 +180,9 @@ export async function paneInfo(pane: string, timeoutMs?: number) {
 }
 
 /**
- * On Windows (#888), closes a newly opened spawn tab (or pane) when startup failed before any agent
- * ever came up in it: captures the last 10 non-empty screen lines for error diagnostics first, then
- * closes only if no agent, matching terminal_id, idle foreground, and nothingUnder in the process
- * table. Returns the captured screen tail (or empty string if blank), or null when left open.
+ * Closes a new tab (or pane) on a Codex trust error or if Windows startup failed before any
+ * agent came up (#888). Checks the agent, terminal id, foreground and, when supplied, the
+ * process table. Returns the last 10 non-empty screen lines, or null when left open.
  */
 async function cleanupEmptySpawnTab(
   created: {
@@ -503,6 +502,8 @@ export async function spawnAgent(
   const compactCard = isClaude ? (o.resume ? readCard(o.resume) : o.sessionId ? readCard(o.sessionId) : null) : null
   const compactTokens = isClaude ? compactWindowTokens(compactCard, compact) : null
   // Codex and Antigravity forks have no Claude profile: nothing of the profile's is looked at, the tab's env stays herdr's.
+  if (isCodex && o.pane && o.trust)
+    throw new Error('--trust with --agent codex needs a new tab: --pane keeps its own CODEX_HOME')
   if (isCodex && o.pane && codexHome)
     throw new Error('--pane keeps the env the pane has, so it cannot get CODEX_HOME: leave out --pane to get a new tab')
   const known = isCodex || isAgyFork ? [] : (profiles ?? loadProfiles({ home }))
@@ -527,7 +528,7 @@ export async function spawnAgent(
       : isAgy
         ? [...agy]
         : [...(profileCommand(profile?.command) ?? claude), ...(profile?.args ?? [])]
-  if (isCodex && o.effort) await checkEffort(o.model, o.effort)
+  if (isCodex && o.model && o.effort) await checkEffort(o.model, o.effort)
   // A launch.claude/launch.agy that picks its own session (--resume, --continue, --conversation) cannot resume another one.
   if (o.resume && choosesSession(program))
     throw new Error(
@@ -664,11 +665,15 @@ export async function spawnAgent(
     if (compactTokens !== null) own[COMPACT_WINDOW_ENV] = String(compactTokens)
     // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
     const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
+    if (isCodex && o.trust) {
+      const configured = codexHome || vars?.CODEX_HOME || env.CODEX_HOME
+      if (configured) own.CODEX_HOME = configured
+    }
     const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
     try {
       opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
     } catch (err) {
-      if (isCodex && codexHome && envRejected(err))
+      if (isCodex && own.CODEX_HOME && envRejected(err))
         throw new Error(
           'herdr cannot set CODEX_HOME for the new tab (--env needs herdr 0.9.5 or newer): nothing was started',
         )
@@ -692,6 +697,16 @@ export async function spawnAgent(
     // there, and the record of an earlier pane of this id (herdr started over) is not this one's.
     if (configDir !== null && profile) recordProfilePane(pane, profile.id, opened.terminal)
     else forgetProfilePane(pane)
+    if (isCodex && o.trust) {
+      try {
+        const { trustCodexProject } = await import('../../adapters/mcp-register.ts')
+        await trustCodexProject(cwd, tabEnv?.CODEX_HOME || join(home, '.codex'))
+      } catch (err) {
+        // No pane run yet. Check the terminal and foreground before closing the new shell.
+        await cleanupEmptySpawnTab(createdTab, null, winPlatform).catch(() => null)
+        throw err
+      }
+    }
   }
   // The profile it is meant to be in, for the board to check against the one its hooks report: a
   // start that leaves the env as herdr makes it too, as herdr's env may point elsewhere; a resume too.
@@ -785,7 +800,7 @@ export async function spawnAgent(
         break
       }
       if (p.status === 'blocked') {
-        if (o.trust && answered < 4 && (await answerStartup(pane, cwd, home, claudeDirs, kind))) {
+        if (!isCodex && o.trust && answered < 4 && (await answerStartup(pane, cwd, home, claudeDirs, kind))) {
           answered++
           continue
         }
@@ -1021,10 +1036,11 @@ function codexOptions(o: SpawnOptions): string[] {
   ]
 }
 
-/** An effort only for a model whose levels Codex's cache lists, as the board's own start checks it. */
-async function checkEffort(model: string | undefined, effort: string): Promise<void> {
-  const levels = model ? (await cachedCodexModels())[model] : undefined
-  if (!model) throw new Error('--effort needs --model: the levels are those of the model')
+/** Check a named model when Codex has populated its cache. On first start Codex checks it. */
+async function checkEffort(model: string, effort: string): Promise<void> {
+  const models = await cachedCodexModels()
+  if (!Object.keys(models).length) return
+  const levels = models[model]
   if (!levels) throw new Error(`--effort: Codex's model list has no model ${model}`)
   if (!levels.includes(effort)) throw new Error(`--effort ${effort}: ${model} takes ${levels.join(', ') || 'none'}`)
 }

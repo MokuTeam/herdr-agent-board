@@ -250,6 +250,8 @@ function sampleData(): BoardPayload {
 async function mountToolbar(
   opts: {
     filter?: string[]
+    idleCollapsed?: boolean
+    open?: string
     query?: string
     device?: string
     devices?: BoardDevice[]
@@ -261,7 +263,13 @@ async function mountToolbar(
   const root = createRoot(host)
   const val = support.board({
     data: { ...sampleData(), ...(opts.devices && { devices: opts.devices }) },
-    ui: { filter: opts.filter ?? [], query: opts.query ?? '', ...(opts.device && { device: opts.device }) },
+    ui: {
+      filter: opts.filter ?? [],
+      query: opts.query ?? '',
+      idleCollapsed: !!opts.idleCollapsed,
+      open: opts.open ?? null,
+      ...(opts.device && { device: opts.device }),
+    },
   })
   await act(async () => {
     root.render(
@@ -279,6 +287,18 @@ async function mountToolbar(
   mounted.push(() => act(async () => root.unmount()))
   await frames()
 }
+
+test('Idle stays narrow when its session opens with sub-lanes off', async () => {
+  await mountToolbar({ idleCollapsed: true, open: 'e' })
+  expect(need('.col-head[data-col="idle"] button').getAttribute('aria-expanded')).toBe('false')
+  expect(document.documentElement.style.getPropertyValue('--cols')).toEndWith(' 0.000fr)')
+})
+
+test('search makes room for Idle results without changing the saved choice', async () => {
+  await mountToolbar({ idleCollapsed: true, query: 'atlas' })
+  expect(need('.col-head[data-col="idle"] button').getAttribute('aria-expanded')).toBe('false')
+  expect(document.documentElement.style.getPropertyValue('--cols')).toEndWith(' 1.000fr)')
+})
 
 test('scrolling down folds the lane strip and reveals #toolbar-peek with active lane; clicking peek or scrolling up restores it', async () => {
   await mountToolbar({ filter: ['core', 'web'] })

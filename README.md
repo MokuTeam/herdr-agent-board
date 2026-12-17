@@ -188,21 +188,25 @@ caret. Use the send arrow when the draft is ready. Remove the setting and restar
 
 The board appends a private WAV file path to the command as one argument. The recognizer must
 write only the transcript to stdout and exit successfully. The process runs with network access
-denied. The browser stops recording at 28 seconds and the server accepts only mono 16 kHz PCM16
-WAV of at most 30 seconds. Upload and recognition have a combined 90-second deadline, with one
-request at a time. Use a trusted local executable and model cache.
+denied. The browser keeps recording until you stop or cancel. It prefers to split at a pause
+after 16 seconds and starts a new segment at about 28 seconds even without a pause. The microphone
+stays open while the board recognizes each segment and joins the results in one draft.
+The 30-second limit on mono 16 kHz PCM16 WAV and the 90-second deadline apply to each segment.
+Use a trusted local executable and model cache.
 
 For live drafts, set `localDictationStream` in the same local file to an argv array
 starting with an absolute executable path. It takes precedence over `localDictation`.
 The board starts the command on the first audio frame. Each stdin frame has a four-byte
 unsigned little-endian byte count followed by 16 kHz mono signed PCM16 LE. Reply to
 each frame with a flushed UTF-8 JSON line like `{"text":"…"}` containing the complete
-current transcript. A zero count requests the final line. Keep each line under 32 KiB.
+transcript for this segment. A zero count requests the final line. Keep each line under 32 KiB.
 The board closes the process group on completion, cancellation, 12 seconds of inactivity
-or the 90-second deadline. There is no model download or background recognizer.
+or the 90-second deadline for that segment. There is no model download or background recognizer.
 
 Click the microphone to see the input level and words in the draft. Stop commits the
 transcript. Cancel restores the original selection and retains surrounding manual edits.
+If the page reloads or the microphone or recognizer fails, the last visible text remains editable. The browser
+stops on excessive processing backlog instead of buffering unbounded audio.
 
 ### Owner services
 
@@ -271,7 +275,7 @@ To install the board's Codex hooks and the `board` command, run from this checko
 bun src/entrypoints/install.ts --codex
 ```
 
-This adds SessionStart and UserPromptSubmit to Codex's `hooks.json`, preserving herdr's and other
+This adds SessionStart, UserPromptSubmit and Stop to Codex's `hooks.json`, preserving herdr's and other
 hooks, with the first `hooks.json.bak-agent-board` kept beside it. It also asks herdr to install its Codex identity
 hook. Hook commands use `bun` from PATH (including on Windows); keep Bun on PATH. Empty hooks files
 are treated as new configurations; malformed JSON stops the install before anything is written. The ordinary install
@@ -283,8 +287,14 @@ at unknown paths are preserved because ownership cannot be proved; review those 
 when moving an installation. Unrelated hooks and shell wrappers are never replaced just because
 their text mentions the board's script.
 
-Enable hooks if disabled (`codex features enable hooks`) and review and trust the new definitions
-in Codex's `/hooks`. The board does not change Codex's configuration or hook trust. In a pane herdr
+Enable hooks if disabled (`codex features enable hooks`). The installer checks the version of
+`launch.codex` (default `codex`). On Codex 0.178.x it records the board's hooks and herdr's session
+hook in `config.toml` under `hooks.state`. On other or unknown versions, review the installed hooks
+in `/hooks`. With board MCP enabled, the installer registers the server on all versions and sets
+`approval_mode = "approve"` for the board's tools, keeping explicit per-tool policies. Other
+hooks and servers keep their own review settings. A dedicated home's config link shares these
+entries with the global home.
+In a pane herdr
 reports as this Codex session, SessionStart supplies the card brief; UserPromptSubmit clears a
 question the user answered and a pinned column, and reminds the agent when its card says it waits.
 A board reminder preserves the question. A start that races herdr's identity hook receives its
@@ -301,7 +311,7 @@ explicit `board --session <id>` form for Codex. A Codex child under a Claude roo
 that root's card as before; it must use an explicit target when coordinating a different card.
 
 To remove these hooks, delete only the command handlers running `src/entrypoints/codex-hook.ts`
-from SessionStart and UserPromptSubmit in Codex's `hooks.json`; remove an enclosing matcher group
+from SessionStart, UserPromptSubmit and Stop in Codex's `hooks.json`. Remove an enclosing matcher group
 only if it is then empty. Keep herdr's and other handlers. Do not restore the whole backup over
 hooks installed later. The shared `board` and `spawn-agent` commands can stay for Claude.
 
@@ -610,6 +620,10 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
 - "Terminal" in the sheet (a card's menu, Ctrl+` with the sheet open): a live shell in the
   session's folder, or the session's own terminal, to type into from the board. See
   [Terminal](#terminal).
+- Click the Idle heading on any web board to replace idle cards with counts, with or without
+  sub-lanes. Click it again or click a count to expand. On a phone, use any Idle heading.
+  This browser remembers your choice. Opening a session keeps the column narrow. Search and
+  the Terminal style's Idle-only view temporarily show matching cards at full width.
 - "Archive" (a card's menu, the sheet; "More actions" on a phone) takes a session off the board:
   its tab in herdr closes, Claude keeps the conversation, and Return brings it back. The menu of
   the "Idle" column (or a lane's) takes the sleeping ones at once. "Archive" on the toolbar lists
@@ -648,8 +662,9 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
   Phones start with lighter effects. A slow computer can switch to light effects and will try
   again after five minutes. A manual quality choice applies to all seasons until you select
   **Use automatic quality**. The system setting for reduced motion stops the animation.
-- **Live weather** shows the local temperature and matches the effects to rain or snow.
-  When snowfall stops, the sky clears. Frost stays at or below freezing, and snow on
+- **Live weather** shows the local temperature and follows the sky by day and night.
+  Clouds, fog and distant lightning follow the forecast. Wind tilts rain and snow
+  and gets its own scene in clear weather from 25 km/h. Frost stays at or below freezing, and snow on
   the ground can last into a thaw. The reported snow depth sets the size of the drifts.
   The still scene needs no animation loop. Offline the selected season returns. You can
   leave weather and **Public holidays** on with seasonal effects off.
@@ -1175,11 +1190,15 @@ pane=<pane id> name=<Name> agent=<herdr name>
 
 `--agent codex` starts Codex CLI: `launch.codex` (default `codex`) typed into a new tab, for a new
 session only. It takes no `--resume`, `--fork`, `--session-id`, `--profile`, `--config-dir`,
-`--keep-env` or `--trust` (Codex picks its own session id, has no Claude profile and asks about the
-folder in its own dialog), and is refused with them. `--model` is Codex's own; `--effort <level>`
-is `-c model_reasoning_effort=<level>` and needs a `--model` whose levels Codex's `models_cache.json`
-lists; `--approval` (`on-request`, `never`) and `--sandbox` (`read-only`, `workspace-write`,
-`danger-full-access`) are `-a` and `-s`. With none of them Codex runs on the user's `config.toml`;
+or `--keep-env`. Codex picks its own session id and has no Claude profile. `--trust` persists
+trust for the folder in the Codex home's `config.toml`. In a Git worktree this trusts the
+main checkout, which also covers its other worktrees. Codex trust requires a new tab from the CLI.
+The MCP spawn tool refuses `trust: true` for Codex, and the CLI refuses `--trust` with `--pane`.
+`--model` selects the model and
+`--effort <level>` passes `-c model_reasoning_effort=<level>` even on the default model.
+`--approval` (`on-request`, `never`) and `--sandbox` (`read-only`, `workspace-write`,
+`danger-full-access`) are `-a` and `-s`. Starts with `--trust`, `--effort`, `--approval` or
+`--sandbox` stay on this computer. With no overrides Codex runs on the user's `config.toml`.
 `--dangerously-bypass-approvals-and-sandbox` is not offered. Codex is started with `--no-daemon`
 when it takes the option: without it the session runs in Codex's shared background server, in its
 env, and herdr never learns the session's id (no card, no hooks, no `board` for the agent). When
@@ -2088,6 +2107,10 @@ Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's
 `"subLanes": true` in config.json. A sub-lane is a group inside a lane, say a project of a client's
 lane. The lane stays the lane everywhere: time, billing, threads and Team see the lane alone.
 
+On the web board, the lane's own cards come first. Each sub-lane below them spans all the status
+columns. Click its name to fold the whole row. This browser remembers which rows you fold.
+Search results and the open session stay visible even when folded.
+
 A lane lists its sub-lanes in config.json, each with an id (letters, digits, `-` and `_`) and, if
 you like, a title, a color and folders:
 
@@ -2103,10 +2126,12 @@ A sub-lane's folders put a session in it as a lane's folders put it in the lane 
 wins, and a sub-lane's folder puts it in the lane too). An agent picks one with `board cat acme/web`
 (with a title, `board cat acme/web "Web"` adds it to config.json; a bare `board cat acme` is the lane
 itself), a start with `spawn-agent --lane acme/web`; on the page, a card's lane menu, a drop on the
-group, the lane's menu (Sub-lanes…) and the lanes control, which can show a sub-lane alone. A
-sub-lane only a card names shows too. Deleting one puts its cards back in the lane itself. A card
-that goes to another lane leaves its sub-lane behind, with the switch on or off; off, the lists in
-config.json and the cards' sub-lanes are kept and not read, and the board is as it was before them.
+group, the lane's menu (Sub-lanes…) and the lanes control, which can show a sub-lane alone.
+Sub-lanes… opens the Categories panel at the lane's sub-lanes, where each one's folders are added
+with "+ folder" and taken off with ×, as a lane's are (#1315). A sub-lane only a card names shows
+too. Deleting one puts its cards back in the lane itself. A card that goes to another lane leaves
+its sub-lane behind, with the switch on or off; off, the lists in config.json and the cards'
+sub-lanes are kept and not read, and the board is as it was before them.
 
 ## Watches
 

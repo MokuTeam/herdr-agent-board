@@ -724,11 +724,15 @@ function applyFrostFromClass(el: HTMLElement, from: CardCol): string {
 export function SnowCanvas({
   intensity = 1,
   snowDepthCm,
+  crosswind,
 }: {
   intensity?: number
   snowDepthCm?: number | undefined
+  crosswind?: number | undefined
 } = {}) {
   const enabled = useSnowEnabled(true)
+  const windRef = useRef(crosswind)
+  windRef.current = crosswind
   const intensityRef = useRef(intensity)
   intensityRef.current = intensity
   const depthRef = useRef(snowDepthCm)
@@ -1787,6 +1791,7 @@ export function SnowCanvas({
         applyFrogTransform(bobY)
       }
 
+      world.crosswind = windRef.current
       stepSnow(world, elapsed)
       icicleStepOpts.allowSpawns = awake && world.snowing
       icicles.nowMs = Date.now()

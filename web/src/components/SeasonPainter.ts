@@ -174,7 +174,7 @@ export function seasonPainter(sky: Sky): SeasonPaintFn {
       // Two batches of streaks. Near drops leave thin rings on card tops and in the puddles.
       ctx.lineCap = 'round'
       ctx.strokeStyle = dark ? '#a1daff' : '#3272af'
-      const slope = 0.12 + Math.sin(time * 0.43) * 0.045
+      const slope = world.rainSlope
       for (let layer = 0; layer < 2; layer++) {
         const near = layer === 1
         ctx.globalAlpha = alpha * (near ? 0.47 : 0.22)

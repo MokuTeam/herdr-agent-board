@@ -216,7 +216,7 @@ export const HTTP_TOOLS = [
         device: { type: 'string', description: 'a device id, or local' },
         lane: { type: 'string', description: 'its lane id' },
         agent: { type: 'string', enum: AGENT_KINDS },
-        trust: { type: 'boolean', description: 'answer the folder-trust dialog with Yes' },
+        trust: { type: 'boolean', description: 'answer the folder-trust dialog with Yes (unavailable for Codex)' },
       },
       required: ['name', 'cwd'],
       additionalProperties: false,
@@ -426,6 +426,8 @@ function spawnArgv(a: Record<string, unknown>): string[] {
   const agent = str(a.agent, 'agent')
   if (agent !== undefined && !(AGENT_KINDS as readonly string[]).includes(agent))
     throw new Bad(`agent is ${AGENT_KINDS.join(', ')}`)
+  // Codex persists trust for the entire repository. An approved MCP tool must not grant it.
+  if (agent === CODEX_AGENT && a.trust === true) throw new Bad('Codex folder trust is unavailable over MCP')
   const profile = word(a.profile, 'profile')
   const device = word(a.device, 'device')
   const lane = word(a.lane, 'lane')

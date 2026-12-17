@@ -4,13 +4,17 @@ import { afterAll, afterEach, beforeAll, expect, setSystemTime, spyOn, test } fr
 import { JSDOM } from 'jsdom'
 import { act, type ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
+import { WEATHER_MS } from '../../src/core/seasons.ts'
 import { Agenda, MonthGrid, TimeGrid } from '../../web/src/components/calendar/CalendarViews.tsx'
 import { CardConditions, LocalConditions, PeerConditions } from '../../web/src/components/LocalConditions.tsx'
+import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
+import { setSnowFull } from '../../web/src/components/SnowCanvas.tsx'
 import { slowFrames } from '../../web/src/components/season-engine.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TeamPlaceEditor } from '../../web/src/components/team/TeamPlaceEditor.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { defaults, SEASONS_KEY, seasonSettings } from '../../web/src/models/seasons.ts'
+import { IDLE_TIMEOUT_MS, PHONE_QUERY } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { changeSeasons, SeasonProvider } from '../../web/src/state/SeasonProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
@@ -43,6 +47,7 @@ beforeAll(() => {
     'Element',
     'Node',
     'Event',
+    'MutationObserver',
     'localStorage',
     'getComputedStyle',
     'IS_REACT_ACT_ENVIRONMENT',
@@ -104,6 +109,230 @@ async function click(label: string) {
 }
 const prefs = () => seasonSettings(win.localStorage.getItem(SEASONS_KEY), win.localStorage.getItem('board.snow'))
 const savedPrefs = (value: object) => win.localStorage.setItem(SEASONS_KEY, JSON.stringify({ ...defaults, ...value }))
+
+test('weather previews share one clock, sleep, survive refresh and respect motion and quality (#1320)', async () => {
+  const calls = answers()
+  const canvases = new Set<HTMLCanvasElement>()
+  const sprites = new Set<HTMLCanvasElement>()
+  let next: FrameRequestCallback | undefined
+  let reduced = false
+  let phone = false
+  let contexts = 0
+  let paints = 0
+  let skyPaints = 0
+  let skyImages = 0
+  let firstBankX = 0
+  let strokes = 0
+  class Path {
+    moveTo() {}
+    lineTo() {}
+    bezierCurveTo() {}
+    quadraticCurveTo() {}
+    closePath() {}
+    ellipse() {}
+  }
+  const gradient = () => ({ addColorStop() {} })
+  class Context extends Path {
+    constructor(readonly sky: boolean) {
+      super()
+    }
+    clearRect() {
+      paints++
+      if (this.sky) {
+        skyPaints++
+        skyImages = 0
+      }
+    }
+    drawImage(image: HTMLCanvasElement, x: number) {
+      if (!this.sky) return
+      sprites.add(image)
+      // The first bank follows the sky gradient in both cloudy scenes.
+      skyImages++
+      if (skyImages === 2) firstBankX = x
+    }
+    stroke() {
+      strokes++
+    }
+    createLinearGradient = gradient
+    createRadialGradient = gradient
+    save() {}
+    restore() {}
+    translate() {}
+    rotate() {}
+    scale() {}
+    setTransform() {}
+    fillRect() {}
+    arc() {}
+    fill() {}
+    beginPath() {}
+  }
+  const proto = win.HTMLCanvasElement.prototype
+  const get = proto.getContext
+  proto.getContext = function (this: HTMLCanvasElement) {
+    canvases.add(this)
+    contexts++
+    return new Context(!!this.dataset.season)
+  } as unknown as typeof get
+  const globals = {
+    Path2D: Path,
+    requestAnimationFrame(frame: FrameRequestCallback) {
+      if (next) throw new Error('Second weather clock')
+      next = frame
+      return 1
+    },
+    cancelAnimationFrame() {
+      next = undefined
+    },
+  }
+  const before = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  Object.assign(globalThis, globals)
+  Object.defineProperty(win, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: query === PHONE_QUERY ? phone : reduced && query.includes('reduced-motion'),
+    }),
+  })
+  let clock = performance.now()
+  const frames = (n: number) => {
+    for (let i = 0; i < n; i++) {
+      clock += 1000 / 60
+      const run = next
+      next = undefined
+      run?.(clock)
+    }
+  }
+  try {
+    for (const kind of ['rain', 'day', 'night', 'partly', 'overcast', 'fog', 'wind', 'storm']) {
+      dom.reconfigure({ url: `http://localhost/?weather=${kind}` })
+      phone = reduced = false
+      canvases.clear()
+      paints = skyPaints = strokes = 0
+      await show(<SeasonLayer key={kind} />)
+      const canvas = rootEl.querySelector('canvas')
+      if (!canvas) throw new Error(kind)
+      clock = performance.now()
+      frames(120)
+      expect(paints).toBeGreaterThan(0)
+      const full = skyImages
+      const count = canvases.size
+      const bytes = [...canvases].reduce((sum, c) => sum + c.width * c.height * 4, 0)
+      if (kind !== 'rain') {
+        expect(canvas.dataset.season).toBe(kind)
+        expect(canvas.style.zIndex).toBe('-1')
+        expect(skyPaints).toBeGreaterThanOrEqual(6)
+        expect(skyPaints).toBeLessThanOrEqual(9)
+        expect(canvas.height).toBeLessThan(win.innerHeight)
+        if (kind !== 'storm') expect(bytes).toBeLessThan(win.innerHeight * win.innerWidth * 4)
+      }
+      if (kind === 'storm' || kind === 'rain') {
+        expect(strokes).toBeGreaterThan(0)
+        expect(rootEl.querySelector('.snow-layer[data-season=spring] canvas')).not.toBeNull()
+        expect(paints - skyPaints).toBeGreaterThan(skyPaints)
+      }
+      if (process.env.BOARD_WEATHER_COST) {
+        const samples = []
+        for (let i = 0; i < 7; i++) {
+          const start = performance.now()
+          frames(180)
+          samples.push((performance.now() - start) / 180)
+        }
+        console.info(kind, 'ms per display tick', samples.sort((a, b) => a - b)[3], 'RGBA bytes', bytes)
+      }
+      expect(canvases.size).toBe(count)
+      clock += IDLE_TIMEOUT_MS
+      frames(60)
+      expect(next).toBeUndefined()
+      expect(canvas.width).toBe(0)
+      win.dispatchEvent(new win.Event('pointerdown'))
+      expect(next).toBeDefined()
+      await show(null)
+      expect(next).toBeUndefined()
+      if (kind === 'rain') continue
+      phone = true
+      if (kind === 'overcast') {
+        skyPaints = 0
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(120)
+        expect(skyPaints).toBeGreaterThan(0)
+        expect(skyPaints).toBeLessThanOrEqual(9)
+        expect(skyImages).toBeLessThan(full)
+        await show(null)
+      }
+      reduced = true
+      paints = strokes = 0
+      win.document.documentElement.dataset.theme = 'dark'
+      await show(<SeasonLayer />)
+      expect(rootEl.querySelector('canvas')?.dataset.season).toBe(kind)
+      expect(paints).toBe(1)
+      expect(strokes > 0).toBe(kind === 'storm')
+      expect(next).toBeUndefined()
+      if (kind === 'fog') {
+        await act(async () => setSnowFull(true))
+        expect(paints).toBe(2)
+        expect(next).toBeUndefined()
+        await act(async () => setSnowFull(null))
+      }
+      await show(null)
+      delete win.document.documentElement.dataset.theme
+    }
+    savedPrefs({ choice: 'off' })
+    await show(<SeasonLayer />)
+    expect(rootEl.querySelector('canvas')).toBeNull()
+    expect(calls).toHaveLength(0)
+    await show(null)
+    dom.reconfigure({ url: 'http://localhost/' })
+    reduced = phone = false
+    for (const sky of ['overcast', 'storm']) {
+      await act(async () => root?.unmount())
+      root = undefined
+      setSystemTime(now)
+      savedPrefs({ home: place, weather: true })
+      const report = { ...weather, sky, wind: { speed: 14, from: 270 } }
+      const changed = { ...report, wind: { speed: 30, from: 90 } }
+      const requests = answers([200, { weather: report }], [200, { weather: changed }])
+      await show(<SeasonLayer />)
+      clock = performance.now()
+      sprites.clear()
+      frames(420)
+      const mounted = contexts
+      const ordinary = sprites.size
+      const beforeTurn = firstBankX
+      setSystemTime(now + WEATHER_MS + 60_000)
+      await act(async () => {
+        win.document.dispatchEvent(new win.Event('visibilitychange'))
+      })
+      expect(requests).toHaveLength(2)
+      // Wind reverses in place. The first flash still starts eight seconds after mount.
+      skyPaints = 0
+      frames(120)
+      expect(contexts).toBe(mounted)
+      expect(firstBankX).toBeLessThan(beforeTurn)
+      expect(firstBankX).toBeGreaterThan(beforeTurn - 6)
+      if (sky === 'storm') expect(skyPaints).toBeGreaterThan(14)
+      else expect(skyPaints).toBeLessThanOrEqual(9)
+      expect(sprites.size).toBe(ordinary + (sky === 'storm' ? 1 : 0))
+      frames(120)
+      sprites.clear()
+      skyPaints = 0
+      frames(60)
+      expect(skyPaints).toBeLessThanOrEqual(5)
+      expect(sprites.size).toBe(ordinary)
+      await show(null)
+    }
+  } finally {
+    setSystemTime(now)
+    await show(null)
+    dom.reconfigure({ url: 'http://localhost/' })
+    delete win.document.documentElement.dataset.theme
+    Reflect.deleteProperty(win, 'matchMedia')
+    proto.getContext = get
+    for (const [key, descriptor] of before) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  }
+})
 async function pick(selector: string, value: string) {
   const field = rootEl.querySelector<HTMLSelectElement>(selector)
   if (!field) throw new Error(selector)

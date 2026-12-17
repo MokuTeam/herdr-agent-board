@@ -74,7 +74,9 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
       category: () => latest.current.c,
       folders: () => latest.current.folders,
       edit: body => latest.current.edit(body),
-      find: selector => row.current?.querySelector<HTMLElement>(selector) ?? null,
+      // The lane's own, not its sub-lanes' fields and columns (SubLanes.tsx) in the same row.
+      find: selector =>
+        [...(row.current?.querySelectorAll<HTMLElement>(selector) ?? [])].find(el => !el.closest('.sub-list')) ?? null,
     }),
   )
   const folder = useStore(lane.folder.view)
@@ -98,7 +100,7 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
       note={note}
       asking={asking}
       rowRef={row}
-      {...(subCount && { subs: { count: subCount, edit } })}
+      {...(subCount && { subs: { count: subCount, edit, folders } })}
       on={{
         pick(s) {
           setPicked({ hex: s.hex, base: c })
@@ -181,8 +183,11 @@ export interface CategoryRowViewProps {
   onSwatch?: () => void
   on?: RowHandlers
   rowRef?: Ref<HTMLDivElement>
-  /** While sub-lanes are on (#1251): its sub-lanes' counts and edits; none: no sub-lanes shown. */
-  subs?: { count(sub: string): number; edit: CategoryEdit } | undefined
+  /**
+   * While sub-lanes are on (#1251): its sub-lanes' counts, edits and what their "+ folder" offers
+   * (#1315); none: no sub-lanes shown.
+   */
+  subs?: { count(sub: string): number; edit: CategoryEdit; folders: FolderSources } | undefined
 }
 
 /** The row as drawn for one state. */
@@ -320,7 +325,14 @@ export function CategoryRowView(props: CategoryRowViewProps) {
         </label>
       )}
       {subs && c.configured && (
-        <SubLaneList lane={c} swatches={swatches} disabled={disabled} count={subs.count} edit={subs.edit} />
+        <SubLaneList
+          lane={c}
+          swatches={swatches}
+          disabled={disabled}
+          count={subs.count}
+          edit={subs.edit}
+          folders={subs.folders}
+        />
       )}
       <div className="palette" hidden={!paletteOpen}>
         {swatches.map(s => (

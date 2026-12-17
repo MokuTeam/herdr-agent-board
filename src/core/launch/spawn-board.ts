@@ -5,7 +5,7 @@ import { AGY_AGENT, isAgySession } from '../agy.ts'
 import { LOCAL, nodeKey, parseNodeKey } from '../nodes.ts'
 import { isPiItem, piSessionId } from '../pi.ts'
 import type { Item, LaunchView, Translator } from '../types.ts'
-import { deviceName, refusalText } from './place-text.ts'
+import { deviceName, dialogAgent, refusalText } from './place-text.ts'
 import type { SpawnOptions } from './spawn-args.ts'
 
 /**
@@ -203,7 +203,7 @@ export function outcomeOf(
       return { kind: 'failed', error: why || 'the board could not start it: see its card on the board' }
     }
     if (DIALOG.has(own.state)) {
-      const title = own.agent === AGY_AGENT ? 'Antigravity' : 'Claude'
+      const title = dialogAgent(own.agent)
       return {
         kind: 'failed',
         error: `${title} in ${own.pane ?? 'its tab'} waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.`,
@@ -217,7 +217,7 @@ export function outcomeOf(
     if (theirs?.state === 'failed')
       return { kind: 'failed', error: `on ${label}: ${theirs.error || 'the start failed: see its card on the board'}` }
     if (theirs && DIALOG.has(theirs.state)) {
-      const title = theirs.agent === AGY_AGENT ? 'Antigravity' : 'Claude'
+      const title = dialogAgent(theirs.agent)
       return {
         kind: 'failed',
         error: `${title} on ${label} waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.`,

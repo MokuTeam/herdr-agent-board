@@ -1,4 +1,4 @@
-// Sub-lanes on the page (#1251), the pure parts: a lane's columns split into the lane itself and its
+// Sub-lanes on the page (#1251), the pure parts: a lane split into bands for itself and its
 // sub-lanes (three, with cards in each and in none), their counts and folds, the user's drops with a
 // sub-lane, where a drag lands and what lights up, the search by a sub-lane's title, the lanes
 // control's picks with "lane/sub", the card's and the lane's menus, Settings' switch, and with the
@@ -76,12 +76,15 @@ const ITEMS: Item[] = [
 const ON = { categories: [ACME, OTHER], columns: COLUMNS, subLanes: true as const }
 const keys = (its: readonly Item[]) => its.map(i => i.key)
 const groupsOf = (l: ReturnType<typeof lanesOf>[number], col: ColumnId) =>
-  l.columns.find(c => c.id === col)?.groups?.map(g => [g.sub, keys(g.items)])
+  [{ id: '', columns: l.columns }, ...(l.subs ?? [])].map(band => [
+    band.id,
+    keys(band.columns.find(c => c.id === col)?.items ?? []),
+  ])
 
 describe('grouping', () => {
   test('a lane with three sub-lanes: each column holds the lane itself first, then each sub-lane in its order', () => {
     const [acme, other] = lanesOf(ON, ITEMS, [], NO_MOVES)
-    expect(acme?.subs).toEqual([
+    expect(acme?.subs?.map(({ id, title, color, n }) => ({ id, title, color, n }))).toEqual([
       { id: 'web', title: 'Web', color: '#AF52DE', n: 2 },
       { id: 'api', title: 'API', color: '#34C759', n: 1 },
       { id: 'ops', title: 'Ops', color: '#AF52DE', n: 1 },
@@ -98,12 +101,12 @@ describe('grouping', () => {
       ['api', []],
       ['ops', ['o1']],
     ])
-    // The column's cards are all of them, as before: its head counts and has-cards read them.
-    expect(keys(acme?.columns.find(c => c.id === 'done')?.items ?? [])).toEqual(['own', 'w1', 'a1'])
+    // The first row holds the lane's own cards. The lane still counts every band.
+    expect(keys(acme?.columns.find(c => c.id === 'done')?.items ?? [])).toEqual(['own'])
     expect(keys(acme?.items ?? [])).toEqual(['own', 'w1', 'w2', 'a1', 'o1'])
     // A lane without sub-lanes keeps its old shape.
     expect(other?.subs).toBeUndefined()
-    expect(other?.columns.every(c => !('groups' in c))).toBe(true)
+    expect(keys(other?.columns.find(c => c.id === 'done')?.items ?? [])).toEqual(['x'])
   })
 
   test('a card naming a sub-lane the lane does not list (a drop on one just deleted) sits in the lane itself', () => {
@@ -151,7 +154,7 @@ describe('grouping', () => {
         off.map(l => ({
           ...l,
           items: keys(l.items),
-          columns: l.columns.map(c => [c.id, keys(c.items), 'groups' in c]),
+          columns: l.columns.map(c => [c.id, keys(c.items)]),
         })),
       ),
     ).toBe(
@@ -159,7 +162,7 @@ describe('grouping', () => {
         plain.map(l => ({
           ...l,
           items: keys(l.items),
-          columns: l.columns.map(c => [c.id, keys(c.items), 'groups' in c]),
+          columns: l.columns.map(c => [c.id, keys(c.items)]),
         })),
       ),
     )
@@ -168,9 +171,39 @@ describe('grouping', () => {
   test('folded: a sub-lane draws none of its cards, its count stays', () => {
     const [acme] = lanesOf(ON, ITEMS, [], NO_MOVES)
     if (!acme) throw new Error('no lane')
-    expect(keys(drawnItems(acme, new Set([foldKey('acme', 'web')])))).toEqual(['o1', 'own', 'a1'])
+    expect(keys(drawnItems(acme, new Set([foldKey('acme', 'web')])))).toEqual(['own', 'a1', 'o1'])
     expect(keys(drawnItems(acme, NO_SUB_FOLDS)).sort()).toEqual(['a1', 'o1', 'own', 'w1', 'w2'])
     expect(acme.subs?.[0]?.n).toBe(2)
+  })
+
+  test('collapsed Idle counts pending moves in their new bands and leaves the selection drawn', () => {
+    const moves = withMove(NO_MOVES, 'w1', { cat: null, column: 'idle', sub: 'api', at: 0 })
+    const view = { idleCollapsed: true, query: ' ', open: 'w2', column: null }
+    const [acme] = lanesOf(ON, ITEMS, [], moves, view)
+    if (!acme) throw new Error('no lane')
+    expect(acme.subs?.map(s => s.columns.find(c => c.id === 'idle')?.hidden)).toEqual([0, 1, 0])
+    expect(keys(drawnItems(acme, new Set(['acme/web'])))).toEqual(['own', 'w2', 'a1', 'o1'])
+    const [plain] = lanesOf({ ...ON, subLanes: undefined }, ITEMS, [], moves, view)
+    const idle = plain?.columns.find(c => c.id === 'idle')
+    expect(keys(idle?.items ?? [])).toEqual(['w2'])
+    expect(idle?.hidden).toBe(1)
+  })
+
+  test('Terminal showing only Idle reveals idle cards even in folded bands', () => {
+    const [lane] = lanesOf(
+      ON,
+      ITEMS.filter(it => it.column === 'idle'),
+      [],
+      NO_MOVES,
+      {
+        idleCollapsed: true,
+        query: '',
+        open: null,
+        column: 'idle',
+      },
+    )
+    if (!lane) throw new Error('no lane')
+    expect(keys(drawnItems(lane, new Set(['acme/web'])))).toEqual(['w2'])
   })
 
   test('folds kept in this browser: read back, toggled, anything else read as none', () => {
@@ -463,6 +496,9 @@ describe("Settings' switch", () => {
       'set.subLanes.note',
       'sub.fold',
       'sub.unfold',
+      'sub.search',
+      'sub.onlyIdle',
+      'sub.open',
       'menu.subLanes',
       'sub.list',
       'sub.add',

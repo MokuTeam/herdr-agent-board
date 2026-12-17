@@ -14,6 +14,7 @@ test('the page state starts from localStorage: lane, sleepers and view receipts,
     query: '',
     column: null,
     sleepers: true,
+    idleCollapsed: false,
     viewed: {},
     open: null,
     opened: 0,
@@ -34,6 +35,12 @@ test('the page state starts from localStorage: lane, sleepers and view receipts,
   expect([ui.filter, ui.sleepers, ui.viewed]).toEqual([['proj'], false, { a: '[1,"","x"]' }])
   expect(parseSeen('not json')).toEqual({})
   expect(parseSeen('null')).toEqual({})
+})
+
+test('Idle starts expanded, reads this browser’s choice and toggles independently of sleepers', () => {
+  const ui = initialUi(stored({ 'board.idleCollapsed': '1' }))
+  expect(ui.idleCollapsed).toBe(true)
+  expect(boardUi(ui, { type: 'toggleIdle' })).toEqual({ ...ui, idleCollapsed: false })
 })
 
 test('board.filter as an older page kept it (one lane, or all) and as this one keeps several', () => {

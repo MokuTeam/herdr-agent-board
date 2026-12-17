@@ -228,7 +228,7 @@ describe('the tools', () => {
         profile: 'work',
         device: 'server-1',
         lane: 'agent-board',
-        agent: 'codex',
+        agent: 'agy',
         trust: true,
       }),
     ).toEqual({
@@ -247,10 +247,13 @@ describe('the tools', () => {
         '--lane',
         'agent-board',
         '--agent',
-        'codex',
+        'agy',
         '--trust',
       ],
     })
+    const codex = { name: 'cleo', cwd: '/work/c d', agent: 'codex' }
+    expect(bad('spawn', { ...codex, trust: true })).toBe('Codex folder trust is unavailable over MCP')
+    expect(toolRun('spawn', codex).argv).toEqual(['--name', 'cleo', '--cwd', '/work/c d', '--agent', 'codex'])
     expect(toolRun('spawn', { name: 'atlas', cwd: 'C:\\Work\\a b' }).argv).toEqual([
       '--name',
       'atlas',
@@ -468,6 +471,15 @@ describe('JSON-RPC', () => {
       (await mcp.handle(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }), null)) ?? '',
     )
     expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(HTTP_TOOLS.map(t => t.name))
+  })
+
+  test('a regular MCP caller cannot persist Codex project trust through spawn (#1309)', async () => {
+    const { mcp, runs } = server()
+    const args = { name: 'Helper', cwd: '/work/repo', agent: 'codex', trust: true }
+    const refused = JSON.parse((await mcp.handle(call(1, 'spawn', args), { pane: 'p1', agent: 'codex' })) ?? '')
+    expect(refused.result.isError).toBe(true)
+    expect(refused.result.content[0].text).toBe('Codex folder trust is unavailable over MCP')
+    expect(runs).toEqual([])
   })
 
   test('two callers at once each get their own, in their own answer', async () => {
