@@ -11,7 +11,7 @@ export interface RainView {
   alpha: number
 }
 
-interface Layout {
+export interface RainLayout {
   width: number
   height: number
   floor: number
@@ -22,12 +22,12 @@ interface Layout {
   edges: Edge[]
 }
 
-export type RainMessage = { canvas: OffscreenCanvas } | Layout | RainView | null
+export type RainMessage = { canvas: OffscreenCanvas } | RainLayout | RainView | null
 
 const rain = new SeasonParticles('spring')
 const paint = seasonPainter('spring')
 let ctx: OffscreenCanvasRenderingContext2D
-let layout: Layout
+let layout: RainLayout
 let view: RainView
 let last = 0
 let frame = 0
@@ -48,7 +48,7 @@ function draw(now: number) {
   frame = requestAnimationFrame(draw)
 }
 
-self.onmessage = ({ data }: MessageEvent<RainMessage>) => {
+export function receiveRain(data: RainMessage) {
   if (!data) {
     cancelAnimationFrame(frame)
     frame = last = 0
@@ -67,3 +67,5 @@ self.onmessage = ({ data }: MessageEvent<RainMessage>) => {
     if (!frame) frame = requestAnimationFrame(draw)
   }
 }
+
+if ('WorkerGlobalScope' in globalThis) self.onmessage = ({ data }: MessageEvent<RainMessage>) => receiveRain(data)

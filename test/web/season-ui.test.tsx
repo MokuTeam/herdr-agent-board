@@ -2,10 +2,11 @@
 // when the viewer, Team, a board card and Calendar all show the same place.
 import { afterAll, afterEach, beforeAll, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
-import { act, type ReactNode } from 'react'
+import { act, type ReactNode, StrictMode } from 'react'
 import type { Root } from 'react-dom/client'
 import { WEATHER_MS } from '../../src/core/seasons.ts'
 import { Agenda, MonthGrid, TimeGrid } from '../../web/src/components/calendar/CalendarViews.tsx'
+import { besideApp } from '../../web/src/components/files/viewers.ts'
 import { CardConditions, LocalConditions, PeerConditions } from '../../web/src/components/LocalConditions.tsx'
 import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
 import { SKY_HEIGHT } from '../../web/src/components/SkyPainter.ts'
@@ -79,7 +80,7 @@ afterAll(() => {
   win.close()
 })
 
-async function show(content: ReactNode, team = true, calendar = false) {
+async function show(content: ReactNode, team = true, calendar = false, strict = false) {
   const { createRoot } = await import('react-dom/client')
   root ??= createRoot(rootEl)
   const data = payload({
@@ -88,13 +89,14 @@ async function show(content: ReactNode, team = true, calendar = false) {
     ...(calendar && { calendar: { rev: 'r', busy: false, failing: 0, next: null } }),
   })
   await act(async () => {
-    root?.render(
+    const page = (
       <I18nProvider lang="en">
         <BoardContext.Provider value={board({ data, now })}>
           <SeasonProvider>{content}</SeasonProvider>
         </BoardContext.Provider>
-      </I18nProvider>,
+      </I18nProvider>
     )
+    root?.render(strict ? <StrictMode>{page}</StrictMode> : page)
   })
 }
 
@@ -340,23 +342,41 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
     dom.reconfigure({ url: 'http://localhost/?weather=rain' })
     reduced = phone = false
     const messages: unknown[] = []
-    let terminated = false
+    const workers: RainWorker[] = []
+    const transfers: HTMLCanvasElement[] = []
+    let refuseTransfer = false
     class RainWorker {
+      onerror: (() => void) | null = null
+      terminated = false
+      constructor(readonly url: string) {
+        workers.push(this)
+      }
       postMessage(data: unknown) {
         messages.push(data)
       }
       terminate() {
-        terminated = true
+        this.terminated = true
       }
     }
     const timers = spyOn(win, 'setTimeout')
     Object.assign(win, { Worker: RainWorker, OffscreenCanvasRenderingContext2D: Context })
-    Object.assign(proto, { transferControlToOffscreen: () => ({}) })
+    Object.assign(proto, {
+      transferControlToOffscreen(this: HTMLCanvasElement) {
+        const reused = transfers.includes(this)
+        transfers.push(this)
+        if (refuseTransfer || reused) throw new Error('Canvas cannot be transferred')
+        return {}
+      },
+    })
     try {
-      await show(<SeasonLayer />)
+      await show(<SeasonLayer />, true, false, true)
       clock = performance.now()
       frames(120)
-      expect(messages[1]).toMatchObject({ scale: 1, width: win.innerWidth })
+      expect(workers).toHaveLength(1)
+      expect(workers[0]?.url).toBe(besideApp('rain-worker.js'))
+      expect(transfers).toHaveLength(1)
+      expect(transfers[0] ?? null).toBe(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas'))
+      expect(messages[1]).toMatchObject({ scale: 1, width: win.innerWidth, intensity: 0.72 })
       expect(messages.at(-1)).toMatchObject({ alpha: 1 })
       expect(next).toBeUndefined()
       win.dispatchEvent(new win.Event('scroll'))
@@ -375,7 +395,22 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       frames(60)
       expect(messages.at(-1)).toMatchObject({ alpha: 1 })
       await show(null)
-      expect(terminated).toBe(true)
+      expect(workers[0]?.terminated).toBe(true)
+      for (const failure of ['onerror', 'transfer']) {
+        refuseTransfer = failure === 'transfer'
+        await show(<SeasonLayer />)
+        const worker = workers.at(-1)
+        if (failure === 'onerror') await act(async () => worker?.onerror?.())
+        expect(worker?.terminated).toBe(true)
+        const fresh = rootEl.querySelector('.snow-canvas')
+        expect(fresh).not.toBeNull()
+        expect(fresh).not.toBe(transfers.at(-1))
+        rainPaints = 0
+        clock = performance.now()
+        frames(60)
+        expect(rainPaints).toBe(60)
+        await show(null)
+      }
     } finally {
       timers.mockRestore()
       Reflect.deleteProperty(win, 'Worker')
