@@ -64,21 +64,21 @@ function bank(dark: boolean, storm: boolean, far: boolean) {
         : [255, 254, 250]
     const rolls: [x: number, y: number, radiusX: number, radiusY: number][] = far
       ? [
-          [70, 81, 60, 25],
+          [70, 74, 60, 23],
           [144, 65, 64, 39],
           [236, 56, 61, 48],
-          [297, 72, 39, 37],
-          [195, 79, 58, 32],
+          [297, 66, 39, 31],
+          [195, 78, 58, 40],
         ]
       : [
           [224, 67, 63, 41],
           [164, 56, 50, 49],
           [119, 62, 35, 36],
-          [78, 80, 46, 26],
-          [266, 76, 33, 35],
-          [191, 81, 45, 37],
+          [78, 74, 46, 23],
+          [266, 74, 33, 33],
+          [191, 77, 45, 42],
         ]
-    rolls.push([313, 87, 53, 22], [135, 86, 54, 29])
+    rolls.push([313, 81, 53, 18], [135, 79, 54, 24])
     const { sin, cos } = Math
     // Sample the 384 x 128 profile at half resolution. Interpolation softens the rims.
     for (let y = 0; y < 128; y += 2) {
@@ -90,8 +90,10 @@ function bank(dark: boolean, storm: boolean, far: boolean) {
         for (const [cx, cy, w, h] of rolls) {
           const dx = (u - cx) / w
           const dy = (v - cy) / h
-          const cover = smoothFade((1 - dx * dx - dy * dy) * 1.9)
-          if (!cover) continue
+          // Each roll dissolves along its own underside, more slowly than at the crest.
+          const inside = 1 - dx * dx - dy * dy
+          if (inside <= 0) continue
+          const cover = smoothFade(inside * (1.9 - Math.max(0, dy)))
           const brightness = smoothFade(0.35 - dy * 0.92 + dx * 0.33)
           // Blend the light in proportion to this roll's share of the visible cloud.
           density += cover * (1 - density)
@@ -101,7 +103,7 @@ function bank(dark: boolean, storm: boolean, far: boolean) {
         image.data[i] = shade[0] + (light[0] - shade[0]) * sun
         image.data[i + 1] = shade[1] + (light[1] - shade[1]) * sun
         image.data[i + 2] = shade[2] + (light[2] - shade[2]) * sun
-        image.data[i + 3] = 255 * density * smoothFade((114 - y) / 46)
+        image.data[i + 3] = 255 * density
       }
     }
     ctx.putImageData(image, 0, 0)
@@ -242,17 +244,20 @@ export function skyPainter(scene: SkyScene, day: boolean) {
     }
     if (cloud && distant && width > 0) {
       const partial = scene === 'partly'
+      const overcast = scene === 'overcast'
       const count = partial ? 2 : light ? 3 : 4
       const span = Math.max(340, Math.min(960, width * (partial ? 0.38 : fog ? 0.74 : 0.56)))
       for (let i = 0; i < count; i++) {
         const near = i >= count / 2
-        const w = span * (i % 2 ? 0.88 : 1)
+        // Overlap the two halves of the high layer even as the lower clouds drift past.
+        const w = overcast ? Math.max(340, width * (near ? 0.66 : 0.8)) : span * (i % 2 ? 0.88 : 1)
         const h = (fog ? 108 : partial ? 150 : storm ? 167 : 142) * (near ? 1 : 0.78)
         const offset = partial ? (near ? 0.28 : 0.72) : (near ? 0.26 : 0.53) + (i % 2) * 0.47
         const shift = drift * (near ? 6 : 2.5)
         // Wrap each depth independently, including the part still crossing the edge.
         const x = ((((offset * width + shift) % width) + width) % width) - w / 2
-        const y = (fog ? (near ? 222 : 177) : near ? 144 : 120) + (i % 2) * 12
+        const top = (fog ? (near ? 200 : 177) : near ? 144 : 120) + (i % 2) * 12
+        const y = Math.min(top, SKY_HEIGHT - h)
         ctx.globalAlpha = alpha * (dark ? (near ? 0.23 : 0.12) : near ? 0.74 : 0.53) * (fog ? 0.62 : 1)
         const image = near ? cloud : distant
         ctx.drawImage(image, x, y, w, h)

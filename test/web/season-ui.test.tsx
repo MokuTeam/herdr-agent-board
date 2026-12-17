@@ -8,6 +8,7 @@ import { WEATHER_MS } from '../../src/core/seasons.ts'
 import { Agenda, MonthGrid, TimeGrid } from '../../web/src/components/calendar/CalendarViews.tsx'
 import { CardConditions, LocalConditions, PeerConditions } from '../../web/src/components/LocalConditions.tsx'
 import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
+import { SKY_HEIGHT } from '../../web/src/components/SkyPainter.ts'
 import { setSnowFull } from '../../web/src/components/SnowCanvas.tsx'
 import { slowFrames } from '../../web/src/components/season-engine.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
@@ -124,6 +125,8 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   let skyPaints = 0
   let skyImages = 0
   let firstBankX = 0
+  let firstBankWidth = 0
+  let bankBottom = 0
   let strokes = 0
   class Path {
     moveTo() {}
@@ -149,12 +152,16 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
         skyImages = 0
       }
     }
-    drawImage(image: HTMLCanvasElement, x: number) {
+    drawImage(image: HTMLCanvasElement, x: number, y: number, width: number, height: number) {
       if (!this.sky) return
       sprites.add(image)
-      // The first bank follows the sky gradient in both cloudy scenes.
       skyImages++
-      if (skyImages === 2) firstBankX = x
+      if (!banks.some(bank => bank.width === image.width && bank.height === image.height)) return
+      bankBottom = Math.max(bankBottom, y + height)
+      if (skyImages === 2) {
+        firstBankX = x
+        firstBankWidth = width
+      }
     }
     stroke() {
       strokes++
@@ -219,6 +226,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       phone = reduced = false
       canvases.clear()
       banks.length = 0
+      firstBankWidth = bankBottom = 0
       paints = skyPaints = rainPaints = strokes = 0
       await show(<SeasonLayer key={kind} />)
       const canvas = rootEl.querySelector('canvas')
@@ -232,7 +240,13 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       // Only the two depths bake pixels, once each across all 120 frames.
       const cloudy = ['partly', 'overcast', 'storm', 'fog'].includes(kind)
       expect(banks.length).toBe(cloudy ? 2 : 0)
-      if (cloudy) expect(canvas.style.maskImage).toContain('to right')
+      if (cloudy) {
+        expect(canvas.style.maskImage).toContain('to right')
+        expect(bankBottom).toBeGreaterThan(0)
+        expect(bankBottom).toBeLessThanOrEqual(SKY_HEIGHT)
+        // The two distant banks overlap even after allowing for their tapered ends.
+        if (kind === 'overcast') expect(firstBankWidth).toBeGreaterThan(win.innerWidth * 0.7)
+      }
       if (kind !== 'rain') {
         expect(canvas.dataset.season).toBe(kind)
         expect(canvas.style.zIndex).toBe('-1')
@@ -301,6 +315,10 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
         // A lit crest above a shaded belly, with transparent margins for wrapping.
         const red = (row: number) => data[(Math.floor(row * height) * width + width / 2) * 4] ?? 0
         expect(red(0.32)).toBeGreaterThan(red(0.65))
+        for (let x = 0; x < width; x++) {
+          expect(data[x * 4 + 3]).toBe(0)
+          expect(data[((height - 1) * width + x) * 4 + 3]).toBe(0)
+        }
         for (let y = 0; y < height; y++) {
           expect(data[y * width * 4 + 3]).toBe(0)
           expect(data[(y + 1) * width * 4 - 1]).toBe(0)
