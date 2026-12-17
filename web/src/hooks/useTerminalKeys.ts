@@ -25,17 +25,12 @@ const cardOf = (el: Element | null): HTMLElement | null => el?.closest<HTMLEleme
 const isSession = (key: string | undefined): key is string => !!key && !key.startsWith('launch:')
 
 /**
- * The cards on screen as the grid they make: lanes on show, their columns, the cards in each (those
- * in a sub-lane's group too, #1251, in the order they show).
+ * Each band is a row of the grid: left and right stay in it, up and down cross bands.
  */
 function boardGrid(): GridLane[] {
-  return [...document.querySelectorAll<HTMLElement>('#board .lane')].filter(shown).map(lane => ({
-    cols: [...lane.querySelectorAll<HTMLElement>(':scope > .lane-grid > .col')].map(col =>
-      [
-        ...col.querySelectorAll<HTMLElement>(
-          ':scope > .card[data-key]:not(.ghost), :scope > .sub-group > .card[data-key]:not(.ghost)',
-        ),
-      ]
+  return [...document.querySelectorAll<HTMLElement>('#board .lane-grid')].filter(shown).map(row => ({
+    cols: [...row.querySelectorAll<HTMLElement>(':scope > .col')].map(col =>
+      [...col.querySelectorAll<HTMLElement>(':scope > .card[data-key]:not(.ghost)')]
         .filter(shown)
         .map(card => ({ key: card.dataset.key ?? '' })),
     ),

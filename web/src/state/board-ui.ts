@@ -64,6 +64,8 @@ export interface BoardUi {
   column: ColumnId | null
   /** Show sessions asleep in the idle column (board.sleepers). */
   sleepers: boolean
+  /** Show counts in place of idle cards while sub-lanes are on (#1308). */
+  idleCollapsed: boolean
   /** Results viewed in this browser (board.viewed). */
   viewed: Seen
   /** The key of the session in the sheet. */
@@ -103,6 +105,7 @@ export type BoardAction =
   | { type: 'query'; text: string }
   | { type: 'column'; id: ColumnId | null }
   | { type: 'toggleSleepers' }
+  | { type: 'toggleIdle' }
   | { type: 'open'; key: string | null; compose?: boolean; attention?: boolean }
   | { type: 'viewed'; item: AttentionItem }
   | { type: 'limits'; open: boolean }
@@ -139,6 +142,7 @@ export function initialUi(read: (key: string, fallback: string) => string): Boar
     query: '',
     column: null,
     sleepers: read('board.sleepers', '1') === '1',
+    idleCollapsed: read('board.idleCollapsed', '0') === '1',
     viewed: parseSeen(read('board.viewed', '{}')),
     open: null,
     opened: 0,
@@ -182,6 +186,8 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
       return action.id === state.column ? state : { ...state, column: action.id }
     case 'toggleSleepers':
       return { ...state, sleepers: !state.sleepers }
+    case 'toggleIdle':
+      return { ...state, idleCollapsed: !state.idleCollapsed }
     case 'open':
       if (action.key === null) return { ...state, open: null }
       return {

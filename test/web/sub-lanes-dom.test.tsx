@@ -4,7 +4,7 @@
 // Settings' switch. With the switch off, neither the board nor the panel has any.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
-import { act, type ReactNode } from 'react'
+import { act, type ReactNode, useContext } from 'react'
 import type { BoardCategory, BoardPayload, BoardSubLane, Swatch } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { board as BoardFn, item as ItemFn, payload as PayloadFn } from './support/board.tsx'
@@ -12,6 +12,7 @@ import type { answers as AnswersFn, restoreFetch as RestoreFn, sent as SentFn } 
 
 let createRoot: typeof import('react-dom/client').createRoot
 let Board: typeof import('../../web/src/components/Board.tsx').Board
+let ColumnsHead: typeof import('../../web/src/components/ColumnsHead.tsx').ColumnsHead
 let CategoriesPanel: typeof import('../../web/src/components/categories/CategoriesPanel.tsx').CategoriesPanel
 let SettingsPanel: typeof import('../../web/src/components/settings/SettingsPanel.tsx').SettingsPanel
 let I18nProvider: typeof import('../../web/src/i18n/I18nProvider.tsx').I18nProvider
@@ -34,6 +35,8 @@ const win = dom.window as unknown as Record<string, unknown> & typeof dom.window
 const g = globalThis as Record<string, unknown>
 const DOM_GLOBALS = [
   'window',
+  'location',
+  'CSS',
   'document',
   'navigator',
   'HTMLElement',
@@ -71,7 +74,9 @@ beforeAll(async () => {
     removeEventListener() {},
   })
   win.matchMedia = matchMedia as never
-  // jsdom lays nothing out.
+  if (!globalThis.CSS?.escape)
+    g.CSS = { escape: (text: string) => text }
+    // jsdom lays nothing out.
   ;(win.HTMLElement as typeof HTMLElement).prototype.scrollIntoView = () => {}
   const own: Record<string, unknown> = {
     addEventListener: win.addEventListener.bind(win),
@@ -90,6 +95,7 @@ beforeAll(async () => {
     Object.defineProperty(g, k, { value: v, configurable: true, writable: true })
   ;({ createRoot } = await import('react-dom/client'))
   ;({ Board } = await import('../../web/src/components/Board.tsx'))
+  ;({ ColumnsHead } = await import('../../web/src/components/ColumnsHead.tsx'))
   ;({ CategoriesPanel } = await import('../../web/src/components/categories/CategoriesPanel.tsx'))
   ;({ SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx'))
   ;({ I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx'))
@@ -202,22 +208,78 @@ const key = (field: HTMLElement, k: string) =>
 describe('the board', () => {
   test("a sub-lane's head folds it in every column, kept in this browser; a click again unfolds it", async () => {
     const page = await mount(<Board />, on())
-    const web = () => page.all('.lane[data-cat="acme"] .sub-group[data-sub="web"]')
-    expect(web().map(el => el.classList.contains('folded'))).toEqual([false, false, false, false, false])
-    expect(page.all('.card[data-key]').map(el => el.dataset.key)).toEqual(['own', 'w1', 'a1', 'w2'])
-    await page.click('.col[data-col="done"] .sub-group[data-sub="web"] .sub-head')
-    expect(web().map(el => el.classList.contains('folded'))).toEqual([true, true, true, true, true])
-    expect(web().map(el => el.querySelector('.sub-head')?.getAttribute('aria-expanded'))).toEqual(
-      Array(5).fill('false'),
-    )
+    const { placeAt } = await import('../../web/src/hooks/useCardDrag.ts')
+    const web = '.lane[data-cat="acme"] .sub-group[data-sub="web"]'
+    expect(page.all(web)).toHaveLength(1)
+    expect(placeAt(page.one(`${web} .col[data-col="me"]`))).toEqual({ lane: 'acme', column: 'me', sub: 'web' })
+    expect(page.all('.card[data-key]').map(el => el.dataset.key)).toEqual(['own', 'w1', 'w2', 'a1'])
+    await page.click(`${web} .sub-head`)
+    expect(page.one(web).classList.contains('folded')).toBe(true)
+    expect(page.one(`${web} .sub-head`).getAttribute('aria-expanded')).toBe('false')
+    expect(page.all(`${web} .lane-grid`)).toHaveLength(0)
+    expect(placeAt(page.one(`${web} .sub-head`))).toEqual({ lane: 'acme', column: null, sub: 'web' })
     expect(page.all('.card[data-key]').map(el => el.dataset.key)).toEqual(['own', 'a1'])
     expect(dom.window.localStorage.getItem('board.subFolds')).toBe('["acme/web"]')
-    // Its count stays where it has cards.
-    expect(page.one('.col[data-col="idle"] .sub-group[data-sub="web"] .sub-count').textContent).toBe('1')
-    await page.click('.col[data-col="idle"] .sub-group[data-sub="web"] .sub-head')
-    expect(page.all('.card[data-key]').map(el => el.dataset.key)).toEqual(['own', 'w1', 'a1', 'w2'])
+    expect(page.one(`${web} .sub-count`).textContent).toBe('2')
+    await page.click(`${web} .sub-head`)
+    expect(page.all('.card[data-key]').map(el => el.dataset.key)).toEqual(['own', 'w1', 'w2', 'a1'])
     expect(dom.window.localStorage.getItem('board.subFolds')).toBe('[]')
     await act(async () => page.root.unmount())
+  })
+
+  test('toggle Idle from its head, a phone label and a band count, then reveal a hidden card', async () => {
+    const { useBoardUi } = await import('../../web/src/state/BoardProvider.tsx')
+    const { useReveal } = await import('../../web/src/hooks/useReveal.ts')
+    const notification = { key: 'w2', n: 1 }
+    function Contents() {
+      useReveal()
+      return (
+        <>
+          <ColumnsHead heads={[{ id: 'idle', title: 'Idle', color: '#888', n: 1, vacant: false }]} />
+          <Board />
+        </>
+      )
+    }
+    function Page({ notify = false }: { notify?: boolean }) {
+      const parent = useContext(BoardContext)
+      const { ui, dispatch } = useBoardUi()
+      if (!parent) throw new Error('no board')
+      const reveal = notify ? notification : null
+      return (
+        <BoardContext.Provider value={{ ...parent, ui, dispatch, reveal }}>
+          <button type="button" id="search" onClick={() => dispatch({ type: 'query', text: ui.query ? '' : 'w2' })}>
+            Search
+          </button>
+          <Contents />
+        </BoardContext.Provider>
+      )
+    }
+    const head = '.col-head[data-col="idle"] button'
+    const card = '.card[data-key="w2"]'
+    const page = await mount(<Page />, on())
+    expect(page.one(head).getAttribute('aria-expanded')).toBe('true')
+    expect(page.all(card)).toHaveLength(1)
+    await page.click(head)
+    expect(page.one(head).getAttribute('aria-expanded')).toBe('false')
+    expect(page.all(card)).toHaveLength(0)
+    expect(page.one('.idle-count').textContent).toBe('1')
+    await page.click('.idle-count')
+    expect(page.all(card)).toHaveLength(1)
+    await page.click('[data-sub="web"] .col-label .idle-toggle')
+    expect(page.all(card)).toHaveLength(0)
+    await page.click('[data-sub="web"] .sub-head')
+    await page.click('#search')
+    expect(page.all(card)).toHaveLength(1)
+    await page.click('#search')
+    expect(page.all(card)).toHaveLength(0)
+    expect(dom.window.localStorage.getItem('board.idleCollapsed')).toBe('1')
+    await act(async () => page.root.unmount())
+
+    const notified = await mount(<Page notify />, on())
+    expect(notified.one(head).getAttribute('aria-expanded')).toBe('false')
+    expect(notified.one(card).classList.contains('selected')).toBe(true)
+    expect(dom.window.localStorage.getItem('board.subFolds')).toBe('["acme/web"]')
+    await act(async () => notified.root.unmount())
   })
 
   test('off: no groups, the cards in their columns as before', async () => {

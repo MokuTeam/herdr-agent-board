@@ -47,9 +47,20 @@ function useTick(ms: number): number {
   return tick
 }
 
+/** The page's own choices, independent of the live connection. */
+export function useBoardUi() {
+  const [ui, dispatch] = useReducer(boardUi, storage.get, initialUi)
+  usePersisted('board.filter', lanesText(ui.filter))
+  usePersisted('board.profile', ui.profile)
+  usePersisted('board.sleepers', ui.sleepers ? '1' : '0')
+  usePersisted('board.idleCollapsed', ui.idleCollapsed ? '1' : '0')
+  usePersisted('board.viewed', JSON.stringify(ui.viewed))
+  return { ui, dispatch }
+}
+
 export function BoardProvider({ children }: { children: ReactNode }) {
   const live = useBoard()
-  const [ui, dispatch] = useReducer(boardUi, storage.get, initialUi)
+  const { ui, dispatch } = useBoardUi()
   const { follow } = useLanguage()
   const tick = useTick(TICK_MS)
 
@@ -66,21 +77,23 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     if (live.data) follow(live.data.lang)
   }, [live.data, follow])
-  usePersisted('board.filter', lanesText(ui.filter))
-  usePersisted('board.profile', ui.profile)
-  usePersisted('board.sleepers', ui.sleepers ? '1' : '0')
-  usePersisted('board.viewed', JSON.stringify(ui.viewed))
 
-  const toast = useCallback((text: string, error = false, options: ToastOptions = {}) => {
-    if (text) dispatch({ type: 'toast', text, error, ...options })
-  }, [])
+  const toast = useCallback(
+    (text: string, error = false, options: ToastOptions = {}) => {
+      if (text) dispatch({ type: 'toast', text, error, ...options })
+    },
+    [dispatch],
+  )
   // Read at every draw (a new board, the connection, the page state, the tick), as the old page's
   // render() read the clock.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are when to read the clock, not what it reads
   const now = useMemo(() => Date.now(), [tick, live, ui])
   // The board as the page shows it: with its own edits (lanes reordered, reminders cancelled or switched).
   const data = useMemo(() => live.data && withEdits(live.data, ui.edits), [live.data, ui.edits])
-  const value = useMemo<Board>(() => ({ ...live, data, ui, dispatch, toast, now }), [live, data, ui, toast, now])
+  const value = useMemo<Board>(
+    () => ({ ...live, data, ui, dispatch, toast, now }),
+    [live, data, ui, dispatch, toast, now],
+  )
   return <BoardContext.Provider value={value}>{children}</BoardContext.Provider>
 }
 

@@ -68,7 +68,7 @@ export function Board({
   const goToSession = useGoToSession()
   const root = useRef<HTMLElement>(null)
   const dropPlace = useRef<HTMLDivElement>(null)
-  const lanes = data ? lanesOf({ ...data, categories }, visible, ui.filter, ui.moves) : []
+  const lanes = data ? lanesOf({ ...data, categories }, visible, ui.filter, ui.moves, ui) : []
   const folds = useSubFolds(data?.subLanes === true)
   const itemOf = (key: string): Item | undefined => data?.items.find(i => i.key === key)
   // The card whose sessions are marked; a card no longer on show marks none.

@@ -2080,6 +2080,11 @@ Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's
 `"subLanes": true` in config.json. A sub-lane is a group inside a lane, say a project of a client's
 lane. The lane stays the lane everywhere: time, billing, threads and Team see the lane alone.
 
+On the web board, the lane's own cards come first. Each sub-lane below them spans all the status
+columns. Click its name to fold the whole row. Click Idle to replace idle cards with counts, or
+again to bring them back. On a phone, use any Idle heading. This browser remembers both choices.
+Search results and the open session stay visible even when folded.
+
 A lane lists its sub-lanes in config.json, each with an id (letters, digits, `-` and `_`) and, if
 you like, a title, a color and folders:
 

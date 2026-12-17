@@ -11,6 +11,13 @@ export function useReveal(): void {
   const { data, reveal, ui, dispatch } = useBoardContext()
   const latest = useLatest({ data, open: ui.open, dispatch })
   const onLoad = useRef<string | null>(null)
+  const pending = useRef<string | null>(null)
+
+  // A folded card only mounts once the sheet opens (#1308).
+  useEffect(() => {
+    if (ui.open && pending.current === ui.open) scrollToCard(ui.open)
+    pending.current = null
+  }, [ui.open])
 
   // The page opened for a session: its address says which (read as the page starts)…
   useEffect(() => {
@@ -22,21 +29,27 @@ export function useReveal(): void {
     if (!data || !key) return
     onLoad.current = null
     history.replaceState(history.state, '', location.pathname + location.search)
-    show(latest.current, key)
+    pending.current = show(latest.current, key)
   }, [data, latest])
 
   // Told while open.
   useEffect(() => {
-    if (reveal) show(latest.current, reveal.key)
+    if (reveal) pending.current = show(latest.current, reveal.key)
   }, [reveal, latest])
 }
 
 type Board = Pick<ReturnType<typeof useBoardContext>, 'data' | 'dispatch'> & { open: string | null }
 
-function show({ data, open, dispatch }: Board, key: string): void {
+function show({ data, open, dispatch }: Board, key: string): string | null {
   const step = revealStep(key, data?.items ?? [], open)
-  if (!step) return
+  if (!step) return null
   if (step.openSheet) dispatch({ type: 'open', key })
+  if (data?.subLanes && step.openSheet) return key
+  scrollToCard(key)
+  return null
+}
+
+function scrollToCard(key: string) {
   document
     .querySelector(`.card[data-key="${CSS.escape(key)}"]`)
     ?.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' })
