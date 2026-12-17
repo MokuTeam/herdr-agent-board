@@ -120,6 +120,8 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   let contexts = 0
   let paints = 0
   let skyPaints = 0
+  let skyImages = 0
+  let firstBankX = 0
   let strokes = 0
   class Path {
     moveTo() {}
@@ -136,10 +138,17 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
     }
     clearRect() {
       paints++
-      if (this.sky) skyPaints++
+      if (this.sky) {
+        skyPaints++
+        skyImages = 0
+      }
     }
-    drawImage(image: HTMLCanvasElement) {
-      if (this.sky) sprites.add(image)
+    drawImage(image: HTMLCanvasElement, x: number) {
+      if (!this.sky) return
+      sprites.add(image)
+      // The first bank follows the sky gradient in both cloudy scenes.
+      skyImages++
+      if (skyImages === 2) firstBankX = x
     }
     stroke() {
       strokes++
@@ -204,14 +213,14 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       clock = performance.now()
       frames(120)
       expect(paints).toBeGreaterThan(0)
-      const full = skyPaints
+      const full = skyImages
       const count = canvases.size
       const bytes = [...canvases].reduce((sum, c) => sum + c.width * c.height * 4, 0)
       if (kind !== 'rain') {
         expect(canvas.dataset.season).toBe(kind)
         expect(canvas.style.zIndex).toBe('-1')
-        expect(skyPaints).toBeGreaterThan(0)
-        expect(skyPaints).toBeLessThan(45)
+        expect(skyPaints).toBeGreaterThanOrEqual(6)
+        expect(skyPaints).toBeLessThanOrEqual(9)
         expect(canvas.height).toBeLessThan(win.innerHeight)
         if (kind !== 'storm') expect(bytes).toBeLessThan(win.innerHeight * win.innerWidth * 4)
       }
@@ -246,7 +255,8 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
         clock = performance.now()
         frames(120)
         expect(skyPaints).toBeGreaterThan(0)
-        expect(skyPaints).toBeLessThan(full)
+        expect(skyPaints).toBeLessThanOrEqual(9)
+        expect(skyImages).toBeLessThan(full)
         await show(null)
       }
       reduced = true
@@ -279,25 +289,34 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       setSystemTime(now)
       savedPrefs({ home: place, weather: true })
       const report = { ...weather, sky, wind: { speed: 14, from: 270 } }
-      const requests = answers([200, { weather: report }], [200, { weather: report }])
+      const changed = { ...report, wind: { speed: 30, from: 90 } }
+      const requests = answers([200, { weather: report }], [200, { weather: changed }])
       await show(<SeasonLayer />)
       clock = performance.now()
       sprites.clear()
       frames(420)
       const mounted = contexts
       const ordinary = sprites.size
+      const beforeTurn = firstBankX
       setSystemTime(now + WEATHER_MS + 60_000)
       await act(async () => {
         win.document.dispatchEvent(new win.Event('visibilitychange'))
       })
       expect(requests).toHaveLength(2)
-      // Exactly one extra sprite at the first flash. Refresh must not restart its eight-second lead-in.
+      // Wind reverses in place. The first flash still starts eight seconds after mount.
+      skyPaints = 0
       frames(120)
       expect(contexts).toBe(mounted)
+      expect(firstBankX).toBeLessThan(beforeTurn)
+      expect(firstBankX).toBeGreaterThan(beforeTurn - 6)
+      if (sky === 'storm') expect(skyPaints).toBeGreaterThan(14)
+      else expect(skyPaints).toBeLessThanOrEqual(9)
       expect(sprites.size).toBe(ordinary + (sky === 'storm' ? 1 : 0))
       frames(120)
       sprites.clear()
+      skyPaints = 0
       frames(60)
+      expect(skyPaints).toBeLessThanOrEqual(5)
       expect(sprites.size).toBe(ordinary)
       await show(null)
     }

@@ -3,7 +3,7 @@ import type { Weather } from '../../../src/core/seasons.ts'
 import type { SeasonClock } from '../models/season-clock.ts'
 import { crosswind, type SkyScene } from '../models/seasons.ts'
 import { stepFade, viewScale } from '../models/snow.ts'
-import { LIGHTNING_PEAK, SKY_HEIGHT, skyPainter } from './SkyPainter.ts'
+import { flashAge, LIGHTNING_PEAK, SKY_HEIGHT, skyPainter } from './SkyPainter.ts'
 import { isDarkTheme, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { seasonContext, seasonEngine } from './season-engine.ts'
 
@@ -21,12 +21,18 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
   const reduced = useReducedMotion()
   const { light, auto } = useSnowQuality()
   const { day } = weather
-  const speed = weather.wind?.speed
-  const from = weather.wind?.from
+  const wind = useRef(weather.wind)
+  const redrawStill = useRef<(() => void) | null>(null)
   const fixed = reduced || still
   const fixedLight = fixed && light
   const quality = useRef({ light, auto })
   quality.current = { light, auto }
+
+  useEffect(() => {
+    const previous = wind.current
+    wind.current = weather.wind
+    if (previous?.speed !== weather.wind?.speed || previous?.from !== weather.wind?.from) redrawStill.current?.()
+  }, [weather.wind])
 
   useEffect(() => {
     const canvas = ref.current
@@ -34,8 +40,7 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
     canvas.hidden = false
     const ctx = seasonContext(canvas)
     if (!ctx) return
-    const wind = speed === undefined || from === undefined ? undefined : { speed, from }
-    const painter = skyPainter(scene, wind, day)
+    const painter = skyPainter(scene, day)
     let time = fixed && scene === 'storm' ? LIGHTNING_PEAK : 0
     let alpha = fixed ? 1 : 0
     let elapsed = 0
@@ -56,10 +61,10 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
       }
       ctx.setTransform(scale, 0, 0, scale, 0, 0)
       ctx.clearRect(0, 0, w, SKY_HEIGHT)
-      painter.paint(ctx, w, time, alpha, dark, small)
+      painter.paint(ctx, w, time, alpha, dark, small, wind.current)
       // Moving drops belong to the spring canvas. Only a still storm needs these streaks.
       if (fixed && scene === 'storm') {
-        const slope = (crosswind(wind) ?? -0.22) * 0.54
+        const slope = (crosswind(wind.current) ?? -0.22) * 0.54
         ctx.strokeStyle = dark ? '#a1daff55' : '#3272af44'
         ctx.beginPath()
         for (let i = 0; i < Math.min(small ? 12 : 42, w / 28); i++) {
@@ -80,13 +85,16 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
     const advance: SkyFrame = (dt, opacity, clock) => {
       alpha = opacity
       if (alpha <= 0.001) {
-        canvas.width = canvas.height = 0
+        if (canvas.width !== 0) canvas.width = canvas.height = 0
         return
       }
       if (clock.scrolling && quality.current.light) return
       time += dt
       elapsed += dt
-      if (clock.due && elapsed >= (quality.current.light ? 0.095 : 0.06)) {
+      if (!clock.due) return
+      const flashing = scene === 'storm' && flashAge(time) !== null
+      const interval = flashing ? (quality.current.light ? 0.095 : 0.06) : 0.25
+      if (elapsed >= interval) {
         draw()
         elapsed = 0
       }
@@ -115,10 +123,12 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
     media?.addEventListener?.('change', theme)
     window.addEventListener('resize', resize)
     if (fixed) {
+      redrawStill.current = draw
       document.addEventListener('visibilitychange', draw)
       draw()
     } else engine?.start()
     return () => {
+      redrawStill.current = null
       if (rainClock) rainClock.current = null
       engine?.dispose()
       observer.disconnect()
@@ -126,9 +136,9 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
       window.removeEventListener('resize', resize)
       document.removeEventListener('visibilitychange', draw)
       painter.dispose()
-      canvas.width = canvas.height = 0
+      if (canvas.width !== 0) canvas.width = canvas.height = 0
     }
-  }, [scene, day, speed, from, fixed, fixedLight, rainClock])
+  }, [scene, day, fixed, fixedLight, rainClock])
 
   return (
     <canvas

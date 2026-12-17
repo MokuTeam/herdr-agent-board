@@ -5,8 +5,15 @@ import { crosswind, type SkyScene } from '../models/seasons.ts'
 
 export const SKY_HEIGHT = 320
 const FIRST_LIGHTNING = 8
+const PERIOD = 31
+const DURATION = 2.4
 const RISE = 0.42
 export const LIGHTNING_PEAK = FIRST_LIGHTNING + RISE
+export function flashAge(time: number) {
+  const age = (time + PERIOD - FIRST_LIGHTNING) % PERIOD
+  return age < DURATION ? age : null
+}
+
 const tau = 2 * Math.PI
 type Ink = CanvasRenderingContext2D
 
@@ -133,13 +140,13 @@ function pictures(scene: SkyScene, dark: boolean, night: boolean) {
   return { air, cloud, mist, glow, sun, stream }
 }
 
-export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean) {
+export function skyPainter(scene: SkyScene, day: boolean) {
   const night = !day
   const storm = scene === 'storm'
   const fog = scene === 'fog'
-  const drift = crosswind(wind) ?? 0.25
-  const bearing = ((wind?.from ?? 270) * Math.PI) / 180 + Math.PI / 2
-  const strength = Math.min(1, (wind?.speed ?? 32) / 60)
+  let lastTime = 0
+  let drift = 0
+  let travel = 0
   let assets: ReturnType<typeof pictures> | undefined
   let theme: boolean | undefined
   function dispose() {
@@ -147,13 +154,25 @@ export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean)
     assets = undefined
   }
 
-  function paint(ctx: Ink, width: number, time: number, alpha: number, dark: boolean, light: boolean) {
+  function paint(
+    ctx: Ink,
+    width: number,
+    time: number,
+    alpha: number,
+    dark: boolean,
+    light: boolean,
+    wind: Weather['wind'],
+  ) {
     if (!assets || theme !== dark) {
       dispose()
       theme = dark
       assets = pictures(scene, dark, night)
     }
     const { air, cloud, mist, glow, sun, stream } = assets
+    // Apply the new wind only to the distance since the last paint, preserving each bank's position.
+    const dt = time - lastTime
+    lastTime = time
+    if (cloud || mist) drift += dt * (crosswind(wind) ?? 0.25)
     ctx.save()
     ctx.globalAlpha = alpha * (storm ? 0.46 : dark ? 0.2 : cloud ? 0.39 : 0.24)
     if (fog) {
@@ -164,7 +183,7 @@ export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean)
     if (mist) {
       // The ground is at y=0 after the reflection above. Each veil spans both edges.
       for (let i = 0; i < (light ? 2 : 3); i++) {
-        const phase = i * 2.4 + time * drift * (0.13 + i * 0.05)
+        const phase = i * 2.4 + drift * (0.13 + i * 0.05)
         const x = width * (0.5 + 0.44 * Math.sin(phase))
         const h = 156 - i * 21
         ctx.globalAlpha = alpha * (dark ? 0.075 : 0.45)
@@ -198,10 +217,10 @@ export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean)
         const near = i % 2 === 1
         const w = span * (partial ? 0.68 : near ? 1.06 : 0.8)
         const h = near ? 198 : 148
-        const speed = drift * (near ? 10 : 4)
+        const shift = drift * (near ? 10 : 4)
         const offset = (partial ? 0.22 + i * 0.49 : (i * 0.63 + 0.15) % 1) * width
         const loop = width + w
-        const x = ((((offset + w / 2 + time * speed) % loop) + loop) % loop) - w
+        const x = ((((offset + w / 2 + shift) % loop) + loop) % loop) - w
         const y = 140 + ((i * 47) % 63) - h / 2 + 4 * Math.sin(time * 0.09 + i)
         ctx.globalAlpha = alpha * (dark ? (near ? 0.25 : 0.15) : near ? 0.74 : 0.52)
         ctx.drawImage(cloud, x, y, w, h)
@@ -209,22 +228,25 @@ export function skyPainter(scene: SkyScene, wind: Weather['wind'], day: boolean)
     }
     if (storm && glow) {
       // Distant sheet lightning, one soft rise and a long tail, confined to one cloud bank.
-      const cycle = (time + 31 - FIRST_LIGHTNING) / 31
-      const age = (cycle % 1) * 31
-      if (age < 2.4) {
-        const x = width * (0.52 + 0.28 * Math.sin((Math.floor(cycle) - 1) * 2.4))
+      const age = flashAge(time)
+      if (age !== null) {
+        const cycle = Math.floor((time - FIRST_LIGHTNING) / PERIOD)
+        const x = width * (0.52 + 0.28 * Math.sin(cycle * 2.4))
         const size = Math.min(520, width * 0.62)
-        const pulse = Math.min(age / RISE, (2.4 - age) / (2.4 - RISE))
+        const pulse = Math.min(age / RISE, (DURATION - age) / (DURATION - RISE))
         ctx.globalAlpha = alpha * (dark ? 0.34 : 0.76) * Math.sin((Math.PI / 2) * pulse) ** 2
         ctx.drawImage(glow, x - size / 2, 70, size, 214)
       }
     }
     if (stream) {
+      const bearing = ((wind?.from ?? 270) * Math.PI) / 180 + Math.PI / 2
+      const strength = Math.min(1, (wind?.speed ?? 32) / 60)
+      travel += dt * (0.45 + strength)
       ctx.translate(width / 2, 182)
       ctx.rotate(bearing)
       const reach = Math.min(720, width * 0.6, 116 / Math.max(0.01, Math.abs(Math.sin(bearing))))
       for (let i = 0; i < (light ? 3 : 5); i++) {
-        const phase = (0.37 + i * 0.41 + (time * (0.45 + strength)) / (17 + i * 2)) % 1
+        const phase = (0.37 + i * 0.41 + travel / (17 + i * 2)) % 1
         const w = Math.min(1040, reach * 2.1) * (1 - 0.065 * i)
         ctx.globalAlpha = alpha * (0.14 + 0.14 * strength) * Math.sin(phase * Math.PI) ** 2
         ctx.drawImage(stream, (phase * 2 - 1) * reach - w / 2, i * 30 - 85, w, 48 + i * 4)
