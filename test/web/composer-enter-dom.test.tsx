@@ -265,21 +265,24 @@ test('dictation cancel replaces draft discard and keeps the selected text and fi
   const marker = dom.window.document.createElement('meta')
   marker.name = 'board-local-dictation'
   dom.window.document.head.append(marker)
-  const globals = ['location', 'MediaRecorder', 'OfflineAudioContext', 'fetch'] as const
+  const globals = ['location', 'AudioContext', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch'] as const
   const previous = globals.map(key => Object.getOwnPropertyDescriptor(g, key))
   let releasePermission: (stream: MediaStream) => void = () => {}
   const permission = new Promise<MediaStream>(resolve => {
     releasePermission = resolve
   })
   const media = { getUserMedia: () => permission }
-  class Recorder {
-    static isTypeSupported = () => true
-    state = 'inactive'
-    start() {
-      this.state = 'recording'
+  class Audio {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() {
+      return { connect() {} }
     }
-    stop() {
-      this.state = 'inactive'
+    createAnalyser() {
+      return { getFloatTimeDomainData() {} }
+    }
+    createScriptProcessor() {
+      return { connect() {}, disconnect() {} }
     }
   }
   Object.defineProperty(dom.window.navigator, 'mediaDevices', { configurable: true, value: media })
@@ -288,8 +291,9 @@ test('dictation cancel replaces draft discard and keeps the selected text and fi
   let delayed: ((r: Response) => void) | undefined
   const fixtures = [
     dom.window.location,
-    Recorder,
-    class {},
+    Audio,
+    () => 1,
+    () => {},
     async (url: string, init?: RequestInit) => {
       if (url !== '/api/local-dictation' || init?.method === 'POST') return Response.json({})
       probes++
