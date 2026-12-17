@@ -120,6 +120,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   let phone = false
   let contexts = 0
   let paints = 0
+  let rainPaints = 0
   let skyPaints = 0
   let skyImages = 0
   let firstBankX = 0
@@ -134,11 +135,15 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   }
   const gradient = () => ({ addColorStop() {} })
   class Context extends Path {
-    constructor(readonly sky: boolean) {
+    constructor(
+      readonly sky: boolean,
+      readonly rain: boolean,
+    ) {
       super()
     }
     clearRect() {
       paints++
+      if (this.rain) rainPaints++
       if (this.sky) {
         skyPaints++
         skyImages = 0
@@ -178,7 +183,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   proto.getContext = function (this: HTMLCanvasElement) {
     canvases.add(this)
     contexts++
-    return new Context(!!this.dataset.season)
+    return new Context(!!this.dataset.season, this.classList.contains('snow-canvas'))
   } as unknown as typeof get
   const globals = {
     Path2D: Path,
@@ -200,9 +205,9 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
     }),
   })
   let clock = performance.now()
-  const frames = (n: number) => {
+  const frames = (n: number, hz = 60) => {
     for (let i = 0; i < n; i++) {
-      clock += 1000 / 60
+      clock += 1000 / hz
       const run = next
       next = undefined
       run?.(clock)
@@ -214,7 +219,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       phone = reduced = false
       canvases.clear()
       banks.length = 0
-      paints = skyPaints = strokes = 0
+      paints = skyPaints = rainPaints = strokes = 0
       await show(<SeasonLayer key={kind} />)
       const canvas = rootEl.querySelector('canvas')
       if (!canvas) throw new Error(kind)
@@ -238,10 +243,13 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       }
       if (kind === 'storm' || kind === 'rain') {
         expect(strokes).toBeGreaterThan(0)
+        // Without worker support the page still draws every desktop frame.
+        expect(rainPaints).toBe(120)
+        frames(120, 120)
+        expect(rainPaints).toBe(240)
         const rain = rootEl.querySelector<HTMLCanvasElement>('.snow-layer[data-season=spring] canvas')
         expect(rain?.width).toBeLessThan(win.innerWidth)
         expect(rain?.height).toBeLessThan(win.innerHeight)
-        expect(paints - skyPaints).toBeGreaterThan(skyPaints)
       }
       if (process.env.BOARD_WEATHER_COST) {
         const samples = []
@@ -261,8 +269,16 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       expect(next).toBeDefined()
       await show(null)
       expect(next).toBeUndefined()
-      if (kind === 'rain') continue
       phone = true
+      if (kind === 'rain' || kind === 'storm') {
+        rainPaints = 0
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(120)
+        expect(rainPaints).toBe(60)
+        await show(null)
+        if (kind === 'rain') continue
+      }
       if (kind === 'overcast') {
         skyPaints = 0
         await show(<SeasonLayer />)

@@ -239,7 +239,7 @@ export function useSnowQuality() {
   }, [])
   const choice = storage.read(SNOW_FULL_KEY)
   const auto = choice !== '0' && choice !== '1'
-  return { light: resolveSnowLight(choice, { phone, slow }), auto, byPace: auto && slow && !phone }
+  return { light: resolveSnowLight(choice, { phone, slow }), auto, phone, byPace: auto && slow && !phone }
 }
 
 export function isDarkTheme(): boolean {

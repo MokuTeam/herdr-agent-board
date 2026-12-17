@@ -8,6 +8,7 @@ import { crosswind, forecastKey, previewWeather, sceneAt, skyScene } from '../mo
 import { stepFade, viewScale } from '../models/snow.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useSeasons } from '../state/SeasonProvider.tsx'
+import type { RainMessage, RainView } from './rain-worker.ts'
 import { seasonPainter } from './SeasonPainter.ts'
 import { SkyCanvas, type SkyFrame } from './SkyCanvas.tsx'
 import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
@@ -42,6 +43,44 @@ export function SeasonLayer() {
   return weather ? <SkyCanvas scene={sky} weather={weather} /> : null
 }
 
+// A transferred canvas cannot be reclaimed. If the worker fails, remount just
+// the canvas and let the page draw the same rain on each display frame.
+function desktopRain(element: HTMLCanvasElement, failed: () => void) {
+  if (!window.OffscreenCanvasRenderingContext2D || !element.transferControlToOffscreen || !window.Worker) return
+  let worker: Worker
+  try {
+    worker = new window.Worker('rain-worker.js', { type: 'module' })
+  } catch {
+    return
+  }
+  try {
+    worker.onerror = failed
+    const canvas = element.transferControlToOffscreen()
+    worker.postMessage({ canvas }, [canvas])
+  } catch {
+    worker.terminate()
+    failed()
+    return null
+  }
+  let last: RainView | undefined
+  const send = (data: RainMessage) => worker.postMessage(data)
+  return {
+    send,
+    frame(x: number, y: number, alpha: number, dark: boolean) {
+      if (last && last.x === x && last.y === y && last.alpha === alpha && last.dark === dark) return
+      last = { x, y, alpha, dark }
+      send(last)
+    },
+    stop() {
+      last = undefined
+      send(null)
+    },
+    dispose() {
+      worker.terminate()
+    },
+  }
+}
+
 function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefined }) {
   const intensity = weather?.intensity ?? 0.72
   const storm = weather?.sky === 'storm' ? weather : undefined
@@ -50,6 +89,9 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
   const t = useT()
   const reduced = useReducedMotion()
   const quality = useSnowQuality()
+  // A streak covers 27 ms of travel. At 30 Hz even consecutive paints leave a gap.
+  const displayRate = sky === 'spring' && !quality.phone
+  const [fallback, setFallback] = useState(false)
   const options = useRef({ ...quality, intensity, wind })
   options.current = { ...quality, intensity, wind }
   const { data, ui } = useBoardContext()
@@ -69,11 +111,14 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     const anchor = anchorRef.current
     const page = anchor?.parentElement
     if (reduced || !element || !anchor || !page) return
-    // On touch screens use the same independently composited surface as falling snow.
-    // Key the element by season since a transferred canvas cannot take a regular context.
+    const worker = displayRate && !fallback ? desktopRain(element, () => setFallback(true)) : undefined
+    if (worker === null) return
+    // On phones use the same independently composited surface as falling snow.
     const { canvas, ctx, emptySize } =
-      sky === 'spring' ? winterSurface(element) : { canvas: element, ctx: seasonContext(element), emptySize: 0 }
-    if (!ctx) return
+      sky === 'spring' && !worker
+        ? winterSurface(element)
+        : { canvas: element, ctx: worker ? null : seasonContext(element), emptySize: 0 }
+    if (!ctx && !worker) return
     const world = new SeasonParticles(sky)
     const paint = seasonPainter(sky)
     let dark = isDarkTheme()
@@ -182,7 +227,9 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
             edges.push({ x: card.left + 5, right: card.left + cardW - 5, y: card.top })
           }
         }
-        world.setEdges(edges)
+        if (worker)
+          worker.send({ edges, width: w, height: h, floor, scale, light, intensity, wind: options.current.wind })
+        else world.setEdges(edges)
         // Content can grow in a shorter column while the board retains its height.
         if (resize)
           for (const col of document.querySelectorAll('#board .col')) {
@@ -191,6 +238,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
             resize.observe(col)
           }
       }
+      if (worker) return
       if (world.width !== w || world.height !== h || dpr !== scale) {
         engine.clock.rebuilt()
         dpr = scale
@@ -234,18 +282,26 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       show: schedule,
       hide: () => {
         elapsed = 0
+        worker?.stop()
       },
       frame(_now, dt, awake, x, y) {
         alpha = stepFade(alpha, awake ? 1 : 0, dt, 0.8, 0.6)
         stormFrame.current?.(dt, alpha, engine.clock)
         if (!awake && alpha <= 0.001 && !world.clearing) {
-          if (canvas.width !== emptySize) {
+          if (worker) worker.stop()
+          else if (canvas.width !== emptySize) {
             canvas.width = emptySize
             canvas.height = emptySize
           }
           return false
         }
-        if (engine.clock.scrolling && options.current.light && !world.clearing) {
+        if (stale && !engine.clock.scrolling) schedule()
+        if (worker) {
+          worker.frame(x, y, alpha, dark)
+          return true
+        }
+        if (!ctx) return false
+        if (!displayRate && engine.clock.scrolling && options.current.light && !world.clearing) {
           // Clear the floor on the first scroll frame; never pin a pile of leaves to a window.
           if (world.floorY < world.height + 140) {
             world.floorY = Infinity
@@ -260,9 +316,8 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
           elapsed = 0
           return true
         }
-        if (stale && !engine.clock.scrolling) schedule()
         elapsed += dt
-        if (!engine.clock.due && !world.clearing) return true
+        if (!displayRate && !engine.clock.due && !world.clearing) return true
         const driving = world.clearing
         world.step(Math.min(0.065, elapsed), x, y, floor, left, width)
         elapsed = 0
@@ -342,6 +397,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       disposed = true
       if (resizeRaf) cancelAnimationFrame(resizeRaf)
       engine.dispose()
+      worker?.dispose()
       paint.dispose()
       observer.disconnect()
       media?.removeEventListener?.('change', theme)
@@ -350,7 +406,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       resize?.disconnect()
       layout.current = clear.current = null
     }
-  }, [sky, reduced])
+  }, [sky, reduced, displayRate, fallback])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure a changed board or particle budget after commit.
   useEffect(() => {
@@ -362,7 +418,12 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     <>
       {storm && <SkyCanvas scene="storm" weather={storm} rainClock={stormFrame} />}
       <div ref={anchorRef} className="snow-layer" style={seasonAnchor} data-season={sky} aria-hidden="true">
-        <canvas key={sky} ref={canvasRef} className="snow-canvas" style={seasonViewport} />
+        <canvas
+          key={`${sky}-${displayRate}-${fallback}`}
+          ref={canvasRef}
+          className="snow-canvas"
+          style={seasonViewport}
+        />
       </div>
       {sky === 'autumn' && (
         <SnowFrog
