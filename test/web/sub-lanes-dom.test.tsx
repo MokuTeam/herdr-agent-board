@@ -1,14 +1,20 @@
 // Sub-lanes on a real DOM (jsdom, #1251): a sub-lane's head folds its whole band and
 // this browser keeps it, a click again unfolds it; the list of a lane's sub-lanes in the categories
-// panel (what delete, add, rename and a swatch send; opened at them, their new field has the focus);
-// Settings' switch. With the switch off, neither the board nor the panel has any.
+// panel (what delete, add, rename and a swatch send; opened at them, their new field has the focus;
+// each one's folders, added with the lane's "+ folder" and taken off by ×, #1315); Settings' switch.
+// With the switch off, neither the board nor the panel has any.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act, type ReactNode, useContext, useReducer } from 'react'
 import type { BoardCategory, BoardPayload, BoardSubLane, Swatch } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { board as BoardFn, item as ItemFn, payload as PayloadFn } from './support/board.tsx'
-import type { answers as AnswersFn, restoreFetch as RestoreFn, sent as SentFn } from './support/fetch-answers.ts'
+import type {
+  answers as AnswersFn,
+  answersWithFolders as AnswersWithFoldersFn,
+  restoreFetch as RestoreFn,
+  sent as SentFn,
+} from './support/fetch-answers.ts'
 
 let createRoot: typeof import('react-dom/client').createRoot
 let Board: typeof import('../../web/src/components/Board.tsx').Board
@@ -22,6 +28,7 @@ let board: typeof BoardFn
 let item: typeof ItemFn
 let payload: typeof PayloadFn
 let answers: typeof AnswersFn
+let answersWithFolders: typeof AnswersWithFoldersFn
 let restoreFetch: typeof RestoreFn
 let sent: typeof SentFn
 let spring: typeof import('../../web/src/models/spring.ts')
@@ -105,7 +112,7 @@ beforeAll(async () => {
   ;({ BoardContext } = await import('../../web/src/state/BoardProvider.tsx'))
   ;({ PanelProvider } = await import('../../web/src/state/PanelProvider.tsx'))
   ;({ board, item, payload } = await import('./support/board.tsx'))
-  ;({ answers, restoreFetch, sent } = await import('./support/fetch-answers.ts'))
+  ;({ answers, answersWithFolders, restoreFetch, sent } = await import('./support/fetch-answers.ts'))
   // No motion, whatever another file's media query said when the module was first loaded.
   spring = await import('../../web/src/models/spring.ts')
   reducedBefore = Object.getOwnPropertyDescriptor(spring.reducedMotion, 'matches')
@@ -472,12 +479,178 @@ describe('the categories panel', () => {
     await act(async () => page.root.unmount())
   })
 
+  /** The folder field's answers and what follows them come in. */
+  const settle = () => act(() => Bun.sleep(30))
+  /** Types `text` in `field` and presses Enter; what comes of it has come in. */
+  async function enter(field: HTMLElement, text: string) {
+    await type(field, text)
+    await key(field, 'Enter')
+    await settle()
+  }
+  const WEB = '.cat-row[data-id="acme"] .sub-row[data-sub="web"]'
+  const API = '.cat-row[data-id="acme"] .sub-row[data-sub="api"]'
+  /** Acme with its folder (`at`), Web with one inside it, API with none, and one only cards name. */
+  const withFolders = (at = '/work/acme', web = '/work/acme/web'): BoardPayload => {
+    const data = on()
+    data.categories = [
+      lane('acme', 'Acme', {
+        paths: [at],
+        subLanes: [
+          { ...sub('web', 'Web'), paths: [web] },
+          sub('api', 'API'),
+          { ...sub('mob', 'mob'), configured: false },
+        ],
+      }),
+      OTHER,
+    ]
+    return data
+  }
+
+  /**
+   * The page taken down once the field that has the focus is left and has closed its list, a moment
+   * later (folder-field.ts BLUR_MS): its timer would find no page after this file.
+   */
+  async function leave(page: Awaited<ReturnType<typeof mount>>) {
+    const { BLUR_MS } = await import('../../web/src/components/launch/folder-field.ts')
+    await act(async () => (dom.window.document.activeElement as HTMLElement | null)?.blur())
+    await act(() => Bun.sleep(BLUR_MS + 30))
+    expect(page.all('.folder-pop').every(el => el.hidden)).toBe(true)
+    await act(async () => page.root.unmount())
+  }
+
+  test('a sub-lane\'s folders: the lane\'s "+ folder" on each in the settings; Enter adds the folder as the server resolved it, × takes one off', async () => {
+    const calls = answersWithFolders({ '/work/acme/zevra': '/work/acme/Zevra' })
+    const page = await mount(list(), withFolders())
+    // As the lane's field: the path, its mark and Browse, the list under it; named for its sub-lane.
+    const field = page.one(`${WEB} .sub-paths .cat-folder input[name="cwd"]`) as HTMLInputElement
+    expect([field.className, field.placeholder, field.getAttribute('aria-label')]).toEqual([
+      'path-add',
+      '+ folder, Enter',
+      'Add a folder to “Web”',
+    ])
+    expect(field.getAttribute('aria-controls')).toBe('cat-acme/web-pop')
+    expect(
+      page.all(`${WEB} .folder-state, ${WEB} .folder-browse, ${WEB} .folder-pop, ${WEB} .folder-cols`),
+    ).toHaveLength(4)
+    expect(page.one(`${API} input[name="cwd"]`).getAttribute('aria-label')).toBe('Add a folder to “API”')
+    // One only cards name has no folders, so no field either.
+    expect(page.all('.sub-row[data-sub="mob"] input[name="cwd"], .sub-row[data-sub="mob"] .sub-paths')).toEqual([])
+    expect(page.all(`${WEB} .path > span`).map(el => el.textContent)).toEqual(['/work/acme/web'])
+
+    await enter(field, '/work/acme/zevra')
+    expect(sent(calls)).toEqual([
+      [
+        '/api/categories',
+        'POST',
+        '1',
+        { op: 'sub-update', id: 'acme', sub: 'web', paths: ['/work/acme/web', '/work/acme/Zevra'] },
+      ],
+    ])
+    expect(field.value).toBe('')
+    await page.click(`${WEB} .path button[data-path="/work/acme/web"]`)
+    expect(sent(calls.slice(1))).toEqual([
+      ['/api/categories', 'POST', '1', { op: 'sub-update', id: 'acme', sub: 'web', paths: [] }],
+    ])
+    await leave(page)
+  })
+
+  test("focused empty, a sub-lane's field offers its lane's sessions' folders, none of the lane's or its sub-lanes'", async () => {
+    const data = withFolders()
+    const acme = data.categories[0]
+    if (acme?.subLanes?.[1]) acme.subLanes[1].paths = ['/work/acme/api']
+    data.items = [
+      item({ key: 'l', category: 'acme', cwd: '/work/acme', column: 'done' }),
+      item({ key: 'w', category: 'acme', subLane: 'web', cwd: '/work/acme/web', column: 'done' }),
+      item({ key: 'a', category: 'acme', subLane: 'api', cwd: '/work/acme/api', column: 'done' }),
+      item({ key: 'z', category: 'acme', cwd: '/work/acme/zevra', column: 'done' }),
+    ]
+    const calls = answersWithFolders({})
+    const page = await mount(list(), data)
+    const offered = (row: string) => {
+      const pop = page.one(`${row} .folder-pop`)
+      return pop.hidden ? null : [...pop.querySelectorAll('.pop-name')].map(el => el.textContent)
+    }
+    await act(async () => page.one(`${WEB} input[name="cwd"]`).focus())
+    expect(offered(WEB)).toEqual(['zevra'])
+    // The lane's own field leaves out its own folder alone, as before.
+    await act(async () => page.one('.cat-row[data-id="acme"] > .cat-sub input[name="cwd"]').focus())
+    expect(offered('.cat-row[data-id="acme"] > .cat-sub')?.sort()).toEqual(['api', 'web', 'zevra'])
+    expect(calls).toEqual([])
+    await leave(page)
+  })
+
+  test("not added: a folder not there, one the sub-lane has, the lane's own (the note says why); the lane's field adds to the lane", async () => {
+    const calls = answersWithFolders({
+      '/work/acme': '/work/acme',
+      '/work/acme/web': '/work/acme/web',
+      '/work/beta': '/work/beta',
+    })
+    const page = await mount(list(), withFolders())
+    const field = page.one(`${WEB} input[name="cwd"]`) as HTMLInputElement
+    const note = () => page.one(`${WEB} .field-note`)
+    const shown = () => [
+      note().hidden ? null : `${note().classList.contains('error') ? 'error: ' : ''}${note().textContent}`,
+      field.value,
+    ]
+    expect(shown()).toEqual([null, ''])
+    await enter(field, '/work/nope')
+    expect(shown()).toEqual(['error: No such folder: /work/nope', '/work/nope'])
+    // The one it has, however it is written: nothing to add, as a lane's.
+    await enter(field, '/work/acme/web/')
+    expect(shown()).toEqual([null, ''])
+    // The lane's own: a session there stays in the lane, so the note says so and the field keeps it.
+    await enter(field, '/work/acme/')
+    expect(shown()).toEqual(["error: Already the lane's folder", '/work/acme/'])
+    expect(calls).toEqual([])
+    // The lane's own field is the lane's, as before.
+    const own = page.one('.cat-row[data-id="acme"] > .cat-sub input[name="cwd"]') as HTMLInputElement
+    expect(own.getAttribute('aria-controls')).toBe('cat-acme-pop')
+    expect(own.getAttribute('aria-label')).toBe('Add a folder')
+    await enter(own, '/work/beta')
+    expect(sent(calls)).toEqual([
+      ['/api/categories', 'POST', '1', { op: 'update', id: 'acme', paths: ['/work/acme', '/work/beta'] }],
+    ])
+    await leave(page)
+  })
+
+  test("Windows folders in any case and with any separator: the lane's or another sub-lane's is refused, saying whose; one inside the lane is added", async () => {
+    const calls = answersWithFolders({
+      'C:\\Work\\acme': 'C:\\Work\\acme',
+      'C:\\Work\\Zevra': 'C:\\Work\\Zevra',
+      'C:\\Work\\acme\\Portal': 'C:\\Work\\acme\\Portal',
+    })
+    const page = await mount(list(), withFolders('C:\\Work\\acme', 'c:/work/zevra'))
+    const web = page.one(`${WEB} input[name="cwd"]`) as HTMLInputElement
+    const api = page.one(`${API} input[name="cwd"]`) as HTMLInputElement
+    const note = () => {
+      const el = page.one(`${API} .field-note`)
+      return el.hidden ? null : el.textContent
+    }
+    // Its own, written otherwise: nothing to add.
+    await enter(web, 'C:\\Work\\Zevra\\')
+    expect(web.value).toBe('')
+    await enter(api, 'c:/work/ACME/')
+    expect([note(), api.value]).toEqual(["Already the lane's folder", 'c:/work/ACME/'])
+    await enter(api, 'C:\\WORK\\zevra')
+    expect([note(), api.value]).toEqual(['Already the folder of sub-lane “Web”', 'C:\\WORK\\zevra'])
+    expect(calls).toEqual([])
+    // A folder inside the lane's: the sub-lane's, as the server resolved it.
+    await enter(api, 'c:\\work\\acme\\portal')
+    expect([note(), api.value]).toEqual([null, ''])
+    expect(sent(calls)).toEqual([
+      ['/api/categories', 'POST', '1', { op: 'sub-update', id: 'acme', sub: 'api', paths: ['C:\\Work\\acme\\Portal'] }],
+    ])
+    await leave(page)
+  })
+
   test("opened at a lane's sub-lanes (its menu's Sub-lanes…): their new field has the focus; off, none at all", async () => {
     const page = await mount(list({ id: 'acme', part: 'subs' }), on())
     expect(dom.window.document.activeElement).toBe(page.one('.cat-row[data-id="acme"] .sub-add'))
     await act(async () => page.root.unmount())
     const plain = await mount(list({ id: 'acme' }), off())
     expect(plain.all('.sub-list, .sub-row, .sub-add')).toEqual([])
+    // The lane's own "+ folder" alone, as before sub-lanes.
+    expect(plain.all('.cat-row[data-id="acme"] input[name="cwd"]')).toHaveLength(1)
     expect(plain.all('.cat-row').map(el => el.dataset.id)).toEqual(['acme', 'other'])
     await act(async () => plain.root.unmount())
   })

@@ -1,16 +1,29 @@
 // A lane's sub-lanes in the categories panel (#1251), while sub-lanes are on: a compact list under
 // the lane, each with its color (a click opens the swatches), its title (saved when the field is
-// left), how many sessions are in it, its folders (× takes one off) and delete (the first click asks;
-// its sessions go back to the lane). One only cards name, not in the settings, can be added to them.
-// The field at the end makes a new one, its id from the title. Folders are added to a sub-lane in
-// config.json or by the board command for now, not here.
-import { type FocusEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
+// left), how many sessions are in it, delete (the first click asks; its sessions go back to the
+// lane), and under that its folders (× takes one off) with the lane's own "+ folder" field
+// (lane-folder.ts, #1315) that adds one. One only cards name, not in the settings, can be added to
+// them. The field at the end makes a new one, its id from the title.
+import {
+  type FocusEvent,
+  type KeyboardEvent,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import type { BoardCategory, BoardSubLane, Swatch } from '../../../../src/core/payload.ts'
+import { launchApi } from '../../api/launch.ts'
+import { useLatest } from '../../hooks/useLatest.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { CONFIRM_MS, draftCategory } from '../../models/categories.ts'
+import { CONFIRM_MS, draftCategory, type FolderSources } from '../../models/categories.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
+import { useStore } from '../../state/store.ts'
 import { TrashGlyph } from '../icons.tsx'
+import { FolderColumns, FolderInput, FolderPop, Note } from '../launch/FolderPicker.tsx'
 import type { CategoryEdit } from './CategoryRow.tsx'
+import { laneFolder } from './lane-folder.ts'
 
 export interface SubLaneListProps {
   lane: BoardCategory
@@ -19,9 +32,11 @@ export interface SubLaneListProps {
   /** Sessions in a sub-lane of the lane now. */
   count(sub: string): number
   edit: CategoryEdit
+  /** What a sub-lane's "+ folder" offers from while it is empty, as the lane's. */
+  folders: FolderSources
 }
 
-export function SubLaneList({ lane, swatches, disabled, count, edit }: SubLaneListProps) {
+export function SubLaneList({ lane, swatches, disabled, count, edit, folders }: SubLaneListProps) {
   const t = useT()
   const [text, setText] = useState('')
   // The sub-lane whose swatches are open; one at a time.
@@ -45,6 +60,7 @@ export function SubLaneList({ lane, swatches, disabled, count, edit }: SubLaneLi
           disabled={disabled}
           count={count(s.id)}
           edit={edit}
+          folders={folders}
           paletteOpen={palette === s.id}
           onSwatch={() => setPalette(was => (was === s.id ? null : s.id))}
           onPicked={() => setPalette(null)}
@@ -78,6 +94,7 @@ interface SubLaneRowProps {
   disabled: boolean
   count: number
   edit: CategoryEdit
+  folders: FolderSources
   paletteOpen: boolean
   onSwatch(): void
   onPicked(): void
@@ -97,12 +114,14 @@ function SubLaneRow({
   disabled,
   count,
   edit,
+  folders,
   paletteOpen,
   onSwatch,
   onPicked,
 }: SubLaneRowProps) {
   const t = useT()
   const { toast } = useBoardContext()
+  const row = useRef<HTMLDivElement>(null)
   const [asking, setAsking] = useState<string | null>(null)
   const [title, setTitle] = useState<TitleEdit | null>(null)
   // A swatch picked shows at once, until the board says anything new of it.
@@ -151,6 +170,7 @@ function SubLaneRow({
   return (
     <div
       className="sub-row"
+      ref={row}
       data-sub={s.id}
       data-confirm={asking ? '1' : undefined}
       style={{ '--sub': picked?.base === s ? picked.hex : s.color }}
@@ -201,23 +221,8 @@ function SubLaneRow({
           </button>
         )}
       </div>
-      {s.paths.length > 0 && (
-        <div className="sub-paths">
-          {s.paths.map(p => (
-            <span className="path" key={p}>
-              <span>{p}</span>
-              <button
-                type="button"
-                title={t('cat.pathRemove')}
-                aria-label={t('file.remove')}
-                disabled={disabled || !s.configured}
-                onClick={() => void edit({ op: 'sub-update', ...which, paths: s.paths.filter(x => x !== p) })}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
+      {s.configured && (
+        <SubLaneFolders lane={lane} sub={s} disabled={disabled} edit={edit} folders={folders} row={row} />
       )}
       {paletteOpen && (
         <div className="palette">
@@ -241,5 +246,77 @@ function SubLaneRow({
         </div>
       )}
     </div>
+  )
+}
+
+interface SubLaneFoldersProps {
+  lane: BoardCategory
+  sub: BoardSubLane
+  disabled: boolean
+  edit: CategoryEdit
+  folders: FolderSources
+  /** The sub-lane's row: where its field, list and columns are found. */
+  row: RefObject<HTMLDivElement | null>
+}
+
+/**
+ * A sub-lane's folders in the settings (× takes one off) and its "+ folder" (#1315): the lane's
+ * field (lane-folder.ts), adding to the sub-lane, with its note and columns under the line. Only a
+ * sub-lane in the settings has them: one only cards name has no folders.
+ */
+function SubLaneFolders({ lane, sub: s, disabled, edit, folders, row }: SubLaneFoldersProps) {
+  const t = useT()
+  const latest = useLatest({ lane, s, t, folders, edit })
+  const [field] = useState(() =>
+    laneFolder({
+      t: () => latest.current.t,
+      dirs: launchApi.dirs,
+      category: () => latest.current.lane,
+      sub: () => latest.current.s,
+      folders: () => latest.current.folders,
+      edit: body => latest.current.edit(body),
+      find: selector => row.current?.querySelector<HTMLElement>(selector) ?? null,
+    }),
+  )
+  const folder = useStore(field.folder.view)
+  const { note } = useStore(field.view)
+  // Drawn: focus and scrolling that waited for the draw are done.
+  useLayoutEffect(() => field.afterDraw())
+  return (
+    <>
+      <div className="sub-paths">
+        {s.paths.map(p => (
+          <span className="path" key={p}>
+            <span>{p}</span>
+            <button
+              type="button"
+              data-path={p}
+              title={t('cat.pathRemove')}
+              aria-label={t('file.remove')}
+              disabled={disabled}
+              onClick={() =>
+                void edit({ op: 'sub-update', id: lane.id, sub: s.id, paths: s.paths.filter(x => x !== p) })
+              }
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <div className="cat-folder">
+          <FolderInput
+            view={folder}
+            t={t}
+            on={field}
+            placeholder={t('cat.pathAdd')}
+            inputClass="path-add"
+            label={t('sub.pathAddLabel', { title: t('q', { s: s.title }) })}
+            disabled={disabled}
+          />
+          <FolderPop view={folder} on={field} />
+        </div>
+      </div>
+      <Note field="cwd" note={note} />
+      <FolderColumns view={folder} on={field} />
+    </>
   )
 }
