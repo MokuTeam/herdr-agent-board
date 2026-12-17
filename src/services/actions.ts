@@ -1,6 +1,7 @@
 // What the board can do to a session, shared by the terminal board and the web board. Each
 // returns { ok: true } or { ok: false, error } with a message for the user.
 
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { readCard } from '../adapters/cards.ts'
@@ -44,6 +45,7 @@ import {
   profileLabel,
 } from '../core/profiles.ts'
 import { waitWords } from '../core/start-gate.ts'
+import { holdsFor, namesImage } from '../core/typed-in.ts'
 import type { AgentStatus, Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import type { FreedPlace } from '../core/wake/freed.ts'
@@ -67,7 +69,10 @@ import { defaultTabOps, openTab } from './wake/tabs.ts'
  * `code: 'stale'` with `dialog`: herdr says it waits in a dialog, but its screen shows none (#164).
  * A wake refused because wake is slow to answer (it may be waking that very session: nothing was
  * typed) says `wakeBusy`; the board's own wake that failed on a herdr call says `herdrDown`. A
- * reminder waits for either without counting the wait (services/scheduler.ts).
+ * reminder waits for either without counting the wait (services/scheduler.ts). `draftId`: with
+ * `draft`, for a Claude session, what the unsent text in its input box is (heldDraft), so a wait can
+ * tell the same text from a new one. `unsent` (#1327): the message is typed into the input box and stays there, its
+ * Enter did not go through; it is not typed again (`deliveryUnknown` as well).
  */
 export type ActionResult =
   | { ok: true; pane?: string; codexDeliveryConfirmed?: true }
@@ -77,6 +82,8 @@ export type ActionResult =
       busy?: boolean
       dialog?: boolean
       draft?: boolean
+      draftId?: string
+      unsent?: true
       code?: 'stale'
       wakeBusy?: boolean
       herdrDown?: boolean
@@ -85,6 +92,16 @@ export type ActionResult =
     }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+// What the unsent text in an input box is, to tell the same text from another across tries (#1327): a
+// fingerprint with a salt of this process alone, so it tells nothing of the text to whoever reads it in
+// a schedule file or the page (a board that restarts counts the same text anew), spaces ignored (a
+// pane resized wraps it differently).
+const DRAFT_SALT = randomBytes(16)
+const heldDraft = (draft: string | null): { draftId?: string } =>
+  draft
+    ? { draftId: createHash('sha256').update(DRAFT_SALT).update(draft.replace(/\s+/g, '')).digest('hex').slice(0, 16) }
+    : {}
 
 /** The new wake (integrations/wake.ts), which says whether it answers; herdr-wake's provider does not. */
 const isBoardWake = (w: SleepProvider): w is BoardWake => 'reach' in w
@@ -780,6 +797,85 @@ function toDay(item: Item, text: string): ActionResult {
   }
 }
 
+/** How often, and how many times, the box is looked at after a message that names a picture was typed. */
+const ENTER_EVERY_MS = 500
+const ENTER_CHECKS = 8
+const ENTER_AGAIN = 2
+
+/**
+ * A message that names a picture goes in with its Enter in one paste. In #1327 such a message stayed
+ * typed in the input box, its path shown as an "[Image #N]" mark, with no Enter, and held the session's
+ * queue for an hour. Why the Enter was lost was not seen (the picture's read, or the session compacting
+ * while idle, are the suspects), so what follows is a check of the outcome, not a fix of a known cause.
+ *
+ * Only for a box that was empty before the message went in: with text of the user's in it, an Enter
+ * of the board's would send that too. The input box is read until it is empty on two reads in a row,
+ * which is a message sent (a picture's mark may still come after the first). The board's own text still
+ * in it, all of it and nothing else, on two reads in a row and once more just before, gets one more
+ * Enter, up to ENTER_AGAIN times, and never in the last read (that one would go unchecked). A box under
+ * a dialog is waited out; one with other text, the message and more, or more pictures than it names, is
+ * left alone: not the board's text. Nothing is ever cleared. Null when it went in, or the screen cannot
+ * say; else the message is typed and unsent, as a refusal that is no reason to type it again.
+ *
+ * shortcut: only a message that names a picture is looked at, as that is what was seen to go wrong, and
+ * only for ENTER_CHECKS * ENTER_EVERY_MS (4 s). Any other prompt that stays unsent is caught by the
+ * wait behind it (services/scheduler.ts sinceFields). Upgrade to every Claude send if it shows up there.
+ */
+async function enterAfterPicture(
+  deps: Pick<Deps, 'log'>,
+  pane: string,
+  name: string,
+  text: string,
+): Promise<Extract<ActionResult, { ok: false }> | null> {
+  const unsent = (why: string): Extract<ActionResult, { ok: false }> => {
+    deps.log(`message ${name}: typed but not sent, ${why}`)
+    return { ok: false, error: t('err.enterLost', { name }), unsent: true, deliveryUnknown: true }
+  }
+  const holds = holdsFor(text)
+  const look = async (): Promise<'empty' | 'whole' | 'part' | 'other' | 'covered'> => {
+    const draft = inputDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+    return draft === null ? 'covered' : holds(draft)
+  }
+  let last: 'empty' | 'whole' | 'part' | 'other' | 'covered' = 'covered'
+  let seen = 0
+  let empty = 0
+  let pressed = 0
+  for (let i = 0; i < ENTER_CHECKS; i++) {
+    await pause(ENTER_EVERY_MS)
+    let at: Awaited<ReturnType<typeof look>>
+    try {
+      at = await look()
+    } catch {
+      return null
+    }
+    last = at
+    empty = at === 'empty' ? empty + 1 : 0
+    if (empty >= 2) {
+      if (pressed) deps.log(`message ${name}: sent after Enter again (${pressed})`)
+      return null
+    }
+    seen = at === 'whole' ? seen + 1 : 0
+    if (seen < 2 || pressed >= ENTER_AGAIN || i >= ENTER_CHECKS - 1) continue
+    try {
+      // The Enter that was lost may have landed since: it is pressed on what the screen shows now.
+      if ((await look()) !== 'whole') {
+        seen = 0
+        continue
+      }
+      await herdr(['agent', 'send-keys', pane, 'enter'], 10_000)
+    } catch (err) {
+      return unsent(`Enter again failed (${messageOf(err)})`)
+    }
+    pressed++
+    seen = 0
+    deps.log(`message ${name}: its text stayed in the input box, Enter pressed again (${pressed})`)
+  }
+  if (last !== 'whole' && last !== 'part') return null
+  return unsent(
+    `the input box still holds ${last === 'whole' ? 'all of it' : 'part of it'} after ${pressed} Enter again`,
+  )
+}
+
 /**
  * Type a message into the session's prompt, waking it first. Refused while it waits for a
  * decision or Claude's visible screen has no recognizable input box, even if herdr says idle.
@@ -884,6 +980,8 @@ export async function send(
   }
   if (!pane) return { ok: false, error: t('err.noPane') }
   let prompting = false
+  // Whether a Claude input box was empty just before the message went in (#1327).
+  let emptyBefore = false
   try {
     // Only a Claude session just woken waits for its name; pi's names its session file at once.
     const named = (item.sleeping || woken) && !isPiItem(item)
@@ -927,8 +1025,10 @@ export async function send(
           draft: draft !== null,
           dialog: draft === null,
           error: t(draft === null ? 'err.blocked' : 'err.draft', { name: item.name }),
+          ...heldDraft(draft),
         }
       }
+      emptyBefore = draft === ''
       // The screen read can take time. Do not send to a replacement session, or one herdr now
       // knows is blocked (or working, for an idle-only reminder).
       const fresh = await agentGet(pane)
@@ -1003,6 +1103,11 @@ export async function send(
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true
     await herdr(['agent', 'prompt', pane, /^-/.test(text) ? ` ${text}` : text])
+    // A picture's path in it: the Enter that went with the paste is looked for (#1327).
+    if (emptyBefore && (agent?.kind === 'claude' || item.agent === 'claude') && namesImage(text)) {
+      const unsent = await enterAfterPicture(deps, pane, item.name, text)
+      if (unsent) return unsent
+    }
     return { ok: true }
   } catch (err) {
     return {

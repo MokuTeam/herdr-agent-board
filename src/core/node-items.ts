@@ -565,6 +565,8 @@ const ENTRY: Record<string, Check> = {
   replyTo: str(LEN.name),
   noWake: bool,
   idle: bool,
+  // Waiting behind unsent text in the session's input box for long (#1327): the master's card says so.
+  held: bool,
   runs: num,
   missed: num,
   lastRun: num,
