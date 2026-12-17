@@ -178,13 +178,32 @@ describe('grouping', () => {
 
   test('collapsed Idle counts pending moves in their new bands and leaves the selection drawn', () => {
     const moves = withMove(NO_MOVES, 'w1', { cat: null, column: 'idle', sub: 'api', at: 0 })
-    const view = { idleCollapsed: true, query: ' ', open: 'w2' }
+    const view = { idleCollapsed: true, query: ' ', open: 'w2', column: null }
     const [acme] = lanesOf(ON, ITEMS, [], moves, view)
     if (!acme) throw new Error('no lane')
     expect(acme.subs?.map(s => s.columns.find(c => c.id === 'idle')?.hidden)).toEqual([0, 1, 0])
     expect(keys(drawnItems(acme, new Set(['acme/web'])))).toEqual(['own', 'w2', 'a1', 'o1'])
     const [plain] = lanesOf({ ...ON, subLanes: undefined }, ITEMS, [], moves, view)
-    expect(keys(plain?.columns.find(c => c.id === 'idle')?.items ?? [])).toEqual(['w1', 'w2'])
+    const idle = plain?.columns.find(c => c.id === 'idle')
+    expect(keys(idle?.items ?? [])).toEqual(['w2'])
+    expect(idle?.hidden).toBe(1)
+  })
+
+  test('Terminal showing only Idle reveals idle cards even in folded bands', () => {
+    const [lane] = lanesOf(
+      ON,
+      ITEMS.filter(it => it.column === 'idle'),
+      [],
+      NO_MOVES,
+      {
+        idleCollapsed: true,
+        query: '',
+        open: null,
+        column: 'idle',
+      },
+    )
+    if (!lane) throw new Error('no lane')
+    expect(keys(drawnItems(lane, new Set(['acme/web'])))).toEqual(['w2'])
   })
 
   test('folds kept in this browser: read back, toggled, anything else read as none', () => {
@@ -477,6 +496,9 @@ describe("Settings' switch", () => {
       'set.subLanes.note',
       'sub.fold',
       'sub.unfold',
+      'sub.search',
+      'sub.onlyIdle',
+      'sub.open',
       'menu.subLanes',
       'sub.list',
       'sub.add',

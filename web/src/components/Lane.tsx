@@ -8,7 +8,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import { bandFolded, type ColumnView, type DropLit, type LaneView } from '../models/board-view.ts'
 import { durationText } from '../models/time.ts'
 import { COLUMN_COLORS } from '../models/toolbar.ts'
-import { IdleToggle } from './ColumnsHead.tsx'
+import { type IdleControl, IdleToggle } from './ColumnsHead.tsx'
 import { classNames } from './class-names.ts'
 import { DownIcon, PlusIcon } from './icons.tsx'
 
@@ -20,6 +20,7 @@ export type NewSessionContext = { category?: string; item?: Item; newWorkspace?:
 
 export interface LaneProps {
   lane: LaneView
+  idle: IdleControl
   /** The lane or column lit up as the drop place of a drag. */
   lit: DropLit | null
   /** New sessions go through herdr: they wait for fresh data like going to a session does. */
@@ -36,7 +37,7 @@ export interface LaneProps {
   renderCard(item: Item): ReactNode
   /** Its sub-lanes folded (#1251), by foldKey; none given: none. */
   folded?: ReadonlySet<string>
-  /** A sub-lane's head clicked: it folds, or unfolds, in every column (#1251). */
+  /** A click on a sub-lane's head folds or unfolds its whole band. */
   onFold?: (sub: string) => void
 }
 
@@ -44,6 +45,7 @@ const NO_FOLDS: ReadonlySet<string> = new Set()
 
 export function Lane({
   lane,
+  idle,
   lit,
   canMutate,
   onNewSession,
@@ -59,7 +61,7 @@ export function Lane({
   const litHere = lit?.lane === lane.id ? lit : null
   const group = litHere?.group
 
-  function grid(columns: ColumnView[], sub?: string) {
+  function grid(columns: ColumnView[], sub = '') {
     return (
       <div
         className={classNames(
@@ -86,8 +88,8 @@ export function Lane({
               data-col={col.id}
             >
               {/* The column's title for a narrow window, where the columns stack; it stays first. */}
-              <div className="col-label">{col.id === 'idle' ? <IdleToggle>{label}</IdleToggle> : label}</div>
-              {col.hidden ? <IdleToggle count={col.hidden} /> : null}
+              <div className="col-label">{col.id === 'idle' ? <IdleToggle {...idle}>{label}</IdleToggle> : label}</div>
+              {col.hidden ? <IdleToggle {...idle} count={col.hidden} /> : null}
               {col.items.map(renderCard)}
             </div>
           )
@@ -154,8 +156,8 @@ export function Lane({
               type="button"
               className="sub-head"
               aria-expanded={!closed}
-              disabled={sub.revealed}
-              title={sub.revealed ? undefined : t(closed ? 'sub.unfold' : 'sub.fold', { title: sub.title })}
+              disabled={!!sub.revealed}
+              title={sub.revealed ? t(sub.revealed) : t(closed ? 'sub.unfold' : 'sub.fold', { title: sub.title })}
               onClick={() => onFold?.(sub.id)}
             >
               <span className="sub-dot" aria-hidden="true" />

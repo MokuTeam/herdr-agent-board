@@ -10,7 +10,7 @@ import type { Seen } from '../../../web/src/models/attention.ts'
 import { NO_MOVES, withMove } from '../../../web/src/models/board-view.ts'
 import { onlyLane } from '../../../web/src/models/lane-picks.ts'
 import { board, payload, renderInBoard } from './board.tsx'
-import { canonical, find, type Node } from './markup.ts'
+import { canonical, find, findAll, hasClass, type Node } from './markup.ts'
 import { oldBoard } from './old-board.ts'
 
 export const CATEGORIES: BoardCategory[] = [
@@ -104,6 +104,13 @@ export function drawBoth(scene: Scene): { old: Node[]; react: Node[] } {
 /** The canonical text of both sides, inline spaces kept (cards have spaces that show). */
 export function bothBoards(scene: Scene): { old: string; react: string } {
   const { old, react } = drawBoth(scene)
+  // Idle's label gained a button and chevron (#1308). Compare its original dot and text.
+  for (const label of findAll(react, el => hasClass(el, 'col-label'))) {
+    const [button] = label.children
+    if (label.children.length === 1 && button?.kind === 'element' && hasClass(button, 'idle-toggle')) {
+      label.children = button.children.filter(n => n.kind !== 'element' || n.tag !== 'svg')
+    }
+  }
   return { old: canonical(old, { spaces: true }), react: canonical(react, { spaces: true }) }
 }
 

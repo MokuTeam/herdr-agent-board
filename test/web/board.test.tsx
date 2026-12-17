@@ -6,8 +6,8 @@
 import { describe, expect, test } from 'bun:test'
 import { Board } from '../../web/src/components/Board.tsx'
 import { board as boardContext, item, renderInBoard } from './support/board.tsx'
-import { bothBoards, type Scene } from './support/board-scene.tsx'
-import { byId, canonical, pageMarkup } from './support/markup.ts'
+import { bothBoards, drawBoth, type Scene } from './support/board-scene.tsx'
+import { byId, canonical, findAll, hasClass, pageMarkup } from './support/markup.ts'
 
 const MIN = 60_000
 const ago = (minutes: number) => Date.now() - (minutes + 0.5) * MIN
@@ -30,6 +30,13 @@ function same(scene: Scene) {
 }
 
 describe('board markup parity', () => {
+  test('the stacked Idle label has a toggle even without sub-lanes', () => {
+    const { react } = drawBoth({ items: ITEMS })
+    const toggles = findAll(react, el => hasClass(el, 'idle-toggle'))
+    expect(toggles).toHaveLength(3)
+    expect(toggles.every(el => el.tag === 'button' && el.attrs.get('aria-expanded') === 'true')).toBe(true)
+  })
+
   test('every lane in category order, cards in their columns, the unused lane empty', () => {
     same({ items: ITEMS })
   })

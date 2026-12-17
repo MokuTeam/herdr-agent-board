@@ -17,6 +17,7 @@ import { anyShown, drawnItems, dropTarget, foldKey, lanesOf } from '../models/bo
 import { relatedKeys } from '../models/helper-model.ts'
 import { loadSubFolds, NO_SUB_FOLDS, saveSubFolds, toggledFold } from '../models/sub-lanes.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
+import { usePersisted } from '../state/usePersisted.ts'
 import { Card, type LaunchSlots } from './Card.tsx'
 import { DropArchive } from './DropArchive.tsx'
 import { Lane, type NewSessionContext } from './Lane.tsx'
@@ -70,6 +71,8 @@ export function Board({
   const dropPlace = useRef<HTMLDivElement>(null)
   const lanes = data ? lanesOf({ ...data, categories }, visible, ui.filter, ui.moves, ui) : []
   const folds = useSubFolds(data?.subLanes === true)
+  usePersisted('board.idleCollapsed', ui.idleCollapsed ? '1' : '0')
+  const idle = { collapsed: ui.idleCollapsed, onToggle: () => dispatch({ type: 'toggleIdle' }) }
   const itemOf = (key: string): Item | undefined => data?.items.find(i => i.key === key)
   // The card whose sessions are marked; a card no longer on show marks none.
   const [relatedTo, setRelatedTo] = useState<string | null>(null)
@@ -159,6 +162,7 @@ export function Board({
         <Lane
           key={lane.id}
           lane={lane}
+          idle={idle}
           lit={drag.lit}
           canMutate={canMutate}
           onNewSession={(ctx, from) => onNewSession?.(ctx, from)}

@@ -208,9 +208,11 @@ export function useFlip(
     if (!root) return
     const cards = cardsIn(root)
     flip(cards, first.current, motions.current)
-    for (const key of appearing(keys, shown.current, aliases)) {
+    // Expanding Idle can bring back hundreds of cards. Keep archive returns, skip the mass fade.
+    const added = appearing(keys, shown.current, aliases)
+    for (const key of added) {
       const el = cards.get(key)
-      if (el && !comeBack?.(key, el)) appear(el)
+      if (el && !comeBack?.(key, el) && added.length <= 30) appear(el)
     }
     shown.current = new Set(keys)
     // React writes `class` whole when it changes: a card still in flight keeps `moving`.

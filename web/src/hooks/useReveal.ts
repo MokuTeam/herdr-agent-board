@@ -43,8 +43,10 @@ type Board = Pick<ReturnType<typeof useBoardContext>, 'data' | 'dispatch'> & { o
 function show({ data, open, dispatch }: Board, key: string): string | null {
   const step = revealStep(key, data?.items ?? [], open)
   if (!step) return null
-  if (step.openSheet) dispatch({ type: 'open', key })
-  if (data?.subLanes && step.openSheet) return key
+  if (step.openSheet) {
+    dispatch({ type: 'open', key })
+    return key
+  }
   scrollToCard(key)
   return null
 }

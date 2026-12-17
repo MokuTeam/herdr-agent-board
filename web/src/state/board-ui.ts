@@ -64,7 +64,7 @@ export interface BoardUi {
   column: ColumnId | null
   /** Show sessions asleep in the idle column (board.sleepers). */
   sleepers: boolean
-  /** Show counts in place of idle cards while sub-lanes are on (#1308). */
+  /** Show counts in place of idle cards (#1308). */
   idleCollapsed: boolean
   /** Results viewed in this browser (board.viewed). */
   viewed: Seen

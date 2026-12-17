@@ -6,23 +6,30 @@ import type { ReactNode } from 'react'
 import type { ColumnId } from '../../../src/core/types.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import type { ColumnHead } from '../models/toolbar.ts'
-import { useBoardContext } from '../state/BoardProvider.tsx'
 import { DownIcon } from './icons.tsx'
 
+export interface IdleControl {
+  collapsed: boolean
+  onToggle(): void
+}
+
 /** The same control in the column head and the stacked layout's Idle labels. */
-export function IdleToggle({ children, count }: { children?: ReactNode; count?: number }) {
-  const { data, ui, dispatch } = useBoardContext()
+export function IdleToggle({
+  collapsed,
+  onToggle,
+  children,
+  count,
+}: IdleControl & { children?: ReactNode; count?: number }) {
   const t = useT()
-  if (!data?.subLanes) return children
-  const title = t(ui.idleCollapsed ? 'sub.unfold' : 'sub.fold', { title: t('col.idle') })
+  const title = t(collapsed ? 'sub.unfold' : 'sub.fold', { title: t('col.idle') })
   return (
     <button
       type="button"
       className={count ? 'idle-toggle idle-count' : 'idle-toggle'}
-      aria-expanded={!ui.idleCollapsed}
+      aria-expanded={!collapsed}
       aria-label={count ? `${title} (${count})` : undefined}
       title={title}
-      onClick={() => dispatch({ type: 'toggleIdle' })}
+      onClick={onToggle}
     >
       {children ?? count}
       <DownIcon />
@@ -30,7 +37,11 @@ export function IdleToggle({ children, count }: { children?: ReactNode; count?: 
   )
 }
 
-export function ColumnsHead({ heads, only = null }: { heads: ColumnHead[]; only?: ColumnId | null }) {
+export function ColumnsHead({
+  heads,
+  only = null,
+  ...idle
+}: IdleControl & { heads: ColumnHead[]; only?: ColumnId | null }) {
   return (
     <div className="columns-head" id="columns-head">
       {heads.map(c => {
@@ -48,7 +59,7 @@ export function ColumnsHead({ heads, only = null }: { heads: ColumnHead[]; only?
             data-col={c.id}
             data-only={c.id === only ? '' : undefined}
           >
-            {c.id === 'idle' ? <IdleToggle>{label}</IdleToggle> : label}
+            {c.id === 'idle' ? <IdleToggle {...idle}>{label}</IdleToggle> : label}
           </div>
         )
       })}

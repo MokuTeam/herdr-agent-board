@@ -185,8 +185,8 @@ export interface SubLaneView {
   /** Its cards on show, every column. */
   n: number
   columns: ColumnView[]
-  /** Keep a search hit or the open session in sight without changing the saved fold. */
-  revealed: boolean
+  /** Why this band stays open temporarily, without changing its saved fold. */
+  revealed: 'sub.search' | 'sub.onlyIdle' | 'sub.open' | null
 }
 
 export interface LaneView {
@@ -210,6 +210,17 @@ export interface BoardShape {
   subLanes?: true | undefined
 }
 
+interface IdleView {
+  idleCollapsed: boolean
+  query: string
+  column: ColumnId | null
+  open: string | null
+}
+
+/** Search and Terminal's Idle-only view need the full column. Opening a sheet keeps it narrow. */
+export const narrowIdle = (view: IdleView): boolean =>
+  view.idleCollapsed && !view.query.trim() && view.column !== 'idle'
+
 /**
  * One lane per category in the payload's order, its cards split into the columns; `filter`: the
  * lanes picked. Split the lane into bands before splitting each band into columns (#1308).
@@ -220,15 +231,16 @@ export function lanesOf(
   visible: Item[],
   filter: LanePicks,
   moves: PendingMoves,
-  view?: { idleCollapsed: boolean; query: string; open: string | null },
+  view?: IdleView,
 ): LaneView[] {
   const on = board.subLanes === true
   const searching = !!view?.query.trim()
+  const narrow = view && narrowIdle(view)
   const columnsOf = (cards: Item[]): ColumnView[] =>
     board.columns.map(({ id }) => {
       const items = cards.filter(it => colOf(moves, it) === id)
-      if (on && id === 'idle' && view?.idleCollapsed && !searching) {
-        const selected = items.filter(it => it.key === view.open)
+      if (id === 'idle' && narrow) {
+        const selected = items.filter(it => it.key === view?.open)
         return { id, items: selected, hidden: items.length - selected.length }
       }
       return { id, items }
@@ -261,7 +273,13 @@ export function lanesOf(
             color,
             n: cards.length,
             columns: columnsOf(cards),
-            revealed: searching || cards.some(it => it.key === view?.open),
+            revealed: searching
+              ? 'sub.search'
+              : view?.column === 'idle'
+                ? 'sub.onlyIdle'
+                : cards.some(it => it.key === view?.open)
+                  ? 'sub.open'
+                  : null,
           }
         }),
       }),

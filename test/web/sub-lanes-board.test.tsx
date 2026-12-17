@@ -115,6 +115,18 @@ describe('drawn', () => {
     expect(find([api], el => hasClass(el, 'sub-head')).attrs.get('title')).toBe('Fold API')
   })
 
+  test('an empty own row and an empty sub-lane keep all five drop targets for a drag', () => {
+    const acme = laneOf(drawn({ ...ON, items: ITEMS.filter(it => it.key !== 'own' && it.key !== 'o1') }), 'acme')
+    const own = find([acme], el => hasClass(el, 'lane-grid'))
+    const ops = bandOf(acme, 'ops')
+    for (const row of [own, ops]) {
+      expect(hasClass(row, 'sub-empty')).toBe(true)
+      expect(findAll([row], el => hasClass(el, 'col'))).toHaveLength(5)
+      expect(cardsOf(row)).toEqual([])
+    }
+    expect(hasClass(bandOf(acme, 'web'), 'sub-empty')).toBe(false)
+  })
+
   test('a sub-lane folded in this browser: no cards in any column, its counts and head kept', () => {
     const g = globalThis as Record<string, unknown>
     const before = Object.getOwnPropertyDescriptor(g, 'localStorage')
@@ -145,7 +157,7 @@ describe('drawn', () => {
     const offWithSubs = payload({ categories: [ACME, OTHER], items: ITEMS })
     expect(canonical(drawn(offWithSubs))).toBe(canonical(drawn(PLAIN)))
     expect(canonical(drawn(offWithSubs))).not.toContain('sub-')
-    expect(canonical(drawn(offWithSubs))).not.toContain('idle-toggle')
+    expect(canonical(drawn(offWithSubs))).toContain('idle-toggle')
     // On, a lane without sub-lanes still has just its own grid.
     const other = laneOf(drawn(ON), 'other')
     expect(findAll([other], el => hasClass(el, 'lane-grid'))).toHaveLength(1)

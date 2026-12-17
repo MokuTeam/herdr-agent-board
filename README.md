@@ -614,6 +614,10 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
 - "Terminal" in the sheet (a card's menu, Ctrl+` with the sheet open): a live shell in the
   session's folder, or the session's own terminal, to type into from the board. See
   [Terminal](#terminal).
+- Click the Idle heading on any web board to replace idle cards with counts, with or without
+  sub-lanes. Click it again or click a count to expand. On a phone, use any Idle heading.
+  This browser remembers your choice. Opening a session keeps the column narrow. Search and
+  the Terminal style's Idle-only view temporarily show matching cards at full width.
 - "Archive" (a card's menu, the sheet; "More actions" on a phone) takes a session off the board:
   its tab in herdr closes, Claude keeps the conversation, and Return brings it back. The menu of
   the "Idle" column (or a lane's) takes the sleeping ones at once. "Archive" on the toolbar lists
@@ -2081,8 +2085,7 @@ Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's
 lane. The lane stays the lane everywhere: time, billing, threads and Team see the lane alone.
 
 On the web board, the lane's own cards come first. Each sub-lane below them spans all the status
-columns. Click its name to fold the whole row. Click Idle to replace idle cards with counts, or
-again to bring them back. On a phone, use any Idle heading. This browser remembers both choices.
+columns. Click its name to fold the whole row. This browser remembers which rows you fold.
 Search results and the open session stay visible even when folded.
 
 A lane lists its sub-lanes in config.json, each with an id (letters, digits, `-` and `_`) and, if
