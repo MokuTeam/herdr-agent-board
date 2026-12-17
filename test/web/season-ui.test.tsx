@@ -6,11 +6,13 @@ import { act, type ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
 import { Agenda, MonthGrid, TimeGrid } from '../../web/src/components/calendar/CalendarViews.tsx'
 import { CardConditions, LocalConditions, PeerConditions } from '../../web/src/components/LocalConditions.tsx'
+import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
 import { slowFrames } from '../../web/src/components/season-engine.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TeamPlaceEditor } from '../../web/src/components/team/TeamPlaceEditor.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { defaults, SEASONS_KEY, seasonSettings } from '../../web/src/models/seasons.ts'
+import { IDLE_TIMEOUT_MS, PHONE_QUERY } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { changeSeasons, SeasonProvider } from '../../web/src/state/SeasonProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
@@ -43,6 +45,7 @@ beforeAll(() => {
     'Element',
     'Node',
     'Event',
+    'MutationObserver',
     'localStorage',
     'getComputedStyle',
     'IS_REACT_ACT_ENVIRONMENT',
@@ -104,6 +107,148 @@ async function click(label: string) {
 }
 const prefs = () => seasonSettings(win.localStorage.getItem(SEASONS_KEY), win.localStorage.getItem('board.snow'))
 const savedPrefs = (value: object) => win.localStorage.setItem(SEASONS_KEY, JSON.stringify({ ...defaults, ...value }))
+
+test('weather previews share one clock, sleep, and paint a still picture with reduced motion (#1320)', async () => {
+  const calls = answers()
+  const canvases = new Set<HTMLCanvasElement>()
+  let next: FrameRequestCallback | undefined
+  let reduced = false
+  let paints = 0
+  let glows = 0
+  let strokes = 0
+  class Path {
+    moveTo() {}
+    lineTo() {}
+    bezierCurveTo() {}
+    quadraticCurveTo() {}
+    closePath() {}
+    ellipse() {}
+  }
+  const gradient = () => ({ addColorStop() {} })
+  class Context extends Path {
+    globalAlpha = 1
+    clearRect() {
+      paints++
+    }
+    drawImage(_image: HTMLCanvasElement, _x: number, _y: number, width: number, height: number) {
+      if (height === 172 && width <= 520 && this.globalAlpha > 0 && this.globalAlpha <= 0.13) glows++
+    }
+    stroke() {
+      strokes++
+    }
+    createLinearGradient = gradient
+    createRadialGradient = gradient
+    save() {}
+    restore() {}
+    translate() {}
+    rotate() {}
+    scale() {}
+    setTransform() {}
+    fillRect() {}
+    arc() {}
+    fill() {}
+    beginPath() {}
+  }
+  const proto = win.HTMLCanvasElement.prototype
+  const get = proto.getContext
+  proto.getContext = function (this: HTMLCanvasElement) {
+    canvases.add(this)
+    return new Context()
+  } as unknown as typeof get
+  const globals = {
+    Path2D: Path,
+    requestAnimationFrame(frame: FrameRequestCallback) {
+      if (next) throw new Error('Second weather clock')
+      next = frame
+      return 1
+    },
+    cancelAnimationFrame() {
+      next = undefined
+    },
+  }
+  const before = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  Object.assign(globalThis, globals)
+  Object.defineProperty(win, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({ matches: reduced && (query.includes('reduced-motion') || query === PHONE_QUERY) }),
+  })
+  try {
+    for (const kind of ['rain', 'day', 'night', 'partly', 'overcast', 'fog', 'wind', 'storm']) {
+      dom.reconfigure({ url: `http://localhost/?weather=${kind}` })
+      reduced = false
+      canvases.clear()
+      paints = glows = strokes = 0
+      await show(<SeasonLayer key={kind} />)
+      const canvas = rootEl.querySelector('canvas')
+      if (!canvas) throw new Error(kind)
+      let clock = performance.now()
+      const frames = (n: number) => {
+        for (let i = 0; i < n; i++) {
+          clock += 1000 / 60
+          const run = next
+          next = undefined
+          run?.(clock)
+        }
+      }
+      frames(120)
+      expect(paints).toBeGreaterThan(0)
+      expect(glows).toBe(0)
+      const count = canvases.size
+      const samples = []
+      for (let i = 0; i < 7; i++) {
+        const start = performance.now()
+        frames(180)
+        samples.push((performance.now() - start) / 180)
+      }
+      const bytes = [...canvases].reduce((sum, c) => sum + c.width * c.height * 4, 0)
+      if (process.env.BOARD_WEATHER_COST)
+        console.info(kind, 'ms per display tick', samples.sort((a, b) => a - b)[3], 'RGBA bytes', bytes)
+      expect(canvases.size).toBe(count)
+      if (kind === 'storm' || kind === 'rain') {
+        expect(strokes).toBeGreaterThan(0)
+        expect(glows > 0).toBe(kind === 'storm')
+        expect(glows).toBeLessThan(75)
+      } else {
+        expect(canvas.height).toBeLessThan(win.innerHeight)
+        expect(bytes).toBeLessThan(win.innerHeight * win.innerWidth * 4)
+        expect(paints).toBeLessThan(370)
+      }
+      clock += IDLE_TIMEOUT_MS
+      frames(60)
+      expect(next).toBeUndefined()
+      expect(canvas.width).toBe(0)
+      win.dispatchEvent(new win.Event('pointerdown'))
+      expect(next).toBeDefined()
+      await show(null)
+      expect(next).toBeUndefined()
+      if (kind === 'rain') continue
+      reduced = true
+      paints = strokes = 0
+      win.document.documentElement.dataset.theme = 'dark'
+      await show(<SeasonLayer />)
+      expect(rootEl.querySelector('canvas')?.dataset.season).toBe(kind)
+      expect(paints).toBe(1)
+      expect(strokes > 0).toBe(kind === 'storm')
+      expect(next).toBeUndefined()
+      await show(null)
+      delete win.document.documentElement.dataset.theme
+    }
+    savedPrefs({ choice: 'off' })
+    await show(<SeasonLayer />)
+    expect(rootEl.querySelector('canvas')).toBeNull()
+    expect(calls).toHaveLength(0)
+  } finally {
+    await show(null)
+    dom.reconfigure({ url: 'http://localhost/' })
+    delete win.document.documentElement.dataset.theme
+    Reflect.deleteProperty(win, 'matchMedia')
+    proto.getContext = get
+    for (const [key, descriptor] of before) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  }
+})
 async function pick(selector: string, value: string) {
   const field = rootEl.querySelector<HTMLSelectElement>(selector)
   if (!field) throw new Error(selector)

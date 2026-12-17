@@ -1,42 +1,57 @@
-// #1223. Exactly one renderer owns the page at a time. Warm, dry weather without snow and Off mount no canvases.
-import { useCallback, useEffect, useRef } from 'react'
+// #1223. One animation clock per page. Dry winter keeps a still sky behind the frost.
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Weather } from '../../../src/core/seasons.ts'
 import { type FlipSnapshot, observeFlip } from '../hooks/useFlip.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { SeasonParticles, type Sky } from '../models/season-particles.ts'
-import { forecastKey, sceneAt } from '../models/seasons.ts'
+import { crosswind, forecastKey, previewWeather, sceneAt, skyScene } from '../models/seasons.ts'
 import { stepFade, viewScale } from '../models/snow.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useSeasons } from '../state/SeasonProvider.tsx'
 import { seasonPainter } from './SeasonPainter.ts'
+import { SkyCanvas } from './SkyCanvas.tsx'
+import { skyPainter } from './SkyPainter.ts'
 import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { FROG_MARGIN, FROG_W, SnowFrog } from './SnowFrog.tsx'
 import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport } from './season-engine.ts'
 
 export function SeasonLayer() {
   const { settings, forecasts, now } = useSeasons()
+  const [preview] = useState(() => (typeof window === 'undefined' ? undefined : previewWeather(window.location)))
   const key = settings.weather ? forecastKey(settings.home) : ''
   // Wait for the forecast before allocating the page-size winter buffers.
   // A failed lookup has a null result and falls through to the seasonal fallback.
-  if (key && !forecasts.has(key)) return null
-  const weather = key ? forecasts.get(key) : null
-  const sky = sceneAt(settings, now, weather ?? undefined)
+  if (!preview && key && !forecasts.has(key)) return null
+  const weather = preview ?? (key ? forecasts.get(key) : undefined) ?? undefined
+  const sky = sceneAt(preview ? { ...settings, weather: true } : settings, now, weather)
   if (!sky) return null
-  return sky === 'winter' ? (
-    <SnowCanvas
-      intensity={weather?.sky === 'clear' ? 0 : (weather?.intensity ?? 1)}
-      snowDepthCm={weather?.snowDepthCm}
-    />
-  ) : (
-    <OutdoorCanvas sky={sky} intensity={weather?.intensity ?? 0.72} />
-  )
+  if (sky === 'winter') {
+    const backdrop = weather && skyScene(weather)
+    return (
+      <>
+        {weather && backdrop && <SkyCanvas scene={backdrop} weather={weather} still />}
+        <SnowCanvas
+          intensity={backdrop ? 0 : (weather?.intensity ?? 1)}
+          snowDepthCm={weather?.snowDepthCm}
+          crosswind={crosswind(weather?.wind)}
+        />
+      </>
+    )
+  }
+  if (sky === 'spring' || sky === 'summer' || sky === 'autumn' || sky === 'storm')
+    return <OutdoorCanvas sky={sky === 'storm' ? 'spring' : sky} weather={weather} />
+  return weather ? <SkyCanvas scene={sky} weather={weather} /> : null
 }
 
-function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
+function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefined }) {
+  const intensity = weather?.intensity ?? 0.72
+  const storm = weather?.sky === 'storm' ? weather : undefined
+  const wind = crosswind(weather?.wind)
   const t = useT()
   const reduced = useReducedMotion()
   const quality = useSnowQuality()
-  const options = useRef({ ...quality, intensity })
-  options.current = { ...quality, intensity }
+  const options = useRef({ ...quality, intensity, wind })
+  options.current = { ...quality, intensity, wind }
   const { data, ui } = useBoardContext()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const anchorRef = useRef<HTMLDivElement>(null)
@@ -58,6 +73,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
     if (!ctx) return
     const world = new SeasonParticles(sky)
     const paint = seasonPainter(sky)
+    const clouds = storm && skyPainter('storm', storm.wind, storm.day)
     let dark = isDarkTheme()
     let floor = 0
     let left = 0
@@ -177,6 +193,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
         canvas.height = Math.max(1, Math.floor(h * dpr))
       }
       world.resize(w, h, light, intensity)
+      world.crosswind = options.current.wind
       if (track.current) {
         const trackH = floor - at.top
         if (width !== prevTrackW) {
@@ -233,6 +250,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
               canvas.height = wantH
             }
             paint(ctx, world, dpr, alpha, dark, x, y)
+            clouds?.paint(ctx, world.width, world.time, alpha, dark, true)
           }
           elapsed = 0
           return true
@@ -251,6 +269,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
           canvas.height = wantH
         }
         paint(ctx, world, dpr, alpha, dark, x, y)
+        clouds?.paint(ctx, world.width, world.time, alpha, dark, options.current.light)
         return true
       },
     })
@@ -320,6 +339,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       if (resizeRaf) cancelAnimationFrame(resizeRaf)
       engine.dispose()
       paint.dispose()
+      clouds?.dispose()
       observer.disconnect()
       media?.removeEventListener?.('change', theme)
       window.removeEventListener('resize', schedule)
@@ -327,14 +347,14 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       resize?.disconnect()
       layout.current = clear.current = null
     }
-  }, [sky, reduced])
+  }, [sky, reduced, storm])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure a changed board or particle budget after commit.
   useEffect(() => {
     layout.current?.()
-  }, [quality.light, intensity, data?.items, ui.column, ui.query, ui.filter, ui.sleepers])
+  }, [quality.light, intensity, wind, data?.items, ui.column, ui.query, ui.filter, ui.sleepers])
   const onClearClick = useCallback(() => clear.current?.(), [])
-  if (reduced) return null
+  if (reduced) return storm ? <SkyCanvas scene="storm" weather={storm} still /> : null
   return (
     <>
       <div ref={anchorRef} className="snow-layer" style={seasonAnchor} data-season={sky} aria-hidden="true">

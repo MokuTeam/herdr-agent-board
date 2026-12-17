@@ -57,6 +57,8 @@ export class SeasonParticles {
   width = 0
   height = 0
   time = 0
+  crosswind: number | undefined
+  rainSlope = 0.12
   // A single sweep across the floor and home. At rest, there is no frog animation.
   clearing = false
   frog = 1
@@ -164,6 +166,9 @@ export class SeasonParticles {
     const summer = this.sky === 'summer'
     if (rain) for (const splash of this.splashes) if (splash.age < 1) splash.age += dt * 2
     const breeze = Math.sin(this.time * 0.43)
+    if (rain) {
+      this.rainSlope = this.crosswind === undefined ? 0.12 + breeze * 0.045 : -this.crosswind * (0.54 + breeze * 0.07)
+    }
     for (const p of this.particles) {
       const t = p.phase + this.time * (0.8 + p.depth * 0.6)
       const prev = p.y
@@ -171,7 +176,7 @@ export class SeasonParticles {
         p.x += (Math.cos(t) * 17 + Math.cos(t * 0.31) * 12) * dt
         p.y += (Math.sin(t * 0.73) * 15 - p.speed) * dt
       } else if (rain) {
-        p.x -= (0.12 + breeze * 0.045) * p.speed * dt
+        p.x -= this.rainSlope * p.speed * dt
         p.y += p.speed * dt
       } else {
         p.x += (Math.sin(t * 1.52) * 36 + breeze * 18 + p.depth * 7) * dt

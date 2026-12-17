@@ -24,6 +24,17 @@ function Sky({ weather }: { weather: Weather }) {
           <path d="M10 1v18M2 5.5l16 9M2 14.5l16-9M7.5 2.5L10 5l2.5-2.5M7.5 17.5L10 15l2.5 2.5M2 8.5l3.5-1L4.5 4M18 8.5l-3.5-1 1-3.5M2 11.5l3.5 1-1 3.5M18 11.5l-3.5 1 1 3.5" />
         ) : weather.sky === 'rain' ? (
           <path d="M5 12a3.75 3.75 0 010-7.5A5.5 5.5 0 0115.2 6a3 3 0 010 6H5ZM7 15l-1 2m5-2-1.5 4m5.5-4-1 2" />
+        ) : weather.sky === 'storm' ? (
+          <path d="M6 12H5a3.75 3.75 0 010-7.5A5.5 5.5 0 0115.2 6a3 3 0 010 6H14M11 9l-3.5 5H12l-3 5" />
+        ) : weather.sky === 'fog' ? (
+          <path d="M4 5h12M1 10h10m3 0h5M4 15h12" />
+        ) : weather.sky === 'wind' ? (
+          <path d="M2 7h7a2.5 2.5 0 1 0-2.5-2.5M4 10.5h12a2.5 2.5 0 1 0-2.5-2.5M2 14h8a2 2 0 1 1-2 2" />
+        ) : weather.sky === 'partly' || weather.sky === 'overcast' ? (
+          <>
+            {weather.sky === 'partly' && <path d="M3.5 9A3.5 3.5 0 0 1 9 5M5 1v1M1 4l1 1M9 2l-.5 1" />}
+            <path d="M5 16a3.5 3.5 0 0 1 0-7 5.4 5.4 0 0 1 10.3 1 3 3 0 0 1 0 6Z" />
+          </>
         ) : weather.day ? (
           <>
             <circle cx="10" cy="10" r="4" />
