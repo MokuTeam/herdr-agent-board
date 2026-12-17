@@ -1,6 +1,6 @@
 // Find a Codex rollout by the session id herdr reports. Discovery is shared across cards;
 // transcript reads are bounded and cached by size and mtime, as for pi.
-import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -39,15 +39,6 @@ const THREAD_WINDOWS = [2 << 20, 8 << 20]
 export const codexHomeOf = (rollout: string): string => dirname(dirname(dirname(dirname(dirname(rollout)))))
 
 const codexRoot = (): string => process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')
-
-/** Codex asks about the main checkout even when the new tab opens in a linked worktree. */
-export async function trustCodexProject(cwd: string, dir = codexRoot()): Promise<void> {
-  const { repoRoot } = await import('./git.ts')
-  const { editCodexConfig } = await import('./mcp-register.ts')
-  const { codexSetting } = await import('../core/mcp-register.ts')
-  const project = realpathSync((await repoRoot(cwd)) ?? cwd)
-  editCodexConfig(join(dir, 'config.toml'), text => codexSetting(text, ['projects', project], 'trust_level', 'trusted'))
-}
 
 function readFirstLine(file: string): string {
   let fd: number | undefined

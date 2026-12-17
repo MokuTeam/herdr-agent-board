@@ -27,6 +27,7 @@ import {
   boardMcpOff,
   boardMcpUrl,
   claudeMcpEntry,
+  codexProjectTrust,
   hasCodexMcpEntry,
   hasJsonMcpEntry,
   planCodexToml,
@@ -156,6 +157,13 @@ export function editCodexConfig(file: string, plan: (text: string) => string | n
     writeWhole(target, next, mode)
     return true
   })
+}
+
+/** Codex asks about the main checkout even when the new tab opens in a linked worktree. */
+export async function trustCodexProject(cwd: string, dir: string): Promise<void> {
+  const { repoRoot } = await import('./git.ts')
+  const project = realpathSync((await repoRoot(cwd)) ?? cwd)
+  editCodexConfig(join(dir, 'config.toml'), text => codexProjectTrust(text, project, process.platform === 'win32'))
 }
 
 /** The board's table in (or out of) Codex's config.toml; `url` null takes it out. */

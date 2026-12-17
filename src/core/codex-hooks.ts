@@ -68,9 +68,10 @@ export function codexHookHashes(
   file: string,
   script: string,
   herdrCommand: string | null,
-): Map<string, string> {
+): { hashes: Map<string, string>; herdrTrusted: boolean } {
   const hashes = new Map<string, string>()
-  if (!isRecord(settings) || !isRecord(settings.hooks)) return hashes
+  let herdrTrusted = false
+  if (!isRecord(settings) || !isRecord(settings.hooks)) return { hashes, herdrTrusted }
   for (const event of BOARD_EVENTS) {
     const groups = settings.hooks[event]
     if (!Array.isArray(groups)) continue
@@ -86,10 +87,11 @@ export function codexHookHashes(
         const eventName = eventKeys[event]
         const json = JSON.stringify({ event_name: eventName, hooks: [{ async: false, ...handler }] })
         hashes.set(`${file}:${eventName}:${i}:${j}`, `sha256:${createHash('sha256').update(json).digest('hex')}`)
+        if (command === herdrCommand) herdrTrusted = true
       }
     }
   }
-  return hashes
+  return { hashes, herdrTrusted }
 }
 
 /**

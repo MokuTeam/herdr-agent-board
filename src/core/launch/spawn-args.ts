@@ -21,8 +21,9 @@ form (provider/id). Do not type /model into the new session for that: Claude sav
 default of every later session in the profile.
 
 --agent codex starts Codex CLI: new sessions only (no --resume, --fork or --session-id: Codex picks its
-own id), no Claude profile (--profile, --config-dir, --keep-env). --trust records the folder or its
-repository root in Codex's config.toml. --model is Codex's -m. --effort <level> sets model_reasoning_effort
+own id), no Claude profile (--profile, --config-dir, --keep-env). --trust needs a new tab (no --pane)
+and records the folder or its repository root in Codex's config.toml. --model is Codex's -m.
+--effort <level> sets model_reasoning_effort
 even with the default model. --approval and --sandbox are Codex's -a and -s. These last three options
 and --trust keep the start on this computer. Without overrides Codex runs on the user's
 config.toml. If config.json sets \`codexHome\`, the tab gets CODEX_HOME=<that folder>.

@@ -69,6 +69,7 @@ import { installInto, readSettings } from '../adapters/hook-settings.ts'
 import { installLaunchers } from '../adapters/launchers.ts'
 import { editCodexConfig, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
 import { ROOT } from '../adapters/paths.ts'
+import { runTree } from '../adapters/process.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { gatherFacts, herdrConfigFile, readText } from '../adapters/setup-facts.ts'
 import { codexHookHashes } from '../core/codex-hooks.ts'
@@ -287,20 +288,31 @@ if (args.includes('--codex')) {
         `herdr's Codex hook: not installed: ${messageOf(err).split(/\r?\n/)[0]}. Run herdr integration install codex.`,
       )
     }
-    // herdr can reorder the groups. Trust the final indices and labels, after both installers.
-    const settings = JSON.parse(readFileSync(plan.file, 'utf8').replace(/^\uFEFF/, ''))
-    const hashes = codexHookHashes(settings, join(home, 'hooks.json'), script, herdrCommand)
-    const url = mcpOn() ? boardMcpUrl(loadConfig().port) : null
-    const tools = url ? (await import('./mcp-http.ts')).HTTP_TOOLS : []
-    const config = join(dir, 'config.toml')
-    const changed = editCodexConfig(config, before => {
-      let text = url ? (planCodexToml(before, url) ?? before) : before
-      for (const { name } of tools)
-        text = codexSetting(text, ['mcp_servers', BOARD_MCP, 'tools', name], 'approval_mode', 'approve')
-      for (const [key, hash] of hashes) text = codexSetting(text, ['hooks', 'state', key], 'trusted_hash', hash)
-      return text
-    })
-    if (changed) console.log(`Codex: updated hook trust${url ? ' and board MCP tools' : ''} in ${config}`)
+    // The fingerprint is internal to Codex. Check new versions against real hashes before adding them.
+    const version = await runTree('codex', ['--version'], { timeout: 5000 })
+    if (version.code !== 0 || !/^codex-cli 0\.178\.\d+$/.test(version.stdout.trim())) {
+      console.log('Codex: version unknown or untested, review hooks in /hooks.')
+    } else {
+      try {
+        // herdr can reorder the groups. Trust the final indices and labels, after both installers.
+        const settings = JSON.parse(readFileSync(plan.file, 'utf8').replace(/^\uFEFF/, ''))
+        const { hashes, herdrTrusted } = codexHookHashes(settings, join(home, 'hooks.json'), script, herdrCommand)
+        if (herdrCommand && !herdrTrusted) console.log('Codex: herdr hook not trusted, review in /hooks')
+        const url = mcpOn() ? boardMcpUrl(loadConfig().port) : null
+        const tools = url ? (await import('./mcp-http.ts')).HTTP_TOOLS : []
+        const config = join(dir, 'config.toml')
+        const changed = editCodexConfig(config, before => {
+          let text = url ? (planCodexToml(before, url) ?? before) : before
+          for (const { name } of tools)
+            text = codexSetting(text, ['mcp_servers', BOARD_MCP, 'tools', name], 'approval_mode', 'approve')
+          for (const [key, hash] of hashes) text = codexSetting(text, ['hooks', 'state', key], 'trusted_hash', hash)
+          return text
+        })
+        if (changed) console.log(`Codex: updated hook trust${url ? ' and board MCP tools' : ''} in ${config}`)
+      } catch (err) {
+        console.log(`Codex: hook trust not recorded: ${messageOf(err).split(/\r?\n/)[0]}. Review hooks in /hooks.`)
+      }
+    }
   } catch (err) {
     console.error(`agent-board install: ${messageOf(err)}`)
     process.exit(1)

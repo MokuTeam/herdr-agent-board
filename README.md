@@ -287,11 +287,13 @@ at unknown paths are preserved because ownership cannot be proved; review those 
 when moving an installation. Unrelated hooks and shell wrappers are never replaced just because
 their text mentions the board's script.
 
-Enable hooks if disabled (`codex features enable hooks`). The installer records the board's hooks
+Enable hooks if disabled (`codex features enable hooks`). On Codex 0.178.x the installer records the board's hooks
 and herdr's session hook in `config.toml` under `hooks.state`. With board MCP enabled it sets
 `approval_mode = "approve"` for the board's tools, keeping explicit per-tool policies. Other
 hooks and servers keep their own review settings. A dedicated home's config link shares these
-entries with the global home. In a pane herdr
+entries with the global home. On other or unknown versions, `--codex` leaves `config.toml` alone.
+Review the installed hooks in `/hooks` and use `install.ts --mcp` if you need to register the board's MCP server.
+In a pane herdr
 reports as this Codex session, SessionStart supplies the card brief; UserPromptSubmit clears a
 question the user answered and a pinned column, and reminds the agent when its card says it waits.
 A board reminder preserves the question. A start that races herdr's identity hook receives its
@@ -1172,7 +1174,9 @@ pane=<pane id> name=<Name> agent=<herdr name>
 session only. It takes no `--resume`, `--fork`, `--session-id`, `--profile`, `--config-dir`,
 or `--keep-env`. Codex picks its own session id and has no Claude profile. `--trust` persists
 trust for the folder in the Codex home's `config.toml`. In a Git worktree this trusts the
-main checkout, which also covers its other worktrees. `--model` selects the model and
+main checkout, which also covers its other worktrees. Codex trust requires a new tab from the CLI.
+The MCP spawn tool refuses `trust: true` for Codex, and the CLI refuses `--trust` with `--pane`.
+`--model` selects the model and
 `--effort <level>` passes `-c model_reasoning_effort=<level>` even on the default model.
 `--approval` (`on-request`, `never`) and `--sandbox` (`read-only`, `workspace-write`,
 `danger-full-access`) are `-a` and `-s`. Starts with `--trust`, `--effort`, `--approval` or

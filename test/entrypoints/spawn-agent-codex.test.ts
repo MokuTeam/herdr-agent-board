@@ -416,19 +416,38 @@ test('Codex --trust in a worktree records the main checkout in the dedicated hom
     { PATH: `${box.env.PATH}${delimiter}${gitDir()}` },
   )
   assert.equal(result.code, 0, result.stderr)
+  const project = realpathSync(repo.dir)
+  const key = process.platform === 'win32' ? project.replace(/[A-Z]/g, c => c.toLowerCase()) : project
   expect(Bun.TOML.parse(readFileSync(join(dir, 'config.toml'), 'utf8'))).toEqual({
-    projects: { [realpathSync(repo.dir)]: { trust_level: 'trusted' } },
+    projects: { [key]: { trust_level: 'trusted' } },
   })
   expect(existsSync(join(box.env.HOME as string, '.codex/config.toml'))).toBe(false)
 }, 30_000)
 
-test('a malformed Codex config stops --trust before any tab opens (#1309)', async () => {
+test('Codex --trust refuses an existing pane and leaves trust alone if a new tab fails (#1309)', async () => {
+  const { box, dir } = await codexBox({}, { 'tab create': { error: 'cannot open a tab' } })
+  const file = join(box.env.HOME as string, '.codex/config.toml')
+  const before = 'model = "mine"\n'
+  writeFileSync(file, before)
+  const args = ['--name', 'Helper', '--cwd', dir, '--agent', 'codex', '--trust']
+  const pane = await runSpawn(box, [...args, '--pane', 'wA:p9'])
+  expect(pane.code).toBe(1)
+  expect(pane.stderr).toContain('--trust with --agent codex needs a new tab')
+  expect(box.calls()).toEqual([])
+  const failed = await runSpawn(box, [...args, '--workspace', 'wA'])
+  expect(failed.code).toBe(1)
+  expect(box.calls()[0]?.slice(0, 2)).toEqual(['tab', 'create'])
+  expect(readFileSync(file, 'utf8')).toBe(before)
+  expect(existsSync(`${file}.bak-agent-board`)).toBe(false)
+})
+
+test('a malformed Codex config stops --trust after opening the tab but before running Codex (#1309)', async () => {
   const { box, dir } = await codexBox()
   const file = join(box.env.HOME as string, '.codex/config.toml')
   writeFileSync(file, '[broken')
   const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex', '--trust'])
   expect(r.code).toBe(1)
-  expect(box.calls()).toEqual([])
+  expect(box.calls().map(args => args.slice(0, 2))).toEqual([['tab', 'create']])
   expect(readFileSync(file, 'utf8')).toBe('[broken')
 })
 

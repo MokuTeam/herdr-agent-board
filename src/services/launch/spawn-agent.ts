@@ -36,13 +36,13 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { cleanupAgyClone, cloneAgyConversation, probeAgyForkSync } from '../../adapters/agy-fork.ts'
 import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
 import { noDaemonArgs } from '../../adapters/codex-flags.ts'
-import { cachedCodexModels, trustCodexProject } from '../../adapters/codex-home.ts'
+import { cachedCodexModels } from '../../adapters/codex-home.ts'
 import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { ownerServices } from '../../adapters/owner-services.ts'
@@ -502,6 +502,8 @@ export async function spawnAgent(
   const compactCard = isClaude ? (o.resume ? readCard(o.resume) : o.sessionId ? readCard(o.sessionId) : null) : null
   const compactTokens = isClaude ? compactWindowTokens(compactCard, compact) : null
   // Codex and Antigravity forks have no Claude profile: nothing of the profile's is looked at, the tab's env stays herdr's.
+  if (isCodex && o.pane && o.trust)
+    throw new Error('--trust with --agent codex needs a new tab: --pane keeps its own CODEX_HOME')
   if (isCodex && o.pane && codexHome)
     throw new Error('--pane keeps the env the pane has, so it cannot get CODEX_HOME: leave out --pane to get a new tab')
   const known = isCodex || isAgyFork ? [] : (profiles ?? loadProfiles({ home }))
@@ -650,7 +652,6 @@ export async function spawnAgent(
     const live = new Map([[pane, p.terminal]])
     const opened = configDir !== null ? provenProfilePanes(live) : possibleProfilePanes(live)
     paneCheck(pane, opened.get(pane), start)
-    if (isCodex && o.trust) await trustCodexProject(cwd, env.CODEX_HOME || undefined)
     if (p.tab) await herdr(['tab', 'rename', p.tab, label]).catch(() => {})
   } else {
     let opened: Awaited<ReturnType<typeof tabCreateRoot>>
@@ -660,11 +661,7 @@ export async function spawnAgent(
     if (compactTokens !== null) own[COMPACT_WINDOW_ENV] = String(compactTokens)
     // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
     const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
-    if (isCodex && o.trust) {
-      const dir = codexHome || vars?.CODEX_HOME || env.CODEX_HOME
-      await trustCodexProject(cwd, dir || undefined)
-      if (dir) own.CODEX_HOME = dir
-    }
+    if (isCodex && o.trust) own.CODEX_HOME = codexHome || vars?.CODEX_HOME || env.CODEX_HOME || join(home, '.codex')
     const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
     try {
       opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
@@ -693,6 +690,10 @@ export async function spawnAgent(
     // there, and the record of an earlier pane of this id (herdr started over) is not this one's.
     if (configDir !== null && profile) recordProfilePane(pane, profile.id, opened.terminal)
     else forgetProfilePane(pane)
+    if (isCodex && o.trust && own.CODEX_HOME) {
+      const { trustCodexProject } = await import('../../adapters/mcp-register.ts')
+      await trustCodexProject(cwd, own.CODEX_HOME)
+    }
   }
   // The profile it is meant to be in, for the board to check against the one its hooks report: a
   // start that leaves the env as herdr makes it too, as herdr's env may point elsewhere; a resume too.

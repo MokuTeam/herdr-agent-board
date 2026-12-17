@@ -216,6 +216,22 @@ function tableAt(root: Rec, path: string[]): Rec | undefined {
   return table
 }
 
+/** Codex 0.178 project_trust.rs prefers an ASCII-lowercase Windows key, then the first matching spelling. */
+export function codexProjectTrust(text: string, project: string, win: boolean): string {
+  let key = project
+  if (win) {
+    const fold = (s: string) => s.replace(/[A-Z]/g, c => c.toLowerCase())
+    const projects = (Bun.TOML.parse(text) as Rec).projects
+    key = fold(project)
+    if (isRecord(projects) && !Object.hasOwn(projects, key))
+      key =
+        Object.keys(projects)
+          .sort()
+          .find(p => fold(p) === key) ?? key
+  }
+  return codexSetting(text, ['projects', key], 'trust_level', 'trusted')
+}
+
 /** One string in a Codex project, hook state or tool table. Keep comments and other keys intact. */
 export function codexSetting(text: string, path: string[], name: string, value: string): string {
   const eol = text.includes('\r\n') ? '\r\n' : '\n'

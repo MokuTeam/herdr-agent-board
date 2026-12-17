@@ -5,6 +5,7 @@ import {
   boardMcpUrl,
   claudeMcpEntry,
   codexMcpBlock,
+  codexProjectTrust,
   codexSetting,
   hasCodexMcpEntry,
   hasJsonMcpEntry,
@@ -83,6 +84,19 @@ describe('planMcpServers', () => {
     expect(() => planMcpServers([], entry, 'f.json')).toThrow('f.json is not a JSON object')
     expect(() => planMcpServers({ mcpServers: [] }, entry, 'f.json')).toThrow('mcpServers is not an object')
     expect(() => planMcpServers({ mcpServers: 'x' }, null)).toThrow('mcpServers is not an object')
+  })
+})
+
+test('Windows project lookup prefers the ASCII-lowercase key and leaves Cyrillic alone (#1309)', () => {
+  const project = 'C:\\Работа 100%\\Acme'
+  const lower = 'c:\\Работа 100%\\acme'
+  const table = (key: string) => `[projects.'${key}']\ntrust_level = "untrusted"\n`
+  const both = table(project) + table(lower)
+  expect(codexProjectTrust(both, project, true)).toBe(table(project) + table(lower).replace('untrusted', 'trusted'))
+  expect(codexProjectTrust(both, project, false)).toBe(both.replace('untrusted', 'trusted'))
+  expect(codexProjectTrust(table(project), project, true)).toBe(table(project).replace('untrusted', 'trusted'))
+  expect(Bun.TOML.parse(codexProjectTrust('', project, true))).toEqual({
+    projects: { [lower]: { trust_level: 'trusted' } },
   })
 })
 
