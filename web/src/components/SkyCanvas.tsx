@@ -152,8 +152,13 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
         left: 0,
         width: '100%',
         height: SKY_HEIGHT,
-        // Slanted currents can cross the strip boundary.
-        maskImage: scene === 'wind' ? 'linear-gradient(black 68%, transparent)' : undefined,
+        // Fade slanted currents at the strip boundary. Keep the left margin quiet under titles.
+        maskImage:
+          scene === 'wind'
+            ? 'linear-gradient(black 68%, transparent)'
+            : scene === 'day' || scene === 'night'
+              ? undefined
+              : 'linear-gradient(to right, transparent, #0002 min(22%, 160px), black min(60%, 390px))',
         ...(scene === 'fog' ? { bottom: 0 } : { top: 0 }),
       }}
     />

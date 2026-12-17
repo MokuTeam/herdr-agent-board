@@ -114,6 +114,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   const calls = answers()
   const canvases = new Set<HTMLCanvasElement>()
   const sprites = new Set<HTMLCanvasElement>()
+  const banks: ImageData[] = []
   let next: FrameRequestCallback | undefined
   let reduced = false
   let phone = false
@@ -152,6 +153,12 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
     }
     stroke() {
       strokes++
+    }
+    createImageData(width: number, height: number) {
+      return { width, height, data: new Uint8ClampedArray(width * height * 4) }
+    }
+    putImageData(image: ImageData) {
+      banks.push(image)
     }
     createLinearGradient = gradient
     createRadialGradient = gradient
@@ -206,6 +213,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       dom.reconfigure({ url: `http://localhost/?weather=${kind}` })
       phone = reduced = false
       canvases.clear()
+      banks.length = 0
       paints = skyPaints = strokes = 0
       await show(<SeasonLayer key={kind} />)
       const canvas = rootEl.querySelector('canvas')
@@ -216,6 +224,10 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       const full = skyImages
       const count = canvases.size
       const bytes = [...canvases].reduce((sum, c) => sum + c.width * c.height * 4, 0)
+      // Only the two depths bake pixels, once each across all 120 frames.
+      const cloudy = ['partly', 'overcast', 'storm', 'fog'].includes(kind)
+      expect(banks.length).toBe(cloudy ? 2 : 0)
+      if (cloudy) expect(canvas.style.maskImage).toContain('to right')
       if (kind !== 'rain') {
         expect(canvas.dataset.season).toBe(kind)
         expect(canvas.style.zIndex).toBe('-1')
@@ -226,7 +238,9 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       }
       if (kind === 'storm' || kind === 'rain') {
         expect(strokes).toBeGreaterThan(0)
-        expect(rootEl.querySelector('.snow-layer[data-season=spring] canvas')).not.toBeNull()
+        const rain = rootEl.querySelector<HTMLCanvasElement>('.snow-layer[data-season=spring] canvas')
+        expect(rain?.width).toBeLessThan(win.innerWidth)
+        expect(rain?.height).toBeLessThan(win.innerHeight)
         expect(paints - skyPaints).toBeGreaterThan(skyPaints)
       }
       if (process.env.BOARD_WEATHER_COST) {
@@ -261,10 +275,21 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       }
       reduced = true
       paints = strokes = 0
+      banks.length = 0
       win.document.documentElement.dataset.theme = 'dark'
       await show(<SeasonLayer />)
       expect(rootEl.querySelector('canvas')?.dataset.season).toBe(kind)
       expect(paints).toBe(1)
+      expect(banks.length).toBe(cloudy ? 2 : 0)
+      for (const { width, height, data } of banks) {
+        // A lit crest above a shaded belly, with transparent margins for wrapping.
+        const red = (row: number) => data[(Math.floor(row * height) * width + width / 2) * 4] ?? 0
+        expect(red(0.32)).toBeGreaterThan(red(0.65))
+        for (let y = 0; y < height; y++) {
+          expect(data[y * width * 4 + 3]).toBe(0)
+          expect(data[(y + 1) * width * 4 - 1]).toBe(0)
+        }
+      }
       expect(strokes > 0).toBe(kind === 'storm')
       expect(next).toBeUndefined()
       if (kind === 'fog') {

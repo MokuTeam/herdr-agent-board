@@ -2,6 +2,7 @@
 // Bake all gradients, cloud edges and fine lines once, then move the pictures at different depths.
 import type { Weather } from '../../../src/core/seasons.ts'
 import { crosswind, type SkyScene } from '../models/seasons.ts'
+import { smoothFade } from '../models/snow.ts'
 
 export const SKY_HEIGHT = 320
 const FIRST_LIGHTNING = 8
@@ -42,26 +43,68 @@ function haze(ctx: Ink, x: number, y: number, w: number, h: number, color: strin
   ctx.restore()
 }
 
-// Broad overlapping lobes, lit from above and a little to the right. Shade the whole
-// underside together so the light continues across the bank.
-function bank(dark: boolean, storm: boolean) {
-  return sprite(384, 128, ctx => {
-    const shade = storm ? (dark ? '#526494' : '#647ca8') : dark ? '#54739d' : '#b0c9df'
-    const light = storm ? (dark ? '#acbde2' : '#ebf1ff') : dark ? '#d5eaff' : '#fffffe'
-    haze(ctx, 186, 78, 185, 48, shade, 0.52)
-    for (const [x, y, w, h] of [
-      [80, 75, 74, 30],
-      [138, 64, 57, 39],
-      [191, 55, 74, 52],
-      [244, 62, 54, 39],
-      [301, 76, 77, 29],
-    ] as const) {
-      haze(ctx, x, y, w, h, light, 1)
-      haze(ctx, x + w * 0.26, y - h * 0.34, w * 0.72, h * 0.63, light, 0.82)
-      haze(ctx, x - 9, y + h * 0.38, w * 0.94, h * 0.76, shade, dark ? 0.72 : 0.32)
+// Each bank is a few overlapping rolls, shaded from the upper right. Warp their
+// outlines together so that the little curls follow the shape of the whole cloud.
+function bank(dark: boolean, storm: boolean, far: boolean) {
+  return sprite(192, 64, ctx => {
+    const image = ctx.createImageData(192, 64)
+    const shade: [number, number, number] = storm
+      ? dark
+        ? [30, 42, 87]
+        : [112, 134, 172]
+      : dark
+        ? [47, 74, 117]
+        : [166, 192, 219]
+    const light: [number, number, number] = storm
+      ? dark
+        ? [185, 204, 248]
+        : [236, 243, 255]
+      : dark
+        ? [215, 237, 255]
+        : [255, 254, 250]
+    const rolls: [x: number, y: number, radiusX: number, radiusY: number][] = far
+      ? [
+          [70, 81, 60, 25],
+          [144, 65, 64, 39],
+          [236, 56, 61, 48],
+          [297, 72, 39, 37],
+          [195, 79, 58, 32],
+        ]
+      : [
+          [224, 67, 63, 41],
+          [164, 56, 50, 49],
+          [119, 62, 35, 36],
+          [78, 80, 46, 26],
+          [266, 76, 33, 35],
+          [191, 81, 45, 37],
+        ]
+    rolls.push([313, 87, 53, 22], [135, 86, 54, 29])
+    const { sin, cos } = Math
+    // Sample the 384 x 128 profile at half resolution. Interpolation softens the rims.
+    for (let y = 0; y < 128; y += 2) {
+      for (let x = 0; x < 384; x += 2) {
+        const u = x + 2.8 * sin(y * 0.17 + x * 0.09) + 1.2 * cos(x * 0.31 - y * 0.26)
+        const v = y + 3 * sin(u * 0.16 + y * 0.05) + 1.4 * cos(u * 0.34 + y * 0.2) + 0.7 * sin(u * 0.73 - y * 0.24)
+        let density = 0
+        let sun = 0
+        for (const [cx, cy, w, h] of rolls) {
+          const dx = (u - cx) / w
+          const dy = (v - cy) / h
+          const cover = smoothFade((1 - dx * dx - dy * dy) * 1.9)
+          if (!cover) continue
+          const brightness = smoothFade(0.35 - dy * 0.92 + dx * 0.33)
+          // Blend the light in proportion to this roll's share of the visible cloud.
+          density += cover * (1 - density)
+          sun += ((brightness - sun) * cover) / density
+        }
+        const i = (192 * (y / 2) + x / 2) * 4
+        image.data[i] = shade[0] + (light[0] - shade[0]) * sun
+        image.data[i + 1] = shade[1] + (light[1] - shade[1]) * sun
+        image.data[i + 2] = shade[2] + (light[2] - shade[2]) * sun
+        image.data[i + 3] = 255 * density * smoothFade((114 - y) / 46)
+      }
     }
-    haze(ctx, 194, 85, 172, 36, shade, storm ? 0.84 : 0.6)
-    haze(ctx, 254, 79, 103, 27, light, 0.34)
+    ctx.putImageData(image, 0, 0)
   })
 }
 
@@ -106,7 +149,7 @@ function pictures(scene: SkyScene, dark: boolean, night: boolean) {
   const storm = scene === 'storm'
   const clear = scene === 'day' || scene === 'night' || scene === 'partly'
   const fog = scene === 'fog'
-  const air = sprite(fog ? 256 : 8, 160, ctx => {
+  const air = sprite(8, 160, ctx => {
     const tint = ctx.createLinearGradient(0, 0, 0, 160)
     const color = storm ? '#5669a1' : night ? '#516ba8' : clear ? '#68baf6' : '#79a7c7'
     tint.addColorStop(0, color)
@@ -115,15 +158,11 @@ function pictures(scene: SkyScene, dark: boolean, night: boolean) {
     tint.addColorStop(0.88, `${color}0c`)
     tint.addColorStop(1, `${color}00`)
     ctx.fillStyle = tint
-    ctx.fillRect(0, 0, fog ? 256 : 8, 160)
-    if (fog) {
-      const edge = dark ? '#d4e5f4' : '#99afbe'
-      haze(ctx, 0, 22, 107, 136, edge, 0.52)
-      haze(ctx, 256, 8, 126, 128, edge, 0.48)
-    }
+    ctx.fillRect(0, 0, 8, 160)
   })
-  const cloud = scene === 'partly' || scene === 'overcast' || storm ? bank(dark, storm) : null
-  const mist = fog ? sprite(256, 64, ctx => haze(ctx, 128, 32, 128, 32, '#f4fbff', 1)) : null
+  const cloudy = scene === 'partly' || scene === 'overcast' || storm || fog
+  const cloud = cloudy ? bank(dark, storm, false) : null
+  const distant = cloudy ? bank(dark, storm, true) : null
   const glow =
     clear || storm
       ? sprite(192, 128, ctx => {
@@ -137,7 +176,7 @@ function pictures(scene: SkyScene, dark: boolean, night: boolean) {
       : null
   const sun = clear ? luminary(night, dark) : null
   const stream = scene === 'wind' ? current(dark) : null
-  return { air, cloud, mist, glow, sun, stream }
+  return { air, cloud, distant, glow, sun, stream }
 }
 
 export function skyPainter(scene: SkyScene, day: boolean) {
@@ -168,28 +207,20 @@ export function skyPainter(scene: SkyScene, day: boolean) {
       theme = dark
       assets = pictures(scene, dark, night)
     }
-    const { air, cloud, mist, glow, sun, stream } = assets
+    const { air, cloud, distant, glow, sun, stream } = assets
     // Apply the new wind only to the distance since the last paint, preserving each bank's position.
     const dt = time - lastTime
     lastTime = time
-    if (cloud || mist) drift += dt * (crosswind(wind) ?? 0.25)
+    if (cloud) drift += dt * (crosswind(wind) ?? 0.25)
     ctx.save()
-    ctx.globalAlpha = alpha * (storm ? 0.46 : dark ? 0.2 : cloud ? 0.39 : 0.24)
+    ctx.globalAlpha = alpha * (storm ? 0.36 : dark ? 0.2 : cloud ? 0.39 : 0.24)
     if (fog) {
+      ctx.save()
       ctx.translate(0, SKY_HEIGHT)
       ctx.scale(1, -1)
     }
     ctx.drawImage(air, 0, 0, width, SKY_HEIGHT)
-    if (mist) {
-      // The ground is at y=0 after the reflection above. Each veil spans both edges.
-      for (let i = 0; i < (light ? 2 : 3); i++) {
-        const phase = i * 2.4 + drift * (0.13 + i * 0.05)
-        const x = width * (0.5 + 0.44 * Math.sin(phase))
-        const h = 156 - i * 21
-        ctx.globalAlpha = alpha * (dark ? 0.075 : 0.45)
-        ctx.drawImage(mist, x - width, 16 + i * 55 - h / 2 + 7 * Math.cos(phase), width * 2, h)
-      }
-    }
+    if (fog) ctx.restore()
     if (sun && glow) {
       const x = width * 0.82
       const y = 138 + 3 * Math.sin(time * 0.08)
@@ -209,21 +240,24 @@ export function skyPainter(scene: SkyScene, day: boolean) {
         }
       }
     }
-    if (cloud) {
+    if (cloud && distant && width > 0) {
       const partial = scene === 'partly'
-      const span = Math.max(420, Math.min(840, width * 0.61))
       const count = partial ? 2 : light ? 3 : 4
+      const span = Math.max(340, Math.min(960, width * (partial ? 0.38 : fog ? 0.74 : 0.56)))
       for (let i = 0; i < count; i++) {
-        const near = i % 2 === 1
-        const w = span * (partial ? 0.68 : near ? 1.06 : 0.8)
-        const h = near ? 198 : 148
-        const shift = drift * (near ? 10 : 4)
-        const offset = (partial ? 0.22 + i * 0.49 : (i * 0.63 + 0.15) % 1) * width
-        const loop = width + w
-        const x = ((((offset + w / 2 + shift) % loop) + loop) % loop) - w
-        const y = 140 + ((i * 47) % 63) - h / 2 + 4 * Math.sin(time * 0.09 + i)
-        ctx.globalAlpha = alpha * (dark ? (near ? 0.25 : 0.15) : near ? 0.74 : 0.52)
-        ctx.drawImage(cloud, x, y, w, h)
+        const near = i >= count / 2
+        const w = span * (i % 2 ? 0.88 : 1)
+        const h = (fog ? 108 : partial ? 150 : storm ? 167 : 142) * (near ? 1 : 0.78)
+        const offset = partial ? (near ? 0.28 : 0.72) : (near ? 0.26 : 0.53) + (i % 2) * 0.47
+        const shift = drift * (near ? 6 : 2.5)
+        // Wrap each depth independently, including the part still crossing the edge.
+        const x = ((((offset * width + shift) % width) + width) % width) - w / 2
+        const y = (fog ? (near ? 222 : 177) : near ? 144 : 120) + (i % 2) * 12
+        ctx.globalAlpha = alpha * (dark ? (near ? 0.23 : 0.12) : near ? 0.74 : 0.53) * (fog ? 0.62 : 1)
+        const image = near ? cloud : distant
+        ctx.drawImage(image, x, y, w, h)
+        if (x > width - w) ctx.drawImage(image, x - width, y, w, h)
+        if (x < 0) ctx.drawImage(image, x + width, y, w, h)
       }
     }
     if (storm && glow) {

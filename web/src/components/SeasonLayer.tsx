@@ -12,7 +12,7 @@ import { seasonPainter } from './SeasonPainter.ts'
 import { SkyCanvas, type SkyFrame } from './SkyCanvas.tsx'
 import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { FROG_MARGIN, FROG_W, SnowFrog } from './SnowFrog.tsx'
-import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport } from './season-engine.ts'
+import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport, winterSurface } from './season-engine.ts'
 
 export function SeasonLayer() {
   const { settings, forecasts, now } = useSeasons()
@@ -65,11 +65,14 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
   const layout = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    const canvas = canvasRef.current
+    const element = canvasRef.current
     const anchor = anchorRef.current
     const page = anchor?.parentElement
-    if (reduced || !canvas || !anchor || !page) return
-    const ctx = seasonContext(canvas)
+    if (reduced || !element || !anchor || !page) return
+    // On touch screens use the same independently composited surface as falling snow.
+    // Key the element by season since a transferred canvas cannot take a regular context.
+    const { canvas, ctx, emptySize } =
+      sky === 'spring' ? winterSurface(element) : { canvas: element, ctx: seasonContext(element), emptySize: 0 }
     if (!ctx) return
     const world = new SeasonParticles(sky)
     const paint = seasonPainter(sky)
@@ -142,7 +145,10 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       const { light, intensity } = options.current
       const w = env ? env.innerW : window.innerWidth,
         h = env ? env.innerH : window.innerHeight
-      const scale = viewScale(window.devicePixelRatio, light, w, h)
+      // Streaks and rings stay in CSS pixels. Four samples per five pixels keep
+      // the near streaks about one sample wide and save 36% of a 1x buffer.
+      const density = viewScale(window.devicePixelRatio, light, w, h)
+      const scale = sky === 'spring' ? Math.min(density, 0.8) : density
       const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
       const at = env
         ? { left: env.anchorLeft + env.scrollX, top: 0 }
@@ -220,7 +226,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       })
     }
 
-    const engine = seasonEngine(canvas, {
+    const engine = seasonEngine(element, {
       reduced,
       enabled: () => true,
       light: () => options.current.light,
@@ -233,9 +239,9 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
         alpha = stepFade(alpha, awake ? 1 : 0, dt, 0.8, 0.6)
         stormFrame.current?.(dt, alpha, engine.clock)
         if (!awake && alpha <= 0.001 && !world.clearing) {
-          if (canvas.width !== 0) {
-            canvas.width = 0
-            canvas.height = 0
+          if (canvas.width !== emptySize) {
+            canvas.width = emptySize
+            canvas.height = emptySize
           }
           return false
         }
@@ -356,7 +362,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     <>
       {storm && <SkyCanvas scene="storm" weather={storm} rainClock={stormFrame} />}
       <div ref={anchorRef} className="snow-layer" style={seasonAnchor} data-season={sky} aria-hidden="true">
-        <canvas ref={canvasRef} className="snow-canvas" style={seasonViewport} />
+        <canvas key={sky} ref={canvasRef} className="snow-canvas" style={seasonViewport} />
       </div>
       {sky === 'autumn' && (
         <SnowFrog

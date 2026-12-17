@@ -1,6 +1,7 @@
 // The small pictures are built once, including the glow and veins. No filter, gradient, path
 // construction or DOM element per falling leaf or firefly on the animation path.
 import type { SeasonParticles, Sky } from '../models/season-particles.ts'
+import type { WinterContext } from './season-engine.ts'
 
 const TAU = 2 * Math.PI
 const palette = ['#e89331', '#c44b36', '#efbe4b', '#d86c2a', '#c99749', '#b35c37']
@@ -104,7 +105,7 @@ function pools(width: number) {
 
 export interface SeasonPaintFn {
   (
-    ctx: CanvasRenderingContext2D,
+    ctx: WinterContext,
     world: SeasonParticles,
     dpr: number,
     alpha: number,
@@ -159,7 +160,7 @@ export function seasonPainter(sky: Sky): SeasonPaintFn {
   promoteList(lights, false)
 
   const paint = (
-    ctx: CanvasRenderingContext2D,
+    ctx: WinterContext,
     world: SeasonParticles,
     dpr: number,
     alpha: number,
