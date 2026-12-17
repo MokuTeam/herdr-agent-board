@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { boxHolds, namesImage } from '../../src/core/typed-in.ts'
+import { boxHolds, holdsFor, namesImage } from '../../src/core/typed-in.ts'
 
 const PNG = '/home/me/uploads/2026-12-17/113401-screenshot-153400.png'
 const sent = `look at this\n\nFile:\n${PNG}`
@@ -77,4 +77,38 @@ test('other text in the box is not the message, and too little of it is not the 
   expect(boxHolds('half a thought of my own', sent)).toBe('other')
   expect(boxHolds('[Image #1]half a thought of my own', sent)).toBe('other')
   expect(boxHolds('lo', sent)).toBe('other')
+})
+
+test("a screenshot the user pasted into the box is not the message's: more pictures than it names", () => {
+  // The message names one picture; the box holds two marks and its words.
+  expect(boxHolds('[Image #4][Image #5]look at this\n\n  File:', sent)).toBe('other')
+  expect(boxHolds('[Image #4][Image #5]', sent)).toBe('other')
+  expect(boxHolds('[Image #4][Image #5]', PNG)).toBe('other')
+  // As many marks as pictures named is what the message looks like.
+  expect(boxHolds('[Image #5]look at this\n\n  File:', sent)).toBe('whole')
+})
+
+test("a chip of the user's own: not for a short message, and one at most", () => {
+  const long = `${'x'.repeat(3000)}\n${PNG}`
+  expect(boxHolds('[Pasted text #1 +3 lines][Pasted text #2 +9 lines]', long)).toBe('other')
+  expect(boxHolds('[Pasted text #1 +3 lines][Image #2]', sent)).toBe('other')
+})
+
+test('a long token with many slashes, and a long box of unclosed marks, are not slow', () => {
+  const heavy = `${'/a'.repeat(2000)}/x.pn\n${PNG}`
+  const marks = '[Image #1'.repeat(2000)
+  const start = performance.now()
+  expect(namesImage(heavy)).toBe(true)
+  expect(boxHolds(`[Image #1]${'/a'.repeat(2000)}/x.pn`, heavy)).toBe('whole')
+  expect(boxHolds(marks, sent)).toBe('other')
+  expect(boxHolds('A'.repeat(10_000), `${'A'.repeat(10_000)}\n${PNG}`)).toBe('part')
+  expect(performance.now() - start).toBeLessThan(500)
+})
+
+test('the same message looked at again and again is taken apart once', () => {
+  const look = holdsFor(sent)
+  expect(look('')).toBe('empty')
+  expect(look('[Image #5]look at this\n\n  File:')).toBe('whole')
+  expect(look('[Image #5]look at th')).toBe('part')
+  expect(look('another thought altogether')).toBe('other')
 })

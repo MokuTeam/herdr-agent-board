@@ -207,3 +207,15 @@ test('a message with a picture typed in with its Enter unconfirmed counts as typ
   await Bun.sleep(800)
   expect(prompts(box, 'p1')).toHaveLength(1)
 })
+
+test('another text in the box is another stretch: the sender is told again for it', async () => {
+  const box = await sandbox()
+  herdrWith(box, 'done', 'first thought')
+  put(box, message('c3c3c3'))
+  await scheduler(box, 300)
+  await until(() => prompts(box, 'p2').length === 1)
+  herdrWith(box, 'done', 'a different thought')
+  await until(() => prompts(box, 'p2').length === 2)
+  expect(prompts(box, 'p2')[1]).toContain('wait')
+  expect(typedInto(box, 'p1')).toEqual([])
+})

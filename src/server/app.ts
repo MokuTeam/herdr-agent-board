@@ -1754,7 +1754,7 @@ export async function startServer({
           return tellAfterMove(to, text, async () => {
             if (parseNodeKey(to) && nodeProxy) {
               const r = await nodeProxy.send(to, text, { requestId: randomUUID(), idle: false, noWake: false })
-              return r.ok ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+              return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
             }
             const { t } = await import('../core/lang.ts')
             const { collect } = await import('../services/board.ts')
@@ -1762,7 +1762,7 @@ export async function startServer({
             const item = (await collect(deps)).find(i => i.key === to)
             if (!item) return { ok: false, error: t('err.gone') }
             const r = await send(deps, item, text)
-            return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+            return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
           })
         },
         async clearAsk(key, question, answer) {
@@ -1840,14 +1840,14 @@ export async function startServer({
           if (parseNodeKey(key)) {
             if (!nodeProxy) return { ok: false, error: t('err.gone') }
             const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-            return r.ok ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+            return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
           }
           const { collect } = await import('../services/board.ts')
           const { send } = await import('../services/actions.ts')
           const item = (await collect(deps)).find(i => i.key === key)
           if (!item) return { ok: false, error: t('err.gone') }
           const r = await send(deps, item, text)
-          return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+          return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
         })
       },
     }),

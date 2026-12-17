@@ -91,6 +91,20 @@ import { helperRoute, withSessions } from './helpers.ts'
 
 type Result = { ok: boolean; error?: string; [extra: string]: unknown }
 
+/**
+ * How a send went, as a fixed word for the log (#1327). Never the error text: a failed herdr command
+ * names its arguments, which are the message's own words.
+ */
+function howSent(sent: Awaited<ReturnType<typeof send>>): string {
+  if (sent.ok) return 'typed in'
+  if (sent.unsent) return 'typed, Enter not confirmed'
+  if (sent.deliveryUnknown) return 'not known to have been typed'
+  if (sent.dialog) return 'not typed, a dialog is up'
+  if (sent.draft) return 'not typed, unsent text in the input box'
+  if (sent.busy) return 'not typed, the session is busy'
+  return sent.code === 'stale' ? 'not typed, the screen is not what it was' : 'not typed'
+}
+
 export interface SessionApp {
   deps: Deps
   /** The board's launches, for a fork or handoff of a session (services/launch/fork.ts, services/handoff.ts). */
@@ -321,9 +335,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
           ? { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }
           : {}),
     })
-    deps.log(
-      `message ${fresh.name}: ${sent.ok ? 'typed in' : sent.error} (${text.length} characters, ${files.length} files)`,
-    )
+    deps.log(`message ${fresh.name}: ${howSent(sent)} (${text.length} characters, ${files.length} files)`)
     return sent
   })
 }

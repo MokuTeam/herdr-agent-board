@@ -166,3 +166,30 @@ test('another agent with a picture in its message: the calls it had before', asy
   expect(JSON.parse(out.stdout)).toEqual({ ok: true })
   expect(box.calls().map(a => a.slice(0, 2).join(' '))).toEqual(['agent get', 'agent prompt'])
 })
+
+test('an empty box on the first look is not the end: the picture mark may still come, and then the lost Enter is pressed', async () => {
+  const { box, result, log } = await run([prompt(), prompt(), typed, typed, typed, prompt()])
+  expect(result).toEqual({ ok: true })
+  expect(keys(box.calls())).toEqual([['agent', 'send-keys', 'pane1', 'enter']])
+  expect(log).toEqual([
+    'message Test: its text stayed in the input box, Enter pressed again (1)',
+    'message Test: sent after Enter again (1)',
+  ])
+})
+
+test('text of the user was in the box before the message: nothing is looked at after it, nothing pressed', async () => {
+  const mine = prompt('my own thought')
+  const both = prompt('my own thought [Image #5]look at this\n\n  File:')
+  const { box, result, log } = await run([mine, both, both, both, both])
+  expect(result).toEqual({ ok: true })
+  expect(reads(box.calls())).toBe(1)
+  expect(keys(box.calls())).toEqual([])
+  expect(log).toEqual([])
+})
+
+test("a screenshot of the user's own in the box with the message: more pictures than it names, left alone", async () => {
+  const two = prompt('[Image #4][Image #5]look at this\n\n  File:')
+  const { box, result } = await run([prompt(), two, two, two, two])
+  expect(result).toEqual({ ok: true })
+  expect(keys(box.calls())).toEqual([])
+})

@@ -45,7 +45,7 @@ import {
   profileLabel,
 } from '../core/profiles.ts'
 import { waitWords } from '../core/start-gate.ts'
-import { boxHolds, namesImage } from '../core/typed-in.ts'
+import { holdsFor, namesImage } from '../core/typed-in.ts'
 import type { AgentStatus, Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import type { FreedPlace } from '../core/wake/freed.ts'
@@ -808,16 +808,18 @@ const ENTER_AGAIN = 2
  * queue for an hour. Why the Enter was lost was not seen (the picture's read, or the session compacting
  * while idle, are the suspects), so what follows is a check of the outcome, not a fix of a known cause.
  *
- * The input box is read until it is empty, which is a message sent. The board's own text still in it,
- * all of it and nothing else, on two reads in a row and once more just before, gets one more Enter, up to
- * ENTER_AGAIN times, and never in the last read (that one would go unchecked). A box under a dialog is
- * waited out; one with other text, or the message and more, is left alone: not the board's text. Nothing
- * is ever cleared. Null when it went in, or the screen cannot say; else the message is typed and unsent,
- * as a refusal that is no reason to type it again.
+ * Only for a box that was empty before the message went in: with text of the user's in it, an Enter
+ * of the board's would send that too. The input box is read until it is empty on two reads in a row,
+ * which is a message sent (a picture's mark may still come after the first). The board's own text still
+ * in it, all of it and nothing else, on two reads in a row and once more just before, gets one more
+ * Enter, up to ENTER_AGAIN times, and never in the last read (that one would go unchecked). A box under
+ * a dialog is waited out; one with other text, the message and more, or more pictures than it names, is
+ * left alone: not the board's text. Nothing is ever cleared. Null when it went in, or the screen cannot
+ * say; else the message is typed and unsent, as a refusal that is no reason to type it again.
  *
  * shortcut: only a message that names a picture is looked at, as that is what was seen to go wrong, and
  * only for ENTER_CHECKS * ENTER_EVERY_MS (4 s). Any other prompt that stays unsent is caught by the
- * wait behind it (services/scheduler.ts heldFields). Upgrade to every Claude send if it shows up there.
+ * wait behind it (services/scheduler.ts sinceFields). Upgrade to every Claude send if it shows up there.
  */
 async function enterAfterPicture(
   deps: Pick<Deps, 'log'>,
@@ -829,12 +831,14 @@ async function enterAfterPicture(
     deps.log(`message ${name}: typed but not sent, ${why}`)
     return { ok: false, error: t('err.enterLost', { name }), unsent: true, deliveryUnknown: true }
   }
+  const holds = holdsFor(text)
   const look = async (): Promise<'empty' | 'whole' | 'part' | 'other' | 'covered'> => {
     const draft = inputDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
-    return draft === null ? 'covered' : boxHolds(draft, text)
+    return draft === null ? 'covered' : holds(draft)
   }
-  let last: 'whole' | 'part' | 'other' | 'covered' = 'covered'
+  let last: 'empty' | 'whole' | 'part' | 'other' | 'covered' = 'covered'
   let seen = 0
+  let empty = 0
   let pressed = 0
   for (let i = 0; i < ENTER_CHECKS; i++) {
     await pause(ENTER_EVERY_MS)
@@ -844,11 +848,12 @@ async function enterAfterPicture(
     } catch {
       return null
     }
-    if (at === 'empty') {
+    last = at
+    empty = at === 'empty' ? empty + 1 : 0
+    if (empty >= 2) {
       if (pressed) deps.log(`message ${name}: sent after Enter again (${pressed})`)
       return null
     }
-    last = at
     seen = at === 'whole' ? seen + 1 : 0
     if (seen < 2 || pressed >= ENTER_AGAIN || i >= ENTER_CHECKS - 1) continue
     try {
@@ -975,6 +980,8 @@ export async function send(
   }
   if (!pane) return { ok: false, error: t('err.noPane') }
   let prompting = false
+  // Whether a Claude input box was empty just before the message went in (#1327).
+  let emptyBefore = false
   try {
     // Only a Claude session just woken waits for its name; pi's names its session file at once.
     const named = (item.sleeping || woken) && !isPiItem(item)
@@ -1021,6 +1028,7 @@ export async function send(
           ...heldDraft(draft),
         }
       }
+      emptyBefore = draft === ''
       // The screen read can take time. Do not send to a replacement session, or one herdr now
       // knows is blocked (or working, for an idle-only reminder).
       const fresh = await agentGet(pane)
@@ -1096,7 +1104,7 @@ export async function send(
     prompting = true
     await herdr(['agent', 'prompt', pane, /^-/.test(text) ? ` ${text}` : text])
     // A picture's path in it: the Enter that went with the paste is looked for (#1327).
-    if ((agent?.kind === 'claude' || item.agent === 'claude') && namesImage(text)) {
+    if (emptyBefore && (agent?.kind === 'claude' || item.agent === 'claude') && namesImage(text)) {
       const unsent = await enterAfterPicture(deps, pane, item.name, text)
       if (unsent) return unsent
     }

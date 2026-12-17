@@ -174,6 +174,8 @@ export type RemoteSent =
       busy?: boolean
       dialog?: boolean
       draft?: boolean
+      /** With `draft`: which unsent text the node's input box holds (#1327), as the node's own wait would say. */
+      draftId?: string
       offline?: boolean
       end?: boolean
       deliveryUnknown?: true
@@ -432,7 +434,7 @@ export function startScheduler({
         flying.add(entry.key)
         let settled = false
         const remoteItem = remoteItems?.().find(i => i.key === entry.key)
-        viaNode(entry, via, device, !!remoteItem && isCodexItem(remoteItem) && !remoteItem.day)
+        viaNode(entry, via, device, !!remoteItem && isCodexItem(remoteItem) && !remoteItem.day, remoteItem)
           .then(done => {
             settled = done
           })
@@ -808,8 +810,8 @@ export function startScheduler({
       why = whyNot(r)
       if (why === 'draft') draftId = r.draftId
     }
-    const behind = item && draftId ? heldFields(item, draftId, now) : NOT_BEHIND_DRAFT
-    for (const e of batch) wait(e, now, why, !item, behind)
+    for (const e of batch)
+      wait(e, now, why, !item, item && draftId ? sinceFields(e, item, draftId, now) : NOT_BEHIND_DRAFT)
     if (item && draftId) tellSenders(item, now)
   }
 
@@ -822,14 +824,20 @@ export function startScheduler({
    * session on it), and `held` once that is long enough for the card to say so and the senders to
    * be told, while the session itself is not at work.
    */
-  function heldFields(item: Item, draftId: string, now: number): Record<string, unknown> {
+  function sinceFields(entry: ScheduleEntry, item: Item, draftId: string, now: number): Record<string, unknown> {
     const sinces = listEntries()
       .filter(e => e.key === item.key && e.draftId === draftId)
       .map(e => numberOf(e.draftSince))
       .filter((n): n is number => n !== undefined)
     const since = Math.min(now, ...sinces)
     const settled = item.status === 'done' || item.status === 'idle'
-    return { draftId, draftSince: since, held: settled && now - since >= heldMs() }
+    return {
+      draftId,
+      draftSince: since,
+      held: settled && now - since >= heldMs(),
+      // Another text is another stretch: its senders are told again.
+      ...(entry.draftId !== draftId && { told: undefined }),
+    }
   }
 
   /**
@@ -930,7 +938,13 @@ export function startScheduler({
    * scheduler's to run: held here as for a session not on this board. The request's id is the run's,
    * so a run sent twice is typed once. Returns whether the entry finished, so another can go next.
    */
-  async function viaNode(entry: ScheduleEntry, via: RemoteDelivery, device: string, codex: boolean): Promise<boolean> {
+  async function viaNode(
+    entry: ScheduleEntry,
+    via: RemoteDelivery,
+    device: string,
+    codex: boolean,
+    remoteItem?: Item,
+  ): Promise<boolean> {
     const now = Date.now()
     if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt) {
       wait(entry, now, 'gone', true)
@@ -977,7 +991,17 @@ export function startScheduler({
     }
     // Offline hold time never counts against scheduleWaitMin once the node is back.
     const base = entry.why === NODE_OFFLINE_WHY ? { ...entry, tried: undefined } : entry
-    wait(base, now, r.gone ? 'gone' : whyNot(r), !!r.gone)
+    // Behind unsent text in the node's input box (#1327): held and told as a session of this board is.
+    const why = r.gone ? 'gone' : whyNot(r)
+    const draftId = why === 'draft' ? r.draftId : undefined
+    wait(
+      base,
+      now,
+      why,
+      !!r.gone,
+      remoteItem && draftId ? sinceFields(entry, remoteItem, draftId, now) : NOT_BEHIND_DRAFT,
+    )
+    if (remoteItem && draftId) tellSenders(remoteItem, now)
     return false
   }
 

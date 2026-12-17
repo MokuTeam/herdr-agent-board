@@ -91,6 +91,35 @@ describe('a message with files', () => {
     expect(proc.messages.some(m => JSON.stringify(m).includes('typed in hi'))).toBe(false)
   })
 
+  test('a send that fails is logged by a fixed word, never by the error that names the words (#1327)', async () => {
+    box.state({
+      'api snapshot': {
+        result: {
+          snapshot: { panes: [{ pane_id: 'p', agent: 'codex', agent_status: 'idle' }], tabs: [], workspaces: [] },
+        },
+      },
+      'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent prompt': { error: 'Command failed: herdr agent prompt p secret-words-here' },
+    })
+    const r = await fetch(`${base}/api/session/pane-p/message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      body: JSON.stringify({ text: 'secret-words-here', session: null, files: [] }),
+    })
+    expect(r.status).toBeGreaterThanOrEqual(400)
+    await until(() => logged(proc, ': not typed ('))
+    expect(proc.messages.some(m => JSON.stringify(m).includes('secret-words-here'))).toBe(false)
+    box.state({
+      'api snapshot': {
+        result: {
+          snapshot: { panes: [{ pane_id: 'p', agent: 'codex', agent_status: 'idle' }], tabs: [], workspaces: [] },
+        },
+      },
+      'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent prompt': { result: {} },
+    })
+  })
+
   test('a sibling folder whose name starts like the uploads is refused, and so is the whole message', async () => {
     const other = join(`${uploads}-other`, 'x.txt')
     mkdirSync(join(`${uploads}-other`), { recursive: true })
