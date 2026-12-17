@@ -1,21 +1,21 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { createCodexHome } from '../../src/adapters/codex-home.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
-import { clearSpendCache } from '../../src/adapters/spend-reader.ts'
+import * as reader from '../../src/adapters/spend-reader.ts'
 import { nodesConfig } from '../../src/core/nodes.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import type { SpendReport } from '../../src/core/spend.ts'
 import type { Config, Item } from '../../src/core/types.ts'
 import type { Link } from '../../src/services/nodes/link.ts'
-import { collectBoardSpend, collectSpend, sessionSpend } from '../../src/services/spend.ts'
+import { collectBoardSpend, collectSpend, nodeSpendTimeoutMs, sessionSpend } from '../../src/services/spend.ts'
 import { isolatedHome } from '../support/env.ts'
 
 afterEach(() => {
-  clearSpendCache()
+  reader.clearSpendCache()
 })
 
 function cfgOf(homeDir: string, extra: Partial<Config> = {}): Config {
@@ -36,6 +36,35 @@ function cfgOf(homeDir: string, extra: Partial<Config> = {}): Config {
 }
 
 describe('spend service', () => {
+  test('an aborted scan finishes the current file without starting another', async () => {
+    const home = join(isolatedHome(), 'home')
+    const controller = new AbortController()
+    const read = spyOn(reader, 'readTranscriptSpend').mockImplementation(async () => {
+      controller.abort(new Error('aborted scan'))
+      return null
+    })
+    try {
+      const scan = collectSpend({
+        cfg: cfgOf(home),
+        deps: {
+          profiles: () => profileSet([], join(home, '.claude')),
+          homes: createProfileHomes(),
+          codex: createCodexHome(join(home, '.codex')),
+        },
+        from: '2026-01-01',
+        to: '2026-01-31',
+        codexRoots: [],
+        piRoots: [],
+        items: Array.from({ length: 12 }, (_, i) => ({ key: String(i), transcript: join(home, `${i}.jsonl`) }) as Item),
+        signal: controller.signal,
+      })
+      await expect(scan).rejects.toThrow('abort')
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
   test('aggregates Claude, Codex, and pi transcripts into lanes and days, respects forkAt and mtime cutoff', async () => {
     const dir = isolatedHome()
     const home = join(dir, 'home')
@@ -225,6 +254,13 @@ describe('spend service', () => {
     ).toBeNull()
   })
 
+  test('node spend waits 15 seconds through a week and 45 for longer reports', () => {
+    expect(nodeSpendTimeoutMs(1)).toBe(15_000)
+    expect(nodeSpendTimeoutMs(7)).toBe(15_000)
+    expect(nodeSpendTimeoutMs(8)).toBe(45_000)
+    expect(nodeSpendTimeoutMs(92)).toBe(45_000)
+  })
+
   test('collectSpend tags card.moved.to unless modified after move, and collectBoardSpend merges online/offline/old/timeout nodes', async () => {
     const dir = isolatedHome()
     const home = join(dir, 'home')
@@ -392,5 +428,32 @@ describe('spend service', () => {
       ['server-3', 'old', undefined, undefined],
       ['server-4', 'error', undefined, 'timeout'],
     ])
+
+    // A previous release rejects an otherwise valid 43-day request. Preserve ordinary 400s.
+    const usage = 'Invalid spend query parameters.'
+    const rejected = async (from: string, status: { spendMaxDays?: number } | null, error = usage) => {
+      const rejecting = {
+        state: () => ({ state: 'online', since: 1, heardAt: 1 }),
+        view: () => ({ status, sameCommit: status ? false : null }),
+        fetch: async () => Response.json({ error }, { status: 400 }),
+      } as unknown as Link
+      const report = await collectBoardSpend({
+        cfg,
+        deps,
+        from,
+        to: '2026-11-23',
+        zone: 'UTC',
+        codexRoots: [],
+        piRoots: [],
+        nodes: { conf, links: { link: id => (id === 'server-1' ? rejecting : null) } },
+      })
+      return report.devices?.find(d => d.id === 'server-1')
+    }
+    expect(await rejected('2026-10-12', {})).toMatchObject({ status: 'old', detail: 'range' })
+    expect(await rejected('2026-10-13', {})).toMatchObject({ status: 'error', detail: usage })
+    expect(await rejected('2026-10-12', null)).toMatchObject({ status: 'error', detail: usage })
+    expect(await rejected('2026-10-12', { spendMaxDays: 92 })).toMatchObject({ status: 'error', detail: usage })
+    expect(await rejected('2026-10-12', {}, 'Unknown zone')).toMatchObject({ status: 'error', detail: 'Unknown zone' })
+    expect(await rejected('2026-10-12', null, '')).toMatchObject({ status: 'error', detail: 'HTTP 400' })
   })
 })

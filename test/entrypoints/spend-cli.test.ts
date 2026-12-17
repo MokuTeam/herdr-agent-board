@@ -6,7 +6,7 @@ import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { clearSpendCache } from '../../src/adapters/spend-reader.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
-import type { SpendReport } from '../../src/core/spend.ts'
+import { dateIn, type SpendReport, spendMonth } from '../../src/core/spend.ts'
 import type { Config } from '../../src/core/types.ts'
 import { SPEND_USAGE, spendCmd } from '../../src/entrypoints/spend-cli.ts'
 import { isolatedHome } from '../support/env.ts'
@@ -16,6 +16,16 @@ afterEach(() => {
 })
 
 describe('board spend CLI', () => {
+  test('December and January follow the report time zone at the year boundary', () => {
+    const now = Date.parse('2027-01-01T04:00:00Z')
+    const west = dateIn(now, 'America/Los_Angeles')
+    const east = dateIn(now, 'Asia/Tokyo')
+    expect(west).toBe('2026-12-31')
+    expect(spendMonth('2026-12', east)).toEqual({ from: '2026-12-01', to: '2026-12-31' })
+    expect(spendMonth('2027-01', east)).toEqual({ from: '2027-01-01', to: '2027-01-01' })
+    expect(spendMonth('2027-01', '2027-02-01')).toEqual({ from: '2027-01-01', to: '2027-01-31' })
+  })
+
   test('prints summary, lane filter, --day, --json, --help, and usage errors cleanly', async () => {
     const dir = isolatedHome()
     const home = join(dir, 'home')
@@ -110,6 +120,49 @@ describe('board spend CLI', () => {
     const filtered = await run(['--from', '2026-11-22', '--to', '2026-11-23', '--lane', 'atlas'])
     expect(filtered.code).toBe(0)
     expect(filtered.out).toContain('lane atlas · total 1.2k')
+
+    const month = await run(['--month', '2026-11', '--json'])
+    expect(month.code).toBe(0)
+    expect(JSON.parse(month.out)).toMatchObject({
+      from: '2026-11-01',
+      to: '2026-11-23',
+      schemaVersion: 2,
+      total: { total: 1550 },
+    })
+    const leap = await run(['--month', '2024-02'])
+    expect(leap.out).toContain('2024-02-01..2024-02-29')
+    const quarter = await run(['--from', '2026-08-24', '--to', '2026-12-31', '--lane', 'atlas', '--json'])
+    expect(quarter.code).toBe(0)
+    expect(JSON.parse(quarter.out)).toMatchObject({
+      to: '2026-11-23',
+      schemaVersion: 2,
+      lane: 'atlas',
+      total: { total: 1200 },
+    })
+    for (const [args, reason] of [
+      [['--from', '2026-08-23', '--to', '2026-11-23'], '92 days'],
+      [['--from', '2026-02-30'], 'YYYY-MM-DD'],
+      [['--from', '2026-11-22', '--to', '2026-11-21'], 'on or after'],
+      [['--from', '2026-11-24'], 'future'],
+      [['--day', '2026-11-24'], 'future'],
+      [['--month', '2026-12'], 'future'],
+    ] as const) {
+      const rejected = await run([...args, '--json'])
+      expect(rejected.code).toBe(1)
+      expect(JSON.parse(rejected.out).message.split('\n')[0]).toContain(reason)
+    }
+
+    for (const args of [
+      ['--month', '2026-13'],
+      ['--month', '2026-2'],
+      ['--month', '2026-11', '--day', 'today'],
+      ['--month', '2026-11', '--from', '2026-11-01'],
+      ['--month', '2026-11', '--to', '2026-11-23'],
+    ]) {
+      const rejected = await run([...args, '--json'])
+      expect(rejected.code).toBe(1)
+      expect(JSON.parse(rejected.out)).toMatchObject({ ok: false, error: 'usage' })
+    }
 
     const bad = await run(['--day', '2026-11-23', '--from', '2026-11-22', '--json'])
     expect(bad.code).toBe(1)
@@ -215,6 +268,8 @@ describe('board spend CLI', () => {
         },
         { id: 'server-2', title: 'Server 2', status: 'offline' },
         { id: 'server-3', title: 'Server 3', status: 'old' },
+        { id: 'server-4', title: 'Server 4', status: 'old', detail: 'range' },
+        { id: 'server-5', title: 'Server 5', status: 'error', detail: 'timeout' },
       ],
     }
 
@@ -225,7 +280,8 @@ describe('board spend CLI', () => {
       deps,
       now,
       role: 'node',
-      fetchBoard: async path => {
+      fetchBoard: async (path, ms) => {
+        expect(ms).toBe(35_000)
         asked.push(path)
         return { status: 200, body: boardReport as unknown as Record<string, unknown> }
       },
@@ -239,7 +295,44 @@ describe('board spend CLI', () => {
     expect(text1).toContain('server-1 (Server 1) · 600')
     expect(text1).toContain('server-2 (Server 2): not counted, offline')
     expect(text1).toContain('server-3 (Server 3): not counted, too old')
+    expect(text1).toContain("server-4 (Server 4): This computer's board is too old for ranges over 6 weeks.")
+    expect(text1).toContain('server-5 (Server 5): Still counting, try again in a minute.')
     expect(text1).toContain('remote-sess (server-1)')
+
+    // At 04:00 UTC the 23rd is still in the future in Los Angeles.
+    const node: string[] = []
+    await spendCmd(['--from', '2026-11-23', '--to', '2026-12-31', '--json'], {
+      cfg: { ...cfg, time: { on: true, zone: 'America/Los_Angeles' } },
+      deps,
+      now: Date.parse('2026-11-23T04:00:00Z'),
+      role: 'node',
+      fetchBoard: async (path, ms) => {
+        expect(path).toBe('/api/spend?from=2026-11-23&to=2026-12-31')
+        expect(ms).toBe(65_000)
+        return { status: 200, body: { ...boardReport } }
+      },
+      out: l => node.push(l),
+    })
+    expect(JSON.parse(node.join(''))).toMatchObject({ to: '2026-11-23', total: { total: 750 } })
+
+    // Let the master apply its own today, but don't accept a day from an older master as a month.
+    const monthly: string[] = []
+    await spendCmd(['--month', '2026-11', '--json'], {
+      cfg,
+      deps,
+      now,
+      codexRoots: [],
+      piRoots: [],
+      role: 'node',
+      fetchBoard: async (path, ms) => {
+        expect(ms).toBe(65_000)
+        asked.push(path)
+        return { status: 200, body: { ...boardReport } }
+      },
+      out: l => monthly.push(l),
+    })
+    expect(asked.at(-1)).toBe('/api/spend?month=2026-11')
+    expect(JSON.parse(monthly.join(''))).toMatchObject({ localOnly: true, from: '2026-11-01', total: { total: 150 } })
 
     // Node offline fallback -> local only with note
     const offlineOut: string[] = []

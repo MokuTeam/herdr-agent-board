@@ -4,12 +4,17 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import {
   addCounts,
   codexProfiles,
+  dateIn,
   emptyCounts,
   formatTokens,
+  knownZone,
+  MAX_SPEND_DAYS,
+  resolveSpendRange,
   type SpendCounts,
   type SpendPeriod,
   type SpendReport,
   type SpendSeries,
+  spanLength,
   spendBreakdown,
 } from '../../../../src/core/spend.ts'
 import { errorText, replyOf } from '../../api/client.ts'
@@ -17,14 +22,18 @@ import { useLaneFades } from '../../hooks/useLaneFades.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useSegmentThumb } from '../../hooks/useSegmentThumb.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import { stepDate } from '../../models/calendar.ts'
 import {
   cellTooltip,
+  deviceNote,
   isSpendReport,
   SPEND_VIEWS,
+  type SpendRange,
   type SpendView,
   shortDayHead,
   spendModelName,
-  weekRange,
+  spendPeriods,
+  spendRange,
 } from '../../models/spend.ts'
 import { askedInTurn, dateName, dayTitle, shiftDate } from '../../models/time.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
@@ -36,6 +45,13 @@ export interface SpendPanelProps {
   onClose(): void
 }
 
+const steps = {
+  day: ['spend.prevDay', 'spend.nextDay'],
+  week: ['spend.prevWeek', 'spend.nextWeek'],
+  month: ['time.prevMonth', 'time.nextMonth'],
+  custom: ['spend.prevRange', 'spend.nextRange'],
+} as const
+
 function localToday(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -45,33 +61,36 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
   const t = useT()
   const { data, dispatch } = useBoardContext()
   const latest = useLatest({ t })
-  const today = data?.time?.date ?? localToday()
-  const [date, setDate] = useState(today)
-  const [view, setView] = useState<SpendView>('week')
-  const [lane, setLane] = useState<string | null>(null)
   const [report, setReport] = useState<SpendReport | null>(null)
+  // Without Time, the browser learns the server's calendar from the first report.
+  const zone = report?.zone
+  const today = data?.time?.date ?? (zone && knownZone(zone) ? dateIn(Date.now(), zone) : localToday())
+  const [anchor, setAnchor] = useState<string | null>(null)
+  const date = anchor && anchor < today ? anchor : today
+  const [view, setView] = useState<SpendView>('week')
+  const [custom, setCustom] = useState<SpendRange | null>(null)
+  const [lane, setLane] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const turns = useRef(askedInTurn())
 
-  const range = view === 'day' ? { from: date, to: date, days: [date] } : weekRange(date, view === 'weeks' ? 6 : 1)
+  const requested = spendRange(view, date, today, custom)
+  const resolved = resolveSpendRange(requested.from, requested.to, today)
+  const invalid = typeof resolved === 'string' ? t(resolved, { n: MAX_SPEND_DAYS }) : null
+  const range = typeof resolved === 'string' ? requested : resolved
+  const { from, to } = range
+  const url = view === 'day' ? `/api/spend?day=${date}` : `/api/spend?from=${from}&to=${to}`
 
   const load = useCallback(
-    async (v: SpendView, d: string) => {
+    async (url: string, signal: AbortSignal) => {
       const n = turns.current.ask()
+      const current = () => !signal.aborted && turns.current.last(n)
       setLoading(true)
       setError(null)
       try {
-        const url =
-          v === 'day'
-            ? `/api/spend?day=${encodeURIComponent(d)}`
-            : (() => {
-                const r = weekRange(d, v === 'weeks' ? 6 : 1)
-                return `/api/spend?from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}`
-              })()
-        const res = await fetch(url, { cache: 'no-store' })
+        const res = await fetch(url, { cache: 'no-store', signal })
         const body = await replyOf(res)
-        if (!turns.current.last(n)) return
+        if (!current()) return
         if (res.ok && isSpendReport(body)) {
           setReport(body)
           setError(null)
@@ -85,9 +104,9 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
             errCode === 'node-master-offline' ||
             errCode.startsWith('master-relay-')
           if (relayFailed) {
-            const localRes = await fetch(`${url}&local=1`, { cache: 'no-store' })
+            const localRes = await fetch(`${url}&local=1`, { cache: 'no-store', signal })
             const localBody = await replyOf(localRes)
-            if (!turns.current.last(n)) return
+            if (!current()) return
             if (localRes.ok && isSpendReport(localBody)) {
               setReport({ ...localBody, localOnly: true })
               setError(null)
@@ -97,30 +116,32 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
           setError(errCode || String(res.status))
         }
       } catch (err) {
-        if (turns.current.last(n)) setError(errorText(err, latest.current.t))
+        if (current()) setError(errorText(err, latest.current.t))
       } finally {
-        if (turns.current.last(n)) setLoading(false)
+        if (current()) setLoading(false)
       }
     },
     [latest],
   )
 
   // Reset to today and default 7-day view each time the panel opens.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: on opening and closing only
   useEffect(() => {
     if (open) {
-      setDate(today)
       setLane(null)
     } else {
+      setAnchor(null)
       setView('week')
+      setCustom(null)
       setError(null)
     }
   }, [open])
 
   useEffect(() => {
-    if (!open) return
-    void load(view, date)
-  }, [open, view, date, load])
+    if (!open || invalid) return
+    const controller = new AbortController()
+    void load(url, controller.signal)
+    return () => controller.abort()
+  }, [open, invalid, url, load])
 
   const viewsControl = useRef<HTMLDivElement>(null)
   const viewsThumb = useRef<HTMLSpanElement>(null)
@@ -133,7 +154,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
   const laneTitle = (id: string) => cats.get(id)?.title ?? id
   const laneColor = (id: string) => cats.get(id)?.color ?? 'var(--label-3)'
 
-  const shown = report && report.from === range.from && report.to === range.to ? report : null
+  const shown = !invalid && report && report.from === from && report.to === to ? report : null
   const lanes = shown?.lanes ?? []
   const filteredLanes = lane ? lanes.filter(l => l.lane === lane) : lanes
   const filteredSessions = useMemo(() => (shown?.sessions ?? []).filter(s => !lane || s.lane === lane), [shown, lane])
@@ -144,12 +165,26 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, responses: 0 }
         : (shown?.total ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, responses: 0 })
 
-  const step = (dir: number) => setDate(d => shiftDate(d, dir * range.days.length))
-  const prev = t(view === 'day' ? 'spend.prevDay' : view === 'weeks' ? 'spend.prevWeeks' : 'spend.prevWeek')
-  const next = t(view === 'day' ? 'spend.nextDay' : view === 'weeks' ? 'spend.nextWeeks' : 'spend.nextWeek')
-  const onToday = view === 'day' ? date === today : range.days.includes(today)
-  const navTitle =
-    view === 'day' ? dayTitle(date, t.lang) : `${dateName(range.from, t.lang)} - ${dateName(range.to, t.lang)}`
+  const selectView = (v: SpendView) => {
+    if (v === 'custom') setCustom(range)
+    if (view === 'custom' && !invalid) setAnchor(to)
+    setView(v)
+  }
+  const step = (dir: number) => {
+    if (view !== 'custom') {
+      const next = stepDate(view, date, dir)
+      return setAnchor(next >= today ? null : next)
+    }
+    const delta = dir * spanLength(from, to)
+    setCustom({ from: shiftDate(from, delta), to: shiftDate(to, delta) })
+  }
+  const goToday = () => {
+    if (view === 'custom') setCustom({ from: shiftDate(today, 1 - (invalid ? 7 : spanLength(from, to))), to: today })
+    else setAnchor(null)
+  }
+  const prev = t(steps[view][0])
+  const next = t(steps[view][1])
+  const onToday = !invalid && (view === 'custom' ? to === today : from <= today && today <= to)
 
   const breakdown = useMemo(() => {
     if (!shown?.breakdown || !lane) return shown?.breakdown
@@ -162,9 +197,11 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
       shown.codexProfiles ?? codexProfiles(shown.sessions),
     )
   }, [shown, lane, filteredSessions])
-  const openPeriod = (day: string) => {
-    setDate(view === 'weeks' ? shiftDate(day, 6) : day)
-    setView(view === 'weeks' ? 'week' : 'day')
+  const openPeriod = (period: SpendRange) => {
+    setAnchor(period.to)
+    if (period.from === period.to) setView('day')
+    else if (spanLength(period.from, period.to) === 7) setView('week')
+    else setCustom(period)
   }
   const hours = shown?.hourly?.filter(h => !lane || lane === h.lane) ?? []
   const seconds = hours.reduce((n, h) => n + h.seconds, 0)
@@ -189,7 +226,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
     <Comparison
       breakdown={breakdown}
       view={view}
-      days={range.days}
+      range={range}
       onPeriod={openPeriod}
       lanes={filteredLanes.map(l => ({
         id: l.lane,
@@ -207,18 +244,10 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         {deviceRows.map(d => {
           const label = d.title || d.id
           if (d.status !== 'ok') {
-            const note =
-              d.status === 'offline'
-                ? t('spend.device.offline')
-                : d.status === 'old'
-                  ? t('spend.device.old')
-                  : d.detail
-                    ? `${t('spend.device.error')}: ${d.detail}`
-                    : t('spend.device.error')
             return (
               <li key={d.id} className="spend-device-row spend-device-down">
                 <span className="spend-device-name">{label}</span>
-                <span className="spend-device-note">{note}</span>
+                <span className="spend-device-note">{deviceNote(d, t)}</span>
               </li>
             )
           }
@@ -244,30 +273,59 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
         <div className="segmented time-views" role="tablist" aria-label={t('spend.views')} ref={viewsControl}>
           <span className="thumb" ref={viewsThumb} />
           {SPEND_VIEWS.map(v => (
-            <button type="button" key={v} role="tab" data-id={v} aria-selected={v === view} onClick={() => setView(v)}>
+            <button
+              type="button"
+              key={v}
+              role="tab"
+              data-id={v}
+              aria-selected={v === view}
+              onClick={() => selectView(v)}
+            >
               {t(`spend.view.${v}`)}
             </button>
           ))}
         </div>
 
         <div className="time-nav">
-          <h3
-            className="time-date"
-            aria-live="polite"
-            title={shown ? t('spend.zone', { zone: shown.zone }) : undefined}
-          >
-            {navTitle}
-          </h3>
+          {view === 'custom' ? (
+            <div className="spend-dates">
+              {(['from', 'to'] as const).map(field => (
+                <label key={field} className="time-field">
+                  {t(`spend.${field}`)}
+                  <input
+                    type="date"
+                    max={today}
+                    value={range[field]}
+                    aria-invalid={!!invalid}
+                    onChange={e => setCustom({ ...range, [field]: e.target.value })}
+                  />
+                </label>
+              ))}
+            </div>
+          ) : (
+            <h3
+              className="time-date"
+              aria-live="polite"
+              title={shown ? t('spend.zone', { zone: shown.zone }) : undefined}
+            >
+              {view === 'day'
+                ? dayTitle(date, t.lang)
+                : view === 'month'
+                  ? new Date(from).toLocaleDateString(t.lang, { month: 'long', year: 'numeric', timeZone: 'UTC' })
+                  : `${dateName(from, t.lang)} - ${dateName(to, t.lang)}`}
+            </h3>
+          )}
           <button
             type="button"
             className="icon-button time-step time-prev"
             title={prev}
             aria-label={prev}
+            disabled={!!invalid}
             onClick={() => step(-1)}
           >
             <ChevIcon />
           </button>
-          <button type="button" className="button time-today" disabled={onToday} onClick={() => setDate(today)}>
+          <button type="button" className="button time-today" disabled={onToday} onClick={goToday}>
             {t('spend.today')}
           </button>
           <button
@@ -275,14 +333,20 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
             className="icon-button time-step"
             title={next}
             aria-label={next}
+            disabled={!!invalid || onToday}
             onClick={() => step(1)}
           >
             <ChevIcon />
           </button>
         </div>
 
-        {!shown && loading && !error && <p className="sheet-meta time-empty">{t('spend.loading')}</p>}
-        {error && <p className="access-problem">{t('spend.loadError', { error })}</p>}
+        {invalid && (
+          <p className="access-problem" role="alert">
+            {invalid}
+          </p>
+        )}
+        {!invalid && !shown && loading && !error && <p className="sheet-meta time-empty">{t('spend.loading')}</p>}
+        {!invalid && error && <p className="access-problem">{t('spend.loadError', { error })}</p>}
         {shown?.localOnly && <p className="spend-local-note">{t('spend.localOnly')}</p>}
 
         {shown && (lanes.length > 1 || (lane !== null && lanes.length > 0)) && (
@@ -517,37 +581,40 @@ interface ComparisonRow {
 function Comparison({
   breakdown,
   view,
-  days,
+  range,
   onPeriod,
   lanes,
   onLane,
 }: {
   breakdown: NonNullable<SpendReport['breakdown']>
   view: SpendView
-  days: string[]
-  onPeriod(day: string): void
+  range: SpendRange
+  onPeriod(period: SpendRange): void
   lanes: { id: string; label: string; color: string; title: string }[]
   onLane(id: string): void
 }) {
   const t = useT()
   const [selected, setSelected] = useState<string | null>(null)
-  const dates = view === 'day' ? [] : view === 'week' ? days : days.filter((_, i) => i % 7 === 0)
-  const active = selected && dates.includes(selected) ? selected : null
-  const periods = dates.map(day => ({
-    day,
-    label:
-      view === 'weeks' ? `${dateName(day, t.lang)} - ${dateName(shiftDate(day, 6), t.lang)}` : dateName(day, t.lang),
-  }))
-  const history = view === 'weeks' ? 'byWeek' : 'byDay'
+  const { from, to } = range
+  const periods = useMemo(() => {
+    if (view === 'day') return []
+    return spendPeriods({ from, to }).map(p => ({
+      ...p,
+      label: p.from === p.to ? dateName(p.from, t.lang) : `${dateName(p.from, t.lang)} - ${dateName(p.to, t.lang)}`,
+    }))
+  }, [from, to, view, t.lang])
+  const active = periods.some(p => p.from === selected) ? selected : null
+  const weekly = periods.some(p => p.from !== p.to)
+  const history = weekly ? 'byWeek' : 'byDay'
   const table = (heading: string, rows: ComparisonRow[]) => {
     if (!rows.length) return null
     let peak = 0
     for (const { value } of rows) {
-      for (const day of dates) peak = Math.max(peak, value[history][day]?.usd ?? 0)
+      for (const { from: day } of periods) peak = Math.max(peak, value[history][day]?.usd ?? 0)
     }
     return (
       <section className="spend-section">
-        <table className="spend-table spend-comparison">
+        <table className="spend-table spend-comparison" data-dense={periods.length > 10 || undefined}>
           <thead>
             <tr>
               <th scope="col">{heading}</th>
@@ -559,7 +626,7 @@ function Comparison({
               </th>
               {periods.length > 0 && (
                 <th className="num spend-history" scope="col" title={t('spend.history')}>
-                  {active ? shortDayHead(active, t.lang) : t(view === 'weeks' ? 'spend.weeks' : 'spend.days')}
+                  {active ? shortDayHead(active, t.lang) : t(weekly ? 'spend.weeks' : 'spend.days')}
                 </th>
               )}
             </tr>
@@ -601,7 +668,8 @@ function Comparison({
                   {periods.length > 0 && (
                     <td>
                       <div className="spend-spark">
-                        {periods.map(({ day, label }) => {
+                        {periods.map(period => {
+                          const { from: day, label } = period
                           const point = values[day]
                           const detail = point
                             ? `${money(point, t)} · ${t('spend.tokens')} ${point.tokens.toLocaleString(t.lang)}`
@@ -615,7 +683,7 @@ function Comparison({
                               onPointerLeave={() => setSelected(null)}
                               onFocus={() => setSelected(day)}
                               onBlur={() => setSelected(null)}
-                              onClick={() => onPeriod(day)}
+                              onClick={() => onPeriod(period)}
                               aria-label={`${label} · ${detail}`}
                             >
                               <span

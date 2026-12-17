@@ -142,7 +142,42 @@ export interface SpendParser {
   account?(): string
 }
 
-export const MAX_SPEND_DAYS = 42
+export const MAX_SPEND_DAYS = 92
+
+// Each outer caller needs time to receive the report after the inner wait expires.
+export const SPEND_SHORT_MS = { node: 15_000, relay: 30_000, cli: 35_000 } as const
+export const SPEND_LONG_MS = { node: 45_000, relay: 60_000, cli: 65_000 } as const
+
+/** Leave room for the master's longer node wait when only the master knows the end date. */
+export function longSpendQuery(params: URLSearchParams): boolean {
+  const from = params.get('from')
+  const to = params.get('to')
+  return params.has('month') || (from !== null && (to === null || spanLength(from, to) > 7))
+}
+
+/** Validate and cap the inclusive range in the calendar of the machine collecting the report. */
+export function resolveSpendRange(
+  from: string,
+  to: string,
+  today: string,
+): { from: string; to: string } | 'spend.err.dates' | 'spend.err.order' | 'spend.err.future' | 'spend.err.range' {
+  if (!isDate(from) || !isDate(to)) return 'spend.err.dates'
+  if (from > today) return 'spend.err.future'
+  if (from > to) return 'spend.err.order'
+  const end = to > today ? today : to
+  if (spanLength(from, end) > MAX_SPEND_DAYS) return 'spend.err.range'
+  return { from, to: end }
+}
+
+/** Calendar month in the report's time zone, through today for the current month. */
+export function spendMonth(month: string, today: string): { from: string; to: string } | null {
+  const from = `${month}-01`
+  if (!isDate(from)) return null
+  if (month === today.slice(0, 7)) return { from, to: today }
+  const last = new Date(`${from}T12:00:00Z`)
+  last.setUTCMonth(last.getUTCMonth() + 1, 0)
+  return { from, to: last.toISOString().slice(0, 10) }
+}
 
 type Rec = Record<string, unknown>
 const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)
