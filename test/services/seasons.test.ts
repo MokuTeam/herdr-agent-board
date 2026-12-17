@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { isWeather, WEATHER_MS } from '../../src/core/seasons.ts'
 import { dispatch } from '../../src/server/http.ts'
 import { seasonsRoute } from '../../src/server/routes/seasons.ts'
-import { currentWeather, seasonService } from '../../src/services/seasons.ts'
+import { currentWeather, SNOW_WET_BULB_MAX, seasonService } from '../../src/services/seasons.ts'
 
 const dry = { weather_code: 0, temperature_2m: 3.2, precipitation: 0, snowfall: 0, is_day: 1, interval: 900 }
 const weather = { op: 'weather', point: { lat: 52.52027, lon: 13.40703 } }
@@ -75,7 +75,8 @@ describe('season providers (#1223)', () => {
     expect(await first).toEqual({ weather: { sky: 'clear', temperature: 3.2, intensity: 0, day: true } })
     expect(sent[0]?.origin).toBe('https://api.open-meteo.com')
     const fields = sent[0]?.searchParams.get('current')?.split(',')
-    for (const name of ['snow_depth', 'wind_speed_10m', 'wind_direction_10m']) expect(fields).toContain(name)
+    for (const name of ['snow_depth', 'wind_speed_10m', 'wind_direction_10m', 'wet_bulb_temperature_2m'])
+      expect(fields).toContain(name)
     expect(sent[0]?.searchParams.get('longitude')).toBe('13.41')
     expect(sent[0]?.searchParams.get('latitude')).toBe('52.52')
     expect(sent[0]?.href).not.toContain('peer')
@@ -164,6 +165,60 @@ describe('season providers (#1223)', () => {
       { is_day: '1' },
     ])
       expect(() => sky(bad)).toThrow()
+  })
+
+  test('rain and drizzle are snow when the wet-bulb temperature is low, everything else keeps its meaning (#1325)', () => {
+    const read = (values: object) => currentWeather({ current: { ...dry, ...values } })
+    const cold = SNOW_WET_BULB_MAX
+    const warm = SNOW_WET_BULB_MAX + 0.1
+    // The model says rain at +1.4 °C and its wet-bulb temperature is below freezing: the flakes are snow.
+    const wet = { weather_code: 61, temperature_2m: 1.4, precipitation: 0.03, snowfall: 0 }
+    expect(read(wet).sky).toBe('rain')
+    const snowing = read({ ...wet, wet_bulb_temperature_2m: -0.5 })
+    expect(snowing).toMatchObject({ sky: 'snow', temperature: 1.4, day: true })
+    expect(snowing.intensity).toBeGreaterThan(0)
+    expect(isWeather(snowing)).toBe(true)
+    // Only the sky and its strength change. Air temperature and the depth on the ground stay as the provider gave them.
+    expect(snowing.snowDepthCm).toBeUndefined()
+    expect(read({ ...wet, wet_bulb_temperature_2m: -0.5, snow_depth: 0 }).snowDepthCm).toBe(0)
+    expect(read({ ...wet, wet_bulb_temperature_2m: -0.5, snow_depth: 0.04 }).snowDepthCm).toBe(4)
+    // Above the limit rain stays rain, +1 °C included: there the METAR reports at 51 airports say rain far more often.
+    expect(read({ ...wet, wet_bulb_temperature_2m: 1 }).sky).toBe('rain')
+    for (const code of [51, 53, 55, 61, 63, 65, 80, 81, 82]) {
+      expect(read({ weather_code: code, wet_bulb_temperature_2m: cold }).sky).toBe('snow')
+      expect(read({ weather_code: code, wet_bulb_temperature_2m: -4 }).sky).toBe('snow')
+      expect(read({ weather_code: code, wet_bulb_temperature_2m: warm }).sky).toBe('rain')
+    }
+    // Freezing rain and thunderstorms keep their meaning at any wet-bulb temperature.
+    for (const code of [56, 57, 66, 67])
+      expect(read({ weather_code: code, wet_bulb_temperature_2m: -4 }).sky).toBe('rain')
+    for (const code of [95, 96, 99]) expect(read({ weather_code: code, wet_bulb_temperature_2m: -4 }).sky).toBe('storm')
+    // Something has to fall: a dry or cloudy sky stays dry, and a measured amount under a quiet code counts as falling.
+    for (const code of [0, 2, 3, 45])
+      expect(read({ weather_code: code, wet_bulb_temperature_2m: -4 }).intensity).toBe(0)
+    expect(read({ weather_code: 3, precipitation: 0.2, wet_bulb_temperature_2m: -1 }).sky).toBe('snow')
+    expect(read({ weather_code: 3, precipitation: 0.2, wet_bulb_temperature_2m: 1 }).sky).toBe('rain')
+    // A field that is missing or unusable leaves the sky as it was.
+    for (const bad of [undefined, null, '0', Number.NaN, Number.NEGATIVE_INFINITY])
+      expect(read({ ...wet, wet_bulb_temperature_2m: bad })).toEqual(read(wet))
+    // Warm air, and snow the provider already reports, come out as before for every code.
+    for (let code = 0; code <= 99; code++) {
+      expect(read({ weather_code: code, wet_bulb_temperature_2m: 12 })).toEqual(read({ weather_code: code }))
+      if ((code >= 71 && code <= 77) || code === 85 || code === 86)
+        expect(read({ weather_code: code, wet_bulb_temperature_2m: -3 })).toEqual(read({ weather_code: code }))
+    }
+  })
+
+  test('snow made by the wet-bulb rule is as strong as snow the provider reports with the same precipitation (#1325)', () => {
+    const read = (values: object) => currentWeather({ current: { ...dry, wet_bulb_temperature_2m: -1, ...values } })
+    // snowfall is 0 when the model only rounds the snow into its precipitation sum.
+    for (const precipitation of [0, 0.03, 0.4, 2]) {
+      const rule = read({ weather_code: 63, precipitation, snowfall: 0 })
+      const own = read({ weather_code: 73, precipitation, snowfall: 0 })
+      expect(rule.sky).toBe('snow')
+      expect(rule.intensity).toBe(own.intensity)
+      expect(rule.intensity).toBeGreaterThan(0)
+    }
   })
 
   test('only nationwide public holidays, for the requested country and year, are marked as days off', async () => {
