@@ -43,16 +43,13 @@ type Board = Pick<ReturnType<typeof useBoardContext>, 'data' | 'dispatch'> & { o
 function show({ data, open, dispatch }: Board, key: string): string | null {
   const step = revealStep(key, data?.items ?? [], open)
   if (!step) return null
-  if (step.openSheet) {
-    dispatch({ type: 'open', key })
-    return key
-  }
-  scrollToCard(key)
-  return null
+  if (step.openSheet) dispatch({ type: 'open', key })
+  return !scrollToCard(key) && step.openSheet ? key : null
 }
 
-function scrollToCard(key: string) {
-  document
-    .querySelector(`.card[data-key="${CSS.escape(key)}"]`)
-    ?.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' })
+function scrollToCard(key: string): boolean {
+  const card = document.querySelector(`.card[data-key="${CSS.escape(key)}"]`)
+  if (!card) return false
+  card.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' })
+  return true
 }

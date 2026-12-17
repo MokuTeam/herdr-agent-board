@@ -74,10 +74,13 @@ beforeAll(async () => {
     removeEventListener() {},
   })
   win.matchMedia = matchMedia as never
-  if (!globalThis.CSS?.escape)
+  if (!globalThis.CSS?.escape) {
     g.CSS = { escape: (text: string) => text }
-    // jsdom lays nothing out.
-  ;(win.HTMLElement as typeof HTMLElement).prototype.scrollIntoView = () => {}
+  }
+  // jsdom has no layout. Record whether a notification scrolled before the sheet committed.
+  ;(win.HTMLElement as typeof HTMLElement).prototype.scrollIntoView = function (this: HTMLElement) {
+    this.dataset.scrolled = this.classList.contains('selected') ? 'after' : 'before'
+  }
   const own: Record<string, unknown> = {
     addEventListener: win.addEventListener.bind(win),
     removeEventListener: win.removeEventListener.bind(win),
@@ -290,6 +293,60 @@ describe('the board', () => {
     }
   })
 
+  test('40 cards fade in on load and after filtering, but skip the fade when expanding Idle', async () => {
+    const { boardUi } = await import('../../web/src/state/board-ui.ts')
+    const { useBoardContext } = await import('../../web/src/state/BoardProvider.tsx')
+    function Page() {
+      const parent = useBoardContext()
+      const [ui, dispatch] = useReducer(boardUi, parent.ui)
+      return (
+        <BoardContext.Provider value={{ ...parent, ui, dispatch }}>
+          <button
+            type="button"
+            id="filter"
+            onClick={() => dispatch({ type: 'query', text: ui.query ? '' : 'missing' })}
+          >
+            Filter
+          </button>
+          <Board />
+        </BoardContext.Provider>
+      )
+    }
+    const data = off()
+    data.items = Array.from({ length: 40 }, (_, i) => item({ key: `idle-${i}`, column: 'idle' }))
+    const raf = g.requestAnimationFrame
+    const frames: FrameRequestCallback[] = []
+    g.requestAnimationFrame = (cb: FrameRequestCallback) => frames.push(cb)
+    Object.defineProperty(spring.reducedMotion, 'matches', { configurable: true, value: false })
+    try {
+      const page = await mount(<Page />, data)
+      let clock = 100
+      const fading = () => {
+        for (let i = 0; i < 2; i++) {
+          clock += 16
+          for (const frame of frames.splice(0)) frame(clock)
+        }
+        const cards = page.all('.card')
+        expect(cards).toHaveLength(40)
+        return cards.filter(el => Number(el.style.opacity) > 0 && Number(el.style.opacity) < 1).length
+      }
+      expect(fading()).toBe(40)
+      await page.click('[data-cat="other"] .col-label .idle-toggle')
+      expect(page.all('.card')).toHaveLength(0)
+      await page.click('.idle-count')
+      expect(fading()).toBe(0)
+      await page.click('#filter')
+      expect(page.all('.card')).toHaveLength(0)
+      await page.click('#filter')
+      expect(fading()).toBe(40)
+      await act(async () => page.root.unmount())
+    } finally {
+      spring.stopAllSprings()
+      g.requestAnimationFrame = raf
+      Object.defineProperty(spring.reducedMotion, 'matches', { configurable: true, get: () => true })
+    }
+  })
+
   test('toggle Idle from its head, a phone label and a band count, then reveal a hidden card', async () => {
     const { initialUi, boardUi } = await import('../../web/src/state/board-ui.ts')
     const { storage } = await import('../../web/src/state/storage.ts')
@@ -343,6 +400,7 @@ describe('the board', () => {
     const notified = await mount(<Page notify />, on())
     expect(notified.one(head).getAttribute('aria-expanded')).toBe('false')
     expect(notified.one(card).classList.contains('selected')).toBe(true)
+    expect(notified.one(card).dataset.scrolled).toBe('after')
     expect(notified.one('[data-sub="web"] .sub-head').title).toContain('Close the session panel')
     expect(dom.window.localStorage.getItem('board.subFolds')).toBe('["acme/web"]')
     await act(async () => notified.root.unmount())
@@ -352,6 +410,9 @@ describe('the board', () => {
     await plain.click(head)
     expect(plain.all(card)).toHaveLength(1)
     await act(async () => plain.root.unmount())
+    const visible = await mount(<Page notify />, off())
+    expect(visible.one(card).dataset.scrolled).toBe('before')
+    await act(async () => visible.root.unmount())
   })
 
   test('off: no groups, the cards in their columns as before', async () => {

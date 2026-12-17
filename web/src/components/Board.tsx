@@ -3,7 +3,7 @@
 // column (useCardDrag); a click opens it, its buttons act on the session. Pointing at a card marks
 // the sessions it works with. A card back from the archive comes out of the Archive button.
 // While sub-lanes are on (#1251), their folds are this browser's (models/sub-lanes.ts).
-import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Item } from '../../../src/core/types.ts'
 import { type Archive, flyFromArchive } from '../hooks/useArchive.ts'
 import { useBoardView } from '../hooks/useBoardView.ts'
@@ -73,6 +73,12 @@ export function Board({
   const folds = useSubFolds(data?.subLanes === true)
   usePersisted('board.idleCollapsed', ui.idleCollapsed ? '1' : '0')
   const idle = { collapsed: ui.idleCollapsed, onToggle: () => dispatch({ type: 'toggleIdle' }) }
+  // Both the toolbar and the stacked labels can expand Idle. Only limit fades on that commit.
+  const wasCollapsed = useRef(ui.idleCollapsed)
+  const expandingIdle = wasCollapsed.current && !ui.idleCollapsed
+  useLayoutEffect(() => {
+    wasCollapsed.current = ui.idleCollapsed
+  }, [ui.idleCollapsed])
   const itemOf = (key: string): Item | undefined => data?.items.find(i => i.key === key)
   // The card whose sessions are marked; a card no longer on show marks none.
   const [relatedTo, setRelatedTo] = useState<string | null>(null)
@@ -93,6 +99,7 @@ export function Board({
       dispatch({ type: 'flewBack', key })
       return true
     },
+    expandingIdle ? 30 : undefined,
   )
   const drag = useCardDrag({
     canEdit: () => canEdit,
