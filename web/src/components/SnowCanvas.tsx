@@ -861,8 +861,7 @@ export function SnowCanvas({
     let banded = false
 
     // Scale the actual count, including on a small screen that never reaches MAX_FLAKES.
-    const count = (w: number, h: number) =>
-      snowCount(w, h, lightRef.current, intensityRef.current, softwareDesktop())
+    const count = (w: number, h: number) => snowCount(w, h, lightRef.current, intensityRef.current, softwareDesktop())
     const world = createSnowWorld(width, height, {
       prefill: !reducedMotion,
       maxFlakes: count(width, height),
