@@ -4,6 +4,11 @@ import { expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { memoryBlobs } from '../../hub/src/blobs.ts'
+import type { KeyPair } from '../../src/client/index.ts'
+import { boxBytes, sign } from '../../src/core/team.ts'
+import { generateBoxKey } from '../../src/core/team-box.ts'
+import { keys, startHarness } from '../../test/hub/harness.ts'
 import { createPlugin, showChange, shownOf } from '../src/index.ts'
 
 function fake(initial: Record<string, unknown>) {
@@ -270,14 +275,223 @@ test('team panel uses tabs switcher grouped by Team/Channels/People, folded head
       'Connected',
     ])
 
-    // Chat composer keeps owner-react and omits reactions (no restriction = any emoji).
+    // Chat composer opts into raw uploads, keeps owner-react, and omits reactions (no restriction = any emoji).
     const chatPanel = [...published.entries()].find(([id]) => id.startsWith('chat-'))?.[1] as {
       chat?: { composer?: Record<string, unknown> }
     }
+    expect(chatPanel?.chat?.composer?.files).toBe('upload')
     expect(chatPanel?.chat?.composer?.react).toBe('owner-react')
     expect(chatPanel?.chat?.composer).not.toHaveProperty('reactions')
   } finally {
     await handle?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('owner-send handles upload refs (>700 KiB), idempotency, base64 fallback, and upload errors', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mb-upload-route-'))
+  const h = await startHarness({
+    blobs: memoryBlobs(),
+    maxFileBytes: 2 * 1024 * 1024,
+    quotaBytes: 8 * 1024 * 1024,
+  })
+  const [benKey] = (await keys(1)) as [KeyPair]
+  const benBox = await generateBoxKey()
+  const benBoxSig = await sign(benKey.pkcs8, boxBytes({ peer: benKey.pub, box: benBox.pub }))
+  const ben = await h.join(benKey, 'Ben', undefined, ['threads', 'channels', 'replies', 'reactions', 'files'], {
+    box: { key: benBox.pub, sig: benBoxSig },
+  })
+  const secrets = new Map<string, string>()
+  const values: Record<string, unknown> = { connected: true, conversation: 'team/general', viewing: 'team/general' }
+  const committed: Record<string, unknown>[] = []
+  const localDef = createPlugin({} as never) as import('@piplane/engine').PluginDefinition
+  const ownerSend = localDef.routes?.find(r => r.name === 'owner-send')
+  if (!ownerSend) throw new Error('no owner-send route')
+  const handle = await localDef.service?.start({
+    dataDir: async () => dir,
+    secrets: {
+      get: async (k: string) => secrets.get(k),
+      set: async (k: string, v: string) => void secrets.set(k, v),
+      delete: async (k: string) => void secrets.delete(k),
+    },
+    sessions: async () => [{ address: 's@m', title: 't' }],
+    settings: async () => values,
+    channel: {
+      submit: async () => {},
+      commit: async (
+        _addr: string,
+        fn: (tx: { doc: (name: string) => Promise<Record<string, unknown>> }) => Promise<void>,
+      ) => {
+        const doc: Record<string, unknown> = {}
+        await fn({ doc: async () => doc })
+        committed.push(doc)
+      },
+    },
+  } as never)
+
+  const makeContext = (
+    uploads?: {
+      read: (id: string) => Promise<{ id: string; name: string; mimeType: string; size: number; data: Uint8Array }>
+    },
+    secretMap: Record<string, string> = {},
+  ) =>
+    ({
+      caller: 'owner',
+      setting: async (k: string) => values[k],
+      setSetting: async (k: string, v: unknown) => {
+        values[k] = v
+      },
+      session: { info: async () => ({ address: 's@m', title: 't' }) },
+      ui: { panel: async () => {}, tab: async () => {}, status: async () => {}, badge: async () => {} },
+      secret: async (k: string) => secretMap[k],
+      requestId: 'r',
+      ...(uploads && { uploads }),
+    }) as never
+
+  try {
+    // Validation errors before join.
+    await expect(
+      ownerSend.handle(
+        {
+          text: '',
+          file: { name: 'a.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') },
+          upload: { id: 'u1', name: 'a.txt', mime: 'text/plain', size: 2 },
+          operationId: 'op-both',
+        },
+        makeContext(),
+      ),
+    ).rejects.toThrow('Send either a file or an upload, not both.')
+
+    await expect(
+      ownerSend.handle({ text: '', upload: { id: '   ', name: 'a.txt' }, operationId: 'op-bad' }, makeContext()),
+    ).rejects.toThrow('Choose a valid file.')
+
+    // Older core without context.uploads: upload returns not_sent; base64 file still reaches TeamService.
+    const noUploads = await ownerSend.handle(
+      { text: '', upload: { id: 'u1', name: 'a.png', mime: 'image/png', size: 10 }, operationId: 'op-old' },
+      makeContext(),
+    )
+    expect(noUploads).toEqual({ outcome: 'not_sent', text: 'File uploads require a newer piplane core.' })
+
+    const base64BeforeJoin = await ownerSend.handle(
+      {
+        text: '',
+        file: { name: 'a.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') },
+        operationId: 'op-b64-retry',
+      },
+      makeContext(),
+    )
+    expect(base64BeforeJoin).toMatchObject({ outcome: 'not_sent' })
+
+    // Missing/unreadable upload and empty upload refuse cleanly so client clears pendingOperation.
+    const missing = await ownerSend.handle(
+      { text: '', upload: { id: 'gone', name: 'a.png', mime: 'image/png', size: 10 }, operationId: 'op-miss' },
+      makeContext({
+        read: async () => {
+          throw new Error('Unknown upload')
+        },
+      }),
+    )
+    expect(missing).toEqual({ outcome: 'refused', text: 'The uploaded file could not be read.' })
+
+    const empty = await ownerSend.handle(
+      { text: '', upload: { id: 'empty', name: 'a.png', mime: 'image/png', size: 0 }, operationId: 'op-empty' },
+      makeContext({
+        read: async () => ({ id: 'empty', name: 'a.png', mimeType: 'image/png', size: 0, data: new Uint8Array() }),
+      }),
+    )
+    expect(empty).toEqual({ outcome: 'refused', text: 'Choose a non-empty file.' })
+
+    // Join the person member to the real hub and send a >700 KiB PNG via upload ref.
+    const hub = h.url.replace(/\/v1$/, '')
+    const invite = h.invite()
+    values.hub = hub
+    values.personName = 'Nikita'
+    const joinAction = localDef.ui?.actions?.find(a => a.id === 'join')
+    if (!joinAction) throw new Error('no join action')
+    await joinAction.execute({ role: 'person' }, makeContext(undefined, { personInvite: invite }))
+    await new Promise(r => setTimeout(r, 100))
+
+    // Construct a 1.1 MiB PNG (>700 KiB old base64 limit, <2 MiB test hub cap).
+    const bigPng = new Uint8Array(1_100_000)
+    bigPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    let reads = 0
+    const uploadCtx = makeContext({
+      read: async (id: string) => {
+        reads += 1
+        expect(id).toBe('up-big-1')
+        return { id, name: 'photo.png', mimeType: 'image/png', size: bigPng.byteLength, data: bigPng }
+      },
+    })
+    const sent = await ownerSend.handle(
+      {
+        text: 'look',
+        upload: { id: 'up-big-1', name: 'photo.png', mime: 'image/png', size: bigPng.byteLength },
+        operationId: 'op-big',
+      },
+      uploadCtx,
+    )
+    expect(sent).toEqual({ outcome: 'sent', text: '' })
+    expect(reads).toBe(1)
+
+    // Repeat same operationId: returns cached outcome without calling context.uploads.read again.
+    const retry = await ownerSend.handle(
+      {
+        text: 'look',
+        upload: { id: 'up-big-1', name: 'photo.png', mime: 'image/png', size: bigPng.byteLength },
+        operationId: 'op-big',
+      },
+      makeContext({
+        read: async () => {
+          throw new Error('must not re-read on idempotent retry')
+        },
+      }),
+    )
+    expect(retry).toEqual({ outcome: 'sent', text: '' })
+
+    // Committed chat snapshot carries the cached media reference and plugin.media.get serves it.
+    const latest = committed.at(-1) as { rows?: { media?: { id?: string; kind?: string; size?: number }[] }[] }
+    const media = latest?.rows?.at(-1)?.media?.[0]
+    expect(media).toMatchObject({ kind: 'image', size: bigPng.byteLength })
+    expect(typeof media?.id).toBe('string')
+    const served = await localDef.media?.get(media?.id as string, { address: 's@m' })
+    expect(served?.mimeType).toBe('image/png')
+
+    // Upload larger than the hub's maxFileBytes (2 MiB here) is refused cleanly.
+    const tooBig = new Uint8Array(2 * 1024 * 1024 + 1024)
+    const refusedBig = await ownerSend.handle(
+      {
+        text: '',
+        upload: { id: 'up-huge', name: 'huge.bin', mime: 'application/octet-stream', size: tooBig.byteLength },
+        operationId: 'op-huge',
+      },
+      makeContext({
+        read: async (id: string) => ({
+          id,
+          name: 'huge.bin',
+          mimeType: 'application/octet-stream',
+          size: tooBig.byteLength,
+          data: tooBig,
+        }),
+      }),
+    )
+    expect(refusedBig).toEqual({ outcome: 'refused', text: 'the file is larger than the hub takes' })
+
+    // Previous base64 op that got not_sent before join was NOT cached, so retrying with same opId now succeeds.
+    const retryAfterJoin = await ownerSend.handle(
+      {
+        text: '',
+        file: { name: 'a.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') },
+        operationId: 'op-b64-retry',
+      },
+      makeContext(),
+    )
+    expect(retryAfterJoin).toEqual({ outcome: 'sent', text: '' })
+    void ben
+  } finally {
+    await handle?.stop()
+    h.stop()
+    await new Promise(r => setTimeout(r, 30))
     await rm(dir, { recursive: true, force: true })
   }
 })

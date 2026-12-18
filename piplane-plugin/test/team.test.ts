@@ -212,7 +212,9 @@ describe('the plugin against the real hub', () => {
     expect(await w.team.react('person', `${TEAM}/${GENERAL}`, 1, '🎉')).toMatchObject({ ok: true })
     const r = msgOf((await w.ben.take('deliver')).env) as Message
     expect(r.body.react).toMatchObject({ emoji: '🎉', op: 'add' })
-    expect(w.team.chat(`${TEAM}/${GENERAL}`).rows[0]?.reactions).toEqual([{ emoji: '🎉', count: 1, own: true }])
+    expect(w.team.chat(`${TEAM}/${GENERAL}`).rows[0]?.reactions).toEqual([
+      { emoji: '🎉', count: 1, own: true, by: ['You'] },
+    ])
 
     w.team.stop()
     const again = new TeamService(hostOf(w))
@@ -429,7 +431,7 @@ describe('the plugin against the real hub', () => {
 
     expect(await w.team.react('person', key, 1, '🎉')).toEqual({ ok: true, text: 'reacted 🎉' })
     expect(msgOf((await w.ben.take('deliver')).env).body.react).toMatchObject({ emoji: '🎉', op: 'add' })
-    expect(w.team.chat(key).rows[0]?.reactions).toEqual([{ emoji: '🎉', count: 1, own: true }])
+    expect(w.team.chat(key).rows[0]?.reactions).toEqual([{ emoji: '🎉', count: 1, own: true, by: ['You'] }])
 
     // Reacting with the same emoji toggles it off and sends op: 'remove'.
     expect(await w.team.react('person', key, 1, '🎉')).toEqual({ ok: true, text: 'reaction removed' })
@@ -456,5 +458,60 @@ describe('the plugin against the real hub', () => {
     expect(teamChat.conversation.length).toBeLessThanOrEqual(128)
     expect(dmChat.conversation.length).toBeGreaterThanOrEqual(1)
     expect(dmChat.conversation.length).toBeLessThanOrEqual(128)
+  })
+
+  test('reactions.by lists You first, resolves teammate and agent names, caps at 50 and trims to 80 chars', async () => {
+    const w = await setup()
+    const key = `${TEAM}/${GENERAL}`
+    await benPosts(w, 'who reacted?')
+    await until(() => w.team.rows(key).length === 1)
+
+    // Live reactions from agents and person on the same emoji; plus Ben via saved state below.
+    expect(await w.team.react('agents', key, 1, '🔥')).toMatchObject({ ok: true })
+    expect(await w.team.react('person', key, 1, '🔥')).toMatchObject({ ok: true })
+    const liveReacts = w.team.chat(key).rows[0]?.reactions
+    expect(liveReacts).toEqual([{ emoji: '🔥', count: 2, own: true, by: ['You', 'Nicholas agents'] }])
+
+    const saved = structuredClone(w.saved.value)
+    if (!saved) throw new Error('expected saved state')
+    const conv = saved.convs[key]
+    if (!conv?.rows[0]) throw new Error('expected row')
+    const longName = `  ${'A'.repeat(79)}\u{1F600}extra  `
+    const extraPeers = Array.from({ length: 55 }, (_, i) => `peer-${String(i).padStart(2, '0')}`)
+    saved.roster.push({ peer: extraPeers[0] as string, name: longName, online: false, last_seen: null })
+    for (const p of extraPeers.slice(1)) {
+      saved.roster.push({ peer: p, name: `User ${p}`, online: false, last_seen: null })
+    }
+    const personPub = saved.members.person?.pub as string
+    const agentsPub = saved.members.agents?.pub as string
+    conv.rows[0].reactions = {
+      '🔥': [w.benKey.pub, agentsPub, personPub],
+      '👏': [...extraPeers, personPub],
+    }
+
+    const loaded = new TeamService({ ...hostOf(w), load: async () => saved, save: async () => {} })
+    await loaded.start()
+    try {
+      const reactions = loaded.chat(key).rows[0]?.reactions
+      expect(reactions?.[0]).toEqual({
+        emoji: '🔥',
+        count: 3,
+        own: true,
+        by: ['You', 'Ben', 'Nicholas agents'],
+      })
+      expect(reactions?.[1]?.emoji).toBe('👏')
+      expect(reactions?.[1]?.count).toBe(56)
+      expect(reactions?.[1]?.own).toBe(true)
+      expect(reactions?.[1]?.by?.length).toBe(50)
+      expect(reactions?.[1]?.by?.[0]).toBe('You')
+      // Surrogate pair at UTF-16 index 79..80 is not split: truncated to 79 chars.
+      expect(reactions?.[1]?.by?.[1]).toBe('A'.repeat(79))
+      for (const name of reactions?.[1]?.by ?? []) {
+        expect(name.length).toBeGreaterThanOrEqual(1)
+        expect(name.length).toBeLessThanOrEqual(80)
+      }
+    } finally {
+      loaded.stop()
+    }
   })
 })

@@ -166,7 +166,7 @@ describe('the plugin and a real MokuBoard', () => {
     const reacted = await w.board.react(benPair, line?.id as string, '👍', 'add')
     expect(reacted.ok).toBe(true)
     await until(() => Object.keys(w.team.rows(pair.conversation)[1]?.reactions ?? {}).length === 1, 'the reaction')
-    expect(w.team.chat(pair.conversation).rows[1]?.reactions).toEqual([{ emoji: '👍', count: 1 }])
+    expect(w.team.chat(pair.conversation).rows[1]?.reactions).toEqual([{ emoji: '👍', count: 1, by: ['Ben'] }])
   })
 
   test("a topic Ben starts reaches the plugin with its title, and the person's answer lands in it", async () => {

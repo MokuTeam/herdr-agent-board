@@ -227,6 +227,7 @@ export const createPlugin: PluginFactory = () => {
           composer: {
             send: 'owner-send',
             react: 'owner-react',
+            files: 'upload',
             label: 'Write as yourself',
             placeholder: status?.person.joined ? `Message as ${status.person.name}` : 'Join the hub first',
             unavailable: 'MokuBoard Team is not connected. Try again.',
@@ -513,27 +514,60 @@ export const createPlugin: PluginFactory = () => {
           if (!team) return { outcome: 'not_sent', text: 'MokuBoard Team is starting. Try again.' }
           const args = (input ?? {}) as Record<string, unknown>
           const text = typeof args.text === 'string' ? args.text : ''
-          let file: OutFile | undefined
-          if (args.file !== undefined) {
-            const f = args.file as { name?: unknown; data?: unknown }
-            if (typeof f.name !== 'string' || typeof f.data !== 'string' || !f.name.trim())
+          if (args.file !== undefined && args.upload !== undefined)
+            throw new ValidationError('Send either a file or an upload, not both.')
+          let uploadId: string | undefined
+          let uploadFallbackName = ''
+          let inlineFile: OutFile | undefined
+          if (args.upload !== undefined) {
+            const u = args.upload as { id?: unknown; name?: unknown } | null
+            if (!u || typeof u !== 'object' || typeof u.id !== 'string' || !u.id.trim())
+              throw new ValidationError('Choose a valid file.')
+            uploadId = u.id.trim()
+            if (typeof u.name === 'string') uploadFallbackName = u.name.trim()
+          } else if (args.file !== undefined) {
+            const f = args.file as { name?: unknown; data?: unknown } | null
+            if (
+              !f ||
+              typeof f !== 'object' ||
+              typeof f.name !== 'string' ||
+              typeof f.data !== 'string' ||
+              !f.name.trim()
+            )
               throw new ValidationError('Choose a valid file.')
             const bytes = Buffer.from(f.data, 'base64')
             if (!bytes.length || bytes.toString('base64') !== f.data)
               return { outcome: 'not_sent', text: 'The attachment could not be read.' }
-            file = { name: f.name, bytes: new Uint8Array(bytes) }
+            inlineFile = { name: f.name, bytes: new Uint8Array(bytes) }
           }
           const replyTo = typeof args.replyTo === 'number' ? args.replyTo : undefined
           const op = typeof args.operationId === 'string' ? args.operationId : ''
           const { address, conversation: bound } = await sessionOf(context)
           const conversation = shownOf(bound, await context.setting(viewingSetting.key), key => team.known(key))
-          const prior = composerOutcomes.get(`${address}:${op}`)
+          const prior = op ? composerOutcomes.get(`${address}:${op}`) : undefined
           if (prior) return prior
+          let file: OutFile | undefined = inlineFile
+          if (uploadId !== undefined) {
+            const uploads = (context as { uploads?: { read(id: string): Promise<{ name: string; data: Uint8Array }> } })
+              .uploads
+            if (!uploads) return { outcome: 'not_sent', text: 'File uploads require a newer piplane core.' }
+            let uploaded: { name: string; data: Uint8Array }
+            try {
+              uploaded = await uploads.read(uploadId)
+            } catch {
+              return { outcome: 'refused', text: 'The uploaded file could not be read.' }
+            }
+            if (!uploaded.data.byteLength) return { outcome: 'refused', text: 'Choose a non-empty file.' }
+            file = {
+              name: uploaded.name.trim() || uploadFallbackName || 'file',
+              bytes: uploaded.data,
+            }
+          }
           const res = await team.sendAsPerson(conversation, text, replyTo, file)
           const outcome = res.ok
             ? { outcome: 'sent', text: '' }
             : { outcome: res.error.includes('not joined') ? 'not_sent' : 'refused', text: res.error }
-          if (op) composerOutcomes.set(`${address}:${op}`, outcome)
+          if (op && outcome.outcome !== 'not_sent') composerOutcomes.set(`${address}:${op}`, outcome)
           if (composerOutcomes.size > 500) composerOutcomes.delete(composerOutcomes.keys().next().value as string)
           return outcome
         },

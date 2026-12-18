@@ -84,7 +84,7 @@ export interface ChatRowOut {
   text: string
   media?: ChatMediaOut[]
   reply?: { id?: string; author?: string; text: string }
-  reactions?: { emoji: string; count: number; own?: boolean }[]
+  reactions?: { emoji: string; count: number; own?: boolean; by?: string[] }[]
   note?: string
 }
 
@@ -1291,7 +1291,20 @@ export class TeamService {
         const reply = r.replyTo ? byWire.get(r.replyTo) : undefined
         const reactions = Object.entries(r.reactions ?? {})
           .filter(([, who]) => who.length)
-          .map(([emoji, who]) => ({ emoji, count: who.length, ...(person && who.includes(person) && { own: true }) }))
+          .map(([emoji, who]) => {
+            const own = Boolean(person && who.includes(person))
+            const ordered = own && person ? [person, ...who.filter(p => p !== person)] : who
+            const by = ordered
+              .slice(0, 50)
+              .map(pub => reactorName(pub === person ? 'You' : this.nameOf(pub)))
+              .filter(Boolean)
+            return {
+              emoji,
+              count: who.length,
+              ...(own && { own: true }),
+              ...(by.length && { by }),
+            }
+          })
         return {
           id: `m${r.n}`,
           kind: 'message' as const,
@@ -1400,6 +1413,13 @@ export function mentions(text: string, name: string): boolean {
 function oneLine(s: string, max: number): string {
   const t = s.replace(/\s+/g, ' ').trim()
   return t.length > max ? `${t.slice(0, max - 1)}…` : t
+}
+
+function reactorName(raw: string): string {
+  const s = raw.replace(/\s+/g, ' ').trim()
+  if (s.length <= 80) return s
+  const cut = s.slice(0, 80)
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, 79) : cut
 }
 
 const kb = (n: number): string =>
