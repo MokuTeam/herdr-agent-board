@@ -2,7 +2,7 @@
 // Bake all gradients, cloud edges and fine lines once, then move the pictures at different depths.
 import type { Weather } from '../../../src/core/seasons.ts'
 import { crosswind, type SkyScene } from '../models/seasons.ts'
-import { smoothFade } from '../models/snow.ts'
+import { seededRand, smoothFade } from '../models/snow.ts'
 import { layer, loop, wave } from './sky-layers.ts'
 
 export const SKY_HEIGHT = 320
@@ -113,23 +113,73 @@ function bank(dark: boolean, storm: boolean, far: boolean) {
   })
 }
 
-function luminary(night: boolean, dark: boolean) {
+function sunlight(dark: boolean) {
   return sprite(192, 192, ctx => {
     ctx.translate(96, 96)
-    const light = night ? (dark ? '#e1efff' : '#405a87') : dark ? '#ffda91' : '#ffc776'
-    if (!night || dark) haze(ctx, 0, 0, 94, 94, light, 0.22)
-    if (!night) haze(ctx, 0, 0, 57, 57, light, 0.5)
+    const light = dark ? '#ffda91' : '#ffc776'
+    haze(ctx, 0, 0, 94, 94, light, 0.22)
+    haze(ctx, 0, 0, 57, 57, light, 0.5)
     const disc = ctx.createLinearGradient(-14, -19, 10, 23)
-    disc.addColorStop(0, night ? (dark ? '#ffffff' : '#658bc0') : '#fffef3')
+    disc.addColorStop(0, '#fffef3')
     disc.addColorStop(1, light)
     ctx.fillStyle = disc
     ctx.beginPath()
-    if (night) {
-      // The inner arc meets the rim at the tips, leaving the halo untouched.
-      ctx.arc(0, 0, 21, 0.58, 4.3)
-      ctx.bezierCurveTo(-15, 2, 4, 17, 21 * Math.cos(0.58), 21 * Math.sin(0.58))
-    } else ctx.arc(0, 0, 21, 0, tau)
+    ctx.arc(0, 0, 21, 0, tau)
     ctx.fill()
+  })
+}
+
+const MOON_SIZE = 40
+
+function moonlight(percent: number, dark: boolean, size: number) {
+  if (!percent) return null
+  return sprite(size, size, ctx => {
+    const fraction = Math.abs(percent) / 100
+    const side = Math.sign(percent)
+    const radius = 19
+    const scale = size / MOON_SIZE
+    const image = ctx.createImageData(size, size)
+    const earthshine = 0.016 * smoothFade(1 - 2 * fraction)
+    // Soft overlapping basins, in CSS pixels from the centre. Vary their depths
+    // once per sea so the surface stays smooth and fixed as the shadow moves.
+    const rand = seededRand(1346)
+    const seas = (
+      [
+        [-6, -8, 7, 6], // Imbrium
+        [5, -8, 4.5, 4.5], // Serenitatis
+        [9, -2, 5, 4], // Tranquillitatis
+        [13, 3, 3.5, 4], // Fecunditatis
+        [-5, 7, 5, 4.5], // Nubium
+        [-13, -1, 5, 8], // Procellarum
+      ] as const
+    ).map(([cx, cy, w, h]) => ({ cx, cy, w, h, depth: 0.75 + 0.25 * rand() }))
+    for (let row = 0; row < size; row++) {
+      const y = (row + 0.5 - size / 2) / scale
+      if (Math.abs(y) >= radius) continue
+      const limb = Math.sqrt(radius * radius - y * y)
+      // Each chord has the same lit fraction. Narrow the feather at the tips.
+      const terminator = (1 - 2 * fraction) * limb
+      const feather = Math.min(2, 4 * limb * Math.min(fraction, 1 - fraction))
+      for (let col = 0; col < size; col++) {
+        const x = (col + 0.5 - size / 2) / scale
+        const distance = Math.hypot(x, y)
+        const cover = smoothFade(0.5 + (radius - distance) * scale)
+        if (!cover) continue
+        const lit = feather ? smoothFade(0.5 + (side * x - terminator) / feather) : 1
+        let sea = 0
+        for (const { cx, cy, w, h, depth } of seas) {
+          const d = ((x - cx) / w) ** 2 + ((y - cy) / h) ** 2
+          sea += (1 - sea) * depth * smoothFade(1 - d / 1.6)
+        }
+        const shade = 49 * (distance / radius) ** 4 + (dark ? 26 : 15) * sea + 18 * (1 - lit)
+        const i = (row * size + col) * 4
+        image.data[i] = (dark ? 250 : 173) - shade
+        image.data[i + 1] = (dark ? 252 : 181) - 0.94 * shade
+        image.data[i + 2] = (dark ? 255 : 191) - 0.82 * shade
+        image.data[i + 3] = 255 * cover * (earthshine + (1 - earthshine) * lit)
+      }
+    }
+    ctx.putImageData(image, 0, 0)
   })
 }
 
@@ -150,7 +200,7 @@ function current(dark: boolean) {
   })
 }
 
-function pictures(scene: SkyScene, dark: boolean, night: boolean) {
+function pictures(scene: SkyScene, dark: boolean, night: boolean, moon: number, moonSize: number) {
   const storm = scene === 'storm'
   const clear = scene === 'day' || scene === 'night' || scene === 'partly'
   const fog = scene === 'fog'
@@ -179,9 +229,9 @@ function pictures(scene: SkyScene, dark: boolean, night: boolean) {
           }
         })
       : null
-  const sun = clear ? luminary(night, dark) : null
+  const disc = clear ? (night ? moonlight(moon, dark, moonSize) : sunlight(dark)) : null
   const stream = scene === 'wind' ? current(dark) : null
-  return { air, cloud, distant, glow, sun, stream }
+  return { air, cloud, distant, glow, disc, stream }
 }
 
 function windReach(width: number, wind: Weather['wind']) {
@@ -201,8 +251,9 @@ export function windStrip(wind: Weather['wind'], light: boolean, width: number) 
   }
 }
 
-export function skyPainter(scene: SkyScene, day: boolean) {
+export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
   const night = !day
+  const stars = night && (scene === 'night' || scene === 'partly')
   const storm = scene === 'storm'
   const fog = scene === 'fog'
   let lastTime = 0
@@ -210,6 +261,29 @@ export function skyPainter(scene: SkyScene, day: boolean) {
   let travel = 0
   let assets: ReturnType<typeof pictures> | undefined
   let theme: boolean | undefined
+  let moon = 0
+  let moonSize = 0
+  let glowStrength = 1
+  function setMoon(percent: number) {
+    if (!stars) return
+    const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
+    const size = Math.ceil(MOON_SIZE * Math.max(2, Math.min(4, dpr)))
+    if (moon === percent && moonSize === size) return
+    moon = percent
+    moonSize = size
+    glowStrength = Math.sqrt(Math.abs(moon) / 100)
+    if (assets && theme !== undefined) {
+      const old = assets.disc
+      if (old) {
+        for (const animation of old.getAnimations?.() ?? []) animation.cancel()
+        if (old.parentElement) old.remove()
+        old.width = old.height = 0
+      }
+      assets.disc = moonlight(moon, theme, moonSize)
+    }
+  }
+  setMoon(initialMoon)
+
   const baked = new Map<number, HTMLCanvasElement>()
   let lastWidth = 0
   let lastBearing = NaN
@@ -218,6 +292,7 @@ export function skyPainter(scene: SkyScene, day: boolean) {
   function dispose() {
     baked.clear()
     flash = undefined
+    if (stars && assets?.disc?.parentElement) assets.disc.remove()
     if (assets) for (const image of Object.values(assets)) if (image) image.width = image.height = 0
     assets = undefined
   }
@@ -293,10 +368,11 @@ export function skyPainter(scene: SkyScene, day: boolean) {
     if (!assets || theme !== dark) {
       dispose()
       theme = dark
-      assets = pictures(scene, dark, night)
+      assets = pictures(scene, dark, night, moon, moonSize)
     }
-    const { air, cloud, distant, glow, sun, stream } = assets
-    if (width !== lastWidth) baked.clear()
+    const { air, cloud, distant, glow, disc, stream } = assets
+    const resized = width !== lastWidth
+    if (resized) baked.clear()
     lastWidth = width
     ctx.save()
     ctx.globalAlpha = storm ? 0.36 : dark ? 0.2 : cloud ? 0.39 : 0.24
@@ -316,37 +392,48 @@ export function skyPainter(scene: SkyScene, day: boolean) {
       ctx.restore()
     } else ctx.drawImage(air, 0, 0, width, SKY_HEIGHT)
     if (fog) ctx.restore()
-    if (sun && glow) {
+    if (disc && glow) {
       const x = width * 0.82
       const y = 138 + 3 * Math.sin(time * 0.08)
+      const size = night ? MOON_SIZE : 128
       const discAlpha = night ? 0.86 : dark ? 0.54 : 0.68
       if (host) {
-        layer(host, glow, x - 310, 138 - 151, 620, 302, 0.32)
-        layer(host, sun, x - 64, 138 - 64, 128, 128, discAlpha)
-        for (const disc of [glow, sun]) wave(disc, time, 0.08, 0, v => ({ transform: `translateY(${3 * v}px)` }))
-        wave(glow, time, 0.21, 0, v => ({ opacity: 0.32 + 0.04 * v }))
+        layer(host, glow, x - 310, 138 - 151, 620, 302, 0.32 * glowStrength)
+        layer(host, disc, x - size / 2, 138 - size / 2, size, size, discAlpha)
+        for (const image of [glow, disc]) wave(image, time, 0.08, 0, v => ({ transform: `translateY(${3 * v}px)` }))
+        wave(glow, time, 0.21, 0, v => ({ opacity: (0.32 + 0.04 * v) * glowStrength }))
       } else {
-        ctx.globalAlpha = 0.32 + 0.04 * Math.sin(time * 0.21)
+        ctx.globalAlpha = (0.32 + 0.04 * Math.sin(time * 0.21)) * glowStrength
         ctx.drawImage(glow, x - 310, y - 151, 620, 302)
-        ctx.globalAlpha = discAlpha
-        ctx.drawImage(sun, x - 64, y - 64, 128, 128)
-      }
-      if (night) {
-        // Fixed pinpoints, a few brighter pairs. Only their light changes.
-        ctx.fillStyle = dark ? '#f5faff' : '#445d9e'
-        const count = Math.min(light ? 12 : 38, Math.ceil(width / 34))
-        for (let i = 0; i < count; i++) {
-          const size = i % 5 === 0 ? 2 : 1
-          ctx.globalAlpha = 0.48 + 0.14 * Math.sin(i * 3.7 + time * (0.22 + (i % 3) * 0.07))
-          const y = 116 + ((i * i * 31 + i * 19 + 5) % 113)
-          const left = Math.round(((i * 0.618 + 0.1) % 1) * width)
-          if (host) {
-            const star = document.createElement('span')
-            star.style.cssText = `position:absolute;left:${left}px;top:${y}px;width:${size}px;height:${size}px;background:${ctx.fillStyle}`
-            host.append(star)
-            wave(star, time, 0.22 + (i % 3) * 0.07, i * 3.7, v => ({ opacity: 0.48 + 0.14 * v }))
-          } else ctx.fillRect(left, y, size, size)
+        if (night && overlay) {
+          // Keep the tiny disc at device resolution even on a downsampled sky.
+          if (disc.parentElement !== overlay) {
+            layer(overlay, disc, x - size / 2, 138 - size / 2, size, size, discAlpha)
+            if (cloud) disc.style.zIndex = '-2'
+          } else if (resized) disc.style.left = `${x - size / 2}px`
+          disc.style.transform = `translateY(${y - 138}px)`
+        } else {
+          if (night && disc.parentElement) disc.remove()
+          ctx.globalAlpha = discAlpha
+          ctx.drawImage(disc, x - size / 2, y - size / 2, size, size)
         }
+      }
+    }
+    if (stars) {
+      // Fixed pinpoints, a few brighter pairs. Only their light changes.
+      ctx.fillStyle = dark ? '#f5faff' : '#445d9e'
+      const count = Math.min(light ? 12 : 38, Math.ceil(width / 34))
+      for (let i = 0; i < count; i++) {
+        const size = i % 5 === 0 ? 2 : 1
+        ctx.globalAlpha = 0.48 + 0.14 * Math.sin(i * 3.7 + time * (0.22 + (i % 3) * 0.07))
+        const y = 116 + ((i * i * 31 + i * 19 + 5) % 113)
+        const left = Math.round(((i * 0.618 + 0.1) % 1) * width)
+        if (host) {
+          const star = document.createElement('span')
+          star.style.cssText = `position:absolute;left:${left}px;top:${y}px;width:${size}px;height:${size}px;background:${ctx.fillStyle}`
+          host.append(star)
+          wave(star, time, 0.22 + (i % 3) * 0.07, i * 3.7, v => ({ opacity: 0.48 + 0.14 * v }))
+        } else ctx.fillRect(left, y, size, size)
       }
     }
     if (cloud && distant && width > 0) {
@@ -476,5 +563,5 @@ export function skyPainter(scene: SkyScene, day: boolean) {
     }
     ctx.restore()
   }
-  return { paint, dispose, advance, updateFlash, needsPaint }
+  return { paint, dispose, advance, updateFlash, needsPaint, setMoon }
 }

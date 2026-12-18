@@ -3,8 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Weather } from '../../../src/core/seasons.ts'
 import { type FlipSnapshot, observeFlip } from '../hooks/useFlip.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
+import { moonPercent } from '../models/moon.ts'
 import { SeasonParticles, type Sky } from '../models/season-particles.ts'
-import { crosswind, forecastKey, previewWeather, sceneAt, skyScene } from '../models/seasons.ts'
+import { crosswind, forecastKey, previewMoon, previewWeather, sceneAt, skyScene } from '../models/seasons.ts'
 import { stepFade } from '../models/snow.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useSeasons } from '../state/SeasonProvider.tsx'
@@ -30,6 +31,7 @@ export function SeasonLayer() {
   useEffect(seasonHud, [])
   const { settings, forecasts, now } = useSeasons()
   const [preview] = useState(() => (typeof window === 'undefined' ? undefined : previewWeather(window.location)))
+  const [moonTime] = useState(() => (typeof window === 'undefined' ? undefined : previewMoon(window.location)))
   const key = settings.weather ? forecastKey(settings.home) : ''
   // Wait for the forecast before allocating the page-size winter buffers.
   // A failed lookup has a null result and falls through to the seasonal fallback.
@@ -37,11 +39,15 @@ export function SeasonLayer() {
   const weather = preview ?? (key ? forecasts.get(key) : undefined) ?? undefined
   const sky = sceneAt(preview ? { ...settings, weather: true } : settings, now, weather)
   if (!sky) return null
+  const moon =
+    weather && !weather.day && (weather.sky === 'clear' || weather.sky === 'partly')
+      ? moonPercent(moonTime ?? now, settings.home?.point?.lat)
+      : 0
   if (sky === 'winter') {
     const backdrop = weather && skyScene(weather)
     return (
       <>
-        {weather && backdrop && <SkyCanvas scene={backdrop} weather={weather} still />}
+        {weather && backdrop && <SkyCanvas scene={backdrop} weather={weather} moon={moon} still />}
         <SnowCanvas
           intensity={backdrop ? 0 : (weather?.intensity ?? 1)}
           snowDepthCm={weather?.snowDepthCm}
@@ -52,7 +58,7 @@ export function SeasonLayer() {
   }
   if (sky === 'spring' || sky === 'summer' || sky === 'autumn' || sky === 'storm')
     return <OutdoorCanvas sky={sky === 'storm' ? 'spring' : sky} weather={weather} />
-  return weather ? <SkyCanvas scene={sky} weather={weather} /> : null
+  return weather ? <SkyCanvas scene={sky} weather={weather} moon={moon} /> : null
 }
 
 // A transferred canvas cannot be reclaimed. If the worker fails, remount just
