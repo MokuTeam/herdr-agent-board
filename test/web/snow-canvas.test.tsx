@@ -1721,14 +1721,14 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       expect(overlayRotates).toBe(0)
 
       // 3. Clicking directly on the seeded long icicle pixel below the card snaps it (falling rotates on overlay).
-      // With no WebGL, dynamic motion commits at most 20 frames per second plus a boundary frame.
+      // With no WebGL, dynamic motion commits at most 30 frames per second plus a boundary frame.
       const clickX = 40 + first.offsetX
       const clickY = 180 + Math.max(6, icicleLength(first, level) * 0.5)
       const drawsBefore = overlayDraws
       win.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: clickX, clientY: clickY }))
       await stepFrames(60, 1000 / 60)
       expect(overlayRotates).toBeGreaterThan(0)
-      expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(21)
+      expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(31)
 
       // 4. When the loop rests (tooSlow -> data-snow-rest), a card push via resize still draws static icicles
       // instead of hiding them into dynamic mode with no running frame.
@@ -2132,7 +2132,7 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
         await stepFrames(60, 1000 / 60)
         expect(staticDraws).toBeGreaterThan(staticBeforeMove)
         expect(overlayRotates).toBeGreaterThan(0)
-        expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(21)
+        expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(31)
 
         // Advance past IDLE_TIMEOUT_MS so the loop rests naturally (not data-snow-rest), then wake by click.
         clock += IDLE_TIMEOUT_MS + 1000

@@ -56,9 +56,7 @@ import {
   frostTransitionFrom,
   grainsBusy,
   iceLayerScale,
-  LIGHT_MAX_FLAKES,
   MAX_COLS,
-  MAX_FLAKES,
   markAllDirty,
   PHONE_QUERY,
   paintTile,
@@ -82,7 +80,6 @@ import {
   syncCards,
   TILE,
   TILES_PER_FRAME,
-  targetFlakeCount,
   tileBudget,
   viewScale,
 } from '../models/snow.ts'
@@ -116,10 +113,11 @@ import {
   seasonSheet,
   seasonViewport,
   slowFrames,
+  touchScreen,
   type WinterContext,
   winterSurface,
 } from './season-engine.ts'
-import { particleScale } from './season-tier.ts'
+import { particleScale, seasonTier, snowCount } from './season-tier.ts'
 
 /** A page that changes width (a panel docking, the window dragged) gets its heaps back once it holds still this long. */
 const RELAYOUT_MS = 160
@@ -847,7 +845,13 @@ export function SnowCanvas({
     const width = window.innerWidth || 0
     const height = window.innerHeight || 0
     const heapPx = SCALE / CELL
-    let dpr = (reducedMotion ? viewScale : particleScale)(window.devicePixelRatio || 1, lightRef.current, width, height)
+    const software = !reducedMotion && seasonTier().software
+    const softwareDesktop = () => software && !phoneNow() && !touchScreen()
+    const snowScale = (dpr: number, w: number, h: number) =>
+      reducedMotion
+        ? viewScale(dpr, lightRef.current, w, h)
+        : particleScale(dpr, lightRef.current, w, h, softwareDesktop())
+    let dpr = snowScale(window.devicePixelRatio || 1, width, height)
     let icicleDpr = dpr
     // Page-space canvases cover a sliding band on long boards.
     let iceW = 0
@@ -858,7 +862,7 @@ export function SnowCanvas({
 
     // Scale the actual count, including on a small screen that never reaches MAX_FLAKES.
     const count = (w: number, h: number) =>
-      Math.round(targetFlakeCount(w, h, lightRef.current ? LIGHT_MAX_FLAKES : MAX_FLAKES) * intensityRef.current)
+      snowCount(w, h, lightRef.current, intensityRef.current, softwareDesktop())
     const world = createSnowWorld(width, height, {
       prefill: !reducedMotion,
       maxFlakes: count(width, height),
@@ -1247,7 +1251,7 @@ export function SnowCanvas({
       const nextH = env ? env.innerH : window.innerHeight || 0
       const deviceDpr = window.devicePixelRatio || 1
       const scrollY = snap ? snap.scrollY : window.scrollY || 0
-      const nextDpr = (reducedMotion ? viewScale : particleScale)(deviceDpr, lightRef.current, nextW, nextH)
+      const nextDpr = snowScale(deviceDpr, nextW, nextH)
       const target = count(nextW, nextH)
       const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
       const at = env
@@ -1795,14 +1799,8 @@ export function SnowCanvas({
       world.crosswind = windRef.current
       icicleStepOpts.allowSpawns = awake && world.snowing
       icicles.nowMs = Date.now()
-      // Both models clamp a step to 50 ms. Split a slower viewport interval without
-      // accumulating catch-up work after a stall.
-      const steps = clock.softwareDesktop && elapsed > 0.05 ? 2 : 1
-      let shatters = 0
-      for (let i = 0; i < steps; i++) {
-        stepSnow(world, elapsed / steps)
-        if (iciclesActive) shatters += stepIcicles(icicles, world, elapsed / steps, icicleStepOpts)
-      }
+      stepSnow(world, elapsed)
+      const shatters = iciclesActive ? stepIcicles(icicles, world, elapsed, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       let paintedIce = false
       if (particleDue) {

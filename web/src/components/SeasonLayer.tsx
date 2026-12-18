@@ -129,7 +129,8 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     const anchor = anchorRef.current
     const page = anchor?.parentElement
     if (reduced || !element || !anchor || !page) return
-    const worker = desktop && !touchScreen() && !fallback ? desktopRain(element, () => setFallback(true)) : undefined
+    const desktopRainSurface = desktop && !touchScreen()
+    const worker = desktopRainSurface && !fallback ? desktopRain(element, () => setFallback(true)) : undefined
     // On phones use the same independently composited surface as falling snow.
     const { canvas, ctx, emptySize } =
       sky === 'spring' && !worker
@@ -207,7 +208,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
       const { light, intensity } = options.current
       const w = env ? env.innerW : window.innerWidth,
         h = env ? env.innerH : window.innerHeight
-      const scale = particleScale(window.devicePixelRatio, light, w, h)
+      const scale = particleScale(window.devicePixelRatio, light, w, h, desktopRainSurface)
       const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
       const at = env
         ? { left: env.anchorLeft + env.scrollX, top: 0 }
@@ -329,7 +330,8 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
           return true
         }
         if (!ctx || !world || !paint) return false
-        if (engine.clock.scrolling && options.current.light && !world.clearing) {
+        const displayRate = desktopRainSurface && engine.clock.softwareDesktop
+        if (!displayRate && engine.clock.scrolling && options.current.light && !world.clearing) {
           // Clear the floor on the first scroll frame; never pin a pile of leaves to a window.
           if (world.floorY < world.height + 140) {
             world.floorY = Infinity
@@ -345,7 +347,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
           return true
         }
         elapsed += dt
-        if (!engine.clock.particleDue && !world.clearing) return true
+        if (!displayRate && !engine.clock.particleDue && !world.clearing) return true
         const driving = world.clearing
         world.step(Math.min(0.065, elapsed), x, y, floor, left, width)
         elapsed = 0

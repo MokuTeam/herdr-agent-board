@@ -98,18 +98,18 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     expect(canvas.width).toBe(900)
 
     for (const [software, light, rate] of [
-      [true, false, 20],
-      [true, true, 20],
+      [true, false, 120],
+      [true, true, 120],
       [false, false, 120],
       [false, true, 30],
     ] as const) {
       receiveRain(null)
-      receiveRain({ ...layout, width: 1684, height: 770, scale: software ? 0.75 : 1, software, light })
+      receiveRain({ ...layout, width: 1684, height: 770, scale: 1, software, light })
       receiveRain(view)
       paints = 0
       for (let i = 0; i < 120; i++) draw(6000 + (i * 1000) / 120)
       expect(paints).toBe(rate)
-      expect([canvas.width, canvas.height]).toEqual(software ? [1263, 577] : [1684, 770])
+      expect([canvas.width, canvas.height]).toEqual([1684, 770])
     }
     receiveRain(null)
   } finally {

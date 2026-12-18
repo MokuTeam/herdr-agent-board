@@ -305,11 +305,15 @@ export function skyPainter(scene: SkyScene, day: boolean) {
       ctx.translate(0, SKY_HEIGHT)
       ctx.scale(1, -1)
     }
-    if (stream && overlay) {
-      if (air.parentElement !== overlay) {
-        layer(overlay, air, 0, 0, width, SKY_HEIGHT, ctx.globalAlpha)
-        air.style.zIndex = '-2'
-      }
+    if (topOffset) {
+      // Fade to transparent at both edges of the cropped horizontal strip.
+      const middle = windStrip(wind, light, width).height / 2
+      ctx.save()
+      ctx.translate(0, middle)
+      ctx.drawImage(air, 0, 0, width, middle)
+      ctx.scale(1, -1)
+      ctx.drawImage(air, 0, 0, width, middle)
+      ctx.restore()
     } else ctx.drawImage(air, 0, 0, width, SKY_HEIGHT)
     if (fog) ctx.restore()
     if (sun && glow) {
@@ -433,7 +437,8 @@ export function skyPainter(scene: SkyScene, day: boolean) {
         sin = Math.sin(bearing)
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       const reach = windReach(width, wind)
-      for (let i = 0; i < (light ? 3 : 5); i++) {
+      const currents = light ? (overlay ? 2 : 3) : 5
+      for (let i = 0; i < currents; i++) {
         const phase = (0.37 + i * 0.41 + travel / (17 + i * 2)) % 1
         const w = Math.min(1040, reach * 2.1) * (1 - 0.065 * i)
         ctx.globalAlpha = (0.14 + 0.14 * strength) * Math.sin(phase * Math.PI) ** 2

@@ -1,4 +1,4 @@
-import { viewScale } from '../models/snow.ts'
+import { LIGHT_MAX_FLAKES, targetFlakeCount, viewScale } from '../models/snow.ts'
 
 export function softwareRenderer(renderer: string) {
   return /swiftshader|llvmpipe|softpipe|software|basic render|swrast|lavapipe|no webgl/i.test(renderer)
@@ -29,7 +29,14 @@ export function seasonTier() {
   return tier
 }
 
-export function particleScale(dpr: number, light: boolean, width: number, height: number) {
+export function particleScale(dpr: number, light: boolean, width: number, height: number, desktopRainOrSnow = false) {
+  // Desktop rain and snow keep their native view budget even without WebGL.
   const scale = viewScale(dpr, light, width, height)
-  return seasonTier().software ? Math.min(scale, 0.75, Math.sqrt(900_000 / Math.max(1, width * height))) : scale
+  if (desktopRainOrSnow || !seasonTier().software) return scale
+  return Math.min(scale, 0.75, Math.sqrt(900_000 / Math.max(1, width * height)))
+}
+
+export function snowCount(width: number, height: number, light: boolean, intensity: number, softwareDesktop: boolean) {
+  const cap = softwareDesktop ? LIGHT_MAX_FLAKES / 2 : LIGHT_MAX_FLAKES
+  return Math.round(targetFlakeCount(width, height, light ? cap : undefined) * intensity)
 }

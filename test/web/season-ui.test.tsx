@@ -423,7 +423,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       }
       refuseTransfer = false
       const tier = seasonTier()
-      // jsdom has no Web Animations API. The software glow has no animations to cancel.
+      // jsdom has no Web Animations API. Software layers have no animations to cancel.
       Object.assign(proto, { getAnimations: () => [] })
       tier.software = true
       try {
@@ -434,11 +434,28 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
           clock = performance.now()
           frames(120)
           expect(transfers.at(-1) ?? null).toBe(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas'))
-          expect(messages[1]).toMatchObject({ software: true, scale: 0.75 })
+          expect(messages[1]).toMatchObject({ software: true, scale: 1 })
           expect(rainPaints).toBe(0)
           expect(!!next).toBe(kind === 'storm')
           await show(null)
         }
+        dom.reconfigure({ url: 'http://localhost/?weather=wind' })
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(60)
+        expect(rootEl.querySelectorAll('[data-sky="wind"] canvas')).toHaveLength(1)
+        expect(skyImages).toBe(6)
+        await show(null)
+
+        dom.reconfigure({ url: 'http://localhost/?weather=rain' })
+        refuseTransfer = true
+        rainPaints = 0
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(60)
+        expect(rainPaints).toBe(60)
+        expect(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas')?.width).toBe(win.innerWidth)
+        await show(null)
       } finally {
         Reflect.deleteProperty(proto, 'getAnimations')
         tier.software = false

@@ -22,7 +22,7 @@ export class SeasonClock {
     if (!this.softwareDesktop) return this.due
     if (scene === 'wind') return this.particleDue
     if (scene !== 'storm' || !this.due) return this.due
-    // At low refresh rates every tick may also be a rain tick. Defer at most once.
+    // Spread cloud work across page ticks. Worker rain follows its own display clock.
     this.skyDeferred = this.particleDue && !this.skyDeferred
     return !this.skyDeferred
   }
@@ -89,14 +89,11 @@ export class SeasonClock {
     if (this.deferred) this.due = false
     if (this.due) this.nextDraw = (now - this.nextDraw >= PAINT_MS ? now : this.nextDraw) + PAINT_MS
 
-    // A full viewport costs the software compositor even at a smaller backing scale.
-    if (this.software) {
+    if (this.effect === 'snow' && this.softwareDesktop) {
+      this.particleDue = this.due
+    } else if (this.software) {
       // At 60 Hz preview wind advances about six CSS pixels in six frames.
-      let interval = 50
-      if (this.softwareDesktop) {
-        if (this.effect === 'wind') interval = ((light ? 7 : 6) * 1000) / 60
-        if (this.effect === 'snow') interval = 1000 / (light ? 12 : 15)
-      }
+      const interval = this.softwareDesktop && this.effect === 'wind' ? ((light ? 7 : 6) * 1000) / 60 : 50
       this.particleDue = !this.deferred && now + 1 >= this.nextParticle
       if (this.particleDue)
         this.nextParticle = (now - this.nextParticle >= interval ? now : this.nextParticle) + interval
