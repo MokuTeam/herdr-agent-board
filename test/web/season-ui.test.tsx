@@ -364,37 +364,57 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       expect(stars).toBeGreaterThan(0)
       expect(win.localStorage.getItem(SEASONS_KEY)).toBeNull()
     }
-    const alpha = (x: number, y = 0) => {
+    const channel = (x: number, y: number, component: number) => {
       const image = moons.at(-1)
       if (!image) throw new Error('Missing Moon')
       const r = image.width / 2
-      return image.data[((r + y) * image.width + r + x) * 4 + 3] ?? 0
+      return image.data[((r + y) * image.width + r + x) * 4 + component] ?? 0
     }
+    const alpha = (x: number, y = 0) => channel(x, y, 3)
     await night('2026-12-09T00:52Z')
     expect(moons).toHaveLength(0)
     expect(skyImages).toBe(1) // Air only, no halo.
     await night('2026-12-11T18:00Z')
     expect(alpha(0)).toBeGreaterThan(0)
-    expect(alpha(0)).toBeLessThan(30)
-    expect(alpha(26)).toBeGreaterThan(200)
+    expect(alpha(0)).toBeLessThan(6)
+    expect(alpha(35)).toBeGreaterThan(200)
     await night('2026-12-18T18:30Z')
     expect(alpha(-15)).toBe(0)
-    expect(alpha(-7)).toBeGreaterThan(200)
-    expect(alpha(-7, 24)).toBeLessThan(50)
+    expect(alpha(-10)).toBeGreaterThan(200)
+    expect(alpha(-10, 32)).toBeLessThan(50)
     await night('2026-12-24T01:28Z')
     expect(alpha(-24)).toBe(255)
     expect(alpha(24)).toBe(255)
+    // Pewter in light mode, with a darker rim and a soft, low-contrast surface.
+    expect(channel(0, 0, 2) - channel(0, 0, 0)).toBeLessThan(25)
+    expect(channel(0, 0, 0)).toBeGreaterThan(channel(35, 0, 0))
+    for (let x = -24; x < 24; x++) expect(Math.abs(channel(x, -10, 0) - channel(x + 1, -10, 0))).toBeLessThan(6)
     await night('2026-12-17T05:42Z')
     expect(alpha(-10)).toBe(0)
     expect(alpha(10)).toBe(255)
-    expect(alpha(0)).toBeGreaterThan(0)
-    expect(alpha(0)).toBeLessThan(255)
+    expect(alpha(-2)).toBeGreaterThan(0)
+    expect(alpha(-1)).toBeLessThan(alpha(0))
+    expect(alpha(1)).toBeLessThan(255)
     await act(async () => changeSeasons({ home: { ...place, point: { lat: -34, lon: 18 } } }))
     expect(moons).toHaveLength(2)
     expect(alpha(-10)).toBe(255)
     expect(alpha(10)).toBe(0)
     await act(async () => changeSeasons({ home: { ...place, point: { lat: -35, lon: 18 } } }))
     expect(moons).toHaveLength(2)
+    // A Retina display keeps its own small canvas even when the sky is downsampled.
+    const dpr = win.devicePixelRatio
+    try {
+      for (const ratio of [2, 3, 3]) {
+        Reflect.set(win, 'devicePixelRatio', ratio)
+        win.dispatchEvent(new win.Event('resize'))
+        const disc = rootEl.querySelector<HTMLCanvasElement>('[data-sky] > div canvas')
+        expect(disc?.style.width).toBe('40px')
+        expect(disc?.width).toBe(40 * ratio)
+      }
+      expect(moons).toHaveLength(3)
+    } finally {
+      Reflect.set(win, 'devicePixelRatio', dpr)
+    }
     await show(null)
     win.localStorage.removeItem(SEASONS_KEY)
 

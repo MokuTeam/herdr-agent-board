@@ -64,7 +64,7 @@ export function SkyCanvas({ scene, weather, moon = 0, still = false, rainClock }
     const strip = group.parentElement
     if (!strip) return
     const clearLayers = () => {
-      for (const child of group.children) for (const animation of child.getAnimations()) animation.cancel()
+      for (const child of group.children) for (const animation of child.getAnimations?.() ?? []) animation.cancel()
       group.replaceChildren()
     }
     let dark = isDarkTheme()
@@ -117,7 +117,7 @@ export function SkyCanvas({ scene, weather, moon = 0, still = false, rainClock }
         wind.current,
         gpu ? group : undefined,
         scale,
-        separate ? group : undefined,
+        separate || (phase.current && window.devicePixelRatio > 1) ? group : undefined,
         band?.top,
       )
       // Moving drops belong to the spring canvas. Only a still storm needs these streaks.
@@ -137,6 +137,10 @@ export function SkyCanvas({ scene, weather, moon = 0, still = false, rainClock }
     }
     const resize = () => {
       w = window.innerWidth
+      if (phase.current) {
+        if (!gpu) clearLayers()
+        painter.setMoon(phase.current)
+      }
       dirty = true
       if (fixed) draw()
     }

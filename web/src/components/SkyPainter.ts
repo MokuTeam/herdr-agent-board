@@ -129,54 +129,57 @@ function sunlight(dark: boolean) {
   })
 }
 
-function moonlight(percent: number, dark: boolean) {
+const MOON_SIZE = 40
+
+function moonlight(percent: number, dark: boolean, size: number) {
   if (!percent) return null
-  return sprite(192, 192, ctx => {
+  return sprite(size, size, ctx => {
     const fraction = Math.abs(percent) / 100
     const side = Math.sign(percent)
-    const radius = 28
-    const image = ctx.createImageData(2 * radius, 2 * radius)
+    const radius = 19
+    const scale = size / MOON_SIZE
+    const image = ctx.createImageData(size, size)
+    const earthshine = 0.016 * smoothFade(1 - 2 * fraction)
+    // Soft overlapping basins, in CSS pixels from the centre. Vary their depths
+    // once per sea so the surface stays smooth and fixed as the shadow moves.
     const rand = seededRand(1346)
-    const earthshine = 0.1 * smoothFade(1 - 2 * fraction)
-    // Broad maria in the northern half and a smaller sea in the south. The same
-    // uneven shores stay in place as the shadow moves across them.
-    const seas = [
-      [-9, -11, 9],
-      [-18, -2, 7],
-      [-12, 6, 5],
-      [6, -9, 6],
-      [12, -2, 6],
-      [20, -8, 3],
-      [17, 5, 4],
-      [7, 9, 3],
-    ] as const
-    for (let row = 0; row < 2 * radius; row++) {
-      const y = row + 0.5 - radius
+    const seas = (
+      [
+        [-6, -8, 7, 6], // Imbrium
+        [5, -8, 4.5, 4.5], // Serenitatis
+        [9, -2, 5, 4], // Tranquillitatis
+        [13, 3, 3.5, 4], // Fecunditatis
+        [-5, 7, 5, 4.5], // Nubium
+        [-13, -1, 5, 8], // Procellarum
+      ] as const
+    ).map(([cx, cy, w, h]) => ({ cx, cy, w, h, depth: 0.75 + 0.25 * rand() }))
+    for (let row = 0; row < size; row++) {
+      const y = (row + 0.5 - size / 2) / scale
+      if (Math.abs(y) >= radius) continue
       const limb = Math.sqrt(radius * radius - y * y)
-      // The half ellipse spans the same fraction of every chord, straight at quarter.
+      // Each chord has the same lit fraction. Narrow the feather at the tips.
       const terminator = (1 - 2 * fraction) * limb
-      const softness = Math.min(4, 4 * limb * Math.min(fraction, 1 - fraction))
-      for (let col = 0; col < 2 * radius; col++) {
-        const x = col + 0.5 - radius
+      const feather = Math.min(2, 4 * limb * Math.min(fraction, 1 - fraction))
+      for (let col = 0; col < size; col++) {
+        const x = (col + 0.5 - size / 2) / scale
         const distance = Math.hypot(x, y)
-        const cover = smoothFade(radius + 0.5 - distance)
+        const cover = smoothFade(0.5 + (radius - distance) * scale)
         if (!cover) continue
-        const lit = softness ? smoothFade(0.5 + (side * x - terminator) / softness) : 1
-        const u = x + 1.3 * Math.sin(y * 0.7) + rand() * 2 - 1
-        const v = y + 1.1 * Math.sin(x * 0.9) + rand() * 2 - 1
+        const lit = feather ? smoothFade(0.5 + (side * x - terminator) / feather) : 1
         let sea = 0
-        for (const [cx, cy, r] of seas) sea = Math.max(sea, smoothFade((r + 1 - Math.hypot(u - cx, v - cy)) / 3))
-        const shade = 0.19 * (distance / radius) ** 4 + 0.14 * sea + 0.04 * rand() + 0.12 * (1 - lit)
-        const i = (row * 2 * radius + col) * 4
-        image.data[i] = (dark ? 250 : 115) - 232 * shade
-        image.data[i + 1] = (dark ? 252 : 150) - 208 * shade
-        image.data[i + 2] = (dark ? 255 : 197) - 158 * shade
+        for (const { cx, cy, w, h, depth } of seas) {
+          const d = ((x - cx) / w) ** 2 + ((y - cy) / h) ** 2
+          sea += (1 - sea) * depth * smoothFade(1 - d / 1.6)
+        }
+        const shade = 49 * (distance / radius) ** 4 + (dark ? 26 : 15) * sea + 18 * (1 - lit)
+        const i = (row * size + col) * 4
+        image.data[i] = (dark ? 250 : 173) - shade
+        image.data[i + 1] = (dark ? 252 : 181) - 0.94 * shade
+        image.data[i + 2] = (dark ? 255 : 191) - 0.82 * shade
         image.data[i + 3] = 255 * cover * (earthshine + (1 - earthshine) * lit)
       }
     }
-    ctx.putImageData(image, 96 - radius, 96 - radius)
-    ctx.globalCompositeOperation = 'destination-over'
-    haze(ctx, 96, 96, 94, 94, dark ? '#c1dfff' : '#ffffff', 0.26 * Math.sqrt(fraction))
+    ctx.putImageData(image, 0, 0)
   })
 }
 
@@ -197,7 +200,7 @@ function current(dark: boolean) {
   })
 }
 
-function pictures(scene: SkyScene, dark: boolean, night: boolean, moon: number) {
+function pictures(scene: SkyScene, dark: boolean, night: boolean, moon: number, moonSize: number) {
   const storm = scene === 'storm'
   const clear = scene === 'day' || scene === 'night' || scene === 'partly'
   const fog = scene === 'fog'
@@ -226,7 +229,7 @@ function pictures(scene: SkyScene, dark: boolean, night: boolean, moon: number) 
           }
         })
       : null
-  const disc = clear ? (night ? moonlight(moon, dark) : sunlight(dark)) : null
+  const disc = clear ? (night ? moonlight(moon, dark, moonSize) : sunlight(dark)) : null
   const stream = scene === 'wind' ? current(dark) : null
   return { air, cloud, distant, glow, disc, stream }
 }
@@ -259,12 +262,20 @@ export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
   let assets: ReturnType<typeof pictures> | undefined
   let theme: boolean | undefined
   let moon = 0
+  let moonSize = 0
   let strength = 1
   function setMoon(percent: number) {
-    if (!stars || moon === percent) return
+    if (!stars) return
+    const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
+    const size = Math.ceil(MOON_SIZE * Math.max(2, Math.min(4, dpr)))
+    if (moon === percent && moonSize === size) return
     moon = percent
+    moonSize = size
     strength = Math.sqrt(Math.abs(moon) / 100)
-    if (assets && theme !== undefined) assets.disc = moonlight(moon, theme)
+    if (assets && theme !== undefined) {
+      if (assets.disc?.parentElement) assets.disc.remove()
+      assets.disc = moonlight(moon, theme, moonSize)
+    }
   }
   setMoon(initialMoon)
 
@@ -276,6 +287,7 @@ export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
   function dispose() {
     baked.clear()
     flash = undefined
+    if (stars && assets?.disc?.parentElement) assets.disc.remove()
     if (assets) for (const image of Object.values(assets)) if (image) image.width = image.height = 0
     assets = undefined
   }
@@ -351,7 +363,7 @@ export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
     if (!assets || theme !== dark) {
       dispose()
       theme = dark
-      assets = pictures(scene, dark, night, moon)
+      assets = pictures(scene, dark, night, moon, moonSize)
     }
     const { air, cloud, distant, glow, disc, stream } = assets
     if (width !== lastWidth) baked.clear()
@@ -377,17 +389,27 @@ export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
     if (disc && glow) {
       const x = width * 0.82
       const y = 138 + 3 * Math.sin(time * 0.08)
+      const size = night ? MOON_SIZE : 128
       const discAlpha = night ? 0.86 : dark ? 0.54 : 0.68
       if (host) {
         layer(host, glow, x - 310, 138 - 151, 620, 302, 0.32 * strength)
-        layer(host, disc, x - 64, 138 - 64, 128, 128, discAlpha)
+        layer(host, disc, x - size / 2, 138 - size / 2, size, size, discAlpha)
         for (const image of [glow, disc]) wave(image, time, 0.08, 0, v => ({ transform: `translateY(${3 * v}px)` }))
         wave(glow, time, 0.21, 0, v => ({ opacity: (0.32 + 0.04 * v) * strength }))
       } else {
         ctx.globalAlpha = (0.32 + 0.04 * Math.sin(time * 0.21)) * strength
         ctx.drawImage(glow, x - 310, y - 151, 620, 302)
-        ctx.globalAlpha = discAlpha
-        ctx.drawImage(disc, x - 64, y - 64, 128, 128)
+        if (night && overlay) {
+          // Keep the tiny disc at device resolution even on a downsampled sky.
+          if (disc.parentElement !== overlay) {
+            layer(overlay, disc, x - size / 2, 138 - size / 2, size, size, discAlpha)
+            if (cloud) disc.style.zIndex = '-2'
+          }
+          disc.style.transform = `translateY(${y - 138}px)`
+        } else {
+          ctx.globalAlpha = discAlpha
+          ctx.drawImage(disc, x - size / 2, y - size / 2, size, size)
+        }
       }
     }
     if (stars) {
