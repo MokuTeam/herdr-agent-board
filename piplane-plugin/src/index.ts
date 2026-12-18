@@ -94,104 +94,137 @@ export const createPlugin: PluginFactory = () => {
   const uis = new Map<string, UiOf>()
   /** The chat panel each session shows now, by its key. */
   const shownPanels = new Map<string, string>()
+  /** Sessions currently updating settings inside a plugin action (suppresses intermediate onSettingChanged refreshes). */
+  const suppressing = new Set<string>()
+  /** Per-session serialization queue so commitChat and ui.panel never interleave across refreshes. */
+  const queues = new Map<string, Promise<void>>()
   let pending: ReturnType<typeof setTimeout> | undefined
 
+  function serialize(address: string, fn: () => Promise<void>): Promise<void> {
+    const prev = queues.get(address) ?? Promise.resolve()
+    const next = prev.catch(() => {}).then(fn)
+    queues.set(address, next)
+    void next.finally(() => {
+      if (queues.get(address) === next) queues.delete(address)
+    })
+    return next
+  }
+
+  async function withSuppressedSettings(context: PluginContext, fn: () => Promise<void>): Promise<void> {
+    const { address } = await context.session.info()
+    suppressing.add(address)
+    try {
+      await fn()
+    } finally {
+      suppressing.delete(address)
+    }
+  }
+
   async function panels(address: string, ui: UiOf, values: Readonly<Record<string, unknown>>): Promise<void> {
-    const team = running
-    const b = bindingOf(values)
-    const all = b.conversation === ALL
-    // What the tab shows; listening is `conversation` and only the switch below changes it.
-    const shown = shownOf(b.conversation, values.viewing, key => !!team?.known(key))
-    const status = team?.status()
-    const row = (role: Role) => {
-      const s = status?.[role]
-      return {
-        label: role === 'person' ? 'You' : 'Your agents',
-        text: s?.joined ? `${s.name} · ${s.state}` : 'not joined',
-        icon: role === 'person' ? 'account' : 'agent',
-        ...(!s?.joined && {
-          actions: [{ plugin: NAME, id: 'join', label: 'Join', args: { role } }],
-        }),
+    await serialize(address, async () => {
+      const team = running
+      const b = bindingOf(values)
+      const all = b.conversation === ALL
+      // What the tab shows; listening is `conversation` and only the switch below changes it.
+      const shown = shownOf(b.conversation, values.viewing, key => !!team?.known(key))
+      const status = team?.status()
+      const row = (role: Role) => {
+        const s = status?.[role]
+        return {
+          label: role === 'person' ? 'You' : 'Your agents',
+          text: s?.joined ? `${s.name} · ${s.state}` : 'not joined',
+          icon: role === 'person' ? 'account' : 'agent',
+          ...(!s?.joined && {
+            actions: [{ plugin: NAME, id: 'join', label: 'Join', args: { role } }],
+          }),
+        }
       }
-    }
-    const online = status && (status.person.state === 'online' || status.agents.state === 'online')
-    const top: UiPanel = {
-      id: 'team',
-      title: 'MokuBoard Team',
-      status: {
-        tone: online ? 'live' : status?.person.joined || status?.agents.joined ? 'held' : 'off',
-        icon: 'plug',
-        title: online ? 'Online' : 'Not online',
-        text: team
-          ? b.conversation === ALL
-            ? 'All conversations'
-            : team.label(b.conversation)
-          : 'The service is starting',
-      },
-      rows: [
-        row('person'),
-        row('agents'),
-        {
-          label: 'Show',
-          text: '',
-          control: {
-            kind: 'choice',
-            value: shown,
-            options: (team?.conversations() ?? [{ key: HOME, label: 'Team chat' }]).map(c => ({
-              value: c.key,
-              label: c.label,
-            })),
-            action: { plugin: NAME, id: 'conversation', label: 'Show' },
+      const online = status && (status.person.state === 'online' || status.agents.state === 'online')
+      const top: UiPanel = {
+        id: 'team',
+        title: 'MokuBoard Team',
+        status: {
+          tone: online ? 'live' : status?.person.joined || status?.agents.joined ? 'held' : 'off',
+          icon: 'plug',
+          title: online ? 'Online' : 'Not online',
+          text: team
+            ? b.conversation === ALL
+              ? 'All conversations'
+              : team.label(b.conversation)
+            : 'The service is starting',
+        },
+        rows: [
+          row('person'),
+          row('agents'),
+          {
+            label: 'Show',
+            text: '',
+            control: {
+              kind: 'choice',
+              value: shown,
+              options: (team?.conversations() ?? [{ key: HOME, label: 'Team chat' }]).map(c => ({
+                value: c.key,
+                label: c.label,
+              })),
+              action: { plugin: NAME, id: 'conversation', label: 'Show' },
+            },
+          },
+          {
+            label: 'Listen to all conversations',
+            text: all
+              ? 'Mentions, replies and direct messages anywhere start turns here'
+              : `Only ${team ? team.label(b.conversation) : 'the shown conversation'} starts turns here`,
+            control: {
+              kind: 'switch',
+              value: all,
+              action: { plugin: NAME, id: 'listen-all', label: 'Listen to all conversations' },
+            },
+          },
+          {
+            label: 'Connected',
+            text: 'Mirror this conversation here and let triggers start turns',
+            control: {
+              kind: 'switch',
+              value: b.connected,
+              action: { plugin: NAME, id: 'connect', label: 'Connected' },
+            },
+          },
+        ],
+      }
+      // One panel per conversation: the page keeps a chat's rows for as long as its panel lives, so a
+      // switch to another conversation gets a fresh panel instead of rows mixed with the last one.
+      // Commit the target conversation to the shared `chat` topic BEFORE mounting the new chat-<hash>
+      // panel so the newly mounted PanelChat reads the target conversation instead of the old one.
+      if (team && service && b.connected)
+        await commitChat(address, team.chat(shown)).catch(err =>
+          console.log(`mokuboard: chat not drawn: ${String(err)}`),
+        )
+      const chatKey = `chat-${keyOf(shown)}`
+      const chat: UiPanel = {
+        id: chatKey,
+        title: team ? team.label(shown) : 'Team chat',
+        rows: [],
+        fill: true,
+        chat: {
+          topic: 'chat',
+          label: 'Team conversation',
+          empty: 'No messages yet.',
+          page: 'chat-page',
+          composer: {
+            send: 'owner-send',
+            react: 'owner-react',
+            label: 'Write as yourself',
+            placeholder: status?.person.joined ? `Message as ${status.person.name}` : 'Join the hub first',
+            unavailable: 'MokuBoard Team is not connected. Try again.',
           },
         },
-        {
-          label: 'Listen to all conversations',
-          text: all
-            ? 'Mentions, replies and direct messages anywhere start turns here'
-            : `Only ${team ? team.label(b.conversation) : 'the shown conversation'} starts turns here`,
-          control: {
-            kind: 'switch',
-            value: all,
-            action: { plugin: NAME, id: 'listen-all', label: 'Listen to all conversations' },
-          },
-        },
-        {
-          label: 'Connected',
-          text: 'Mirror this conversation here and let triggers start turns',
-          control: { kind: 'switch', value: b.connected, action: { plugin: NAME, id: 'connect', label: 'Connected' } },
-        },
-      ],
-    }
-    // One panel per conversation: the page keeps a chat's rows for as long as its panel lives, so a
-    // switch to another conversation gets a fresh panel instead of rows mixed with the last one.
-    const chatKey = `chat-${keyOf(shown)}`
-    const chat: UiPanel = {
-      id: chatKey,
-      title: team ? team.label(shown) : 'Team chat',
-      rows: [],
-      fill: true,
-      chat: {
-        topic: 'chat',
-        label: 'Team conversation',
-        empty: 'No messages yet.',
-        page: 'chat-page',
-        composer: {
-          send: 'owner-send',
-          react: 'owner-react',
-          label: 'Write as yourself',
-          placeholder: status?.person.joined ? `Message as ${status.person.name}` : 'Join the hub first',
-          unavailable: 'MokuBoard Team is not connected. Try again.',
-        },
-      },
-    }
-    await ui.panel('team', top)
-    const before = shownPanels.get(address) ?? 'chat'
-    if (before !== chatKey) await ui.panel(before, null)
-    shownPanels.set(address, chatKey)
-    await ui.panel(chatKey, chat)
-    // piplane refuses the channel's document while the session's switch is off.
-    if (team && service && b.connected)
-      await commitChat(address, team.chat(shown)).catch(err => console.log(`mokuboard: chat not drawn: ${String(err)}`))
+      }
+      await ui.panel('team', top)
+      const before = shownPanels.get(address) ?? 'chat'
+      if (before !== chatKey) await ui.panel(before, null)
+      shownPanels.set(address, chatKey)
+      await ui.panel(chatKey, chat)
+    })
   }
 
   async function refresh(context: PluginContext): Promise<void> {
@@ -436,7 +469,7 @@ export const createPlugin: PluginFactory = () => {
         },
         async run(context) {
           const on = (await context.setting(connectedSetting.key)) !== true
-          await context.setSetting(connectedSetting.key, on)
+          await withSuppressedSettings(context, () => context.setSetting(connectedSetting.key, on))
           await refresh(context)
           return {
             notice: on ? 'Connected to MokuBoard Team; see the MokuBoard tab.' : 'Disconnected from MokuBoard Team.',
@@ -523,6 +556,8 @@ export const createPlugin: PluginFactory = () => {
       entryRows: [{ id: 'block', order: 10, view: 'channel.block', kinds: [`plugin.${NAME}.block`] }],
       toolRows: [{ id: 'tool', order: 10, tools: ['mokuboard'], icon: 'plug' }],
       async onSettingChanged(_change, context) {
+        const { address } = await context.session.info()
+        if (suppressing.has(address)) return
         await refresh(context)
       },
       actions: [
@@ -542,9 +577,11 @@ export const createPlugin: PluginFactory = () => {
             if (typeof value !== 'string' || !running?.conversations().some(c => c.key === value))
               throw new ValidationError('Choose a conversation.')
             const change = showChange(await context.setting(conversationSetting.key), value)
-            await context.setSetting(viewingSetting.key, change.viewing, { scope: 'session' })
-            if (change.conversation)
-              await context.setSetting(conversationSetting.key, change.conversation, { scope: 'session' })
+            await withSuppressedSettings(context, async () => {
+              if (change.conversation)
+                await context.setSetting(conversationSetting.key, change.conversation, { scope: 'session' })
+              await context.setSetting(viewingSetting.key, change.viewing, { scope: 'session' })
+            })
             await refresh(context)
           },
         },
@@ -555,7 +592,9 @@ export const createPlugin: PluginFactory = () => {
             if (typeof value !== 'boolean') throw new ValidationError('Choose on or off.')
             const viewing = await context.setting(viewingSetting.key)
             const one = typeof viewing === 'string' && viewing && running?.known(viewing) ? viewing : HOME
-            await context.setSetting(conversationSetting.key, value ? ALL : one, { scope: 'session' })
+            await withSuppressedSettings(context, () =>
+              context.setSetting(conversationSetting.key, value ? ALL : one, { scope: 'session' }),
+            )
             await refresh(context)
           },
         },
@@ -564,7 +603,9 @@ export const createPlugin: PluginFactory = () => {
           async execute(args, context) {
             const value = (args as { value?: unknown }).value
             if (typeof value !== 'boolean') throw new ValidationError('Choose on or off.')
-            await context.setSetting(connectedSetting.key, value, { scope: 'session' })
+            await withSuppressedSettings(context, () =>
+              context.setSetting(connectedSetting.key, value, { scope: 'session' }),
+            )
             await refresh(context)
           },
         },

@@ -690,9 +690,11 @@ export class TeamService {
     row.reactions ??= {}
     const reactions = row.reactions
     const mine = Object.entries(reactions).find(([, who]) => who.includes(live.key.pub))?.[0]
+    const toggleOff = role === 'person' && emoji !== null && !!mine && sameEmoji(mine, emoji)
+    const targetEmoji = toggleOff ? null : emoji
     const ops: { emoji: string; op: 'add' | 'remove' }[] = []
-    if (mine && mine !== emoji) ops.push({ emoji: mine, op: 'remove' })
-    if (emoji && mine !== emoji) ops.push({ emoji, op: 'add' })
+    if (mine && (!targetEmoji || !sameEmoji(mine, targetEmoji))) ops.push({ emoji: mine, op: 'remove' })
+    if (targetEmoji && (!mine || !sameEmoji(mine, targetEmoji))) ops.push({ emoji: targetEmoji, op: 'add' })
     const speaker: Speaker =
       role === 'agents'
         ? { by: 'agent', ...(agentName && validName(agentName) && { name: agentName }) }
@@ -719,7 +721,7 @@ export class TeamService {
     }
     await this.persist()
     await this.publish(key)
-    return { ok: true, text: emoji ? `reacted ${emoji}` : 'reaction removed' }
+    return { ok: true, text: targetEmoji ? `reacted ${targetEmoji}` : 'reaction removed' }
   }
 
   private settle(id: string, state: DeliveryState | 'refused'): void {
@@ -980,6 +982,10 @@ export class TeamService {
       .catch(err => this.host.log(`mokuboard: save failed: ${String(err)}`))
     return this.saving
   }
+}
+
+function sameEmoji(a: string, b: string): boolean {
+  return a.replace(/\p{Variation_Selector}/gu, '') === b.replace(/\p{Variation_Selector}/gu, '')
 }
 
 function applyReaction(row: Row, by: string, emoji: string, op: 'add' | 'remove'): void {

@@ -420,4 +420,27 @@ describe('the plugin against the real hub', () => {
     await new Promise(r => setTimeout(r, 80))
     expect(w.chats.length).toBe(countBefore)
   })
+
+  test('owner-react toggles off when reacting again with the owner’s own emoji', async () => {
+    const w = await setup()
+    const key = `${TEAM}/${GENERAL}`
+    await benPosts(w, 'toggle target')
+    await until(() => w.team.rows(key).length === 1)
+
+    expect(await w.team.react('person', key, 1, '🎉')).toEqual({ ok: true, text: 'reacted 🎉' })
+    expect(msgOf((await w.ben.take('deliver')).env).body.react).toMatchObject({ emoji: '🎉', op: 'add' })
+    expect(w.team.chat(key).rows[0]?.reactions).toEqual([{ emoji: '🎉', count: 1, own: true }])
+
+    // Reacting with the same emoji toggles it off and sends op: 'remove'.
+    expect(await w.team.react('person', key, 1, '🎉')).toEqual({ ok: true, text: 'reaction removed' })
+    expect(msgOf((await w.ben.take('deliver')).env).body.react).toMatchObject({ emoji: '🎉', op: 'remove' })
+    expect(w.team.chat(key).rows[0]?.reactions).toBeUndefined()
+
+    // Variation-selector match toggles off too (❤️ vs ❤).
+    expect(await w.team.react('person', key, 1, '❤️')).toEqual({ ok: true, text: 'reacted ❤️' })
+    await w.ben.take('deliver')
+    expect(await w.team.react('person', key, 1, '❤')).toEqual({ ok: true, text: 'reaction removed' })
+    expect(msgOf((await w.ben.take('deliver')).env).body.react).toMatchObject({ emoji: '❤️', op: 'remove' })
+    expect(w.team.chat(key).rows[0]?.reactions).toBeUndefined()
+  })
 })

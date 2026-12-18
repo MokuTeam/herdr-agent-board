@@ -1,6 +1,9 @@
 // The tab's controls (ui.actions) with a fake piplane context: showing a conversation never narrows a
 // session that listens to all of them; the switch alone changes what the session listens to.
 import { expect, test } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createPlugin, showChange, shownOf } from '../src/index.ts'
 
 function fake(initial: Record<string, unknown>) {
@@ -56,4 +59,83 @@ test('the mokuboard agent tool exposes the files parameter', () => {
   const tool = def.tools?.find(t => t.name === 'mokuboard')
   const props = (tool?.parameters as { properties?: Record<string, unknown> } | undefined)?.properties ?? {}
   expect(props).toHaveProperty('files')
+})
+
+test('switching conversation commits the new chat before mounting its panel in one ordered refresh', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mb-actions-'))
+  const peerKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+  const peerConv = `${peerKey}/general`
+  await writeFile(
+    join(dir, 'state.json'),
+    JSON.stringify({
+      v: 1,
+      members: {},
+      roster: [{ peer: peerKey, name: 'Ben', online: true, last_seen: null }],
+      convs: {
+        'team/general': { key: 'team/general', scope: 'team', id: 'general', lastAt: 1, nextN: 2, rows: [] },
+        [peerConv]: { key: peerConv, scope: peerKey, id: 'general', lastAt: 2, nextN: 1, rows: [] },
+      },
+      outbox: [],
+      nextN: 2,
+    }),
+  )
+
+  const localDef = createPlugin({} as never) as import('@piplane/engine').PluginDefinition
+  const events: string[] = []
+  const values: Record<string, unknown> = { connected: true, conversation: 'team/general', viewing: 'team/general' }
+  const handle = await localDef.service?.start({
+    dataDir: async () => dir,
+    secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
+    sessions: async () => [],
+    settings: async () => values,
+    channel: {
+      submit: async () => {},
+      commit: async (
+        _addr: string,
+        fn: (tx: { doc: (name: string) => Promise<Record<string, unknown>> }) => Promise<void>,
+      ) => {
+        const doc: Record<string, unknown> = {}
+        await fn({ doc: async () => doc })
+        events.push(`commit:${String(doc.title)}`)
+      },
+    },
+  } as never)
+
+  try {
+    const context = {
+      setting: async (k: string) => values[k],
+      setSetting: async (k: string, v: unknown) => {
+        values[k] = v
+        // Mirror piplane's engine behavior: session-scoped setSetting awaits onSettingChanged inline.
+        await localDef.ui?.onSettingChanged?.({ key: k, scope: 'session', value: v } as never, context as never)
+      },
+      session: { info: async () => ({ address: 's@m', title: 't' }) },
+      ui: {
+        panel: async (id: string, p: unknown) => {
+          events.push(`panel:${id}:${p === null ? 'remove' : 'set'}`)
+        },
+        tab: async () => {},
+        status: async () => {},
+        badge: async () => {},
+      },
+      secret: async () => undefined,
+      requestId: 'r',
+    }
+
+    const convAction = localDef.ui?.actions?.find(x => x.id === 'conversation')
+    if (!convAction) throw new Error('no conversation action')
+    await convAction.execute({ value: peerConv }, context as never)
+
+    const commits = events.filter(e => e.startsWith('commit:'))
+    const teamPanels = events.filter(e => e === 'panel:team:set')
+    expect(commits).toEqual(['commit:Ben'])
+    expect(teamPanels).toHaveLength(1)
+    const commitIdx = events.indexOf('commit:Ben')
+    const chatPanelIdx = events.findIndex(e => e.startsWith('panel:chat-') && e.endsWith(':set'))
+    expect(commitIdx).toBeGreaterThanOrEqual(0)
+    expect(chatPanelIdx).toBeGreaterThan(commitIdx)
+  } finally {
+    await handle?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
 })
