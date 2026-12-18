@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { newAgyIds } from '../../src/adapters/agy-conversation.ts'
+import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { AGY_SCHEMA } from '../../src/core/agy-conversation.ts'
 import {
   type AgyStep,
@@ -11,6 +12,7 @@ import {
   STEP,
   STEP_COLUMNS,
   STEP_STATUS,
+  systemMessageStep,
   userInputStep,
 } from '../../src/core/agy-steps.ts'
 import { agyQuotaScreen } from '../../src/core/dialogs/agy-dialogs.ts'
@@ -31,6 +33,18 @@ const third = 'a0a00000-0000-4000-8000-000000000005-3'
 const banner = (id: string, style = 1) => [color(style, warning), color(8, `Error ID: ${id}`), ''].join('\n')
 const rule = color(8, '─'.repeat(119))
 const composer = [rule, color(12, '>'), rule, color(8, '? for shortcuts')].join('\n')
+const picker = [
+  "⚠ You've reached your Google AI Ultra quota limit. Resets tomorrow at 10:00 PM.",
+  'Upgrade your plan:',
+  'https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit',
+  `Error ID: ${second}`,
+  'Antigravity CLI quota limit reached',
+  'Quota limit reached (Google AI Ultra)',
+  '❯ Upgrade your plan',
+  'Add AI credits',
+  'Switch model',
+  'Not now',
+].join('\n')
 
 test('only the lower native warning and Error ID outside a blank composer count', () => {
   expect(agyQuotaScreen([banner(first), banner(second), composer].join('\n'))).toEqual({
@@ -51,10 +65,12 @@ test('only the lower native warning and Error ID outside a blank composer count'
   }
 })
 
-for (const nativeTime of [false, true])
+for (const version of ['screen only', '1.5.30', '1.6.0'])
   test(
-    `native quota ${nativeTime ? 'with' : 'without'} a native timestamp across delivery and recovery`,
+    `native quota (${version}) across delivery and recovery`,
     async () => {
+      const nativeTime = version !== 'screen only'
+      const menu = version === '1.6.0'
       const box = await sandbox()
       mkdirSync(box.cards, { recursive: true })
       const cardFile = join(box.cards, `${sid}.json`)
@@ -152,11 +168,12 @@ for (const nativeTime of [false, true])
         )
       }
       const old = [banner(first), composer].join('\n')
-      const failed = [banner(first), banner(second), composer].join('\n')
-      put(userInputStep(3, Date.now(), ids, 'fixture'))
+      const failed = menu ? picker : [banner(first), banner(second), composer].join('\n')
+      const start = menu ? 2 : 4
+      put(userInputStep(start - 1, Date.now(), ids, 'fixture'))
       state(old, 2194)
-      await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 4 })
-      expect(card().agyTurnSteps).toBe(4)
+      await hook('PreInvocation', { invocationNum: 0, initialNumSteps: start })
+      expect(card().agyTurnSteps).toBe(start)
       const reads = () => box.calls().filter(c => c[0] === 'pane' && c[1] === 'read' && c.includes('--ansi')).length
       const boundaryReads = reads()
       state(failed, 2260, 'working')
@@ -165,6 +182,10 @@ for (const nativeTime of [false, true])
       expect(reads()).toBe(boundaryReads)
       expect(card().agyQuotaTurn?.event).toBeUndefined()
       const at = Date.now()
+      if (menu) {
+        put(systemMessageStep(2, at, ids, 'fixture', 'hook'))
+        put(systemMessageStep(3, at, ids, 'fixture', 'hook'))
+      }
       if (nativeTime) {
         const failedStep = plannerStep(4, at, ids, '', [])
         put({
@@ -173,18 +194,26 @@ for (const nativeTime of [false, true])
           payload: [
             varintField(1, STEP.ERROR_MESSAGE),
             varintField(4, STEP_STATUS.DONE),
-            messageField(24, [stringField(3, `ResourceExhausted: ${warning.slice(2)}`)]),
+            messageField(24, [
+              stringField(3, `ResourceExhausted: ${warning.slice(2)}`),
+              ...(menu ? [varintField(5, 1), varintField(6, 1)] : []),
+            ]),
           ],
         })
       }
-      await hook('Stop', { terminationReason: 'ERROR', error: '' })
-      state(failed, 2265, nativeTime ? 'done' : 'idle')
+      // The 1.6.0 picker can hold the pane in working with no Stop and no completion sequence.
+      if (!menu) {
+        await hook('Stop', { terminationReason: 'ERROR', error: '' })
+        state(failed, 2265, nativeTime ? 'done' : 'idle')
+      }
       const items = async (): Promise<Item[]> => (await (await fetch(`${server.url}/api/board`)).json()).items
       const published = async () => (await items()).find(item => item.key === sid)
       await until(() => card().agyQuotaTurn?.event)
       const event = card().agyQuotaTurn?.event
       expect(event?.resetsAt).toBe(nativeTime ? at + (70 * 3600 + 10 * 60 + 2) * 1000 : null)
-      expect(reads()).toBe(boundaryReads + 1)
+      expect(event?.source).toBe('agy-quota')
+      expect(event?.agyPicker).toBe(menu ? true : undefined)
+      expect(reads()).toBe(boundaryReads + (menu ? 0 : 1))
       await until(async () => (await published())?.attention === 'access')
       expect(await published()).toMatchObject({ column: 'me', wait: 'Older wait', lostAccess: event })
       await hook('Stop', { terminationReason: 'ERROR', error: '' })
@@ -218,7 +247,7 @@ for (const nativeTime of [false, true])
       await until(async () => (await published())?.attention === 'access')
       expect((await published())?.lostAccess).toEqual(event)
       expect(runs()).toHaveLength(1)
-      expect(reads()).toBe(boundaryReads + 1)
+      expect(reads()).toBe(boundaryReads + (menu ? 0 : 1))
 
       state(failed, 2261, 'done', other)
       await until(async () => (await items()).some(item => item.key === other))
@@ -226,6 +255,7 @@ for (const nativeTime of [false, true])
       state(failed, 2261, 'done', sid, 'replacement')
       await until(async () => !!(await published()) && !(await published())?.lostAccess)
       put(userInputStep(6, Date.now(), ids, 'fixture'))
+      if (menu) expect(createAgyHome(agyRoot).turnOutcome(sid, start, 'picker')).toBeUndefined()
       state(failed, 2261)
       await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 7 }, true)
       expect(card().agyTurnSteps).toBe(7)

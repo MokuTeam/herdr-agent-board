@@ -33,9 +33,11 @@ import {
   switchesDir,
 } from '../../src/adapters/switch-records.ts'
 import { saveAgySleepers, saveWakeSessions, wakeSessionsFile } from '../../src/adapters/wake-files.ts'
+import { decodeStep, encodeStep, STEP, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
 import { profileSet } from '../../src/core/profiles.ts'
+import { messageField, messageOf, stringField, varintField } from '../../src/core/protobuf.ts'
 import { markKey, type SessionEvent } from '../../src/core/session-log.ts'
 import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
 import { importClaude } from '../../src/core/session-log-claude.ts'
@@ -622,6 +624,47 @@ describe('a move that goes through', () => {
     if (!out.ok) throw new Error(out.error)
     expect(agyViewSize(readSessionLog(`agy-${AGY}`).events, none).bytes).toBeGreaterThan(1)
     expect(cutSaid(out.text)).toBe(false)
+  })
+
+  test('agy 1.6.0 to Claude keeps the user input across fields 14:19.19 and 17:24.6', async () => {
+    const w = world('agy', AGY)
+    w.ports.agyVersion = () => '1.6.0'
+    const ids = { ...newAgyIds(), cascade: AGY }
+    const render = renderAgy(agyEvents(AGY), { ...ids, blob: () => undefined })
+    const user = userInputStep(2, Date.now(), ids, 'Continue the fixture')
+    const body = messageOf(user.payload ?? [], 19) ?? []
+    user.payload?.splice(-1, 1, messageField(19, [...body, stringField(19, OTHER_SID)]))
+    const error = {
+      ...user,
+      idx: 3,
+      type: STEP.ERROR_MESSAGE,
+      payload: [
+        varintField(1, STEP.ERROR_MESSAGE),
+        varintField(4, STEP_STATUS.DONE),
+        messageField(24, [stringField(3, 'Synthetic error'), varintField(5, 1), varintField(6, 1)]),
+      ],
+    }
+    render.rows.push(encodeStep(user), encodeStep(error))
+    const written = writeAgyConversation(w.agyRoot, ids, render, { cwd: PROJECT })
+    if (!written.ok) throw new Error(written.error)
+    for (const row of readAgyStepRows(written.dbPath, 2)) expect(encodeStep(decodeStep(row))).toEqual(row)
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    const target = readFileSync(claudeSessionFile(w.claudeDir, PROJECT, out.session), 'utf8')
+    expect(target).toContain('Continue the fixture')
+    expect(target).not.toContain('Synthetic error')
+  })
+
+  test('agy quota menu in the live pane explains how to retry the switch', async () => {
+    const w = world('agy', AGY)
+    w.ports.ready = async () => ({ ok: false, why: 'dialog' })
+    const item: SwitchItem = {
+      ...w.item(),
+      lostAccess: { kind: 'limit', source: 'agy-quota', agyPicker: true, at: 1, resetsAt: 2 },
+    }
+    const out = await switchSession(w.ports, { item, to: { agent: 'claude' }, trust: false, caller: {} })
+    expect(out).toMatchObject({ ok: false, error: expect.stringMatching(/Esc.*board sleep/) })
+    expect(runs(w)).toEqual([])
   })
 
   test("agy to Claude: a conversation of agy's own, its log started from it", async () => {

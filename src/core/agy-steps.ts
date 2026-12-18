@@ -166,10 +166,12 @@ const BODY: Readonly<Record<number, readonly [number, Known]>> = {
       12: 'b',
       13: 'b',
       18: 'b',
+      19: 'b', // 1.6.0 input UUID. The prompt and its items are still in 2 and 3.
     },
   ],
   [STEP.PLANNER_RESPONSE]: [20, { 1: 'b', 3: 'b', 6: 'b', 7: CALL, 8: 'b', 11: 'b', 12: 'v', 14: 'b', 15: 'b' }],
-  [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v' }],
+  // 1.6.0 adds a varint (6) to the error. The diagnostic is still in 3.
+  [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v', 6: 'v' }],
   [STEP.CHECKPOINT]: [
     30,
     { 1: 'v', 5: 'b', 11: 'v', 12: 'v', 20: 'b', 21: 'b', 24: 'v', 26: 'b', 27: 'v', 28: 'b', 29: 'b', 30: 'b' },
@@ -252,6 +254,10 @@ function userItemLeft(bytes: Uint8Array, text: string): string | null {
 /** The provider diagnostic carried by a native ERROR_MESSAGE. */
 export function agyStepError(step: AgyStep): string {
   return step.type === STEP.ERROR_MESSAGE ? stringOf(messageOf(step.payload ?? [], 24) ?? [], 3) : ''
+}
+
+export function hasAgy16Error(step: AgyStep): boolean {
+  return step.type === STEP.ERROR_MESSAGE && fieldOf(messageOf(step.payload ?? [], 24) ?? [], 6)?.wire === 0
 }
 
 /** What `step` says. Throws a WireError when a field the codec reads as a message is not one. */

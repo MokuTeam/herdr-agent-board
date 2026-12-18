@@ -50,6 +50,20 @@ const launch = (fields: Record<string, unknown> = {}): Record<string, unknown> =
 })
 
 describe('nodePart', () => {
+  test('only an agy limit carries the quota source to the scheduler', () => {
+    const lostAccess = { kind: 'limit', source: 'agy-quota', agyPicker: true, at: 1, resetsAt: 2 } as const
+    const items = [
+      item({ agent: 'agy', lostAccess }),
+      item({ agent: 'claude', key: OTHER, lostAccess }),
+      item({ agent: 'agy', key: 'pane-1', lostAccess: { ...lostAccess, kind: 'expired' } }),
+      item({ agent: 'agy', key: 'pane-2', lostAccess: { ...lostAccess, source: 'unknown' } }),
+    ]
+    const got = nodePart({ items }, 'server-2')
+    expect(got?.items[0]?.lostAccess).toEqual(lostAccess)
+    expect(got?.items.map(i => i.lostAccess?.source)).toEqual(['agy-quota', undefined, undefined, undefined])
+    expect(got?.items.map(i => i.lostAccess?.agyPicker)).toEqual([true, undefined, undefined, undefined])
+  })
+
   test('keys prefixed, each item a device; pane-1 of two devices stays two keys', () => {
     const payload = { items: [item(), item({ key: 'pane-1', session: null, name: 'shell' })] }
     const one = nodePart(payload, 'server-1')

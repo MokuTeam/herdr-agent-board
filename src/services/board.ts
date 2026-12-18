@@ -548,9 +548,8 @@ export async function collect(
       let info = session ? deps.agy.transcriptInfo(session) : null
       const turn = session && session === rawSession ? cards.get(session)?.agyQuotaTurn : undefined
       if (session && turn && turn.pane === p.pane_id && turn.terminal === p.terminal_id) {
-        const quota = quotaOnPane(turn, p, session)
+        const quota = deps.agyQuota?.(turn, p, session, onBgChange) ?? quotaOnPane(turn, p, session)
         if (quota) info = { ...info, lostAccess: quota }
-        deps.agyQuota?.(turn, p, session, onBgChange)
       }
       const runningSubagent = !!session && deps.agy.hasRunningSubagent(session)
       const st = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'

@@ -116,7 +116,7 @@ describe('createLostAccessMonitor', () => {
     }
   })
 
-  test('AGY quota is tracked without desktop or session notifications', async () => {
+  test('AGY quota tells the project master or parent once without a desktop alert, day broadcast or retry', async () => {
     const tmp = setupTemp()
     try {
       const calls: string[] = []
@@ -127,18 +127,29 @@ describe('createLostAccessMonitor', () => {
         sendNotice: async () => {
           calls.push('desktop')
         },
-        deliverToSession: () => {
-          calls.push('session')
+        deliverToSession: (target, _text, _now, _from, opts) => {
+          calls.push(`${target.key}:${opts?.noWake}`)
         },
         onFailedTurn: () => {
           calls.push('failed turn')
           return true
         },
       })
-      const quota = makeItem({ lostAccess: { ...LIMIT, source: 'agy-quota' } })
-      const parent = makeItem({ key: 'parent-1', day: true })
-      expect(await monitor.observe([quota, parent], NOW)).toBe(false)
-      expect(calls).toEqual([])
+      const quota = makeItem({ agent: 'agy', lostAccess: { ...LIMIT, source: 'agy-quota', agyPicker: true } })
+      const day = makeItem({ key: 'day', day: true })
+      const parent = makeItem({ key: 'parent-1' })
+      const master = makeItem({ key: 'master', projectMaster: true })
+      const items = [quota, day, parent, master]
+      expect(await monitor.observe(items, NOW)).toBe(true)
+      expect(await monitor.observe(items, NOW + 1)).toBe(false)
+      expect(calls).toEqual(['master:true'])
+      await monitor.observe([parent], NOW + 2)
+      expect(await monitor.observe([quota, day, parent], NOW + 3)).toBe(true)
+      expect(calls).toEqual(['master:true', 'parent-1:true'])
+      await monitor.observe([parent], NOW + 4)
+      const banner = makeItem({ agent: 'agy', lostAccess: { ...LIMIT, source: 'agy-quota' } })
+      expect(await monitor.observe([banner, parent], NOW + 5)).toBe(false)
+      expect(calls).toEqual(['master:true', 'parent-1:true'])
       expect(existsSync(tmp.file)).toBe(true)
     } finally {
       tmp.cleanup()
