@@ -55,6 +55,8 @@ export const isDecisionRecord = (v: unknown): v is DecisionRecord =>
 export function closedBy(r: Pick<DecisionRecord, 'answeredBy' | 'via'>, t: Translator): string {
   if (r.answeredBy === 'default') return t('dec.byDefault')
   if (r.answeredBy === 'owner') return t(r.via === 'button' ? 'dec.byButton' : 'dec.byOwner')
+  // A question a newer ask of the same case took the place of (#312): said as such in the record.
+  if (r.via === 'replaced') return t('dec.replaced')
   return t('dec.withdrawn')
 }
 
