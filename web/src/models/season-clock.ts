@@ -11,7 +11,7 @@ export class SeasonClock {
   constructor(
     private readonly software = false,
     private readonly limitParticles?: () => boolean,
-    private readonly snowOrWind = false,
+    private readonly effect?: 'snow' | 'wind',
     private readonly mobile?: () => boolean,
   ) {}
   get softwareDesktop() {
@@ -91,7 +91,12 @@ export class SeasonClock {
 
     // A full viewport costs the software compositor even at a smaller backing scale.
     if (this.software) {
-      const interval = this.snowOrWind && this.softwareDesktop ? 1000 / (light ? 12 : 15) : 50
+      // At 60 Hz preview wind advances about six CSS pixels in six frames.
+      let interval = 50
+      if (this.softwareDesktop) {
+        if (this.effect === 'wind') interval = ((light ? 7 : 6) * 1000) / 60
+        if (this.effect === 'snow') interval = 1000 / (light ? 12 : 15)
+      }
       this.particleDue = !this.deferred && now + 1 >= this.nextParticle
       if (this.particleDue)
         this.nextParticle = (now - this.nextParticle >= interval ? now : this.nextParticle) + interval

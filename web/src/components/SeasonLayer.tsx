@@ -129,10 +129,7 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
     const anchor = anchorRef.current
     const page = anchor?.parentElement
     if (reduced || !element || !anchor || !page) return
-    const worker =
-      desktop && !touchScreen() && !seasonTier().software && !fallback
-        ? desktopRain(element, () => setFallback(true))
-        : undefined
+    const worker = desktop && !touchScreen() && !fallback ? desktopRain(element, () => setFallback(true)) : undefined
     // On phones use the same independently composited surface as falling snow.
     const { canvas, ctx, emptySize } =
       sky === 'spring' && !worker
@@ -245,7 +242,17 @@ function OutdoorCanvas({ sky, weather }: { sky: Sky; weather: Weather | undefine
           }
         }
         if (worker)
-          worker.layout({ edges, width: w, height: h, floor, scale, light, intensity, wind: options.current.wind })
+          worker.layout({
+            edges,
+            width: w,
+            height: h,
+            floor,
+            scale,
+            software: seasonTier().software,
+            light,
+            intensity,
+            wind: options.current.wind,
+          })
         else world?.setEdges(edges)
         // Content can grow in a shorter column while the board retains its height.
         if (resize)

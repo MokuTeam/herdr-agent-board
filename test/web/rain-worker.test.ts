@@ -21,6 +21,7 @@ test('rain worker follows layout, weather and view changes on one clock and rele
   const canvas = { width: 0, height: 0, getContext: (): unknown => ctx }
   const strokes: number[] = []
   const slopes: number[] = []
+  let paints = 0
   let startX = 0
   const ctx = {
     canvas,
@@ -28,6 +29,7 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     globalAlpha: 1,
     setTransform() {},
     clearRect() {
+      paints++
       strokes.length = slopes.length = 0
     },
     beginPath() {},
@@ -52,6 +54,7 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     height: 500,
     floor: 1200,
     scale: 1.5,
+    software: false,
     light: false,
     intensity: 1,
     wind: 0.6,
@@ -93,6 +96,22 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     draw(5000)
     expect(step.mock.calls.at(-1)).toEqual([1 / 60, 12, 40, 1200])
     expect(canvas.width).toBe(900)
+
+    for (const [software, light, rate] of [
+      [true, false, 20],
+      [true, true, 20],
+      [false, false, 120],
+      [false, true, 30],
+    ] as const) {
+      receiveRain(null)
+      receiveRain({ ...layout, width: 1684, height: 770, scale: software ? 0.75 : 1, software, light })
+      receiveRain(view)
+      paints = 0
+      for (let i = 0; i < 120; i++) draw(6000 + (i * 1000) / 120)
+      expect(paints).toBe(rate)
+      expect([canvas.width, canvas.height]).toEqual(software ? [1263, 577] : [1684, 770])
+    }
+    receiveRain(null)
   } finally {
     step.mockRestore()
     edges.mockRestore()

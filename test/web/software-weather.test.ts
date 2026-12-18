@@ -13,7 +13,7 @@ for (const light of [false, true]) {
         Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement } })
         const scale = particleScale(1, light, 1684, 770)
         const area = Math.floor(1684 * scale) * Math.floor(770 * scale)
-        const clock = new SeasonClock(software, undefined, true)
+        const clock = new SeasonClock(software, undefined, 'snow')
         let paints = 0
         for (let i = 0; i < 60; i++) {
           clock.frame(1000 + (i * 1000) / 60, 0, 0, light, false)
@@ -29,18 +29,20 @@ for (const light of [false, true]) {
     }
   })
 
-  test(`wind paints and backing pixels in one second, light=${light} (#1331)`, () => {
-    const clock = new SeasonClock(true, undefined, true)
+  test(`wind paints and CSS area in seven seconds, light=${light} (#1331)`, () => {
+    const clock = new SeasonClock(true, undefined, 'wind')
     const sky = skyPainter('wind', true)
     const { scale, height, reach } = windStrip({ speed: 42, from: 255 }, light, 1684)
-    let paints = 0
-    for (let i = 0; i < 60; i++) {
+    const ticks: number[] = []
+    for (let i = 0; i < 420; i++) {
       clock.frame(1000 + (i * 1000) / 60, 0, 0, light, false)
       sky.advance(i / 60, { speed: 42, from: 255 })
-      if (clock.skyDue('wind') && sky.needsPaint(i / 60, scale, false, !paints, true, reach)) paints++
+      if (clock.skyDue('wind') && sky.needsPaint(i / 60, scale, false, !ticks.length, true, reach)) ticks.push(i)
     }
-    expect(paints).toBe(light ? 12 : 15)
-    expect(Math.floor(1684 * scale) * Math.floor(height * scale) * paints).toBe(light ? 572 * 108 * 12 : 707 * 134 * 15)
+    const frames = light ? 7 : 6
+    expect(ticks.every((tick, i) => tick === i * frames)).toBe(true)
+    expect(1684 * height * ticks.length).toBe(1684 * 320 * (light ? 60 : 70))
+    expect(Math.floor(1684 * scale) * Math.floor(height * scale)).toBe(light ? 572 * 108 : 707 * 134)
     expect(windStrip(undefined, light, 1684).height).toBe(light ? 128 : 196)
   })
 }
@@ -61,7 +63,7 @@ test('storm flash never forces a cloud repaint or competes with rain at 60 Hz (#
 })
 
 test('software phones keep their particle and sky cadence (#1331)', () => {
-  const clock = new SeasonClock(true, undefined, true, () => true)
+  const clock = new SeasonClock(true, undefined, 'wind', () => true)
   let particles = 0
   let wind = 0
   for (let i = 0; i < 60; i++) {

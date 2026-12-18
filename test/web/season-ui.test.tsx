@@ -12,6 +12,7 @@ import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
 import { SKY_HEIGHT } from '../../web/src/components/SkyPainter.ts'
 import { setSnowFull } from '../../web/src/components/SnowCanvas.tsx'
 import { slowFrames } from '../../web/src/components/season-engine.ts'
+import { seasonTier } from '../../web/src/components/season-tier.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TeamPlaceEditor } from '../../web/src/components/team/TeamPlaceEditor.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
@@ -419,6 +420,29 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
         frames(60)
         expect(rainPaints).toBe(60)
         await show(null)
+      }
+      refuseTransfer = false
+      const tier = seasonTier()
+      // jsdom has no Web Animations API. The software glow has no animations to cancel.
+      Object.assign(proto, { getAnimations: () => [] })
+      tier.software = true
+      try {
+        for (const kind of ['rain', 'storm']) {
+          dom.reconfigure({ url: `http://localhost/?weather=${kind}` })
+          messages.length = rainPaints = 0
+          await show(<SeasonLayer />)
+          clock = performance.now()
+          frames(120)
+          expect(transfers.at(-1)).toBe(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas'))
+          expect(messages[1]).toMatchObject({ software: true, scale: 0.75 })
+          expect(rainPaints).toBe(0)
+          expect(!!next).toBe(kind === 'storm')
+          await show(null)
+        }
+      } finally {
+        Reflect.deleteProperty(proto, 'getAnimations')
+        tier.software = false
+        dom.reconfigure({ url: 'http://localhost/?weather=rain' })
       }
     } finally {
       timers.mockRestore()

@@ -17,6 +17,7 @@ export interface RainLayout {
   height: number
   floor: number
   scale: number
+  software: boolean
   light: boolean
   intensity: number
   wind: number | undefined
@@ -30,14 +31,14 @@ const paint = seasonPainter('spring')
 let ctx: OffscreenCanvasRenderingContext2D
 let layout: RainLayout
 let view: RainView
-const lightClock = new SeasonClock()
+let clock: SeasonClock
 let last = 0
 let frame = 0
 
 function draw(now: number) {
-  if (layout.light) {
-    lightClock.frame(now, 0, 0, true, false)
-    if (!lightClock.due) {
+  if (layout.light || layout.software) {
+    clock.frame(now, 0, 0, layout.light, false)
+    if (!clock.particleDue) {
       frame = requestAnimationFrame(draw)
       return
     }
@@ -61,14 +62,15 @@ export function receiveRain(data: RainMessage) {
   if (!data) {
     cancelAnimationFrame(frame)
     frame = last = 0
-    lightClock.resume()
+    clock?.resume()
     ctx.canvas.width = ctx.canvas.height = 1
   } else if ('canvas' in data) {
     const ink = data.canvas.getContext('2d')
     if (!ink) throw new Error('No worker canvas')
     ctx = ink
   } else if ('edges' in data) {
-    if (layout?.light !== data.light) lightClock.resume()
+    if (layout?.software !== data.software) clock = new SeasonClock(data.software)
+    else if (layout.light !== data.light) clock.resume()
     layout = data
     rain.setEdges(data.edges)
     rain.resize(data.width, data.height, data.light, data.intensity)
