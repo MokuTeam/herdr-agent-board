@@ -184,6 +184,23 @@ function pictures(scene: SkyScene, dark: boolean, night: boolean) {
   return { air, cloud, distant, glow, sun, stream }
 }
 
+function windReach(width: number, wind: Weather['wind']) {
+  const bearing = ((wind?.from ?? 270) * Math.PI) / 180 + Math.PI / 2
+  return Math.min(720, width * 0.6, 116 / Math.max(0.01, Math.abs(Math.sin(bearing))))
+}
+
+// Horizontal currents occupy rows 182 + (30*i - 85) through that row + 48 + 4*i.
+// Leave a margin for rounding. A rotated current can sweep the whole strip.
+export function windStrip(wind: Weather['wind'], light: boolean, width: number) {
+  const horizontal = (wind?.from ?? 270) % 180 === 90
+  return {
+    reach: windReach(width, wind),
+    top: horizontal ? 92 : 0,
+    height: horizontal ? (light ? 128 : 196) : SKY_HEIGHT,
+    scale: light ? 0.34 : 0.42,
+  }
+}
+
 export function skyPainter(scene: SkyScene, day: boolean) {
   const night = !day
   const storm = scene === 'storm'
@@ -208,17 +225,25 @@ export function skyPainter(scene: SkyScene, day: boolean) {
   let far = NaN,
     nearShift = NaN,
     lastPulse = -1
+  let lastTravel = NaN
   let flashed = false
-  function needsPaint(time: number, scale: number, gpu: boolean, dirty: boolean) {
+  function needsPaint(time: number, scale: number, gpu: boolean, dirty: boolean, separate = false, reach = 0) {
     if (gpu) return dirty
+    if (scene === 'wind') {
+      // The fastest current crosses twice the reach in 17 travel units.
+      const pixel = Math.round((travel * 2 * reach * scale) / 17)
+      if (separate && !dirty && pixel === lastTravel) return false
+      lastTravel = pixel
+      return true
+    }
     const nextFar = Math.round(drift * 2.5 * scale)
     const nextNear = Math.round(drift * 6 * scale)
-    const flash = storm && flashAge(time) !== null
+    const flash = storm && !separate && flashAge(time) !== null
     // A six-Hz sample changes the disc by at most 0.04 CSS pixels.
     const clear = scene === 'night' || scene === 'day'
     const pulse = clear || scene === 'partly' ? Math.floor(time * 6) : 0
     const moved = !clear && (far !== nextFar || nearShift !== nextNear)
-    const due = dirty || scene === 'wind' || flash || flashed || pulse !== lastPulse || moved
+    const due = dirty || flash || flashed || pulse !== lastPulse || moved
     far = nextFar
     nearShift = nextNear
     flashed = flash
@@ -262,6 +287,8 @@ export function skyPainter(scene: SkyScene, day: boolean) {
     wind: Weather['wind'],
     host?: HTMLElement,
     scale = 1,
+    overlay?: HTMLElement,
+    topOffset = 0,
   ) {
     if (!assets || theme !== dark) {
       dispose()
@@ -278,7 +305,12 @@ export function skyPainter(scene: SkyScene, day: boolean) {
       ctx.translate(0, SKY_HEIGHT)
       ctx.scale(1, -1)
     }
-    ctx.drawImage(air, 0, 0, width, SKY_HEIGHT)
+    if (stream && overlay) {
+      if (air.parentElement !== overlay) {
+        layer(overlay, air, 0, 0, width, SKY_HEIGHT, ctx.globalAlpha)
+        air.style.zIndex = '-2'
+      }
+    } else ctx.drawImage(air, 0, 0, width, SKY_HEIGHT)
     if (fog) ctx.restore()
     if (sun && glow) {
       const x = width * 0.82
@@ -378,8 +410,11 @@ export function skyPainter(scene: SkyScene, day: boolean) {
     if (storm && glow) {
       // Distant sheet lightning, one soft rise and a long tail, confined to one cloud bank.
       const light = lightning(time, width, dark)
-      if (host) {
-        flash = layer(host, glow, 0, 70, Math.min(520, width * 0.62), 214, 0)
+      const target = host ?? overlay
+      if (target && glow.parentElement === target) {
+        updateFlash(time, width, dark)
+      } else if (target) {
+        flash = layer(target, glow, 0, 70, Math.min(520, width * 0.62), 214, 0)
         flash.style.transform = ''
         lastFlash = -1
         updateFlash(time, width, dark)
@@ -397,7 +432,7 @@ export function skyPainter(scene: SkyScene, day: boolean) {
       const cos = Math.cos(bearing),
         sin = Math.sin(bearing)
       ctx.setTransform(1, 0, 0, 1, 0, 0)
-      const reach = Math.min(720, width * 0.6, 116 / Math.max(0.01, Math.abs(Math.sin(bearing))))
+      const reach = windReach(width, wind)
       for (let i = 0; i < (light ? 3 : 5); i++) {
         const phase = (0.37 + i * 0.41 + travel / (17 + i * 2)) % 1
         const w = Math.min(1040, reach * 2.1) * (1 - 0.065 * i)
@@ -430,7 +465,7 @@ export function skyPainter(scene: SkyScene, day: boolean) {
           }
           const x = width / 2 + dx * cos - (row + h / 2) * sin
           const y = 182 + dx * sin + (row + h / 2) * cos
-          ctx.drawImage(image, Math.round(x * scale - bw / 2), Math.round(y * scale - bh / 2))
+          ctx.drawImage(image, Math.round(x * scale - bw / 2), Math.round((y - topOffset) * scale - bh / 2))
         }
       }
     }

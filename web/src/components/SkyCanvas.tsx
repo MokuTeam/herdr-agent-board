@@ -3,7 +3,7 @@ import type { Weather } from '../../../src/core/seasons.ts'
 import type { SeasonClock } from '../models/season-clock.ts'
 import { crosswind, type SkyScene } from '../models/seasons.ts'
 import { stepFade, viewScale } from '../models/snow.ts'
-import { LIGHTNING_PEAK, SKY_HEIGHT, skyPainter } from './SkyPainter.ts'
+import { LIGHTNING_PEAK, SKY_HEIGHT, skyPainter, windStrip } from './SkyPainter.ts'
 import { isDarkTheme, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { seasonContext, seasonEngine } from './season-engine.ts'
 import { skyPainted } from './season-hud.ts'
@@ -64,12 +64,15 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
     }
     let dark = isDarkTheme()
     let w = window.innerWidth
+    let separate = false
     const draw = () => {
       if (document.hidden) return
       const small = fixed ? fixedLight : quality.current.light
+      const band = separate && scene === 'wind' ? windStrip(wind.current, small, w) : undefined
+      const rows = band?.height ?? SKY_HEIGHT
       const scale = Math.min(
         // Diagonal streaks need a larger transparent bounding box after rotation.
-        fixed ? Infinity : !gpu && scene === 'wind' ? 0.68 : 1,
+        band?.scale ?? (fixed ? Infinity : !gpu && scene === 'wind' ? 0.68 : 1),
         viewScale(window.devicePixelRatio, small, w, SKY_HEIGHT),
         Math.sqrt(900_000 / (w * SKY_HEIGHT)),
       )
@@ -80,23 +83,38 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
           previousWind?.speed !== wind.current?.speed
         previousWind = wind.current
         previousLight = small
-        if (!painter.needsPaint(time, scale, gpu, dirty || changed)) {
-          if (gpu && scene === 'storm') painter.updateFlash(time, w, dark)
+        if (!painter.needsPaint(time, scale, gpu, dirty || changed, separate, band?.reach)) {
+          if ((gpu || separate) && scene === 'storm') painter.updateFlash(time, w, dark)
           return
         }
-        if (gpu) clearLayers()
+        if (gpu || (separate && (dirty || changed))) clearLayers()
+        if (scene === 'wind' && (dirty || changed)) {
+          canvas.style.top = `${band?.top ?? 0}px`
+          canvas.style.height = `${rows}px`
+        }
       }
       dirty = false
       skyPainted?.()
       const width = Math.floor(w * scale)
-      const height = Math.floor(SKY_HEIGHT * scale)
+      const height = Math.floor(rows * scale)
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width
         canvas.height = height
       }
       ctx.setTransform(scale, 0, 0, scale, 0, 0)
       ctx.clearRect(0, 0, w, SKY_HEIGHT)
-      painter.paint(ctx, w, time, dark, small, wind.current, gpu ? group : undefined, scale)
+      painter.paint(
+        ctx,
+        w,
+        time,
+        dark,
+        small,
+        wind.current,
+        gpu ? group : undefined,
+        scale,
+        separate ? group : undefined,
+        band?.top,
+      )
       // Moving drops belong to the spring canvas. Only a still storm needs these streaks.
       if (fixed && scene === 'storm') {
         const slope = (crosswind(wind.current) ?? -0.22) * 0.54
@@ -132,13 +150,21 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
       if (!gpu && clock.scrolling && quality.current.light) return
       time += dt
       painter.advance(time, wind.current)
-      if (gpu || clock.due) draw()
+      const split = clock.softwareDesktop && (scene === 'wind' || scene === 'storm')
+      if (split !== separate) {
+        separate = split
+        clearLayers()
+        dirty = true
+      }
+      if (gpu || clock.skyDue(scene)) draw()
+      else if (separate && scene === 'storm' && clock.due) painter.updateFlash(time, w, dark)
     }
     if (rainClock && !fixed) rainClock.current = advance
     const engine =
       fixed || rainClock
         ? null
         : seasonEngine(canvas, {
+            wind: scene === 'wind',
             reduced: false,
             enabled: () => true,
             light: () => quality.current.light,
@@ -179,6 +205,10 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
       document.removeEventListener('visibilitychange', draw)
       clearLayers()
       painter.dispose()
+      if (scene === 'wind') {
+        canvas.style.top = '0'
+        canvas.style.height = '100%'
+      }
       if (canvas.width !== 0) canvas.width = canvas.height = 0
     }
   }, [scene, day, fixed, fixedLight, rainClock])

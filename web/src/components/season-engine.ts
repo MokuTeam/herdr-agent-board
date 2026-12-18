@@ -76,6 +76,7 @@ export function placeOf(
 }
 
 interface Renderer {
+  wind?: boolean
   snow?: boolean
   enabled(): boolean
   light(): boolean
@@ -99,6 +100,8 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
     !renderer.reduced && seasonTier().software,
     () =>
       !!(touch?.matches || phone?.matches || (moving && (moving[0] || document.body.classList.contains('dragging')))),
+    renderer.snow || renderer.wind,
+    () => !!(touch?.matches || phone?.matches),
   )
   const root = document.documentElement
   let request = 0

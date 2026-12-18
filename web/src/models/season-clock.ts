@@ -11,7 +11,23 @@ export class SeasonClock {
   constructor(
     private readonly software = false,
     private readonly limitParticles?: () => boolean,
+    private readonly snowOrWind = false,
+    private readonly mobile?: () => boolean,
   ) {}
+  get softwareDesktop() {
+    return this.software && !this.mobile?.()
+  }
+
+  skyDue(scene: string) {
+    if (!this.softwareDesktop) return this.due
+    if (scene === 'wind') return this.particleDue
+    if (scene !== 'storm' || !this.due) return this.due
+    // At low refresh rates every tick may also be a rain tick. Defer at most once.
+    this.skyDeferred = this.particleDue && !this.skyDeferred
+    return !this.skyDeferred
+  }
+
+  private skyDeferred = false
   particleDue = false
   private nextParticle = 0
   private readonly pace: SnowPace = { n: 0, avg: 0 }
@@ -75,7 +91,7 @@ export class SeasonClock {
 
     // A full viewport costs the software compositor even at a smaller backing scale.
     if (this.software) {
-      const interval = 50
+      const interval = this.snowOrWind && this.softwareDesktop ? 1000 / (light ? 12 : 15) : 50
       this.particleDue = !this.deferred && now + 1 >= this.nextParticle
       if (this.particleDue)
         this.nextParticle = (now - this.nextParticle >= interval ? now : this.nextParticle) + interval

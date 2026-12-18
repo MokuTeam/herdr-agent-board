@@ -1793,10 +1793,16 @@ export function SnowCanvas({
       }
 
       world.crosswind = windRef.current
-      stepSnow(world, elapsed)
       icicleStepOpts.allowSpawns = awake && world.snowing
       icicles.nowMs = Date.now()
-      const shatters = iciclesActive ? stepIcicles(icicles, world, elapsed, icicleStepOpts) : 0
+      // Both models clamp a step to 50 ms. Split a slower viewport interval without
+      // accumulating catch-up work after a stall.
+      const steps = clock.softwareDesktop && elapsed > 0.05 ? 2 : 1
+      let shatters = 0
+      for (let i = 0; i < steps; i++) {
+        stepSnow(world, elapsed / steps)
+        if (iciclesActive) shatters += stepIcicles(icicles, world, elapsed / steps, icicleStepOpts)
+      }
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       let paintedIce = false
       if (particleDue) {
