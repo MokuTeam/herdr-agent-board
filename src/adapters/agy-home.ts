@@ -35,6 +35,7 @@ export interface AgyHome {
   transcriptPath(session: string | null): string | null
   conversationDbPath(session: string | null): string | null
   userInputAt(session: string, digest: string, since?: number): number | undefined
+  /** In picker mode only a final 1.6.0 quota error in this turn counts, even before a Stop hook. */
   turnOutcome(session: string, startStep: number, mode?: 'picker'): AgyTurnOutcome | undefined
   hasConversation(session: string | null): boolean
   transcriptInfo(session: string | null): TranscriptInfo | null

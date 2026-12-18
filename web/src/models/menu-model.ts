@@ -6,6 +6,7 @@
 // `reason` says why a disabled item is gray.
 
 import { TIDY_DAYS } from '../../../src/core/archive.ts'
+import { handoffBlock } from '../../../src/core/handoff-block.ts'
 import type { SwitchTargets } from '../../../src/core/payload.ts'
 import type { ItemSwitching, SwitchCandidate } from '../../../src/core/switch-block.ts'
 import type { Translator } from '../../../src/core/types.ts'
@@ -589,12 +590,7 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       !!it.cwd && {
         id: 'handoff',
         label: t('handoff.menu'),
-        ...pane(
-          'handoff',
-          turn
-            ? { disabled: true, reason: t(it.status === 'blocked' ? 'handoff.err.dialog' : 'handoff.err.working') }
-            : undefined,
-        ),
+        ...pane('handoff', turn ? { disabled: true, reason: t(handoffBlock(it)) } : undefined),
       },
     offer && {
       id: 'switch',

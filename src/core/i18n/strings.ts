@@ -663,7 +663,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'why.default': 'WAITS FOR YOU',
     'access.agyQuota': 'Antigravity individual quota reached',
     'access.agyPicker':
-      'If the agy quota menu is open, press Esc there. Once the turn stops, run board sleep <session> and retry the move.',
+      'Refused: the agy quota menu is blocking this session. Press Esc there. Once the turn stops, run board sleep <session> and try again.',
     'access.agyQuotaUntil': 'Antigravity individual quota reached. Reset {when}',
     'access.agyQuotaPassed': 'Antigravity individual quota reached. Reset time passed ({when})',
     'access.limitUntil': 'limit until {when}',
@@ -1509,7 +1509,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'why.default': 'ЖДЁТ ТЕБЯ',
     'access.agyQuota': 'Достигнута персональная квота Antigravity',
     'access.agyPicker':
-      'Если открыто меню квоты agy, нажми в нём Esc. Когда ход завершится, выполни board sleep <сессия> и повтори перенос.',
+      'Отказ: сессию блокирует меню квоты agy. Нажми в нём Esc. Когда ход завершится, выполни board sleep <сессия> и попробуй снова.',
     'access.agyQuotaUntil': 'Достигнута персональная квота Antigravity. Сброс {when}',
     'access.agyQuotaPassed': 'Достигнута персональная квота Antigravity. Время сброса прошло ({when})',
     'access.limitUntil': 'лимит до {when}',

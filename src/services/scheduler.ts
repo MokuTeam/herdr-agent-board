@@ -141,6 +141,13 @@ const TASKS_WAIT_MS = 10 * 60_000
 const positive = (v: unknown, fallback: number): number => (Number(v) > 0 ? Number(v) : fallback)
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
+/** A known agy reset lets delivery try again. The card keeps its warning until a turn succeeds. */
+function deliveryBlock(item: Item | undefined, now: number) {
+  const access = item?.lostAccess
+  if (access?.source === 'agy-quota' && access.resetsAt !== null && access.resetsAt <= now) return
+  return access
+}
+
 /**
  * A wake refused in a way the run waits for (safeguard 14): wake slow to answer, or the board's own
  * wake of a sleeper from wake's session file that could not reach herdr.
@@ -507,7 +514,7 @@ export function startScheduler({
             holdPairedContinuation(entry, now)
             continue
           }
-          if (item.lostAccess?.source === 'agy-quota') {
+          if (deliveryBlock(item, now)?.source === 'agy-quota') {
             refuseQuota(entry, now)
             changed = true
             continue
@@ -528,7 +535,7 @@ export function startScheduler({
         if (via && at) {
           const item = remoteItems?.().find(i => i.key === entry.key)
           if (item?.projectMasterOffline) continue
-          if ((!entry.kind || entry.kind === 'telegram') && item?.lostAccess?.source === 'agy-quota') {
+          if ((!entry.kind || entry.kind === 'telegram') && deliveryBlock(item, now)?.source === 'agy-quota') {
             refuseQuota(entry, now)
             changed = true
             continue
@@ -668,8 +675,10 @@ export function startScheduler({
     more: ScheduleEntry[] = [],
   ): Promise<void> {
     const continuation = entry.kind === CONTINUATION_KIND
-    if (item?.lostAccess?.source === 'agy-quota' && (continuation || !entry.kind || entry.kind === 'telegram')) {
-      for (const due of [entry, ...more]) refuseQuota(due, Date.now())
+    const now = Date.now()
+    const access = deliveryBlock(item, now)
+    if (access?.source === 'agy-quota' && (continuation || !entry.kind || entry.kind === 'telegram')) {
+      for (const due of [entry, ...more]) refuseQuota(due, now)
       return
     }
     const cancelContinuation = () => {
@@ -681,7 +690,7 @@ export function startScheduler({
       (!threadsConfig(cfg.threads) ||
         nodeConfig(cfg.node) ||
         item?.status === 'blocked' ||
-        item?.lostAccess ||
+        access ||
         (item?.sleeping && deps.codex.transcriptInfo(entry.key)?.lostAccess) ||
         !continuationReady(entry, listEntries()))
     )
@@ -694,7 +703,6 @@ export function startScheduler({
       logRun(record(entry, Date.now(), receipt.state))
       return
     }
-    const now = Date.now()
     // On time (the default) goes into a working session too, queued into its turn as the user's
     // own mid-turn messages are; `idle` entries wait until it is free. A dialog always waits:
     // typing would answer it.

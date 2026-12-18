@@ -17,7 +17,7 @@ import {
 } from '../../src/core/agy-steps.ts'
 import { agyQuotaScreen } from '../../src/core/dialogs/agy-dialogs.ts'
 import { lostAccessLine } from '../../src/core/lost-access.ts'
-import { messageField, stringField, varintField } from '../../src/core/protobuf.ts'
+import { encodeFields, messageField, stringField, varintField } from '../../src/core/protobuf.ts'
 import type { Card, Item } from '../../src/core/types.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { root, sandbox, until } from '../support/sandbox.ts'
@@ -62,6 +62,41 @@ test('only the lower native warning and Error ID outside a blank composer count'
     [banner(first), rule, color(12, `> ${warning}`), rule].join('\n'),
   ]) {
     expect(agyQuotaScreen(screen).bottom).toBeNull()
+  }
+})
+
+test('a picker needs both field 24.6 and the provider quota diagnostic in the last error', async () => {
+  const box = await sandbox()
+  const root = join(box.dir, 'agy-fixture')
+  mkdirSync(join(root, 'conversations'), { recursive: true })
+  using db = new Database(join(root, 'conversations', `${sid}.db`))
+  for (const sql of AGY_SCHEMA) db.run(sql)
+  db.run('INSERT INTO trajectory_meta (cascade_id) VALUES (?)', [sid])
+  const home = createAgyHome(root)
+  const quota = `ResourceExhausted: ${warning.slice(2)}`
+  const cases = [
+    ['503 No capacity', true],
+    ['400 Agent execution terminated', true],
+    ['ResourceExhausted: No capacity', true],
+    [warning.slice(2), true],
+    [quota, false],
+    [quota, true],
+  ] as const
+  for (const [idx, [text, field6]] of cases.entries()) {
+    const payload = encodeFields([
+      varintField(1, STEP.ERROR_MESSAGE),
+      varintField(4, STEP_STATUS.DONE),
+      messageField(24, [stringField(3, text), ...(field6 ? [varintField(6, 1)] : [])]),
+    ])
+    db.query('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)').run(
+      idx,
+      STEP.ERROR_MESSAGE,
+      STEP_STATUS.DONE,
+      payload,
+    )
+    const outcome = home.turnOutcome(sid, idx, 'picker')
+    if (text === quota && field6) expect(outcome?.kind).toBe('quota')
+    else expect(outcome).toBeUndefined()
   }
 })
 
@@ -120,6 +155,7 @@ for (const version of ['screen only', '1.5.30', '1.6.0'])
           'agent get p-fixture': { result: { agent: pane } },
           'pane read p-fixture': { text },
           'agent read p-fixture': { text },
+          'agent prompt p-fixture': { result: {} },
           'notification show': { result: null },
         })
       }
@@ -243,11 +279,29 @@ for (const version of ['screen only', '1.5.30', '1.6.0'])
 
       server.proc.kill()
       await server.proc.exited
+      if (menu) {
+        // Restart after the reset, with the warning still on the card and the picker dismissed.
+        const saved = card()
+        if (!saved.agyQuotaTurn) throw new Error('expected a persisted turn')
+        event.resetsAt = Date.now() - 1000
+        saved.agyQuotaTurn.event = event
+        writeFileSync(cardFile, JSON.stringify(saved))
+        state(composer, 2265)
+      }
       server = await board()
       await until(async () => (await published())?.attention === 'access')
       expect((await published())?.lostAccess).toEqual(event)
       expect(runs()).toHaveLength(1)
       expect(reads()).toBe(boundaryReads + (menu ? 0 : 1))
+      if (menu) {
+        const at = Date.now() - 500
+        writeFileSync(
+          join(schedule, 'e2e126.json'),
+          JSON.stringify({ id: 'e2e126', key: sid, at, next: at, text: 'after reset', by: 'user' }),
+        )
+        await until(() => box.calls().some(c => c[1] === 'prompt' && c[3]?.includes('after reset')))
+        expect((await published())?.lostAccess).toEqual(event)
+      }
 
       state(failed, 2261, 'done', other)
       await until(async () => (await items()).some(item => item.key === other))
