@@ -27,7 +27,7 @@
     "label": "MokuBoard Team",
     "description": "Talk in the MokuBoard team chat: you as yourself, your agents as a second, marked member.",
     "apiVersion": 2,
-    "uses": ["service", "channel", "routes", "documents", "wake", "settings"],
+    "uses": ["service", "channel", "routes", "documents", "wake", "settings", "media"],
     "capabilities": []
   }
 }

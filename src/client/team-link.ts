@@ -9,6 +9,7 @@ import { backoffMs } from '../core/backoff.ts'
 import {
   ackBytes,
   authBytes,
+  type BoxClaim,
   type Envelope,
   type ErrorCode,
   type Frame,
@@ -60,6 +61,8 @@ export interface LinkOptions {
   hub: string
   key: KeyPair
   caps: string[]
+  /** Optional signed X25519 box key announced in hello (required when caps includes 'files'). */
+  box?: BoxClaim
   /** What the hello names as the client, `<program>/<version>` (the hub logs it). */
   client: string
   clock?: Clock
@@ -158,7 +161,14 @@ export function createHubLink(o: LinkOptions): HubLink {
     w.onopen = () => {
       if (mine !== gen) return
       lastRx = clock.now()
-      frame({ t: 'hello', v: TEAM_PROTOCOL, peer: o.key.pub, client: o.client, caps: o.caps })
+      frame({
+        t: 'hello',
+        v: TEAM_PROTOCOL,
+        peer: o.key.pub,
+        client: o.client,
+        caps: o.caps,
+        ...(o.box && { box: o.box }),
+      })
     }
     w.onmessage = e => {
       if (mine !== gen || typeof e.data !== 'string') return

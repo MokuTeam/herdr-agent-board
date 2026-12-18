@@ -3,13 +3,16 @@
 // process. What Ben's board makes of each message (its ThreadLine: who, via, agent, replyTo) is
 // what a teammate sees.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
 import { ensureKey } from '../../src/adapters/team-store.ts'
 import { GENERAL, joinHub, type KeyPair, TEAM } from '../../src/client/index.ts'
 import { type TeamService as BoardTeam, createTeam, type WsLike } from '../../src/services/team-hub.ts'
 import { type Harness, keys, startHarness } from '../../test/hub/harness.ts'
 import { isolatedHome } from '../../test/support/env.ts'
+import { createDiskMediaStore } from '../src/media.ts'
 import { bindingOf } from '../src/settings.ts'
 import { type BlockOut, type Saved, TeamService } from '../src/team.ts'
 
@@ -55,6 +58,9 @@ async function world(settings: Record<string, unknown>) {
   board.start()
 
   // The plugin on this machine: the person and the agents.
+  const mediaDir = mkdtempSync(join(tmpdir(), 'mb-interop-media-'))
+  stop.push(() => rmSync(mediaDir, { recursive: true, force: true }))
+  const media = createDiskMediaStore(mediaDir)
   const blocks: BlockOut[] = []
   const secrets = new Map<string, string>()
   const saved: { value?: Saved } = {}
@@ -75,6 +81,7 @@ async function world(settings: Record<string, unknown>) {
     submit: async (_s, b) => void blocks.push(b),
     publish: async () => {},
     changed: () => {},
+    media,
   })
   await team.start()
   stop.push(() => team.stop())
@@ -212,5 +219,80 @@ describe('the plugin and a real MokuBoard', () => {
       'Оценка по ProForce, два файла\n📎 LOE.pdf (128 KB)',
       '📎 LOE.docx (1 KB)',
     ])
+  })
+
+  test('outgoing GIF and incoming PNG render as inline UiChatMedia and serve via getMedia; incoming PDF keeps text fallback', async () => {
+    const w = await world({ connected: true, conversation: `${TEAM}/${GENERAL}` })
+    const gif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00,
+      0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+    ])
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+    ])
+    const pdf = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n')
+
+    // Outgoing GIF from the agent renders as UiChatMedia (kind: image, mimeType: image/gif).
+    const sentGif = await w.team.sendAsAgent(SESSION, 'wave', `${TEAM}/${GENERAL}`, 'Привет!', undefined, {
+      name: 'hello.gif',
+      bytes: gif,
+    })
+    expect(sentGif).toMatchObject({ ok: true, copies: 1 })
+    const outRow = w.team.chat(`${TEAM}/${GENERAL}`).rows[0]
+    expect(outRow?.text).toBe('Привет!')
+    expect(outRow?.media).toHaveLength(1)
+    expect(outRow?.media?.[0]).toMatchObject({
+      kind: 'image',
+      mimeType: 'image/gif',
+      name: 'hello.gif',
+      size: gif.length,
+    })
+    const outMedia = await w.team.getMedia(outRow?.media?.[0]?.id as string)
+    expect(outMedia?.mimeType).toBe('image/gif')
+    expect(new Uint8Array(readFileSync(outMedia?.path as string))).toEqual(gif)
+
+    // Incoming PNG from Ben's real board is downloaded and decrypted with the plugin's box key.
+    await until(() => (w.board.view()?.roster ?? []).filter(p => p.files).length === 2, "Ben sees plugin's box keys")
+    const benPng = await w.board.post(
+      { to: TEAM },
+      'Chart attached',
+      { by: 'ui' },
+      { path: 'chart.png', name: 'chart.png', bytes: png },
+    )
+    expect(benPng.ok).toBe(true)
+    await until(
+      () => w.team.chat(`${TEAM}/${GENERAL}`).rows.some(r => r.media?.[0]?.name === 'chart.png' && !!r.media[0].id),
+      'incoming PNG downloaded and cached',
+      8000,
+    )
+    const inPngRow = w.team.chat(`${TEAM}/${GENERAL}`).rows.find(r => r.media?.[0]?.name === 'chart.png')
+    expect(inPngRow?.text).toBe('Chart attached')
+    expect(inPngRow?.media?.[0]).toMatchObject({
+      kind: 'image',
+      mimeType: 'image/png',
+      name: 'chart.png',
+      size: png.length,
+    })
+    const inMedia = await w.team.getMedia(inPngRow?.media?.[0]?.id as string)
+    expect(inMedia?.mimeType).toBe('image/png')
+    expect(new Uint8Array(readFileSync(inMedia?.path as string))).toEqual(png)
+
+    // Incoming PDF from Ben's real board keeps the text fallback and has no inline media entry.
+    const benPdf = await w.board.post(
+      { to: TEAM },
+      'See spec',
+      { by: 'ui' },
+      { path: 'spec.pdf', name: 'spec.pdf', bytes: pdf },
+    )
+    expect(benPdf.ok).toBe(true)
+    await until(
+      () => w.team.chat(`${TEAM}/${GENERAL}`).rows.some(r => r.text.includes('spec.pdf')),
+      'incoming PDF text fallback',
+      8000,
+    )
+    const inPdfRow = w.team.chat(`${TEAM}/${GENERAL}`).rows.find(r => r.text.includes('spec.pdf'))
+    expect(inPdfRow?.media).toBeUndefined()
+    expect(inPdfRow?.text).toContain('📎 spec.pdf')
   })
 })

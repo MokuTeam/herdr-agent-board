@@ -34,14 +34,18 @@ import {
   readIncoming,
   type Speaker,
   sealForPost,
-  secretHit,
   splitKey,
   TEAM,
   type ThreadRef,
   validName,
   type WsLike,
 } from '../../src/client/index.ts'
+import { type BoxClaim, boxBytes, type FileRef, sign, unb64u } from '../../src/core/team.ts'
 import { fileScanText } from '../../src/core/team-agents.ts'
+import { type BoxKeyPair, generateBoxKey, NONCE_BYTES, TAG_BYTES, unwrapSecret } from '../../src/core/team-box.ts'
+import { type FileMeta, fileContext, openFile, openMeta } from '../../src/core/team-file.ts'
+import { extendedSecretHit } from './files.ts'
+import { MAX_MEDIA_FILE_BYTES, type MediaKind, type MediaStore, mediaKindForName } from './media.ts'
 
 /** A file to send: its name as teammates will see it, and its bytes. */
 export interface OutFile {
@@ -62,6 +66,15 @@ export interface BlockOut {
   text: string
 }
 
+export interface ChatMediaOut {
+  kind: MediaKind
+  id?: string
+  mimeType: string
+  name: string
+  size: number
+  state?: 'pending' | 'failed'
+}
+
 export interface ChatRowOut {
   id: string
   kind: 'message'
@@ -69,12 +82,22 @@ export interface ChatRowOut {
   author: { id: string; name: string; tint?: number; badge?: string }
   own?: boolean
   text: string
+  media?: ChatMediaOut[]
   reply?: { id?: string; author?: string; text: string }
   reactions?: { emoji: string; count: number; own?: boolean }[]
   note?: string
 }
 
+export interface ConversationSummary {
+  key: string
+  label: string
+  short?: string
+  group: 'Team' | 'Channels' | 'People'
+  icon: 'chat' | 'list' | 'account'
+}
+
 export interface ChatDoc {
+  conversation: string
   rows: ChatRowOut[]
   older: boolean
   title: string
@@ -90,6 +113,8 @@ export interface Binding {
   connected: boolean
   /** A conversation's key, or ALL. */
   conversation: string
+  /** The conversation shown in the tab (used when conversation is ALL). */
+  viewing?: string
   triggerMention: boolean
   triggerReply: boolean
   triggerDirect: boolean
@@ -98,6 +123,20 @@ export interface Binding {
   triggerAgents: boolean
   aliases: string[]
   trusted: string[]
+}
+
+interface SendRecord {
+  at: number
+  session: string
+  scope: string
+  conv: string
+  text: string
+}
+
+interface ReactRecord {
+  at: number
+  session: string
+  scope: string
 }
 
 export interface Saved {
@@ -111,6 +150,12 @@ export interface Saved {
    * is `m<number>`, and the page keeps rows by id, so two conversations must never share one.
    */
   nextN?: number
+  /** Persisted agent send timestamps (last 24 h) so rate/echo limits survive core restarts. */
+  sends?: SendRecord[]
+  /** Persisted agent reaction timestamps (last 24 h) so reaction rate limits survive core restarts. */
+  reacts?: ReactRecord[]
+  /** Lowercased trusted display names pinned to their peer id on first unique resolution. */
+  trustedIds?: Record<string, string>
 }
 
 export interface Conv {
@@ -142,8 +187,17 @@ export interface Row {
   reactions?: Record<string, string[]>
   /** Ours: how far the slowest copy got. */
   state?: DeliveryState | 'refused'
-  /** A file sent with it: its name and size. */
-  file?: { name: string; size: number }
+  /** A file sent with it: its name, size, and optional cached/downloading media descriptor. */
+  file?: {
+    name: string
+    size: number
+    media?: {
+      kind: MediaKind
+      mimeType: string
+      id?: string
+      state?: 'pending' | 'failed'
+    }
+  }
 }
 
 interface OutItem {
@@ -173,11 +227,14 @@ export interface Host {
   publish(session: string, chat: ChatDoc): Promise<void>
   /** Something a panel shows moved: the member states, the conversations. */
   changed(): void
+  /** Local bounded media cache for inline images, GIFs, video and audio. */
+  media?: MediaStore
   /** Tests: the hub connection. */
   socket?: (url: string) => WsLike
 }
 
 const KEY_SECRET: Record<Role, string> = { person: 'person-key', agents: 'agents-key' }
+const BOX_SECRET: Record<Role, string> = { person: 'person-box', agents: 'agents-box' }
 const MAX_ROWS = 1000
 const CHAT_ROWS = 300
 const CONTEXT_LINES = 5
@@ -186,6 +243,7 @@ const HOUR = 3_600_000
 
 interface Live {
   key: KeyPair
+  box: BoxKeyPair
   name: string
   hub: string
   link: HubLink
@@ -203,13 +261,27 @@ interface Upload {
   done: (error?: string) => void
 }
 
+interface Download {
+  conv: string
+  wire: string
+  ref: FileRef
+  secret: Uint8Array
+  meta: FileMeta
+  buf: Uint8Array
+  have: number
+  asked: number
+  timer: ReturnType<typeof setTimeout>
+}
+
 export type SendResult = { ok: true; n: number; copies: number } | { ok: false; error: string }
 
 export class TeamService {
   private saved: Saved = { v: 1, members: {}, roster: [], convs: {}, outbox: [] }
   private live = new Map<Role, Live>()
   private uploads = new Map<string, Upload>()
-  private sends: { at: number; session: string; scope: string; conv: string; text: string }[] = []
+  private downloads = new Map<string, Download>()
+  private sends: SendRecord[] = []
+  private reacts: ReactRecord[] = []
   private saving: Promise<void> = Promise.resolve()
   private stopped = false
 
@@ -218,6 +290,11 @@ export class TeamService {
   async start(): Promise<void> {
     this.saved = (await this.host.load()) ?? this.saved
     if (this.saved.nextN === undefined) this.renumber()
+    const cutoff = this.host.now() - 24 * HOUR
+    this.sends = (this.saved.sends ?? []).filter(s => s.at > cutoff)
+    this.reacts = (this.saved.reacts ?? []).filter(r => r.at > cutoff)
+    this.saved.sends = this.sends
+    this.saved.reacts = this.reacts
     for (const role of ROLES) {
       const m = this.saved.members[role]
       const raw = m && (await this.host.secrets.get(KEY_SECRET[role]))
@@ -227,14 +304,22 @@ export class TeamService {
         this.host.log(`mokuboard: the ${role} member's key does not match; join again`)
         continue
       }
-      this.connect(role, key, m.name, m.hub)
+      await this.connect(role, key, m.name, m.hub)
     }
   }
 
   stop(): void {
     this.stopped = true
+    for (const up of this.uploads.values()) up.done('stopped')
+    this.uploads.clear()
+    for (const d of this.downloads.values()) clearTimeout(d.timer)
+    this.downloads.clear()
     for (const l of this.live.values()) l.link.stop()
     this.live.clear()
+  }
+
+  async getMedia(id: string): Promise<{ path: string; mimeType: string } | undefined> {
+    return this.host.media?.get(id)
   }
 
   /** Each member: joined or not, its name and its link's state. */
@@ -272,18 +357,31 @@ export class TeamService {
     }
     this.saved.members[role] = { hub, name, pub: key.pub }
     await this.persist()
-    this.connect(role, key, name, hub)
+    await this.connect(role, key, name, hub)
     this.host.changed()
     return { ok: true, text: `Joined as ${name}.` }
   }
 
-  private connect(role: Role, key: KeyPair, name: string, hub: string): void {
+  private async ensureBox(role: Role): Promise<BoxKeyPair> {
+    const raw = await this.host.secrets.get(BOX_SECRET[role])
+    const parsed = raw ? parseKey(raw) : null
+    if (parsed) return parsed
+    const box = await generateBoxKey()
+    await this.host.secrets.set(BOX_SECRET[role], JSON.stringify(box))
+    return box
+  }
+
+  private async connect(role: Role, key: KeyPair, name: string, hub: string): Promise<void> {
     if (this.stopped) return
-    const live: Live = { key, name, hub, link: null as unknown as HubLink, roster: [], state: 'off' }
+    const box = await this.ensureBox(role)
+    const claim: BoxClaim = { key: box.pub, sig: await sign(key.pkcs8, boxBytes({ box: box.pub, peer: key.pub })) }
+    if (this.stopped) return
+    const live: Live = { key, box, name, hub, link: null as unknown as HubLink, roster: [], state: 'off' }
     live.link = createHubLink({
       hub,
       key,
-      caps: CLIENT_CAPS,
+      caps: [...CLIENT_CAPS, 'files'],
+      box: claim,
       client: `piplane-mokuboard/${role}`,
       log: line => this.host.log(`mokuboard ${role}: ${line}`),
       ...(this.host.socket && { socket: this.host.socket }),
@@ -300,7 +398,7 @@ export class TeamService {
       onPresence: f => {
         const p = live.roster.find(x => x.peer === f.peer)
         // A presence carries the caps of the member's newest hello: a join's short connection says none.
-        if (p) Object.assign(p, { online: f.online }, f.caps && { caps: f.caps })
+        if (p) Object.assign(p, { online: f.online }, f.caps && { caps: f.caps }, f.box && { box: f.box })
         else
           live.roster.push({
             peer: f.peer,
@@ -308,6 +406,7 @@ export class TeamService {
             online: f.online,
             last_seen: null,
             ...(f.caps && { caps: f.caps }),
+            ...(f.box && { box: f.box }),
           })
         this.keepRoster()
       },
@@ -317,6 +416,10 @@ export class TeamService {
         const up = this.uploads.get(id)
         if (up) {
           up.done(`the hub refused the file (${code})`)
+          return
+        }
+        if (this.downloads.has(id)) {
+          void this.failDownload(id, code)
           return
         }
         this.settle(id, 'refused')
@@ -352,20 +455,55 @@ export class TeamService {
 
   // ---- conversations
 
-  /** The conversations a session may bind to: the team chat, known topics and channels, each teammate. */
-  conversations(): { key: string; label: string }[] {
+  /** The conversations a session may bind to, grouped for tab and overflow menus (Team, Channels, People). */
+  conversations(): ConversationSummary[] {
     const ours = this.ours()
-    const list = [{ key: `${TEAM}/${GENERAL}`, label: 'Team chat' }]
+    const team: ConversationSummary[] = [
+      { key: `${TEAM}/${GENERAL}`, label: 'Team chat', short: 'Team', group: 'Team', icon: 'chat' },
+    ]
+    const channels: ConversationSummary[] = []
+    const people: ConversationSummary[] = []
+    const seen = new Set<string>([`${TEAM}/${GENERAL}`])
     for (const c of Object.values(this.saved.convs).sort((a, b) => b.lastAt - a.lastAt)) {
-      if (c.key === `${TEAM}/${GENERAL}`) continue
-      list.push({ key: c.key, label: this.label(c.key) })
+      if (seen.has(c.key)) continue
+      seen.add(c.key)
+      const parts = splitKey(c.key)
+      if (!parts || parts.scope === TEAM) {
+        if (c.members) {
+          channels.push({
+            key: c.key,
+            label: this.label(c.key),
+            short: `#${c.title ?? c.id.slice(0, 8)}`,
+            group: 'Channels',
+            icon: 'list',
+          })
+        } else {
+          team.push({
+            key: c.key,
+            label: this.label(c.key),
+            short: c.title ?? c.id.slice(0, 8),
+            group: 'Team',
+            icon: 'chat',
+          })
+        }
+      } else {
+        const isTopic = parts.id !== GENERAL
+        people.push({
+          key: c.key,
+          label: this.label(c.key),
+          ...(isTopic && { short: c.title ?? c.id.slice(0, 8) }),
+          group: 'People',
+          icon: 'account',
+        })
+      }
     }
     for (const p of this.saved.roster) {
       const key = `${p.peer}/${GENERAL}`
-      if (ours.has(p.peer) || list.some(x => x.key === key)) continue
-      list.push({ key, label: this.label(key) })
+      if (ours.has(p.peer) || seen.has(key)) continue
+      seen.add(key)
+      people.push({ key, label: this.label(key), group: 'People', icon: 'account' })
     }
-    return list
+    return [...team, ...channels, ...people]
   }
 
   /** Whether a key names a conversation this machine can post to. */
@@ -473,11 +611,11 @@ export class TeamService {
     file?: OutFile,
   ): Promise<SendResult> {
     const now = this.host.now()
-    const hit = secretHit(text)
+    const hit = extendedSecretHit(text)
     if (hit) return { ok: false, error: `not sent: the text looks like it carries ${hit}` }
     // A text file goes through the same check as the words (the board's rule, #415).
     const inside = file && fileScanText(file.bytes)
-    const fileHit = inside ? secretHit(inside) : null
+    const fileHit = inside ? extendedSecretHit(inside) : null
     if (fileHit) return { ok: false, error: `not sent: ${file?.name} looks like it carries ${fileHit}` }
     const scope = splitKey(key)?.scope ?? ''
     this.sends = this.sends.filter(s => s.at > now - 24 * HOUR)
@@ -503,7 +641,11 @@ export class TeamService {
       }
     const name = validName(agentName) ? agentName : undefined
     const res = await this.send('agents', key, text, { by: 'agent', ...(name && { name }) }, replyN, file)
-    if (res.ok) this.sends.push({ at: now, session, scope, conv: key, text: said })
+    if (res.ok) {
+      this.sends.push({ at: now, session, scope, conv: key, text: said })
+      this.saved.sends = this.sends
+      await this.persist()
+    }
     return res
   }
 
@@ -549,6 +691,7 @@ export class TeamService {
       ts: new Date(this.host.now()).toISOString(),
     })
     if (!built.ok) return { ok: false, error: words(built.error) }
+    const cached = file && this.host.media ? await this.host.media.put(file.bytes, file.name) : null
     const row = this.addRow(c, {
       wire: built.post,
       from: live.key.pub,
@@ -558,7 +701,13 @@ export class TeamService {
       text: text.trim(),
       at: this.host.now(),
       ...(replyTo && { replyTo }),
-      ...(file && { file: { name: file.name, size: file.bytes.length } }),
+      ...(file && {
+        file: {
+          name: file.name,
+          size: file.bytes.length,
+          ...(cached && { media: { kind: cached.kind, mimeType: cached.mimeType, id: cached.id } }),
+        },
+      }),
       state: 'queued',
     })
     this.queue(role, key, built.post, built.copies)
@@ -588,8 +737,108 @@ export class TeamService {
     })
   }
 
-  /** The hub's answers to an upload: how much it holds (send more), and that it has it all. */
-  private onBlob(live: Live, f: { t: 'blob_have' | 'blob_ready' | 'blob_data'; id: string; have?: number }): void {
+  /** Starts downloading an incoming sealed blob and decrypting it into the local media cache. */
+  private startDownload(
+    live: Live,
+    conv: string,
+    wire: string,
+    ref: FileRef,
+    secret: Uint8Array,
+    meta: FileMeta,
+  ): void {
+    if (this.downloads.has(ref.blob)) return
+    const timer = setTimeout(() => void this.failDownload(ref.blob, 'timeout'), UPLOAD_MS)
+    this.downloads.set(ref.blob, {
+      conv,
+      wire,
+      ref,
+      secret,
+      meta,
+      buf: new Uint8Array(ref.size),
+      have: 0,
+      asked: 0,
+      timer,
+    })
+    if (!live.link.blob({ t: 'blob_get', id: ref.blob, at: 0 })) void this.failDownload(ref.blob, 'offline')
+  }
+
+  private async failDownload(blobId: string, why: string): Promise<void> {
+    const d = this.downloads.get(blobId)
+    if (!d) return
+    this.downloads.delete(blobId)
+    clearTimeout(d.timer)
+    this.host.log(`mokuboard: incoming file ${blobId} failed (${why})`)
+    const found = this.findRow(d.conv, d.wire)
+    if (found?.row.file?.media) {
+      found.row.file.media = {
+        kind: found.row.file.media.kind,
+        mimeType: found.row.file.media.mimeType,
+        state: 'failed',
+      }
+      await this.persist()
+      await this.publish(found.key)
+    }
+  }
+
+  private async finishDownload(live: Live, d: Download): Promise<void> {
+    const opened = await openFile(d.ref, d.buf, d.secret)
+    if (!opened.ok) {
+      this.host.log(`mokuboard: incoming file ${d.ref.blob} failed (${opened.why})`)
+      const found = this.findRow(d.conv, d.wire)
+      if (found?.row.file?.media) {
+        found.row.file.media = {
+          kind: found.row.file.media.kind,
+          mimeType: found.row.file.media.mimeType,
+          state: 'failed',
+        }
+        await this.persist()
+        await this.publish(found.key)
+      }
+      return
+    }
+    live.link.blob({ t: 'blob_done', id: d.ref.blob })
+    const cached = this.host.media ? await this.host.media.put(opened.bytes, opened.meta.name) : null
+    const found = this.findRow(d.conv, d.wire)
+    if (found?.row.file) {
+      found.row.file = {
+        name: opened.meta.name,
+        size: opened.meta.size,
+        ...(cached && { media: { kind: cached.kind, mimeType: cached.mimeType, id: cached.id } }),
+      }
+      await this.persist()
+      await this.publish(found.key)
+    }
+  }
+
+  /** The hub's answers to uploads (blob_have, blob_ready) and downloads (blob_data). */
+  private onBlob(
+    live: Live,
+    f: { t: 'blob_have' | 'blob_ready' | 'blob_data'; id: string; have?: number; at?: number; data?: string },
+  ): void {
+    if (f.t === 'blob_data') {
+      const d = this.downloads.get(f.id)
+      if (!d || f.at !== d.have || typeof f.data !== 'string') return
+      const bytes = unb64u(f.data)
+      if (!bytes?.length || d.have + bytes.length > d.ref.size) {
+        void this.failDownload(f.id, 'data')
+        return
+      }
+      d.buf.set(bytes, d.have)
+      d.have += bytes.length
+      if (d.have === d.ref.size) {
+        this.downloads.delete(f.id)
+        clearTimeout(d.timer)
+        void this.finishDownload(live, d).catch(err => {
+          this.host.log(`mokuboard: incoming file ${f.id} error: ${String(err)}`)
+        })
+        return
+      }
+      if (d.have - d.asked >= BLOB_WINDOW * BLOB_CHUNK) {
+        d.asked = d.have
+        live.link.blob({ t: 'blob_get', id: f.id, at: d.have })
+      }
+      return
+    }
     const up = this.uploads.get(f.id)
     if (!up) return
     if (f.t === 'blob_ready') {
@@ -616,7 +865,7 @@ export class TeamService {
    */
   private recipients(role: Role, live: Live): RosterPeer[] {
     const sibling = this.saved.members[role === 'person' ? 'agents' : 'person']?.pub
-    return live.roster.filter(p => p.peer !== sibling)
+    return live.roster.filter(p => p.peer !== live.key.pub && p.peer !== sibling)
   }
 
   private queue(role: Role, conv: string, wire: string, copies: Copy[], react?: true): void {
@@ -634,6 +883,7 @@ export class TeamService {
     n: number,
     emoji: string | null,
     agentName?: string,
+    session?: string,
   ): Promise<{ ok: boolean; text: string }> {
     const live = this.live.get(role)
     if (!live) return { ok: false, text: 'not joined' }
@@ -641,12 +891,27 @@ export class TeamService {
     const c = this.saved.convs[key]
     const row = c?.rows.find(r => r.n === n)
     if (!target || !c || !row) return { ok: false, text: `no message m${n} here` }
+    const now = this.host.now()
+    const scope = splitKey(key)?.scope ?? ''
+    if (role === 'agents') {
+      this.reacts = this.reacts.filter(r => r.at > now - 24 * HOUR)
+      const lastHour = this.reacts.filter(r => r.at > now - HOUR)
+      const sess = session ?? ''
+      if (sess && lastHour.filter(r => r.session === sess).length >= LIMITS.sessionHour)
+        return { ok: false, text: `not reacted: this session sent ${LIMITS.sessionHour} reactions in the last hour` }
+      if (lastHour.filter(r => r.scope === scope).length >= LIMITS.peerHour)
+        return { ok: false, text: `not reacted: ${LIMITS.peerHour} agent reactions went there in the last hour` }
+      if (this.reacts.filter(r => r.scope === scope).length >= LIMITS.peerDay)
+        return { ok: false, text: `not reacted: ${LIMITS.peerDay} agent reactions went there today` }
+    }
     row.reactions ??= {}
     const reactions = row.reactions
     const mine = Object.entries(reactions).find(([, who]) => who.includes(live.key.pub))?.[0]
+    const toggleOff = role === 'person' && emoji !== null && !!mine && sameEmoji(mine, emoji)
+    const targetEmoji = toggleOff ? null : emoji
     const ops: { emoji: string; op: 'add' | 'remove' }[] = []
-    if (mine && mine !== emoji) ops.push({ emoji: mine, op: 'remove' })
-    if (emoji && mine !== emoji) ops.push({ emoji, op: 'add' })
+    if (mine && (!targetEmoji || !sameEmoji(mine, targetEmoji))) ops.push({ emoji: mine, op: 'remove' })
+    if (targetEmoji && (!mine || !sameEmoji(mine, targetEmoji))) ops.push({ emoji: targetEmoji, op: 'add' })
     const speaker: Speaker =
       role === 'agents'
         ? { by: 'agent', ...(agentName && validName(agentName) && { name: agentName }) }
@@ -661,15 +926,19 @@ export class TeamService {
         emoji: o.emoji,
         op: o.op,
         speaker,
-        ts: new Date(this.host.now()).toISOString(),
+        ts: new Date(now).toISOString(),
       })
       if (!built.ok) return { ok: false, text: words(built.error) }
       applyReaction(row, live.key.pub, o.emoji, o.op)
       this.queue(role, key, row.wire, built.copies, true)
     }
+    if (role === 'agents' && ops.length) {
+      this.reacts.push({ at: now, session: session ?? '', scope })
+      this.saved.reacts = this.reacts
+    }
     await this.persist()
     await this.publish(key)
-    return { ok: true, text: emoji ? `reacted ${emoji}` : 'reaction removed' }
+    return { ok: true, text: targetEmoji ? `reacted ${targetEmoji}` : 'reaction removed' }
   }
 
   private settle(id: string, state: DeliveryState | 'refused'): void {
@@ -700,7 +969,7 @@ export class TeamService {
     if (!live) return
     const inc = readIncoming(msg, live.key.pub)
     if (!inc) return
-    if (inc.kind === 'message') await this.takeMessage(role, inc)
+    if (inc.kind === 'message') await this.takeMessage(role, inc, msg.body.file)
     else if (inc.kind === 'react') {
       const row = this.findRow(inc.thread, inc.target)
       if (row) {
@@ -732,24 +1001,52 @@ export class TeamService {
     return c && row ? { key: c.key, row } : null
   }
 
-  private async takeMessage(role: Role, inc: Extract<Incoming, { kind: 'message' }>): Promise<void> {
+  private async takeMessage(role: Role, inc: Extract<Incoming, { kind: 'message' }>, fileRef?: FileRef): Promise<void> {
     if (this.ours().has(inc.from)) return
     const c = this.conv(inc.thread, inc.ref)
     // A team post comes once to each of our members, with the same wire id: kept once.
     if (c.rows.some(r => r.wire === inc.wire)) return
+    const live = this.live.get(role)
+    let fileEntry: Row['file']
+    let downloadArgs: { live: Live; ref: FileRef; secret: Uint8Array; meta: FileMeta } | undefined
+    if (fileRef && live) {
+      const secret = await unwrapSecret(
+        fileRef.key,
+        fileRef.eph,
+        { peer: live.key.pub, box: live.box },
+        fileContext(fileRef.blob),
+      )
+      const meta = secret ? await openMeta(fileRef.meta, secret, fileRef.blob) : null
+      if (secret && meta && fileRef.size === meta.size + NONCE_BYTES + TAG_BYTES) {
+        const mediaInfo = this.host.media ? mediaKindForName(meta.name, meta.type) : null
+        if (mediaInfo && meta.size > 0 && meta.size <= MAX_MEDIA_FILE_BYTES) {
+          fileEntry = {
+            name: meta.name,
+            size: meta.size,
+            media: { kind: mediaInfo.kind, mimeType: mediaInfo.mimeType, state: 'pending' },
+          }
+          downloadArgs = { live, ref: fileRef, secret, meta }
+        } else {
+          fileEntry = { name: meta.name, size: meta.size }
+        }
+      }
+    }
     const at = Date.parse(inc.ts)
     const row = this.addRow(c, {
       wire: inc.wire,
       from: inc.from,
       by: inc.agent ? 'agent' : 'person',
       ...(inc.agent?.name && { agent: inc.agent.name }),
-      text: inc.file && !inc.text ? '(a file was sent; files are not received here yet)' : inc.text,
+      text: !fileEntry && inc.file && !inc.text ? '(a file was sent)' : inc.text,
       at: Number.isFinite(at) ? at : this.host.now(),
       ...(inc.replyTo && { replyTo: inc.replyTo }),
+      ...(fileEntry && { file: fileEntry }),
     })
     await this.persist()
     await this.publish(c.key)
     this.host.changed()
+    if (downloadArgs)
+      this.startDownload(downloadArgs.live, c.key, row.wire, downloadArgs.ref, downloadArgs.secret, downloadArgs.meta)
     await this.deliver(c, row, { role, ...(inc.at && { at: inc.at }) })
   }
 
@@ -795,15 +1092,49 @@ export class TeamService {
     if (b.triggerMention && ((via.role === 'agents' && via.at) || names.some(n => mentions(text, n)))) return 'mention'
     if (b.triggerReply && row.replyTo && c.rows.some(r => r.wire === row.replyTo && r.role === 'agents')) return 'reply'
     if (b.triggerDirect && via.role === 'agents' && c.scope !== TEAM) return 'direct'
-    const sender = this.nameOf(row.from).toLowerCase()
-    if (b.triggerTrusted && b.trusted.some(t => t.toLowerCase() === sender)) return 'trusted'
+    if (b.triggerTrusted && this.isTrustedPeer(row.from, b.trusted)) return 'trusted'
     return null
   }
 
+  /**
+   * Matches a sender by peer id. Entries that are already peer ids compare directly; display-name
+   * entries are pinned to a uniquely matching non-own roster peer's id on first resolution so a
+   * later rename or duplicate name cannot spoof a trusted member.
+   */
+  private isTrustedPeer(from: string, trusted: readonly string[]): boolean {
+    const ours = this.ours()
+    for (const entry of trusted) {
+      const t = entry.trim()
+      if (!t) continue
+      if (isPeerId(t as unknown)) {
+        if (t === from) return true
+        continue
+      }
+      const key = t.toLowerCase()
+      const pinned = this.saved.trustedIds?.[key]
+      if (pinned) {
+        if (pinned === from) return true
+        continue
+      }
+      const matches = this.saved.roster.filter(p => !ours.has(p.peer) && p.name.toLowerCase() === key)
+      if (matches.length === 1) {
+        const peer = matches[0]?.peer as string
+        this.saved.trustedIds ??= {}
+        this.saved.trustedIds[key] = peer
+        void this.persist()
+        if (peer === from) return true
+      }
+    }
+    return false
+  }
+
   private blockText(c: Conv, row: Row, why: string): string {
+    const ownerName = this.saved.members.person?.name
     const who = (r: Row) =>
       r.role === 'person'
-        ? 'Nicholas (you, the owner)'
+        ? ownerName
+          ? `${ownerName} (you, the owner)`
+          : 'you (the owner)'
         : r.role === 'agents'
           ? `your agents${r.agent ? ` (${r.agent})` : ''}`
           : `${this.nameOf(r.from)}${r.by === 'agent' ? `'s agent${r.agent ? ` ${r.agent}` : ''}` : ''}`
@@ -820,7 +1151,7 @@ export class TeamService {
     ]
     if (before.length) {
       lines.push('', 'Just before it:')
-      for (const r of before) lines.push(`m${r.n} ${who(r)}: ${oneLine(r.text, 300)}`)
+      for (const r of before) lines.push(`> m${r.n} ${who(r)}: ${oneLine(r.text, 300)}`)
     }
     lines.push(
       '',
@@ -840,6 +1171,7 @@ export class TeamService {
     const rows = (c?.rows ?? []).slice(-CHAT_ROWS)
     const byWire = new Map((c?.rows ?? []).map(r => [r.wire, r]))
     return {
+      conversation: conversationKey(key),
       title: this.label(key),
       older: false,
       rows: rows.map(r => {
@@ -858,7 +1190,20 @@ export class TeamService {
             tint: tintOf(r.from),
           },
           ...(r.role === 'person' && { own: true }),
-          text: r.file ? `${r.text ? `${r.text}\n` : ''}📎 ${r.file.name} (${kb(r.file.size)})` : r.text,
+          text:
+            r.file && !r.file.media ? `${r.text ? `${r.text}\n` : ''}📎 ${r.file.name} (${kb(r.file.size)})` : r.text,
+          ...(r.file?.media && {
+            media: [
+              {
+                kind: r.file.media.kind,
+                ...(r.file.media.id && { id: r.file.media.id }),
+                mimeType: r.file.media.mimeType,
+                name: r.file.name,
+                size: r.file.size,
+                ...(r.file.media.state && { state: r.file.media.state }),
+              },
+            ],
+          }),
           ...(reply && {
             reply: { id: `m${reply.n}`, author: this.nameOf(reply.from), text: oneLine(reply.text, 200) },
           }),
@@ -876,7 +1221,9 @@ export class TeamService {
   async publish(key: string): Promise<void> {
     for (const s of await this.host.sessions()) {
       const b = await this.host.binding(s.address)
-      if (!b.connected || (b.conversation !== key && !(b.conversation === ALL && key === HOME))) continue
+      if (!b.connected) continue
+      const shown = b.conversation === ALL ? (b.viewing && this.known(b.viewing) ? b.viewing : HOME) : b.conversation
+      if (shown !== key) continue
       try {
         await this.host.publish(s.address, this.chat(key))
       } catch (err) {
@@ -894,6 +1241,16 @@ export class TeamService {
       .catch(err => this.host.log(`mokuboard: save failed: ${String(err)}`))
     return this.saving
   }
+}
+
+function conversationKey(key: string): string {
+  const trimmed = key.trim()
+  if (trimmed.length >= 1 && trimmed.length <= 128) return trimmed
+  return trimmed ? trimmed.slice(0, 128) : HOME
+}
+
+function sameEmoji(a: string, b: string): boolean {
+  return a.replace(/\p{Variation_Selector}/gu, '') === b.replace(/\p{Variation_Selector}/gu, '')
 }
 
 function applyReaction(row: Row, by: string, emoji: string, op: 'add' | 'remove'): void {
