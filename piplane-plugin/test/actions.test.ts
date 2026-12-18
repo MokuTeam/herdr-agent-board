@@ -1,7 +1,7 @@
 // The tab's controls (ui.actions) with a fake piplane context: showing a conversation never narrows a
 // session that listens to all of them; the switch alone changes what the session listens to.
 import { expect, test } from 'bun:test'
-import { createPlugin, showChange } from '../src/index.ts'
+import { createPlugin, showChange, shownOf } from '../src/index.ts'
 
 function fake(initial: Record<string, unknown>) {
   const values = { ...initial }
@@ -41,4 +41,13 @@ test('the switch sets all conversations and back to the shown one; the picker on
 test('Show on a session that listens to all changes only what is shown; on a single one it moves both', () => {
   expect(showChange('*', 'peer/general')).toEqual({ viewing: 'peer/general' })
   expect(showChange('team/general', 'peer/general')).toEqual({ viewing: 'peer/general', conversation: 'peer/general' })
+})
+
+test('the composer acts on the conversation the tab shows, not the team chat a triage session falls back to', () => {
+  const known = (k: string) => k === 'team/general' || k === 'dima/general'
+  expect(shownOf('*', 'dima/general', known)).toBe('dima/general')
+  expect(shownOf('*', '', known)).toBe('team/general')
+  expect(shownOf('*', 'gone/general', known)).toBe('team/general')
+  expect(shownOf('dima/general', 'team/general', known)).toBe('dima/general')
+  expect(shownOf('dima/general', 'dima/general', known)).toBe('dima/general')
 })

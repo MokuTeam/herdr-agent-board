@@ -69,6 +69,17 @@ export function showChange(listening: unknown, value: string): { viewing: string
   return listening === ALL ? { viewing: value } : { viewing: value, conversation: value }
 }
 
+/**
+ * The conversation the tab shows: the one picked under Show when the session listens to it (or to
+ * all of them), else the one it listens to (the team chat for all). The tab's composer, reactions
+ * and paging act on this one, never on another.
+ */
+export function shownOf(listening: string, viewing: unknown, known: (key: string) => boolean): string {
+  const all = listening === ALL
+  const v = typeof viewing === 'string' ? viewing : ''
+  return v && (all || v === listening) && known(v) ? v : all ? HOME : listening
+}
+
 /** A short stable key for a conversation, for a panel key. */
 function keyOf(conversation: string): string {
   let h = 2166136261
@@ -125,10 +136,8 @@ export const createPlugin: PluginFactory = () => {
     const team = running
     const b = bindingOf(values)
     const all = b.conversation === ALL
-    const viewing = typeof values.viewing === 'string' ? values.viewing : ''
     // What the tab shows; listening is `conversation` and only the switch below changes it.
-    const shown =
-      viewing && (all || viewing === b.conversation) && team?.known(viewing) ? viewing : all ? HOME : b.conversation
+    const shown = shownOf(b.conversation, values.viewing, key => !!team?.known(key))
     const status = team?.status()
     const row = (role: Role) => {
       const s = status?.[role]
@@ -495,7 +504,7 @@ export const createPlugin: PluginFactory = () => {
           const replyTo = typeof args.replyTo === 'number' ? args.replyTo : undefined
           const op = typeof args.operationId === 'string' ? args.operationId : ''
           const { address, conversation: bound } = await sessionOf(context)
-          const conversation = bound === ALL ? HOME : bound
+          const conversation = shownOf(bound, await context.setting(viewingSetting.key), key => team.known(key))
           const prior = composerOutcomes.get(`${address}:${op}`)
           if (prior) return prior
           const res = await team.sendAsPerson(conversation, text, replyTo, file)
@@ -519,7 +528,7 @@ export const createPlugin: PluginFactory = () => {
           if (typeof args.messageId !== 'number') throw new ValidationError('Choose a message.')
           const emoji = typeof args.emoji === 'string' ? args.emoji : null
           const { conversation: bound } = await sessionOf(context)
-          const conversation = bound === ALL ? HOME : bound
+          const conversation = shownOf(bound, await context.setting(viewingSetting.key), key => team.known(key))
           const res = await team.react('person', conversation, args.messageId, emoji)
           return res.ok ? { text: res.text } : { text: res.text, isError: true }
         },
