@@ -18,6 +18,7 @@ import {
   ValidationError,
 } from '@piplane/engine'
 import { readSendable } from './files.ts'
+import { createDiskMediaStore } from './media.ts'
 import {
   agentsInviteSetting,
   agentsNameSetting,
@@ -34,7 +35,7 @@ import { ALL, type ChatDoc, HOME, type OutFile, type Role, type Saved, TeamServi
 
 const NAME = 'mokuboard'
 const TAB = 'team'
-const uses: readonly PluginCapability[] = ['service', 'channel', 'routes', 'documents', 'wake', 'settings']
+const uses: readonly PluginCapability[] = ['service', 'channel', 'routes', 'documents', 'wake', 'settings', 'media']
 const sendBytes = 1_000_000
 
 const parameters = obj({
@@ -379,6 +380,15 @@ export const createPlugin: PluginFactory = () => {
     settings,
     channel: { label: 'MokuBoard Team', setting: connectedSetting.key },
     channelWhen: { setting: connectedSetting.key },
+    media: {
+      async get(id, { address }) {
+        const team = running
+        if (!team || !service) return undefined
+        const values = await service.settings(address)
+        if (values.connected !== true) return undefined
+        return team.getMedia(id)
+      },
+    },
     docs: [
       {
         name: 'chat',
@@ -395,10 +405,12 @@ export const createPlugin: PluginFactory = () => {
         service = context
         const dir = await context.dataDir()
         const file = join(dir, 'state.json')
+        const media = createDiskMediaStore(join(dir, 'media'))
         const team = new TeamService({
           now: Date.now,
           log: line => console.log(line),
           secrets: context.secrets,
+          media,
           load: async () => {
             try {
               return JSON.parse(await readFile(file, 'utf8')) as Saved

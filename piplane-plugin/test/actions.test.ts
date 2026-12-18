@@ -139,3 +139,36 @@ test('switching conversation commits the new chat before mounting its panel in o
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('plugin media.get serves cached media only for connected sessions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mb-media-route-'))
+  const { createDiskMediaStore } = await import('../src/media.ts')
+  const gif = new Uint8Array([
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00,
+    0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+  ])
+  const stored = await createDiskMediaStore(join(dir, 'media')).put(gif, 'hi.gif')
+  expect(stored).not.toBeNull()
+
+  const localDef = createPlugin({} as never) as import('@piplane/engine').PluginDefinition
+  expect(localDef.uses).toContain('media')
+  const connectedMap: Record<string, boolean> = { 's-on@m': true, 's-off@m': false }
+  const handle = await localDef.service?.start({
+    dataDir: async () => dir,
+    secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
+    sessions: async () => [],
+    settings: async (addr: string) => ({ connected: connectedMap[addr] ?? false }),
+    channel: { submit: async () => {}, commit: async () => {} },
+  } as never)
+
+  try {
+    const allowed = await localDef.media?.get(stored?.id as string, { address: 's-on@m' })
+    expect(allowed?.mimeType).toBe('image/gif')
+    expect(allowed?.path).toBe(join(dir, 'media', stored?.id as string))
+    const denied = await localDef.media?.get(stored?.id as string, { address: 's-off@m' })
+    expect(denied).toBeUndefined()
+  } finally {
+    await handle?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

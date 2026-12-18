@@ -40,8 +40,12 @@ import {
   validName,
   type WsLike,
 } from '../../src/client/index.ts'
+import { type BoxClaim, boxBytes, type FileRef, sign, unb64u } from '../../src/core/team.ts'
 import { fileScanText } from '../../src/core/team-agents.ts'
+import { type BoxKeyPair, generateBoxKey, NONCE_BYTES, TAG_BYTES, unwrapSecret } from '../../src/core/team-box.ts'
+import { type FileMeta, fileContext, openFile, openMeta } from '../../src/core/team-file.ts'
 import { extendedSecretHit } from './files.ts'
+import { MAX_MEDIA_FILE_BYTES, type MediaKind, type MediaStore, mediaKindForName } from './media.ts'
 
 /** A file to send: its name as teammates will see it, and its bytes. */
 export interface OutFile {
@@ -62,6 +66,15 @@ export interface BlockOut {
   text: string
 }
 
+export interface ChatMediaOut {
+  kind: MediaKind
+  id?: string
+  mimeType: string
+  name: string
+  size: number
+  state?: 'pending' | 'failed'
+}
+
 export interface ChatRowOut {
   id: string
   kind: 'message'
@@ -69,6 +82,7 @@ export interface ChatRowOut {
   author: { id: string; name: string; tint?: number; badge?: string }
   own?: boolean
   text: string
+  media?: ChatMediaOut[]
   reply?: { id?: string; author?: string; text: string }
   reactions?: { emoji: string; count: number; own?: boolean }[]
   note?: string
@@ -164,8 +178,17 @@ export interface Row {
   reactions?: Record<string, string[]>
   /** Ours: how far the slowest copy got. */
   state?: DeliveryState | 'refused'
-  /** A file sent with it: its name and size. */
-  file?: { name: string; size: number }
+  /** A file sent with it: its name, size, and optional cached/downloading media descriptor. */
+  file?: {
+    name: string
+    size: number
+    media?: {
+      kind: MediaKind
+      mimeType: string
+      id?: string
+      state?: 'pending' | 'failed'
+    }
+  }
 }
 
 interface OutItem {
@@ -195,11 +218,14 @@ export interface Host {
   publish(session: string, chat: ChatDoc): Promise<void>
   /** Something a panel shows moved: the member states, the conversations. */
   changed(): void
+  /** Local bounded media cache for inline images, GIFs, video and audio. */
+  media?: MediaStore
   /** Tests: the hub connection. */
   socket?: (url: string) => WsLike
 }
 
 const KEY_SECRET: Record<Role, string> = { person: 'person-key', agents: 'agents-key' }
+const BOX_SECRET: Record<Role, string> = { person: 'person-box', agents: 'agents-box' }
 const MAX_ROWS = 1000
 const CHAT_ROWS = 300
 const CONTEXT_LINES = 5
@@ -208,6 +234,7 @@ const HOUR = 3_600_000
 
 interface Live {
   key: KeyPair
+  box: BoxKeyPair
   name: string
   hub: string
   link: HubLink
@@ -225,12 +252,25 @@ interface Upload {
   done: (error?: string) => void
 }
 
+interface Download {
+  conv: string
+  wire: string
+  ref: FileRef
+  secret: Uint8Array
+  meta: FileMeta
+  buf: Uint8Array
+  have: number
+  asked: number
+  timer: ReturnType<typeof setTimeout>
+}
+
 export type SendResult = { ok: true; n: number; copies: number } | { ok: false; error: string }
 
 export class TeamService {
   private saved: Saved = { v: 1, members: {}, roster: [], convs: {}, outbox: [] }
   private live = new Map<Role, Live>()
   private uploads = new Map<string, Upload>()
+  private downloads = new Map<string, Download>()
   private sends: SendRecord[] = []
   private reacts: ReactRecord[] = []
   private saving: Promise<void> = Promise.resolve()
@@ -255,14 +295,22 @@ export class TeamService {
         this.host.log(`mokuboard: the ${role} member's key does not match; join again`)
         continue
       }
-      this.connect(role, key, m.name, m.hub)
+      await this.connect(role, key, m.name, m.hub)
     }
   }
 
   stop(): void {
     this.stopped = true
+    for (const up of this.uploads.values()) up.done('stopped')
+    this.uploads.clear()
+    for (const d of this.downloads.values()) clearTimeout(d.timer)
+    this.downloads.clear()
     for (const l of this.live.values()) l.link.stop()
     this.live.clear()
+  }
+
+  async getMedia(id: string): Promise<{ path: string; mimeType: string } | undefined> {
+    return this.host.media?.get(id)
   }
 
   /** Each member: joined or not, its name and its link's state. */
@@ -300,18 +348,31 @@ export class TeamService {
     }
     this.saved.members[role] = { hub, name, pub: key.pub }
     await this.persist()
-    this.connect(role, key, name, hub)
+    await this.connect(role, key, name, hub)
     this.host.changed()
     return { ok: true, text: `Joined as ${name}.` }
   }
 
-  private connect(role: Role, key: KeyPair, name: string, hub: string): void {
+  private async ensureBox(role: Role): Promise<BoxKeyPair> {
+    const raw = await this.host.secrets.get(BOX_SECRET[role])
+    const parsed = raw ? parseKey(raw) : null
+    if (parsed) return parsed
+    const box = await generateBoxKey()
+    await this.host.secrets.set(BOX_SECRET[role], JSON.stringify(box))
+    return box
+  }
+
+  private async connect(role: Role, key: KeyPair, name: string, hub: string): Promise<void> {
     if (this.stopped) return
-    const live: Live = { key, name, hub, link: null as unknown as HubLink, roster: [], state: 'off' }
+    const box = await this.ensureBox(role)
+    const claim: BoxClaim = { key: box.pub, sig: await sign(key.pkcs8, boxBytes({ box: box.pub, peer: key.pub })) }
+    if (this.stopped) return
+    const live: Live = { key, box, name, hub, link: null as unknown as HubLink, roster: [], state: 'off' }
     live.link = createHubLink({
       hub,
       key,
-      caps: CLIENT_CAPS,
+      caps: [...CLIENT_CAPS, 'files'],
+      box: claim,
       client: `piplane-mokuboard/${role}`,
       log: line => this.host.log(`mokuboard ${role}: ${line}`),
       ...(this.host.socket && { socket: this.host.socket }),
@@ -328,7 +389,7 @@ export class TeamService {
       onPresence: f => {
         const p = live.roster.find(x => x.peer === f.peer)
         // A presence carries the caps of the member's newest hello: a join's short connection says none.
-        if (p) Object.assign(p, { online: f.online }, f.caps && { caps: f.caps })
+        if (p) Object.assign(p, { online: f.online }, f.caps && { caps: f.caps }, f.box && { box: f.box })
         else
           live.roster.push({
             peer: f.peer,
@@ -336,6 +397,7 @@ export class TeamService {
             online: f.online,
             last_seen: null,
             ...(f.caps && { caps: f.caps }),
+            ...(f.box && { box: f.box }),
           })
         this.keepRoster()
       },
@@ -345,6 +407,10 @@ export class TeamService {
         const up = this.uploads.get(id)
         if (up) {
           up.done(`the hub refused the file (${code})`)
+          return
+        }
+        if (this.downloads.has(id)) {
+          void this.failDownload(id, code)
           return
         }
         this.settle(id, 'refused')
@@ -581,6 +647,7 @@ export class TeamService {
       ts: new Date(this.host.now()).toISOString(),
     })
     if (!built.ok) return { ok: false, error: words(built.error) }
+    const cached = file && this.host.media ? await this.host.media.put(file.bytes, file.name) : null
     const row = this.addRow(c, {
       wire: built.post,
       from: live.key.pub,
@@ -590,7 +657,13 @@ export class TeamService {
       text: text.trim(),
       at: this.host.now(),
       ...(replyTo && { replyTo }),
-      ...(file && { file: { name: file.name, size: file.bytes.length } }),
+      ...(file && {
+        file: {
+          name: file.name,
+          size: file.bytes.length,
+          ...(cached && { media: { kind: cached.kind, mimeType: cached.mimeType, id: cached.id } }),
+        },
+      }),
       state: 'queued',
     })
     this.queue(role, key, built.post, built.copies)
@@ -620,8 +693,108 @@ export class TeamService {
     })
   }
 
-  /** The hub's answers to an upload: how much it holds (send more), and that it has it all. */
-  private onBlob(live: Live, f: { t: 'blob_have' | 'blob_ready' | 'blob_data'; id: string; have?: number }): void {
+  /** Starts downloading an incoming sealed blob and decrypting it into the local media cache. */
+  private startDownload(
+    live: Live,
+    conv: string,
+    wire: string,
+    ref: FileRef,
+    secret: Uint8Array,
+    meta: FileMeta,
+  ): void {
+    if (this.downloads.has(ref.blob)) return
+    const timer = setTimeout(() => void this.failDownload(ref.blob, 'timeout'), UPLOAD_MS)
+    this.downloads.set(ref.blob, {
+      conv,
+      wire,
+      ref,
+      secret,
+      meta,
+      buf: new Uint8Array(ref.size),
+      have: 0,
+      asked: 0,
+      timer,
+    })
+    if (!live.link.blob({ t: 'blob_get', id: ref.blob, at: 0 })) void this.failDownload(ref.blob, 'offline')
+  }
+
+  private async failDownload(blobId: string, why: string): Promise<void> {
+    const d = this.downloads.get(blobId)
+    if (!d) return
+    this.downloads.delete(blobId)
+    clearTimeout(d.timer)
+    this.host.log(`mokuboard: incoming file ${blobId} failed (${why})`)
+    const found = this.findRow(d.conv, d.wire)
+    if (found?.row.file?.media) {
+      found.row.file.media = {
+        kind: found.row.file.media.kind,
+        mimeType: found.row.file.media.mimeType,
+        state: 'failed',
+      }
+      await this.persist()
+      await this.publish(found.key)
+    }
+  }
+
+  private async finishDownload(live: Live, d: Download): Promise<void> {
+    const opened = await openFile(d.ref, d.buf, d.secret)
+    if (!opened.ok) {
+      this.host.log(`mokuboard: incoming file ${d.ref.blob} failed (${opened.why})`)
+      const found = this.findRow(d.conv, d.wire)
+      if (found?.row.file?.media) {
+        found.row.file.media = {
+          kind: found.row.file.media.kind,
+          mimeType: found.row.file.media.mimeType,
+          state: 'failed',
+        }
+        await this.persist()
+        await this.publish(found.key)
+      }
+      return
+    }
+    live.link.blob({ t: 'blob_done', id: d.ref.blob })
+    const cached = this.host.media ? await this.host.media.put(opened.bytes, opened.meta.name) : null
+    const found = this.findRow(d.conv, d.wire)
+    if (found?.row.file) {
+      found.row.file = {
+        name: opened.meta.name,
+        size: opened.meta.size,
+        ...(cached && { media: { kind: cached.kind, mimeType: cached.mimeType, id: cached.id } }),
+      }
+      await this.persist()
+      await this.publish(found.key)
+    }
+  }
+
+  /** The hub's answers to uploads (blob_have, blob_ready) and downloads (blob_data). */
+  private onBlob(
+    live: Live,
+    f: { t: 'blob_have' | 'blob_ready' | 'blob_data'; id: string; have?: number; at?: number; data?: string },
+  ): void {
+    if (f.t === 'blob_data') {
+      const d = this.downloads.get(f.id)
+      if (!d || f.at !== d.have || typeof f.data !== 'string') return
+      const bytes = unb64u(f.data)
+      if (!bytes?.length || d.have + bytes.length > d.ref.size) {
+        void this.failDownload(f.id, 'data')
+        return
+      }
+      d.buf.set(bytes, d.have)
+      d.have += bytes.length
+      if (d.have === d.ref.size) {
+        this.downloads.delete(f.id)
+        clearTimeout(d.timer)
+        void this.finishDownload(live, d).catch(err => {
+          this.host.log(`mokuboard: incoming file ${f.id} error: ${String(err)}`)
+        })
+        return
+      }
+      if (d.have - d.asked >= BLOB_WINDOW * BLOB_CHUNK) {
+        d.asked = d.have
+        live.link.blob({ t: 'blob_get', id: f.id, at: d.have })
+      }
+      return
+    }
     const up = this.uploads.get(f.id)
     if (!up) return
     if (f.t === 'blob_ready') {
@@ -648,7 +821,7 @@ export class TeamService {
    */
   private recipients(role: Role, live: Live): RosterPeer[] {
     const sibling = this.saved.members[role === 'person' ? 'agents' : 'person']?.pub
-    return live.roster.filter(p => p.peer !== sibling)
+    return live.roster.filter(p => p.peer !== live.key.pub && p.peer !== sibling)
   }
 
   private queue(role: Role, conv: string, wire: string, copies: Copy[], react?: true): void {
@@ -752,7 +925,7 @@ export class TeamService {
     if (!live) return
     const inc = readIncoming(msg, live.key.pub)
     if (!inc) return
-    if (inc.kind === 'message') await this.takeMessage(role, inc)
+    if (inc.kind === 'message') await this.takeMessage(role, inc, msg.body.file)
     else if (inc.kind === 'react') {
       const row = this.findRow(inc.thread, inc.target)
       if (row) {
@@ -784,24 +957,52 @@ export class TeamService {
     return c && row ? { key: c.key, row } : null
   }
 
-  private async takeMessage(role: Role, inc: Extract<Incoming, { kind: 'message' }>): Promise<void> {
+  private async takeMessage(role: Role, inc: Extract<Incoming, { kind: 'message' }>, fileRef?: FileRef): Promise<void> {
     if (this.ours().has(inc.from)) return
     const c = this.conv(inc.thread, inc.ref)
     // A team post comes once to each of our members, with the same wire id: kept once.
     if (c.rows.some(r => r.wire === inc.wire)) return
+    const live = this.live.get(role)
+    let fileEntry: Row['file']
+    let downloadArgs: { live: Live; ref: FileRef; secret: Uint8Array; meta: FileMeta } | undefined
+    if (fileRef && live) {
+      const secret = await unwrapSecret(
+        fileRef.key,
+        fileRef.eph,
+        { peer: live.key.pub, box: live.box },
+        fileContext(fileRef.blob),
+      )
+      const meta = secret ? await openMeta(fileRef.meta, secret, fileRef.blob) : null
+      if (secret && meta && fileRef.size === meta.size + NONCE_BYTES + TAG_BYTES) {
+        const mediaInfo = this.host.media ? mediaKindForName(meta.name, meta.type) : null
+        if (mediaInfo && meta.size > 0 && meta.size <= MAX_MEDIA_FILE_BYTES) {
+          fileEntry = {
+            name: meta.name,
+            size: meta.size,
+            media: { kind: mediaInfo.kind, mimeType: mediaInfo.mimeType, state: 'pending' },
+          }
+          downloadArgs = { live, ref: fileRef, secret, meta }
+        } else {
+          fileEntry = { name: meta.name, size: meta.size }
+        }
+      }
+    }
     const at = Date.parse(inc.ts)
     const row = this.addRow(c, {
       wire: inc.wire,
       from: inc.from,
       by: inc.agent ? 'agent' : 'person',
       ...(inc.agent?.name && { agent: inc.agent.name }),
-      text: inc.file && !inc.text ? '(a file was sent; files are not received here yet)' : inc.text,
+      text: !fileEntry && inc.file && !inc.text ? '(a file was sent)' : inc.text,
       at: Number.isFinite(at) ? at : this.host.now(),
       ...(inc.replyTo && { replyTo: inc.replyTo }),
+      ...(fileEntry && { file: fileEntry }),
     })
     await this.persist()
     await this.publish(c.key)
     this.host.changed()
+    if (downloadArgs)
+      this.startDownload(downloadArgs.live, c.key, row.wire, downloadArgs.ref, downloadArgs.secret, downloadArgs.meta)
     await this.deliver(c, row, { role, ...(inc.at && { at: inc.at }) })
   }
 
@@ -944,7 +1145,20 @@ export class TeamService {
             tint: tintOf(r.from),
           },
           ...(r.role === 'person' && { own: true }),
-          text: r.file ? `${r.text ? `${r.text}\n` : ''}📎 ${r.file.name} (${kb(r.file.size)})` : r.text,
+          text:
+            r.file && !r.file.media ? `${r.text ? `${r.text}\n` : ''}📎 ${r.file.name} (${kb(r.file.size)})` : r.text,
+          ...(r.file?.media && {
+            media: [
+              {
+                kind: r.file.media.kind,
+                ...(r.file.media.id && { id: r.file.media.id }),
+                mimeType: r.file.media.mimeType,
+                name: r.file.name,
+                size: r.file.size,
+                ...(r.file.media.state && { state: r.file.media.state }),
+              },
+            ],
+          }),
           ...(reply && {
             reply: { id: `m${reply.n}`, author: this.nameOf(reply.from), text: oneLine(reply.text, 200) },
           }),
