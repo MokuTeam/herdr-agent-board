@@ -9,6 +9,7 @@ import { Agenda, MonthGrid, TimeGrid } from '../../web/src/components/calendar/C
 import { besideApp } from '../../web/src/components/files/viewers.ts'
 import { CardConditions, LocalConditions, PeerConditions } from '../../web/src/components/LocalConditions.tsx'
 import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
+import { SkyCanvas } from '../../web/src/components/SkyCanvas.tsx'
 import { SKY_HEIGHT } from '../../web/src/components/SkyPainter.ts'
 import { setSnowFull } from '../../web/src/components/SnowCanvas.tsx'
 import { slowFrames } from '../../web/src/components/season-engine.ts'
@@ -119,6 +120,8 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   const canvases = new Set<HTMLCanvasElement>()
   const sprites = new Set<HTMLCanvasElement>()
   const banks: ImageData[] = []
+  const moons: ImageData[] = []
+  let stars = 0
   let next: FrameRequestCallback | undefined
   let reduced = false
   let phone = false
@@ -174,7 +177,8 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       return { width, height, data: new Uint8ClampedArray(width * height * 4) }
     }
     putImageData(image: ImageData) {
-      banks.push(image)
+      if (image.width === image.height) moons.push(image)
+      else banks.push(image)
     }
     createLinearGradient = gradient
     createRadialGradient = gradient
@@ -184,7 +188,9 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
     rotate() {}
     scale() {}
     setTransform() {}
-    fillRect() {}
+    fillRect() {
+      if (this.sky) stars++
+    }
     arc() {}
     fill() {}
     beginPath() {}
@@ -232,6 +238,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       phone = reduced = false
       canvases.clear()
       banks.length = 0
+      moons.length = 0
       firstBankWidth = bankBottom = 0
       paints = skyPaints = rainPaints = strokes = 0
       await show(<SeasonLayer key={kind} />)
@@ -246,6 +253,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       // Only the two depths bake pixels, once each across all 120 frames.
       const cloudy = ['partly', 'overcast', 'storm', 'fog'].includes(kind)
       expect(banks.length).toBe(cloudy ? 2 : 0)
+      expect(moons.length).toBe(kind === 'night' ? 1 : 0)
       if (cloudy) {
         expect(canvas.style.maskImage).toBe('')
         expect(bankBottom).toBeGreaterThan(0)
@@ -348,6 +356,57 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       await show(null)
       delete win.document.documentElement.dataset.theme
     }
+    // Sample the cached disc on a still night. The preview never writes settings.
+    const night = async (date: string) => {
+      dom.reconfigure({ url: `http://localhost/?weather=night&moon=${date}` })
+      stars = moons.length = 0
+      await show(<SeasonLayer key={date} />)
+      expect(stars).toBeGreaterThan(0)
+      expect(win.localStorage.getItem(SEASONS_KEY)).toBeNull()
+    }
+    const alpha = (x: number, y = 0) => {
+      const image = moons.at(-1)
+      if (!image) throw new Error('Missing Moon')
+      const r = image.width / 2
+      return image.data[((r + y) * image.width + r + x) * 4 + 3] ?? 0
+    }
+    await night('2026-12-09T00:52Z')
+    expect(moons).toHaveLength(0)
+    expect(skyImages).toBe(1) // Air only, no halo.
+    await night('2026-12-11T18:00Z')
+    expect(alpha(0)).toBeGreaterThan(0)
+    expect(alpha(0)).toBeLessThan(30)
+    expect(alpha(26)).toBeGreaterThan(200)
+    await night('2026-12-18T18:30Z')
+    expect(alpha(-15)).toBe(0)
+    expect(alpha(-7)).toBeGreaterThan(200)
+    expect(alpha(-7, 24)).toBeLessThan(50)
+    await night('2026-12-24T01:28Z')
+    expect(alpha(-24)).toBe(255)
+    expect(alpha(24)).toBe(255)
+    await night('2026-12-17T05:42Z')
+    expect(alpha(-10)).toBe(0)
+    expect(alpha(10)).toBe(255)
+    expect(alpha(0)).toBeGreaterThan(0)
+    expect(alpha(0)).toBeLessThan(255)
+    await act(async () => changeSeasons({ home: { ...place, point: { lat: -34, lon: 18 } } }))
+    expect(moons).toHaveLength(2)
+    expect(alpha(-10)).toBe(255)
+    expect(alpha(10)).toBe(0)
+    await act(async () => changeSeasons({ home: { ...place, point: { lat: -35, lon: 18 } } }))
+    expect(moons).toHaveLength(2)
+    await show(null)
+    win.localStorage.removeItem(SEASONS_KEY)
+
+    // A phase change under broken cloud leaves both cloud sprites in place.
+    const partly = { ...weather, sky: 'partly' } as const
+    moons.length = banks.length = 0
+    await show(<SkyCanvas scene="partly" weather={partly} moon={50} />)
+    await show(<SkyCanvas scene="partly" weather={partly} moon={51} />)
+    expect(moons).toHaveLength(2)
+    expect(banks).toHaveLength(2)
+    await show(null)
+
     // The worker keeps painting after the fade. A stationary page needs only the idle timer.
     dom.reconfigure({ url: 'http://localhost/?weather=rain' })
     reduced = phone = false

@@ -10,7 +10,7 @@ import {
   type SeasonChoice,
   type Weather,
 } from '../../../src/core/seasons.ts'
-import { clockIn, dateIn } from '../../../src/core/time.ts'
+import { clockIn, dateIn, isDate } from '../../../src/core/time.ts'
 import type { Translator } from '../../../src/core/types.ts'
 import { formatGutterClock } from './calendar-zones.ts'
 
@@ -86,10 +86,25 @@ export function crosswind(wind: Weather['wind']): number | undefined {
   return -Math.sin((wind.from * Math.PI) / 180) * Math.min(1, wind.speed / 60)
 }
 
-/** A loopback-only review like ?icicles=age. Never saves a place or starts a lookup. */
-export function previewWeather({ hostname, search }: Pick<Location, 'hostname' | 'search'>): Weather | undefined {
+type PreviewLocation = Pick<Location, 'hostname' | 'search'>
+
+function previewParam({ hostname, search }: PreviewLocation, key: string) {
   if (!search || (hostname !== 'localhost' && hostname !== '127.0.0.1')) return
-  const kind = new URLSearchParams(search).get('weather')
+  return new URLSearchParams(search).get(key)
+}
+
+/** ?weather=night&moon=2026-12-18T18:30Z changes only the Moon's clock. */
+export function previewMoon(location: PreviewLocation) {
+  const iso = previewParam(location, 'moon')
+  if (!iso || !isDate(iso.slice(0, 10)) || (iso.length > 10 && iso[10] !== 'T')) return
+  const time = Date.parse(iso)
+  return Number.isFinite(time) ? time : undefined
+}
+
+/** A loopback-only review like ?icicles=age. Never saves a place or starts a lookup. */
+export function previewWeather(location: PreviewLocation): Weather | undefined {
+  const kind = previewParam(location, 'weather')
+  if (!kind) return
   const weather = {
     sky: kind === 'day' || kind === 'night' ? 'clear' : kind,
     temperature: kind === 'snow' ? -3 : 16,

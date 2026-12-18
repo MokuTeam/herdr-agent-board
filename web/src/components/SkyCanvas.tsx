@@ -14,18 +14,20 @@ export type SkyFrame = (dt: number, opacity: number, clock: SeasonClock) => void
 interface Props {
   scene: SkyScene
   weather: Weather
+  moon?: number
   still?: boolean
   rainClock?: RefObject<SkyFrame | null>
 }
 
-export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
+export function SkyCanvas({ scene, weather, moon = 0, still = false, rainClock }: Props) {
   const ref = useRef<HTMLCanvasElement>(null)
   const layers = useRef<HTMLDivElement>(null)
   const reduced = useReducedMotion()
   const { light, auto } = useSnowQuality()
   const { day } = weather
   const wind = useRef(weather.wind)
-  const redrawStill = useRef<(() => void) | null>(null)
+  const phase = useRef(moon)
+  const refresh = useRef<(() => void) | null>(null)
   const fixed = reduced || still
   const fixedLight = fixed && light
   const quality = useRef({ light, auto })
@@ -34,8 +36,11 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
   useEffect(() => {
     const previous = wind.current
     wind.current = weather.wind
-    if (previous?.speed !== weather.wind?.speed || previous?.from !== weather.wind?.from) redrawStill.current?.()
-  }, [weather.wind])
+    if (phase.current !== moon || previous?.speed !== weather.wind?.speed || previous?.from !== weather.wind?.from) {
+      phase.current = moon
+      refresh.current?.()
+    }
+  }, [weather.wind, moon])
 
   useEffect(() => {
     const canvas = ref.current
@@ -43,7 +48,7 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
     canvas.hidden = false
     const ctx = seasonContext(canvas)
     if (!ctx) return
-    const painter = skyPainter(scene, day)
+    const painter = skyPainter(scene, day, phase.current)
     let time = fixed && scene === 'storm' ? LIGHTNING_PEAK : 0
     let alpha = fixed ? 1 : 0
     const group = layers.current
@@ -189,13 +194,17 @@ export function SkyCanvas({ scene, weather, still = false, rainClock }: Props) {
     document.addEventListener('visibilitychange', visible)
     window.addEventListener('resize', resize)
     strip.style.opacity = String(alpha)
+    refresh.current = () => {
+      painter.setMoon(phase.current)
+      dirty = true
+      if (fixed) draw()
+    }
     if (fixed) {
-      redrawStill.current = draw
       document.addEventListener('visibilitychange', draw)
       draw()
     } else engine?.start()
     return () => {
-      redrawStill.current = null
+      refresh.current = null
       if (rainClock) rainClock.current = null
       engine?.dispose()
       document.removeEventListener('visibilitychange', visible)

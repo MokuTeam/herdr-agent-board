@@ -2549,7 +2549,7 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
 
 // ------------------------------------------------------------------ reduced motion
 
-function seededRand(seed: number): () => number {
+export function seededRand(seed: number): () => number {
   let state = seed >>> 0 || 1
   return () => {
     state = (state * 1664525 + 1013904223) >>> 0
