@@ -81,6 +81,22 @@ describe("a card's menu", () => {
     expect(cardMenu(call, { ...ctx, switchTo: BOTH })).toEqual(cardMenu(call, ctx))
   })
 
+  test('handoff and switch explain how to leave the agy quota menu', () => {
+    const lostAccess = { kind: 'limit', source: 'agy-quota', agyPicker: true, at: 1, resetsAt: 2 } as const
+    for (const tr of [t, ru]) {
+      const reason = tr('access.agyPicker')
+      expect(reason).toMatch(/^(Refused|Отказ).*agy.*Esc.*board sleep/)
+      for (const status of ['working', 'blocked']) {
+        const menu = cardMenu({ ...agy, status, lostAccess }, { ...ctx, t: tr, switchTo: BOTH })
+        for (const id of ['handoff', 'switch']) expect(find(menu, id)).toMatchObject({ disabled: true, reason })
+        const ordinary = cardMenu({ ...agy, status }, { ...ctx, t: tr, switchTo: BOTH })
+        expect(find(ordinary, 'handoff')?.reason).toBe(
+          tr(status === 'blocked' ? 'handoff.err.dialog' : 'handoff.err.working'),
+        )
+      }
+    }
+  })
+
   test('gray with the reason the move refuses with: mid-turn, a dialog, helpers, no session id', () => {
     for (const [fields, key] of [
       [{ status: 'working' }, 'switch.err.working'],

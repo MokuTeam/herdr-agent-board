@@ -399,6 +399,8 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
   // A sleeper runs in no pane to be idle in: wake's records say where it sleeps (bedOf).
   const live = asleep ? null : await p.ready(it)
   if (live && !live.ok) {
+    if (from === AGY_AGENT && it.lostAccess?.agyPicker && (live.why === 'busy' || live.why === 'dialog'))
+      return no('access.agyPicker')
     const key = liveBlock(live.why)
     return key ? no(key) : { ok: false, error: live.why }
   }

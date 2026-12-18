@@ -468,6 +468,8 @@ const ITEM: Record<string, Check> = {
   lostAccess: shape(
     {
       kind: oneOf('limit', 'logged_out', 'expired'),
+      source: oneOf('agy-quota'),
+      agyPicker: yes,
       resetsAt: orNull(num),
       resetText: str(100),
       at: num,
@@ -532,6 +534,9 @@ function itemOf(
       kept: { why: more.switching.kept.why, ...(device && isMoveKey(key) && { how: giveUpHow({ key: item.key }) }) },
     }
   Object.assign(item, more)
+  if (item.lostAccess?.source && (item.agent !== 'agy' || item.lostAccess.kind !== 'limit'))
+    delete item.lostAccess.source
+  if (item.lostAccess?.agyPicker && !item.lostAccess.source) delete item.lostAccess.agyPicker
   if (item.projectMasterOffline) {
     item.status = 'no-pane'
     item.sleeping = false

@@ -8,6 +8,8 @@ export type LostAccessKind = 'limit' | 'logged_out' | 'expired'
 export interface LostAccess {
   kind: LostAccessKind
   source?: 'agy-quota'
+  /** The native quota error that opens agy's picker, which can hold a turn open. */
+  agyPicker?: true
   /** Epoch ms when the limit resets, or null when unknown / not applicable. */
   resetsAt: number | null
   /** Clean unparsed reset string when resetsAt could not be resolved to an epoch. */

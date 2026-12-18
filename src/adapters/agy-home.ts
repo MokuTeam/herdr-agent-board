@@ -15,6 +15,7 @@ import {
   type AgyStepRow,
   agyStepError,
   decodeStep,
+  hasAgy16Error,
   readStep,
   STEP,
   STEP_COLUMNS,
@@ -34,7 +35,8 @@ export interface AgyHome {
   transcriptPath(session: string | null): string | null
   conversationDbPath(session: string | null): string | null
   userInputAt(session: string, digest: string, since?: number): number | undefined
-  turnOutcome(session: string, startStep: number): AgyTurnOutcome | undefined
+  /** In picker mode only a final 1.6.0 quota error in this turn counts, even before a Stop hook. */
+  turnOutcome(session: string, startStep: number, mode?: 'picker'): AgyTurnOutcome | undefined
   hasConversation(session: string | null): boolean
   transcriptInfo(session: string | null): TranscriptInfo | null
   sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
@@ -116,6 +118,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
   const tailCache = new Map<string, { mtimeMs: number; size: number; info: TranscriptInfo }>()
   const stepStatusCache = new Map<string, { stamp: string; statuses: Map<number, number>; queried: Set<number> }>()
   const forkParentCache = new Map<string, { stamp: string; parent: string | null }>()
+  const noPicker = new Map<string, string>()
   let dbStamp = ''
   const summaries = new Map<string, SummaryRow>()
   const childrenByParent = new Map<string, SummaryRow[]>()
@@ -162,32 +165,50 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     }
   }
 
-  function turnOutcome(session: string, startStep: number): AgyTurnOutcome | undefined {
+  function turnOutcome(session: string, startStep: number, mode?: 'picker'): AgyTurnOutcome | undefined {
     const path = conversationDbPath(session)
     if (!path) return
+    // The picker can stay open without a completion. Probe only a changed database, including WAL
+    // appends, and only fetch a payload if the very last step is an error.
+    let stamp = ''
+    if (mode === 'picker') {
+      const main = statOf(path)
+      const wal = statOf(`${path}-wal`)
+      stamp = `${startStep}:${main?.mtimeMs}:${main?.size}:${wal?.mtimeMs}:${wal?.size}`
+      if (noPicker.get(path) === stamp) return
+    }
     try {
       using db = new Database(path, { readonly: true })
       const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
       if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return
+      const filter =
+        mode === 'picker'
+          ? `step_type = ${STEP.ERROR_MESSAGE} AND idx = (SELECT MAX(idx) FROM steps)`
+          : `step_type IN (${STEP.PLANNER_RESPONSE}, ${STEP.ERROR_MESSAGE})`
       const row = db
         .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps
-          WHERE idx >= ? AND step_type IN (?, ?)
+          WHERE idx >= ? AND ${filter}
             AND NOT EXISTS (SELECT 1 FROM steps WHERE idx >= ? AND step_type = ?)
           ORDER BY idx DESC LIMIT 1`)
-        .get(startStep, STEP.PLANNER_RESPONSE, STEP.ERROR_MESSAGE, startStep, STEP.USER_INPUT) as AgyStepRow | null
+        .get(startStep, startStep, STEP.USER_INPUT) as AgyStepRow | null
+      if (mode === 'picker') noPicker.set(path, stamp)
       if (!row || row.status !== STEP_STATUS.DONE) return
       const step = decodeStep(row)
       const view = readStep(step)
       if (view.content.kind === 'planner' && view.content.text.trim() && !view.content.calls.length)
         return { kind: 'success' }
 
-      if (row.idx !== startStep) return
+      // 1.6.0 inserts system messages after PreInvocation and can run tools before exhausting quota.
+      // The query above fences the turn at the next user input. Keep the 1.5 banner path as it was.
+      if ((mode === 'picker' || row.idx !== startStep) && !hasAgy16Error(step)) return
       const error = agyStepError(step)
       if (
         /ResourceExhausted|RESOURCE_EXHAUSTED/i.test(error) &&
         error.includes('Individual quota reached. Please upgrade your subscription to increase your limits.')
-      )
+      ) {
+        noPicker.delete(path)
         return { kind: 'quota', at: view.at, resetMs: agyQuotaReset(error) }
+      }
     } catch {
       return
     }

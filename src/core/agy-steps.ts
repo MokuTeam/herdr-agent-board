@@ -1,8 +1,8 @@
 // The steps of an agy conversation (#1108, #1116): a row of the `steps` table of
 // `<agy root>/conversations/<id>.db` read into its protobuf fields and written back byte for byte, what
 // a step says (readStep), and the steps the board writes (userInputStep and the others). agy publishes
-// no schema: the field numbers were read from agy 1.5.24's own databases, and the fields every one of
-// them held are the ones the codec knows (KNOWN). A field outside that list is reported, not lost.
+// no schema. The field numbers come from agy 1.5.24 and 1.6.0 databases. The codec reports fields
+// outside the known shapes so a move cannot silently drop them.
 import { createHash } from 'node:crypto'
 import {
   bytesField,
@@ -166,10 +166,12 @@ const BODY: Readonly<Record<number, readonly [number, Known]>> = {
       12: 'b',
       13: 'b',
       18: 'b',
+      19: 'b', // 1.6.0 input UUID. The prompt and its items are still in 2 and 3.
     },
   ],
   [STEP.PLANNER_RESPONSE]: [20, { 1: 'b', 3: 'b', 6: 'b', 7: CALL, 8: 'b', 11: 'b', 12: 'v', 14: 'b', 15: 'b' }],
-  [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v' }],
+  // 1.6.0 adds a varint (6) to the error. The diagnostic is still in 3.
+  [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v', 6: 'v' }],
   [STEP.CHECKPOINT]: [
     30,
     { 1: 'v', 5: 'b', 11: 'v', 12: 'v', 20: 'b', 21: 'b', 24: 'v', 26: 'b', 27: 'v', 28: 'b', 29: 'b', 30: 'b' },
@@ -186,7 +188,7 @@ const EXTRA: Readonly<Record<number, Known>> = {
   [STEP.GENERIC]: { 31: 'b', 147: 'b', 148: 'b' },
 }
 
-/** The step types and fields of each that the codec knows: every one agy 1.5.24's databases held. */
+/** Step types with known body shapes from agy 1.5.24 and 1.6.0. */
 export const KNOWN_STEP_TYPES: readonly number[] = Object.keys(BODY)
   .map(Number)
   .sort((a, b) => a - b)
@@ -252,6 +254,11 @@ function userItemLeft(bytes: Uint8Array, text: string): string | null {
 /** The provider diagnostic carried by a native ERROR_MESSAGE. */
 export function agyStepError(step: AgyStep): string {
   return step.type === STEP.ERROR_MESSAGE ? stringOf(messageOf(step.payload ?? [], 24) ?? [], 3) : ''
+}
+
+/** Whether the error carries the varint at 24.6 seen in agy 1.6.0, regardless of the cause. */
+export function hasAgy16Error(step: AgyStep): boolean {
+  return step.type === STEP.ERROR_MESSAGE && fieldOf(messageOf(step.payload ?? [], 24) ?? [], 6)?.wire === 0
 }
 
 /** What `step` says. Throws a WireError when a field the codec reads as a message is not one. */

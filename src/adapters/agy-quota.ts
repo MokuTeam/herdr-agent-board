@@ -175,8 +175,31 @@ export function createAgyQuotaObserver(
     })
     if (saved) onChange?.()
   }
-  return (turn: AgyQuotaTurn, pane: HerdrPane, sid: string, onChange?: () => void): void => {
+  return (turn: AgyQuotaTurn, pane: HerdrPane, sid: string, onChange?: () => void): LostAccess | undefined => {
     if (ownEvent(turn) || !exact(pane, turn.pane, sid, turn.terminal)) return
+    // 1.6.0 writes the provider error before opening the picker. It need not emit a completion
+    // or show an empty composer. Use its timestamp and countdown, never the picker's local clock.
+    const native = turnOutcome(sid, turn.step, 'picker')
+    if (native?.kind === 'quota') {
+      const event: LostAccess = {
+        kind: 'limit',
+        source: 'agy-quota',
+        agyPicker: true,
+        at: native.at ?? clock(),
+        resetsAt: native.at !== null && native.resetMs !== null ? native.at + native.resetMs : null,
+      }
+      try {
+        const saved = updateCard(sid, card => {
+          const current = card?.agyQuotaTurn
+          if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || ownEvent(current)) return
+          return { ...card, agyQuotaTurn: { ...current, eventStep: current.step, event } }
+        })
+        return saved?.agyQuotaTurn?.event
+      } catch {
+        // A locked card can be retried on the next snapshot without losing the other sessions.
+        return
+      }
+    }
     const seq = completion(pane, turn)
     if (seq !== undefined && (turn.checked === undefined || (turn.checked === seq && turn.retryScreen)))
       void Promise.resolve()

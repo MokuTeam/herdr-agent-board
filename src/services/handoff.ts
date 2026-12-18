@@ -180,8 +180,10 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
   if (item.pane && !item.sleeping) {
     try {
       const live = await agentGet(item.pane, 5000)
-      if (live?.status === 'working') return { ok: false, why: 'handoff.err.working', error: t('handoff.err.working') }
-      if (live?.status === 'blocked') return { ok: false, why: 'handoff.err.dialog', error: t('handoff.err.dialog') }
+      if (live?.status === 'working' || live?.status === 'blocked') {
+        const why = handoffBlock({ ...item, status: live.status })
+        return { ok: false, why, error: t(why) }
+      }
     } catch {}
   }
   if ((item.agent ?? CLAUDE_AGENT) === CLAUDE_AGENT && item.session && !item.sleeping) {

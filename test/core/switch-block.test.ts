@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import * as handoff from '../../src/core/handoff.ts'
 import { handoffBlock } from '../../src/core/handoff-block.ts'
+import { translator } from '../../src/core/i18n/translator.ts'
 import { DEFAULT_PROFILE } from '../../src/core/item-profile.ts'
 import * as profiles from '../../src/core/profiles.ts'
 import * as core from '../../src/core/session-switch.ts'
@@ -72,6 +73,23 @@ describe('one rule for the move and the menu', () => {
     session: SID,
     cwd: '/w/Проект 50%',
     ...more,
+  })
+
+  test('handoff and switch explain how to leave a quota picker without bypassing the busy guard', () => {
+    for (const status of ['working', 'blocked']) {
+      const it = idle({
+        agent: 'agy',
+        status,
+        lostAccess: { source: 'agy-quota', agyPicker: true, kind: 'limit', at: 1, resetsAt: 2 },
+      })
+      for (const why of [handoffBlock(it), switchBlock(it, { agent: 'claude' })]) {
+        for (const lang of ['en', 'ru']) expect(translator(lang)(why)).toMatch(/Esc.*board sleep/)
+      }
+      expect(handoffBlock({ ...it, sleeping: true, status: 'sleeping' })).toBe('')
+      expect(handoffBlock({ ...it, lostAccess: undefined })).toBe(
+        status === 'working' ? 'handoff.err.working' : 'handoff.err.dialog',
+      )
+    }
   })
 
   test('why a card cannot move now, in the order the move asks', () => {
