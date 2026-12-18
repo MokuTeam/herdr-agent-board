@@ -187,7 +187,7 @@ export interface Row {
   reactions?: Record<string, string[]>
   /** Ours: how far the slowest copy got. */
   state?: DeliveryState | 'refused'
-  /** A file sent with it: its name, size, and optional cached/downloading media descriptor. */
+  /** A file sent with it: its name, size, optional media descriptor, and incoming blob ref for on-demand fetch. */
   file?: {
     name: string
     size: number
@@ -197,6 +197,7 @@ export interface Row {
       id?: string
       state?: 'pending' | 'failed'
     }
+    inRef?: { role: Role; ref: FileRef }
   }
 }
 
@@ -235,6 +236,8 @@ export interface Host {
 
 const KEY_SECRET: Record<Role, string> = { person: 'person-key', agents: 'agents-key' }
 const BOX_SECRET: Record<Role, string> = { person: 'person-box', agents: 'agents-box' }
+const PERMANENT_BLOB_ERRORS = new Set(['no_blob', 'not_member', 'key', 'hash', 'data'])
+const RETRY_COOLDOWN_MS = 30_000
 const MAX_ROWS = 1000
 const CHAT_ROWS = 300
 const CONTEXT_LINES = 5
@@ -280,6 +283,9 @@ export class TeamService {
   private live = new Map<Role, Live>()
   private uploads = new Map<string, Upload>()
   private downloads = new Map<string, Download>()
+  private receivingWires = new Set<string>()
+  private checkingMedia = new Set<string>()
+  private retryAfter = new Map<string, number>()
   private sends: SendRecord[] = []
   private reacts: ReactRecord[] = []
   private saving: Promise<void> = Promise.resolve()
@@ -314,6 +320,9 @@ export class TeamService {
     this.uploads.clear()
     for (const d of this.downloads.values()) clearTimeout(d.timer)
     this.downloads.clear()
+    this.receivingWires.clear()
+    this.checkingMedia.clear()
+    this.retryAfter.clear()
     for (const l of this.live.values()) l.link.stop()
     this.live.clear()
   }
@@ -389,6 +398,8 @@ export class TeamService {
         live.name = hubName
         if (files) live.files = files
         else delete live.files
+        this.retryAfter.clear()
+        void this.resumeRoleDownloads(role)
       },
       onBlob: f => this.onBlob(live, f),
       onRoster: peers => {
@@ -769,15 +780,22 @@ export class TeamService {
     clearTimeout(d.timer)
     this.host.log(`mokuboard: incoming file ${blobId} failed (${why})`)
     const found = this.findRow(d.conv, d.wire)
-    if (found?.row.file?.media) {
-      found.row.file.media = {
-        kind: found.row.file.media.kind,
-        mimeType: found.row.file.media.mimeType,
-        state: 'failed',
+    if (!found?.row.file) return
+    if (PERMANENT_BLOB_ERRORS.has(why)) {
+      delete found.row.file.inRef
+      delete found.row.file.media
+    } else {
+      this.retryAfter.set(blobId, this.host.now() + RETRY_COOLDOWN_MS)
+      if (found.row.file.media) {
+        found.row.file.media = {
+          kind: found.row.file.media.kind,
+          mimeType: found.row.file.media.mimeType,
+          state: 'failed',
+        }
       }
-      await this.persist()
-      await this.publish(found.key)
     }
+    await this.persist()
+    await this.publish(found.key)
   }
 
   private async finishDownload(live: Live, d: Download): Promise<void> {
@@ -785,28 +803,113 @@ export class TeamService {
     if (!opened.ok) {
       this.host.log(`mokuboard: incoming file ${d.ref.blob} failed (${opened.why})`)
       const found = this.findRow(d.conv, d.wire)
-      if (found?.row.file?.media) {
-        found.row.file.media = {
-          kind: found.row.file.media.kind,
-          mimeType: found.row.file.media.mimeType,
-          state: 'failed',
-        }
+      if (found?.row.file) {
+        delete found.row.file.inRef
+        delete found.row.file.media
         await this.persist()
         await this.publish(found.key)
       }
       return
     }
-    live.link.blob({ t: 'blob_done', id: d.ref.blob })
     const cached = this.host.media ? await this.host.media.put(opened.bytes, opened.meta.name) : null
+    if (this.stopped) return
+    live.link.blob({ t: 'blob_done', id: d.ref.blob })
     const found = this.findRow(d.conv, d.wire)
     if (found?.row.file) {
       found.row.file = {
         name: opened.meta.name,
         size: opened.meta.size,
         ...(cached && { media: { kind: cached.kind, mimeType: cached.mimeType, id: cached.id } }),
+        ...(cached && found.row.file.inRef && { inRef: found.row.file.inRef }),
       }
       await this.persist()
       await this.publish(found.key)
+    }
+  }
+
+  /** Resumes any pending/failed incoming media rows for `role` once its hub link comes online. */
+  private async resumeRoleDownloads(role: Role): Promise<void> {
+    if (!this.host.media || this.stopped) return
+    for (const c of Object.values(this.saved.convs)) {
+      for (const r of c.rows.slice(-CHAT_ROWS)) {
+        if (r.file?.inRef?.role === role && !r.file.media?.id) await this.fetchRowMedia(c.key, r)
+      }
+    }
+  }
+
+  /**
+   * Ensures displayable media for visible rows of `key` is cached on disk: downloads history rows
+   * on demand while the hub still holds their blob, and falls back to text if evicted and gone.
+   */
+  private async ensureConversationMedia(key: string): Promise<void> {
+    if (!this.host.media || this.stopped) return
+    const c = this.saved.convs[key]
+    if (!c) return
+    for (const r of c.rows.slice(-CHAT_ROWS)) {
+      const f = r.file
+      if (!f) continue
+      if (f.media?.id) {
+        const token = `check:${r.wire}`
+        if (this.checkingMedia.has(token)) continue
+        this.checkingMedia.add(token)
+        try {
+          const present = await this.host.media.get(f.media.id)
+          if (present || this.stopped) continue
+          if (f.inRef) {
+            delete f.media.id
+            await this.fetchRowMedia(key, r)
+          } else {
+            delete f.media
+            await this.persist()
+            await this.publish(key)
+          }
+        } finally {
+          this.checkingMedia.delete(token)
+        }
+      } else if (f.inRef) {
+        await this.fetchRowMedia(key, r)
+      }
+    }
+  }
+
+  private async fetchRowMedia(convKey: string, row: Row): Promise<void> {
+    const f = row.file
+    const inRef = f?.inRef
+    if (!f || !inRef || !this.host.media || this.stopped) return
+    const blobId = inRef.ref.blob
+    if (this.downloads.has(blobId) || this.checkingMedia.has(blobId)) return
+    if ((this.retryAfter.get(blobId) ?? 0) > this.host.now()) return
+    const live = this.live.get(inRef.role)
+    if (live?.state !== 'online') return
+    this.checkingMedia.add(blobId)
+    try {
+      const secret = await unwrapSecret(
+        inRef.ref.key,
+        inRef.ref.eph,
+        { peer: live.key.pub, box: live.box },
+        fileContext(blobId),
+      )
+      const meta = secret ? await openMeta(inRef.ref.meta, secret, blobId) : null
+      if (this.stopped || this.downloads.has(blobId) || f.media?.id || !f.inRef) return
+      const mediaInfo = meta ? mediaKindForName(meta.name, meta.type) : null
+      if (
+        !secret ||
+        !meta ||
+        !mediaInfo ||
+        inRef.ref.size !== meta.size + NONCE_BYTES + TAG_BYTES ||
+        meta.size <= 0 ||
+        meta.size > MAX_MEDIA_FILE_BYTES
+      ) {
+        delete f.inRef
+        delete f.media
+        await this.persist()
+        await this.publish(convKey)
+        return
+      }
+      f.media = { kind: mediaInfo.kind, mimeType: mediaInfo.mimeType, state: 'pending' }
+      this.startDownload(live, convKey, row.wire, inRef.ref, secret, meta)
+    } finally {
+      this.checkingMedia.delete(blobId)
     }
   }
 
@@ -1005,49 +1108,58 @@ export class TeamService {
     if (this.ours().has(inc.from)) return
     const c = this.conv(inc.thread, inc.ref)
     // A team post comes once to each of our members, with the same wire id: kept once.
-    if (c.rows.some(r => r.wire === inc.wire)) return
-    const live = this.live.get(role)
-    let fileEntry: Row['file']
-    let downloadArgs: { live: Live; ref: FileRef; secret: Uint8Array; meta: FileMeta } | undefined
-    if (fileRef && live) {
-      const secret = await unwrapSecret(
-        fileRef.key,
-        fileRef.eph,
-        { peer: live.key.pub, box: live.box },
-        fileContext(fileRef.blob),
-      )
-      const meta = secret ? await openMeta(fileRef.meta, secret, fileRef.blob) : null
-      if (secret && meta && fileRef.size === meta.size + NONCE_BYTES + TAG_BYTES) {
-        const mediaInfo = this.host.media ? mediaKindForName(meta.name, meta.type) : null
-        if (mediaInfo && meta.size > 0 && meta.size <= MAX_MEDIA_FILE_BYTES) {
-          fileEntry = {
-            name: meta.name,
-            size: meta.size,
-            media: { kind: mediaInfo.kind, mimeType: mediaInfo.mimeType, state: 'pending' },
+    // Claim synchronously before awaiting file metadata unwrap so both copies cannot add two rows.
+    const dedup = `${c.key}:${inc.wire}`
+    if (c.rows.some(r => r.wire === inc.wire) || this.receivingWires.has(dedup)) return
+    this.receivingWires.add(dedup)
+    try {
+      const live = this.live.get(role)
+      let fileEntry: Row['file']
+      let downloadArgs: { live: Live; ref: FileRef; secret: Uint8Array; meta: FileMeta } | undefined
+      if (fileRef && live) {
+        const secret = await unwrapSecret(
+          fileRef.key,
+          fileRef.eph,
+          { peer: live.key.pub, box: live.box },
+          fileContext(fileRef.blob),
+        )
+        const meta = secret ? await openMeta(fileRef.meta, secret, fileRef.blob) : null
+        if (this.stopped || c.rows.some(r => r.wire === inc.wire)) return
+        if (secret && meta && fileRef.size === meta.size + NONCE_BYTES + TAG_BYTES) {
+          const mediaInfo = this.host.media ? mediaKindForName(meta.name, meta.type) : null
+          if (mediaInfo && meta.size > 0 && meta.size <= MAX_MEDIA_FILE_BYTES) {
+            fileEntry = {
+              name: meta.name,
+              size: meta.size,
+              media: { kind: mediaInfo.kind, mimeType: mediaInfo.mimeType, state: 'pending' },
+              inRef: { role, ref: fileRef },
+            }
+            downloadArgs = { live, ref: fileRef, secret, meta }
+          } else {
+            fileEntry = { name: meta.name, size: meta.size }
           }
-          downloadArgs = { live, ref: fileRef, secret, meta }
-        } else {
-          fileEntry = { name: meta.name, size: meta.size }
         }
       }
+      const at = Date.parse(inc.ts)
+      const row = this.addRow(c, {
+        wire: inc.wire,
+        from: inc.from,
+        by: inc.agent ? 'agent' : 'person',
+        ...(inc.agent?.name && { agent: inc.agent.name }),
+        text: !fileEntry && inc.file && !inc.text ? '(a file was sent)' : inc.text,
+        at: Number.isFinite(at) ? at : this.host.now(),
+        ...(inc.replyTo && { replyTo: inc.replyTo }),
+        ...(fileEntry && { file: fileEntry }),
+      })
+      await this.persist()
+      if (downloadArgs)
+        this.startDownload(downloadArgs.live, c.key, row.wire, downloadArgs.ref, downloadArgs.secret, downloadArgs.meta)
+      await this.publish(c.key)
+      this.host.changed()
+      await this.deliver(c, row, { role, ...(inc.at && { at: inc.at }) })
+    } finally {
+      this.receivingWires.delete(dedup)
     }
-    const at = Date.parse(inc.ts)
-    const row = this.addRow(c, {
-      wire: inc.wire,
-      from: inc.from,
-      by: inc.agent ? 'agent' : 'person',
-      ...(inc.agent?.name && { agent: inc.agent.name }),
-      text: !fileEntry && inc.file && !inc.text ? '(a file was sent)' : inc.text,
-      at: Number.isFinite(at) ? at : this.host.now(),
-      ...(inc.replyTo && { replyTo: inc.replyTo }),
-      ...(fileEntry && { file: fileEntry }),
-    })
-    await this.persist()
-    await this.publish(c.key)
-    this.host.changed()
-    if (downloadArgs)
-      this.startDownload(downloadArgs.live, c.key, row.wire, downloadArgs.ref, downloadArgs.secret, downloadArgs.meta)
-    await this.deliver(c, row, { role, ...(inc.at && { at: inc.at }) })
   }
 
   /** Starts a turn in each bound session whose triggers match this teammate's message. */
@@ -1170,6 +1282,7 @@ export class TeamService {
     const person = this.saved.members.person?.pub
     const rows = (c?.rows ?? []).slice(-CHAT_ROWS)
     const byWire = new Map((c?.rows ?? []).map(r => [r.wire, r]))
+    if (this.host.media && c) void this.ensureConversationMedia(key)
     return {
       conversation: conversationKey(key),
       title: this.label(key),

@@ -3,7 +3,7 @@
 // process. What Ben's board makes of each message (its ThreadLine: who, via, agent, replyTo) is
 // what a teammate sees.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
@@ -94,7 +94,7 @@ async function world(settings: Record<string, unknown>) {
   await until(() => team.conversations().some(c => c.label === 'Ben'), "the plugin's roster")
   const person = saved.value?.members.person?.pub as string
   const agents = saved.value?.members.agents?.pub as string
-  return { h, board, team, blocks, person, agents, benKey }
+  return { h, board, team, blocks, person, agents, benKey, mediaDir, saved, secrets, hub }
 }
 
 describe('the plugin and a real MokuBoard', () => {
@@ -266,7 +266,9 @@ describe('the plugin and a real MokuBoard', () => {
       'incoming PNG downloaded and cached',
       8000,
     )
-    const inPngRow = w.team.chat(`${TEAM}/${GENERAL}`).rows.find(r => r.media?.[0]?.name === 'chart.png')
+    const inPngRows = w.team.chat(`${TEAM}/${GENERAL}`).rows.filter(r => r.media?.[0]?.name === 'chart.png')
+    expect(inPngRows).toHaveLength(1)
+    const inPngRow = inPngRows[0]
     expect(inPngRow?.text).toBe('Chart attached')
     expect(inPngRow?.media?.[0]).toMatchObject({
       kind: 'image',
@@ -294,5 +296,59 @@ describe('the plugin and a real MokuBoard', () => {
     const inPdfRow = w.team.chat(`${TEAM}/${GENERAL}`).rows.find(r => r.text.includes('spec.pdf'))
     expect(inPdfRow?.media).toBeUndefined()
     expect(inPdfRow?.text).toContain('📎 spec.pdf')
+  })
+
+  test('history media downloads on demand when shown while hub holds the blob, and falls back to text when gone', async () => {
+    const w = await world({ connected: true, conversation: `${TEAM}/${GENERAL}` })
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+    ])
+    await until(() => (w.board.view()?.roster ?? []).filter(p => p.files).length === 2, "Ben sees plugin's box keys")
+    // Ben posts a PNG to team chat (two recipients: person and agents). Only one of our members
+    // calls blob_done on first download, so the hub still holds the blob for the other recipient!
+    const benPng = await w.board.post(
+      { to: TEAM },
+      'History chart',
+      { by: 'ui' },
+      { path: 'hist.png', name: 'hist.png', bytes: png },
+    )
+    expect(benPng.ok).toBe(true)
+    await until(
+      () => w.team.chat(`${TEAM}/${GENERAL}`).rows.some(r => r.media?.[0]?.name === 'hist.png' && !!r.media[0].id),
+      'initial PNG downloaded',
+      8000,
+    )
+
+    // Simulate cache eviction (wipe mediaDir) while hub still holds the blob: calling chat() must
+    // detect the missing cached file and re-download it on demand using the saved inRef.
+    const origId = w.team.rows(`${TEAM}/${GENERAL}`).find(r => r.file?.name === 'hist.png')?.file?.media?.id as string
+    rmSync(w.mediaDir, { recursive: true, force: true })
+    expect(existsSync(join(w.mediaDir, origId))).toBe(false)
+    w.team.chat(`${TEAM}/${GENERAL}`)
+    await until(() => existsSync(join(w.mediaDir, origId)), 're-downloaded on demand', 8000)
+    const recovered = await w.team.getMedia(origId)
+    expect(recovered?.mimeType).toBe('image/png')
+    expect(new Uint8Array(readFileSync(recovered?.path as string))).toEqual(png)
+
+    // Now simulate a row whose blob is permanently gone on the hub (no_blob): chat() falls back
+    // cleanly to plain text and clears inRef instead of looping.
+    const row = w.team.rows(`${TEAM}/${GENERAL}`).find(r => r.file?.name === 'hist.png')
+    if (row?.file?.inRef) {
+      row.file.inRef.ref.blob = '00000000-0000-4000-8000-000000000000'
+      delete row.file.media
+    }
+    w.team.chat(`${TEAM}/${GENERAL}`)
+    await until(
+      () => {
+        const r = w.team.rows(`${TEAM}/${GENERAL}`).find(x => x.file?.name === 'hist.png')
+        return r !== undefined && r.file?.inRef === undefined && r.file?.media === undefined
+      },
+      'permanent no_blob cleared inRef and fell back to text',
+      5000,
+    )
+    const fallbackRow = w.team.chat(`${TEAM}/${GENERAL}`).rows.find(r => r.text.includes('hist.png'))
+    expect(fallbackRow?.media).toBeUndefined()
+    expect(fallbackRow?.text).toContain('📎 hist.png')
   })
 })

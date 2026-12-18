@@ -157,7 +157,7 @@ export const createPlugin: PluginFactory = () => {
             ? 'All conversations'
             : team.label(b.conversation)
           : 'The service is starting',
-      } as UiPanel['status']
+      } as NonNullable<UiPanel['status']>
       const switcherControl = {
         kind: 'choice' as const,
         value: shown,
@@ -170,7 +170,7 @@ export const createPlugin: PluginFactory = () => {
           icon: c.icon,
         })),
         action: { plugin: NAME, id: 'conversation', label: 'Conversations' },
-      } as unknown as UiPanel['rows'][number]['control']
+      } as unknown as NonNullable<UiPanel['rows'][number]['control']>
       const top: UiPanel = {
         id: 'team',
         title: 'MokuBoard Team',
