@@ -433,7 +433,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
           await show(<SeasonLayer />)
           clock = performance.now()
           frames(120)
-          expect(transfers.at(-1)).toBe(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas'))
+          expect(transfers.at(-1) ?? null).toBe(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas'))
           expect(messages[1]).toMatchObject({ software: true, scale: 0.75 })
           expect(rainPaints).toBe(0)
           expect(!!next).toBe(kind === 'storm')
