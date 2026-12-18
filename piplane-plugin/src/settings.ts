@@ -147,7 +147,8 @@ export const trustedSetting = {
   maxLength: 1000,
   layered: true,
   label: 'Trusted members',
-  description: 'Comma-separated roster names of teammates whose every message may start a turn.',
+  description:
+    'Comma-separated peer ids (preferred) or roster names of teammates whose every message may start a turn. Names are pinned to the peer id when first matched.',
 } satisfies SettingSpec
 
 export const settings: SettingSpec[] = [
@@ -182,6 +183,7 @@ export function bindingOf(values: Readonly<Record<string, unknown>>): Binding {
   return {
     connected: on(values.connected, false),
     conversation: typeof values.conversation === 'string' && values.conversation ? values.conversation : 'team/general',
+    viewing: typeof values.viewing === 'string' ? values.viewing : '',
     triggerMention: on(values.triggerMention, true),
     triggerReply: on(values.triggerReply, true),
     triggerDirect: on(values.triggerDirect, true),

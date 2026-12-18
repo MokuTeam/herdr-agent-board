@@ -272,4 +272,152 @@ describe('the plugin against the real hub', () => {
     )
     expect(new Set(ids).size).toBe(ids.length)
   })
+  test("prompt blocks use the joined person's name instead of a hardcoded owner name", async () => {
+    const h = await startHarness()
+    const [benKey] = (await keys(1)) as [KeyPair]
+    const ben = await h.join(benKey, 'Ben', undefined, BOARD)
+    const parts = {
+      blocks: [] as BlockOut[],
+      chats: [] as ChatDoc[],
+      secrets: new Map<string, string>(),
+      saved: {} as { value?: Saved },
+      settings: { connected: true, conversation: `${TEAM}/${GENERAL}`, triggerOwner: true },
+    }
+    const team = new TeamService(hostOf(parts))
+    await team.start()
+    const hub = h.url.replace(/\/v1$/, '')
+    expect(await team.join('person', hub, 'Nikita', h.invite())).toMatchObject({ ok: true })
+    expect(await team.join('agents', hub, 'Nikita agents', h.invite())).toMatchObject({ ok: true })
+    await until(() => team.status().person.state === 'online' && team.status().agents.state === 'online')
+    await until(() => team.conversations().length >= 2)
+    world = { h, team, ben, benKey, ...parts }
+    expect(await team.sendAsPerson(`${TEAM}/${GENERAL}`, 'check the release')).toMatchObject({ ok: true })
+    await until(() => parts.blocks.length === 1)
+    expect(parts.blocks[0]?.text).toContain('m1 from Nikita (you, the owner)')
+    expect(parts.blocks[0]?.text).not.toContain('Nicholas')
+  })
+  test('sendAsAgent refuses JWT and OAuth bearer tokens in text', async () => {
+    const w = await setup()
+    const key = `${TEAM}/${GENERAL}`
+    const jwt = await w.team.sendAsAgent(
+      SESSION,
+      'x',
+      key,
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+    )
+    expect(jwt.ok).toBe(false)
+    if (!jwt.ok) expect(jwt.error).toContain('JWT')
+  })
+
+  test('L1: prior context lines under Just before it are quoted like the main message', async () => {
+    const w = await setup()
+    await benPosts(w, 'first context line')
+    await until(() => w.team.rows(`${TEAM}/${GENERAL}`).length === 1)
+    await benPosts(w, '@Nicholas agents please check')
+    await until(() => w.blocks.length === 1)
+    expect(w.blocks[0]?.text).toContain('Just before it:\n> m1 Ben: first context line')
+  })
+
+  test('L2: trusted matches by peer id and pins display names so a spoofed name does not trigger', async () => {
+    const w = await setup({
+      connected: true,
+      conversation: `${TEAM}/${GENERAL}`,
+      triggerTrusted: true,
+      trusted: 'Ben',
+    })
+    // First message from Ben pins "ben" -> benKey.pub and triggers.
+    await benPosts(w, 'trusted update one')
+    await until(() => w.blocks.length === 1)
+    expect(w.blocks[0]?.text).toContain('(trusted)')
+
+    // A second peer joins as Mallory, then takes the display name "Ben" in the roster: different
+    // pubkey than the pinned Ben, so it must not trigger.
+    const [imposterKey] = (await keys(1)) as [KeyPair]
+    const imposter = await w.h.join(imposterKey, 'Mallory', undefined, BOARD)
+    await until(() => w.saved.value?.roster.some(p => p.peer === imposterKey.pub) ?? false)
+    const built = await buildPost({
+      key: imposterKey,
+      roster: [
+        {
+          peer: w.saved.value?.members.person?.pub as string,
+          name: 'Nicholas',
+          online: true,
+          last_seen: null,
+          caps: BOARD,
+        },
+        {
+          peer: w.saved.value?.members.agents?.pub as string,
+          name: 'Nicholas agents',
+          online: true,
+          last_seen: null,
+          caps: BOARD,
+        },
+      ],
+      to: TEAM,
+      text: 'imposter message',
+      speaker: { by: 'person' },
+      ts: new Date().toISOString(),
+    })
+    if (!built.ok) throw new Error(built.error)
+    // Simulate imposter renaming to "Ben" after Ben was pinned.
+    expect(
+      w.team.trigger(
+        { key: `${TEAM}/${GENERAL}`, scope: TEAM, id: GENERAL, lastAt: 0, nextN: 1, rows: [] },
+        { n: 99, wire: 'w', from: imposterKey.pub, by: 'person', text: 'spoof', at: Date.now() },
+        { role: 'person' },
+        bindingOf(w.settings),
+      ),
+    ).toBeNull()
+    for (const c of built.copies) imposter.send({ t: 'send', env: c.env })
+    await until(() => w.team.rows(`${TEAM}/${GENERAL}`).length === 2)
+    await new Promise(r => setTimeout(r, 100))
+    expect(w.blocks).toHaveLength(1)
+
+    // Direct peer id in trusted setting matches immediately without name lookup.
+    w.settings.trusted = w.benKey.pub
+    await benPosts(w, 'trusted by key')
+    await until(() => w.blocks.length === 2)
+    expect(w.blocks[1]?.text).toContain('(trusted)')
+  })
+
+  test('L3: agent send and reaction rate limits persist across restarts', async () => {
+    const w = await setup()
+    const key = `${TEAM}/${GENERAL}`
+    expect(await w.team.sendAsAgent(SESSION, 'x', key, 'persisted text')).toMatchObject({ ok: true })
+    // Restart TeamService from saved state: echo limit still blocks the same text.
+    w.team.stop()
+    const again = new TeamService(hostOf(w))
+    await again.start()
+    world = { ...w, team: again }
+    await until(() => again.status().agents.state === 'online')
+    expect(await again.sendAsAgent(SESSION, 'x', key, 'persisted text')).toMatchObject({ ok: false })
+
+    // Agent reactions are rate-limited (20/hour per session).
+    await benPosts(w, 'react target')
+    await until(() => again.rows(key).length === 2)
+    const emojis = ['👍', '👎']
+    for (let i = 0; i < 20; i++) {
+      const r = await again.react('agents', key, 2, emojis[i % 2] as string, 'x', SESSION)
+      expect(r.ok).toBe(true)
+    }
+    const over = await again.react('agents', key, 2, '🎉', 'x', SESSION)
+    expect(over.ok).toBe(false)
+    expect(over.text).toContain('reactions in the last hour')
+  })
+
+  test('L4: in * mode, publish updates the viewed conversation instead of only team/general', async () => {
+    const w = await setup({ connected: true, conversation: '*' })
+    const benPair = `${w.benKey.pub}/${GENERAL}`
+    w.settings.viewing = benPair
+    w.chats.length = 0
+    await benPosts(w, 'dm while viewing ben', { to: w.saved.value?.members.agents?.pub as string })
+    await until(() => w.chats.some(c => c.title === 'Ben'))
+    expect(w.chats.at(-1)?.rows.at(-1)?.text).toBe('dm while viewing ben')
+
+    const countBefore = w.chats.length
+    await benPosts(w, 'team noise while viewing ben')
+    await until(() => w.team.rows(`${TEAM}/${GENERAL}`).length === 1)
+    await new Promise(r => setTimeout(r, 80))
+    expect(w.chats.length).toBe(countBefore)
+  })
 })

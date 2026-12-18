@@ -51,3 +51,9 @@ test('the composer acts on the conversation the tab shows, not the team chat a t
   expect(shownOf('dima/general', 'team/general', known)).toBe('dima/general')
   expect(shownOf('dima/general', 'dima/general', known)).toBe('dima/general')
 })
+
+test('the mokuboard agent tool exposes the files parameter', () => {
+  const tool = def.tools?.find(t => t.name === 'mokuboard')
+  const props = (tool?.parameters as { properties?: Record<string, unknown> } | undefined)?.properties ?? {}
+  expect(props).toHaveProperty('files')
+})

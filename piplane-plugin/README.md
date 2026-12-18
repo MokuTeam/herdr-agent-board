@@ -10,9 +10,11 @@ members of the team hub, each with its own key and invite:
   outlined, as an agent's message, from a different user than yours.
 
 It speaks the board's protocol with the board's own code (`../src/client`), so it reads and writes
-the team chat, topics, channels, pair conversations, replies and reactions as a board does. It
-does not send or fetch files and does not keep shared work threads (a board sends it those as
-text). Everything the hub keeps is as for any member: see [hub/README.md](../hub/README.md).
+the team chat, topics, channels, pair conversations, replies and reactions as a board does. It can
+send files (up to 25 MB; agents are restricted to the session's working directory, blocked from
+private/credential paths, scanned for secrets, and limited to common media and PDF binaries), does
+not fetch incoming files, and does not keep shared work threads (a board sends it those as text).
+Everything the hub keeps is as for any member: see [hub/README.md](../hub/README.md).
 
 ## Install
 

@@ -34,7 +34,6 @@ import {
   readIncoming,
   type Speaker,
   sealForPost,
-  secretHit,
   splitKey,
   TEAM,
   type ThreadRef,
@@ -42,6 +41,7 @@ import {
   type WsLike,
 } from '../../src/client/index.ts'
 import { fileScanText } from '../../src/core/team-agents.ts'
+import { extendedSecretHit } from './files.ts'
 
 /** A file to send: its name as teammates will see it, and its bytes. */
 export interface OutFile {
@@ -90,6 +90,8 @@ export interface Binding {
   connected: boolean
   /** A conversation's key, or ALL. */
   conversation: string
+  /** The conversation shown in the tab (used when conversation is ALL). */
+  viewing?: string
   triggerMention: boolean
   triggerReply: boolean
   triggerDirect: boolean
@@ -98,6 +100,20 @@ export interface Binding {
   triggerAgents: boolean
   aliases: string[]
   trusted: string[]
+}
+
+interface SendRecord {
+  at: number
+  session: string
+  scope: string
+  conv: string
+  text: string
+}
+
+interface ReactRecord {
+  at: number
+  session: string
+  scope: string
 }
 
 export interface Saved {
@@ -111,6 +127,12 @@ export interface Saved {
    * is `m<number>`, and the page keeps rows by id, so two conversations must never share one.
    */
   nextN?: number
+  /** Persisted agent send timestamps (last 24 h) so rate/echo limits survive core restarts. */
+  sends?: SendRecord[]
+  /** Persisted agent reaction timestamps (last 24 h) so reaction rate limits survive core restarts. */
+  reacts?: ReactRecord[]
+  /** Lowercased trusted display names pinned to their peer id on first unique resolution. */
+  trustedIds?: Record<string, string>
 }
 
 export interface Conv {
@@ -209,7 +231,8 @@ export class TeamService {
   private saved: Saved = { v: 1, members: {}, roster: [], convs: {}, outbox: [] }
   private live = new Map<Role, Live>()
   private uploads = new Map<string, Upload>()
-  private sends: { at: number; session: string; scope: string; conv: string; text: string }[] = []
+  private sends: SendRecord[] = []
+  private reacts: ReactRecord[] = []
   private saving: Promise<void> = Promise.resolve()
   private stopped = false
 
@@ -218,6 +241,11 @@ export class TeamService {
   async start(): Promise<void> {
     this.saved = (await this.host.load()) ?? this.saved
     if (this.saved.nextN === undefined) this.renumber()
+    const cutoff = this.host.now() - 24 * HOUR
+    this.sends = (this.saved.sends ?? []).filter(s => s.at > cutoff)
+    this.reacts = (this.saved.reacts ?? []).filter(r => r.at > cutoff)
+    this.saved.sends = this.sends
+    this.saved.reacts = this.reacts
     for (const role of ROLES) {
       const m = this.saved.members[role]
       const raw = m && (await this.host.secrets.get(KEY_SECRET[role]))
@@ -473,11 +501,11 @@ export class TeamService {
     file?: OutFile,
   ): Promise<SendResult> {
     const now = this.host.now()
-    const hit = secretHit(text)
+    const hit = extendedSecretHit(text)
     if (hit) return { ok: false, error: `not sent: the text looks like it carries ${hit}` }
     // A text file goes through the same check as the words (the board's rule, #415).
     const inside = file && fileScanText(file.bytes)
-    const fileHit = inside ? secretHit(inside) : null
+    const fileHit = inside ? extendedSecretHit(inside) : null
     if (fileHit) return { ok: false, error: `not sent: ${file?.name} looks like it carries ${fileHit}` }
     const scope = splitKey(key)?.scope ?? ''
     this.sends = this.sends.filter(s => s.at > now - 24 * HOUR)
@@ -503,7 +531,11 @@ export class TeamService {
       }
     const name = validName(agentName) ? agentName : undefined
     const res = await this.send('agents', key, text, { by: 'agent', ...(name && { name }) }, replyN, file)
-    if (res.ok) this.sends.push({ at: now, session, scope, conv: key, text: said })
+    if (res.ok) {
+      this.sends.push({ at: now, session, scope, conv: key, text: said })
+      this.saved.sends = this.sends
+      await this.persist()
+    }
     return res
   }
 
@@ -634,6 +666,7 @@ export class TeamService {
     n: number,
     emoji: string | null,
     agentName?: string,
+    session?: string,
   ): Promise<{ ok: boolean; text: string }> {
     const live = this.live.get(role)
     if (!live) return { ok: false, text: 'not joined' }
@@ -641,6 +674,19 @@ export class TeamService {
     const c = this.saved.convs[key]
     const row = c?.rows.find(r => r.n === n)
     if (!target || !c || !row) return { ok: false, text: `no message m${n} here` }
+    const now = this.host.now()
+    const scope = splitKey(key)?.scope ?? ''
+    if (role === 'agents') {
+      this.reacts = this.reacts.filter(r => r.at > now - 24 * HOUR)
+      const lastHour = this.reacts.filter(r => r.at > now - HOUR)
+      const sess = session ?? ''
+      if (sess && lastHour.filter(r => r.session === sess).length >= LIMITS.sessionHour)
+        return { ok: false, text: `not reacted: this session sent ${LIMITS.sessionHour} reactions in the last hour` }
+      if (lastHour.filter(r => r.scope === scope).length >= LIMITS.peerHour)
+        return { ok: false, text: `not reacted: ${LIMITS.peerHour} agent reactions went there in the last hour` }
+      if (this.reacts.filter(r => r.scope === scope).length >= LIMITS.peerDay)
+        return { ok: false, text: `not reacted: ${LIMITS.peerDay} agent reactions went there today` }
+    }
     row.reactions ??= {}
     const reactions = row.reactions
     const mine = Object.entries(reactions).find(([, who]) => who.includes(live.key.pub))?.[0]
@@ -661,11 +707,15 @@ export class TeamService {
         emoji: o.emoji,
         op: o.op,
         speaker,
-        ts: new Date(this.host.now()).toISOString(),
+        ts: new Date(now).toISOString(),
       })
       if (!built.ok) return { ok: false, text: words(built.error) }
       applyReaction(row, live.key.pub, o.emoji, o.op)
       this.queue(role, key, row.wire, built.copies, true)
+    }
+    if (role === 'agents' && ops.length) {
+      this.reacts.push({ at: now, session: session ?? '', scope })
+      this.saved.reacts = this.reacts
     }
     await this.persist()
     await this.publish(key)
@@ -795,15 +845,49 @@ export class TeamService {
     if (b.triggerMention && ((via.role === 'agents' && via.at) || names.some(n => mentions(text, n)))) return 'mention'
     if (b.triggerReply && row.replyTo && c.rows.some(r => r.wire === row.replyTo && r.role === 'agents')) return 'reply'
     if (b.triggerDirect && via.role === 'agents' && c.scope !== TEAM) return 'direct'
-    const sender = this.nameOf(row.from).toLowerCase()
-    if (b.triggerTrusted && b.trusted.some(t => t.toLowerCase() === sender)) return 'trusted'
+    if (b.triggerTrusted && this.isTrustedPeer(row.from, b.trusted)) return 'trusted'
     return null
   }
 
+  /**
+   * Matches a sender by peer id. Entries that are already peer ids compare directly; display-name
+   * entries are pinned to a uniquely matching non-own roster peer's id on first resolution so a
+   * later rename or duplicate name cannot spoof a trusted member.
+   */
+  private isTrustedPeer(from: string, trusted: readonly string[]): boolean {
+    const ours = this.ours()
+    for (const entry of trusted) {
+      const t = entry.trim()
+      if (!t) continue
+      if (isPeerId(t as unknown)) {
+        if (t === from) return true
+        continue
+      }
+      const key = t.toLowerCase()
+      const pinned = this.saved.trustedIds?.[key]
+      if (pinned) {
+        if (pinned === from) return true
+        continue
+      }
+      const matches = this.saved.roster.filter(p => !ours.has(p.peer) && p.name.toLowerCase() === key)
+      if (matches.length === 1) {
+        const peer = matches[0]?.peer as string
+        this.saved.trustedIds ??= {}
+        this.saved.trustedIds[key] = peer
+        void this.persist()
+        if (peer === from) return true
+      }
+    }
+    return false
+  }
+
   private blockText(c: Conv, row: Row, why: string): string {
+    const ownerName = this.saved.members.person?.name
     const who = (r: Row) =>
       r.role === 'person'
-        ? 'Nicholas (you, the owner)'
+        ? ownerName
+          ? `${ownerName} (you, the owner)`
+          : 'you (the owner)'
         : r.role === 'agents'
           ? `your agents${r.agent ? ` (${r.agent})` : ''}`
           : `${this.nameOf(r.from)}${r.by === 'agent' ? `'s agent${r.agent ? ` ${r.agent}` : ''}` : ''}`
@@ -820,7 +904,7 @@ export class TeamService {
     ]
     if (before.length) {
       lines.push('', 'Just before it:')
-      for (const r of before) lines.push(`m${r.n} ${who(r)}: ${oneLine(r.text, 300)}`)
+      for (const r of before) lines.push(`> m${r.n} ${who(r)}: ${oneLine(r.text, 300)}`)
     }
     lines.push(
       '',
@@ -876,7 +960,9 @@ export class TeamService {
   async publish(key: string): Promise<void> {
     for (const s of await this.host.sessions()) {
       const b = await this.host.binding(s.address)
-      if (!b.connected || (b.conversation !== key && !(b.conversation === ALL && key === HOME))) continue
+      if (!b.connected) continue
+      const shown = b.conversation === ALL ? (b.viewing && this.known(b.viewing) ? b.viewing : HOME) : b.conversation
+      if (shown !== key) continue
       try {
         await this.host.publish(s.address, this.chat(key))
       } catch (err) {
