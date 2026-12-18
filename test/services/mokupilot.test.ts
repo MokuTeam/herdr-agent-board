@@ -827,3 +827,90 @@ test('a call from an Antigravity CLI session targets harness=agy locally, by lin
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// #310: a session of a linked workspace works in `<repo>-wt/<ticket>` while herdr's pane of that
+// workspace stands in the repository's main checkout. Its card carries herdr's worktree, and the
+// call goes there — in the launcher's command and in the link alike — rather than to the checkout,
+// where the call agent would not see the files its session works on.
+test('a call from a linked-worktree card starts in the worktree, not in the main checkout the pane reports', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-mokupilot-wt-'))
+  try {
+    const main = join(dir, 'repo')
+    const tree = join(dir, 'repo-wt', 'case-14404')
+    mkdirSync(main, { recursive: true })
+    mkdirSync(tree, { recursive: true })
+    const runs: Started[] = []
+    const run: Run = (file, args, opts) => {
+      const child: Started['child'] = new EventEmitter()
+      runs.push({ file, args, opts, child: Object.assign(child, { unref: () => {} }) })
+      queueMicrotask(() => child.emit('spawn'))
+      return Object.assign(child, { unref: () => {} }) as unknown as CallChild
+    }
+    const opts = { platform: 'linux', env: { PATH: '', HOME: '/home/u' }, run }
+    const cfg = { mokupilot: { command: [process.execPath] } }
+    // Herdr reports the checkout as the pane's folder, and the session's transcript is not there yet
+    // (a fresh worktree, its miss cached): only herdr's worktree says where the session works.
+    const card = { key: ID, session: ID, agent: 'claude', cwd: main, worktreeCwd: tree, transcript: null }
+    assert.deepEqual(await startCall(cfg, card, opts), {
+      ok: true,
+      state: 'launched',
+      file: process.execPath,
+      resolved: 'local',
+      why: 'no-peer',
+    })
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--claude-session', ID, '--cwd', tree])
+    assert.equal(runs.at(-1)?.opts.cwd, tree)
+
+    // Link mode: the same folder travels in the link the viewer's MokuPilot takes.
+    assert.deepEqual(await startCall({ mokupilot: { mode: 'link' } }, card, opts), {
+      ok: true,
+      state: 'link',
+      url: `mokupilot://call?claude-session=${ID}&cwd=${encodeURIComponent(tree)}`,
+      resolved: 'link',
+      why: 'mode-link',
+    })
+
+    // The session works below the worktree's root (the folder the launch picked inside it): the
+    // nearer one the card reports stays, as it is the one --resume finds the session in.
+    const sub = join(tree, 'packages', 'app')
+    mkdirSync(sub, { recursive: true })
+    const transcript = join(dir, `${ID}.jsonl`)
+    writeFileSync(transcript, `${JSON.stringify({ type: 'user', cwd: sub, sessionId: ID })}\n`)
+    await startCall(cfg, { ...card, transcript }, opts)
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--claude-session', ID, '--cwd', sub])
+
+    // A transcript that names the main checkout is no reason to leave the worktree: the card knows
+    // the workspace herdr linked, and the checkout is not where the session works.
+    writeFileSync(transcript, `${JSON.stringify({ type: 'user', cwd: main, sessionId: ID })}\n`)
+    await startCall(cfg, { ...card, transcript }, opts)
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--claude-session', ID, '--cwd', tree])
+    const goneLink = await startCall({ mokupilot: { mode: 'link' } }, { ...card, transcript }, opts)
+    assert.equal(
+      goneLink.ok && goneLink.state === 'link' ? goneLink.url : null,
+      `mokupilot://call?claude-session=${ID}&cwd=${encodeURIComponent(tree)}`,
+    )
+
+    // The worktree is not there anymore: the call says so instead of running in the checkout.
+    const runsBefore = runs.length
+    const missing = await startCall(cfg, { ...card, worktreeCwd: join(dir, 'repo-wt', 'case-9999') }, opts)
+    assert.equal(missing.ok, false)
+    assert.match(missing.ok ? '' : missing.error, /case-9999/)
+    assert.equal(runs.length, runsBefore)
+    const missingLink = await startCall({ mokupilot: { mode: 'link' } }, { ...card, worktreeCwd: `${sub}-gone` }, opts)
+    assert.equal(missingLink.ok, false)
+    assert.equal(runs.length, runsBefore)
+
+    // A plain workspace (no linked worktree, every setup without launch.linkedWorkspaces): the
+    // folder the board has for the session, as before.
+    const { worktreeCwd: _ignored, ...plain } = card
+    await startCall(cfg, { ...plain, transcript: null }, opts)
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--claude-session', ID, '--cwd', main])
+
+    // Antigravity calls take the worktree the same way: herdr's workspace, not the agent's records.
+    const agy = { key: ID, session: ID, agent: 'agy', cwd: main, worktreeCwd: tree, transcript: null }
+    await startCall(cfg, agy, opts)
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--harness', 'agy', '--session', ID, '--cwd', tree])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
