@@ -784,6 +784,7 @@ export async function collect(
       tool,
       attention,
       question: askedText(attention, card, told, tool, lostLine, startupDialog),
+      ...(isNode && attention !== 'ask' && (card.ask || base.status === 'working') && { nodeAsk: card.ask || '' }),
       askSince: attention === 'ask' ? (card.askSince ?? null) : attention === 'access' ? lostAccess?.at || null : null,
       activity: info.activity ?? base.activity ?? 0,
       column: columnOf(base.status, card, told),

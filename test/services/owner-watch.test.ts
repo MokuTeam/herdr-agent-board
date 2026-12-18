@@ -4,15 +4,27 @@
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
+import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import { addEntry, listEntries, removeEntry, updateEntry } from '../../src/adapters/schedule-store.ts'
+import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
+import { nodePart } from '../../src/core/node-items.ts'
+import type { BoardDevice } from '../../src/core/payload.ts'
 import { promptOf } from '../../src/core/schedule-rules.ts'
 import type { Card, Item } from '../../src/core/types.ts'
 import type { Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
-import { forgetOwnerWatch, ownerWatchFile, tellOwnerWatchers } from '../../src/services/owner-watch.ts'
+import { collect } from '../../src/services/board.ts'
+import { defaultDeps } from '../../src/services/deps.ts'
+import {
+  forgetOwnerWatch,
+  type OwnerWatchCtx,
+  ownerWatchFile,
+  tellOwnerWatchers,
+} from '../../src/services/owner-watch.ts'
 import type { EventSchedule } from '../../src/services/work-threads.ts'
 import { isolatedHome } from '../support/env.ts'
+import { enterSandbox, sandbox } from '../support/sandbox.ts'
 
 const NOW = Date.parse('2026-11-18T10:00:00Z')
 const day: Party = { kind: 'session', key: 'dddddddd-0000-4000-8000-00000000000d', name: 'day' }
@@ -28,7 +40,7 @@ const item = (p: Party, over: Partial<Item> = {}): Item =>
     ...over,
   }) as Item
 
-function setUp() {
+function setUp(nodes?: OwnerWatchCtx['nodes']) {
   isolatedHome()
   const cards = new Map<string, Card>()
   let items: Item[] = [item(day, { day: true }), item(anna), item(ben)]
@@ -58,6 +70,7 @@ function setUp() {
         db,
         cfg: { gapSec: 60 },
         items: over.stale ? null : items,
+        ...(nodes && { nodes }),
         cards: () => cards,
         now,
         ...(over.schedule && { schedule: over.schedule }),
@@ -80,6 +93,91 @@ const lines = (key: string) => listEntries().filter(e => e.key === key && e.by =
 const deliver = (key: string): void => {
   for (const e of lines(key)) removeEntry(e.id)
 }
+
+function laptop() {
+  const link = { online: true, stale: false, items: [] as Partial<Item>[] }
+  const nodes = {
+    part: () => ({
+      devices: [{ id: 'laptop', link: { state: link.online ? 'online' : 'offline' } } as BoardDevice],
+      items: nodePart({ items: link.items }, 'laptop')?.items ?? [],
+    }),
+    payload: () => ({ stale: link.stale }),
+  }
+  return { link, ...setUp(nodes) }
+}
+
+test('only a node sends the hidden ask and an explicit clear while working (#1344)', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const key = 'aaaaaaaa-0000-4000-8000-00000000000a'
+  const pane = { pane_id: 'p1', agent: 'claude', agent_session: { value: key }, agent_status: 'working' }
+  box.state({ 'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } } })
+  const cfg = { ...DEFAULT_CONFIG, wake: false, wakeUrl: null }
+  const node = defaultDeps({ ...cfg, node: { id: 'laptop' } })
+  writeCard(key, { ask: 'Ship it?' })
+  expect((await collect(defaultDeps(cfg)))[0]).not.toHaveProperty('nodeAsk')
+  expect((await collect(node))[0]).toMatchObject({ attention: '', question: '', nodeAsk: 'Ship it?' })
+  writeCard(key, { ask: '' })
+  expect((await collect(node))[0]?.nodeAsk).toBe('')
+})
+
+test('a laptop ask reaches the day session by display name and stays open while working (#1344)', async () => {
+  const { link, run, tick } = laptop()
+  const watcher: Party = { kind: 'session', key: '@laptop:day', name: 'day' }
+  await run(watcher, ['watch', '--owner'])
+  tick()
+  const card = { key: 'aaaaaaaa-0000-4000-8000-00000000000a', name: 'Atlas-master', autoName: 'aaaaaaaa' }
+  const open = { ...card, attention: 'ask' as const, question: 'Ship it?' }
+  link.items = [open, { key: 'day', name: 'day', attention: 'ask', question: 'My own ask' }]
+  assert.deepEqual(tick(), [watcher.key])
+  const [line] = lines(watcher.key)
+  assert.ok(line)
+  expect(promptOf(line, NOW)).toBe('[board reminder from asks] Atlas-master asks the owner: Ship it?')
+  deliver(watcher.key)
+  link.items = [{ ...card, status: 'working', nodeAsk: 'Ship it?' }]
+  assert.deepEqual(tick(), [])
+  link.items = [open]
+  assert.deepEqual(tick(), [])
+  link.items = [{ ...card, status: 'working', nodeAsk: 'Ship v2?' }]
+  tick()
+  expect(lines(watcher.key)[0]?.text).toBe('Atlas-master asks the owner: Ship v2?')
+  deliver(watcher.key)
+  link.items = [{ ...card, status: 'working', nodeAsk: '' }]
+  tick()
+  expect(lines(watcher.key)[0]?.text).toBe('Atlas-master: settled')
+})
+
+test('offline and stale copies say nothing, local asks continue, and an older node can return quietly (#1344)', async () => {
+  const { link, run, tick, ask } = laptop()
+  const key = (day as { key: string }).key
+  await run(day, ['watch', '--owner'])
+  tick()
+  const card = { key: 'pane-wP:p2', name: 'Проверка 50%', cwd: 'C:\\Work Space\\Тест %' }
+  const open = { ...card, attention: 'ask' as const, question: 'Continue?' }
+  link.items = [open]
+  tick()
+  expect(lines(key)[0]?.text).toBe('Проверка 50% asks the owner: Continue?')
+  deliver(key)
+  link.online = false
+  link.items = []
+  assert.deepEqual(tick(), [])
+  forgetOwnerWatch()
+  link.online = true
+  link.stale = true
+  link.items = [{ ...open, question: 'Stale copy' }]
+  ask(ben, 'Local?')
+  tick()
+  expect(lines(key)[0]?.text).toBe('ben asks the owner: Local?')
+  deliver(key)
+  link.stale = false
+  link.items = [{ ...card, status: 'working' }]
+  assert.deepEqual(tick(), [])
+  link.items = [open]
+  assert.deepEqual(tick(), [])
+  link.items = []
+  tick()
+  expect(lines(key)[0]?.text).toBe('Проверка 50%: settled')
+})
 
 test('no owner watch: an ask by any session schedules nothing and writes no file', async () => {
   const { run, tick, ask } = setUp()

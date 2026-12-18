@@ -4,6 +4,7 @@
 // digest (core/work-threads.ts covers no `owner` target): the server compares what waits now with
 // what the session was told and leaves one line in the schedule (services/owner-watch.ts).
 // Pure: the set, what a session is told of it, and the line.
+import { parseNodeKey } from './node-key.ts'
 import { cleanName } from './schedule-rules.ts'
 import type { Card, Item } from './types.ts'
 import {
@@ -47,15 +48,15 @@ export type Told = Record<string, { who: string; text: string }>
  * The cards that wait on the owner: their `board ask`, or the board's "needs the user" ask (a secret
  * request only the owner can fill, #273). The card's ask counts while its session works on too: the
  * column hides it then, but a session that asked and took a reminder in would otherwise be told as
- * settled and asked again each time it worked.
+ * settled and asked again each time it worked. A node sends that hidden ask on the item itself.
  */
-export function cardsWaiting(items: readonly Item[], cards: ReadonlyMap<string, Card>): Waiting[] {
+export function cardsWaiting(items: readonly Item[], cards?: ReadonlyMap<string, Card>): Waiting[] {
   const out: Waiting[] = []
   const seen = new Set<string>()
   for (const item of items) {
     if (!item?.key || seen.has(item.key)) continue
     seen.add(item.key)
-    const ask = cards.get(item.key)?.ask
+    const ask = cards ? cards.get(item.key)?.ask : item.nodeAsk
     const own = typeof ask === 'string' ? ask.trim() : ''
     if (!own && item.attention !== 'ask') continue
     out.push({
@@ -66,6 +67,16 @@ export function cardsWaiting(items: readonly Item[], cards: ReadonlyMap<string, 
     })
   }
   return out
+}
+
+/** A missing or stale node says nothing. Older nodes also hide a working card's ask until it stops. */
+export function keepNodeAsks(now: Told, before: Told, fresh: ReadonlySet<string>, hidden: ReadonlySet<string>): void {
+  for (const [id, ask] of Object.entries(before)) {
+    if (!id.startsWith('card:@') || now[id]) continue
+    const key = id.slice('card:'.length)
+    const node = parseNodeKey(key)
+    if (node && (!fresh.has(node.device) || hidden.has(key))) now[id] = ask
+  }
 }
 
 /**

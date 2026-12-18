@@ -443,6 +443,7 @@ const ITEM: Record<string, Check> = {
   effortLive: yes,
   tool: orNull(tool),
   question: str(LEN.text),
+  nodeAsk: str(LEN.text),
   askSince: orNull(num),
   activity: num,
   pin: oneOf('', 'me', 'ext', 'done', 'idle'),
