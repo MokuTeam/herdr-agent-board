@@ -443,4 +443,18 @@ describe('the plugin against the real hub', () => {
     expect(msgOf((await w.ben.take('deliver')).env).body.react).toMatchObject({ emoji: '❤️', op: 'remove' })
     expect(w.team.chat(key).rows[0]?.reactions).toBeUndefined()
   })
+
+  test('chat snapshots carry a stable 1-128 char conversation key per conversation', async () => {
+    const w = await setup()
+    const teamChat = w.team.chat(`${TEAM}/${GENERAL}`)
+    const benKey = `${w.benKey.pub}/${GENERAL}`
+    const dmChat = w.team.chat(benKey)
+    expect(teamChat.conversation).toBe(`${TEAM}/${GENERAL}`)
+    expect(dmChat.conversation).toBe(benKey)
+    expect(teamChat.conversation).not.toBe(dmChat.conversation)
+    expect(teamChat.conversation.length).toBeGreaterThanOrEqual(1)
+    expect(teamChat.conversation.length).toBeLessThanOrEqual(128)
+    expect(dmChat.conversation.length).toBeGreaterThanOrEqual(1)
+    expect(dmChat.conversation.length).toBeLessThanOrEqual(128)
+  })
 })

@@ -89,6 +89,7 @@ export interface ChatRowOut {
 }
 
 export interface ChatDoc {
+  conversation: string
   rows: ChatRowOut[]
   older: boolean
   title: string
@@ -1127,6 +1128,7 @@ export class TeamService {
     const rows = (c?.rows ?? []).slice(-CHAT_ROWS)
     const byWire = new Map((c?.rows ?? []).map(r => [r.wire, r]))
     return {
+      conversation: conversationKey(key),
       title: this.label(key),
       older: false,
       rows: rows.map(r => {
@@ -1196,6 +1198,12 @@ export class TeamService {
       .catch(err => this.host.log(`mokuboard: save failed: ${String(err)}`))
     return this.saving
   }
+}
+
+function conversationKey(key: string): string {
+  const trimmed = key.trim()
+  if (trimmed.length >= 1 && trimmed.length <= 128) return trimmed
+  return trimmed ? trimmed.slice(0, 128) : HOME
 }
 
 function sameEmoji(a: string, b: string): boolean {

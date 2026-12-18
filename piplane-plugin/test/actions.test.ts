@@ -96,7 +96,7 @@ test('switching conversation commits the new chat before mounting its panel in o
       ) => {
         const doc: Record<string, unknown> = {}
         await fn({ doc: async () => doc })
-        events.push(`commit:${String(doc.title)}`)
+        events.push(`commit:${String(doc.conversation)}:${String(doc.title)}`)
       },
     },
   } as never)
@@ -128,9 +128,9 @@ test('switching conversation commits the new chat before mounting its panel in o
 
     const commits = events.filter(e => e.startsWith('commit:'))
     const teamPanels = events.filter(e => e === 'panel:team:set')
-    expect(commits).toEqual(['commit:Ben'])
+    expect(commits).toEqual([`commit:${peerConv}:Ben`])
     expect(teamPanels).toHaveLength(1)
-    const commitIdx = events.indexOf('commit:Ben')
+    const commitIdx = events.indexOf(`commit:${peerConv}:Ben`)
     const chatPanelIdx = events.findIndex(e => e.startsWith('panel:chat-') && e.endsWith(':set'))
     expect(commitIdx).toBeGreaterThanOrEqual(0)
     expect(chatPanelIdx).toBeGreaterThan(commitIdx)
