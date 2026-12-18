@@ -40,9 +40,7 @@ for (const light of [false, true]) {
       if (clock.skyDue('wind') && sky.needsPaint(i / 60, scale, false, !paints, true, reach)) paints++
     }
     expect(paints).toBe(light ? 12 : 15)
-    expect(Math.floor(1684 * scale) * Math.floor(height * scale) * paints).toBe(
-      light ? 572 * 108 * 12 : 707 * 134 * 15,
-    )
+    expect(Math.floor(1684 * scale) * Math.floor(height * scale) * paints).toBe(light ? 572 * 108 * 12 : 707 * 134 * 15)
     expect(windStrip(undefined, light, 1684).height).toBe(light ? 128 : 196)
   })
 }
