@@ -12,6 +12,7 @@ import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
 import { SKY_HEIGHT } from '../../web/src/components/SkyPainter.ts'
 import { setSnowFull } from '../../web/src/components/SnowCanvas.tsx'
 import { slowFrames } from '../../web/src/components/season-engine.ts'
+import { seasonTier } from '../../web/src/components/season-tier.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TeamPlaceEditor } from '../../web/src/components/team/TeamPlaceEditor.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
@@ -154,11 +155,12 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
         skyImages = 0
       }
     }
-    drawImage(image: HTMLCanvasElement, x: number, y: number, width: number, height: number) {
+    drawImage(image: HTMLCanvasElement, x: number, y: number, width = image.width, height = image.height) {
       if (!this.sky) return
       sprites.add(image)
       skyImages++
-      if (!banks.some(bank => bank.width === image.width && bank.height === image.height)) return
+      if (!banks.length || image.width <= 192) return
+      expect(Number.isInteger(x)).toBe(true)
       bankBottom = Math.max(bankBottom, y + height)
       if (skyImages === 2) {
         firstBankX = x
@@ -189,7 +191,9 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   }
   const proto = win.HTMLCanvasElement.prototype
   const get = proto.getContext
-  proto.getContext = function (this: HTMLCanvasElement) {
+  proto.getContext = function (this: HTMLCanvasElement, type: string) {
+    // Desktop GPU with no WAAPI in jsdom exercises the single-canvas fallback.
+    if (type === 'webgl') return { getExtension: () => null, getParameter: () => 'ANGLE NVIDIA' }
     canvases.add(this)
     contexts++
     return new Context(!!this.dataset.season, this.classList.contains('snow-canvas'))
@@ -243,7 +247,7 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       const cloudy = ['partly', 'overcast', 'storm', 'fog'].includes(kind)
       expect(banks.length).toBe(cloudy ? 2 : 0)
       if (cloudy) {
-        expect(canvas.style.maskImage).toContain('to right')
+        expect(canvas.style.maskImage).toBe('')
         expect(bankBottom).toBeGreaterThan(0)
         expect(bankBottom).toBeLessThanOrEqual(SKY_HEIGHT)
         // The two distant banks overlap even after allowing for their tapered ends.
@@ -252,8 +256,14 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       if (kind !== 'rain') {
         expect(canvas.dataset.season).toBe(kind)
         expect(canvas.style.zIndex).toBe('-1')
-        expect(skyPaints).toBeGreaterThanOrEqual(6)
-        expect(skyPaints).toBeLessThanOrEqual(9)
+        if (kind === 'wind') expect(skyPaints).toBe(60)
+        else if (kind === 'day' || kind === 'night' || kind === 'partly') {
+          expect(skyPaints).toBeGreaterThanOrEqual(12)
+          expect(skyPaints).toBeLessThanOrEqual(19)
+        } else {
+          expect(skyPaints).toBeGreaterThanOrEqual(4)
+          expect(skyPaints).toBeLessThanOrEqual(6)
+        }
         expect(canvas.height).toBeLessThan(win.innerHeight)
         if (kind !== 'storm') expect(bytes).toBeLessThan(win.innerHeight * win.innerWidth * 4)
       }
@@ -411,6 +421,46 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
         expect(rainPaints).toBe(60)
         await show(null)
       }
+      refuseTransfer = false
+      const tier = seasonTier()
+      // jsdom has no Web Animations API. Software layers have no animations to cancel.
+      Object.assign(proto, { getAnimations: () => [] })
+      tier.software = true
+      try {
+        for (const kind of ['rain', 'storm']) {
+          dom.reconfigure({ url: `http://localhost/?weather=${kind}` })
+          messages.length = rainPaints = 0
+          await show(<SeasonLayer />)
+          clock = performance.now()
+          frames(120)
+          expect(transfers.at(-1) ?? null).toBe(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas'))
+          expect(messages[1]).toMatchObject({ software: true, scale: 1 })
+          expect(rainPaints).toBe(0)
+          expect(!!next).toBe(kind === 'storm')
+          await show(null)
+        }
+        dom.reconfigure({ url: 'http://localhost/?weather=wind' })
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(60)
+        expect(rootEl.querySelectorAll('[data-sky="wind"] canvas')).toHaveLength(1)
+        expect(skyImages).toBe(6)
+        await show(null)
+
+        dom.reconfigure({ url: 'http://localhost/?weather=rain' })
+        refuseTransfer = true
+        rainPaints = 0
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(60)
+        expect(rainPaints).toBe(60)
+        expect(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas')?.width).toBe(win.innerWidth)
+        await show(null)
+      } finally {
+        Reflect.deleteProperty(proto, 'getAnimations')
+        tier.software = false
+        dom.reconfigure({ url: 'http://localhost/?weather=rain' })
+      }
     } finally {
       timers.mockRestore()
       Reflect.deleteProperty(win, 'Worker')
@@ -451,13 +501,13 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       expect(firstBankX).toBeLessThan(beforeTurn)
       expect(firstBankX).toBeGreaterThan(beforeTurn - 6)
       if (sky === 'storm') expect(skyPaints).toBeGreaterThan(14)
-      else expect(skyPaints).toBeLessThanOrEqual(9)
+      else expect(skyPaints).toBeLessThanOrEqual(11)
       expect(sprites.size).toBe(ordinary + (sky === 'storm' ? 1 : 0))
       frames(120)
       sprites.clear()
       skyPaints = 0
       frames(60)
-      expect(skyPaints).toBeLessThanOrEqual(5)
+      expect(skyPaints).toBeLessThanOrEqual(6)
       expect(sprites.size).toBe(ordinary)
       await show(null)
     }

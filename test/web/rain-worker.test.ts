@@ -21,6 +21,7 @@ test('rain worker follows layout, weather and view changes on one clock and rele
   const canvas = { width: 0, height: 0, getContext: (): unknown => ctx }
   const strokes: number[] = []
   const slopes: number[] = []
+  let paints = 0
   let startX = 0
   const ctx = {
     canvas,
@@ -28,6 +29,7 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     globalAlpha: 1,
     setTransform() {},
     clearRect() {
+      paints++
       strokes.length = slopes.length = 0
     },
     beginPath() {},
@@ -52,6 +54,7 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     height: 500,
     floor: 1200,
     scale: 1.5,
+    software: false,
     light: false,
     intensity: 1,
     wind: 0.6,
@@ -82,6 +85,10 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     expect(slopes).toHaveLength(particleCount('spring', 600, 500, true, 0.4))
     expect(slopes.every(dx => dx > 0)).toBe(true)
 
+    const beforeLight = step.mock.calls.length
+    for (let i = 1; i <= 120; i++) draw(116 + (i * 1000) / 120)
+    expect(step.mock.calls.length - beforeLight).toBe(30)
+
     receiveRain(null)
     expect(next).toBeUndefined()
     expect([canvas.width, canvas.height]).toEqual([1, 1])
@@ -89,6 +96,22 @@ test('rain worker follows layout, weather and view changes on one clock and rele
     draw(5000)
     expect(step.mock.calls.at(-1)).toEqual([1 / 60, 12, 40, 1200])
     expect(canvas.width).toBe(900)
+
+    for (const [software, light, rate] of [
+      [true, false, 120],
+      [true, true, 120],
+      [false, false, 120],
+      [false, true, 30],
+    ] as const) {
+      receiveRain(null)
+      receiveRain({ ...layout, width: 1684, height: 770, scale: 1, software, light })
+      receiveRain(view)
+      paints = 0
+      for (let i = 0; i < 120; i++) draw(6000 + (i * 1000) / 120)
+      expect(paints).toBe(rate)
+      expect([canvas.width, canvas.height]).toEqual([1684, 770])
+    }
+    receiveRain(null)
   } finally {
     step.mockRestore()
     edges.mockRestore()

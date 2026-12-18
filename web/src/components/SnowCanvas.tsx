@@ -56,9 +56,7 @@ import {
   frostTransitionFrom,
   grainsBusy,
   iceLayerScale,
-  LIGHT_MAX_FLAKES,
   MAX_COLS,
-  MAX_FLAKES,
   markAllDirty,
   PHONE_QUERY,
   paintTile,
@@ -82,7 +80,6 @@ import {
   syncCards,
   TILE,
   TILES_PER_FRAME,
-  targetFlakeCount,
   tileBudget,
   viewScale,
 } from '../models/snow.ts'
@@ -116,9 +113,11 @@ import {
   seasonSheet,
   seasonViewport,
   slowFrames,
+  touchScreen,
   type WinterContext,
   winterSurface,
 } from './season-engine.ts'
+import { particleScale, seasonTier, snowCount } from './season-tier.ts'
 
 /** A page that changes width (a panel docking, the window dragged) gets its heaps back once it holds still this long. */
 const RELAYOUT_MS = 160
@@ -846,7 +845,13 @@ export function SnowCanvas({
     const width = window.innerWidth || 0
     const height = window.innerHeight || 0
     const heapPx = SCALE / CELL
-    let dpr = viewScale(window.devicePixelRatio || 1, lightRef.current, width, height)
+    const software = !reducedMotion && seasonTier().software
+    const softwareDesktop = () => software && !phoneNow() && !touchScreen()
+    const snowScale = (dpr: number, w: number, h: number) =>
+      reducedMotion
+        ? viewScale(dpr, lightRef.current, w, h)
+        : particleScale(dpr, lightRef.current, w, h, softwareDesktop())
+    let dpr = snowScale(window.devicePixelRatio || 1, width, height)
     let icicleDpr = dpr
     // Page-space canvases cover a sliding band on long boards.
     let iceW = 0
@@ -856,8 +861,7 @@ export function SnowCanvas({
     let banded = false
 
     // Scale the actual count, including on a small screen that never reaches MAX_FLAKES.
-    const count = (w: number, h: number) =>
-      Math.round(targetFlakeCount(w, h, lightRef.current ? LIGHT_MAX_FLAKES : MAX_FLAKES) * intensityRef.current)
+    const count = (w: number, h: number) => snowCount(w, h, lightRef.current, intensityRef.current, softwareDesktop())
     const world = createSnowWorld(width, height, {
       prefill: !reducedMotion,
       maxFlakes: count(width, height),
@@ -1246,7 +1250,7 @@ export function SnowCanvas({
       const nextH = env ? env.innerH : window.innerHeight || 0
       const deviceDpr = window.devicePixelRatio || 1
       const scrollY = snap ? snap.scrollY : window.scrollY || 0
-      const nextDpr = viewScale(deviceDpr, lightRef.current, nextW, nextH)
+      const nextDpr = snowScale(deviceDpr, nextW, nextH)
       const target = count(nextW, nextH)
       const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
       const at = env
@@ -1543,6 +1547,7 @@ export function SnowCanvas({
     }
 
     const engine = seasonEngine(canvas, {
+      snow: true,
       needsFrame,
       reduced: reducedMotion,
       enabled: () => enabledRef.current,
@@ -1567,7 +1572,7 @@ export function SnowCanvas({
     function tick(now: number, dt: number, awake: boolean, x: number, y: number) {
       const isEnabled = enabledRef.current
       if (awake) lastAwakeAt = now
-      const { gap, due } = clock
+      const { gap, due, particleDue } = clock
 
       world.fade = stepFade(world.fade, awake ? 1 : 0, dt, FADE_IN_SEC, isEnabled ? FADE_OUT_SEC : 0.45)
 
@@ -1612,9 +1617,8 @@ export function SnowCanvas({
       world.viewX = x - origin.x
       world.viewY = y - origin.y
       pendingTime += dt
-      // Gate snow riders and tile redraws behind the 30 fps `due` cadence so moving cards never
-      // force 60+ fps canvas redraws on top of React/FLIP layout work.
-      if (!due && !frogBusy && !swipePending && !world.sprayCount && !world.wiped) return true
+      // Keep direct gestures responsive between particle paints.
+      if (!particleDue && !frogBusy && !swipePending && !world.sprayCount && !world.wiped) return true
       const elapsed = pendingTime
       pendingTime = 0
 
@@ -1792,15 +1796,15 @@ export function SnowCanvas({
       }
 
       world.crosswind = windRef.current
-      stepSnow(world, elapsed)
       icicleStepOpts.allowSpawns = awake && world.snowing
       icicles.nowMs = Date.now()
+      stepSnow(world, elapsed)
       const shatters = iciclesActive ? stepIcicles(icicles, world, elapsed, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       let paintedIce = false
-      if (due) {
+      if (particleDue) {
         if (lightRef.current) refreshIdleAge()
-        if (iciclesActive && icicles.staticDirty && icicleCtx) {
+        if (due && iciclesActive && icicles.staticDirty && icicleCtx) {
           paintIce()
           paintedIce = true
         }

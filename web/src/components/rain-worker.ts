@@ -1,5 +1,6 @@
 // The page owns visibility, fade, wind and layout. Between changes the drops follow
 // the display here, even while the page is busy measuring or updating cards.
+import { SeasonClock } from '../models/season-clock.ts'
 import { type Edge, SeasonParticles } from '../models/season-particles.ts'
 import { MAX_DT } from '../models/snow.ts'
 import { seasonPainter } from './SeasonPainter.ts'
@@ -16,6 +17,7 @@ export interface RainLayout {
   height: number
   floor: number
   scale: number
+  software: boolean
   light: boolean
   intensity: number
   wind: number | undefined
@@ -29,10 +31,18 @@ const paint = seasonPainter('spring')
 let ctx: OffscreenCanvasRenderingContext2D
 let layout: RainLayout
 let view: RainView
+const clock = new SeasonClock()
 let last = 0
 let frame = 0
 
 function draw(now: number) {
+  if (layout.light && !layout.software) {
+    clock.frame(now, 0, 0, layout.light, false)
+    if (!clock.particleDue) {
+      frame = requestAnimationFrame(draw)
+      return
+    }
+  }
   const { x, y, alpha, dark } = view
   const { width, height, floor, scale } = layout
   const w = Math.max(1, Math.floor(width * scale))
@@ -52,12 +62,14 @@ export function receiveRain(data: RainMessage) {
   if (!data) {
     cancelAnimationFrame(frame)
     frame = last = 0
+    clock.resume()
     ctx.canvas.width = ctx.canvas.height = 1
   } else if ('canvas' in data) {
     const ink = data.canvas.getContext('2d')
     if (!ink) throw new Error('No worker canvas')
     ctx = ink
   } else if ('edges' in data) {
+    if (layout?.software !== data.software || layout.light !== data.light) clock.resume()
     layout = data
     rain.setEdges(data.edges)
     rain.resize(data.width, data.height, data.light, data.intensity)
