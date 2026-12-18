@@ -1,21 +1,22 @@
 // `board thread watch --owner` (#434, services/owner-watch.ts): what the web board tells a session
 // that watches everything waiting on the owner, after a refresh. The database and the schedule in a
 // temp state folder; the board's items and cards given as a refresh collected them.
-import { expect, test } from 'bun:test'
+import { expect, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import { addEntry, listEntries, removeEntry, updateEntry } from '../../src/adapters/schedule-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
-import { nodePart } from '../../src/core/node-items.ts'
-import type { BoardDevice } from '../../src/core/payload.ts'
+import type { DeviceView } from '../../src/core/nodes.ts'
 import { promptOf } from '../../src/core/schedule-rules.ts'
 import type { Card, Item } from '../../src/core/types.ts'
 import type { Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { collect } from '../../src/services/board.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
+import { createNodeAggregate } from '../../src/services/nodes/aggregate.ts'
+import type { Link } from '../../src/services/nodes/link.ts'
 import {
   forgetOwnerWatch,
   type OwnerWatchCtx,
@@ -95,15 +96,34 @@ const deliver = (key: string): void => {
 }
 
 function laptop() {
-  const link = { online: true, stale: false, items: [] as Partial<Item>[] }
-  const nodes = {
-    part: () => ({
-      devices: [{ id: 'laptop', link: { state: link.online ? 'online' : 'offline' } } as BoardDevice],
-      items: nodePart({ items: link.items }, 'laptop')?.items ?? [],
-    }),
-    payload: () => ({ stale: link.stale }),
-  }
-  return { link, ...setUp(nodes) }
+  const link = { online: true, stale: false, items: [] as Partial<Item>[] | null, removed: false, on: true }
+  const payload = () => (link.items ? { stale: link.stale, items: link.items } : null)
+  const view = (): DeviceView => ({
+    id: 'laptop',
+    title: 'Laptop',
+    kind: 'direct',
+    link: { state: link.online ? 'online' : 'offline', since: NOW, heardAt: NOW },
+    status: null,
+    sameCommit: null,
+    payloadAt: NOW,
+  })
+  const ctx = setUp({ part: () => aggregate.part(), payload })
+  const aggregate = createNodeAggregate({
+    cfg: {
+      ...DEFAULT_CONFIG,
+      nodes: { id: 'master', devices: { laptop: { link: { kind: 'direct', url: 'http://127.0.0.1:9' } } } },
+    },
+    links: {
+      on: () => link.on,
+      view: () => ({ devices: link.removed ? [] : [view()], problems: [] }),
+      link: () => ({ view, payload }) as unknown as Link,
+      onChange: () => () => {},
+    },
+    log: () => {},
+    onChange: () => {},
+  })
+  onTestFinished(() => aggregate.close())
+  return { link, ...ctx }
 }
 
 test('only a node sends the hidden ask and an explicit clear while working (#1344)', async () => {
@@ -153,7 +173,7 @@ test('offline and stale copies say nothing, local asks continue, and an older no
   await run(day, ['watch', '--owner'])
   tick()
   const card = { key: 'pane-wP:p2', name: 'Проверка 50%', cwd: 'C:\\Work Space\\Тест %' }
-  const open = { ...card, attention: 'ask' as const, question: 'Continue?' }
+  const open = { ...card, status: 'idle' as const, attention: 'ask' as const, question: 'Continue?' }
   link.items = [open]
   tick()
   expect(lines(key)[0]?.text).toBe('Проверка 50% asks the owner: Continue?')
@@ -170,13 +190,39 @@ test('offline and stale copies say nothing, local asks continue, and an older no
   expect(lines(key)[0]?.text).toBe('ben asks the owner: Local?')
   deliver(key)
   link.stale = false
+  // Online again, but the new link has no payload yet. The aggregate still has the stale copy.
+  link.items = null
+  assert.deepEqual(tick(), [])
   link.items = [{ ...card, status: 'working' }]
   assert.deepEqual(tick(), [])
   link.items = [open]
   assert.deepEqual(tick(), [])
-  link.items = []
+  link.items = [{ ...card, status: 'idle' }]
   tick()
   expect(lines(key)[0]?.text).toBe('Проверка 50%: settled')
+})
+
+test('removing a node or switching nodes off drops only the remote ask with the same bare key (#1344)', async () => {
+  const { link, run, tick, ask } = laptop()
+  const key = (day as { key: string }).key
+  await run(day, ['watch', '--owner'])
+  tick()
+  link.items = [{ key: 'pane-wP:p2', name: 'Remote', attention: 'ask', question: 'Remote?' }]
+  ask(ben, 'Local?')
+  tick()
+  expect(lines(key)[0]?.text).toBe('ben asks the owner: Local? · Remote asks the owner: Remote?')
+  deliver(key)
+  link.removed = true
+  tick()
+  expect(lines(key)[0]?.text).toBe('Remote: settled')
+  deliver(key)
+  link.removed = false
+  tick()
+  expect(lines(key)[0]?.text).toBe('Remote asks the owner: Remote?')
+  deliver(key)
+  link.on = false
+  tick()
+  expect(lines(key)[0]?.text).toBe('Remote: settled')
 })
 
 test('no owner watch: an ask by any session schedules nothing and writes no file', async () => {

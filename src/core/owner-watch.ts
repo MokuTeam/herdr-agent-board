@@ -50,18 +50,18 @@ export type Told = Record<string, { who: string; text: string }>
  * column hides it then, but a session that asked and took a reminder in would otherwise be told as
  * settled and asked again each time it worked. A node sends that hidden ask on the item itself.
  */
-export function cardsWaiting(items: readonly Item[], cards?: ReadonlyMap<string, Card>): Waiting[] {
+export function cardsWaiting(items: readonly Item[], cards: ReadonlyMap<string, Card> | 'node'): Waiting[] {
   const out: Waiting[] = []
   const seen = new Set<string>()
   for (const item of items) {
     if (!item?.key || seen.has(item.key)) continue
     seen.add(item.key)
-    const ask = cards ? cards.get(item.key)?.ask : item.nodeAsk
+    const ask = cards === 'node' ? item.nodeAsk : cards.get(item.key)?.ask
     const own = typeof ask === 'string' ? ask.trim() : ''
     if (!own && item.attention !== 'ask') continue
     out.push({
       id: `card:${item.key}`,
-      who: cleanName(item.name || item.autoName) || item.key.slice(0, 8),
+      who: cleanName(item.name) || cleanName(item.autoName) || (parseNodeKey(item.key)?.key ?? item.key).slice(0, 8),
       text: oneLine(own || item.question || '', SUMMARY_MAX),
       card: { key: item.key, session: item.session ?? null },
     })
@@ -69,13 +69,18 @@ export function cardsWaiting(items: readonly Item[], cards?: ReadonlyMap<string,
   return out
 }
 
-/** A missing or stale node says nothing. Older nodes also hide a working card's ask until it stops. */
-export function keepNodeAsks(now: Told, before: Told, fresh: ReadonlySet<string>, hidden: ReadonlySet<string>): void {
+/** Only configured devices have a freshness flag. An offline or stale one keeps its last known asks. */
+export function keepNodeAsks(
+  now: Told,
+  before: Told,
+  fresh: ReadonlyMap<string, boolean>,
+  hidden: ReadonlySet<string>,
+): void {
   for (const [id, ask] of Object.entries(before)) {
     if (!id.startsWith('card:@') || now[id]) continue
     const key = id.slice('card:'.length)
     const node = parseNodeKey(key)
-    if (node && (!fresh.has(node.device) || hidden.has(key))) now[id] = ask
+    if (node && (fresh.get(node.device) === false || hidden.has(key))) now[id] = ask
   }
 }
 

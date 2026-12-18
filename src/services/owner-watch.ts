@@ -144,15 +144,16 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
   if (owners.length && ctx.items) {
     const heads = listThreads(ctx.db, { status: 'owner' })
     const part = ctx.nodes?.part()
-    const fresh = new Set<string>()
+    const fresh = new Map<string, boolean>()
     for (const d of part?.devices ?? []) {
-      if (d.link?.state === 'online' && ctx.nodes?.payload(d.id)?.stale === false) fresh.add(d.id)
+      fresh.set(d.id, d.link?.state === 'online' && ctx.nodes?.payload(d.id)?.stale === false)
     }
-    const remote = part?.items.filter(i => i.device && fresh.has(i.device)) ?? []
+    const remote = part?.items.filter(i => i.device && fresh.get(i.device)) ?? []
+    // shortcut: until the node sends nodeAsk, only working is covered. A decision or question can hide an ask too.
     const hidden = new Set(remote.filter(i => i.status === 'working' && i.nodeAsk === undefined).map(i => i.key))
     const waiting = [
       ...cardsWaiting(ctx.items, (ctx.cards ?? allCards)()),
-      ...cardsWaiting(remote),
+      ...cardsWaiting(remote, 'node'),
       ...threadsWaiting(heads.map(head => ({ head, ...putBy(head, entriesOf(ctx.db, head.id)) }))),
     ]
     for (const w of owners) {
