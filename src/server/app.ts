@@ -1528,7 +1528,15 @@ export async function startServer({
       withThreadsDb(false, db => {
         if (!db) return
         dayWatches({ db, cfg: c, items, now: Date.now(), log })
-        tellOwnerWatchers({ db, cfg: c, items, now: Date.now(), log, resolveKey: resolveSessionKey })
+        tellOwnerWatchers({
+          db,
+          cfg: c,
+          items,
+          ...(nodeAggregate && { nodes: { part: nodeAggregate.part, payload: id => nodeLinks?.link(id)?.payload() } }),
+          now: Date.now(),
+          log,
+          resolveKey: resolveSessionKey,
+        })
       })
     } catch (err) {
       log(`owner watch: ${err instanceof Error ? err.message : String(err)}`)

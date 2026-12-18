@@ -803,7 +803,17 @@ async function decisionsOnNode(args: readonly string[]): Promise<void> {
   const localOn = decisionsConfig(cfg.decisions) !== null
   const [cliMod, svcMod] = await Promise.all([import('./decisions-cli.ts'), import('../services/decisions.ts')])
   type Row = import('../adapters/decision-store.ts').DecisionRow
-  const localOpen: DecisionView[] = svcMod.decisionsFromCards(allCards())
+  const cards = allCards()
+  // A plain ask stays on this node. Its display name may be known only to the running board (#1344).
+  const itemNames = new Map<string, string>()
+  if (!wantDone && cfg.web !== false && [...cards.values()].some(c => c.ask && !c.name && !c.decision)) {
+    const { boardItemsOf } = await import('./node-remote-cli.ts')
+    for (const item of boardItemsOf((await boardAnswer())?.items)) {
+      const name = cleanName(item.name) || cleanName(item.autoName)
+      if (!item.device && name) itemNames.set(item.key, name)
+    }
+  }
+  const localOpen: DecisionView[] = svcMod.decisionsFromCards(cards, now, itemNames)
   const localDone: Row[] = svcMod.decisionsDone({ limit: 20 })
 
   if (answer?.state !== 'answered') {

@@ -479,6 +479,8 @@ export interface Item {
   effortLive?: true
   tool?: ToolCall | null
   question?: string
+  /** A node's own ask when hidden by the column (#1344). While working, '' means cleared. */
+  nodeAsk?: string
   askSince?: number | null
   activity?: number
   pin?: Pin | ''
