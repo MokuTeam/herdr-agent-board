@@ -88,6 +88,14 @@ export interface ChatRowOut {
   note?: string
 }
 
+export interface ConversationSummary {
+  key: string
+  label: string
+  short?: string
+  group: 'Team' | 'Channels' | 'People'
+  icon: 'chat' | 'list' | 'account'
+}
+
 export interface ChatDoc {
   conversation: string
   rows: ChatRowOut[]
@@ -447,20 +455,55 @@ export class TeamService {
 
   // ---- conversations
 
-  /** The conversations a session may bind to: the team chat, known topics and channels, each teammate. */
-  conversations(): { key: string; label: string }[] {
+  /** The conversations a session may bind to, grouped for tab and overflow menus (Team, Channels, People). */
+  conversations(): ConversationSummary[] {
     const ours = this.ours()
-    const list = [{ key: `${TEAM}/${GENERAL}`, label: 'Team chat' }]
+    const team: ConversationSummary[] = [
+      { key: `${TEAM}/${GENERAL}`, label: 'Team chat', short: 'Team', group: 'Team', icon: 'chat' },
+    ]
+    const channels: ConversationSummary[] = []
+    const people: ConversationSummary[] = []
+    const seen = new Set<string>([`${TEAM}/${GENERAL}`])
     for (const c of Object.values(this.saved.convs).sort((a, b) => b.lastAt - a.lastAt)) {
-      if (c.key === `${TEAM}/${GENERAL}`) continue
-      list.push({ key: c.key, label: this.label(c.key) })
+      if (seen.has(c.key)) continue
+      seen.add(c.key)
+      const parts = splitKey(c.key)
+      if (!parts || parts.scope === TEAM) {
+        if (c.members) {
+          channels.push({
+            key: c.key,
+            label: this.label(c.key),
+            short: `#${c.title ?? c.id.slice(0, 8)}`,
+            group: 'Channels',
+            icon: 'list',
+          })
+        } else {
+          team.push({
+            key: c.key,
+            label: this.label(c.key),
+            short: c.title ?? c.id.slice(0, 8),
+            group: 'Team',
+            icon: 'chat',
+          })
+        }
+      } else {
+        const isTopic = parts.id !== GENERAL
+        people.push({
+          key: c.key,
+          label: this.label(c.key),
+          ...(isTopic && { short: c.title ?? c.id.slice(0, 8) }),
+          group: 'People',
+          icon: 'account',
+        })
+      }
     }
     for (const p of this.saved.roster) {
       const key = `${p.peer}/${GENERAL}`
-      if (ours.has(p.peer) || list.some(x => x.key === key)) continue
-      list.push({ key, label: this.label(key) })
+      if (ours.has(p.peer) || seen.has(key)) continue
+      seen.add(key)
+      people.push({ key, label: this.label(key), group: 'People', icon: 'account' })
     }
-    return list
+    return [...team, ...channels, ...people]
   }
 
   /** Whether a key names a conversation this machine can post to. */

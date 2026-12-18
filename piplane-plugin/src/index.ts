@@ -141,34 +141,47 @@ export const createPlugin: PluginFactory = () => {
         }
       }
       const online = status && (status.person.state === 'online' || status.agents.state === 'online')
+      const bothJoined = Boolean(status?.person.joined && status?.agents.joined)
+      const conversations = team?.conversations() ?? [
+        { key: HOME, label: 'Team chat', short: 'Team', group: 'Team' as const, icon: 'chat' as const },
+      ]
+      // Staged piplane primitives (`status.folded`, `choice.tabs`, option `short`/`group`/`icon`):
+      // older cores strip unknown fields via non-strict Zod schemas and fall back cleanly.
+      const topStatus = {
+        tone: online ? 'live' : status?.person.joined || status?.agents.joined ? 'held' : 'off',
+        icon: 'plug',
+        title: online ? 'Online' : 'Not online',
+        ...(bothJoined && { folded: true }),
+        text: team
+          ? b.conversation === ALL
+            ? 'All conversations'
+            : team.label(b.conversation)
+          : 'The service is starting',
+      } as UiPanel['status']
+      const switcherControl = {
+        kind: 'choice' as const,
+        value: shown,
+        tabs: true,
+        options: conversations.map(c => ({
+          value: c.key,
+          label: c.label,
+          ...(c.short && { short: c.short }),
+          group: c.group,
+          icon: c.icon,
+        })),
+        action: { plugin: NAME, id: 'conversation', label: 'Conversations' },
+      } as unknown as UiPanel['rows'][number]['control']
       const top: UiPanel = {
         id: 'team',
         title: 'MokuBoard Team',
-        status: {
-          tone: online ? 'live' : status?.person.joined || status?.agents.joined ? 'held' : 'off',
-          icon: 'plug',
-          title: online ? 'Online' : 'Not online',
-          text: team
-            ? b.conversation === ALL
-              ? 'All conversations'
-              : team.label(b.conversation)
-            : 'The service is starting',
-        },
+        status: topStatus,
         rows: [
           row('person'),
           row('agents'),
           {
-            label: 'Show',
+            label: 'Conversations',
             text: '',
-            control: {
-              kind: 'choice',
-              value: shown,
-              options: (team?.conversations() ?? [{ key: HOME, label: 'Team chat' }]).map(c => ({
-                value: c.key,
-                label: c.label,
-              })),
-              action: { plugin: NAME, id: 'conversation', label: 'Show' },
-            },
+            control: switcherControl,
           },
           {
             label: 'Listen to all conversations',
