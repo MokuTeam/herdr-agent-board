@@ -66,7 +66,8 @@ test('full GPU snow at 120 Hz respects phone, touch, moving cards and dragging (
         },
       })
       engine.start()
-      const start = performance.now()
+      // A fresh test process starts its clock near 0, where no page draws its first frame.
+      const start = performance.now() + 1000
       let i = 0
       const second = () => {
         paints = 0
