@@ -184,6 +184,27 @@ const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.is
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const nonNegInt = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0)
 
+/**
+ * The advisor's tokens in one Claude response (#1110, Claude Code's advisor tool): the API leaves
+ * them out of the top-level `usage` counts and lists each consultation in `usage.iterations` as
+ * `type: "advisor_message"`. Zero for a response without one.
+ */
+function advisorTokens(iterations: unknown) {
+  const sum = { model: '', input: 0, output: 0, cacheRead: 0, cacheWrite: 0, hourWrite: 0 }
+  if (!Array.isArray(iterations)) return sum
+  for (const it of iterations) {
+    const r = rec(it)
+    if (r?.type !== 'advisor_message') continue
+    sum.model ||= str(r.model)
+    sum.input += nonNegInt(r.input_tokens)
+    sum.output += nonNegInt(r.output_tokens)
+    sum.cacheRead += nonNegInt(r.cache_read_input_tokens)
+    sum.cacheWrite += nonNegInt(r.cache_creation_input_tokens)
+    sum.hourWrite += nonNegInt(rec(r.cache_creation)?.ephemeral_1h_input_tokens)
+  }
+  return sum
+}
+
 function parseLine(line: string): Rec | null {
   try {
     return rec(JSON.parse(line))
@@ -309,6 +330,20 @@ function summarizeEntries(entries: Iterable<TokenEntry>): SessionSpend {
   return spend.result()
 }
 
+/** One response's counts, the largest of its streaming chunks. */
+function keepMax(byResponse: Map<string, TokenEntry>, key: string, e: TokenEntry): void {
+  const prev = byResponse.get(key)
+  if (!prev) return void byResponse.set(key, e)
+  prev.model ||= e.model
+  prev.hourWrite = Math.max(prev.hourWrite ?? 0, e.hourWrite ?? 0)
+  if (e.fast) prev.fast = true
+  prev.day ||= e.day
+  prev.input = Math.max(prev.input, e.input)
+  prev.output = Math.max(prev.output, e.output)
+  prev.cacheRead = Math.max(prev.cacheRead, e.cacheRead)
+  prev.cacheWrite = Math.max(prev.cacheWrite, e.cacheWrite)
+}
+
 /**
  * Streaming parser for Claude Code transcripts.
  * Each response is deduplicated by message.id -> requestId -> uuid -> line index, taking max
@@ -351,19 +386,20 @@ export function createClaudeSpendParser(opts: SpendParseOptions = {}): SpendPars
       // A rendered history explicitly carries zero usage. It is not a request.
       if (u.input_tokens === 0 && u.output_tokens === 0 && !cacheRead && !cacheWrite) return
       const key = str(message.id) || str(o.requestId) || str(o.uuid) || `line:${idx}`
-      const prev = byResponse.get(key)
-      if (prev) {
-        prev.model ||= str(message.model)
-        prev.hourWrite = Math.max(prev.hourWrite ?? 0, hourWrite)
-        prev.fast ||= fast
-        prev.day ||= day
-        prev.input = Math.max(prev.input, input)
-        prev.output = Math.max(prev.output, output)
-        prev.cacheRead = Math.max(prev.cacheRead, cacheRead)
-        prev.cacheWrite = Math.max(prev.cacheWrite, cacheWrite)
-      } else {
-        byResponse.set(key, { day, model: str(message.model), input, output, cacheRead, cacheWrite, hourWrite, fast })
-      }
+      keepMax(byResponse, key, {
+        day,
+        model: str(message.model),
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        hourWrite,
+        fast,
+      })
+      // The advisor's consultations, an entry of their own: they are billed at the advisor's model.
+      const advisor = advisorTokens(u.iterations)
+      if (advisor.input + advisor.output + advisor.cacheRead + advisor.cacheWrite > 0)
+        keepMax(byResponse, `${key}#advisor`, { day, ...advisor, model: advisor.model || str(message.model) })
     },
     result() {
       return summarizeEntries(byResponse.values())

@@ -36,6 +36,25 @@ test('launch forms stay with their project and restore all choices together', ()
   )
 })
 
+test('a draft keeps the model and the advisor typed in it (#1110), apart from a draft without them', () => {
+  const book = launchDraftBook<LaunchDraft>()
+  const place = launchContext({ cwd: '/work/payments' })
+  const other = launchContext({ cwd: '/work/platform' })
+  const base = {
+    name: 'Payments',
+    cwd: '/work/payments',
+    category: 'payments',
+    message: '',
+    workspace: 'Payments',
+    newWorkspace: false,
+    worktree: null,
+  }
+  book.write(place, { ...base, model: 'sonnet', advisor: 'opus' })
+  book.write(other, { ...base, cwd: '/work/platform' })
+  assert.deepEqual(book.read(place), { ...base, model: 'sonnet', advisor: 'opus' })
+  assert.equal('advisor' in (book.read(other) ?? {}), false)
+})
+
 test('success clears its submitted form without erasing a newer edit or another project', () => {
   const book = launchDraftBook<Partial<LaunchDraft>>()
   const sent = book.write('a', { message: 'first' })

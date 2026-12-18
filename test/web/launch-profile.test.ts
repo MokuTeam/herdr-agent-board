@@ -257,6 +257,7 @@ describe('what the window shows and sends', () => {
       branch: '',
       message: '',
       model: '',
+      advisor: '',
       ...f,
     })
     const ok = { input: 'C:\\Work\\acme', path: 'C:\\Work\\acme', exists: true, dir: true }

@@ -109,7 +109,15 @@ export type WorkdeskPayload = {
 export const validAssignmentId = (id: unknown): id is string =>
   typeof id === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
 
-export type WorkdeskExecutorModel = 'codex' | 'claude-opus'
+/**
+ * Who executes a task: Codex, Claude Code on Opus, or Claude Code on Sonnet with Opus as its advisor
+ * (#1110, Claude Code's advisor tool). An unknown value drops the task, so the board knows a value
+ * before Workdesk sends it.
+ */
+export type WorkdeskExecutorModel = 'codex' | 'claude-opus' | 'claude-sonnet-advisor'
+
+const EXECUTOR_MODELS: readonly string[] = ['codex', 'claude-opus', 'claude-sonnet-advisor']
+const isExecutorModel = (v: unknown): v is WorkdeskExecutorModel => typeof v === 'string' && EXECUTOR_MODELS.includes(v)
 
 export type WorkdeskTask = {
   id: number
@@ -140,7 +148,7 @@ export function workdeskTask(raw: unknown): WorkdeskTask | null {
     typeof url !== 'string' ||
     (status !== 'queued' && status !== 'doing' && status !== 'waiting') ||
     (executor !== null && typeof executor !== 'string') ||
-    (executor_model !== 'codex' && executor_model !== 'claude-opus')
+    !isExecutorModel(executor_model)
   )
     return null
   const { key, project_key, assignment_id, revision } = task

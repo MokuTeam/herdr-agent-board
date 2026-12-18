@@ -40,6 +40,8 @@ export interface LaunchDraft {
   agent?: string
   /** The model typed in it (#380); none for the profile's default. */
   model?: string
+  /** The advisor typed in it (#1110); none for none. */
+  advisor?: string
 }
 
 export interface DraftBookOptions {

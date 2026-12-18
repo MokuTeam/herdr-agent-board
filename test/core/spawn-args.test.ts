@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { useLanguage } from '../../src/core/lang.ts'
 import { failureKind, launcherError } from '../../src/core/launch/launcher-command.ts'
-import { CLAUDE_MODEL_ALIASES, MODEL_MAX, modelArgs, modelProblem } from '../../src/core/launch/model.ts'
+import { advisorArgs, CLAUDE_MODEL_ALIASES, MODEL_MAX, modelArgs, modelProblem } from '../../src/core/launch/model.ts'
 import {
   choosesSession,
   claudeCommand,
@@ -201,6 +201,56 @@ describe('spawn-agent options', () => {
       `--model is longer than ${MODEL_MAX} characters`,
     )
     expect(USAGE).toContain('[--model <id or alias>]')
+  })
+
+  test('the advisor (#1110): --advisor, -Advisor or --advisor=, Claude Code only; blank is none', () => {
+    const id = '0f9c3b8e-1d2a-4c5b-9e8f-7a6b5c4d3e2f'
+    expect(parseArgs(['--name', 'A', '--cwd', 'x', '--model', 'sonnet', '--advisor', 'opus'])).toEqual({
+      name: 'A',
+      cwd: 'x',
+      timeoutSec: 120,
+      model: 'sonnet',
+      advisor: 'opus',
+    })
+    expect(parseArgs(['-Name', 'A', '-Cwd', 'x', '-Advisor', 'fable'])).toMatchObject({ advisor: 'fable' })
+    expect(parseArgs(['--name', 'A', '--cwd', 'x', '--advisor=claude-opus-5-5'])).toMatchObject({
+      advisor: 'claude-opus-5-5',
+    })
+    expect(parseArgs(['--name', 'A', '--cwd', 'x', '--resume', id, '--advisor', ' opus '])).toMatchObject({
+      resume: id,
+      advisor: 'opus',
+    })
+    expect(parseArgs(['--name', 'A', '--cwd', 'x', '--agent', 'claude', '--advisor', 'opus'])).toMatchObject({
+      advisor: 'opus',
+    })
+    // Blank is none, as without it; every start without it parses as before.
+    expect(parseArgs(['--name', 'A', '--cwd', 'x', '--advisor', '  '])).toEqual({
+      name: 'A',
+      cwd: 'x',
+      timeoutSec: 120,
+    })
+    expect(parseArgs(['--name', 'A', '--cwd', 'x', '--model', 'opus'])).not.toHaveProperty('advisor')
+    for (const agent of ['pi', 'agy', 'codex'])
+      expect(() => parseArgs(['--name', 'A', '--cwd', 'x', '--agent', agent, '--advisor', 'opus'])).toThrow(
+        '--advisor is for Claude Code',
+      )
+    expect(() => parseArgs(['--name', 'A', '--cwd', 'x', '--advisor'])).toThrow('--advisor needs a value')
+    for (const bad of ['opus 5', "it's", '-x', 'a;b'])
+      expect(() => parseArgs(['--name', 'A', '--cwd', 'x', `--advisor=${bad}`])).toThrow(
+        '--advisor must be a model name or alias',
+      )
+    expect(() => parseArgs(['--name', 'A', '--cwd', 'x', '--advisor', 'a'.repeat(MODEL_MAX + 1)])).toThrow(
+      `--advisor is longer than ${MODEL_MAX} characters`,
+    )
+    expect(USAGE).toContain('[--advisor <id or alias>]')
+    expect(HELP).toContain('do not type /advisor')
+  })
+
+  test('advisorArgs: --advisor and the name, nothing for none', () => {
+    expect(advisorArgs('opus')).toEqual(['--advisor', 'opus'])
+    expect(advisorArgs(null)).toEqual([])
+    expect(advisorArgs(undefined)).toEqual([])
+    expect(advisorArgs('')).toEqual([])
   })
 
   test('--help says how to start on a model, and not to type /model for it', () => {

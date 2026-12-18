@@ -36,3 +36,15 @@ export const modelArgs = (model: string | null | undefined): string[] => (model 
 
 /** Claude Code's model aliases, the newest of each family: the new-session window suggests them. */
 export const CLAUDE_MODEL_ALIASES: readonly string[] = ['fable', 'opus', 'sonnet', 'haiku']
+
+// The advisor a start asks for (#1110): Claude Code's advisor tool, the stronger model the session's
+// own model consults at key moments. `--advisor <id>` on Claude Code's command line after the model,
+// for that one session, and never into the profile's settings: an `/advisor` typed into the session
+// would save it as the default of every later session there. Claude Code only. Its name follows the
+// model's rules (readModel). The card keeps it (`advisorWant`).
+
+/** The arguments that give a Claude Code start `advisor`: none for none. */
+export const advisorArgs = (advisor: string | null | undefined): string[] => (advisor ? ['--advisor', advisor] : [])
+
+/** The advisors Claude Code offers by alias (its `/advisor`): the new-session window suggests them. */
+export const CLAUDE_ADVISOR_ALIASES: readonly string[] = ['opus', 'fable', 'sonnet']

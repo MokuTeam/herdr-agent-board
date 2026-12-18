@@ -29,9 +29,15 @@ describe('the model a start asked for', () => {
     })
     const cards = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/cards')
     mkdirSync(cards, { recursive: true })
-    writeFileSync(join(cards, 's1.json'), JSON.stringify({ key: 's1', category: 'other', modelWant: 'haiku' }))
+    writeFileSync(
+      join(cards, 's1.json'),
+      JSON.stringify({ key: 's1', category: 'other', modelWant: 'haiku', advisorWant: 'opus' }),
+    )
     writeFileSync(join(cards, 's2.json'), JSON.stringify({ key: 's2', category: 'other', profileWant: 'default' }))
-    writeFileSync(join(cards, 's3.json'), JSON.stringify({ key: 's3', category: 'other', modelWant: '' }))
+    writeFileSync(
+      join(cards, 's3.json'),
+      JSON.stringify({ key: 's3', category: 'other', modelWant: '', advisorWant: '' }),
+    )
     ;({ url } = await serveBoard(box, { language: 'en' }))
     const deadline = Date.now() + 5000
     while ((await items()).length < 3 && Date.now() < deadline) await Bun.sleep(20)
@@ -42,5 +48,12 @@ describe('the model a start asked for', () => {
     expect(byKey.get('s1')?.modelAsked).toBe('haiku')
     expect(byKey.get('s2')).not.toHaveProperty('modelAsked')
     expect(byKey.get('s3')).not.toHaveProperty('modelAsked')
+  })
+
+  test('its card’s advisorWant (#1110) reaches the page as advisorAsked; the others have no such field', async () => {
+    const byKey = new Map((await items()).map(i => [i.key, i]))
+    expect(byKey.get('s1')?.advisorAsked).toBe('opus')
+    expect(byKey.get('s2')).not.toHaveProperty('advisorAsked')
+    expect(byKey.get('s3')).not.toHaveProperty('advisorAsked')
   })
 })

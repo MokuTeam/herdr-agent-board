@@ -37,6 +37,7 @@ export type LaunchHandlers = Pick<
   | 'message'
   | 'model'
   | 'effort'
+  | 'advisor'
   | 'pickCategory'
   | 'pickDevice'
   | 'pickAgent'
@@ -56,6 +57,7 @@ export const launchHandlers = (w: LaunchWindow): LaunchHandlers => ({
   message: w.message,
   model: w.model,
   effort: w.effort,
+  advisor: w.advisor,
   pickCategory: w.pickCategory,
   pickDevice: w.pickDevice,
   pickAgent: w.pickAgent,
@@ -288,6 +290,32 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
                     </select>
                   </label>
                 )}
+              </>
+            )}
+            {/* The advisor it starts with (#1110): Claude Code only, when the launcher takes one; empty is none. */}
+            {view.advisor.offered && (
+              <>
+                <label className="row advisor-row">
+                  <span className="row-label">{t('launch.advisor')}</span>
+                  <input
+                    className="row-value"
+                    name="advisor"
+                    list="launch-advisors"
+                    maxLength={MODEL_MAX}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    placeholder={t('launch.advisorPlaceholder')}
+                    title={t('launch.advisorHint')}
+                    value={f.advisor}
+                    onChange={e => on.advisor(e.currentTarget.value)}
+                  />
+                </label>
+                <datalist id="launch-advisors">
+                  {view.advisor.aliases.map(m => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+                <Note field="advisor" note={view.notes.advisor} />
               </>
             )}
             <div className="row where-row">

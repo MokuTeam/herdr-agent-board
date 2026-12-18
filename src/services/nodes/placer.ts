@@ -395,6 +395,7 @@ export function createPlacer(o: PlacerOptions): Placer {
       profileCommand: l.profileCommand,
       agent: l.agent,
       model: l.model,
+      ...(l.advisor && { advisor: l.advisor }),
       ...(l.pin && { pin: l.pin }),
       ...(l.remote && { remote: l.remote }),
     }
@@ -546,6 +547,7 @@ export function createPlacer(o: PlacerOptions): Placer {
       profile,
       agent: l.agent,
       model: l.model ?? '',
+      ...(l.advisor && { advisor: l.advisor }),
       ...(l.effort && { effort: l.effort }),
       message: l.message,
       workspace: l.workspaceLabel,
