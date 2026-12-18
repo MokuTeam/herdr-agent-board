@@ -263,7 +263,7 @@ export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
   let theme: boolean | undefined
   let moon = 0
   let moonSize = 0
-  let strength = 1
+  let glowStrength = 1
   function setMoon(percent: number) {
     if (!stars) return
     const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
@@ -271,9 +271,14 @@ export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
     if (moon === percent && moonSize === size) return
     moon = percent
     moonSize = size
-    strength = Math.sqrt(Math.abs(moon) / 100)
+    glowStrength = Math.sqrt(Math.abs(moon) / 100)
     if (assets && theme !== undefined) {
-      if (assets.disc?.parentElement) assets.disc.remove()
+      const old = assets.disc
+      if (old) {
+        for (const animation of old.getAnimations?.() ?? []) animation.cancel()
+        if (old.parentElement) old.remove()
+        old.width = old.height = 0
+      }
       assets.disc = moonlight(moon, theme, moonSize)
     }
   }
@@ -366,7 +371,8 @@ export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
       assets = pictures(scene, dark, night, moon, moonSize)
     }
     const { air, cloud, distant, glow, disc, stream } = assets
-    if (width !== lastWidth) baked.clear()
+    const resized = width !== lastWidth
+    if (resized) baked.clear()
     lastWidth = width
     ctx.save()
     ctx.globalAlpha = storm ? 0.36 : dark ? 0.2 : cloud ? 0.39 : 0.24
@@ -392,21 +398,22 @@ export function skyPainter(scene: SkyScene, day: boolean, initialMoon = 0) {
       const size = night ? MOON_SIZE : 128
       const discAlpha = night ? 0.86 : dark ? 0.54 : 0.68
       if (host) {
-        layer(host, glow, x - 310, 138 - 151, 620, 302, 0.32 * strength)
+        layer(host, glow, x - 310, 138 - 151, 620, 302, 0.32 * glowStrength)
         layer(host, disc, x - size / 2, 138 - size / 2, size, size, discAlpha)
         for (const image of [glow, disc]) wave(image, time, 0.08, 0, v => ({ transform: `translateY(${3 * v}px)` }))
-        wave(glow, time, 0.21, 0, v => ({ opacity: (0.32 + 0.04 * v) * strength }))
+        wave(glow, time, 0.21, 0, v => ({ opacity: (0.32 + 0.04 * v) * glowStrength }))
       } else {
-        ctx.globalAlpha = (0.32 + 0.04 * Math.sin(time * 0.21)) * strength
+        ctx.globalAlpha = (0.32 + 0.04 * Math.sin(time * 0.21)) * glowStrength
         ctx.drawImage(glow, x - 310, y - 151, 620, 302)
         if (night && overlay) {
           // Keep the tiny disc at device resolution even on a downsampled sky.
           if (disc.parentElement !== overlay) {
             layer(overlay, disc, x - size / 2, 138 - size / 2, size, size, discAlpha)
             if (cloud) disc.style.zIndex = '-2'
-          }
+          } else if (resized) disc.style.left = `${x - size / 2}px`
           disc.style.transform = `translateY(${y - 138}px)`
         } else {
+          if (night && disc.parentElement) disc.remove()
           ctx.globalAlpha = discAlpha
           ctx.drawImage(disc, x - size / 2, y - size / 2, size, size)
         }

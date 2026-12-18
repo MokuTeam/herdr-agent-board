@@ -12,7 +12,7 @@ test('December 2026 USNO phases and the evening of December 18, UTC (#1346)', ()
   ] as const) {
     const time = Date.parse(iso)
     const phase = moonPhase(time)
-    expect(Math.abs(phase.fraction - fraction)).toBeLessThan(0.02)
+    expect(Math.abs(phase.fraction - fraction)).toBeLessThan(0.005)
     if (waxing !== null) {
       expect(phase.waxing).toBe(waxing)
       expect(Math.sign(moonPercent(time))).toBe(waxing ? 1 : -1)

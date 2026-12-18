@@ -401,24 +401,80 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
     expect(alpha(10)).toBe(0)
     await act(async () => changeSeasons({ home: { ...place, point: { lat: -35, lon: 18 } } }))
     expect(moons).toHaveLength(2)
-    // A Retina display keeps its own small canvas even when the sky is downsampled.
-    const dpr = win.devicePixelRatio
-    try {
-      for (const ratio of [2, 3, 3]) {
-        Reflect.set(win, 'devicePixelRatio', ratio)
-        win.dispatchEvent(new win.Event('resize'))
-        const disc = rootEl.querySelector<HTMLCanvasElement>('[data-sky] > div canvas')
-        expect(disc?.style.width).toBe('40px')
-        expect(disc?.width).toBe(40 * ratio)
-      }
-      expect(moons).toHaveLength(3)
-    } finally {
-      Reflect.set(win, 'devicePixelRatio', dpr)
-    }
     await show(null)
     win.localStorage.removeItem(SEASONS_KEY)
 
+    // A Retina display keeps its own small canvas even when the sky is downsampled.
+    const clear = { ...weather, sky: 'clear' } as const
+    const dpr = win.devicePixelRatio
+    const width = win.innerWidth
+    const overlayDisc = () => rootEl.querySelector<HTMLCanvasElement>('[data-sky] > div canvas:last-of-type')
+    reduced = phone = false
+    moons.length = 0
+    try {
+      Reflect.set(win, 'devicePixelRatio', 2)
+      await show(<SkyCanvas scene="night" weather={clear} moon={50} />)
+      clock = performance.now()
+      frames(20)
+      const disc = overlayDisc()
+      expect(disc?.style.width).toBe('40px')
+      expect(disc?.width).toBe(80)
+      Reflect.set(win, 'innerWidth', 1000)
+      win.dispatchEvent(new win.Event('resize'))
+      expect(overlayDisc()).toBe(disc) // Still there before the next paint.
+      frames(20)
+      expect(disc?.style.left).toBe('800px')
+      Reflect.set(win, 'devicePixelRatio', 3)
+      win.dispatchEvent(new win.Event('resize'))
+      frames(20)
+      expect(disc?.width).toBe(0)
+      expect(overlayDisc()?.width).toBe(120)
+      Reflect.set(win, 'devicePixelRatio', 1)
+      frames(20) // No resize event when switching displays.
+      expect(overlayDisc()).toBeNull()
+      expect(skyImages).toBe(3)
+      expect(moons).toHaveLength(2)
+    } finally {
+      await show(null)
+      Reflect.set(win, 'devicePixelRatio', dpr)
+      Reflect.set(win, 'innerWidth', width)
+    }
+
+    // On the GPU the outgoing Moon owns a running transform animation.
+    const animated = new Set<Element>()
+    const elements = win.HTMLElement.prototype
+    Object.assign(elements, {
+      animate(this: Element) {
+        animated.add(this)
+      },
+      getAnimations(this: Element) {
+        return animated.has(this) ? [{ cancel: () => animated.delete(this) }] : []
+      },
+    })
+    try {
+      expect(seasonTier().software).toBe(false)
+      await show(<SkyCanvas scene="night" weather={clear} moon={50} />)
+      clock = performance.now()
+      frames(20)
+      const disc = overlayDisc()
+      if (!disc) throw new Error('Missing GPU Moon')
+      expect(disc.style.width).toBe('40px')
+      expect(animated.has(disc)).toBe(true)
+      await show(<SkyCanvas scene="night" weather={clear} moon={0} />)
+      expect(animated.has(disc)).toBe(false)
+      expect(disc.width).toBe(0)
+      expect(disc.height).toBe(0)
+      frames(20)
+      expect(overlayDisc()).toBeNull()
+      expect(rootEl.querySelector('[data-sky] span')).not.toBeNull()
+    } finally {
+      await show(null)
+      Reflect.deleteProperty(elements, 'animate')
+      Reflect.deleteProperty(elements, 'getAnimations')
+    }
+
     // A phase change under broken cloud leaves both cloud sprites in place.
+    reduced = true
     const partly = { ...weather, sky: 'partly' } as const
     moons.length = banks.length = 0
     await show(<SkyCanvas scene="partly" weather={partly} moon={50} />)

@@ -137,10 +137,7 @@ export function SkyCanvas({ scene, weather, moon = 0, still = false, rainClock }
     }
     const resize = () => {
       w = window.innerWidth
-      if (phase.current) {
-        if (!gpu) clearLayers()
-        painter.setMoon(phase.current)
-      }
+      if (phase.current) painter.setMoon(phase.current)
       dirty = true
       if (fixed) draw()
     }
