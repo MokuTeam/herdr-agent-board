@@ -510,7 +510,7 @@ The page, MokuPilot and the MCP adapter use the same routes.
 | `GET /api/threads?lane=&status=&mine=<session>&since=<rev>` | Heads only. With `since`, only threads changed after that revision. |
 | `GET /api/threads/<key or id>?last=&since=&full=1` | The head and entries. |
 | `POST /api/threads` | `{op: 'new', ...}` |
-| `POST /api/threads/<id>` | `{op: 'post' \| 'set' \| 'ask' \| 'answer' \| 'confirm' \| 'keep' \| 'watch' \| 'share' \| 'unshare'}` |
+| `POST /api/threads/<id>` | `{op: 'post' \| 'set' \| 'ask' \| 'answer' \| 'confirm' \| 'keep' \| 'pin' \| 'unpin' \| 'watch' \| 'share' \| 'unshare'}` |
 | `GET /api/threads/events` | SSE with one event, `rev`. The board's main stream sends its whole payload on every change, which is too much for a client that shows only threads. |
 | `POST /api/reveal {thread}` | Opens the thread on the board's page (8). |
 
@@ -1073,6 +1073,21 @@ starts from it.
   `{text, at, by}`. An entry's `set` carries `ref` (null clears) and `state`; `applyEntry` folds them,
   and earlier states stay in the feed. A head has `ref` and `state` only once they are set, so a
   board without cases gives the heads it always gave.
+- **The top block** (herdr-7). Two more nullable columns (migration 15): `pins`, a JSON list of
+  `{id, title, target, kind?, note?, at, by}` in the order pinned, and `folder` (a path given for the
+  thread). An entry's `set` carries `pin` (a slot, added at the end or replaced in place), `unpin`
+  (a slot) and `folder` (null clears); `applyEntry` stamps a pin with the entry's time and author. The
+  head has them only once set, `isCase` counts them, and an entry with only these fields (`CASE_KEYS`)
+  is private and stays on this board, as a state does; `wireSet` and `blankHead` leave them out, so a
+  shared thread sends none. PIN_MAX is 5 (`core/work-cases.ts`, the one constant); a sixth slot is
+  refused with the slots in use. A slot is lower case `[a-z0-9_-]`, 32 at most; without one the
+  kind's name, and a different document of that kind takes `-2`. A target is an http(s) link, a thread
+  key or an absolute path (the CLI makes a relative one absolute; `javascript:` and `file:` are
+  refused). The folders are read, not stored (the given one, then the sessions', the holder's first),
+  and what the disk says of a pinned local path (there or not, its time) is read at each payload
+  and `brief`, `adapters/case-paths.ts`; nothing is fetched from Google or Jira. The page's feed does not
+  list a pin-only entry; the top block is `CaseHead`. With case files off the routes send no `case`,
+  no `pins` and no `folder`, and `pin` is refused.
 - **Sessions are not stored.** `caseSessions` (`core/work-cases.ts`) reads them from the feed: the
   creator, every session author, every session an entry assigned, the assignee. Whether each is up,
   asleep, archived or gone is read when shown, from the board's items and the archive.

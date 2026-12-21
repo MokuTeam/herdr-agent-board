@@ -3227,6 +3227,18 @@ spawn-agent --thread atlas-12        # a new session from that brief, made the a
   with its id and whether it is up, asleep, archived or gone, in `show`, `brief` and the panel.
 - **The brief**: `board thread brief <key>` (up to 6,000 characters): title, reference, state,
   sessions with ids and folders, their open reminders, files by path, links, the last entries.
+- **The top block**: under the thread's head, always visible: the **work folder** (a chip that opens
+  the folder in the file quick look; the thread's own `set <key> --folder <path|none>`, else the
+  folders of its sessions, the holder's first; a node's folder says its device and copies its path)
+  and up to **5 pinned artifacts** (`board thread pin <key> "<title>" <link|path> [--slot <id>]
+  [--kind jira|gdoc|gsheet|docx|xlsx|file|folder|link|thread] [--note "<line>"]`, `unpin <key> <slot>`,
+  `pins <key>`): a Jira task, a Google Doc or Sheet, a local docx or xlsx, kept in the order pinned. A
+  link opens in a new tab, a local file in the quick look, with its time on disk read at each refresh
+  (a file that is gone is marked, not hidden). Pin the same slot again and the top block shows the new
+  version, with no new line in the feed; the board never calls Google or Jira. A sixth pin is
+  refused. `show` and `brief` print them before the state and the feed, and the brief tells a fresh
+  session to keep them current. The owner pins and unpins from the same routes
+  (`POST /api/threads/<key> {op: 'pin' | 'unpin'}`).
 - **A fresh start**: `spawn-agent --thread <key>` starts a Claude session with the brief (and
   `--brief` as the task after it), in `--cwd` or else the folder of a session that held the case
   (the assignee, then the earlier ones), and makes it the assignee. It is named after the key
@@ -3235,7 +3247,7 @@ spawn-agent --thread atlas-12        # a new session from that brief, made the a
 - **A nudge**: `board wait`, `board done` and `board sleep --self` add a line when a case the session
   holds has no state or one older than its work. They refuse nothing.
 
-On a shared thread nothing of a case crosses to a teammate's board: the reference and the state are
+On a shared thread nothing of a case crosses to a teammate's board: the reference, the state, the pins and the folder are
 not on the wire, an entry with only case fields is private, and the session list names sessions on
 this computer only. A teammate's entries are quoted in the brief, as in `show`. A node's session
 reaches a case as any `board thread` command, through the board's computer. The master shows it on
