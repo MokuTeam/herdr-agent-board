@@ -710,12 +710,20 @@ test('delivery and the reaper accept a coloured agy mode hint and protect a type
   await engine.reapRound()
   await engine.reapRound()
   expect(w.io.calls.some(a => a[1] === 'prompt')).toBe(false)
-  expect(w.log).toEqual(['reaper: Gemini Dev did not go to sleep (busy, or text in its input box)'])
+  const refusal = 'reaper: Gemini Dev did not go to sleep (busy, or text in its input box)'
+  expect(w.log).toEqual([refusal])
 
   w.io.inputBoxes['w5:p9'] = agyScreen(`> \x1b[38;5;8m${hint}\x1b[0m`)
   expect(await deliverLive(w.io, 'w5:p9', 'hello', {})).toEqual({ ok: true })
   await engine.reapRound()
   expect(await engine.sleepingAll()).toMatchObject([{ agent: 'agy', session: ID }])
+
+  // Sleep and wake between snapshots: the reaper never sees the session leave.
+  expect((await engine.wake(ID)).ok).toBe(true)
+  w.io.inputBoxes['w5:p9'] = agyScreen(`> ${hint}`)
+  w.clock.at += 5 * 60_000
+  await engine.reapRound()
+  expect(w.log.filter(line => line === refusal)).toHaveLength(2)
 })
 
 test('repeated agy exit failures give one reaper log entry', async () => {

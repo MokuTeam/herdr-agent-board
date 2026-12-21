@@ -131,6 +131,15 @@ test('the reaper logs each Codex refusal once per session and reason, even for i
   await engine.reapRound()
   const missing = expect.stringContaining(`reaper: ${label} cannot be put to sleep`)
   expect(w.log).toEqual([draft, draft, missing, missing])
+
+  // Only the session that left the snapshot should log the same reason again.
+  w.io.panes.shift()
+  await engine.reapRound()
+  w.io.panes.push(w.pane)
+  await engine.reapRound()
+  w.clock.now += 120_000
+  await engine.reapRound()
+  expect(w.log).toEqual([draft, draft, missing, missing, draft])
 })
 
 test('reaper times only idle Codex and preserves a draft, focus and recent activity', async () => {

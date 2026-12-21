@@ -23,13 +23,15 @@ const MODE_PLACEHOLDERS = new Set([
 function inputLine(line: string): { text: string; hasDefault: boolean } {
   let dim = false
   let coloured = false
+  let reverse = false
   let hasDefault = false
   let text = ''
   let last = 0
   function append(part: string) {
     if (dim) return
     text += part
-    if (!coloured && /[^\s>]/.test(part)) hasDefault = true
+    // The cursor can draw the first character of a mode hint in reverse video.
+    if (!coloured && !reverse && /[^\s>]/.test(part)) hasDefault = true
   }
   for (const m of line.matchAll(ESCAPES)) {
     append(line.slice(last, m.index))
@@ -44,10 +46,13 @@ function inputLine(line: string): { text: string; hasDefault: boolean } {
       } else if (c === 0) {
         dim = false
         coloured = false
+        reverse = false
       } else if (c === 39) coloured = false
       else if (c !== undefined && ((c >= 30 && c <= 37) || (c >= 90 && c <= 97))) coloured = true
       else if (c === 22) dim = false
       else if (c === 2) dim = true
+      else if (c === 7) reverse = true
+      else if (c === 27) reverse = false
     }
   }
   append(line.slice(last))

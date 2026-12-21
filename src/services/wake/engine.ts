@@ -1437,7 +1437,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           ...(freshAlone && { alone: freshAlone }),
         },
       )
-      return r.ok ? { ok: true, pane: pane.pane_id, name } : sleepRefused(id, name, r.error, reaper)
+      if (!r.ok) return sleepRefused(id, name, r.error, reaper)
+      sleepRefusals.delete(id)
+      return { ok: true, pane: pane.pane_id, name }
     } finally {
       agyGoing.delete(id)
     }
@@ -1561,7 +1563,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           ...(freshAlone && { alone: freshAlone }),
         },
       )
-      return result.ok ? { ok: true, pane: pane.pane_id, name } : sleepRefused(id, name, result.error, reaper)
+      if (!result.ok) return sleepRefused(id, name, result.error, reaper)
+      sleepRefusals.delete(id)
+      return { ok: true, pane: pane.pane_id, name }
     } finally {
       codexGoing.delete(id)
     }

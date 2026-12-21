@@ -39,6 +39,16 @@ describe('agyDraft', () => {
     expect(agyDraft(box(hint))).toBe(hint)
   })
 
+  test.each(['38;2;128;128;128', '97', '0;90'])('recognises a mode hint in SGR %s', colour => {
+    expect(agyDraft(box(`\x1b[${colour}m${auto}\x1b[0m`))).toBe('')
+  })
+
+  test.each([27, 0])('distinguishes a hint from a typed copy after a reverse cursor and SGR %i', reset => {
+    const cursor = `\x1b[7mA\x1b[${reset}m`
+    expect(agyDraft(box(`${cursor}\x1b[38;5;8m${auto.slice(1)}\x1b[0m`))).toBe('')
+    expect(agyDraft(box(cursor + auto.slice(1)))).toBe(auto)
+  })
+
   test('keeps typed words, mixed colours and unrelated grey text', () => {
     expect(agyDraft(box(`${auto} please`))).toBe(`${auto} please`)
     expect(agyDraft(box(`explain ${auto}`))).toBe(`explain ${auto}`)
