@@ -791,7 +791,7 @@ function settable(ctx: Pick<ThreadsCtx, 'cfg'>, head: ThreadHead): string {
     '--assignee',
     '--lane',
     '--parent',
-    ...(ctx.cfg.cases ? ['--ref', '--folder'] : []),
+    ...(ctx.cfg.cases ? ['--ref'] : []),
     ...(ctx.cfg.cases || (head.assignee?.kind === 'session' && parseNodeKey(head.assignee.key)) ? ['--continue'] : []),
     ...(ctx.cfg.verify ? ['--verify'] : []),
   ]

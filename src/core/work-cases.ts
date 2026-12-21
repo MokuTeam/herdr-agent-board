@@ -464,7 +464,9 @@ export function caseHeadLines(
   const out: string[] = []
   if (head.ref) out.push(`ref ${head.ref}`)
   // The top block (herdr-7): the folders to work in, then the pinned artifacts, in order.
-  if (top?.folders?.length) out.push(...folderLines(top.folders).map(l => l.replace(/^folder /, 'folder: ')))
+  // (only where a folder was given or something is pinned: a case with sessions alone shows its sessions, as before)
+  if (top?.folders?.length && (head.folder || head.pins?.length))
+    out.push(...folderLines(top.folders).map(l => l.replace(/^folder /, 'folder: ')))
   if (head.pins?.length) out.push('Pinned:', ...head.pins.map(p => `  ${pinWords(p, now, top?.pinLive?.(p))}`))
   if (head.state)
     out.push(
