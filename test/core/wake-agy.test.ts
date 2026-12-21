@@ -3,7 +3,7 @@
 // `agySleeperPane`, `agySleepingOf`, `agyWoken`, `findAgySleeper`, and `agyProcessOf`.
 import { describe, expect, test } from 'bun:test'
 import { agyProcessOf } from '../../src/adapters/agy-processes.ts'
-import { agyDraft, agyFeedbackSurvey } from '../../src/core/dialogs/agy-dialogs.ts'
+import { agyDraft, agyFeedbackSurvey, agyQuotaScreen } from '../../src/core/dialogs/agy-dialogs.ts'
 import { inputDraft } from '../../src/core/dialogs/input-box.ts'
 import {
   type AgySleeper,
@@ -25,6 +25,47 @@ const ID2 = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
 const RULE = '─'.repeat(50)
 
 describe('agyDraft', () => {
+  const auto = 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+  const box = (text: string) => [RULE, `\x1b[38;5;12m>\x1b[0m ${text}`, RULE].join('\n')
+
+  test.each([
+    auto,
+    'Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+    'Plan mode: research & plan only (shift+tab to cycle)',
+    'Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)',
+  ])('only ignores the coloured mode placeholder: %s', hint => {
+    expect(agyDraft(box(`\x1b[38;5;8m${hint}\x1b[0m`))).toBe('')
+    expect(agyDraft(box(`\x1b[90m${hint}\x1b[39m`))).toBe('')
+    expect(agyDraft(box(hint))).toBe(hint)
+  })
+
+  test.each(['38;2;128;128;128', '97', '0;90'])('recognises a mode hint in SGR %s', colour => {
+    expect(agyDraft(box(`\x1b[${colour}m${auto}\x1b[0m`))).toBe('')
+  })
+
+  test.each([27, 0])('distinguishes a hint from a typed copy after a reverse cursor and SGR %i', reset => {
+    const cursor = `\x1b[7mA\x1b[${reset}m`
+    expect(agyDraft(box(`${cursor}\x1b[38;5;8m${auto.slice(1)}\x1b[0m`))).toBe('')
+    expect(agyDraft(box(cursor + auto.slice(1)))).toBe(auto)
+  })
+
+  test('keeps typed words, mixed colours and unrelated grey text', () => {
+    expect(agyDraft(box(`${auto} please`))).toBe(`${auto} please`)
+    expect(agyDraft(box(`explain ${auto}`))).toBe(`explain ${auto}`)
+    expect(agyDraft(box(`\x1b[90m${auto.replace('mode:', 'mode:\x1b[39m')}`))).toBe(auto)
+    expect(agyDraft(box(`\x1b[48;5;8m${auto}`))).toBe(auto)
+    expect(agyDraft(box('\x1b[90mcheck the PR'))).toBe('check the PR')
+    expect(agyDraft(box(`\x1b[90m${auto}\x1b[0m\n  draft`))).toBe(`${auto}\n  draft`)
+  })
+
+  test('a wrapped mode hint leaves the quota warning at the bottom, a typed copy does not', () => {
+    const id = 'a0a00000-0000-4000-8000-000000000003-1'
+    const banner = `\x1b[31m⚠ Individual quota reached. Please upgrade your subscription to increase your limits.\n\x1b[90mError ID: ${id}\n`
+    const wrapped = auto.replace(' (shift', '\x1b[0m\n  \x1b[90m(shift')
+    expect(agyQuotaScreen(banner + box(`\x1b[90m${wrapped}`)).bottom?.id).toBe(id)
+    expect(agyQuotaScreen(banner + box(auto)).bottom).toBeNull()
+  })
+
   test('reads empty box, dim placeholder, and user-typed text without affecting Claude inputDraft', () => {
     const empty = [
       '● Done.',

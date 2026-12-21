@@ -191,6 +191,7 @@ export async function putAgyToSleep(
   marks: AgySleepMarks,
   t: Timing & {
     boardOnPath: boolean
+    reaper?: boolean
     free?: FreeRules | false
     platform?: string
     alone?: (shellPid: number) => Promise<boolean | null>
@@ -248,7 +249,7 @@ export async function putAgyToSleep(
     }
     if (!back) {
       marks.stayed()
-      c.log(`${name} (${kind}) in ${pane} did not exit`)
+      if (!t.reaper) c.log(`${name} (${kind}) in ${pane} did not exit`)
       return no(`${name} did not go to sleep (${ops.codex ? 'Codex' : 'Antigravity'} did not exit)`)
     }
     const platform = t.platform ?? ops.platform

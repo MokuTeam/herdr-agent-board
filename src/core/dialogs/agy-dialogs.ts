@@ -1,7 +1,7 @@
 // Antigravity CLI (`agy`) input box, read from an ANSI capture of its pane (`herdr agent read
 // --ansi` or `herdr pane read --source visible --ansi`): the `>` line between two horizontal rules
-// (`───`). Antigravity draws prompt placeholders dim (SGR 2), so only non-dim text counts as user
-// input. Gated strictly to panes herdr reports as `agy`; never called for Claude, pi or Codex.
+// (`───`). Antigravity draws ordinary placeholders dim (SGR 2) and mode hints in a different
+// foreground colour. Gated strictly to panes herdr reports as `agy`; never called for Claude, pi or Codex.
 import { stripAnsi } from './input-box.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching terminal escape sequences
@@ -12,26 +12,51 @@ const FOOTER_TASK_RE = /(?:^|·)\s*(\d+)\s+(?:background\s+)?task\(s\)(?:\s*(?:�
 const SURVEY_QUESTION = /^\s*How's the CLI experience so far\? Help us improve:\s*$/
 const SURVEY_OPTIONS = /^\s*\[1\]\s+Good\s+\[2\]\s+Fine\s+\[3\]\s+Bad\s+\[0\]\s+Skip\s*$/
 const STATUS_BAR = /\?\s+for shortcuts\b/i
+const MODE_PLACEHOLDERS = new Set([
+  'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+  'Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+  'Plan mode: research & plan only (shift+tab to cycle)',
+  'Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)',
+])
 
-/** A line without ANSI escapes and without SGR-2 dim placeholder fragments. */
-function nonDimText(line: string): string {
+/** Keep non-dim text, remembering whether any of it beyond the prompt uses the default foreground. */
+function inputLine(line: string): { text: string; hasDefault: boolean } {
   let dim = false
-  let out = ''
+  let coloured = false
+  let reverse = false
+  let hasDefault = false
+  let text = ''
   let last = 0
+  function append(part: string) {
+    if (dim) return
+    text += part
+    // The cursor can draw the first character of a mode hint in reverse video.
+    if (!coloured && !reverse && /[^\s>]/.test(part)) hasDefault = true
+  }
   for (const m of line.matchAll(ESCAPES)) {
-    if (!dim) out += line.slice(last, m.index)
+    append(line.slice(last, m.index))
     last = m.index + m[0].length
     if (m[2] !== 'm') continue
     const codes = m[1] === '' || m[1] === undefined ? [0] : m[1].split(';').map(Number)
     for (let i = 0; i < codes.length; i++) {
       const c = codes[i]
-      if (c === 38 || c === 48 || c === 58) i += codes[i + 1] === 2 ? 4 : 2
-      else if (c === 0 || c === 22) dim = false
+      if (c === 38 || c === 48 || c === 58) {
+        if (c === 38) coloured = true
+        i += codes[i + 1] === 2 ? 4 : 2
+      } else if (c === 0) {
+        dim = false
+        coloured = false
+        reverse = false
+      } else if (c === 39) coloured = false
+      else if (c !== undefined && ((c >= 30 && c <= 37) || (c >= 90 && c <= 97))) coloured = true
+      else if (c === 22) dim = false
       else if (c === 2) dim = true
+      else if (c === 7) reverse = true
+      else if (c === 27) reverse = false
     }
   }
-  if (!dim) out += line.slice(last)
-  return out
+  append(line.slice(last))
+  return { text, hasDefault }
 }
 
 const isStatusBar = (line: string): boolean =>
@@ -53,17 +78,24 @@ function findInputBox(
     if (!(plain[i] ?? '').trimStart().startsWith('>')) continue
     if (!RULE.test(plain[i - 1] ?? '')) continue
     const parts: string[] = []
+    let hasDefault = false
     let end = i
-    for (; end <= maxLine && !(end > i && RULE.test(plain[end] ?? '')); end++) parts.push(nonDimText(lines[end] ?? ''))
+    for (; end <= maxLine && !(end > i && RULE.test(plain[end] ?? '')); end++) {
+      const line = inputLine(lines[end] ?? '')
+      parts.push(line.text)
+      hasDefault ||= line.hasDefault
+    }
     if (end > maxLine) return null
     parts[0] = (parts[0] ?? '').replace(/^\s*>\s?/, '')
-    return { start: i, end, draft: parts.join('\n').trim() }
+    const draft = parts.join('\n').trim()
+    const hint = !hasDefault && MODE_PLACEHOLDERS.has(draft.replace(/\s+/g, ' '))
+    return { start: i, end, draft: hint ? '' : draft }
   }
   return null
 }
 
 /**
- * What the user has typed into Antigravity CLI's input box: '' when empty or dim-only,
+ * What the user has typed into Antigravity CLI's input box: '' when empty or showing only a placeholder,
  * typed text otherwise, or null when no complete current input box is visible (a dialog,
  * picker, or incomplete capture).
  */
