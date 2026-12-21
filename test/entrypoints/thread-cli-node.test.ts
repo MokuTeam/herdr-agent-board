@@ -83,6 +83,30 @@ test('on a node a post goes to the board as the session, its files by their full
   expect(existsSync(dbFile())).toBe(false)
 })
 
+test('on a node a pin or a folder naming a path of this computer is refused, a link or a thread key goes up as given (herdr-7)', async () => {
+  for (const args of [
+    ['pin', 'atlas-1', 'Prices', '/srv/work/prices.xlsx'],
+    ['pin', 'atlas-1', 'Prices', 'prices.xlsx'],
+    ['set', 'atlas-1', '--folder', '/srv/work/atlas'],
+    ['set', 'atlas-1', '--folder', 'atlas'],
+  ]) {
+    const r = await run(args)
+    expect(r.code, args.join(' ')).toBe(1)
+    expect(r.err.join('\n')).toMatch(/not visible to the board/)
+    expect(r.calls).toHaveLength(0)
+  }
+  for (const args of [
+    ['pin', 'atlas-1', 'Jira', 'https://acme.atlassian.net/browse/EA-1'],
+    ['pin', 'atlas-1', 'Sub', 'atlas-2'],
+    ['set', 'atlas-1', '--folder', 'none'],
+    ['set', 'atlas-1', '--title', 'New title'],
+  ]) {
+    const r = await run(args)
+    expect(r.code, args.join(' ')).toBe(0)
+    expect(r.calls.map(c => c.argv)).toEqual([args])
+  }
+})
+
 test('a write the master did not answer in time is kept and succeeds; a read that got none fails, not kept', async () => {
   isolatedHome()
   const kept = await run(['done', 'atlas-1', 'shipped'], { answer: { state: 'kept', id: 'k1' } })

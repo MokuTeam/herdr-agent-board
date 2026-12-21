@@ -576,6 +576,24 @@ async function forward(
       'no_session',
       "run it from a session: on a node, board thread goes to the board's computer as a session's",
     )
+  // A path on a node's own disk means nothing to the master, which would read it as its own: a pin's
+  // target and a folder given for the thread are links or the board's own, never this computer's.
+  if (sub === 'pin' || sub === 'set') {
+    const a = parseArgs(sub, args, true)
+    const target = sub === 'pin' ? a.words[2] : a.one('--folder')
+    if (
+      target !== undefined &&
+      !(sub === 'set' && target.trim().toLowerCase() === 'none') &&
+      pinTargetKind(target) !== 'url' &&
+      pinTargetKind(target) !== 'thread'
+    )
+      return fail(
+        'node_path',
+        sub === 'pin'
+          ? "a file on this node is not visible to the board: pin a link, or post the file with --file and pin the thread's copy from the board's computer"
+          : "a folder on this node is not visible to the board: it shows the folders of the case's sessions with this device named",
+      )
+  }
   const argv = [sub, ...args]
   // The board command takes --idle out of every command's words: watch gets it back.
   if (ctx.idle && sub === 'watch' && !args.includes('--idle')) {
