@@ -1163,7 +1163,8 @@ test('dismissing a running launch takes it off the board; it goes on and its ses
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 // The trust tests act between the board's polls: the fake herdr's screens follow its call count
 // (`seq`), and a paced board reads them all before the test asks for "Trust". They keep the pace
-// of a real launch.
+// of a real launch. A sequence is its pane's own (`pane read <pane>`): the board also reads its
+// other Claude panes (services/resume-dialog.ts), and would take screens off a shared one.
 const UNPACED = { BOARD_TEST_PACE: '1' }
 const blocked = { result: { agent: { agent_session: { value: null }, agent_status: 'blocked', name: 'x' } } }
 const idle = { result: { agent: { agent_session: { value: null }, agent_status: 'idle', name: 'x' } } }
@@ -1202,7 +1203,7 @@ test('Claude asks to trust a new folder: the launch waits on its card, and on re
     ...HERDR,
     'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
     'agent get': blocked,
-    'pane read': { seq: [dialog('no'), dialog('no'), dialog('yes'), { text: 'Session renamed to: Fresh one' }] },
+    'pane read wA:p9': { seq: [dialog('no'), dialog('no'), dialog('yes'), { text: 'Session renamed to: Fresh one' }] },
   }
   box.state(state)
   const id = await started({
@@ -1236,7 +1237,7 @@ const trustedStart = (dir: string, rename: { text: string }[]) => ({
   ...HERDR,
   'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
   'agent get': idle,
-  'pane read': {
+  'pane read wA:p9': {
     seq: [
       { text: trustScreen(dir, { selected: 'no', width: 30 }) },
       { text: trustScreen(dir, { selected: 'no', width: 30 }) },
@@ -1331,7 +1332,7 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
     ...HERDR,
     'pane run': { result: null },
     'pane get': { seq: [{ result: { pane: { pane_id: 'wA:p9', agent: null } } }, agyBlocked, agyReady] },
-    'pane read': { seq: [{ text: agyTrustScreen(dir1) }, { text: 'Conversation renamed to: Agy One\n' }] },
+    'pane read wA:p9': { seq: [{ text: agyTrustScreen(dir1) }, { text: 'Conversation renamed to: Agy One\n' }] },
   })
   const l1 = await builtin.launched(
     await builtin.started({
@@ -1361,7 +1362,7 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
     ...HERDR,
     'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
     'agent get': { result: { agent: { agent: 'agy', agent_status: 'idle', agent_session: { value: AGY_ID } } } },
-    'pane read': {
+    'pane read wA:p9': {
       seq: [
         { text: agyTrustScreen(dir2, { selected: 'no' }) },
         { text: agyTrustScreen(dir2, { selected: 'no' }) },
@@ -1397,7 +1398,7 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
     'pane run': { result: null },
     'pane get': { seq: [{ result: { pane: { pane_id: 'wA:p9', agent: null } } }, claudeBlocked] },
     'agent get': idle,
-    'pane read': {
+    'pane read wA:p9': {
       seq: [
         { text: trustScreen(dir3, { selected: 'yes' }) },
         { text: trustScreen(dir3, { selected: 'yes' }) },
@@ -1632,7 +1633,7 @@ test('text the owner typed is never written over: the first message is refused a
   mkdirSync(dir2)
   empty.box.state({
     ...trustedThen(dir2, SCREEN('')),
-    'pane read': {
+    'pane read wA:p9': {
       seq: [{ text: trustScreen(dir2) }, { text: trustScreen(dir2) }, { text: 'Session renamed to: Fresh one' }],
     },
   })
@@ -1787,7 +1788,7 @@ test('a launcher that gives up at the trust dialog: the launch is kept, and once
     ...HERDR,
     'agent get': blocked,
     'agent list': { result: { agents: [] } },
-    'pane read': { seq: [trusted, trusted, { text: 'Session renamed to: Will fail' }] },
+    'pane read wT:p9': { seq: [trusted, trusted, { text: 'Session renamed to: Will fail' }] },
   }
   box.state(state)
   const id = await started({

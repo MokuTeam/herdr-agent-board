@@ -89,6 +89,8 @@ for (const [setup, wakeCfg] of [
       ['pane', 'process-info', '--pane', 'p1'],
       ['pane', 'send-keys', 'p1', 'esc'],
       ['pane', 'run', 'p1', RESUME],
+      // Up, but not called awake until its input box is drawn (#1295).
+      ['pane', 'read', 'p1', '--source', 'visible'],
       // L14: its 💤 label cleared once it runs.
       ['pane', 'rename', 'p1', '--clear'],
     ])
