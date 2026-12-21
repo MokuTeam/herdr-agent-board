@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir, uploadsDir } from '../../src/adapters/paths.ts'
+import { findThread, setScope } from '../../src/adapters/work-thread-store.ts'
 import type { Party, ThreadRow, ThreadView } from '../../src/core/work-threads.ts'
 import { threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { dispatch, type Route } from '../../src/server/http.ts'
@@ -380,6 +381,46 @@ test('Confirm all (#1336): the owner closes every proposed close at once; a sess
     closed: [],
     skipped: [],
   })
+})
+
+test('Confirm all (#1336): a done held for its verifier and a shared thread stay, a key named twice closes once, a failing settle does not fail the answer', async () => {
+  const { call, cli, app } = setUp({ verify: true })
+  const settled: string[] = []
+  app.settleThread = async thread => {
+    settled.push(thread)
+    throw new Error('asker unreachable')
+  }
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Plain'])
+  await cli(mapper, ['ask', 'atlas-1', 'Final?'])
+  await cli(mapper, ['done', 'atlas-1', 'plain done'])
+  await cli(master, ['new', '--verify', '--to', 'atlas-mapper', 'Verified'])
+  await cli(mapper, ['done', 'atlas-2', 'verified done'])
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Shared'])
+  await cli(mapper, ['ask', 'atlas-3', 'Final?'])
+  await cli(mapper, ['done', 'atlas-3', 'shared done'])
+  withThreadsDb(true, db => {
+    assert.ok(db)
+    const head = findThread(db, 'atlas-3', null, true)
+    db.write('fixture', tx => setScope(tx, head.id, { kind: 'team', topic: 't', key: 'k', by: 'p', at: NOW }))
+  })
+  assert.equal(((await call('GET', '/api/threads/atlas-2')).body as ThreadView).head.proposed?.verify, true)
+
+  const r = await call('POST', '/api/threads', {
+    op: 'confirm-all',
+    keys: ['atlas-1', 'ATLAS-1', 'atlas-2', 'atlas-3'],
+  })
+  assert.equal(r.status, 200)
+  const body = r.body as { closed: string[]; skipped: { key: string }[] }
+  assert.deepEqual(body.closed, ['atlas-1'])
+  assert.deepEqual(body.skipped.map(x => x.key).sort(), ['atlas-2', 'atlas-3'])
+  assert.equal(settled.length, 1)
+  const h2 = ((await call('GET', '/api/threads/atlas-2')).body as ThreadView).head
+  assert.equal(h2.status, 'doing')
+  assert.equal(h2.proposed?.verify, true)
+  assert.equal(((await call('GET', '/api/threads/atlas-3')).body as ThreadView).head.proposed?.why, 'shared done')
+  // One done entry on atlas-1, not two.
+  const feed = ((await call('GET', '/api/threads/atlas-1?full=1')).body as ThreadView).entries
+  assert.equal(feed.filter(e => e.set?.status === 'done' && e.author.kind === 'owner').length, 1)
 })
 
 test('Confirm all (#1336): a session still cannot close a thread that waits on the owner, and the route wants the board header', async () => {

@@ -462,7 +462,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       const ctx = ctxOf(db)
       const closed: { key: string; thread: string; prev?: { asker: string; question: string } }[] = []
       const skipped: { key: string; error: string }[] = []
-      const heads = asked
+      const found = asked
         ? asked.map(k => {
             try {
               return findThread(db, k, null, true)
@@ -472,6 +472,8 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
             }
           })
         : listThreads(db, { closed: false })
+      // A key named twice (or by key and by id) is one thread, confirmed once.
+      const heads = found.filter((h, i) => !h || found.findIndex(x => x?.id === h.id) === i)
       for (const head of heads) {
         if (!head) continue
         if (!head.proposed || head.proposed.verify) {
@@ -499,8 +501,14 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       }
       return { closed, skipped }
     })
-    for (const c of done.closed) await app.settleThread?.(c.thread, c.prev)
+    // The threads are closed already: the page hears of it, and a settle that fails for one (its
+    // asker unreachable) does not turn the answer into an error or stop the rest.
     if (done.closed.length) app.changed()
+    for (const c of done.closed) {
+      try {
+        await app.settleThread?.(c.thread, c.prev)
+      } catch {}
+    }
     return json(200, { ok: true, closed: done.closed.map(c => c.key), skipped: done.skipped })
   }
 
