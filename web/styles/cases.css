@@ -16,3 +16,14 @@
 .wt-case-sessions li[data-state="up"] .wt-case-live { color: var(--green, var(--label-2)); }
 .wt-case-sessions li[data-state="asleep"] .wt-case-live { color: var(--purple, var(--label-2)); }
 .wt-case-holds { padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 11px; font-weight: 600; }
+
+/* The top block (herdr-7): the work folder and the pinned artifacts, above the reference and the state. */
+.wt-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wt-top .wt-case-label { margin: 0; }
+.wt-top .fs-chip { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; text-decoration: none; }
+.wt-top-kind { font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--label-3); }
+.wt-top-name { overflow-wrap: anywhere; color: var(--label); }
+.wt-top-meta { font-size: 11px; color: var(--label-3); }
+.wt-top [data-missing] { opacity: 0.6; }
+.wt-top [data-missing] .wt-top-name { text-decoration: line-through; }
+.wt-top [data-missing] .wt-top-meta { color: var(--red, var(--label-3)); }
