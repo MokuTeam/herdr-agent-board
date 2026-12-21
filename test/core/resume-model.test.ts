@@ -1,7 +1,7 @@
 // `--model` on the resume forms (#1117): `board resume <id> [--profile <p>] --model <m>` and
 // `board resume --agy <id> --model <m>`, which board switch types into a pane to start the target on
-// the model asked for. The model is typed as one word, so only a plain one is taken; without one,
-// every line and command line is what it was.
+// the model asked for. Only a plain model can be typed. Claude's inferred model (#1353) goes
+// straight into argv, so the shell never interprets the brackets in opus[1m].
 import { describe, expect, test } from 'bun:test'
 import { parseResume, plainModel, resumePlan } from '../../src/core/resume.ts'
 import {
@@ -19,6 +19,85 @@ const HOME = '/home/u'
 
 /** Words that are not a model a pane may be given: a space, shell syntax, quotes, an option, other alphabets, nothing. */
 const NOT_MODELS = ['opus 4', 'opus;rm -rf /', '$(id)', "o'pus", '"opus"', '-x', '--verbose', 'опус', 'opus%20', '']
+
+describe('the model Claude resumes on (#1353)', () => {
+  const plan = (runningModel: string | null, profileModel: unknown, modelWant = '', model?: string) =>
+    resumePlan({
+      session: SID,
+      runningModel,
+      profileModel,
+      card: { modelWant, profileDir: 'C:\\Users\\Имя Фамилия 100%\\.claude-work' },
+      profiles: [],
+      launch: undefined,
+      env: {},
+      home: 'C:\\Users\\u',
+      platform: 'win32',
+      ...(model && { model }),
+    })
+  const on = (name: string) => ['claude', '--model', name, '--resume', SID]
+
+  test('the same family takes the setting verbatim, including an explicit version or window', () => {
+    const work = plan('Opus 5.5', 'opus[1m]', 'opus')
+    expect(work.argv).toEqual(on('opus[1m]'))
+    expect(work.env.CLAUDE_CONFIG_DIR).toBe('C:\\Users\\Имя Фамилия 100%\\.claude-work')
+    expect(plan('claude-opus-5-5[1m]', 'opus').argv).toEqual(on('opus'))
+    expect(plan('Claude Sonnet 5', 'claude-sonnet-5-5').argv).toEqual(on('claude-sonnet-5-5'))
+    expect(wakeLine(SID, 'work', 'opus[1m]')).toBeNull()
+  })
+
+  test('the running family wins over a different setting and a start alias, keeping its own window', () => {
+    expect(plan('Sonnet 5', 'opus[1m]', 'opus').argv).toEqual(on('sonnet'))
+    expect(plan('Sonnet 5', 'opus').argv).toEqual(on('sonnet'))
+    expect(plan('Opus 5.5 (1M context)', 'sonnet').argv).toEqual(on('opus[1m]'))
+    expect(plan('claude-opus-5-5[1m]', null).argv).toEqual(on('opus[1m]'))
+    expect(plan('claude-3-5-haiku-20241022', 1).argv).toEqual(on('haiku'))
+    expect(plan('claude-fable-5-2', 'fable;id').argv).toEqual(on('fable'))
+    expect(plan('Opus 5.5', 'other/claude-opus-5-5').argv).toEqual(on('opus'))
+  })
+
+  test('opusplan keeps both its planning and execution families', () => {
+    expect(plan('Opus 5.5', 'opusplan').argv).toEqual(on('opusplan'))
+    expect(plan('claude-sonnet-5-5', 'opusplan').argv).toEqual(on('opusplan'))
+    expect(plan('Haiku 5', 'opusplan').argv).toEqual(on('haiku'))
+  })
+
+  test('the last --model in launch and profile args takes precedence over settings.json', () => {
+    const args = (runningModel: string, launch: string[], profile: string[] = []) =>
+      resumePlan({
+        session: SID,
+        card: null,
+        profile: 'work',
+        profiles: [{ id: 'work', dir: '/work', title: 'Work', color: '', hidden: false, args: profile }],
+        runningModel,
+        profileModel: 'opus[1m]',
+        launch: { claude: ['claude', ...launch] },
+        home: HOME,
+        env: {},
+      }).argv
+    const pin = ['--model', 'claude-opus-5-5']
+    expect(args('Opus 5.5', pin)).toEqual(on('claude-opus-5-5'))
+    expect(args('Opus 5.5', pin, ['--model=opusplan'])).toEqual(on('opusplan'))
+    expect(args('Opus 5.5', pin, ['--model=sonnet'])).toEqual(on('opus'))
+    expect(args('Sonnet 5', ['--model=opus'], ['--model', 'sonnet[1m]'])).toEqual(on('sonnet[1m]'))
+    expect(args('Sonnet 5', pin)).toEqual(on('sonnet'))
+  })
+
+  test('a full start name stays pinned unless switch gives an explicit model', () => {
+    for (const pin of ['claude-opus-5-5', 'claude-opus-5-5[1m]', 'us.anthropic.claude-haiku-5-5-v1:0']) {
+      expect(plan('Opus 5.5', 'opus', pin).argv).toEqual(on(pin))
+      expect(plan(null, null, pin).argv).toEqual(on(pin))
+      expect(plan('Opus 5.5', 'opus', pin, 'sonnet').argv).toEqual(on('sonnet'))
+    }
+  })
+
+  test('a setting or a start alias alone cannot identify the model that ran', () => {
+    const models = [null, '', 'gpt-5', 'claude-unknown', 'claude-bridge/claude-opus-5-5', 'superopus', 'opus-other']
+    for (const unknown of models) {
+      expect(plan(unknown, 'opus', 'sonnet').argv).toEqual(['claude', '--resume', SID])
+    }
+    expect(plan(null, 'opus', 'other/claude-opus-5-5').argv).toEqual(['claude', '--resume', SID])
+  })
+})
 
 test('a plain model: letters, digits, dot, underscore, colon and dash, not a dash first', () => {
   for (const m of ['opus', 'claude-opus-4-1', 'sonnet', 'gemini-3.1-pro', 'vendor:model_v2', '4o'])

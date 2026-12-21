@@ -78,7 +78,7 @@ import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { LEN } from '../core/node-items.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import type { Profile } from '../core/profiles.ts'
-import { SESSION_ID } from '../core/resume.ts'
+import { pinnedClaudeModel, SESSION_ID } from '../core/resume.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import { ChangedWhileReadError, type ImportResult, type LogHead, markKey, RewoundError } from '../core/session-log.ts'
 import { AGY_VIEW_LIMIT, agyViewSize, importAgy, renderAgy } from '../core/session-log-agy.ts'
@@ -1615,7 +1615,10 @@ const commitOf = (rec: MoveRecord, at: number): SwitchCommit => ({
   from: rec.key,
   to: rec.target.session,
   source: sideOf(rec.source),
-  target: sideOf(rec.target),
+  target: {
+    ...sideOf(rec.target),
+    ...(rec.target.agent === CLAUDE_AGENT && pinnedClaudeModel(rec.target.model) && { modelWant: rec.target.model }),
+  },
   at,
   log: rec.log,
 })

@@ -98,7 +98,7 @@ export interface CardMoveFacts {
   from: string
   to: string
   source: ChainSide
-  target: ChainSide
+  target: ChainSide & { modelWant?: string }
   at: number
 }
 
@@ -134,6 +134,7 @@ export function movedCard(old: Card, target: Card | null, m: CardMoveFacts, jour
     key: m.to,
     ...own,
     ...(target && split(target).native),
+    ...(m.target.modelWant && { modelWant: m.target.modelWant }),
     updatedAt: m.at,
     chain: [...(chain?.slice(0, -1) ?? []), left, head],
   }

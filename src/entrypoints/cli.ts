@@ -186,10 +186,11 @@ import {
 } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
 import { asSnapshot, type HerdrPane, herdr, snapshot } from '../adapters/herdr.ts'
-import { isRecord } from '../adapters/json-store.ts'
+import { isRecord, readJson } from '../adapters/json-store.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
 import { runningCodexDay } from '../adapters/mokupilot-day.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
+import { contextDir } from '../adapters/paths.ts'
 import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
 import { execHere } from '../adapters/process.ts'
@@ -250,7 +251,15 @@ import { isPiSessionFile, piSessionId } from '../core/pi.ts'
 import { isPresenceState, type PresenceState, presenceConfig, presenceLine } from '../core/presence.ts'
 import { type ProfileSet, profileSet, resolveProfileDir, sessionProfile } from '../core/profiles.ts'
 import { deskSteps, type RemoteView, remoteConfig } from '../core/remote.ts'
-import { parseResume, projectFolderName, resumeDir, resumePlan, resumeProfileId, withNodeEnv } from '../core/resume.ts'
+import {
+  parseResume,
+  projectFolderName,
+  resumeDir,
+  resumePlan,
+  resumeProfileId,
+  resumeProfileOf,
+  withNodeEnv,
+} from '../core/resume.ts'
 import {
   clip,
   formatEveryOk,
@@ -2639,9 +2648,19 @@ async function resume(): Promise<void> {
     env: process.env,
     home: homedir(),
   }
-  const plan = resumePlan(input)
+  const dir = resumeProfileOf(input).dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, input.home)
+  const home = createClaudeHome(dir)
+  // As on the card, the status line knows about a model change even before the next reply.
+  const context = o.model ? null : readJson(join(contextDir(), `${o.session}.json`), isRecord)
+  let runningModel = typeof context?.model === 'string' && context.model ? context.model : null
+  let transcript: string | null = null
+  try {
+    transcript = home.transcriptPath(o.session, process.cwd())
+    if (!o.model && !runningModel) runningModel = home.transcriptInfo(transcript)?.model ?? null
+  } catch {} // No readable transcript: Claude can still resume in this folder.
+  const profileModel = runningModel ? readJson(join(dir, 'settings.json'), isRecord)?.model : undefined
+  const plan = resumePlan({ ...input, runningModel, profileModel })
   const [file = 'claude', ...argv] = plan.argv
-  const dir = plan.dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, homedir())
   let env = plan.env
   // The profile's env file (#507), on a node or the master alike (#824); no file, env as it was.
   const { readNodeEnv } = await import('../adapters/node-env.ts')
@@ -2649,7 +2668,7 @@ async function resume(): Promise<void> {
     env,
     readNodeEnv(resumeProfileId(input), msg => console.error(`board resume: ${msg}`)),
   )
-  const ran = await runResume(file, argv, env, await resumeFolder(o.session, dir))
+  const ran = await runResume(file, argv, env, await resumeFolder(o.session, dir, transcript))
   if (ran.error) throw new Error(`${file} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2759,18 +2778,16 @@ async function tgKey(): Promise<void> {
  * is one. Found nowhere, not to be read, or a profile folder that would be another one there:
  * null, as before.
  */
-async function resumeFolder(session: string, dir: string): Promise<string | null> {
+async function resumeFolder(session: string, dir: string, file: string | null): Promise<string | null> {
   try {
     const cwd = process.cwd()
     const here = join(dir, 'projects', projectFolderName(cwd), `${session}.jsonl`)
-    const transcriptHere = !!statSync(here, { throwIfNoEntry: false })?.isFile()
-    // Else the first projects/*/<id>.jsonl.
-    const file = transcriptHere ? null : createClaudeHome(dir).transcriptPath(session, cwd)
+    const transcriptHere = file === here
     if (nodeConfig(cfg.node)?.folders === 'strict') {
-      const known = await transcriptCwd(transcriptHere ? here : file)
+      const known = await transcriptCwd(file)
       return known && resolve(known, dir) === resolve(cwd, dir) ? known : null
     }
-    const recorded = file ? await cwdOf(file) : null
+    const recorded = file && !transcriptHere ? await cwdOf(file) : null
     const to = resumeDir({
       cwd,
       transcriptHere,
