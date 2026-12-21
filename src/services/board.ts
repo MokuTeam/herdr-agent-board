@@ -465,6 +465,7 @@ type Base = Pick<
   | 'cwd'
   | 'status'
   | 'sleeping'
+  | 'unnamed'
   | 'focused'
   | 'activity'
   | 'alive'
@@ -950,6 +951,7 @@ export async function collect(
         cwd: p.cwd ?? reg?.cwd ?? '',
         status,
         sleeping: false,
+        ...(waking && { unnamed: true as const }),
         focused: p.pane_id === snap.focused_pane_id,
         activity: numberOf(reg?.statusUpdatedAt) ?? 0,
         // Its Claude process: whether it runs, since when, and the pipe other sessions write to.

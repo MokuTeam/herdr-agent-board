@@ -426,6 +426,8 @@ export interface Item {
   column: ColumnId
   attention: Attention
   sleeping?: boolean
+  /** Asleep in its pane until just now: its agent is up there, but herdr does not name the session yet (server only, #1360). */
+  unnamed?: true
   /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */
   queued?: StartWait
   /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */

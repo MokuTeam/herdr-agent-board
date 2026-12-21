@@ -983,8 +983,11 @@ export async function send(
   // Whether a Claude input box was empty just before the message went in (#1327).
   let emptyBefore = false
   try {
-    // Only a Claude session just woken waits for its name; pi's names its session file at once.
-    const named = (item.sleeping || woken) && !isPiItem(item)
+    // Only a session just woken waits for its name, whoever woke it: once its agent is up, its card is
+    // awake before herdr names it (`unnamed`, #1360). pi's names its session file at once. One in a
+    // startup dialog (#1252) is refused at once: no name comes before the dialog is answered.
+    const waking = item.sleeping || woken || (item.unnamed && item.status !== 'blocked')
+    const named = waking && !isPiItem(item)
     const agent = named ? await namedAgent(pane, expectedSession) : await agentGet(pane)
     // Recheck after wake too: the pane may now host a different session.
     const before = refused(agent)
