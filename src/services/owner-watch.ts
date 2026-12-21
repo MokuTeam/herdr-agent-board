@@ -166,6 +166,8 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
           continue
         }
         keepNodeAsks(now, had.told, fresh, hidden)
+        // A thread it was told of that still waits is not settled, though it is its own by now (#1358).
+        for (const { id } of waiting) if (had.told[id]) now[id] ??= had.told[id]
         if (sameTold(had.told, now)) {
           state[w.session] = had
           continue
