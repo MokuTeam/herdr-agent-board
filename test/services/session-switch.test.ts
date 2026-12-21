@@ -683,6 +683,23 @@ describe('a move that goes through', () => {
     expect(existsSync(claudeSessionFile(w.claudeDir, PROJECT, out.session))).toBe(true)
   })
 
+  test('agy to Claude pins only a full --model on the new card for the next wake', async () => {
+    for (const model of ['claude-opus-5-5', 'opus']) {
+      const w = world('agy', AGY)
+      agySource(w)
+      const out = await switchSession(w.ports, {
+        item: w.item(),
+        to: { agent: 'claude' },
+        model,
+        trust: false,
+        caller: {},
+      })
+      if (!out.ok) throw new Error(out.error)
+      expect(runs(w)).toEqual([`board resume ${out.session} --profile default --model ${model}`])
+      expect(readCard(out.session)?.modelWant).toBe(model === 'opus' ? undefined : model)
+    }
+  })
+
   test("agy to Claude: the card's name goes along as Claude Code's own records of it, at the file's end; a card without a name gets none", async () => {
     const w = world('agy', AGY)
     agySource(w)

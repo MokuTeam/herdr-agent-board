@@ -328,7 +328,7 @@ test('#1353 wake, restart and restore leave [1m] out of the shell and pass it to
   }
   writeFileSync(status, '{"model":"Sonnet 5","size":1000000}')
   const changed = await resumeIn(box, s, [SID, '--profile', 'default'], home)
-  expect(changed.claude?.args).toEqual(['--model', 'sonnet[1m]', '--resume', SID])
+  expect(changed.claude?.args).toEqual(['--model', 'sonnet', '--resume', SID])
   expect(changed.claude?.configDir).toBe(s.work)
   expect(readFileSync(settings, 'utf8')).toBe(original)
   expect(box.calls()).toEqual([])

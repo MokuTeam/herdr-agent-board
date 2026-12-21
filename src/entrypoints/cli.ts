@@ -2659,7 +2659,7 @@ async function resume(): Promise<void> {
     if (!o.model && !runningModel) runningModel = home.transcriptInfo(transcript)?.model ?? null
   } catch {} // No readable transcript: Claude can still resume in this folder.
   const profileModel = runningModel ? readJson(join(dir, 'settings.json'), isRecord)?.model : undefined
-  const plan = resumePlan({ ...input, runningModel, contextSize: context?.size, profileModel })
+  const plan = resumePlan({ ...input, runningModel, profileModel })
   const [file = 'claude', ...argv] = plan.argv
   let env = plan.env
   // The profile's env file (#507), on a node or the master alike (#824); no file, env as it was.

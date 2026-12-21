@@ -47,11 +47,39 @@ describe('the model Claude resumes on (#1353)', () => {
 
   test('the running family wins over a different setting and a start alias, keeping its own window', () => {
     expect(plan('Sonnet 5', 'opus[1m]', 'opus').argv).toEqual(on('sonnet'))
-    expect(plan('Sonnet 5 (1M context)', 'opus').argv).toEqual(on('sonnet[1m]'))
+    expect(plan('Sonnet 5', 'opus').argv).toEqual(on('sonnet'))
+    expect(plan('Opus 5.5 (1M context)', 'sonnet').argv).toEqual(on('opus[1m]'))
     expect(plan('claude-opus-5-5[1m]', null).argv).toEqual(on('opus[1m]'))
     expect(plan('claude-3-5-haiku-20241022', 1).argv).toEqual(on('haiku'))
     expect(plan('claude-fable-5-2', 'fable;id').argv).toEqual(on('fable'))
     expect(plan('Opus 5.5', 'other/claude-opus-5-5').argv).toEqual(on('opus'))
+  })
+
+  test('opusplan keeps both its planning and execution families', () => {
+    expect(plan('Opus 5.5', 'opusplan').argv).toEqual(on('opusplan'))
+    expect(plan('claude-sonnet-5-5', 'opusplan').argv).toEqual(on('opusplan'))
+    expect(plan('Haiku 5', 'opusplan').argv).toEqual(on('haiku'))
+  })
+
+  test('the last --model in launch and profile args takes precedence over settings.json', () => {
+    const args = (runningModel: string, launch: string[], profile: string[] = []) =>
+      resumePlan({
+        session: SID,
+        card: null,
+        profile: 'work',
+        profiles: [{ id: 'work', dir: '/work', title: 'Work', color: '', hidden: false, args: profile }],
+        runningModel,
+        profileModel: 'opus[1m]',
+        launch: { claude: ['claude', ...launch] },
+        home: HOME,
+        env: {},
+      }).argv
+    const pin = ['--model', 'claude-opus-5-5']
+    expect(args('Opus 5.5', pin)).toEqual(on('claude-opus-5-5'))
+    expect(args('Opus 5.5', pin, ['--model=opusplan'])).toEqual(on('opusplan'))
+    expect(args('Opus 5.5', pin, ['--model=sonnet'])).toEqual(on('opus'))
+    expect(args('Sonnet 5', ['--model=opus'], ['--model', 'sonnet[1m]'])).toEqual(on('sonnet[1m]'))
+    expect(args('Sonnet 5', pin)).toEqual(on('sonnet'))
   })
 
   test('a full start name stays pinned unless switch gives an explicit model', () => {

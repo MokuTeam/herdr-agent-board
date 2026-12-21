@@ -179,7 +179,6 @@ export interface ResumeInput {
   model?: string
   /** The last status line or transcript model, and the session profile's settings.json model. */
   runningModel?: string | null
-  contextSize?: unknown
   profileModel?: unknown
   card: Pick<Card, 'profileDir' | 'compactAt' | 'modelWant'> | null
   profiles: readonly Profile[]
@@ -205,21 +204,26 @@ function claudeFamily(name: string): string | null {
   return first === family || first === `${family}[1m]` ? family : null
 }
 
+/** A full Claude name pinned by a launch or a switch, as opposed to a family alias. */
+export const pinnedClaudeModel = (name: unknown): name is string =>
+  typeof name === 'string' && !modelProblem(name) && CLAUDE_ID.test(name) && !!claudeFamily(name)
+
 /** A model from a local file goes straight into argv, so [1m] never has to survive shell globbing. */
-function resumeModel(o: ResumeInput): string | undefined {
+function resumeModel(o: ResumeInput, setting: unknown): string | undefined {
   if (o.model !== undefined) {
     if (!plainModel(o.model)) throw new Error(`"${o.model}" is not a model name`)
     return o.model
   }
   const want = o.card?.modelWant
-  if (typeof want === 'string' && !modelProblem(want) && CLAUDE_ID.test(want) && claudeFamily(want)) return want
+  if (pinnedClaudeModel(want)) return want
   const running = o.runningModel
   if (!running) return undefined
   const family = claudeFamily(running)
   if (!family) return undefined
-  const setting = o.profileModel
+  if (setting === 'opusplan' && (family === 'opus' || family === 'sonnet')) return setting
   if (typeof setting === 'string' && !modelProblem(setting) && claudeFamily(setting) === family) return setting
-  return /\b1m\b/i.test(running) || o.contextSize === 1_000_000 ? `${family}[1m]` : family
+  // Plain aliases can report a million tokens too. Only the name identifies the variant.
+  return /\b1m\b/i.test(running) ? `${family}[1m]` : family
 }
 
 /**
@@ -240,8 +244,7 @@ export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: str
   const program = [...claudeCommand(o.launch?.claude, o.launch?.args), ...(profile?.args ?? [])]
   if (choosesSession(program))
     throw new Error(`launch.claude picks its own session (${program.join(' ')}), so it cannot resume ${o.session}`)
-  const model = resumeModel(o)
-  const argv = [...(model === undefined ? program : withModel(program, model)), '--resume', o.session]
+  const argv = [...withResumeModel(program, o), '--resume', o.session]
   const compactTokens = compactWindowTokens(o.card, o.compact)
   const dropCompact = compactTokens === null && Object.hasOwn(o.env, COMPACT_WINDOW_ENV)
   const dirChanged = !!dir && !sameDir(resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform), dir)
@@ -258,15 +261,18 @@ export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: str
   return { argv, env, dir }
 }
 
-/** `program` with `--model <model>` last, and without a `--model` it had (#1117). */
-function withModel(program: readonly string[], model: string): string[] {
+/** Claude takes the last --model (profile args after launch args) ahead of settings.json. */
+function withResumeModel(program: readonly string[], o: ResumeInput): readonly string[] {
+  let setting = o.profileModel
   const kept: string[] = []
   for (let i = 0; i < program.length; i++) {
     const word = String(program[i])
-    if (word === '--model') i++
-    else if (!word.startsWith('--model=')) kept.push(word)
+    if (word === '--model') setting = program[++i]
+    else if (word.startsWith('--model=')) setting = word.slice('--model='.length)
+    else kept.push(word)
   }
-  return [...kept, '--model', model]
+  const model = resumeModel(o, setting)
+  return model === undefined ? program : [...kept, '--model', model]
 }
 
 /** The profile a resume runs in, and the folder the card names: the card decides, else the profile named. */
