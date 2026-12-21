@@ -592,8 +592,9 @@ export interface AgyQuotaTurn {
   step: number
   pane: string
   terminal: string
-  sequence: number
-  before: string[]
+  /** The screen boundary of the banner check. Absent while unread: then only the picker probe runs. */
+  sequence?: number
+  before?: string[]
   checked?: number
   retryScreen?: boolean
   eventStep?: number

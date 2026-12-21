@@ -546,9 +546,11 @@ export async function collect(
       // If herdr's PreInvocation hook reported an agy subagent UUID, resolve back to its root conversation (#650).
       const session = rawSession ? (deps.agy.rootSession(rawSession) ?? rawSession) : null
       let info = session ? deps.agy.transcriptInfo(session) : null
-      const turn = session && session === rawSession ? cards.get(session)?.agyQuotaTurn : undefined
+      const card = session && session === rawSession ? cards.get(session) : undefined
+      const turn = card?.agyQuotaTurn
       if (session && turn && turn.pane === p.pane_id && turn.terminal === p.terminal_id) {
-        const quota = deps.agyQuota?.(turn, p, session, onBgChange) ?? quotaOnPane(turn, p, session)
+        const step = card.agyQuotaStep ?? turn.step
+        const quota = deps.agyQuota?.(turn, step, p, session, onBgChange) ?? quotaOnPane(turn, p, session)
         if (quota) info = { ...info, lostAccess: quota }
       }
       const runningSubagent = !!session && deps.agy.hasRunningSubagent(session)
