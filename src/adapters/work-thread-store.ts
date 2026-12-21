@@ -1031,10 +1031,13 @@ export function setCursor(tx: Tx, session: string, to: Cursor | null): void {
     .run(session, to.seq, to.at, to.asked, to.given)
 }
 
+/** The fields of a head that name a session: who made the thread, who holds it, who said its held done. */
+const PARTY_COLUMNS = ['created_by', 'assignee', 'proposed'] as const
+
 /** One field of the heads that names `from` names `to` instead (`name` null: the name it has); how many rows changed. */
 function rekeyHeads(
   tx: Tx,
-  col: 'created_by' | 'assignee' | 'proposed',
+  col: (typeof PARTY_COLUMNS)[number],
   from: string,
   to: string,
   name: string | null,
@@ -1070,21 +1073,22 @@ export function openThreadSessions(db: BoardDb): Set<string> {
 export function followOpenThreads(tx: Tx, from: string, to: SessionParty): number {
   if (!from || !to.key || from === to.key) return 0
   let n = 0
-  for (const col of ['created_by', 'assignee', 'proposed'] as const)
-    n += rekeyHeads(tx, col, from, to.key, to.name || null, true)
+  for (const col of PARTY_COLUMNS) n += rekeyHeads(tx, col, from, to.key, to.name || null, true)
   return n
 }
 
 /**
  * A session known by another key from now on (#616: moved to another device, `<id>` to
- * `@<device>:<id>` and back): the threads it created or is assigned, its watches and its cursor
- * follow it. A watch or a cursor the new key has already stays as it is. How many rows changed.
+ * `@<device>:<id>` and back): the threads it created, is assigned or said the held done of, its
+ * watches and its cursor follow it. Its closed threads too, unlike followOpenThreads: it is the same
+ * session, not the next one, and they stay its own. A watch or a cursor the new key has already
+ * stays as it is. How many rows changed.
  */
 export function rekeySession(tx: Tx, from: string, to: string, name?: string): number {
   if (!from || !to || from === to) return 0
   const nextName = typeof name === 'string' && name.trim() ? name.trim() : null
   let n = 0
-  for (const col of ['created_by', 'assignee'] as const) n += rekeyHeads(tx, col, from, to, nextName)
+  for (const col of PARTY_COLUMNS) n += rekeyHeads(tx, col, from, to, nextName)
   n += nextName
     ? tx.db
         .query('UPDATE OR IGNORE thread_watch SET session = ?2, name = ?3 WHERE session = ?1')

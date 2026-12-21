@@ -5,7 +5,14 @@ import { beforeEach, describe, expect, test } from 'bun:test'
 import { type BoardDb, openDb, type Tx } from '../../src/adapters/db.ts'
 import { MIGRATIONS } from '../../src/adapters/db-schema.ts'
 import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
-import { appendEntry, createThread, cursorOf, getThread, rekeySession } from '../../src/adapters/work-thread-store.ts'
+import {
+  appendEntry,
+  createThread,
+  cursorOf,
+  entriesOf,
+  getThread,
+  rekeySession,
+} from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import {
   type DigestItem,
@@ -460,6 +467,41 @@ describe('what a session waits for', () => {
       status: 'doing',
       set: { verdict: 'fail' },
     })
+  const sentBack: [string, (h: ThreadHead) => void, string][] = [
+    [
+      'a failed verification',
+      failed,
+      'atlas-1 verification failed: two rows are missing. Reasons: board thread show atlas-1',
+    ],
+    [
+      'its done kept open by the owner',
+      h => keepOpen(by(owner, { cfg: VERIFY }), live(h)),
+      'atlas-1 kept open by the owner: your done is back with you',
+    ],
+  ]
+
+  test.each(sentBack)('%s reaches the session by the key it has by then (#1362)', (_what, write, line) => {
+    for (const to of [session('pane-wP:p9', 'бен 100%'), session(`@laptop:${ben.key}`, 'ben')]) {
+      isolatedHome()
+      db = openDb({ create: true }) as BoardDb
+      const head = started()
+      db.write('test', tx => rekeySession(tx, ben.key, to.key, to.name))
+      write(head)
+      expect(lines(to)).toEqual([line + MORE])
+      expect(lines(ben)).toEqual([])
+      expect(entriesOf(db, head.id).at(-1)?.set?.back).toEqual(to)
+    }
+  })
+
+  test.each(sentBack)('%s after a move there and back: as if it never moved', (_what, write, line) => {
+    const head = started()
+    db.write('test', tx => rekeySession(tx, ben.key, `@laptop:${ben.key}`))
+    db.write('test', tx => rekeySession(tx, `@laptop:${ben.key}`, ben.key))
+    write(head)
+    expect(lines(ben)).toEqual([line + MORE])
+    expect(entriesOf(db, head.id).at(-1)?.set).not.toHaveProperty('back')
+  })
+
   /** What puts a line in ben's schedule; `h` is a thread it holds. */
   const news: [string, (h: ThreadHead) => void][] = [
     ['the hand-over', () => give(ben, lead, 'Tax rates')],
