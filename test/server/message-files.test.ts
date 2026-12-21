@@ -27,6 +27,7 @@ describe('a message with files', () => {
         },
       },
       'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
       'agent prompt': { result: {} },
     })
     state = join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board')
@@ -99,6 +100,7 @@ describe('a message with files', () => {
         },
       },
       'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
       'agent prompt': { error: 'Command failed: herdr agent prompt p secret-words-here' },
     })
     const r = await fetch(`${base}/api/session/pane-p/message`, {
@@ -116,6 +118,7 @@ describe('a message with files', () => {
         },
       },
       'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
       'agent prompt': { result: {} },
     })
   })
