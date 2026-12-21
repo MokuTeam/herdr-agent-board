@@ -457,6 +457,7 @@ const ITEM: Record<string, Check> = {
   fork: orNull(shape({ of: ref, at: num }, ['of', 'at'])),
   call: orNull(call),
   day: yes,
+  dayFrom: list(ref),
   profile: orNull(str(LEN.id)),
   profileFolder: str(LEN.path),
   profileWanted: str(LEN.id),

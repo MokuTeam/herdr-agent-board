@@ -132,6 +132,7 @@ test('rekeyColumnValue handles every ColumnRekeyKind', () => {
     'json-entry-set',
     JSON.stringify({
       assignee: { kind: 'session', key: UUID, name: 'Anna' },
+      back: { kind: 'session', key: `@server-1:${PANE}`, name: 'Ben' },
       verifier: { key: `@server-1:${PANE}`, name: 'Verifier', at: 6, until: 7 },
     }),
     'laptop',
@@ -140,6 +141,7 @@ test('rekeyColumnValue handles every ColumnRekeyKind', () => {
   expect(entrySet.changed).toBe(true)
   expect(JSON.parse(entrySet.value ?? '')).toEqual({
     assignee: { kind: 'session', key: `@laptop:${UUID}`, name: 'Anna' },
+    back: { kind: 'session', key: PANE, name: 'Ben' },
     verifier: { key: PANE, name: 'Verifier', at: 6, until: 7 },
   })
 })

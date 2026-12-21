@@ -504,6 +504,8 @@ export interface Item {
   call?: CallView | null
   /** A MokuPilot day session (#331, core/mokupilot-day.ts): it has no pane, messages go to its day's inbox. */
   day?: true
+  /** On a node's day card (#1358): the conversations that day had before this one, oldest first; its master follows them (services/day-watches.ts). */
+  dayFrom?: string[]
   /**
    * The owner's service agent (#819, core/team-services.ts): a program with no pane that writes in
    * Team through the board's MCP as this card. Never woken, put to sleep or archived; absent for the others.

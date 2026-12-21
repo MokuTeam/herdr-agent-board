@@ -283,7 +283,7 @@ test('a new conversation that already watches and was told is not told it again;
   expect(line?.noWake).toBeUndefined()
 })
 
-test('mine also covers the open threads the old conversation was given, not its closed ones', async () => {
+test('mine covers the open threads the old conversation was given, not its closed ones', async () => {
   const { go, watches } = setUp()
   await run(anna, ['new', '--lane', 'atlas', '--to', before.key, 'Given to the day'], {
     findSession: async () => before,
@@ -294,7 +294,10 @@ test('mine also covers the open threads the old conversation was given, not its 
   await run(before, ['unwatch', 'atlas-2'])
   await run(before, ['watch', '--mine'])
   go([item(after, { day: true })], { [after.key]: [before.key] })
-  expect(watches(after).sort()).toEqual(['mine:status', 'thread:status'])
+  expect(watches(after)).toEqual(['mine:status'])
+  deliver(after)
+  await run(anna, ['post', 'atlas-2', '--status', 'doing'])
+  expect(lines(after)).toEqual([])
   await run(anna, ['post', 'atlas-1', '--status', 'waiting', '--waiting', 'ben'])
   expect(lines(after)[0]?.text).toContain('atlas-1')
 })
