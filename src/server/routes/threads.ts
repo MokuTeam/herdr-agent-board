@@ -9,6 +9,7 @@
 //   POST /api/threads/<key or id> {op: 'send', entry}        a shared entry to the peers (#394)
 //   POST /api/threads/<key or id> {op: 'share', to, history?} | 'unshare' | 'decline-share'
 //                                 | 'take' | 'decline' (an offer) | 'history'
+//   POST /api/threads {op: 'confirm-all', keys?}               Confirm on every proposed close at once (#1336)
 //   POST /api/threads {op: 'track', topic, lane}               a Team topic as a thread (13.3)
 //   POST /api/threads-settings {mode?, share?, cases?, verify?}  Settings → Threads (#410, #596), also while off
 //   GET  /api/threads/events                                               SSE: `rev` on each change
@@ -448,6 +449,61 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
     return json(200, { ...out, ...sendReply(r) })
   }
 
+  /**
+   * `{op: 'confirm-all', keys?}`: Confirm on each thread whose close an agent proposed (a done held
+   * for its verifier is the verifier's, not the owner's, and stays; a shared thread is confirmed
+   * on its own). One that cannot be confirmed
+   * is said in `skipped`; the rest still close.
+   */
+  async function confirmAll(body: Record<string, unknown>): Promise<Response> {
+    const asked = body.keys === undefined ? null : strings(body.keys, 200).map(k => k.trim().toLowerCase())
+    const done = withDb(true, db => {
+      if (!db) throw new ThreadError('no_db', t('thread.err.noDb'))
+      const ctx = ctxOf(db)
+      const closed: { key: string; thread: string; prev?: { asker: string; question: string } }[] = []
+      const skipped: { key: string; error: string }[] = []
+      const heads = asked
+        ? asked.map(k => {
+            try {
+              return findThread(db, k, null, true)
+            } catch (err) {
+              skipped.push({ key: k, error: err instanceof Error ? err.message : String(err) })
+              return null
+            }
+          })
+        : listThreads(db, { closed: false })
+      for (const head of heads) {
+        if (!head) continue
+        if (!head.proposed || head.proposed.verify) {
+          if (asked) skipped.push({ key: head.key, error: `nobody proposed ${head.key} done` })
+          continue
+        }
+        // A shared thread's close goes to its peers, with the passkey's say: one at a time.
+        if (sharedOf(head)) {
+          skipped.push({ key: head.key, error: `${head.key} is shared: confirm it on its own` })
+          continue
+        }
+        const prevAsk = head.status === 'owner' ? openAsk(head, entriesOf(db, head.id)) : null
+        try {
+          const written = confirmClose(ctx, head)
+          closed.push({
+            key: written.head.key,
+            thread: written.head.id,
+            ...(prevAsk?.author.kind === 'session' && {
+              prev: { asker: prevAsk.author.key, question: oneLine(prevAsk.text, WAITING_MAX) },
+            }),
+          })
+        } catch (err) {
+          skipped.push({ key: head.key, error: err instanceof Error ? err.message : String(err) })
+        }
+      }
+      return { closed, skipped }
+    })
+    for (const c of done.closed) await app.settleThread?.(c.thread, c.prev)
+    if (done.closed.length) app.changed()
+    return json(200, { ok: true, closed: done.closed.map(c => c.key), skipped: done.skipped })
+  }
+
   async function write(body: Record<string, unknown>, word: string | null, req: Request): Promise<Response> {
     if (word !== null) {
       const shared = await shareOp(body, word, req)
@@ -466,6 +522,9 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       app.changed()
       return json(r.status, r.body)
     }
+    // The owner's Confirm for every proposed close at once (#1336), or for the `keys` given: the
+    // owner's own route (board header), so a session's CLI still cannot close what waits on the owner.
+    if (word === null && body.op === 'confirm-all') return confirmAll(body)
     // Only what the page uploaded: a file in the board's uploads by real paths, so a link or a
     // junction out of them is refused (#457).
     const raw = strings(body.files, 5)

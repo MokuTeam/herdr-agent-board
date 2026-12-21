@@ -7,6 +7,7 @@ import {
   applyEntry,
   KEY_IN_TEXT,
   type Party,
+  sharedOf,
   sharingOf,
   THREAD_KEY,
   type ThreadEntryView,
@@ -60,6 +61,15 @@ export function sectionsOf(rows: readonly ThreadRow[], f: ListFilter): { id: Sec
     id,
     rows: shown.filter(r => sectionOf(r.status) === id).sort((a, b) => b.updatedAt - a.updatedAt),
   })).filter(s => s.rows.length > 0)
+}
+
+/**
+ * The rows whose proposed close the owner may confirm in one go (#1336): an agent said done and the
+ * owner is to say yes. Not a done held for its verifier, and not a shared thread (its close goes to
+ * the peers, one at a time).
+ */
+export function confirmable(rows: readonly ThreadRow[]): ThreadRow[] {
+  return rows.filter(r => r.proposed && !r.proposed.verify && !sharedOf(r))
 }
 
 /** The lanes the threads are in, the most used first. */
