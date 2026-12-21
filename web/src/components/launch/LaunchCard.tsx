@@ -92,15 +92,18 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
       </div>
     )
   if (l.state === 'trust') {
-    // Claude stopped at "Do you trust this folder?": the folder, and the two ways on.
+    // The main checkout can be outside the worktree the session starts in.
+    const repository = l.trustTarget?.scope === 'repository'
+    const folder = l.trustTarget?.folder ?? l.cwd
     const busy = l.step === 'trusting'
+    const trusting = repository ? 'launch.trust.trustingRepository' : 'launch.step.trusting'
     return (
       <div className="launch-note waiting trust">
-        <Why text={t('launch.trust.title')} />
-        <div className="ln-folder" title={l.cwd}>
-          {l.cwd}
+        <Why text={t(repository ? 'launch.trust.repository' : 'launch.trust.title')} />
+        <div className="ln-folder" title={folder}>
+          {folder}
         </div>
-        <div className="ln-hint">{t('launch.trust.hint')}</div>
+        <div className="ln-hint">{t(repository ? 'launch.trust.repositoryHint' : 'launch.trust.hint')}</div>
         <div className="ln-actions">
           <button
             type="button"
@@ -109,7 +112,7 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
             data-id={l.id}
             disabled={busy || look.pressed('trust', l)}
           >
-            {t(busy ? 'launch.step.trusting' : 'launch.trust.go')}
+            {t(busy ? trusting : 'launch.trust.go')}
           </button>
           <button
             type="button"

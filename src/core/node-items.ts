@@ -317,6 +317,7 @@ const LAUNCH: Record<string, Check> = {
   workspace: str(LEN.name),
   workspaceId: orNull(str(LEN.id)),
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
+  trustTarget: shape({ scope: oneOf('folder', 'repository'), folder: nonEmpty(LEN.path) }, ['scope', 'folder']),
   step: oneOf(
     'prepare',
     'queue',

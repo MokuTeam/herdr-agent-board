@@ -217,6 +217,11 @@ export type LaunchStep =
 /** What kind of failure a launch had, for the hint on its card; 'message': only its first message did not go. */
 export type LaunchFailure = FailureKind | 'message'
 
+export interface TrustTarget {
+  folder: string
+  scope: 'folder' | 'repository'
+}
+
 /** A launch as the board payload shows it. */
 export interface LaunchView {
   by?: string
@@ -234,6 +239,8 @@ export interface LaunchView {
   workspaceId: string | null
   state: LaunchState
   step: LaunchStep
+  /** What accepting the dialog will trust. Older nodes only sent cwd. */
+  trustTarget?: TrustTarget
   error: string
   kind: LaunchFailure | ''
   pane: string | null

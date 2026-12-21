@@ -1,13 +1,16 @@
 // Claude Code asks to trust a folder or its repository. Both the path and the cursor position
 // come from the screen, including on older nodes that still show "Accessing workspace:".
 import { homedir } from 'node:os'
+import { isAbsolutePath } from '../launch/names.ts'
 import { underFolder } from '../own-files.ts'
+import type { TrustTarget } from '../types.ts'
 import { stripAnsi } from './input-box.ts'
 
 export type TrustAnswer = 'yes' | 'no'
 export interface TrustDialog {
   folder: string
-  scope?: 'folder' | 'repository'
+  scope?: TrustTarget['scope']
+  openedFrom?: string
   options: TrustAnswer[]
   selected: TrustAnswer | null
 }
@@ -32,10 +35,25 @@ export function trustDialog(screen: unknown): TrustDialog | null {
   const question = scope ? /^\s*Files here can run code\b/i : /quick safety check|do you trust|trust the files/i
   const ask = rest.findIndex(l => question.test(l))
   if (ask <= 0) return null
-  const path = rest.slice(0, ask).filter(l => l.trim())
-  if (scope && path.some(l => !/^\s*│/.test(l))) return null
-  const folder = path.map(l => (scope ? l.replace(/^\s*│ ?/, '') : l.trim())).join('')
-  if (!folder) return null
+  let folder = ''
+  let openedFrom: string | undefined
+  // Claude adds bars to the entire block only when it wraps, including "Opened from".
+  const path = rest
+    .slice(0, ask)
+    .map(l => l.trim())
+    .filter(Boolean)
+  const barred = scope && path[0]?.startsWith('│')
+  for (const row of path) {
+    if (scope && row.startsWith('│') !== barred) return null
+    const line = barred ? row.slice(1).trim() : row
+    if (scope && /^Opened from(?:\s|$)/.test(line)) {
+      if (scope !== 'repository' || openedFrom !== undefined) return null
+      openedFrom = line.slice('Opened from'.length).trim()
+    } else if (openedFrom !== undefined) openedFrom += line
+    else folder += line
+  }
+  if (!folder || (scope && !isAbsolutePath(folder))) return null
+  if (openedFrom !== undefined && !isAbsolutePath(openedFrom)) return null
   const options: TrustAnswer[] = []
   let selected: TrustAnswer | null = null
   let last = -1
@@ -58,7 +76,8 @@ export function trustDialog(screen: unknown): TrustDialog | null {
   // Only the dialog Claude shows now: under its options nothing but its own footer.
   const below = rest.slice(last + 1).filter(l => l.trim())
   if (below.length > 2 || below.some(l => !/enter to confirm|esc to cancel|to select/i.test(l))) return null
-  if (scope === 'folder' || scope === 'repository') return { folder, scope, options, selected }
+  if (scope === 'folder' || scope === 'repository')
+    return { folder, scope, ...(openedFrom && { openedFrom }), options, selected }
   return { folder, options, selected }
 }
 
@@ -111,15 +130,16 @@ export function agyTrustDialog(screen: unknown): TrustDialog | null {
   return { folder, options, selected }
 }
 
-/**
- * Whether the folder a dialog names is `cwd`. Claude may break a path where it had a space, and
- * shows `home` as ~ on some systems: both are compared without spaces, slashes one way, case folded.
- */
+// Claude may wrap where a space was and show the home folder as ~.
+const unwrapped = (path: unknown, home: string): string =>
+  String(path ?? '')
+    .replace(/^~(?=$|[\\/])/, () => home)
+    .replace(/\s+/g, '')
+
+/** Whether the folder a dialog names is `cwd`, slashes one way and case folded. */
 export function sameFolder(onScreen: unknown, cwd: unknown, home: string): boolean {
   const norm = (p: unknown): string =>
-    String(p ?? '')
-      .replace(/^~(?=$|[\\/])/, home)
-      .replace(/\s+/g, '')
+    unwrapped(p, home)
       .replace(/[\\/]+/g, '/')
       .replace(/\/$/, '')
       .toLowerCase()
@@ -130,12 +150,12 @@ export function sameFolder(onScreen: unknown, cwd: unknown, home: string): boole
 export function trustFor(screen: unknown, agent: string, cwd: string, home = homedir()): TrustDialog | null {
   const dialog = agent === 'agy' ? agyTrustDialog(screen) : trustDialog(screen)
   if (!dialog) return null
-  if (!dialog.scope) return sameFolder(dialog.folder, cwd, home) ? dialog : null
-  if (agent !== 'claude') return null
-  const folder = dialog.folder.replace(/^~(?=$|[\\/])/, () => home)
+  if (dialog.scope && agent !== 'claude') return null
+  if (dialog.scope !== 'repository') return sameFolder(dialog.folder, cwd, home) ? dialog : null
+  // A linked worktree may be outside the main checkout. Its own path takes precedence.
+  if (dialog.openedFrom) return sameFolder(dialog.openedFrom, cwd, home) ? dialog : null
   const platform = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(cwd) ? 'win32' : process.platform
-  if (!underFolder(cwd, folder, platform)) return null
-  return dialog.scope === 'repository' || underFolder(folder, cwd, platform) ? dialog : null
+  return underFolder(unwrapped(cwd, home), unwrapped(dialog.folder, home), platform) ? dialog : null
 }
 
 /** The key that moves the cursor one step toward "Yes", '' when it is there, null when unknown. */

@@ -855,9 +855,9 @@ describe("what #1117's Done when asks", () => {
 
 describe('--trust', () => {
   /** agy to Claude, stopped at a trust dialog that follows the keys sent. */
-  async function trusted(folder: string, scope?: 'repository' | 'folder', trust = true) {
+  async function trusted(folder: string, scope?: 'repository' | 'folder', trust = true, openedFrom?: string) {
     const screen = (selected: 'no' | 'yes') =>
-      scope ? claudeTrustScreen(scope, folder, selected) : trustScreen(folder, { selected })
+      scope ? claudeTrustScreen(scope, folder, selected, openedFrom) : trustScreen(folder, { selected })
     const w = world('agy', AGY)
     agySource(w)
     w.starts = false
@@ -899,6 +899,10 @@ describe('--trust', () => {
       const repo = await trusted(root, 'repository')
       expect(repo.out).toMatchObject({ ok: true, session: repo.id })
       expect(repo.pressed.map(c => c[3])).toEqual(['down', 'enter'])
+      const worktree = await trusted(join(root, 'main'), 'repository', true, PROJECT)
+      expect(worktree.out).toMatchObject({ ok: true, session: worktree.id })
+      expect(worktree.pressed.map(c => c[3])).toEqual(['down', 'enter'])
+      expect((await trusted(root, 'repository', true, join(root, 'other'))).pressed).toEqual([])
       expect((await trusted(root, 'repository', false)).pressed).toEqual([])
       expect((await trusted(root, 'folder')).pressed).toEqual([])
       expect((await trusted(join(root, 'other'), 'repository')).pressed).toEqual([])

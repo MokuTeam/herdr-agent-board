@@ -22,16 +22,19 @@ export function trustScreen(folder: string, { selected = 'no', width = 48, ansi 
   ].join('\r\n')
 }
 
-// Claude Code 2.1.354 (#1352). Each wrapped line has its own bar.
+// Claude Code 2.1.354 (#1352). Short paths have no bar.
 export function claudeTrustScreen(
   scope: 'folder' | 'repository',
   path = '/home/user/projects/a-rather-long-folder-name-that-wraps/\nrepo',
   selected: 'no' | 'yes' = 'no',
+  openedFrom?: string,
 ): string {
-  return `──────────────────────────────────────────────────────────
+  const bar = path.includes('\n') || openedFrom?.includes('\n') ? ' │ ' : ' '
+  const block = openedFrom === undefined ? path : `${path}\nOpened from ${openedFrom}`
+  return `${'─'.repeat(bar === ' ' ? 60 : 58)}
  Trust this ${scope}?
 
- │ ${path.replaceAll('\n', '\n │ ')}
+${bar}${block.replaceAll('\n', `\n${bar}`)}
 
  Files here can run code without asking. Learn more
 
@@ -40,6 +43,21 @@ export function claudeTrustScreen(
 
  enter to confirm · esc to cancel`
 }
+
+export const narrowWorktree = ` Trust this repository?
+
+ │ /home/user/work/proj
+ │ Opened from /home/user/w
+ │ ork/wt/one
+
+ Files here can run code without
+ asking.
+ Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel`
 
 // Claude Code's "Allow external CLAUDE.md file imports?" dialog as herdr reads it from a pane.
 export type ImportsOptions = { files?: string[]; selected?: 'no' | 'yes' | null }

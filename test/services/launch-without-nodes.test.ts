@@ -275,6 +275,34 @@ test('a launch with trust answers the repository above its start folder (#1352)'
   assert.deepEqual(sentKeys(box), ['down', 'enter'])
 })
 
+test('a linked worktree shows the main checkout and a click cannot approve a different root (#1352)', async () => {
+  const { box, createLaunches, deps } = await dialogLaunch()
+  const cwd = join(box.dir, 'wt', 'one')
+  const folder = join(box.dir, 'proj')
+  mkdirSync(cwd, { recursive: true })
+  const blocked = {
+    ...HERDR,
+    'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked' },
+    'agent get': { result: { agent: { agent: 'claude', agent_status: 'blocked' } } },
+  }
+  box.state({ ...blocked, 'pane read': { text: claudeTrustScreen('repository', folder, 'no', cwd) } })
+  const launches = createLaunches({ deps })
+  const r = await launches.start({ name: 'Gamma job', cwd, workspace: { id: 'wA' } })
+  assert.ok(r.ok, JSON.stringify(r))
+  try {
+    await until(() => launches.state(r.id)?.state === 'trust')
+    const view = launches.list()[0]
+    assert.equal(view?.cwd, cwd)
+    assert.deepEqual(view?.trustTarget, { folder, scope: 'repository' })
+    box.state({ ...blocked, 'pane read': { text: claudeTrustScreen('repository', box.dir, 'yes', cwd) } })
+    assert.equal((await launches.trust(r.id)).ok, false)
+    assert.deepEqual(sentKeys(box), [])
+  } finally {
+    assert.ok(launches.dismiss(r.id).ok)
+    await until(() => launches.state(r.id) === null)
+  }
+})
+
 for (const [dir, trust, state] of [
   ['repo', false, 'trust'],
   ['repo-two', true, 'waiting'],

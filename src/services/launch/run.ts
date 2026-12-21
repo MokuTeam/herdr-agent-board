@@ -58,7 +58,7 @@ import type { LaunchPlace } from '../../core/placement.ts'
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import { subLanePatch } from '../../core/sub-lanes.ts'
-import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
+import type { Item, LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
 import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
@@ -123,6 +123,7 @@ export interface Launch extends LaunchRequest {
   closed: boolean
   abort: AbortController
   trusting: boolean
+  trustTarget?: TrustTarget
 }
 
 /**
@@ -763,7 +764,12 @@ export function launchRunner({
       if (i) await pause(700)
       const screen = await herdrText(['pane', 'read', l.pane, '--source', 'visible'], 5000).catch(() => '')
       const d = trustFor(screen, l.agent, l.cwd)
-      if (d) return d
+      if (!d) continue
+      // A click on the card can only approve the target the owner saw there.
+      const scope = d.scope ?? 'folder'
+      if (l.trustTarget && (l.trustTarget.folder !== d.folder || l.trustTarget.scope !== scope)) return null
+      l.trustTarget ??= { folder: d.folder, scope }
+      return d
     }
     return null
   }
