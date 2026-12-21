@@ -27,6 +27,7 @@ export type ColumnRekeyKind =
   | 'json-proposed'
   | 'json-scope'
   | 'json-state'
+  | 'json-pins'
   | 'json-verify'
   | 'json-entry-set'
 
@@ -125,6 +126,8 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       state: 'json-state',
       verify: 'json-verify',
       continue_local: 'none',
+      pins: 'json-pins',
+      folder: 'none',
     },
   },
   thread_continuations: {
@@ -399,6 +402,20 @@ export function mapColumnValue(
       const r = mapParty(item, map)
       if (r.changed) changed = true
       return r.value
+    })
+    return changed ? { value: JSON.stringify(mapped), changed: true } : { value: raw, changed: false }
+  }
+
+  // Pinned artifacts (herdr-7): a list of {..., by: party}.
+  if (kind === 'json-pins') {
+    if (!Array.isArray(val)) return { value: raw, changed: false }
+    let changed = false
+    const mapped = val.map(item => {
+      if (!isObj(item)) return item
+      const r = mapParty(item.by, map)
+      if (!r.changed) return item
+      changed = true
+      return { ...item, by: r.value }
     })
     return changed ? { value: JSON.stringify(mapped), changed: true } : { value: raw, changed: false }
   }

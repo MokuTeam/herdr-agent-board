@@ -14,7 +14,7 @@ import { switched, switchedOff, withField } from './feature-switch.ts'
 import { readModel } from './launch/model.ts'
 import { DEVICE_ID, LOCAL, parseNodeKey } from './node-key.ts'
 import { MAX_TEXT } from './schedule-rules.ts'
-import type { CaseSessionView } from './work-cases.ts'
+import type { CaseFolder, CaseSessionView, PinView } from './work-cases.ts'
 
 export const THREAD_STATUSES = ['next', 'doing', 'waiting', 'owner', 'done', 'dropped'] as const
 export type ThreadStatus = (typeof THREAD_STATUSES)[number]
@@ -50,6 +50,10 @@ export interface EntrySet {
   /** Case files (#488, core/work-cases.ts): the case's outside reference (null: cleared), and where it stands. */
   ref?: string | null
   state?: string
+  /** Pinned artifacts (the case's top block): one slot set or replaced, one slot removed, the work folder (null: cleared). */
+  pin?: PinSet
+  unpin?: string
+  folder?: string | null
   continueLocal?: boolean | 'agy'
   /** Verification on or off (#492); `verifyLane`: turned on by `verify.lanes`. */
   verify?: boolean
@@ -62,6 +66,26 @@ export interface EntrySet {
   verifier?: VerifyRun | null
   /** A verification ended, with the status it leads to in `status`. */
   verdict?: Verdict
+}
+
+/** A pinned artifact as an entry sets it: the board adds when and by whom as the head folds it. */
+export interface PinSet {
+  /** The slot: a later pin of the same slot replaces it in place. */
+  id: string
+  title: string
+  /** An http(s) URL, a thread key or an absolute path. */
+  target: string
+  kind?: PinKind
+  note?: string
+}
+
+export const PIN_KINDS = ['jira', 'gdoc', 'gsheet', 'docx', 'xlsx', 'file', 'folder', 'link', 'thread'] as const
+export type PinKind = (typeof PIN_KINDS)[number]
+
+/** A pinned artifact of a case, kept in its head: the top block shows them in this order. */
+export interface ThreadPin extends PinSet {
+  at: number
+  by: Party
 }
 
 /** Where a case stands (#488): the text of the newest state entry, when and by whom it was written. */
@@ -233,6 +257,9 @@ export interface ThreadHead {
   /** Case files (#488): present only once set, so a board without them gives the heads it always gave. */
   ref?: string
   state?: CaseState
+  /** The case's top block (herdr-7): pinned artifacts in order, and the work folder given for it. Only once set. */
+  pins?: ThreadPin[]
+  folder?: string
   continueLocal?: boolean | 'agy'
   /** Verification (#492): absent on a thread that never had it, so such a head is as it always was. */
   verify?: VerifyHead
@@ -788,6 +815,23 @@ export function applyEntry(head: ThreadHead, entry: ThreadEntry): ThreadHead {
   }
   if (s.continueLocal !== undefined) next.continueLocal = s.continueLocal
   if (s.state !== undefined) next.state = { text: s.state, at: entry.at, by: entry.author }
+  if (s.pin !== undefined) {
+    const pin: ThreadPin = { ...s.pin, at: entry.at, by: entry.author }
+    const pins = [...(head.pins ?? [])]
+    const at = pins.findIndex(p => p.id === pin.id)
+    if (at >= 0) pins[at] = pin
+    else pins.push(pin)
+    next.pins = pins
+  }
+  if (s.unpin !== undefined) {
+    const pins = (next.pins ?? head.pins ?? []).filter(p => p.id !== s.unpin)
+    if (pins.length) next.pins = pins
+    else delete next.pins
+  }
+  if (s.folder !== undefined) {
+    if (s.folder) next.folder = s.folder
+    else delete next.folder
+  }
   const verify = foldVerify(head, next, s)
   if (verify) next.verify = verify
   return next
@@ -929,6 +973,9 @@ export function entryWords(
   if (s.lane !== undefined && !(e.type === 'system' && e.n === 1)) parts.push(`lane ${s.lane}`)
   if (s.ref !== undefined) parts.push(s.ref ? `ref ${s.ref}` : 'no ref')
   if (s.state !== undefined) parts.push(`state: ${s.state}`)
+  if (s.pin !== undefined) parts.push(`pin ${s.pin.id}: ${s.pin.title} ${s.pin.target}`)
+  if (s.unpin !== undefined) parts.push(`unpin ${s.unpin}`)
+  if (s.folder !== undefined) parts.push(s.folder ? `folder ${s.folder}` : 'no folder')
   // A system entry's own words (an imported item's whole text, #393); a closed parent's are said above.
   if (e.text && e.type !== 'ask' && e.type !== 'answer' && !(e.type === 'system' && e.closed)) parts.push(said(e.text))
   for (const f of e.files ?? []) parts.push(`file ${f.name} (${sizeText(f.size)}) ${fileAt(f)}`)
@@ -1180,7 +1227,7 @@ export interface ThreadView {
   /** The open question for the owner, by entry id. */
   ask: string | null
   /** Case files (#488), only while they are on: the sessions of the thread and where they are now. */
-  case?: { sessions: CaseSessionView[] }
+  case?: { sessions: CaseSessionView[]; pins?: PinView[]; folders?: CaseFolder[] }
 }
 
 /** The page's own word for a thread in a text: a known key, as a link (8). */

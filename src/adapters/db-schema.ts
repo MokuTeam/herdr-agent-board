@@ -318,6 +318,16 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE thread_continuations ADD COLUMN input_claimed INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    version: 15,
+    store: 'threads',
+    // The top block of a case (core/work-cases.ts): its pinned artifacts as its entries fold them
+    // (JSON list, ordered) and its work folder; NULL for a thread that never had them.
+    sql: `
+      ALTER TABLE threads ADD COLUMN pins TEXT;
+      ALTER TABLE threads ADD COLUMN folder TEXT;
+    `,
+  },
 ]
 
 /** The version the code makes a file: the last step's. */
