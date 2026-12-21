@@ -163,9 +163,13 @@ describe('spawn-agent options', () => {
       agent: 'agy',
       resume: id,
     })
-    expect(() => parseArgs(['--name', 'A', '--cwd', 'x', '--agent', 'agy', '--fork', id])).toThrow(
-      '--agent agy does not support --fork',
-    )
+    expect(parseArgs(['--name', 'A', '--cwd', 'x', '--agent', 'agy', '--fork', id])).toEqual({
+      name: 'A',
+      cwd: 'x',
+      timeoutSec: 120,
+      agent: 'agy',
+      fork: id,
+    })
     expect(parseArgs(['--name', 'A', '--cwd', 'x', '--agent', 'claude', '--resume', id])).toMatchObject({ resume: id })
     expect(USAGE).toContain('[--agent claude|pi|agy|codex]')
   })
