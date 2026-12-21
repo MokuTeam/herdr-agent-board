@@ -82,6 +82,12 @@ const prompts = (box: Sandbox): string[] =>
     .map(c => c[3] as string)
 const wakes = (box: Sandbox) => paneCalls(box).filter(c => c[1] === 'run')
 
+/**
+ * The probe: prints `msg` when there is one and exits with the code in `state`. The shell's own words
+ * alone: the sandbox's PATH has no `cat`, which only Git Bash brings along itself.
+ */
+const PROBE = '[ -f msg ] && read -r m < msg && echo "$m"; read -r s < state; exit "$s"'
+
 /** A Work session asleep in p1, its folder with a space, Cyrillic and `%`; its watch, probing `state` there. */
 function sleeperWithWatch(box: Sandbox, over: Record<string, unknown> = {}) {
   const { work, list } = twoProfiles(box)
@@ -106,7 +112,7 @@ function sleeperWithWatch(box: Sandbox, over: Record<string, unknown> = {}) {
       created: now,
       by: 'agent',
       firstDone: true,
-      probe: { cmd: 'cat msg 2>/dev/null; exit "$(cat state)"', everyMs: 300, timeoutMs: 10_000 },
+      probe: { cmd: PROBE, everyMs: 300, timeoutMs: 10_000 },
       ...over,
     }),
   )
@@ -129,7 +135,7 @@ test('a sleeping session is woken only when its probe fires: not for nothing yet
   await scheduler(box, { wake: false, profiles: list, watches: true })
   await until(() => Number(readWatch(box, 'aaaaa1')?.checks) >= 2, 30_000)
   assert.deepEqual(wakes(box), [])
-  // An error: on the watch in words, and the note of a first check failing waits until it is awake.
+  // An error: on the watch in words, and the note of three in a row waits until it is awake.
   writeFileSync(join(cwd, 'state'), '3')
   await until(() => Number(readWatch(box, 'aaaaa1')?.errors) >= 1, 30_000)
   assert.equal(readWatch(box, 'aaaaa1')?.lastError, 'exit 3')
