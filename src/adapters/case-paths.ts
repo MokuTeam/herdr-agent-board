@@ -13,6 +13,7 @@ export function isDirHere(path: string): boolean {
   }
 }
 
+// shortcut: one statSync per pinned path at each read of a thread (5 at most), no cache; cache by mtime if a board shows many cases at once.
 /** A pinned local path now: whether it is there and when it changed. A link or a thread key says nothing. */
 export function statPin(target: string): { exists?: boolean; mtime?: number } {
   if (pinTargetKind(target) !== 'path') return {}

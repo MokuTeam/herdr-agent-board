@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
 import { entriesOf, findThread, getThread } from '../../src/adapters/work-thread-store.ts'
 import type { SessionLive } from '../../src/core/work-cases.ts'
-import type { Party } from '../../src/core/work-threads.ts'
+import { type Party, threadsConfig } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { isolatedHome } from '../support/env.ts'
 
@@ -167,6 +167,28 @@ test('no slot given: two different documents of one kind do not replace each oth
       ['link', 'Таблица'],
     ],
   )
+})
+
+test('the limit holds inside the write: a head read before another session pinned cannot take the last slot', async () => {
+  const { run } = setUp()
+  await run(anna, ['new', 'Case'])
+  for (const n of [1, 2, 3, 4])
+    await run(anna, ['pin', 'atlas-1', `D${n}`, `https://x.example/${n}`, '--slot', `s${n}`])
+  const { pinThread } = await import('../../src/services/work-threads.ts')
+  const db = openDb()
+  assert.ok(db)
+  try {
+    const stale = findThread(db, 'atlas-1', null, true)
+    const ctx = { db, cfg: threadsConfig({ cases: true }) as never, actor: anna, now: NOW }
+    pinThread(ctx as never, stale, { slot: 's5', title: 'D5', target: 'https://x.example/5' })
+    assert.throws(
+      () => pinThread(ctx as never, stale, { slot: 's6', title: 'D6', target: 'https://x.example/6' }),
+      /5 pins already/,
+    )
+    assert.equal(getThread(db, stale.id)?.pins?.length, 5)
+  } finally {
+    db.close()
+  }
 })
 
 test('case files off: no pin, unpin, pins, --folder; and no pins in what a thread that has them shows', async () => {

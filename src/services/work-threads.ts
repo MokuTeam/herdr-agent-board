@@ -701,6 +701,16 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
         const live = getThread(ctx.db, head.id)
         if (!live || !pairedCheckpointWriter(live, ctx.actor)) casesOn(ctx)
       }
+      // The limit again on the head as it is now, inside the write: two sessions pinning at once
+      // cannot both take the last free slot.
+      if (set.pin) {
+        const pins = getThread(ctx.db, head.id)?.pins ?? []
+        if (pins.length >= PIN_MAX && !pins.some(p => p.id === set.pin?.id))
+          throw new ThreadError(
+            'pins_full',
+            `${head.key} has ${PIN_MAX} pins already (${pins.map(p => p.id).join(', ')})`,
+          )
+      }
       const entryInput: EntryInput = {
         id: entryId,
         at: ctx.now,
