@@ -932,14 +932,15 @@ export function watchesFor(db: BoardDb, head: ThreadHead): Watch[] {
  * the creator's, the assignee's) only adds to what the session already has, never narrows it.
  * A watch hears only what is written after it began (`since`, the threads revision then), also when
  * the session watched other things before; changing a watch keeps when it began. A session's first
- * watch starts its cursor there too.
+ * watch starts its cursor there too. `from`: a new watch begins there instead, before the entry
+ * that hands the thread to the session, so that entry is its first news (#1314).
  */
-export function putWatch(tx: Tx, w: Omit<Watch, 'since'>, at: number, auto = false): Watch {
+export function putWatch(tx: Tx, w: Omit<Watch, 'since'>, at: number, auto = false, from?: number): Watch {
   const had = tx.db
     .query(`SELECT ${WATCH_COLUMNS} FROM thread_watch WHERE session = ? AND target = ?`)
     .get(w.session, w.target) as WatchRow | null
   const old = had ? watchOf(had) : null
-  const rev = (tx.db.query('SELECT max(seq) AS s FROM thread_entries').get() as { s: number | null }).s ?? 0
+  const rev = from ?? (tx.db.query('SELECT max(seq) AS s FROM thread_entries').get() as { s: number | null }).s ?? 0
   const next: Watch =
     auto && old
       ? { ...old, what: wider(old.what, w.what), name: w.name || old.name }
@@ -950,8 +951,10 @@ export function putWatch(tx: Tx, w: Omit<Watch, 'since'>, at: number, auto = fal
     )
     .run(next.session, next.target, next.what, next.idle ? 1 : 0, next.wake ? 1 : 0, next.name, at, next.since)
   tx.db
-    .query('INSERT INTO thread_cursor (session, seq, at, asked) VALUES (?, ?, 0, ?) ON CONFLICT (session) DO NOTHING')
-    .run(next.session, rev, rev)
+    .query(
+      'INSERT INTO thread_cursor (session, seq, at, asked, given) VALUES (?1, ?2, 0, ?2, ?2) ON CONFLICT (session) DO NOTHING',
+    )
+    .run(next.session, rev)
   return next
 }
 
@@ -982,11 +985,17 @@ export interface Cursor {
   at: number
   /** The last change `board thread changes` showed. */
   asked: number
+  /**
+   * The last change looked at for what the creators of its threads and the owner write (#1314), heard
+   * or not: what was silent then stays silent when a thread changes hands.
+   */
+  given: number
 }
 
 export function cursorOf(db: BoardDb, session: string): Cursor | null {
   return (
-    (db.db.query('SELECT seq, at, asked FROM thread_cursor WHERE session = ?').get(session) as Cursor | null) ?? null
+    (db.db.query('SELECT seq, at, asked, given FROM thread_cursor WHERE session = ?').get(session) as Cursor | null) ??
+    null
   )
 }
 
@@ -994,11 +1003,12 @@ export function cursorOf(db: BoardDb, session: string): Cursor | null {
 export function moveCursor(tx: Tx, session: string, to: Partial<Cursor>): void {
   tx.db
     .query(
-      `INSERT INTO thread_cursor (session, seq, at, asked) VALUES (?1, coalesce(?2, 0), coalesce(?3, 0), coalesce(?4, 0))
+      `INSERT INTO thread_cursor (session, seq, at, asked, given) VALUES (?1, coalesce(?2, 0), coalesce(?3, 0), coalesce(?4, 0), coalesce(?5, 0))
        ON CONFLICT (session) DO UPDATE SET
-         seq = max(seq, coalesce(?2, seq)), at = max(at, coalesce(?3, at)), asked = max(asked, coalesce(?4, asked))`,
+         seq = max(seq, coalesce(?2, seq)), at = max(at, coalesce(?3, at)), asked = max(asked, coalesce(?4, asked)),
+         given = max(given, coalesce(?5, given))`,
     )
-    .run(session, to.seq ?? null, to.at ?? null, to.asked ?? null)
+    .run(session, to.seq ?? null, to.at ?? null, to.asked ?? null, to.given ?? null)
 }
 
 /** A session's cursor as given, back or forward (#403); null removes it. */
@@ -1009,9 +1019,9 @@ export function setCursor(tx: Tx, session: string, to: Cursor | null): void {
   }
   tx.db
     .query(
-      'INSERT INTO thread_cursor (session, seq, at, asked) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (session) DO UPDATE SET seq = ?2, at = ?3, asked = ?4',
+      'INSERT INTO thread_cursor (session, seq, at, asked, given) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (session) DO UPDATE SET seq = ?2, at = ?3, asked = ?4, given = ?5',
     )
-    .run(session, to.seq, to.at, to.asked)
+    .run(session, to.seq, to.at, to.asked, to.given)
 }
 
 /**

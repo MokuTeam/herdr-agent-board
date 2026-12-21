@@ -103,6 +103,12 @@ export function continuationPrompt(entry: ScheduleEntry): string {
 export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationTurn): boolean =>
   !!turn && sameRun(entry, turn)
 
+/**
+ * A pending thread line that holds only an assignee's news (#1314): the hand-over, what the creator and
+ * the owner write. Not something the session waits for, as an answer or a sub-thread's done is.
+ */
+export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'threads' && entry.threadsOnlyNews === true
+
 function allowed(head: ThreadHead | null, sid: string, agent: ContinuationAgent): head is ThreadHead {
   return (
     !!head &&
@@ -225,7 +231,9 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
     head.state?.text !== run.checkpoint ||
     card?.wait ||
     card?.ask ||
-    entries.some(e => e.key === key && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev))
+    entries.some(
+      e => e.key === key && !isThreadNews(e) && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
+    )
   )
     return null
   const later = db.db

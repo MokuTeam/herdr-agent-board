@@ -321,9 +321,12 @@ test('owner post wakes and reaches a local sleeping assignee (or creator when un
 
   // Agent post by cleo on a thread created by ben (status watch only, noWake): must NOT wake ben or anna.
   expect((await cli(box, ['thread', 'post', '--session', CLEO, 'atlas-2', 'note from cleo'])).code).toBe(0)
+  // Awake cleo hears atlas-3 is its work (#1314); the sleepers' lines wait.
+  await until(() => prompts(box).length > 0, 15_000)
   await Bun.sleep(400)
   expect(wake.requests().filter(r => r.path === '/wake')).toEqual([])
-  expect(prompts(box)).toEqual([])
+  const handed = '[board reminder from threads] atlas-3 (handed to you) doing: Agent work. More: board thread changes'
+  expect(prompts(box).map(c => [c[2], c[3]])).toEqual([['p3', handed]])
 
   // Status-only owner post on atlas-4 must NOT wake sleeping dan.
   await postApi('/api/threads/atlas-4', { op: 'post', status: 'dropped' })
@@ -344,7 +347,7 @@ test('owner post wakes and reaches a local sleeping assignee (or creator when un
   await postApi('/api/threads/atlas-2', { op: 'post', text: 'please take a look' })
   await until(() => prompts(box, 'p2').some(c => (c[3] ?? '').includes('please take a look')), 15_000)
   expect(wake.requests().some(r => r.path === '/wake' && (r.body as { target?: string })?.target === 'p2')).toBe(true)
-  expect(prompts(box, 'p3')).toEqual([])
+  expect(prompts(box, 'p3').map(c => c[3])).toEqual([handed])
 }, 60_000)
 
 test('owner post wakes and reaches a sleeping node assignee through the node link', async () => {
