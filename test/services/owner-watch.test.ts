@@ -7,11 +7,12 @@ import { existsSync } from 'node:fs'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import { addEntry, listEntries, removeEntry, updateEntry } from '../../src/adapters/schedule-store.ts'
+import { followOpenThreads } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import type { DeviceView } from '../../src/core/nodes.ts'
 import { promptOf } from '../../src/core/schedule-rules.ts'
 import type { Card, Item } from '../../src/core/types.ts'
-import type { Party } from '../../src/core/work-threads.ts'
+import type { Party, SessionParty } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { collect } from '../../src/services/board.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
@@ -28,7 +29,7 @@ import { isolatedHome } from '../support/env.ts'
 import { enterSandbox, sandbox } from '../support/sandbox.ts'
 
 const NOW = Date.parse('2026-11-18T10:00:00Z')
-const day: Party = { kind: 'session', key: 'dddddddd-0000-4000-8000-00000000000d', name: 'day' }
+const day: SessionParty = { kind: 'session', key: 'dddddddd-0000-4000-8000-00000000000d', name: 'day' }
 const anna: Party = { kind: 'session', key: 'aaaaaaaa-0000-4000-8000-00000000000a', name: 'anna' }
 const ben: Party = { kind: 'session', key: 'pane-wP:p2', name: 'ben' }
 
@@ -300,6 +301,32 @@ test("its own card is never told; a thread set to the owner by a session it does
   assert.equal((await run(ben, ['ask', 'beta-1', '--', 'Restart it now?'])).code, 0)
   assert.deepEqual(tick(NOW + 2000), [dayKey])
   expect(lines(dayKey).map(e => e.text)).toEqual(['atlas-1 asks the owner: Which mapping, v2 or v3?'])
+})
+
+test("a thread it was told of that the day's move makes its own: settled only when it is (#1358)", async () => {
+  const { run, tick } = setUp()
+  const before = { kind: 'session', key: 'dddddddd-0000-4000-8000-00000000000c', name: 'day before' } as const
+  await run(day, ['watch', '--owner'])
+  tick()
+  await run(before, ['new', '--lane', 'atlas', 'Import mapping'])
+  await run(anna, ['post', 'atlas-1', '--status', 'owner', '--waiting', 'v2 or v3'])
+  assert.deepEqual(tick(NOW + 1000), [day.key])
+  const said = lines(day.key).map(e => e.text)
+  const db = openDb({ create: true })
+  assert.ok(db)
+  try {
+    expect(db.write('test', tx => followOpenThreads(tx, before.key, day))).toBe(1)
+  } finally {
+    db.close()
+  }
+  // The line that waits stays; one that went out is not followed by "settled".
+  assert.deepEqual(tick(NOW + 2000), [])
+  expect(lines(day.key).map(e => e.text)).toEqual(said)
+  deliver(day.key)
+  assert.deepEqual(tick(NOW + 3000), [])
+  await run(anna, ['post', 'atlas-1', '--status', 'doing'])
+  assert.deepEqual(tick(NOW + 4000), [day.key])
+  expect(lines(day.key).map(e => e.text)).toEqual(['atlas-1: settled'])
 })
 
 test('unwatch --owner: nothing more is told, and what it was told goes with the file', async () => {

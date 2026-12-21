@@ -62,6 +62,11 @@ export interface EntrySet {
   verifier?: VerifyRun | null
   /** A verification ended, with the status it leads to in `status`. */
   verdict?: Verdict
+  /**
+   * A held done that goes back to its writer: who that is, when the session goes by another key than
+   * the entry that held it says (a MokuPilot day's next conversation, #1358).
+   */
+  back?: Party
 }
 
 /** Where a case stands (#488): the text of the newest state entry, when and by whom it was written. */

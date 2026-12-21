@@ -580,6 +580,20 @@ What another session writes there it does not hear, nor does a session that made
 hear more than its creator does. A watch set with `board thread watch` on the thread takes the place
 of the assignee's own and hears what it asked for, and still that the thread was handed over.
 
+A MokuPilot day changes its session about once a day, and its open threads go with it as its watches
+do (#403, #1358): the heads that name the earlier conversation as creator, assignee or writer of a
+held done name the new one. The heads move, rather than every reader taking the two for one party,
+because all that reads them (the owner watch, a verifier's start, a continuation, housekeeping,
+`list --mine`, a line's address) needs the session that is there now, and a session moved to another
+device or agent is followed the same way. The entries stay as they were written, so the feed shows
+which conversation wrote what. Where a head is folded from the entries again (a shared thread), the
+row's session is kept over the one an entry names; a held done sent back names its writer's present
+session in the entry (`set.back`) when that is not the one that wrote it. On a node, the day's card
+carries the conversations it had before (`dayFrom`, the newest 200), as the day folder is there and
+the threads are on the master. The conversations before are those of every earlier day MokuPilot ran
+as its agent, not of the latest one only: what a board that was off, or a day in the owner's own
+terminal (which takes nothing over), left behind moves with the next agent day.
+
 ### 6.3 A cursor, so nothing is told twice and nothing is lost
 
 Each watching session has a cursor. An event is not a stored message. When a change concerns a

@@ -37,10 +37,11 @@ import {
   type EntryInput,
   entriesAfter,
   entriesOf,
+  followOpenThreads,
   getThread,
-  mineIds,
   moveCursor,
   needsOwner,
+  openThreadSessions,
   putWatch,
   setCursor,
   setNotified,
@@ -119,7 +120,8 @@ export interface EventSchedule {
 
 export const fileSchedule: EventSchedule = {
   list: () => listEntries(),
-  add: fields => addEntry(fields),
+  // A line carried over (carryWatches) is over the cap: one refused would keep the whole day from moving.
+  add: fields => addEntry(fields, { overCap: fields.by === CARRIED_BY }),
   // Under the entry's lock: one the scheduler claimed meanwhile is on its way and stays (undefined),
   // a removed one comes back as null.
   takeBack: id => updateEntry(id, e => (e.claim ? undefined : (null as unknown as ScheduleEntry))) === null,
@@ -641,6 +643,11 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
       )
     set.hold = true
   }
+  // A held done that goes back to its writer names it when it goes by another key by now (#1358).
+  if (head.proposed?.verify && (set.verdict === 'fail' || (ctx.actor.kind === 'owner' && set.status === 'doing'))) {
+    const wrote = entriesOf(ctx.db, head.id).findLast(e => e.set?.hold)?.author
+    if (!sameParty(wrote, head.proposed.by)) set.back = head.proposed.by
+  }
   notMirrored(ctx, head, input.waitingOn !== undefined ? { ...set, waitingOn: input.waitingOn } : set)
   if (input.waitingOn !== undefined) {
     set.waitingOn = lineOf(input.waitingOn, WAITING_MAX, 'waiting')
@@ -909,28 +916,31 @@ export function unwatch(ctx: ThreadsCtx, session: string, target: string): numbe
 export const CARRIED_BY = 'threads-carried'
 
 /**
- * A MokuPilot day's new conversation `to` takes over the watches of the day's earlier ones,
- * `from`, oldest first (#403), so it hears what they heard without watching again. Each earlier
- * one is first told what it has not heard yet, as it would be (never its own entries), and that
- * line goes to `to` as it is, one no later change replaces; then its watches move with what they
- * hear and when they began (a target `to` watches already keeps `to`'s, the newest earlier
- * conversation's before an older one's), its `mine` also as watches on the open threads it created
- * or was given (their creator and assignee are the old session), and its cursor goes. `to`'s
- * cursor starts after everything that line covers and never moves back; the gap after the line
- * holds. The owner watch stays: MokuPilot moves that one itself. How many watches moved.
+ * A MokuPilot day's new conversation `to` takes over the watches and the open threads of the day's
+ * earlier ones, `from`, oldest first (#403, #1358), so it hears what they heard without watching
+ * again, and what it writes in a thread they handed out is the creator's. Each earlier one is first
+ * told what it has not heard yet, as it would be (never its own entries), and that line goes to
+ * `to` as it is, one no later change replaces; then its watches move with what they hear and when
+ * they began (a target `to` watches already keeps `to`'s, the newest earlier conversation's before
+ * an older one's), and its cursor goes. `to`'s cursor starts after everything that line covers and
+ * never moves back; the gap after the line holds. The owner watch stays: MokuPilot moves that one
+ * itself. Last, its open threads name `to` as their creator, assignee or the writer of a held done,
+ * watched or not (followOpenThreads). How many watches and fields of threads moved.
  */
-export function carryWatches(
-  ctx: ThreadsCtx,
-  to: Extract<Party, { kind: 'session' }>,
-  from: readonly string[],
-): number {
+export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly string[]): number {
   const schedule = ctx.schedule ?? fileSchedule
   return ctx.db.write(byOf(ctx.actor), tx => {
     let moved = 0
+    // A day follows on from every one before it (#1358): those that left nothing cost nothing.
+    const left = openThreadSessions(ctx.db)
+    for (const w of watchesOf(ctx.db)) left.add(w.session)
     for (const old of [...from].reverse()) {
-      if (old === to.key) continue
+      if (old === to.key || !left.has(old)) continue
       const ws = watchesOf(ctx.db, old).filter(w => w.target !== OWNER)
-      if (!ws.length) continue
+      if (!ws.length) {
+        moved += followOpenThreads(tx, old, to)
+        continue
+      }
       tellOne(ctx, schedule, old, tx)
       const oldKey = ctx.resolveKey ? ctx.resolveKey(old) : old
       const toKey = ctx.resolveKey ? ctx.resolveKey(to.key) : to.key
@@ -942,19 +952,13 @@ export function carryWatches(
         schedule.takeBack(id)
       }
       const cursor = cursorOf(ctx.db, old)
-      const open = ws.some(w => w.target === MINE)
-        ? mineIds(ctx.db, old).filter(id => {
-            const h = getThread(ctx.db, id)
-            return !!h && isOpen(h.status)
-          })
-        : []
-      for (const w of ws)
-        for (const target of w.target === MINE ? [MINE, ...open] : [w.target])
-          addWatchKept(tx, { ...w, session: to.key, name: to.name || w.name, target }, ctx.now)
+      for (const w of ws) addWatchKept(tx, { ...w, session: to.key, name: to.name || w.name }, ctx.now)
       moved += ws.length
       dropWatchesOf(tx, old, [OWNER])
       setCursor(tx, old, null)
-      moveCursor(tx, to.key, { seq: threadsRev(ctx.db), at: cursor?.at ?? 0, asked: cursor?.asked ?? 0 })
+      const rev = threadsRev(ctx.db)
+      moveCursor(tx, to.key, { seq: rev, at: cursor?.at ?? 0, asked: cursor?.asked ?? 0, given: rev })
+      moved += followOpenThreads(tx, old, to)
     }
     return moved
   })
@@ -1118,15 +1122,16 @@ export function heardSince(
       const given = !made && isSession(e.set?.assignee, session) && !isSession(st?.before?.assignee, session)
       // One a pending event tells stays in it, also when its creator has moved to another key since.
       const toHolder = holds && !noticed.has(e.at) && (!!news?.told.has(e.seq) || fromGiver(e, head))
+      const writer = e.set?.back ?? st?.before?.proposed?.by
       // A failed verification (#492) is the held done's writer's to hear, as an answer is.
-      const fails = e.set?.verdict === 'fail' && isSession(st?.before?.proposed?.by, session)
+      const fails = e.set?.verdict === 'fail' && isSession(writer, session)
       // So is the owner keeping a held done open: it is back with its writer.
       const reopened =
         e.author.kind === 'owner' &&
         !!st?.before?.proposed?.verify &&
         !st.after.proposed &&
         st.after.status === 'doing' &&
-        isSession(st.before.proposed.by, session)
+        isSession(writer, session)
       const level = fails || reopened ? LEVEL.answers : st ? entryLevel(e, st.before, st.after) : LEVEL.all
       const began = ws.filter(w => e.seq > w.since)
       const asked = began.filter(w => all || LEVEL[w.what] >= level)

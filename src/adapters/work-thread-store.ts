@@ -6,7 +6,7 @@
 // without a journal row, as a time entry's billing mark does not count as a change of it.
 import { randomUUID } from 'node:crypto'
 import { MAX_WORK_N } from '../core/team-wire.ts'
-import { foldShared } from '../core/work-share.ts'
+import { foldShared, keepMoved } from '../core/work-share.ts'
 import {
   afterN,
   applyEntry,
@@ -549,7 +549,8 @@ export const peerEntries = (db: Pick<BoardDb, 'db'>, thread: string): number =>
 export function refoldShared(tx: Tx, id: string, me: string): ThreadHead | null {
   const row = tx.db.query(`SELECT ${HEAD_COLUMNS} FROM threads WHERE id = ?`).get(id) as HeadRow | null
   if (!row) return null
-  const head = foldShared(headOf(row), entriesOf(tx, id), me)
+  const was = headOf(row)
+  const head = keepMoved(foldShared(was, entriesOf(tx, id), me), was)
   saveHead(tx, head, false)
   return head
 }
@@ -837,7 +838,13 @@ export function appendEntry(
   // folds it in; an entry that came late lands where it belongs.
   if (draft.n > MAX_ENTRY_N) throw new ThreadError('counter', 'the thread has no numbers left for entries')
   const shared = sharedOf(before) !== null && me !== undefined && !later
-  const head = shared ? foldShared(before, [...entriesOf(tx, id), draft], me) : applyEntry(before, draft)
+  const head = shared
+    ? keepMoved(
+        foldShared(before, [...entriesOf(tx, id), draft], me),
+        // An entry that gives the thread to a session names the one that holds it from now on.
+        draft.set?.assignee?.kind === 'session' ? { ...before, assignee: null } : before,
+      )
+    : applyEntry(before, draft)
   saveHead(tx, head, false)
   const seq = tx.journal({
     store: 'threads',
@@ -1024,6 +1031,50 @@ export function setCursor(tx: Tx, session: string, to: Cursor | null): void {
     .run(session, to.seq, to.at, to.asked, to.given)
 }
 
+/** One field of the heads that names `from` names `to` instead (`name` null: the name it has); how many rows changed. */
+function rekeyHeads(
+  tx: Tx,
+  col: 'created_by' | 'assignee' | 'proposed',
+  from: string,
+  to: string,
+  name: string | null,
+  openOnly = false,
+): number {
+  const party = col === 'proposed' ? '$.by' : '$'
+  return tx.db
+    .query(
+      `UPDATE threads SET ${col} = json_set(${col}, '${party}.key', ?2, '${party}.name', coalesce(?3, json_extract(${col}, '${party}.name')))
+       WHERE json_extract(${col}, '${party}.kind') = 'session' AND json_extract(${col}, '${party}.key') = ?1${openOnly ? " AND status NOT IN ('done', 'dropped')" : ''}`,
+    )
+    .run(from, to, name).changes
+}
+
+/** The sessions the open threads name: who made them, who holds them, who said a held done of them. */
+export function openThreadSessions(db: BoardDb): Set<string> {
+  const open = "FROM threads WHERE status NOT IN ('done', 'dropped')"
+  const rows = db.db
+    .query(
+      `SELECT json_extract(created_by, '$.key') AS key ${open}
+       UNION SELECT json_extract(assignee, '$.key') ${open}
+       UNION SELECT json_extract(proposed, '$.by.key') ${open}`,
+    )
+    .all() as { key: string | null }[]
+  return new Set(rows.flatMap(r => r.key ?? []))
+}
+
+/**
+ * The open threads of `from` go on with `to`, the session that follows on from it (#1358): the ones
+ * it created, holds, or said the held done of. Only the heads: each entry keeps the author it was
+ * written by, and a closed thread stays as it ended. How many heads' fields changed.
+ */
+export function followOpenThreads(tx: Tx, from: string, to: SessionParty): number {
+  if (!from || !to.key || from === to.key) return 0
+  let n = 0
+  for (const col of ['created_by', 'assignee', 'proposed'] as const)
+    n += rekeyHeads(tx, col, from, to.key, to.name || null, true)
+  return n
+}
+
 /**
  * A session known by another key from now on (#616: moved to another device, `<id>` to
  * `@<device>:<id>` and back): the threads it created or is assigned, its watches and its cursor
@@ -1033,18 +1084,7 @@ export function rekeySession(tx: Tx, from: string, to: string, name?: string): n
   if (!from || !to || from === to) return 0
   const nextName = typeof name === 'string' && name.trim() ? name.trim() : null
   let n = 0
-  for (const col of ['created_by', 'assignee'] as const)
-    n += nextName
-      ? tx.db
-          .query(
-            `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2, '$.name', ?3) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
-          )
-          .run(from, to, nextName).changes
-      : tx.db
-          .query(
-            `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
-          )
-          .run(from, to).changes
+  for (const col of ['created_by', 'assignee'] as const) n += rekeyHeads(tx, col, from, to, nextName)
   n += nextName
     ? tx.db
         .query('UPDATE OR IGNORE thread_watch SET session = ?2, name = ?3 WHERE session = ?1')
