@@ -567,8 +567,18 @@ A row in `thread_watch` says which session wants to hear about which threads:
   its way: waiting only delays the line, and waking is what that watch asked for.
 
 Two watches are set without asking: the session that creates a thread watches its status, and a
-thread's assignee watches for answers to its questions. A master that hands out ten threads
-therefore hears when each one closes and needs to do nothing for it.
+thread's assignee has a watch of its own (`answers`). A master that hands out ten threads
+therefore hears when each one closes and needs to do nothing for it. The assignee hears (#1314):
+
+- that the thread was handed to it, once: created with `--to`, or `set --assignee`. Its watch begins
+  at that entry, not after it. A path that briefs the session itself (`spawn-agent --thread`, a
+  Workdesk handoff) leaves the line out;
+- answers to its questions, and what the thread's creator and the owner write: words, files, links, a
+  status, a summary, an acceptance line. Not a new title, lane or parent, nor the board's own entries.
+
+What another session writes there it does not hear, nor does a session that made the thread it holds
+hear more than its creator does. A watch set with `board thread watch` on the thread takes the place
+of the assignee's own and hears what it asked for, and still that the thread was handed over.
 
 ### 6.3 A cursor, so nothing is told twice and nothing is lost
 
@@ -626,8 +636,11 @@ the session is awake.
 - A parent whose only news is that its last sub-thread closed gets no clause of its own when every
   one of its sub-threads is spelled out closed in the same line: one handed-out child that finished
   (3.7) is one clause, not two. `board thread changes` still shows the parent.
-- A clause is the key, the new status and the summary. With `what: all` and no status change it is
-  the key and the count of new entries.
+- A clause is the key, the new status and the summary. With no status change (`what: all`, a note to
+  the assignee) it is the key and the count of new entries.
+- A thread handed to the session says so after its key, with the title where there is no summary yet:
+  `atlas-13 (handed to you) doing: Map the 2019 price columns`. If another got it before the line went
+  out, it is `(handed to someone else)`.
 - The summary is included only when the entry's author is a session on this board or the owner.
   For an entry that came from a peer's board the clause is the key and the status, both of which
   the board validates, and never the peer's words. This is Team's rule for notices: a peer's text

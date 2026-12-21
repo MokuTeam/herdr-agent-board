@@ -238,7 +238,11 @@ export interface ThreadHead {
   verify?: VerifyHead
 }
 
-/** What a watch hears of: answers only (the assignee's own watch), status changes and answers, questions too, every entry. */
+/**
+ * What a watch hears of: answers only, status changes and answers, questions too, every entry. The
+ * assignee's own watch is `answers`, and hears what the creator and the owner write too (#1314,
+ * services/work-threads.ts heardSince).
+ */
 export const WATCH_WHATS = ['answers', 'status', 'asks', 'all'] as const
 export type WatchWhat = (typeof WATCH_WHATS)[number]
 /** The levels `board thread watch --what` takes; `answers` is the board's own. */
@@ -1055,25 +1059,31 @@ export interface DigestItem {
   kept?: boolean
   /** An owner post on the thread (#693): the owner's note, shown when no status summary says it. */
   ownerNote?: string
+  /** Among the entries heard the thread was handed to the session that hears it (#1314): who holds it now. */
+  handed?: 'you' | 'someone else'
 }
 
 function clause(d: DigestItem, detailMax: number): { text: string; detail: string } {
   const h = d.head
   const detail = (s: string): string => (d.local && s ? clip(s, Math.max(8, detailMax)) : '')
+  const key = d.handed ? `${h.key} (handed to ${d.handed})` : h.key
+  // What it is about, for who may see it for the first time; a shared thread's title may be a peer's words.
+  const about = d.handed && !sharingOf(h) ? h.title : ''
   if (d.status) {
-    if (h.proposed && h.status === 'owner') return { text: `${h.key} proposed done`, detail: detail(h.proposed.why) }
+    if (h.proposed && h.status === 'owner') return { text: `${key} proposed done`, detail: detail(h.proposed.why) }
     if (h.status === 'done' && d.verified) return { text: `${h.key} done (verified)`, detail: detail(h.summary) }
     if (d.closed && h.status !== 'done' && h.status !== 'dropped')
-      return { text: `${h.key}: ${closedText(d.closed)}`, detail: '' }
+      return { text: `${key}: ${closedText(d.closed)}`, detail: '' }
     const word = STATUS_WORD[h.status]
-    const said = d.ownerNote || (h.status === 'waiting' || h.status === 'owner' ? h.waitingOn : h.summary) || ''
-    return { text: `${h.key} ${word}`, detail: detail(said) }
+    const said = d.ownerNote || (h.status === 'waiting' || h.status === 'owner' ? h.waitingOn : h.summary) || about
+    return { text: `${key} ${word}`, detail: detail(said) }
   }
   if (d.failed !== undefined)
     return { text: `${h.key} verification failed`, detail: detail(`${d.failed}. Reasons: board thread show ${h.key}`) }
   if (d.kept) return { text: `${h.key} kept open by the owner: your done is back with you`, detail: '' }
-  if (d.ask !== undefined) return { text: `${h.key} asks the owner`, detail: detail(d.ask) }
-  if (d.ownerNote !== undefined) return { text: `${h.key} (owner)`, detail: detail(d.ownerNote) }
+  if (d.ask !== undefined) return { text: `${key} asks the owner`, detail: detail(d.ask) }
+  if (d.ownerNote !== undefined) return { text: `${key} (owner)`, detail: detail(d.ownerNote) }
+  if (d.handed) return { text: key, detail: detail(about) }
   return { text: `${h.key} +${d.entries}`, detail: '' }
 }
 
@@ -1085,7 +1095,7 @@ function clause(d: DigestItem, detailMax: number): { text: string; detail: strin
  */
 export function digestLine(items: readonly DigestItem[]): string {
   const told = (d: DigestItem): boolean =>
-    d.ask !== undefined || d.failed !== undefined || !!d.kept || d.ownerNote !== undefined
+    d.ask !== undefined || d.failed !== undefined || !!d.kept || d.ownerNote !== undefined || !!d.handed
   const ordered = [...items.filter(d => d.status), ...items.filter(d => !d.status && told(d))].concat(
     items.filter(d => !d.status && !told(d)),
   )

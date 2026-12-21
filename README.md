@@ -3128,10 +3128,12 @@ file into threads on each refresh, marked as pi's, and refuses an edit of them o
 changes in pi; you can still close one). Once that day is over they are ordinary threads. Without
 MokuPilot, or with `"mokupilot": false`, nothing of it is read.
 
-The session that creates a thread hears of its status changes; a session hears no line about its own
-change, and several changes before a line goes out are one line. A sleeping session is not woken for
-a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A MokuPilot day
-session gets it through its inbox. Its watches follow the day (#403): when the day goes on in a new
+The session that creates a thread hears of its status changes. The session a thread is given to
+(`new --to`, `set --assignee`) hears that once, `atlas-13 (handed to you) doing: <title>`, and from
+then on what the creator and you write in it: notes, files, a status (#1314). A session hears no line
+about its own change, and several changes before a line goes out are one line. A sleeping session is
+not woken for a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A
+MokuPilot day session gets it through its inbox. Its watches follow the day (#403): when the day goes on in a new
 conversation (MokuPilot rotated a long one, or a new day started after a day MokuPilot ran as its
 agent), the web board moves the earlier conversation's watches to the new one, with a line still
 pending for it, so the new one hears the same threads without watching them again. The owner watch

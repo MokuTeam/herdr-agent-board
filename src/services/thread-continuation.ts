@@ -103,6 +103,9 @@ export function continuationPrompt(entry: ScheduleEntry): string {
 export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationTurn): boolean =>
   !!turn && sameRun(entry, turn)
 
+/** A thread watch's pending line: news, not something the session waits for (#1314). One with the owner's post still counts. */
+export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'threads' && !entry.ownerPosts
+
 function allowed(head: ThreadHead | null, sid: string, agent: ContinuationAgent): head is ThreadHead {
   return (
     !!head &&
@@ -225,7 +228,9 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
     head.state?.text !== run.checkpoint ||
     card?.wait ||
     card?.ask ||
-    entries.some(e => e.key === key && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev))
+    entries.some(
+      e => e.key === key && !isThreadNews(e) && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
+    )
   )
     return null
   const later = db.db

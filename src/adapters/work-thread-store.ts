@@ -932,14 +932,15 @@ export function watchesFor(db: BoardDb, head: ThreadHead): Watch[] {
  * the creator's, the assignee's) only adds to what the session already has, never narrows it.
  * A watch hears only what is written after it began (`since`, the threads revision then), also when
  * the session watched other things before; changing a watch keeps when it began. A session's first
- * watch starts its cursor there too.
+ * watch starts its cursor there too. `from`: a new watch begins there instead, before the entry
+ * that hands the thread to the session, so that entry is its first news (#1314).
  */
-export function putWatch(tx: Tx, w: Omit<Watch, 'since'>, at: number, auto = false): Watch {
+export function putWatch(tx: Tx, w: Omit<Watch, 'since'>, at: number, auto = false, from?: number): Watch {
   const had = tx.db
     .query(`SELECT ${WATCH_COLUMNS} FROM thread_watch WHERE session = ? AND target = ?`)
     .get(w.session, w.target) as WatchRow | null
   const old = had ? watchOf(had) : null
-  const rev = (tx.db.query('SELECT max(seq) AS s FROM thread_entries').get() as { s: number | null }).s ?? 0
+  const rev = from ?? (tx.db.query('SELECT max(seq) AS s FROM thread_entries').get() as { s: number | null }).s ?? 0
   const next: Watch =
     auto && old
       ? { ...old, what: wider(old.what, w.what), name: w.name || old.name }

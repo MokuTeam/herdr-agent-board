@@ -103,8 +103,8 @@ export function threadsWaiting(threads: readonly { head: ThreadHead; ask: string
 /**
  * Whether the session hears of the thread waiting on the owner already: it put it there, it created
  * it (a creator hears of its status changes), or another of its watches covers it and hears status
- * changes. An assignee's own watch hears answers only, so a thread someone else set to the owner
- * is still told to it.
+ * changes. An assignee's own watch hears of another's status changes only from the creator and the
+ * owner (#1314), so a thread someone else set to the owner is still told to it.
  */
 function heardElsewhere(w: Waiting & { thread: ThreadHead }, session: string, watches: readonly Watch[]): boolean {
   const h = w.thread

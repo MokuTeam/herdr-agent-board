@@ -90,6 +90,7 @@ import {
   type Party,
   type SessionParty,
   SUMMARY_MAX,
+  sameParty,
   sharedOf,
   statusChanged,
   TEXT_MAX,
@@ -373,6 +374,8 @@ interface NewThreadInput {
   laneDefault?: boolean
   /** Sessions to notify directly on creation (#1192). */
   notify?: readonly NotifyTarget[]
+  /** The caller tells the assignee of the thread itself: no line says it was handed over (#1314). */
+  briefed?: boolean
 }
 
 /** `board thread new`: a thread in its lane, `next` unless given to someone or started. */
@@ -448,11 +451,11 @@ export function newThreadIn(
       type: 'note',
       set: { accept: line },
     }).head
-  // The creator hears how it goes; the assignee hears the owner's answers to its questions.
+  // The creator hears how it goes; the assignee hears it is its work now, then what the creator and the owner write.
   const own = sessionWatch(ctx.actor, made.head.id, 'status')
   if (own) putWatch(tx, own, ctx.now, true)
   const theirs = input.to && sessionWatch(input.to, made.head.id, 'answers')
-  if (theirs) putWatch(tx, theirs, ctx.now, true)
+  if (theirs) putWatch(tx, theirs, ctx.now, true, input.briefed ? undefined : made.entry.seq - 1)
   return made
 }
 
@@ -477,6 +480,8 @@ export interface PostInput {
   accept?: readonly string[]
   /** Owner post written directly by the owner (CLI `post` or `/api/threads/:id` `post`) opts into direct wake/delivery (#693). */
   directOwner?: boolean
+  /** The caller tells the new assignee of the thread itself: no line says it was handed over (#1314). */
+  briefed?: boolean
   /** Suppresses direct wake/delivery on internal owner transitions (#693). */
   noDirect?: boolean
   /** Sessions to notify directly when this entry is written (#1192). */
@@ -706,9 +711,9 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
       // A held done (#492): its writer hears the verdict that sends it back.
       const held = set.hold && sessionWatch(ctx.actor, head.id, 'answers')
       if (held) putWatch(tx, held, ctx.now, true)
-      // A new assignee hears the owner's answers to its questions.
+      // A new assignee hears it is its work now, then what the creator and the owner write.
       const theirs = set.assignee && sessionWatch(set.assignee, head.id, 'answers')
-      if (theirs) putWatch(tx, theirs, ctx.now, true)
+      if (theirs) putWatch(tx, theirs, ctx.now, true, input.briefed ? undefined : r.entry.seq - 1)
       // The last open sub-thread closed: the parent says so.
       const parentId = r.head.parent
       if (parentId && isOpen(r.before.status) && !isOpen(r.head.status)) {
@@ -818,6 +823,7 @@ export function setFields(
     continuationAgent?: string | null
     /** The new assignee's lane (#903): moves the thread there when its lane was only the creator's default. */
     assigneeLane?: string | null
+    briefed?: boolean
   },
 ): Written {
   const set: EntrySet = {}
@@ -857,7 +863,7 @@ export function setFields(
   }
   if (!Object.keys(set).length) throw new ThreadError('empty', `nothing to set: ${settable(ctx, head)}`)
   const same = set.ref && isOpen(head.status) ? sameRefOpen(ctx, set.ref, set.lane ?? head.lane, head.id) : undefined
-  const w = postEntry(ctx, head, { set })
+  const w = postEntry(ctx, head, { set, ...(input.briefed && { briefed: true }) })
   return same ? { ...w, sameRef: same } : w
 }
 
@@ -981,6 +987,20 @@ function entryLevel(e: ThreadEntry, before: ThreadHead | null, after: ThreadHead
   return LEVEL.all
 }
 
+/** The fields that say something of the work; a title, a lane, a parent or a switch is housekeeping. */
+const WORK_FIELDS = ['status', 'summary', 'waitingOn', 'state', 'accept'] as const
+
+/**
+ * What the assignee's own watch hears besides answers (#1314): what the thread's creator or the owner
+ * wrote in it: words, files, links, a status. Not the board's own entries, nor a done held for a
+ * verifier, which is no news yet.
+ */
+const fromGiver = (e: ThreadEntry, h: ThreadHead): boolean =>
+  e.type !== 'system' &&
+  !e.set?.hold &&
+  (e.author.kind === 'owner' || sameParty(e.author, h.createdBy)) &&
+  !!(e.text || e.files?.length || e.links?.length || WORK_FIELDS.some(k => e.set?.[k] !== undefined))
+
 /** Whether `w` covers the thread `h` for the session `session`. */
 function covers(w: Watch, h: ThreadHead, session: string): boolean {
   if (w.target === h.id) return true
@@ -1025,8 +1045,9 @@ interface Heard {
 /**
  * What `session` hears of the entries written after `since` and up to `until`: every thread one of
  * its watches covers, with the entries that watch is wide enough for and that came after the watch
- * began, never the session's own; plus any direct owner post on a thread it holds (assignee, or
- * creator when unassigned) (#693). `all`: every such entry, whatever the watch's width (`board thread changes`).
+ * began, never the session's own; on a thread another handed to it, also that it was, and what the
+ * creator and the owner write there (#1314); plus any direct owner post on a thread it holds
+ * (assignee, or creator when unassigned) (#693). `all`: every such entry, whatever the watch's width (`board thread changes`).
  */
 export function heardSince(
   db: BoardDb,
@@ -1074,14 +1095,20 @@ export function heardSince(
     let verified = false
     let closed: number | undefined
     let ownerNote: string | undefined
+    let handed = false
     let local = saidBy === null || isLocal(saidBy)
+    // A session that made the thread and holds it hears as its creator does.
+    const made = isSession(head.createdBy, session)
+    const holds = !made && isSession(head.assignee, session)
+    const notified = (e: ThreadEntry): boolean =>
+      !!e.notified?.some(p => p.key === session || (resolvedSession !== undefined && p.key === resolvedSession))
+    // The entries of one write share its time: a direct notice (#1192) of the first said them all.
+    const noticed = new Set(list.filter(notified).map(e => e.at))
     for (const e of list) {
-      if (
-        !all &&
-        e.notified?.some(p => p.key === session || (resolvedSession !== undefined && p.key === resolvedSession))
-      )
-        continue
+      if (!all && notified(e)) continue
       const st = states.get(e.id)
+      const given = !made && isSession(e.set?.assignee, session) && !isSession(st?.before?.assignee, session)
+      const toHolder = holds && !noticed.has(e.at) && fromGiver(e, head)
       // A failed verification (#492) is the held done's writer's to hear, as an answer is.
       const fails = e.set?.verdict === 'fail' && isSession(st?.before?.proposed?.by, session)
       // So is the owner keeping a held done open: it is back with its writer.
@@ -1092,12 +1119,17 @@ export function heardSince(
         st.after.status === 'doing' &&
         isSession(st.before.proposed.by, session)
       const level = fails || reopened ? LEVEL.answers : st ? entryLevel(e, st.before, st.after) : LEVEL.all
-      const by = ws.filter(w => e.seq > w.since && (all || LEVEL[w.what] >= level))
+      const by = ws.filter(
+        w =>
+          e.seq > w.since &&
+          (all || LEVEL[w.what] >= level || (given && w.target === head.id) || (toHolder && w.what === 'answers')),
+      )
       const forOwner = ownerTarget?.key === session && isDirect(e)
       if (!by.length && !forOwner) continue
       for (const w of by) matched.add(w)
       heard.push(e)
       if (level <= LEVEL.status && !fails && !reopened) status = true
+      if (given) handed = true
       if (e.type === 'ask') ask = e.text
       if (fails) failed = e.text
       if (reopened) kept = true
@@ -1130,6 +1162,7 @@ export function heardSince(
       ...(verified && { verified }),
       ...(closed && { closed }),
       ...(ownerNote !== undefined && { ownerNote: cleanText(ownerNote, MAX_TEXT) }),
+      ...(handed && isOpen(head.status) && { handed: holds ? ('you' as const) : ('someone else' as const) }),
       entries: heard.length,
       local,
     })
