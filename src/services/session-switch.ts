@@ -11,7 +11,6 @@
 // source's wake line, and never reads or renders a conversation.
 import { randomUUID } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   type AgyWriteResult,
@@ -73,7 +72,7 @@ import { AGY_AGENT } from '../core/agy.ts'
 import { agyGate } from '../core/agy-conversation.ts'
 import { STEP_STATUS } from '../core/agy-steps.ts'
 import { chainOf, mapSessionEntry } from '../core/card-chain.ts'
-import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../core/dialogs/trust.ts'
+import { keyTowardYes, trustFor } from '../core/dialogs/trust.ts'
 import { t } from '../core/lang.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { LEN } from '../core/node-items.ts'
@@ -906,7 +905,6 @@ function writeTarget(
  */
 async function targetUp(p: SwitchPorts, pane: string, target: MoveSide, trust: boolean, cwd: string): Promise<boolean> {
   const deadline = p.now() + switchReadyMs()
-  const dialogOf = target.agent === AGY_AGENT ? agyTrustDialog : trustDialog
   while (p.now() < deadline) {
     const left = Math.max(1, deadline - p.now())
     const got =
@@ -917,7 +915,7 @@ async function targetUp(p: SwitchPorts, pane: string, target: MoveSide, trust: b
     if (got === 'ready') {
       const now = await p.io.pane(pane).catch(() => null)
       if (now?.agent === target.agent && sameId(now.agent_session?.value, target.session)) return true
-    } else if (trust) await answerTrust(p.io, pane, dialogOf, cwd)
+    } else if (trust) await answerTrust(p.io, pane, target.agent, cwd)
     await pause(POLL_MS)
   }
   return false
@@ -927,15 +925,10 @@ async function targetUp(p: SwitchPorts, pane: string, target: MoveSide, trust: b
  * Moves the cursor of the trust dialog of `cwd` to Yes and presses Enter (as a spawn answers one,
  * services/launch/spawn-agent.ts); false when there is none to answer, or it names another folder.
  */
-async function answerTrust(
-  io: WakeHerdr,
-  pane: string,
-  dialogOf: (screen: unknown) => TrustDialog | null,
-  cwd: string,
-): Promise<boolean> {
+async function answerTrust(io: WakeHerdr, pane: string, agent: string, cwd: string): Promise<boolean> {
   for (let i = 0; i < 4; i++) {
-    const d = dialogOf(await io.screen(pane).catch(() => ''))
-    const key = keyTowardYes(d && sameFolder(d.folder, cwd, homedir()) ? d : null)
+    const screen = await io.screen(pane).catch(() => '')
+    const key = keyTowardYes(trustFor(screen, agent, cwd))
     if (key === null) return false
     if (key === '') {
       await io.sendKeys(pane, 'enter')

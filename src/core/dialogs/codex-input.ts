@@ -65,7 +65,8 @@ export function startupDialogTitle(ansiScreen: unknown, agent: 'claude' | 'codex
   const plain = stripAnsi(String(ansiScreen ?? ''))
   if (agent === 'claude') {
     if (/\bCode Mode\b/i.test(plain)) return 'Claude Code Mode dialog'
-    if (/trust this folder|Yes, I trust this folder/i.test(plain)) return 'Claude folder trust dialog'
+    if (/trust this repository\b/i.test(plain)) return 'Claude repository trust dialog'
+    if (/trust this folder/i.test(plain)) return 'Claude folder trust dialog'
     if (/Resuming the full session uses a lot/i.test(plain)) return 'Claude resume session dialog'
     return 'Claude startup dialog'
   }
