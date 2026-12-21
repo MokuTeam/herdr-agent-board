@@ -29,6 +29,7 @@ for (const status of ['done', 'idle', 'working']) {
 for (const [name, text] of [
   ['question form', screen('question-single')],
   ['permission', screen('permission-bash')],
+  ['Switch model? with Yes selected', screen('switch-model')],
   ['unknown screen', 'Unrecognized interactive screen\nPress Enter to continue'],
   ['empty capture', ''],
   ['truncated input', `${rule}\n❯ `],
@@ -157,6 +158,7 @@ for (const [name, it, agentReply, text] of [
   ['pi menu', piItem, piAgent(), screen('pi-select')],
   ['pi screen half drawn', piItem, piAgent(), screen('pi-select').split('\n').slice(0, 60).join('\n')],
   ['Claude permission', item, agent('blocked'), screen('permission-bash')],
+  ['Claude Switch model?', item, agent('blocked'), screen('switch-model')],
   ['Claude unknown screen', item, agent('blocked'), 'Unrecognized interactive screen\nPress Enter to continue'],
   [
     'custom agent',

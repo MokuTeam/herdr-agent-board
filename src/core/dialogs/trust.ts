@@ -1,21 +1,22 @@
-// Claude Code's folder-trust dialog, read off a pane's screen. A launch in a folder Claude has
-// not seen stops there ("Accessing workspace: <folder>", "❯ No, exit", "Yes, I trust this
-// folder"); the board shows it on the launch's card and, when asked, moves the cursor to "Yes"
-// and confirms. Nothing is assumed: the folder and where the cursor is come from the screen.
+// Claude Code asks to trust a folder or its repository. Both the path and the cursor position
+// come from the screen, including on older nodes that still show "Accessing workspace:".
 import { homedir } from 'node:os'
+import { underFolder } from '../own-files.ts'
 import { stripAnsi } from './input-box.ts'
 
 export type TrustAnswer = 'yes' | 'no'
 export interface TrustDialog {
   folder: string
+  scope?: 'folder' | 'repository'
   options: TrustAnswer[]
   selected: TrustAnswer | null
 }
 
 const OPTION = /^\s*(❯\s*)?(?:\d+\.\s*)?(.*\S)\s*$/
+const TRUST_HEAD = /^\s*(?:Accessing workspace:|Trust this (folder|repository)\?)$/i
 
 /**
- * The trust dialog at the bottom of `screen` (plain or ANSI): { folder, options, selected }, or
+ * The trust dialog at the bottom of `screen` (plain or ANSI), including its scope on 2.1.354, or
  * null when the screen does not end in one. options: ['no', 'yes'] in their order on screen;
  * selected: which one the ❯ is on, or null. The folder is the one the dialog names, its lines
  * (Claude wraps a long path) joined.
@@ -24,15 +25,17 @@ export function trustDialog(screen: unknown): TrustDialog | null {
   const lines = stripAnsi(String(screen ?? ''))
     .split(/\r?\n/)
     .map(l => l.replace(/\s+$/, ''))
-  const head = lines.findLastIndex(l => /^\s*Accessing workspace:\s*$/i.test(l))
+  const head = lines.findLastIndex(l => TRUST_HEAD.test(l))
   if (head < 0) return null
+  const scope = TRUST_HEAD.exec(lines[head] ?? '')?.[1]?.toLowerCase()
   const rest = lines.slice(head + 1)
-  const ask = rest.findIndex(l => /quick safety check|do you trust|trust the files/i.test(l))
+  const question = scope ? /^\s*Files here can run code\b/i : /quick safety check|do you trust|trust the files/i
+  const ask = rest.findIndex(l => question.test(l))
   if (ask <= 0) return null
-  const folder = rest
-    .slice(0, ask)
-    .map(l => l.trim())
-    .join('')
+  const path = rest.slice(0, ask).filter(l => l.trim())
+  if (scope && path.some(l => !/^\s*│/.test(l))) return null
+  const folder = path.map(l => (scope ? l.replace(/^\s*│ ?/, '') : l.trim())).join('')
+  if (!folder) return null
   const options: TrustAnswer[] = []
   let selected: TrustAnswer | null = null
   let last = -1
@@ -46,6 +49,7 @@ export function trustDialog(screen: unknown): TrustDialog | null {
         ? 'no'
         : null
     if (!which) return
+    if (scope && which === 'yes' && text.toLowerCase() !== `yes, i trust this ${scope}`) return
     options.push(which)
     last = ask + 1 + i
     if (m[1]) selected = which
@@ -54,6 +58,7 @@ export function trustDialog(screen: unknown): TrustDialog | null {
   // Only the dialog Claude shows now: under its options nothing but its own footer.
   const below = rest.slice(last + 1).filter(l => l.trim())
   if (below.length > 2 || below.some(l => !/enter to confirm|esc to cancel|to select/i.test(l))) return null
+  if (scope === 'folder' || scope === 'repository') return { folder, scope, options, selected }
   return { folder, options, selected }
 }
 
@@ -119,6 +124,18 @@ export function sameFolder(onScreen: unknown, cwd: unknown, home: string): boole
       .replace(/\/$/, '')
       .toLowerCase()
   return !!onScreen && norm(onScreen) === norm(cwd)
+}
+
+/** Only an explicit repository question can cover a start in a subfolder. */
+export function trustFor(screen: unknown, agent: string, cwd: string, home = homedir()): TrustDialog | null {
+  const dialog = agent === 'agy' ? agyTrustDialog(screen) : trustDialog(screen)
+  if (!dialog) return null
+  if (!dialog.scope) return sameFolder(dialog.folder, cwd, home) ? dialog : null
+  if (agent !== 'claude') return null
+  const folder = dialog.folder.replace(/^~(?=$|[\\/])/, () => home)
+  const platform = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(cwd) ? 'win32' : process.platform
+  if (!underFolder(cwd, folder, platform)) return null
+  return dialog.scope === 'repository' || underFolder(folder, cwd, platform) ? dialog : null
 }
 
 /** The key that moves the cursor one step toward "Yes", '' when it is there, null when unknown. */

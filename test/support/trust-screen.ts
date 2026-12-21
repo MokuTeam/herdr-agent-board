@@ -22,6 +22,25 @@ export function trustScreen(folder: string, { selected = 'no', width = 48, ansi 
   ].join('\r\n')
 }
 
+// Claude Code 2.1.354 (#1352). Each wrapped line has its own bar.
+export function claudeTrustScreen(
+  scope: 'folder' | 'repository',
+  path = '/home/user/projects/a-rather-long-folder-name-that-wraps/\nrepo',
+  selected: 'no' | 'yes' = 'no',
+): string {
+  return `──────────────────────────────────────────────────────────
+ Trust this ${scope}?
+
+ │ ${path.replaceAll('\n', '\n │ ')}
+
+ Files here can run code without asking. Learn more
+
+ ${selected === 'no' ? '❯' : ' '} No, exit
+ ${selected === 'yes' ? '❯' : ' '} Yes, I trust this ${scope}
+
+ enter to confirm · esc to cancel`
+}
+
 // Claude Code's "Allow external CLAUDE.md file imports?" dialog as herdr reads it from a pane.
 export type ImportsOptions = { files?: string[]; selected?: 'no' | 'yes' | null }
 

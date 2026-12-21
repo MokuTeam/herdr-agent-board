@@ -12,7 +12,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { readCard, writeCard } from '../../adapters/cards.ts'
 import { SLOW, statOf, within } from '../../adapters/folders.ts'
@@ -38,7 +37,7 @@ import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { compactWindowTokens } from '../../core/compact.ts'
 import { codexChoiceDialog, startupDialogTitle } from '../../core/dialogs/codex-input.ts'
-import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../../core/dialogs/trust.ts'
+import { keyTowardYes, type TrustDialog, trustFor } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { launcherError } from '../../core/launch/launcher-command.ts'
@@ -755,7 +754,7 @@ export function launchRunner({
   // -------------------------------------------------------------- the folder-trust dialog
 
   /**
-   * The trust dialog the launch's pane ends in, for the launch's own folder; else null. `tries`:
+   * The trust dialog for the launch's folder or its repository, else null. `tries`:
    * right after herdr calls the agent blocked, the dialog may still be drawing.
    */
   async function trustShown(l: Launch, tries = 1): Promise<TrustDialog | null> {
@@ -763,8 +762,8 @@ export function launchRunner({
     for (let i = 0; i < tries; i++) {
       if (i) await pause(700)
       const screen = await herdrText(['pane', 'read', l.pane, '--source', 'visible'], 5000).catch(() => '')
-      const d = l.agent === AGY_AGENT ? agyTrustDialog(screen) : trustDialog(screen)
-      if (d && sameFolder(d.folder, l.cwd, homedir())) return d
+      const d = trustFor(screen, l.agent, l.cwd)
+      if (d) return d
     }
     return null
   }

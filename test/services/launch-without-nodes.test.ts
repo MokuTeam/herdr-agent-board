@@ -7,8 +7,8 @@ import * as childProcess from 'node:child_process'
 import { mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { createStartGate, type StartGate, type StartTake } from '../../src/adapters/start-gate.ts'
-import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
-import { trustScreen } from '../support/trust-screen.ts'
+import { enterSandbox, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { claudeTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const HERDR = {
@@ -218,7 +218,91 @@ test('#1207: a start waits its turn at the start gate, its card saying why; refu
   if (busy.ok) busy.release()
 }, 40_000)
 
-test('#1287: failed launch log names the step and state it failed in; launch without trust stops at trust without sending keys', async () => {
+const sentKeys = (box: Sandbox) =>
+  box
+    .calls()
+    .filter(c => c[1] === 'send-keys')
+    .map(c => c[3])
+
+test('spawn-agent checks repository trust again after moving the cursor (#1352)', async () => {
+  const box = await sandbox()
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
+  const { spawnAgent } = await import('../../src/services/launch/spawn-agent.ts')
+  const { parseArgs } = await import('../../src/core/launch/spawn-args.ts')
+  const repo = join(box.dir, 'repo')
+  const cwd = join(repo, 'src')
+  mkdirSync(cwd, { recursive: true })
+  const args = parseArgs(['--name', 'Gamma job', '--cwd', cwd, '--workspace', 'wA', '--trust'])
+  assert.ok(!('help' in args))
+  const blocked = { result: { pane: { ...READY.result.pane, agent_status: 'blocked' } } }
+  const dialog = (path: string, selected: 'no' | 'yes') => ({ text: claudeTrustScreen('repository', path, selected) })
+  box.state({
+    ...HERDR,
+    'pane get': { seq: [blocked, blocked, blocked, READY] },
+    'pane read': {
+      seq: [dialog(repo, 'no'), dialog(join(box.dir, 'other'), 'yes'), dialog(repo, 'yes'), HERDR['pane read']],
+    },
+    'agent read': { text: '──────────\n❯ \n──────────' },
+    'pane send-keys': { result: null },
+  })
+  await assert.rejects(spawnAgent({ ...args, trust: false }), /waits for a dialog/)
+  assert.deepEqual(sentKeys(box), [])
+  await assert.rejects(spawnAgent(args), /waits for a dialog/)
+  assert.deepEqual(sentKeys(box), ['down'])
+  await spawnAgent(args)
+  assert.deepEqual(sentKeys(box), ['down', 'enter'])
+})
+
+test('a launch with trust answers the repository above its start folder (#1352)', async () => {
+  const { box, createLaunches, deps } = await dialogLaunch()
+  const repo = join(box.dir, 'repo')
+  const cwd = join(repo, 'src')
+  mkdirSync(cwd, { recursive: true })
+  const dialog = (selected: 'no' | 'yes') => ({ text: claudeTrustScreen('repository', repo, selected) })
+  box.state({
+    ...HERDR,
+    'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked' },
+    'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle' } } },
+    'agent read': { text: '──────────\n❯ \n──────────' },
+    'pane read': { seq: [dialog('no'), dialog('no'), dialog('yes'), HERDR['pane read']] },
+    'pane send-keys': { result: null },
+  })
+  const launches = createLaunches({ deps })
+  const r = await launches.start({ name: 'Gamma job', cwd, workspace: { id: 'wA' } }, [], { trust: true })
+  assert.ok(r.ok, JSON.stringify(r))
+  await until(() => ['done', 'failed'].includes(launches.list()[0]?.state ?? ''), 10_000)
+  assert.equal(launches.list()[0]?.state, 'done', launches.list()[0]?.error ?? '')
+  assert.deepEqual(sentKeys(box), ['down', 'enter'])
+})
+
+for (const [dir, trust, state] of [
+  ['repo', false, 'trust'],
+  ['repo-two', true, 'waiting'],
+] as const) {
+  test(`a launch in ${dir}/src with trust=${trust} leaves the repo dialog to the owner (#1352)`, async () => {
+    const { box, createLaunches, deps } = await dialogLaunch()
+    const cwd = join(box.dir, dir, 'src')
+    mkdirSync(cwd, { recursive: true })
+    box.state({
+      ...HERDR,
+      'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked' },
+      'agent get': { result: { agent: { agent: 'claude', agent_status: 'blocked' } } },
+      'pane read': { text: claudeTrustScreen('repository', join(box.dir, 'repo')) },
+    })
+    const launches = createLaunches({ deps })
+    const r = await launches.start({ name: 'Gamma job', cwd, workspace: { id: 'wA' } }, [], { trust })
+    assert.ok(r.ok, JSON.stringify(r))
+    try {
+      await until(() => launches.state(r.id)?.state === state && box.calls().some(c => c[1] === 'get'))
+    } finally {
+      assert.ok(launches.dismiss(r.id).ok)
+      await until(() => launches.state(r.id) === null)
+    }
+    assert.deepEqual(sentKeys(box), [])
+  })
+}
+
+async function dialogLaunch() {
   const box = await sandbox()
   enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
   const home = box.env.HOME ?? ''
@@ -237,6 +321,11 @@ test('#1287: failed launch log names the step and state it failed in; launch wit
   const deps = { cfg, profiles: () => profiles, log: (line: string) => logged.push(line) } as unknown as Parameters<
     typeof createLaunches
   >[0]['deps']
+  return { box, createLaunches, deps, logged }
+}
+
+test('#1287: failed launch log names the step and state it failed in; launch without trust stops at trust without sending keys', async () => {
+  const { box, createLaunches, deps, logged } = await dialogLaunch()
   const body = (name: string) => {
     const dir = join(box.dir, name)
     mkdirSync(dir, { recursive: true })

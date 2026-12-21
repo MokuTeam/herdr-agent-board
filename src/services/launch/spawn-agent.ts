@@ -63,15 +63,7 @@ import { laneFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
 import { codexChoiceDialog } from '../../core/dialogs/codex-input.ts'
-import {
-  agyTrustDialog,
-  importsDialog,
-  keyTowardYes,
-  ownImports,
-  sameFolder,
-  type TrustDialog,
-  trustDialog,
-} from '../../core/dialogs/trust.ts'
+import { importsDialog, keyTowardYes, ownImports, trustFor } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { modelArgs } from '../../core/launch/model.ts'
@@ -128,7 +120,7 @@ const stringAt = (value: unknown, key: string): string | null =>
   isRecord(value) && typeof value[key] === 'string' ? value[key] : null
 
 /**
- * --trust: Yes on the startup dialog the agent stops at — Claude's folder-trust dialog for `cwd`
+ * --trust: Yes on Claude's trust dialog for `cwd` or its repository,
  * or external imports dialog for the user's own files, or Antigravity's folder-trust dialog for
  * `cwd` (#648). The cursor moves one key at a time as the screen shows it. True when Enter went on
  * Yes; false leaves the dialog to the user.
@@ -142,16 +134,9 @@ async function answerStartup(
 ): Promise<boolean> {
   for (let i = 0; i < 4; i++) {
     const shown = await screen(pane)
-    let d: Pick<TrustDialog, 'options' | 'selected'> | null = null
-    if (kind === AGY_AGENT) {
-      const trust = agyTrustDialog(shown)
-      d = trust && sameFolder(trust.folder, cwd, home) ? trust : null
-    } else {
-      const trust = trustDialog(shown)
-      const imports = importsDialog(shown)
-      d = trust && sameFolder(trust.folder, cwd, home) ? trust : ownImports(imports, claudeDirs, home) ? imports : null
-    }
-    const key = keyTowardYes(d)
+    const trust = trustFor(shown, kind, cwd, home)
+    const imports = kind === AGY_AGENT ? null : importsDialog(shown)
+    const key = keyTowardYes(trust ?? (ownImports(imports, claudeDirs, home) ? imports : null))
     if (key === null) return false
     if (key === '') {
       await herdr(['pane', 'send-keys', pane, 'enter'])

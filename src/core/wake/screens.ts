@@ -7,9 +7,9 @@ export function isExitTasksDialog(plain: string): boolean {
   return /will stop when you exit/.test(plain)
 }
 
-/** Claude asks whether to trust a folder that has no trust recorded (or an explicit "no"). */
+/** Claude asks whether to trust the folder or its repository. */
 export function isTrustDialog(plain: string): boolean {
-  return /Yes, I trust this folder/.test(plain)
+  return /Yes, I trust this (?:folder|repository)\b/.test(plain)
 }
 
 /** A launcher that starts Claude with development channels gets a confirmation dialog first. */
