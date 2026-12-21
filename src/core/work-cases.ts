@@ -65,7 +65,7 @@ export function pinTargetKind(target: string): 'url' | 'path' | 'thread' | null 
   if (/^https?:\/\//i.test(target)) {
     try {
       const u = new URL(target)
-      return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname ? 'url' : null
+      return u.hostname ? 'url' : null
     } catch {
       return null
     }
