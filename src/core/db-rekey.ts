@@ -189,6 +189,7 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       seq: 'none',
       at: 'none',
       asked: 'none',
+      given: 'none',
     },
   },
   workdesk_dialog_bindings: {

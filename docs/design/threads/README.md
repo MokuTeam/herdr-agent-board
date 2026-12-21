@@ -337,7 +337,7 @@ One new migration (version 5, appended to `MIGRATIONS`) adds:
 | `thread_entries` | the fields of 3.3 (`set` in a column named `fields`); `seq`, the journal row it was written with; `closed` on the board's entry for a parent whose last sub-thread closed; index on `(thread, n)` and on `seq`; `out` for a shared entry's state: `queued`, `sent`, `held`, `refused` | The feed. |
 | `thread_seq` | `lane`, `n` | The per-lane counter for keys. |
 | `thread_watch` | `session`, `target`, `what`, `idle`, `wake`, `since` (the threads revision when it began), and the session's `name` for its schedule entry | Subscriptions (6.2). |
-| `thread_cursor` | `session`, `seq`, `at`, `asked` | What a session has been told and has read (6.3). |
+| `thread_cursor` | `session`, `seq`, `at`, `asked`, `given` (a later step, #1314) | What a session has been told and has read (6.3). |
 
 Every entry also writes a row in the existing `journal` table, as time and calendar do (store
 `threads`, op `new` or `post`, the head before and after). Watches and cursors are bookkeeping of who
@@ -587,12 +587,20 @@ session, the board computes its digest from the cursor to now: every watched thr
 between, one clause each, never the session's own changes. Ten changes while the session was busy
 are one line, and a session that was asleep for a day gets one line when it wakes.
 
-The cursor holds two marks. `seq` is the last change an event was queued for: the next event starts
+The cursor holds three marks. `seq` is the last change an event was queued for: the next event starts
 after it, so nothing is told twice. `asked` is the last change `board thread changes` showed:
 `changes` prints everything after it, so the "More: board thread changes" at the end of a line shows
-the detail of what that line said. `changes` moves both marks and takes back a pending event, which
-would say nothing new; `--peek` moves neither. A session's first watch starts both at the threads
-revision, so what came before is not news to it.
+the detail of what that line said. `changes` moves both and takes back a pending event, which would
+say nothing new; `--peek` moves neither. A session's first watch starts them at the threads revision,
+so what came before is not news to it.
+
+`given` is for what an assignee hears of its creators and the owner (#1314): the last change looked at
+for that, heard or not. `seq` stays where it is while nothing is heard, so without `given` a note
+written while another session held the thread would turn up once the thread changes hands. The pending
+event names the entries it holds as such news (`threadsNews`), and says when it holds nothing else
+(`threadsOnlyNews`): such an event is not something the session waits for, so it holds back neither
+the "still doing, no report" notice nor a continuation. The step that added `given` started it
+and `seq` at the newest entry, so a board that is updated does not tell its assignees old news.
 
 ### 6.4 Delivery
 

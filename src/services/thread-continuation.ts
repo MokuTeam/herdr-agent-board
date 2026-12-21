@@ -103,8 +103,11 @@ export function continuationPrompt(entry: ScheduleEntry): string {
 export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationTurn): boolean =>
   !!turn && sameRun(entry, turn)
 
-/** A thread watch's pending line: news, not something the session waits for (#1314). One with the owner's post still counts. */
-export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'threads' && !entry.ownerPosts
+/**
+ * A pending thread line that holds only an assignee's news (#1314): the hand-over, what the creator and
+ * the owner write. Not something the session waits for, as an answer or a sub-thread's done is.
+ */
+export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'threads' && entry.threadsOnlyNews === true
 
 function allowed(head: ThreadHead | null, sid: string, agent: ContinuationAgent): head is ThreadHead {
   return (
