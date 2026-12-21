@@ -60,7 +60,19 @@ import { MAX_TEXT, type ScheduleEntry } from '../core/schedule-rules.ts'
 import { agentBoardOf, isMirrored } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
 import { safeName } from '../core/upload-name.ts'
-import { cleanRef, cleanState, REF_MAX, STATE_LINES, STATE_MAX, sameRef } from '../core/work-cases.ts'
+import {
+  CASE_KEYS,
+  cleanPin,
+  cleanRef,
+  cleanSlot,
+  cleanState,
+  PIN_MAX,
+  pinTargetKind,
+  REF_MAX,
+  STATE_LINES,
+  STATE_MAX,
+  sameRef,
+} from '../core/work-cases.ts'
 import {
   ACCEPT_LINE_MAX,
   ACCEPT_MAX,
@@ -97,6 +109,7 @@ import {
   type ThreadFile,
   type ThreadHead,
   type ThreadLink,
+  type ThreadPin,
   type ThreadStatus,
   type ThreadsConfig,
   TITLE_MAX,
@@ -215,6 +228,15 @@ function refOf(v: unknown): string {
   if (r.ok) return r.ref
   if (r.why === 'empty') throw new ThreadError('ref', 'an empty reference: a ticket id or a link (none clears it)')
   throw new ThreadError('ref_long', `the reference has ${r.length} characters; ${REF_MAX} at most`)
+}
+
+/** A folder as given: one line, an absolute path (a node's too: the caller says which computer it is on). */
+function folderOf(v: unknown): string {
+  const p = oneLine(v, 10_000)
+  if (!p || pinTargetKind(p) !== 'path')
+    throw new ThreadError('folder', 'the folder is an absolute path, or none to clear it')
+  if (p.length > 1000) throw new ThreadError('folder', 'the folder path has more than 1000 characters')
+  return p
 }
 
 function caseStateOf(v: unknown): string {
@@ -662,7 +684,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   // a reference) on any thread, verification's own (#492) on a shared one, and the two together;
   // a peer's board would get an empty line.
   const keys = Object.keys(set)
-  const caseKey = (k: string): boolean => k === 'ref' || k === 'state'
+  const caseKey = (k: string): boolean => CASE_KEYS.includes(k)
   const verifyKey = (k: string): boolean => k === 'verify' || k === 'verifyLane' || k === 'accept'
   const fieldsOnly = !text && !links.length && !input.files?.length && keys.length > 0
   const home = fieldsOnly && keys.every(k => caseKey(k) || verifyKey(k)) && (keys.every(caseKey) || !!shared)
@@ -769,7 +791,7 @@ function settable(ctx: Pick<ThreadsCtx, 'cfg'>, head: ThreadHead): string {
     '--assignee',
     '--lane',
     '--parent',
-    ...(ctx.cfg.cases ? ['--ref'] : []),
+    ...(ctx.cfg.cases ? ['--ref', '--folder'] : []),
     ...(ctx.cfg.cases || (head.assignee?.kind === 'session' && parseNodeKey(head.assignee.key)) ? ['--continue'] : []),
     ...(ctx.cfg.verify ? ['--verify'] : []),
   ]
@@ -812,6 +834,8 @@ export function setFields(
     parent?: ThreadHead | null
     /** A case's outside reference (#488), null to clear it: cases on only. */
     ref?: string | null
+    /** The folder the case is worked in (herdr-7), an absolute path; null clears it: cases on only. */
+    folder?: string | null
     /** Verified done on or off (#492). */
     verify?: boolean
     continueLocal?: boolean
@@ -833,6 +857,10 @@ export function setFields(
   if (input.ref !== undefined) {
     casesOn(ctx)
     set.ref = input.ref === null ? null : refOf(input.ref)
+  }
+  if (input.folder !== undefined) {
+    casesOn(ctx)
+    set.folder = input.folder === null ? null : folderOf(input.folder)
   }
   if (input.verify !== undefined) {
     if (!ctx.cfg.verify) verifyOff()
@@ -859,6 +887,49 @@ export function setFields(
   const same = set.ref && isOpen(head.status) ? sameRefOpen(ctx, set.ref, set.lane ?? head.lane, head.id) : undefined
   const w = postEntry(ctx, head, { set })
   return same ? { ...w, sameRef: same } : w
+}
+
+/**
+ * A case's pinned artifact (herdr-7, the top block): a new slot is added at the end, an existing one
+ * replaced in place (a newer version of the same document). At most PIN_MAX; a sixth is refused with
+ * the slots in use. The entry stays on this board.
+ */
+export function pinThread(
+  ctx: ThreadsCtx,
+  head: ThreadHead,
+  input: { slot?: unknown; title: unknown; target: unknown; kind?: unknown; note?: unknown },
+): Written & { replaced: boolean } {
+  casesOn(ctx)
+  const r = cleanPin(input)
+  if (!r.ok) throw new ThreadError('pin', r.why)
+  // No slot given: the kind's own, and a second different document of that kind takes the next free
+  // one (jira-2) instead of replacing the first; the same target again replaces itself.
+  if (input.slot === undefined || input.slot === '') {
+    const base = r.pin.id
+    const taken = (id: string): ThreadPin | undefined => head.pins?.find(p => p.id === id)
+    for (let n = 2; taken(r.pin.id) && taken(r.pin.id)?.target !== r.pin.target && n < 100; n++)
+      r.pin.id = `${base.slice(0, 29)}-${n}`
+  }
+  const has = head.pins?.some(p => p.id === r.pin.id) ?? false
+  if (!has && (head.pins?.length ?? 0) >= PIN_MAX)
+    throw new ThreadError(
+      'pins_full',
+      `${head.key} has ${PIN_MAX} pins already (${head.pins?.map(p => p.id).join(', ')}): pin an existing slot to replace it, or board thread unpin ${head.key} <slot>`,
+    )
+  const w = postEntry(ctx, head, { set: { pin: r.pin } })
+  return { ...w, replaced: has }
+}
+
+/** Takes a pinned artifact off the top block; refused for a slot that is not pinned. */
+export function unpinThread(ctx: ThreadsCtx, head: ThreadHead, slot: unknown): Written {
+  casesOn(ctx)
+  const id = cleanSlot(slot)
+  if (!id || !head.pins?.some(p => p.id === id))
+    throw new ThreadError(
+      'no_pin',
+      `${head.key} has no pin "${oneLine(slot, 40)}"${head.pins?.length ? `: ${head.pins.map(p => p.id).join(', ')}` : ''}`,
+    )
+  return postEntry(ctx, head, { set: { unpin: id } })
 }
 
 /**
