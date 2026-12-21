@@ -417,6 +417,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   let codexOps = deps.codex
   const codexGoing = new Set<string>()
   const codexIdle = new Map<string, { session: string; terminal?: string; since: number }>()
+  const sleepRefusals = new Map<string, Set<string>>()
   const CODEX_LOCK_CACHE_MS = 10_000
   const codexLockCache = new Map<string, { terminal: string; at: number; locked: boolean }>()
   const saveCodex = () => {
@@ -1367,8 +1368,27 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     return card.name || card.spawnName || pane.terminal_title_stripped || pane.label || pane.pane_id
   }
 
+  /** Manual sleep returns the error directly. The reaper reports each reason once while the session is up. */
+  function sleepRefused(id: string, name: string, error: string, reaper: boolean): TargetAnswer {
+    if (reaper) {
+      const named = error.startsWith(`${name} `)
+      const reason = named ? error.slice(name.length + 1) : error
+      const seen = sleepRefusals.get(id) ?? new Set<string>()
+      if (!seen.has(reason)) {
+        seen.add(reason)
+        sleepRefusals.set(id, seen)
+        deps.log(named ? `reaper: ${error}` : `reaper: ${name}: ${error}`)
+      }
+    }
+    return { ok: false, error }
+  }
+
   /** putAgyToSleep for the agy pane, its sleeper kept from `going` on (#631). */
-  async function sleepAgy(pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): Promise<TargetAnswer> {
+  async function sleepAgy(
+    pane: HerdrSnapshot['panes'][number],
+    snap: HerdrSnapshot,
+    reaper = false,
+  ): Promise<TargetAnswer> {
     const id = pane.agent_session?.value ?? ''
     const name = agyName(id, pane, snap)
     const label = workspaceLabel(snap, pane.workspace_id)
@@ -1410,13 +1430,14 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         marks,
         {
           ...timing,
+          reaper,
           boardOnPath: deps.boardOnPath(),
           free: platform === 'win32' && deps.settings().closePanes && freeRules(id),
           platform,
           ...(freshAlone && { alone: freshAlone }),
         },
       )
-      return r.ok ? { ok: true, pane: pane.pane_id, name } : { ok: false, error: r.error }
+      return r.ok ? { ok: true, pane: pane.pane_id, name } : sleepRefused(id, name, r.error, reaper)
     } finally {
       agyGoing.delete(id)
     }
@@ -1488,11 +1509,15 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
   }
 
-  async function sleepCodex(pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): Promise<TargetAnswer> {
+  async function sleepCodex(
+    pane: HerdrSnapshot['panes'][number],
+    snap: HerdrSnapshot,
+    reaper = false,
+  ): Promise<TargetAnswer> {
     const id = pane.agent_session?.value ?? ''
     const name = codexName(id, pane)
     const label = workspaceLabel(snap, pane.workspace_id)
-    if (codexGoing.has(id) || archived([id]).has(id)) return { ok: false, error: `${name} is unavailable` }
+    if (codexGoing.has(id) || archived([id]).has(id)) return sleepRefused(id, name, `${name} is unavailable`, reaper)
     codexGoing.add(id)
     try {
       const result = await putAgyToSleep(
@@ -1529,13 +1554,14 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         },
         {
           ...timing,
+          reaper,
           boardOnPath: deps.boardOnPath(),
           free: platform === 'win32' && deps.settings().closePanes && freeRules(id),
           platform,
           ...(freshAlone && { alone: freshAlone }),
         },
       )
-      return result.ok ? { ok: true, pane: pane.pane_id, name } : result
+      return result.ok ? { ok: true, pane: pane.pane_id, name } : sleepRefused(id, name, result.error, reaper)
     } finally {
       codexGoing.delete(id)
     }
@@ -2261,6 +2287,10 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         return
       }
       const seen = await look()
+      if (sleepRefusals.size) {
+        const live = new Set(seen.snap.panes.map(p => p.agent_session?.value))
+        for (const id of sleepRefusals.keys()) if (!live.has(id)) sleepRefusals.delete(id)
+      }
       const due = (await planOf(seen))
         .filter(p => p.sleep && !holdOf(p.pane))
         .slice(0, deps.settings().reaper.maxPerRound)
@@ -2283,7 +2313,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         if (slots <= 0 || !reaping()) break
         const id = pane.agent_session?.value
         if (!id || holdOf(pane.pane_id) || heldSession(id)) continue
-        const slept = await during(() => sleepAgy(pane, seen.snap)).catch(err => {
+        const slept = await during(() => sleepAgy(pane, seen.snap, true)).catch(err => {
           deps.log(`sleeping agy in ${pane.pane_id} failed: ${messageOf(err)}`)
         })
         if (slept?.ok) slots--
@@ -2291,7 +2321,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       for (const pane of codexDue) {
         if (slots <= 0 || !reaping()) break
         if (holdOf(pane.pane_id)) continue
-        const slept = await during(() => sleepCodex(pane, seen.snap)).catch(err => {
+        const slept = await during(() => sleepCodex(pane, seen.snap, true)).catch(err => {
           deps.log(`sleeping Codex in ${pane.pane_id} failed: ${messageOf(err)}`)
         })
         if (slept?.ok) slots--

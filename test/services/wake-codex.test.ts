@@ -109,6 +109,30 @@ test('sleeps Codex, persists its card, and wakes the same conversation after the
   expect(JSON.parse(readFileSync(w.file, 'utf8'))).toEqual({})
 })
 
+test('the reaper logs each Codex refusal once per session and reason, even for identical names', async () => {
+  const w = world()
+  const other = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+  w.io.panes.push({ ...w.pane, pane_id: 'w5:p10', agent_session: { value: other } })
+  w.deps.codex.hasConversation = () => true
+  w.io.inputBoxes[PANE] = '› unfinished draft'
+  w.io.inputBoxes['w5:p10'] = '› unfinished draft'
+  const engine = createWakeEngine(w.deps)
+  await engine.reapRound()
+  w.clock.now += 120_000
+  await engine.reapRound()
+  await engine.reapRound()
+  const draft = `reaper: ${label} did not go to sleep (busy, or text in its input box)`
+  expect(w.log).toEqual([draft, draft])
+
+  w.deps.boardOnPath = () => false
+  await engine.reapRound()
+  await engine.reapRound()
+  w.deps.boardOnPath = () => true
+  await engine.reapRound()
+  const missing = expect.stringContaining(`reaper: ${label} cannot be put to sleep`)
+  expect(w.log).toEqual([draft, draft, missing, missing])
+})
+
 test('reaper times only idle Codex and preserves a draft, focus and recent activity', async () => {
   const w = world()
   const engine = createWakeEngine(w.deps)
