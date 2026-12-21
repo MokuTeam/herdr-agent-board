@@ -10,12 +10,13 @@ import { join } from 'node:path'
 import { type BoardDb, openDb } from '../../src/adapters/db.ts'
 import { dayPredecessors } from '../../src/adapters/mokupilot-day.ts'
 import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
-import { appendEntry, entriesOf, getThread, mineIds } from '../../src/adapters/work-thread-store.ts'
+import { appendEntry, entriesOf, getThread, mineIds, watchesOf } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { dayName } from '../../src/core/mokupilot-day.ts'
 import { nodePart } from '../../src/core/node-items.ts'
+import { MAX_PER_SESSION } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
-import type { SessionParty, ThreadHead } from '../../src/core/work-threads.ts'
+import { isSession, type SessionParty, type ThreadHead } from '../../src/core/work-threads.ts'
 import { dayWatchTick } from '../../src/services/day-watches.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import { CONTINUATION_KIND, recoverContinuations } from '../../src/services/thread-continuation.ts'
@@ -195,6 +196,70 @@ describe('the day goes on in a new conversation', () => {
     const out = give(one, ben)
     expect(goOn(two, [one], [card(one)])).toBe(0)
     expect(live(out).createdBy).toEqual(one)
+  })
+
+  /** MokuPilot's day folders on this computer, and the board's refresh on one of the days. */
+  function folders() {
+    const root = mkdtempSync(join(tmpdir(), 'board-days-'))
+    return {
+      put(date: string, state: unknown) {
+        mkdirSync(join(root, date), { recursive: true })
+        writeFileSync(join(root, date, 'state.json'), typeof state === 'string' ? state : JSON.stringify(state))
+      },
+      refresh(date: string, s: SessionParty): number {
+        const at = { root, now: new Date(`${date}T10:00:00`) }
+        const items = [card(s, { day: true }), card(ben)]
+        return tick({ db, cfg: CFG, items, now, predecessors: key => dayPredecessors(key, at) })
+      },
+    }
+  }
+  const agentDay = (s: SessionParty, over = {}) => ({ provider: 'claude', mode: 'agent', fork_session: s.key, ...over })
+
+  test('days the board missed, a broken folder between them: their threads and watches move all the same', () => {
+    const { put, refresh } = folders()
+    const out = give(one, ben)
+    const held = give(lead, two, 'Tax rates')
+    deliver(one, two, ben)
+    put('2026-12-14', agentDay(one, { ended_at: 1 }))
+    put('2026-12-15', '{ "provider": ')
+    put('2026-12-16', agentDay(two, { ended_at: 1 }))
+    put('2026-12-17', agentDay(three, { ended_at: null }))
+    expect(refresh('2026-12-17', three)).toBeGreaterThan(0)
+    expect([live(out).createdBy, live(held).assignee]).toEqual([three, three])
+    expect([watchesOf(db, one.key), watchesOf(db, two.key)]).toEqual([[], []])
+    post(three, out, { text: 'start with 2019' })
+    expect(lines(ben)).toEqual([`atlas-1 +1${MORE}`])
+    post(ben, out, { status: 'waiting' })
+    expect(lines(three)).toEqual([`atlas-1 waiting${MORE}`])
+  })
+
+  test("the owner's terminal day takes no thread and no watch over; the next agent day has them", () => {
+    const { put, refresh } = folders()
+    const out = give(one, ben)
+    const own = give(two, ben, 'Tax rates')
+    const [watched, ownWatched] = [watchesOf(db, one.key), watchesOf(db, two.key)]
+    expect([watched.length, ownWatched.length]).toEqual([1, 1])
+    put('2026-12-15', agentDay(one, { ended_at: 1 }))
+    put('2026-12-16', agentDay(two, { mode: 'terminal', ended_at: null }))
+    expect(refresh('2026-12-16', two)).toBe(0)
+    expect(live(out).createdBy).toEqual(one)
+    expect([watchesOf(db, one.key), watchesOf(db, two.key)]).toEqual([watched, ownWatched])
+
+    put('2026-12-16', agentDay(two, { mode: 'terminal', ended_at: 1 }))
+    put('2026-12-17', agentDay(three, { ended_at: null }))
+    expect(refresh('2026-12-17', three)).toBeGreaterThan(0)
+    expect([live(out).createdBy, live(own).createdBy]).toEqual([three, two])
+    expect(watchesOf(db, three.key).map(w => w.target)).toEqual([out.id])
+    expect([watchesOf(db, one.key), watchesOf(db, two.key)]).toEqual([[], ownWatched])
+  })
+
+  test('more missed conversations with a line waiting than a session may have entries: all of them move', () => {
+    const missed = Array.from({ length: MAX_PER_SESSION + 1 }, (_, i) => session(`missed-${i}`, `work-m${i}`))
+    const threads = missed.map(s => give(s, ben))
+    for (const h of threads) post(ben, h, { status: 'waiting' })
+    goOn(two, missed)
+    expect(threads.filter(h => isSession(live(h).createdBy, two.key))).toHaveLength(missed.length)
+    expect(listEntries().filter(e => e.key === two.key)).toHaveLength(missed.length)
   })
 
   test('a node of an older version says nothing of its day: nothing moves', () => {

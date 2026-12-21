@@ -44,6 +44,7 @@ import { isLaunchSlug } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
+import { MAX_DAY_FROM } from '../core/mokupilot-day.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
@@ -840,7 +841,7 @@ export async function collect(
     (sameSessionId(session, day.session) || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
   // A node says what its day follows on from (#1358): its master has the threads, not the day folder.
-  const dayFrom = isNode && day && dayActive ? dayPredecessors(day.session) : null
+  const dayFrom = isNode && day && dayActive ? dayPredecessors(day.session)?.slice(-MAX_DAY_FROM) : null
 
   // Sleeping sessions indexed by pane so a waking Claude/Codex pane blocked on a startup dialog
   // before herdr knows its native SID keeps its saved card instead of spawning an orphan pane-<id> (#1252).

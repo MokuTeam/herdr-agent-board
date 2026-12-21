@@ -1,9 +1,10 @@
 // A MokuPilot day's thread watches and open threads follow it to its next conversation (#403,
 // #1358). A day that starts a new conversation (a new day, or MokuPilot rotating a long one) has a
 // new session id, and threads name sessions by it. After each refresh the web board looks at the
-// day's card: when its session is not the one it saw last, it reads the day's earlier conversations
-// from MokuPilot's day folder (adapters/mokupilot-day.ts dayPredecessors) and moves what they
-// watched, made and hold to it (services/work-threads.ts carryWatches). A day on another device is
+// day's card: when its session is not the one it saw last, it reads the earlier conversations, that
+// day's and every earlier agent day's, from MokuPilot's day folders (adapters/mokupilot-day.ts
+// dayPredecessors) and moves what they watched, made and hold to it (services/work-threads.ts
+// carryWatches). The owner's own terminal day takes nothing over. A day on another device is
 // followed the same way, by the earlier conversations its node's card names (`dayFrom`): its day
 // folder is there. No day card on the board: nothing is read or written. An earlier conversation
 // that is still a card of its own (a session that runs on, not the day's) keeps what it has.

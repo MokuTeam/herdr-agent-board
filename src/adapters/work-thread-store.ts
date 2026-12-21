@@ -1049,6 +1049,19 @@ function rekeyHeads(
     .run(from, to, name).changes
 }
 
+/** The sessions the open threads name: who made them, who holds them, who said a held done of them. */
+export function openThreadSessions(db: BoardDb): Set<string> {
+  const open = "FROM threads WHERE status NOT IN ('done', 'dropped')"
+  const rows = db.db
+    .query(
+      `SELECT json_extract(created_by, '$.key') AS key ${open}
+       UNION SELECT json_extract(assignee, '$.key') ${open}
+       UNION SELECT json_extract(proposed, '$.by.key') ${open}`,
+    )
+    .all() as { key: string | null }[]
+  return new Set(rows.flatMap(r => r.key ?? []))
+}
+
 /**
  * The open threads of `from` go on with `to`, the session that follows on from it (#1358): the ones
  * it created, holds, or said the held done of. Only the heads: each entry keeps the author it was

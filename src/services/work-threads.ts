@@ -41,6 +41,7 @@ import {
   getThread,
   moveCursor,
   needsOwner,
+  openThreadSessions,
   putWatch,
   setCursor,
   setNotified,
@@ -119,7 +120,8 @@ export interface EventSchedule {
 
 export const fileSchedule: EventSchedule = {
   list: () => listEntries(),
-  add: fields => addEntry(fields),
+  // A line carried over (carryWatches) is over the cap: one refused would keep the whole day from moving.
+  add: fields => addEntry(fields, { overCap: fields.by === CARRIED_BY }),
   // Under the entry's lock: one the scheduler claimed meanwhile is on its way and stays (undefined),
   // a removed one comes back as null.
   takeBack: id => updateEntry(id, e => (e.claim ? undefined : (null as unknown as ScheduleEntry))) === null,
@@ -929,8 +931,11 @@ export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly s
   const schedule = ctx.schedule ?? fileSchedule
   return ctx.db.write(byOf(ctx.actor), tx => {
     let moved = 0
+    // A day follows on from every one before it (#1358): those that left nothing cost nothing.
+    const left = openThreadSessions(ctx.db)
+    for (const w of watchesOf(ctx.db)) left.add(w.session)
     for (const old of [...from].reverse()) {
-      if (old === to.key) continue
+      if (old === to.key || !left.has(old)) continue
       const ws = watchesOf(ctx.db, old).filter(w => w.target !== OWNER)
       if (!ws.length) {
         moved += followOpenThreads(tx, old, to)

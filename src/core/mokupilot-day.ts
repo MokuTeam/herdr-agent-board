@@ -61,6 +61,12 @@ export function parseDayState(raw: unknown): DaySession | null {
 const ids = (v: unknown): string[] =>
   Array.isArray(v) ? [...new Set(v.filter((s): s is string => typeof s === 'string' && SAFE_NAME.test(s)))] : []
 
+/** A day in the owner's own terminal: its session is theirs, and goes on from none of MokuPilot's (#1358). */
+export const isTerminalDay = (raw: unknown): boolean => rec(raw)?.mode === 'terminal'
+
+/** The most earlier conversations a node's day card names, the newest ones (#1358): months of days. */
+export const MAX_DAY_FROM = 200
+
 /**
  * The conversations a running day had before the one it runs now (#403): `rotated_from`,
  * which MokuPilot extends each time it rotates the day into a new conversation, oldest first. []
@@ -68,12 +74,12 @@ const ids = (v: unknown): string[] =>
  */
 export function rotatedFrom(raw: unknown): string[] {
   const day = parseDayState(raw)
-  if (!day || rec(raw)?.mode === 'terminal') return []
+  if (!day || isTerminalDay(raw)) return []
   return ids(rec(raw)?.rotated_from).filter(s => s !== day.session)
 }
 
 /**
- * The conversations of an earlier day that the next day follows on from (#403): a day that
+ * The conversations of an earlier day that a later day follows on from (#403): a day that
  * MokuPilot ran as its own agent (`mode: agent`; a terminal day's session is the owner's own) and
  * that has ended, its rotated ones first, then its last. [] for any other.
  */

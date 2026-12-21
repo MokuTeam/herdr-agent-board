@@ -589,8 +589,10 @@ device or agent is followed the same way. The entries stay as they were written,
 which conversation wrote what. Where a head is folded from the entries again (a shared thread), the
 row's session is kept over the one an entry names; a held done sent back names its writer's present
 session in the entry (`set.back`) when that is not the one that wrote it. On a node, the day's card
-carries the conversations it had before (`dayFrom`), as the day folder is there and the threads are
-on the master.
+carries the conversations it had before (`dayFrom`, the newest 200), as the day folder is there and
+the threads are on the master. The conversations before are those of every earlier day MokuPilot ran
+as its agent, not of the latest one only: what a board that was off, or a day in the owner's own
+terminal (which takes nothing over), left behind moves with the next agent day.
 
 ### 6.3 A cursor, so nothing is told twice and nothing is lost
 
