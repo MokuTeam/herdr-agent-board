@@ -490,3 +490,22 @@ describe('an id left in the erased marker (final review)', () => {
     expect(toOwner).toMatchObject([{ t: 'return', erased: 'yes', take_ids: [takeId] }])
   })
 })
+
+describe('the answer to entry was lost (review of the pair, point 2)', () => {
+  test('not_written after the entry was given ends the borrow, also when said again', async () => {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    const given = await taker.entry(BENS, takeId)
+    expect(given.ok).toBe(true)
+    // MokuTab never saw the answer: it has no gen, and the route takes the one B gave.
+    const gen = taker.genOf(G, takeId) as number
+    const lost = { grant_id: G, take_id: takeId, gen, reason: 'not_imported', erased: 'not_written' } as const
+    toOwner.length = 0
+    expect(await taker.returned(lost)).toBe(true)
+    expect(toOwner).toMatchObject([{ t: 'return', take_id: takeId, erased: 'not_written' }])
+    expect(Object.values(readNsState().borrows).filter(b => b.clearedAt === null)).toEqual([])
+    // Said again, while the ended borrow is still kept: accepted again, so a retry ends either way.
+    expect(await taker.returned(lost)).toBe(true)
+  })
+})
