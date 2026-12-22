@@ -322,6 +322,24 @@ test("a file each version made, opened by several processes with this code's ste
   }
 })
 
+test('a file main made (its steps up to the one that added thread_cursor.given) opens with every step: given, pins and folder', () => {
+  isolatedHome()
+  const columns = (raw: Database, table: string) =>
+    (raw.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(c => c.name)
+  const old = openDb({ steps: MIGRATIONS.filter(m => m.version <= 15) })
+  assert.ok(old)
+  assert.ok(columns(old.db, 'thread_cursor').includes('given'))
+  assert.ok(!columns(old.db, 'threads').includes('pins'))
+  old.close()
+  const db = openDb()
+  assert.ok(db)
+  assert.ok(columns(db.db, 'thread_cursor').includes('given'))
+  assert.ok(columns(db.db, 'threads').includes('pins'))
+  assert.ok(columns(db.db, 'threads').includes('folder'))
+  assert.equal(Object.values(db.db.query('PRAGMA user_version').get() as object)[0], LATEST)
+  db.close()
+})
+
 test('sqliteAtLeast compares versions part by part', () => {
   assert.ok(sqliteAtLeast('3.53.4'))
   assert.ok(sqliteAtLeast('3.37.0'))

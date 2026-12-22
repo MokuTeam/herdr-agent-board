@@ -321,16 +321,6 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     version: 15,
     store: 'threads',
-    // The top block of a case (core/work-cases.ts): its pinned artifacts as its entries fold them
-    // (JSON list, ordered) and its work folder; NULL for a thread that never had them.
-    sql: `
-      ALTER TABLE threads ADD COLUMN pins TEXT;
-      ALTER TABLE threads ADD COLUMN folder TEXT;
-    `,
-  },
-  {
-    version: 16,
-    store: 'threads',
     // An assignee hears its thread's creator (#1314); `given` is the last change looked at for that.
     // A cursor stood still while nothing was heard, so what the creators wrote before this step would
     // all be news now: both marks start at the newest entry. What a session was still to hear is in
@@ -341,6 +331,16 @@ export const MIGRATIONS: readonly Migration[] = [
       UPDATE thread_cursor SET
         seq = max(seq, (SELECT coalesce(max(e.seq), 0) FROM thread_entries e)),
         given = (SELECT coalesce(max(e.seq), 0) FROM thread_entries e);
+    `,
+  },
+  {
+    version: 16,
+    store: 'threads',
+    // The top block of a case (core/work-cases.ts): its pinned artifacts as its entries fold them
+    // (JSON list, ordered) and its work folder; NULL for a thread that never had them.
+    sql: `
+      ALTER TABLE threads ADD COLUMN pins TEXT;
+      ALTER TABLE threads ADD COLUMN folder TEXT;
     `,
   },
 ]
