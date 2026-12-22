@@ -19,7 +19,7 @@ export interface NsLogout {
 
 export type NsJob =
   | { id: string; type: 'whoami'; account: string; deadline_ms: number }
-  | { id: string; type: 'erase'; account: string; deadline_ms: number }
+  | { id: string; type: 'erase'; account: string; grant_id: string; deadline_ms: number }
   | { id: string; type: 'logout'; account: string; user: string; fp: string; gen: number; deadline_ms: number }
 
 /** How long MokuTab has for a `whoami` before the take is refused. */
@@ -90,10 +90,19 @@ export function createNsJobs(d: NsJobsDeps) {
      * Erase the account's cookies in a profile (2.5). It waits, as a logout does, until the profile
      * answers. `yes` only with the take ids MokuTab's note lists: without them nothing is closed.
      */
-    erase(where: NsWhere, account: string): Promise<NsErased> {
+    erase(where: NsWhere, account: string, grantId: string): Promise<NsErased> {
       return new Promise(resolve => {
-        const job: NsJob = { id: d.randomId(), type: 'erase', account, deadline_ms: NS_LOGOUT_MS }
+        const job: NsJob = {
+          id: d.randomId(),
+          type: 'erase',
+          account,
+          grant_id: grantId,
+          deadline_ms: NS_LOGOUT_MS,
+        }
         add(where, job, 0, body => {
+          // An answer about another grant's session says nothing of this one.
+          if (typeof body?.grant_id === 'string' && body.grant_id !== grantId)
+            return resolve({ erased: 'unknown', takeIds: [] })
           const e = body?.erased
           const ids = body?.take_ids
           const takeIds = Array.isArray(ids) && ids.every(isNsId) ? (ids as string[]) : []

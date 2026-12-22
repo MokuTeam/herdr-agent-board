@@ -281,6 +281,15 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
     return store ? { store } : nsFail('store_unavailable')
   }
 
+  /**
+   * The gate of the shared-session routes: a node without the store answers `none`, not 503, which
+   * MokuTab would take as "no store at all" and leave the store alone for a while.
+   */
+  const sharedGate = (req: Request, ctx: RouteContext): Response | { store: NsStore } => {
+    const g = gate(req, ctx)
+    return g instanceof Response && g.status === 503 ? nsFail('none') : g
+  }
+
   /** Who asked, for the log: the bridge's client line and the node that relayed it. */
   const who = (req: Request, ctx: RouteContext): string => {
     const client = nsLabel(req.headers.get(NS_CLIENT_HEADER), 120)
@@ -304,7 +313,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'GET',
       path: `${NS_PREFIX}/shared/actions`,
       handle(req, ctx) {
-        const g = gate(req, ctx)
+        const g = sharedGate(req, ctx)
         if (g instanceof Response) return g
         const where = sharedWhere(req, ctx.url)
         if (!where) return bad('profile')
@@ -318,7 +327,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'POST',
       path: `${NS_PREFIX}/shared/actions/result`,
       async handle(req, ctx) {
-        const g = gate(req, ctx)
+        const g = sharedGate(req, ctx)
         if (g instanceof Response) return g
         const where = sharedWhere(req, ctx.url)
         if (!where) return bad('profile')
@@ -331,7 +340,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'GET',
       path: `${NS_PREFIX}/shared/pending`,
       handle(req, ctx) {
-        const g = gate(req, ctx)
+        const g = sharedGate(req, ctx)
         if (g instanceof Response) return g
         const where = sharedWhere(req, ctx.url)
         if (!where) return bad('profile')
@@ -345,7 +354,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'POST',
       path: `${NS_PREFIX}/shared/key`,
       async handle(req, ctx) {
-        const g = gate(req, ctx)
+        const g = sharedGate(req, ctx)
         if (g instanceof Response) return g
         const where = sharedWhere(req, ctx.url)
         if (!where) return bad('profile')
@@ -359,7 +368,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'POST',
       path: `${NS_PREFIX}/shared/entry`,
       async handle(req, ctx) {
-        const g = gate(req, ctx)
+        const g = sharedGate(req, ctx)
         if (g instanceof Response) return g
         const where = sharedWhere(req, ctx.url)
         if (!where) return bad('profile')
@@ -374,13 +383,15 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'POST',
       path: `${NS_PREFIX}/shared/return`,
       async handle(req, ctx) {
-        const g = gate(req, ctx)
+        const g = sharedGate(req, ctx)
         if (g instanceof Response) return g
         const b = await bodyOf(req)
         if (!b) return bad('body')
         // A lease-wide return lists its take ids and names none: the last is the one in force.
         const ids = Array.isArray(b.take_ids) ? (b.take_ids as unknown[]) : undefined
-        const msg = readNs({ t: 'return', ...b, take_id: b.take_id ?? ids?.at(-1) })
+        // MokuTab lists them whatever it found; the list counts only with `yes` (6.3).
+        const { take_ids: _listed, ...rest } = b
+        const msg = readNs({ t: 'return', ...(b.erased === 'yes' ? b : rest), take_id: b.take_id ?? ids?.at(-1) })
         if (msg?.t !== 'return') return bad('return')
         if (!deps.share?.enabled()) return nsFail('none')
         const { t: _, ...what } = msg as NsReturnMsg
