@@ -417,6 +417,31 @@ test("the name on an agent request is the roster's for the verified key, never t
   expect(s.svc.thread(anna.pub)[0]?.agentOf).not.toContain('Mallory')
 })
 
+test('a sealed ns message (#1343) goes to its handler only: no inbox, no thread, no unread; acked; held peers dropped', async () => {
+  const got: Array<[string, unknown]> = []
+  const s = setup({ hub: HUB, name: 'me' }, { onNs: (from, sealed) => got.push([from, sealed]) })
+  s.svc.start()
+  const [anna] = (await names(1)) as [KeyPair]
+  const { ws, me } = await handshake(s, [{ peer: anna.pub, name: 'anna' }])
+  const sealed = { eph: 'A'.repeat(43), key: 'A'.repeat(80), data: 'AAAA' }
+  const body = { text: 'NetSuite session sharing', ns: sealed }
+  const env = await question(anna, me, body.text, { body })
+  ws.recv({ t: 'deliver', env })
+  await until(() => ws.of('ack').length === 1, 'an ack')
+  expect(got).toEqual([[anna.pub, sealed]])
+  expect(readInbox(anna.pub)).toEqual([])
+  expect(s.svc.thread(anna.pub)).toEqual([])
+  // A peer whose key changed: nothing of it acts.
+  changePins(p => {
+    const pin = p[anna.pub]
+    if (pin) pin.status = 'changed'
+  })
+  ws.recv({ t: 'deliver', env: await question(anna, me, body.text, { body }) })
+  await until(() => ws.of('ack').length === 2, 'a second ack')
+  expect(got).toHaveLength(1)
+  expect(readFileSync(teamAuditFile(), 'utf8')).toContain('ns_untrusted')
+})
+
 describe('agent drafts (#231)', () => {
   const ready = async () => {
     const s = setup()

@@ -59,7 +59,7 @@ export function stopAll(): void {
 }
 
 /** `onInbound`: the router's hook (#216). */
-export function setup(...given: [unknown?, { onInbound?: (e: InboundEvent) => void; work?: WorkHooks }?]) {
+export function setup(...given: [unknown?, { onInbound?: (e: InboundEvent) => void; onNs?: (from: string, sealed: unknown) => void; work?: WorkHooks }?]) {
   const team = given.length ? given[0] : { hub: HUB, name: 'me' }
   const onInbound = given[1]?.onInbound
   const work = given[1]?.work
@@ -80,6 +80,7 @@ export function setup(...given: [unknown?, { onInbound?: (e: InboundEvent) => vo
       onInbound?.(e)
     },
     random: () => 0.5,
+    ...(given[1]?.onNs && { onNs: given[1].onNs }),
     ...(work && { work }),
     socket: url => {
       const w = new FakeWs(url)

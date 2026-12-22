@@ -279,6 +279,8 @@ export interface Message {
     work?: WorkBody
     react?: ReactBody
     agents?: DirectoryEntry[]
+    /** A NetSuite session sharing message (#1343), sealed to the taker's box; standalone. */
+    ns?: NsSealed
     at?: string
     channel?: ChannelNoticeBody
   }
@@ -327,6 +329,21 @@ export interface RosterPeer {
 }
 
 /** What a hub that keeps files says in its welcome (#371): its limits, in bytes. */
+/** A `ns` message sealed for one board (#1343, core/ns-seal.ts): base64url, the hub reads none of it. */
+export interface NsSealed {
+  /** The ephemeral X25519 key. */
+  eph: string
+  /** The message key wrapped to the recipient's box. */
+  key: string
+  /** The sealed message. */
+  data: string
+}
+
+/** The most base64url characters of a sealed `ns` message: a `return` of 20 take ids is under 2 KiB. */
+export const NS_SEALED_MAX = 8192
+/** The wrapped key's bytes: a 12-byte nonce, the 32-byte key and its 16-byte tag. */
+export const NS_WRAPPED_LEN = 60
+
 export interface HubFiles {
   max: number
   quota: number

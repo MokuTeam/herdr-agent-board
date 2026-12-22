@@ -27,6 +27,9 @@ import {
   KINDS,
   MAX_CAP,
   MAX_CAPS,
+  NS_SEALED_MAX,
+  NS_WRAPPED_LEN,
+  type NsSealed,
   MAX_ENVELOPE_BYTES,
   MAX_FILE_META,
   MAX_LINK,
@@ -381,6 +384,7 @@ const BODY_KEYS = [
   'agents',
   'at',
   'channel',
+  'ns',
 ]
 const THREAD_KEYS = ['id', 'title', 'link', 'group', 'members']
 
@@ -456,6 +460,13 @@ function readBodyExtras(body: Record<string, unknown>): {
     if (c && alone) extras.channel = c
     else ok = false
   }
+  // A sealed NetSuite session sharing message (#1343): standalone, nothing of it readable here.
+  if (Object.hasOwn(body, 'ns')) {
+    const s = readNsSealed(body.ns)
+    const alone = Object.keys(body).every(k => k === 'text' || k === 'ns')
+    if (s && alone) extras.ns = s
+    else ok = false
+  }
   // The code name of the recipient's agent a copy is addressed to (#832): never with a reaction.
   if (Object.hasOwn(body, 'at')) {
     if (
@@ -468,6 +479,16 @@ function readBodyExtras(body: Record<string, unknown>): {
     else ok = false
   }
   return { ok, extras }
+}
+
+/** A sealed `ns` message's shape (#1343): three base64url strings of their lengths, nothing else. */
+export function readNsSealed(v: unknown): NsSealed | null {
+  if (!isRecord(v) || !onlyKeys(v, ['eph', 'key', 'data'])) return null
+  const { eph, key, data } = v
+  if (!isStr(eph) || unb64u(eph)?.length !== 32) return null
+  if (!isStr(key) || unb64u(key)?.length !== NS_WRAPPED_LEN) return null
+  if (!isStr(data) || data.length > NS_SEALED_MAX || !unb64u(data)) return null
+  return { eph, key, data }
 }
 
 const CHANNEL_NOTICE_KEYS = ['id', 'op']
