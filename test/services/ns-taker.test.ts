@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { writeNsShareSettings } from '../../src/adapters/ns-share-settings.ts'
-import { nsBorrowBans, readNsState } from '../../src/adapters/ns-share-store.ts'
+import { NS_RETURN_KEEP_MS, nsBorrowBans, nsPrune, readNsState } from '../../src/adapters/ns-share-store.ts'
 import { nsShareFile, nsTransfersFile } from '../../src/adapters/paths.ts'
 import { nsCode, nsOpenEntry } from '../../src/core/ns-entry.ts'
 import { createNsStore, type NsStore, nsFingerprint, nsPublishOf } from '../../src/core/ns-sessions.ts'
@@ -443,5 +443,31 @@ describe('a return and a restart (review of the stack)', () => {
     const kept = Object.values(readNsState().returns ?? {})
     expect(kept).toMatchObject([{ to: A, msg: { erased: 'yes' } }])
     expect(readFileSync(nsShareFile(), 'utf8')).not.toContain('zebra')
+  })
+})
+
+describe('an owner away for days (final review)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('the return is still said after a day, and gone after a month', async () => {
+    await given()
+    erased = { erased: 'yes', take_ids: Object.values(readNsState().borrows)[0]?.takeIds ?? [] }
+    online = false
+    taker.giveBack(G)
+    await bridges()
+    const at = Object.values(readNsState().returns ?? {})[0]?.at as number
+    nsPrune(at + 24 * 3_600_000)
+    online = true
+    toOwner.length = 0
+    await taker.peerOnline(A)
+    expect(toOwner).toMatchObject([{ t: 'return', erased: 'yes' }])
+    nsPrune(at + NS_RETURN_KEEP_MS)
+    expect(readNsState().returns).toEqual({})
   })
 })
