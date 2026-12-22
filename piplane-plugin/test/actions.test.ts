@@ -495,3 +495,207 @@ test('owner-send handles upload refs (>700 KiB), idempotency, base64 fallback, a
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('ui.panel rejecting with code "aborted" ends quietly without unhandled rejections', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mb-aborted-panel-'))
+  const localDef = createPlugin({} as never) as import('@piplane/engine').PluginDefinition
+  const values: Record<string, unknown> = { connected: true, conversation: 'team/general', viewing: 'team/general' }
+  const unhandled: unknown[] = []
+  const errors: unknown[] = []
+  const onUnhandled = (reason: unknown) => unhandled.push(reason)
+  const origError = console.error
+  process.on('unhandledRejection', onUnhandled)
+  console.error = (...args: unknown[]) => errors.push(args)
+
+  const abortedErr = () => Object.assign(new Error('Plugin hook is closing'), { code: 'aborted' })
+  const controller = new AbortController()
+  let handle: Awaited<ReturnType<NonNullable<typeof localDef.service>['start']>> | undefined
+  try {
+    // 1. Direct wake when ui.panel rejects with code 'aborted': ends quietly, no unhandled rejection.
+    const wakeCtx = {
+      setting: async (k: string) => values[k],
+      setSetting: async () => {},
+      session: { info: async () => ({ address: 'closing-wake@m', title: 't' }) },
+      ui: {
+        panel: async () => {
+          throw abortedErr()
+        },
+        tab: async () => {},
+        status: async () => {},
+        badge: async () => {},
+      },
+      secret: async () => undefined,
+      requestId: 'r1',
+    }
+    await expect(localDef.hooks?.wake?.(wakeCtx as never)).resolves.toBeUndefined()
+
+    // 2. Background changed() redraw when a previously registered session's ui.panel aborts:
+    //    no unhandled rejection, no error log, and the aborted session is dropped from uis.
+    let failRedraw = false
+    let redrawCalls = 0
+    const bgCtx = {
+      setting: async (k: string) => values[k],
+      setSetting: async () => {},
+      session: { info: async () => ({ address: 'closing-bg@m', title: 't' }) },
+      ui: {
+        panel: async (id: string) => {
+          if (id === 'team') redrawCalls += 1
+          if (failRedraw) throw abortedErr()
+        },
+        tab: async () => {},
+        status: async () => {},
+        badge: async () => {},
+      },
+      secret: async () => undefined,
+      requestId: 'r2',
+    }
+    await localDef.hooks?.wake?.(bgCtx as never)
+    expect(redrawCalls).toBe(1)
+    failRedraw = true
+
+    // Starting the service schedules changed() after 300ms.
+    handle = await localDef.service?.start({
+      signal: controller.signal,
+      dataDir: async () => dir,
+      secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
+      sessions: async () => [],
+      settings: async () => values,
+      channel: { submit: async () => {}, commit: async () => {} },
+    } as never)
+
+    await new Promise(r => setTimeout(r, 400))
+    expect(redrawCalls).toBe(2)
+
+    // 3. Aborting service.signal cancels any pending redraw before ui.panel runs.
+    let afterAbortCalls = 0
+    const thirdCtx = {
+      setting: async (k: string) => values[k],
+      setSetting: async () => {},
+      session: { info: async () => ({ address: 'signal-abort@m', title: 't' }) },
+      ui: {
+        panel: async (id: string) => {
+          if (id === 'team') afterAbortCalls += 1
+        },
+        tab: async () => {},
+        status: async () => {},
+        badge: async () => {},
+      },
+      secret: async () => undefined,
+      requestId: 'r3',
+    }
+    await localDef.hooks?.wake?.(thirdCtx as never)
+    expect(afterAbortCalls).toBe(1)
+    controller.abort()
+    await handle?.stop()
+    await new Promise(r => setTimeout(r, 350))
+    expect(afterAbortCalls).toBe(1)
+
+    await new Promise(r => setTimeout(r, 20))
+    expect(unhandled).toEqual([])
+    expect(errors).toEqual([])
+  } finally {
+    console.error = origError
+    process.off('unhandledRejection', onUnhandled)
+    await handle?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('non-aborted ui.panel errors are reported without leaking unhandled rejections and draws serialize per session', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mb-panel-errors-'))
+  const localDef = createPlugin({} as never) as import('@piplane/engine').PluginDefinition
+  const values: Record<string, unknown> = { connected: true, conversation: 'team/general', viewing: 'team/general' }
+  const unhandled: unknown[] = []
+  const errors: string[] = []
+  const onUnhandled = (reason: unknown) => unhandled.push(reason)
+  const origError = console.error
+  process.on('unhandledRejection', onUnhandled)
+  console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '))
+
+  let handle: Awaited<ReturnType<NonNullable<typeof localDef.service>['start']>> | undefined
+  try {
+    // 1. Direct wake with non-aborted ui.panel failure rejects to the caller with zero unhandled rejections.
+    const badWakeCtx = {
+      setting: async (k: string) => values[k],
+      setSetting: async () => {},
+      session: { info: async () => ({ address: 'err-wake@m', title: 't' }) },
+      ui: {
+        panel: async () => {
+          throw new Error('panel invalid')
+        },
+        tab: async () => {},
+        status: async () => {},
+        badge: async () => {},
+      },
+      secret: async () => undefined,
+      requestId: 'r1',
+    }
+    await expect(localDef.hooks?.wake?.(badWakeCtx as never)).rejects.toThrow('panel invalid')
+
+    // 2. Concurrent draws on the same session execute strictly one at a time.
+    let inFlight = 0
+    let maxInFlight = 0
+    const slowCtx = {
+      setting: async (k: string) => values[k],
+      setSetting: async () => {},
+      session: { info: async () => ({ address: 'serial@m', title: 't' }) },
+      ui: {
+        panel: async () => {
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          await new Promise(r => setTimeout(r, 15))
+          inFlight -= 1
+        },
+        tab: async () => {},
+        status: async () => {},
+        badge: async () => {},
+      },
+      secret: async () => undefined,
+      requestId: 'r2',
+    }
+    await Promise.all([
+      localDef.hooks?.wake?.(slowCtx as never),
+      localDef.hooks?.wake?.(slowCtx as never),
+      localDef.hooks?.wake?.(slowCtx as never),
+    ])
+    expect(maxInFlight).toBe(1)
+
+    // 3. Background changed() redraw reports non-aborted ui.panel errors via console.error without unhandled rejections.
+    let failBg = false
+    const bgErrCtx = {
+      setting: async (k: string) => values[k],
+      setSetting: async () => {},
+      session: { info: async () => ({ address: 'err-bg@m', title: 't' }) },
+      ui: {
+        panel: async () => {
+          if (failBg) throw new Error('transient boom')
+        },
+        tab: async () => {},
+        status: async () => {},
+        badge: async () => {},
+      },
+      secret: async () => undefined,
+      requestId: 'r3',
+    }
+    await localDef.hooks?.wake?.(bgErrCtx as never)
+    failBg = true
+    handle = await localDef.service?.start({
+      signal: new AbortController().signal,
+      dataDir: async () => dir,
+      secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
+      sessions: async () => [],
+      settings: async () => values,
+      channel: { submit: async () => {}, commit: async () => {} },
+    } as never)
+    await new Promise(r => setTimeout(r, 400))
+    expect(errors.some(e => e.includes('transient boom'))).toBe(true)
+
+    await new Promise(r => setTimeout(r, 20))
+    expect(unhandled).toEqual([])
+  } finally {
+    console.error = origError
+    process.off('unhandledRejection', onUnhandled)
+    await handle?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -88,6 +88,10 @@ function keyOf(conversation: string): string {
   return h.toString(36)
 }
 
+function isAborted(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'aborted'
+}
+
 export const createPlugin: PluginFactory = () => {
   let running: TeamService | undefined
   let service: PluginServiceContext | undefined
@@ -100,15 +104,30 @@ export const createPlugin: PluginFactory = () => {
   /** Per-session serialization queue so commitChat and ui.panel never interleave across refreshes. */
   const queues = new Map<string, Promise<void>>()
   let pending: ReturnType<typeof setTimeout> | undefined
+  let redrawing = false
+  let redrawAgain = false
 
   function serialize(address: string, fn: () => Promise<void>): Promise<void> {
     const prev = queues.get(address) ?? Promise.resolve()
     const next = prev.catch(() => {}).then(fn)
     queues.set(address, next)
-    void next.finally(() => {
+    const cleanup = () => {
       if (queues.get(address) === next) queues.delete(address)
-    })
+    }
+    next.then(cleanup, cleanup)
     return next
+  }
+
+  function cancelPending(): void {
+    if (pending) {
+      clearTimeout(pending)
+      pending = undefined
+    }
+    redrawAgain = false
+  }
+
+  function canRedraw(): boolean {
+    return Boolean(running && !service?.signal?.aborted)
   }
 
   async function withSuppressedSettings(context: PluginContext, fn: () => Promise<void>): Promise<void> {
@@ -210,9 +229,9 @@ export const createPlugin: PluginFactory = () => {
       // Commit the target conversation to the shared `chat` topic BEFORE mounting the new chat-<hash>
       // panel so the newly mounted PanelChat reads the target conversation instead of the old one.
       if (team && service && b.connected)
-        await commitChat(address, team.chat(shown)).catch(err =>
-          console.log(`mokuboard: chat not drawn: ${String(err)}`),
-        )
+        await commitChat(address, team.chat(shown)).catch(err => {
+          if (!isAborted(err)) console.log(`mokuboard: chat not drawn: ${String(err)}`)
+        })
       const chatKey = `chat-${keyOf(shown)}`
       const chat: UiPanel = {
         id: chatKey,
@@ -234,11 +253,19 @@ export const createPlugin: PluginFactory = () => {
           },
         },
       }
-      await ui.panel('team', top)
-      const before = shownPanels.get(address) ?? 'chat'
-      if (before !== chatKey) await ui.panel(before, null)
-      shownPanels.set(address, chatKey)
-      await ui.panel(chatKey, chat)
+      try {
+        await ui.panel('team', top)
+        const before = shownPanels.get(address) ?? 'chat'
+        if (before !== chatKey) await ui.panel(before, null)
+        shownPanels.set(address, chatKey)
+        await ui.panel(chatKey, chat)
+      } catch (err) {
+        if (isAborted(err)) {
+          uis.delete(address)
+          return
+        }
+        throw err
+      }
     })
   }
 
@@ -248,25 +275,53 @@ export const createPlugin: PluginFactory = () => {
     const values: Record<string, unknown> = {}
     for (const k of [connectedSetting.key, conversationSetting.key, viewingSetting.key])
       values[k] = await context.setting(k)
-    await context.ui.tab?.(TAB, values.connected === true)
+    try {
+      await context.ui.tab?.(TAB, values.connected === true)
+    } catch (err) {
+      if (isAborted(err)) {
+        uis.delete(address)
+        return
+      }
+      throw err
+    }
     await panels(address, context.ui, values)
   }
 
   /** The service moved something a panel shows: redraw every session's panels once, soon. */
   function changed(): void {
+    if (!canRedraw()) return
+    if (redrawing) {
+      redrawAgain = true
+      return
+    }
     if (pending) return
     pending = setTimeout(() => {
       pending = undefined
-      void (async () => {
-        for (const [address, ui] of uis) {
+      void runChanged()
+    }, 300)
+  }
+
+  async function runChanged(): Promise<void> {
+    if (redrawing || !canRedraw()) return
+    redrawing = true
+    try {
+      do {
+        redrawAgain = false
+        for (const [address, ui] of [...uis]) {
+          if (!canRedraw()) return
           try {
-            await panels(address, ui, (await service?.settings(address)) ?? {})
-          } catch {
+            const settings = (await service?.settings(address)) ?? {}
+            if (!canRedraw()) return
+            await panels(address, ui, settings)
+          } catch (err) {
             uis.delete(address)
+            if (!isAborted(err)) console.error(`mokuboard: panel redraw failed: ${String(err)}`)
           }
         }
-      })()
-    }, 300)
+      } while (redrawAgain && canRedraw())
+    } finally {
+      redrawing = false
+    }
   }
 
   async function commitChat(address: string, chat: ChatDoc): Promise<void> {
@@ -449,10 +504,14 @@ export const createPlugin: PluginFactory = () => {
         })
         await team.start()
         running = team
+        const onAbort = () => cancelPending()
+        context.signal?.addEventListener('abort', onAbort, { once: true })
         changed()
         return {
           async stop() {
+            context.signal?.removeEventListener('abort', onAbort)
             if (running === team) running = undefined
+            cancelPending()
             team.stop()
           },
           lines: () => {
