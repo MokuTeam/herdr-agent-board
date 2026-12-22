@@ -311,7 +311,14 @@ describe('a retake that did not import (review of #1381)', () => {
     expect(again).not.toBe(first)
     await advance(120_001)
     expect(readNsState().borrows[`${ACCT}\0${USER}`]?.takeIds).toEqual([first])
-    const back = { grant_id: G, take_id: first, take_ids: [first], gen: 1, reason: 'returned' as const, erased: 'yes' as const }
+    const back = {
+      grant_id: G,
+      take_id: first,
+      take_ids: [first],
+      gen: 1,
+      reason: 'returned' as const,
+      erased: 'yes' as const,
+    }
     expect(await taker.returned(back)).toBe(true)
     expect(nsBorrowBans(ACCT, USER, now + 15 * 60_000 + 1)).toBe(false)
   })
@@ -373,5 +380,68 @@ describe('a publish with no user (review of #1381)', () => {
     expect(takeId).toBeTruthy()
     expect(nsBorrowBans(ACCT, null, now)).toBe(true)
     expect(nsBorrowBans('7654321', null, now)).toBe(false)
+  })
+})
+
+describe('a second owner of the same session (review of the stack)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('no take over a borrow of another grant', async () => {
+    await given()
+    const other = { t: 'grant', grant_id: 'grant-0002', account: ACCT, user: USER } as const
+    await taker.onMessage(A, { ...other, ttl_s: 3600, mode: 'shared_account' })
+    expect(await taker.take('grant-0002', BENS)).toEqual({ ok: false, why: 'borrowed' })
+    expect(readNsState().borrows[`${ACCT}\0${USER}`]?.grantId).toBe(G)
+  })
+})
+
+describe('Return while a retake waits (review of the stack)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('the retake is said not_written first, then yes for the take in the profile', async () => {
+    const first = await given()
+    const again = await started()
+    erased = { erased: 'yes', take_ids: [first] }
+    toOwner.length = 0
+    taker.giveBack(G)
+    await bridges()
+    expect(toOwner).toMatchObject([
+      { t: 'return', take_id: again, erased: 'not_written' },
+      { t: 'return', take_id: first, erased: 'yes', take_ids: [first] },
+    ])
+    expect(Object.values(readNsState().leases)[0]?.closed.sort()).toEqual([first, again].sort())
+  })
+})
+
+describe('a return and a restart (review of the stack)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('the return is on disk and a new board of B says it again', async () => {
+    const takeId = await given()
+    erased = { erased: 'yes', take_ids: [takeId] }
+    online = false
+    taker.giveBack(G)
+    await bridges()
+    const kept = Object.values(readNsState().returns ?? {})
+    expect(kept).toMatchObject([{ to: A, msg: { erased: 'yes' } }])
+    expect(readFileSync(nsShareFile(), 'utf8')).not.toContain('zebra')
   })
 })

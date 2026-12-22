@@ -38,6 +38,8 @@ export interface NsState {
   offers: Record<string, NsOffer>
   /** B's: what it borrowed and may still hold in a profile, by account and user. */
   borrows: Record<string, NsBorrow>
+  /** B's returns, by take id, said again when A is back: ids and words, never a value. */
+  returns?: Record<string, { to: string; msg: NsReturnMsg; at: number }>
 }
 
 /** B's note of one borrowed session: ids, the profile and times, never a value. */
@@ -361,12 +363,16 @@ export function nsPrune(now: number): void {
     const borrows = Object.fromEntries(
       Object.entries(s.borrows).filter(([, b]) => b.clearedAt === null || now < b.clearedAt + NS_KEEP_MS),
     )
+    const returns = Object.fromEntries(Object.entries(s.returns ?? {}).filter(([, r]) => now < r.at + NS_KEEP_MS))
     const same =
       Object.keys(leases).length === Object.keys(s.leases).length &&
       Object.keys(grants).length === Object.keys(s.grants).length &&
       Object.keys(offers).length === Object.keys(s.offers).length &&
-      Object.keys(borrows).length === Object.keys(s.borrows).length
-    return same ? { out: undefined } : { state: { ...s, leases, grants, offers, borrows }, out: undefined }
+      Object.keys(borrows).length === Object.keys(s.borrows).length &&
+      Object.keys(returns).length === Object.keys(s.returns ?? {}).length
+    return same
+      ? { out: undefined }
+      : { state: { ...s, leases, grants, offers, borrows, ...(s.returns && { returns }) }, out: undefined }
   })
 }
 
@@ -476,4 +482,12 @@ export function nsBorrowBans(account: string, user: string | null, now: number):
     return true
   }
   return borrows.some(b => b.clearedAt === null || now < b.clearedAt + NS_BORROW_BAN_MS)
+}
+
+/** Records a return B sends, so that a restart does not lose it while A is away. */
+export function nsSaveReturn(to: string, msg: NsReturnMsg, at: number): void {
+  change(s => ({
+    state: { ...s, returns: { ...s.returns, [msg.take_id]: { to, msg, at } } },
+    out: undefined,
+  }))
 }
