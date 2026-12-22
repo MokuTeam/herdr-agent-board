@@ -376,7 +376,7 @@ describe('review of #1380', () => {
   })
 
   test('a dead session is said again as dead, not as a revoke', async () => {
-    store.dead({ account: ACCT, user: USER, fp: nsFingerprint(JSID), reason: 'logout' } as never)
+    store.dead(ACCT, nsFingerprint(JSID), 'logout')
     await owner.tick()
     sent.length = 0
     await owner.peerOnline(B)
