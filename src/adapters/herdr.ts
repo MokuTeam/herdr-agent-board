@@ -330,11 +330,17 @@ function resumedSession(pane: string, terminal: string, fresh = false): Promise<
   return session
 }
 
+const RESUMED_SOURCE = 'board:codex-resume'
+
+/** The session a Codex pane has from its command line only (withResumedSession): herdr names none there. */
+export const commandLineSession = (pane: Pick<HerdrPane, 'agent_session'>): string | null =>
+  pane.agent_session?.source === RESUMED_SOURCE ? (pane.agent_session.value ?? null) : null
+
 /** A Codex pane herdr knows no session of, given the one it was resumed with; every other pane as it is. */
 export async function withResumedSession(pane: HerdrPane, fresh = false): Promise<HerdrPane> {
   if (pane.agent !== CODEX_AGENT || pane.agent_session?.value) return pane
   const value = await resumedSession(pane.pane_id, pane.terminal_id ?? '', fresh)
-  return value ? { ...pane, agent_session: { value, source: 'board:codex-resume' } } : pane
+  return value ? { ...pane, agent_session: { value, source: RESUMED_SOURCE } } : pane
 }
 
 /** Workspaces, tabs, panes and agents in one call. */
