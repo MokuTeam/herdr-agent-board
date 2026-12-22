@@ -365,3 +365,13 @@ describe('erase jobs (review of #1381)', () => {
     expect(toOwner.at(-1)).toMatchObject({ t: 'return', erased: 'unknown' })
   })
 })
+
+describe('a publish with no user (review of #1381)', () => {
+  test('is banned while any session of the account is borrowed', async () => {
+    expect(nsBorrowBans(ACCT, null, now)).toBe(false)
+    const takeId = await started()
+    expect(takeId).toBeTruthy()
+    expect(nsBorrowBans(ACCT, null, now)).toBe(true)
+    expect(nsBorrowBans('7654321', null, now)).toBe(false)
+  })
+})

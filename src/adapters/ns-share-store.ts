@@ -465,12 +465,15 @@ export function nsClearBorrow(account: string, user: string, now: number): void 
  * read bans every publish: the board cannot tell what it borrowed.
  */
 export function nsBorrowBans(account: string, user: string | null, now: number): boolean {
-  if (!user) return false
-  let b: NsBorrow | null
+  let borrows: NsBorrow[]
   try {
-    b = nsBorrowOf(readNsState(), account, user)
+    const s = readNsState()
+    // A publish that names no user may be the borrowed one: any borrow of the account bans it.
+    borrows = user
+      ? [nsBorrowOf(s, account, user)].filter(b => b !== null)
+      : Object.values(s.borrows).filter(b => b.account === account)
   } catch {
     return true
   }
-  return !!b && (b.clearedAt === null || now < b.clearedAt + NS_BORROW_BAN_MS)
+  return borrows.some(b => b.clearedAt === null || now < b.clearedAt + NS_BORROW_BAN_MS)
 }
