@@ -105,16 +105,20 @@ export function createNsOwner(d: NsOwnerDeps) {
       d.now(),
       ttlS,
     )
-    nsSaveGrant(g, who(), d.now())
+    const kept = { ...g, boxes: Object.fromEntries(peers.map(p => [p.peer, p.box])) }
+    nsSaveGrant(kept, who(), d.now())
     const sent: string[] = []
-    for (const p of peers) if (await sendGrant(g, p)) sent.push(p.peer)
+    for (const p of peers) if (await sendGrant(kept, p)) sent.push(p.peer)
     return { ok: true, grant_id: id, sent }
   }
+
+  /** Whether a peer still has the key the grant was made for: after a new Trust it takes a new grant. */
+  const sameBox = (g: { boxes?: Record<string, string> }, p: NsPeer): boolean => g.boxes?.[p.peer] === p.box
 
   /** The grant message of a grant still open, with the rest of its life (2.1: the envelope lives 1 h). */
   async function sendGrant(g: Omit<NsGrantRecord, 'usedTakes'>, to: NsPeer): Promise<boolean> {
     const left = Math.floor((g.expiresAt - d.now()) / 1000)
-    if (left < 60 || nsGrantAt(g, d.now()) !== 'open') return false
+    if (left < 60 || nsGrantAt(g, d.now()) !== 'open' || !sameBox(g, to)) return false
     return d.send(
       to,
       { t: 'grant', grant_id: g.id, account: g.account, user: g.user, ttl_s: left, mode: 'shared_account' },
@@ -176,6 +180,7 @@ export function createNsOwner(d: NsOwnerDeps) {
       if (early.code !== 'replay') await refuse(to, msg, early.code)
       return
     }
+    if (!sameBox(g, to)) return refuse(to, msg, 'untrusted')
     if (!nsShareAllowed(settings(), g.account, g.user)) return refuse(to, msg, 'policy')
     if (rateLimited(g.id, from)) return refuse(to, msg, 'rate')
 

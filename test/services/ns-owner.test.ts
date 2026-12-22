@@ -383,3 +383,17 @@ describe('review of #1380', () => {
     expect(sent.map(s => s.msg.t)).toEqual(['grant', 'dead'])
   })
 })
+
+describe('a new key after Grant (review of #1380)', () => {
+  test('the grant holds the box it was made for: another one takes nothing and hears no grant', async () => {
+    share()
+    await grantIt()
+    sent.length = 0
+    peers = [{ peer: B, name: 'ben', box: (await generateBoxKey()).pub }]
+    await take(B, 'take-00001')
+    expect(codes()).toEqual(['untrusted'])
+    sent.length = 0
+    await owner.peerOnline(B)
+    expect(sent).toEqual([])
+  })
+})

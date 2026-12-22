@@ -27,7 +27,8 @@ import { appendNsTransfers, type NsParty, type NsTransfer } from './ns-transfers
 import { nsShareFile, stateDir } from './paths.ts'
 
 /** A grant, and every take id seen under it: a replay is refused after the lease it was for is gone. */
-export type NsGrantRecord = NsGrant & { usedTakes: string[] }
+/** `boxes`: each recipient's box key as it was at Grant (2.3 step 3, 4.3). */
+export type NsGrantRecord = NsGrant & { usedTakes: string[]; boxes?: Record<string, string> }
 
 export interface NsState {
   v: 1
