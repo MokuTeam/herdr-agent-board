@@ -123,12 +123,17 @@ export function createNsTaker(d: NsTakerDeps) {
   }
 
   /** A take that ends before an import: nothing is in the profile for this id, or nothing is known. */
-  async function giveUp(h: Held, erased: NsErased, reason: NsReturnReason = 'not_imported'): Promise<void> {
+  async function giveUp(
+    h: Held,
+    erased: NsErased,
+    reason: NsReturnReason = 'not_imported',
+    knownGen?: number,
+  ): Promise<void> {
     drop(h)
     const o = readNsState().offers[h.grantId]
-    const gen = h.about?.gen
-    // Without a `take_ok` there is no gen: A closes such an id by its own void.
-    if (!o || gen === undefined) return
+    if (!o) return
+    // Without a `take_ok` there is no gen; A does not look at it for `not_written`, its own id only.
+    const gen = h.about?.gen ?? knownGen ?? 1
     // The ban lifts only when no earlier take of this borrow may still be in the profile.
     if (erased === 'not_written') nsDropBorrowTake(o.account, o.user, h.takeId, d.now())
     await sendReturn(h.from, { t: 'return', grant_id: h.grantId, take_id: h.takeId, gen, reason, erased })
@@ -165,12 +170,23 @@ export function createNsTaker(d: NsTakerDeps) {
   }
 
   /** The `take_ok`: only for the awaited id, from the grant's sender; the blob's hash, key, and words checked. */
+  const borrowed = (takeId: string): boolean =>
+    Object.values(readNsState().borrows).some(b => b.takeIds.includes(takeId))
+
+  /** A take of A's that B holds nothing of: said, so that A does not wait for it until the term. */
+  async function neverHad(from: string, grantId: string, takeId: string, gen: number): Promise<void> {
+    const msg = { grant_id: grantId, take_id: takeId, gen, reason: 'not_imported', erased: 'not_written' } as const
+    await sendReturn(from, { t: 'return', ...msg })
+  }
+
   async function takeOk(from: string, msg: NsTakeOkMsg): Promise<void> {
     const o = readNsState().offers[msg.grant_id]
     const h = held.get(msg.take_id)
     const me = d.me()
     if (!o || !h || !me || !nsAcceptTakeOk(o, from, msg, d.now())) {
       d.log('ns: dropped a take_ok that was not awaited')
+      // Late, after its take was given up: nothing of it is here.
+      if (o && o.from === from && !h && !borrowed(msg.take_id)) await neverHad(from, msg.grant_id, msg.take_id, msg.gen)
       return
     }
     const about: NsBlobAbout = {
@@ -366,8 +382,12 @@ export function createNsTaker(d: NsTakerDeps) {
     const o = readNsState().offers[msg.grant_id]
     if (!o || o.from !== from) return
     nsChangeOffer(msg.grant_id, c => (c ? nsApplyRevoke(c, from, msg) : null))
-    for (const h of [...held.values()].filter(x => x.grantId === msg.grant_id && !x.given))
-      await giveUp(h, 'not_written', 'revoked')
+    const waiting = [...held.values()].filter(x => x.grantId === msg.grant_id && !x.given)
+    for (const h of waiting) await giveUp(h, 'not_written', 'revoked', msg.gen)
+    // The take A names, which B neither holds nor waits for: its `take_ok` was lost.
+    const named = msg.take_id
+    if (named && msg.gen !== undefined && !waiting.some(h => h.takeId === named) && !borrowed(named))
+      await neverHad(from, msg.grant_id, named, msg.gen)
     journal('revoke', msg.grant_id, from, { reason: msg.reason })
     const reason: NsReturnReason = msg.reason === 'expired' ? 'expired' : 'revoked'
     for (const b of openBorrows(msg.grant_id)) void erase(b, reason)

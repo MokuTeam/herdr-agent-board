@@ -316,3 +316,20 @@ describe('a retake that did not import (review of #1381)', () => {
     expect(nsBorrowBans(ACCT, USER, now + 15 * 60_000 + 1)).toBe(false)
   })
 })
+
+describe('a take_ok that never came (review of #1381)', () => {
+  test('after two minutes A hears not_written and the account is free', async () => {
+    const t = await taker.take(G, BENS)
+    expect(t.ok).toBe(true)
+    toOwner.length = 0
+    await advance(120_001)
+    expect(toOwner).toMatchObject([{ t: 'return', erased: 'not_written', gen: 1 }])
+  })
+
+  test('a revoke naming a take B does not hold: not_written with its gen', async () => {
+    toOwner.length = 0
+    await taker.onMessage(A, { t: 'revoke', grant_id: G, reason: 'revoked', take_id: 'take-lost-01', gen: 3 })
+    await settle()
+    expect(toOwner).toMatchObject([{ t: 'return', take_id: 'take-lost-01', erased: 'not_written', gen: 3 }])
+  })
+})
