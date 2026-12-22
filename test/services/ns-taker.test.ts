@@ -13,7 +13,7 @@ import { b64u } from '../../src/core/team.ts'
 import { type BoxKeyPair, generateBoxKey } from '../../src/core/team-box.ts'
 import { createNsJobs, type NsJobs } from '../../src/services/ns-jobs.ts'
 import { createNsOwner, type NsOwner, type NsPeer } from '../../src/services/ns-owner.ts'
-import { createNsTaker, type NsTaker } from '../../src/services/ns-taker.ts'
+import { createNsTaker, NS_HOLD_MS, type NsTaker } from '../../src/services/ns-taker.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const ACCT = '1234567_SB1'
@@ -488,5 +488,33 @@ describe('an id left in the erased marker (final review)', () => {
     taker.giveBack(G)
     await bridges()
     expect(toOwner).toMatchObject([{ t: 'return', erased: 'yes', take_ids: [takeId] }])
+  })
+})
+
+describe('a yes that does not name every take (review of the pair, point 1)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('leaves them open; said again with them, it is told to A for the take in force', async () => {
+    const first = await given()
+    const second = await given()
+    const gen = taker.genOf(G, first) as number
+    const yes = { grant_id: G, take_id: first, gen, reason: 'returned', erased: 'yes' } as const
+    expect(await taker.returned({ ...yes, take_ids: [first] })).toBe(true)
+    expect(taker.openTakes(G, [first])).toEqual([second])
+    toOwner.length = 0
+    expect(await taker.returned({ ...yes, take_ids: [first, second] })).toBe(true)
+    expect(taker.openTakes(G, [first, second])).toEqual([])
+    expect(toOwner).toMatchObject([{ t: 'return', take_id: second, take_ids: [first, second] }])
+  })
+
+  test('pending says how long the take still lives', async () => {
+    await started()
+    expect(taker.pending(BENS)[0]?.expires_in_ms).toBe(NS_HOLD_MS)
   })
 })
