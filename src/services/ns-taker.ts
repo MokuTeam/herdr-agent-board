@@ -73,7 +73,9 @@ interface Held {
   timer: unknown
 }
 
-export type NsTakeStart = { ok: true; take_id: string } | { ok: false; why: 'offer' | 'profile' | 'offline' | 'busy' }
+export type NsTakeStart =
+  | { ok: true; take_id: string }
+  | { ok: false; why: 'offer' | 'profile' | 'offline' | 'busy' | 'borrowed' }
 export type NsKeyResult = 'ok' | 'key_invalid'
 export type NsEntryResult = { ok: true; cipher: NsCipher; gen: number } | { ok: false; code: 'key_invalid' | 'none' }
 export interface NsPending {
@@ -141,11 +143,18 @@ export function createNsTaker(d: NsTakerDeps) {
     await sendReturn(h.from, { t: 'return', grant_id: h.grantId, take_id: h.takeId, gen, reason, erased })
   }
 
+  /** Whether this account+user is still borrowed under another grant: one borrow is kept, not two. */
+  function heldElsewhere(account: string, user: string, grantId: string): boolean {
+    const b = nsBorrowOf(readNsState(), account, user)
+    return !!b && b.clearedAt === null && b.grantId !== grantId
+  }
+
   async function take(grantId: string, where: NsWhere): Promise<NsTakeStart> {
     const o = readNsState().offers[grantId]
     if (!o) return { ok: false, why: 'offer' }
     const to = peerOf(o.from)
     if (!to || !d.me()) return { ok: false, why: 'offline' }
+    if (heldElsewhere(o.account, o.user, grantId)) return { ok: false, why: 'borrowed' }
     if (!NEEDED.every(c => d.capsOf(where).includes(c))) return { ok: false, why: 'profile' }
     const takeId = d.randomId()
     const started = nsStartTake(o, takeId, d.now())
@@ -206,6 +215,8 @@ export function createNsTaker(d: NsTakerDeps) {
     if (!held.has(h.takeId)) return
     const plain = blob && (await openPlain(blob, msg.hash, about))
     if (!plain || !held.has(h.takeId)) return void (await giveUp(h, 'not_written'))
+    // Another offer of the same session may have got there first.
+    if (heldElsewhere(o.account, o.user, msg.grant_id)) return void (await giveUp(h, 'not_written'))
     h.blob = blob as Uint8Array
     h.hash = msg.hash
     nsSaveBorrow(
