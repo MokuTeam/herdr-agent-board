@@ -89,6 +89,11 @@ export async function prepareCaseStart(
     const c = await readCase(db, head, deps.resolvers)
     if (head.assignee)
       heldBy = (head.assignee.kind === 'session' && c.live.get(head.assignee.key)?.name) || partyName(head.assignee)
+    // The folder the thread was given (herdr-7 top block) comes first, when it is still there.
+    if (!cwd.trim() && head.folder && (deps.exists ?? isDir)(head.folder)) {
+      cwd = head.folder
+      notes.push(`starts in ${cwd}, the work folder of the thread`)
+    }
     if (!cwd.trim()) {
       const found = holderFolder(c, deps.exists ?? isDir, caller)
       if (!found)
