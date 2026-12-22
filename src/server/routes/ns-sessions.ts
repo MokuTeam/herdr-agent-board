@@ -58,6 +58,7 @@ export type NsCode =
   | 'borrowed'
   | 'key_invalid'
   | 'share_off'
+  | 'open_takes'
 
 const MESSAGES: Record<NsCode, string> = {
   bad_request: 'the request is not one the store takes',
@@ -71,6 +72,7 @@ const MESSAGES: Record<NsCode, string> = {
   borrowed: 'this session is borrowed from another board and is not published back',
   key_invalid: 'no take for this key',
   share_off: 'session sharing is not on here now: ask again later',
+  open_takes: 'takes of this borrow are not named: keep the marker, erase again and report them too',
 }
 
 const STATUS: Record<NsCode, number> = {
@@ -85,6 +87,7 @@ const STATUS: Record<NsCode, number> = {
   borrowed: 409,
   key_invalid: 409,
   share_off: 409,
+  open_takes: 409,
 }
 
 /** A failure as the contract has it. `message` never holds a value. */
@@ -341,7 +344,12 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
         if (!where) return bad('profile')
         const b = await bodyOf(req)
         if (!b) return bad('body')
-        return deps.share?.jobs.result(where, b) ? ok({}) : nsFail('none')
+        const share = deps.share
+        const grant = share?.jobs.grantOf(b.id)
+        if (!share?.jobs.result(where, b)) return nsFail('none')
+        const open =
+          grant && b.erased === 'yes' && Array.isArray(b.take_ids) ? share.taker.openTakes(grant, b.take_ids) : []
+        return open.length ? nsFail('open_takes', { open_take_ids: open }) : ok({})
       },
     },
     {
@@ -412,7 +420,9 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
         if (msg?.t !== 'return') return bad('return')
         if (!deps.share?.enabled()) return nsFail('share_off')
         const { t: _, ...what } = msg as NsReturnMsg
-        return (await deps.share.taker.returned(what)) ? ok({}) : nsFail('none')
+        if (!(await deps.share.taker.returned(what))) return nsFail('none')
+        const open = what.erased === 'yes' ? deps.share.taker.openTakes(what.grant_id, ids ?? what.take_ids ?? []) : []
+        return open.length ? nsFail('open_takes', { open_take_ids: open }) : ok({})
       },
     },
   ]
