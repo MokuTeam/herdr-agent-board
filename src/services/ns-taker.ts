@@ -44,7 +44,7 @@ export interface NsTakerDeps {
   me(): { peer: string; name: string; box: BoxKeyPair } | null
   peers(): NsPeer[]
   send(to: NsPeer, msg: NsMsg, ttlS: number): Promise<boolean>
-  getBlob(id: string): Promise<Uint8Array | null>
+  getBlob(id: string, hash: string): Promise<Uint8Array | null>
   /** What the profile's MokuTab last said it can do, and only if it polled lately. */
   capsOf(where: NsWhere): readonly string[]
   now(): number
@@ -184,7 +184,7 @@ export function createNsTaker(d: NsTakerDeps) {
       lease_s: msg.lease_s,
     }
     h.about = about
-    const blob = await d.getBlob(msg.blob)
+    const blob = await d.getBlob(msg.blob, msg.hash)
     if (!held.has(h.takeId)) return
     const plain = blob && (await openPlain(blob, msg.hash, about))
     if (!plain || !held.has(h.takeId)) return void (await giveUp(h, 'not_written'))

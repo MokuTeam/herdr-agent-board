@@ -275,6 +275,7 @@ import { createNodesTelegram } from '../services/nodes/telegram.ts'
 import { createNodeUpdater, type NodeUpdater } from '../services/nodes/update.ts'
 import { createUplinkRunner, type UplinkRunner } from '../services/nodes/uplink.ts'
 import { createNsSessionsNotify } from '../services/ns-sessions-notify.ts'
+import { createNsShare } from '../services/ns-share.ts'
 import { tellOwnerWatchers } from '../services/owner-watch.ts'
 import { createPresence } from '../services/presence.ts'
 import { editProfile, installProfile, installThreadsSkill, wakeHooksInPlace } from '../services/profiles.ts'
@@ -524,6 +525,8 @@ export async function startServer({
   const { cfg, log } = deps
   // The NetSuite session store (#860): values in this memory only; the master's, a pure node relays.
   const nsStore = createNsStore()
+  // NetSuite session sharing (#1343): off until the board declares it (the last pull request).
+  const nsShare = createNsShare({ store: nsStore, team: () => team, enabled: () => false, log })
   // Each MokuTab bridge state dir here gets <dir>/ns-store-token (its URL on line 2 when not the
   // default), written once the board listens (below), rescanned periodically, and rescanned when a
   // token does not match (adapters/ns-store-tokens.ts).
@@ -976,7 +979,9 @@ export async function startServer({
   // Shared threads (#394): a topic that carries a status, while threads (with `share`) and Team are
   // on. Off, its hooks answer no and the hub client says and takes nothing of them.
   let workHub: WorkHub | null = null
+  nsShare.start()
   const team = createTeam({
+    ns: { enabled: nsShare.enabled, onMessage: nsShare.onMessage, onOnline: nsShare.onOnline },
     cfg,
     log,
     version: PLUGIN_VERSION || 'dev',
@@ -1711,6 +1716,7 @@ export async function startServer({
       store: () => (isNodeOnly(cfg) ? null : nsStore),
       tokenOk: given => nsTokens.check(given),
       prefs: nsPrefs,
+      share: nsShare,
       log,
     }),
     // The away journal (#489): its list and the strip's dismiss (404 while off).
@@ -3614,6 +3620,7 @@ export async function startServer({
     refresh: runRefresh,
     async close() {
       nsTokens.stop()
+      nsShare.stop()
       nsStore.clear()
       clearInterval(poll)
       clearTimeout(selfUpdateResume)

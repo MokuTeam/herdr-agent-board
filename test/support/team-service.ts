@@ -12,6 +12,8 @@ import {
 import { fakeClock } from '../hub/harness.ts'
 import { isolatedHome } from './env.ts'
 
+export type NsHook = NonNullable<Parameters<typeof createTeam>[0]['ns']>
+
 export class FakeWs implements WsLike {
   onopen: (() => void) | null = null
   onmessage: ((e: { data: unknown }) => void) | null = null
@@ -59,7 +61,7 @@ export function stopAll(): void {
 }
 
 /** `onInbound`: the router's hook (#216). */
-export function setup(...given: [unknown?, { onInbound?: (e: InboundEvent) => void; onNs?: (from: string, sealed: unknown) => void; work?: WorkHooks }?]) {
+export function setup(...given: [unknown?, { onInbound?: (e: InboundEvent) => void; ns?: NsHook; work?: WorkHooks }?]) {
   const team = given.length ? given[0] : { hub: HUB, name: 'me' }
   const onInbound = given[1]?.onInbound
   const work = given[1]?.work
@@ -80,7 +82,7 @@ export function setup(...given: [unknown?, { onInbound?: (e: InboundEvent) => vo
       onInbound?.(e)
     },
     random: () => 0.5,
-    ...(given[1]?.onNs && { onNs: given[1].onNs }),
+    ...(given[1]?.ns && { ns: given[1].ns }),
     ...(work && { work }),
     socket: url => {
       const w = new FakeWs(url)
