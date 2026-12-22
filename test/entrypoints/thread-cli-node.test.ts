@@ -100,6 +100,8 @@ test('on a node a pin or a folder naming a path of this computer is refused, a l
     ['pin', 'atlas-1', 'Sub', 'atlas-2'],
     ['set', 'atlas-1', '--folder', 'none'],
     ['set', 'atlas-1', '--title', 'New title'],
+    ['set', 'atlas-1', '--verify', 'off'],
+    ['set', 'atlas-1', '--verify', 'on', '--folder', 'none'],
   ]) {
     const r = await run(args)
     expect(r.code, args.join(' ')).toBe(0)

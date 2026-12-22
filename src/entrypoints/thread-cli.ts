@@ -580,7 +580,8 @@ async function forward(
   // A path on a node's own disk means nothing to the master, which would read it as its own: a pin's
   // target and a folder given for the thread are links or the board's own, never this computer's.
   if (sub === 'pin' || sub === 'set') {
-    const a = parseArgs(sub, args, true)
+    // Every optional flag on: which of them the master has on is its to say, not this node's.
+    const a = parseArgs(sub, args, true, { decisions: true, verify: true, paired: true, subLanes: true })
     const target = sub === 'pin' ? a.words[2] : a.one('--folder')
     if (
       target !== undefined &&
