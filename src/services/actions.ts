@@ -1094,7 +1094,7 @@ export async function send(
     // command line before the dialog is answered (#1367): every message looks for a dialog, as Enter
     // would answer it. Codex has the same trouble with a draft, which Enter sends together with the
     // text: only a scheduled message looks for one. It waits and looks again, so a draft that reads like
-    // an option may count as a dialog there. Any other message is refused for good: a dialog needs its key hint.
+    // an option may count as a dialog there. Any other message is refused for good: codexKeyedDialog.
     if (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT) {
       const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
       if (guardDraft ? codexChoiceDialog(screen) : codexKeyedDialog(screen)) return { ...inDialog(), draft: false }

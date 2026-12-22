@@ -35,8 +35,9 @@ export function codexChoiceDialog(ansiScreen: unknown): boolean {
 /**
  * Whether a Codex pane shows a dialog and not a draft that reads like an option ("1. fix the parser",
  * #1367): under the last line marked `›`, among the screen's last three non-empty lines, stands which key
- * answers it ("Press enter to continue"). The composer has its status line there. codexChoiceDialog also
- * takes a numbered line without such a hint: it is for whoever waits and looks again.
+ * answers it ("Press enter to continue"), or nothing but its numbered options. The composer has its
+ * status line there. codexChoiceDialog also takes a numbered line over anything else: it is for whoever
+ * waits and looks again.
  */
 export function codexKeyedDialog(ansiScreen: unknown): boolean {
   const raw = String(ansiScreen ?? '')
@@ -45,15 +46,20 @@ export function codexKeyedDialog(ansiScreen: unknown): boolean {
   const lines = raw.map(l => stripAnsi(l).trim())
   if (lines.slice(-4).some(l => COMPOSER_FOOTER.test(l))) return false
   const choice = lines.findLastIndex(l => CODEX_CHOICE.test(l))
-  if (
-    choice < 0 ||
-    !nonDimText(raw[choice] ?? '')
-      .replace(/^\s*›\s?/, '')
-      .trim()
-  )
-    return false
+  const marked = nonDimText(raw[choice] ?? '')
+    .replace(/^\s*›\s?/, '')
+    .trim()
+  if (!marked) return false
+  // A short pane cuts the hint off (#1370): the screen ends with an option then, a draft with the status line.
+  if (OPTION.test(marked) && OPTION.test((lines.at(-1) ?? '').replace(/^›\s*/, ''))) return true
   // Joined: a narrow pane wraps the hint.
   return ANSWER_KEYS.test(lines.slice(Math.max(choice + 1, lines.length - 3)).join(' '))
+}
+
+/** Whether a Codex pane is past its startup dialogs: it shows the composer, empty or with a draft. */
+export function codexComposerUp(ansiScreen: unknown): boolean {
+  const lines = stripAnsi(String(ansiScreen ?? '')).split(/\r?\n/)
+  return lines.some(l => l.trimStart().startsWith('›')) && !codexKeyedDialog(ansiScreen)
 }
 
 /**
@@ -81,10 +87,14 @@ export function codexDraft(ansiScreen: unknown): string | null {
 
 /**
  * Fixed, safe label for a confirmed Claude or Codex startup choice dialog on screen, or null when
- * no startup choice dialog is shown. Never returns arbitrary terminal lines or secrets.
+ * no startup choice dialog is shown (`matched`: whether one is). Never returns arbitrary terminal
+ * lines or secrets.
  */
-export function startupDialogTitle(ansiScreen: unknown, agent: 'claude' | 'codex'): string | null {
-  const matched = agent === 'claude' ? choiceDialog(ansiScreen) : codexChoiceDialog(ansiScreen)
+export function startupDialogTitle(
+  ansiScreen: unknown,
+  agent: 'claude' | 'codex',
+  matched = agent === 'claude' ? choiceDialog(ansiScreen) : codexChoiceDialog(ansiScreen),
+): string | null {
   if (!matched) return null
   const plain = stripAnsi(String(ansiScreen ?? ''))
   if (agent === 'claude') {

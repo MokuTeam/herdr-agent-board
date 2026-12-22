@@ -380,6 +380,8 @@ const codexResumed = (text: string) => ({
 for (const [name, text] of [
   ['folder trust', codexTrust],
   ['model', codexModel],
+  // #1370: a short pane cuts the key hint off.
+  ['clipped folder trust', codexTrust.split('\n').slice(0, -2).join('\n')],
 ] as const) {
   for (const [from, opts] of [
     ['the page', { look: true }],

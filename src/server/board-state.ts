@@ -840,6 +840,7 @@ export function createBoardState({
         helpers: true,
         links,
         seen,
+        startupDialogs: true,
         onBgChange: () => void refresh(),
         observed(snap, local, live, startupResume) {
           observeSessions?.(snap, local, live)
