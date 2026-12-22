@@ -33,6 +33,7 @@ setDefaultTimeout(40_000)
 useLanguage('en')
 
 const CHANGED = 'Report: another session is in that pane now, refresh the board'
+const IN_DIALOG = 'Report waits for a decision in the terminal'
 /** Claude's Code Mode question, up before its SessionStart hook runs. */
 const CODE_MODE = [
   '  Code Mode (experimental)',
@@ -246,18 +247,42 @@ test('another session comes up in the pane of an unnamed one: refused, nothing t
   assert.equal(reads(box), 2)
 })
 
-test('a startup dialog in its pane before herdr names it (#1252): refused at once, nothing typed', async () => {
+test('a startup dialog in its pane before herdr names it (#1252): refused at once as a dialog, sent once it is answered (#1367)', async () => {
   const box = await sandbox()
   const { cwd, list } = workSleeper(box)
-  box.state({
+  const up = {
     'api snapshot': snapshot({ ...pane('p1', cwd, null), terminal_id: 'term1' }),
+    'agent prompt': { result: {} },
+  }
+  box.state({ ...up, 'agent get': agent(null), 'agent read': { text: CODE_MODE } })
+  const { message } = await board(box, null, list, i => !i.sleeping && i.status === 'blocked')
+  const r = await message('check the build')
+  assert.equal(r.status, 409)
+  assert.equal(r.body.error, IN_DIALOG)
+  assert.equal(r.body.dialog, true)
+  assert.deepEqual(prompts(box), [])
+  assert.equal(reads(box), 1)
+  // Answered just now: the card still says blocked (the dialog's title is cached), herdr names it a little later.
+  box.state({ ...up, 'agent get': { seq: [agent(null), agent(SID)] }, 'agent read': { text: SCREEN } })
+  const next = await message('check the build')
+  assert.equal(next.status, 200, JSON.stringify(next.body))
+  assert.deepEqual(prompts(box), [['agent', 'prompt', 'p1', 'check the build']])
+})
+
+test('a startup dialog its card does not show yet (#1367): refused as a dialog, no wait for the name', async () => {
+  const box = await sandbox()
+  const { cwd, list } = workSleeper(box)
+  // No terminal id: the board does not look for a startup dialog there.
+  box.state({
+    'api snapshot': snapshot(pane('p1', cwd, null)),
     'agent get': agent(null),
     'agent read': { text: CODE_MODE },
     'agent prompt': { result: {} },
   })
-  const { message } = await board(box, null, list, i => !i.sleeping && i.status === 'blocked')
+  const { message } = await board(box, null, list, i => !i.sleeping && i.status === 'idle')
   const r = await message('check the build')
   assert.equal(r.status, 409)
+  assert.equal(r.body.error, IN_DIALOG)
   assert.deepEqual(prompts(box), [])
   assert.equal(reads(box), 1)
 })

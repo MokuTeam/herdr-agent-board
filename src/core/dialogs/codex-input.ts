@@ -2,7 +2,7 @@
 // starts with "›" (bold) and the text after it. The placeholder ("Ask Codex to do anything") is
 // drawn dim (SGR 2), so only text that is not dim is something the user typed; checked with codex
 // 0.169 on its start screen and with text typed into it. Unlike Claude's box it has no rules around it.
-import { choiceDialog, nonDimText, stripAnsi } from './input-box.ts'
+import { HOW_TO_ANSWER as ANSWER_KEYS, choiceDialog, nonDimText, stripAnsi } from './input-box.ts'
 
 // "› 1. Yes, proceed": the same mark in front of the highlighted option of a dialog.
 const OPTION = /^\d+\.\s/
@@ -30,6 +30,30 @@ export function codexChoiceDialog(ansiScreen: unknown): boolean {
   if (OPTION.test(choiceText)) return true
   const how = lines.findIndex((l, i) => i >= lines.length - 3 && HOW_TO_ANSWER.test(l))
   return how > 0 && lines.slice(0, how).some(l => CODEX_CHOICE.test(l))
+}
+
+/**
+ * Whether a Codex pane shows a dialog and not a draft that reads like an option ("1. fix the parser",
+ * #1367): under the last line marked `›`, among the screen's last three non-empty lines, stands which key
+ * answers it ("Press enter to continue"). The composer has its status line there. codexChoiceDialog also
+ * takes a numbered line without such a hint: it is for whoever waits and looks again.
+ */
+export function codexKeyedDialog(ansiScreen: unknown): boolean {
+  const raw = String(ansiScreen ?? '')
+    .split(/\r?\n/)
+    .filter(l => stripAnsi(l).trim())
+  const lines = raw.map(l => stripAnsi(l).trim())
+  if (lines.slice(-4).some(l => COMPOSER_FOOTER.test(l))) return false
+  const choice = lines.findLastIndex(l => CODEX_CHOICE.test(l))
+  if (
+    choice < 0 ||
+    !nonDimText(raw[choice] ?? '')
+      .replace(/^\s*›\s?/, '')
+      .trim()
+  )
+    return false
+  // Joined: a narrow pane wraps the hint.
+  return ANSWER_KEYS.test(lines.slice(Math.max(choice + 1, lines.length - 3)).join(' '))
 }
 
 /**

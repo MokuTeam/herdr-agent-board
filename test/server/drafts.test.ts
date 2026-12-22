@@ -86,6 +86,7 @@ test('a pane with no Claude session id still takes messages, also without a requ
       },
     },
     'agent get': { result: { agent: { agent_status: 'idle' } } },
+    'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
     'agent prompt': { result: {} },
   })
   const { url: base } = await serveBoard(box)

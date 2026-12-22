@@ -222,6 +222,27 @@ describe('startScheduler', () => {
     assert.deepEqual(prompts(draft), [])
   })
 
+  test('a Codex pane resumed with `codex resume <id>` that shows a startup dialog, idle to herdr: the entry waits (#1367)', async () => {
+    const sid = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
+    const box = await sandbox()
+    const pane = { pane_id: 'p1', terminal_id: 'term1', agent: 'codex', agent_status: 'idle', cwd: box.dir }
+    const argv = ['codex', 'resume', sid]
+    box.state({
+      'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: pane } },
+      'pane process-info': {
+        result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv }] } },
+      },
+      'agent read': { text: '› 1. Yes, continue\n  2. No, quit\n\n  Press enter to continue' },
+      'agent prompt': { result: {} },
+    })
+    put(box, { id: 'cdcd13', key: sid, text: 'not into a dialog', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(box)
+    await until(() => read(box, 'cdcd13')?.why === 'dialog')
+    await sleep(400)
+    assert.deepEqual(prompts(box), [])
+  })
+
   test.each(['echo', 'no echo', 'pane changed', 'preflight retry'] as const)(
     'Codex RPC success with %s',
     async outcome => {

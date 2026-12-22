@@ -336,3 +336,131 @@ test('looking at the screen: a failed read is the plain refusal; herdr no longer
   })
   expect(typing(moved.calls())).toEqual([])
 }, 30_000)
+
+// #1367: a Codex pane resumed with `codex resume <id>` has its session from its command line, before herdr
+// names it and while a startup dialog may still be up in a pane herdr calls idle.
+const codexId = '01a15a8a-bd97-7701-a7f7-401e4bec3149'
+const codexItem = { pane: 'pane1', session: codexId, agent: 'codex', name: 'Test' }
+/** Codex's folder trust question, written by hand: there is no capture of a real one here. */
+const codexTrust = [
+  '> You are in /home/user/Проект 100%',
+  '',
+  '  Do you trust the contents of this directory? Working with untrusted contents comes with higher risk.',
+  '',
+  '› 1. Yes, continue',
+  '  2. No, quit',
+  '',
+  '  Press enter to continue',
+].join('\n')
+const codexModel = [
+  '  Switch to GPT-6.2 Sol to continue working in Codex.',
+  '',
+  '  › Switch to GPT-6.2 Sol (recommended)',
+  '    Keep current model for now',
+  '',
+  '  Enter to confirm · Esc to cancel',
+].join('\n')
+/** Codex's composer over its status line, which has no words of a composer's in it. */
+const codexComposer = (draft = ''): string =>
+  `\x1b[1m›\x1b[22m ${draft || '\x1b[2mAsk Codex to do anything\x1b[0m'}\n\n  GPT-6.1-Sol low · /work/Acme · Acme invoices · Helper\n  ← for agents`
+/** What was typed: the calls that only read are left out. */
+const typed = (box: { calls(): string[][] }): string[][] =>
+  box.calls().filter(args => !['get', 'read', 'process-info'].includes(args[1] ?? ''))
+const codexResumed = (text: string) => ({
+  'agent get': { result: { agent: { agent: 'codex', agent_status: 'idle', terminal_id: 'term1' } } },
+  'pane process-info --pane pane1': {
+    result: {
+      process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex', 'resume', codexId] }] },
+    },
+  },
+  'agent read': { text },
+  'agent prompt': { result: {} },
+})
+
+for (const [name, text] of [
+  ['folder trust', codexTrust],
+  ['model', codexModel],
+] as const) {
+  for (const [from, opts] of [
+    ['the page', { look: true }],
+    ['the page, sent anyway', { look: true, anyway: true }],
+    ['a thread or a decision', {}],
+    ['board send or a reminder', { draft: true, verifyDelivery: true }],
+  ] as const) {
+    test(`a resumed Codex in its ${name} question that herdr calls idle: nothing typed from ${from} (#1367)`, async () => {
+      const box = await sandbox()
+      box.state(codexResumed(text))
+      const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: 'hello', opts }).exited
+      expect(JSON.parse(out.stdout)).toMatchObject({
+        ok: false,
+        busy: true,
+        dialog: true,
+        error: 'Test waits for a decision in the terminal',
+      })
+      expect(typed(box)).toEqual([])
+    })
+  }
+}
+
+test('a Codex message from the page goes in after one screen read, over a draft too, as before (#1367)', async () => {
+  for (const draft of ['', 'half a thought', '1. fix the parser']) {
+    const box = await sandbox()
+    box.state(codexResumed(codexComposer(draft)))
+    const opts = { look: true }
+    const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: '-hello', opts }).exited
+    expect(JSON.parse(out.stdout)).toEqual({ ok: true })
+    expect(box.calls()).toEqual([
+      ['agent', 'get', 'pane1'],
+      ['pane', 'process-info', '--pane', 'pane1'],
+      ['agent', 'read', 'pane1', '--source', 'visible', '--ansi'],
+      ['agent', 'get', 'pane1'],
+      ['agent', 'prompt', 'pane1', ' -hello'],
+    ])
+  }
+}, 30_000)
+
+test('a scheduled message still waits behind a Codex draft that reads like an option (#1367)', async () => {
+  const box = await sandbox()
+  box.state(codexResumed(codexComposer('1. fix the parser')))
+  const opts = { draft: true, verifyDelivery: true }
+  const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: 'hello', opts }).exited
+  expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, busy: true, dialog: true })
+  expect(typed(box)).toEqual([])
+})
+
+for (const [name, next, refusal] of [
+  [
+    'an approval opens',
+    { agent: 'codex', agent_status: 'blocked', terminal_id: 'term1' },
+    { busy: true, dialog: true, error: 'Test waits for a decision in the terminal' },
+  ],
+  [
+    'another session takes the pane',
+    { agent: 'codex', agent_status: 'idle', agent_session: { value: '01a15a8a-bd97-7701-a7f7-401e4bec3150' } },
+    { error: 'Test: another session is in that pane now, refresh the board' },
+  ],
+  [
+    'another agent takes the pane',
+    { agent: 'pi', agent_status: 'idle', agent_session: { value: codexId } },
+    { error: 'Test: another session is in that pane now, refresh the board' },
+  ],
+] as const) {
+  test(`${name} while the Codex screen is read: nothing typed (#1367)`, async () => {
+    const box = await sandbox()
+    const up = codexResumed(codexComposer())
+    box.state({ ...up, 'agent get': { seq: [up['agent get'], { result: { agent: next } }] } })
+    const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: 'hello', opts: { look: true } })
+      .exited
+    expect(JSON.parse(out.stdout)).toEqual({ ok: false, ...refusal })
+    expect(typed(box)).toEqual([])
+  })
+}
+
+test('a Codex screen that cannot be read refuses without typing (#1367)', async () => {
+  const box = await sandbox()
+  box.state({ ...codexResumed(''), 'agent read': { error: 'capture unavailable' } })
+  const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: 'hello', opts: { look: true } })
+    .exited
+  expect(JSON.parse(out.stdout).error).toContain('capture unavailable')
+  expect(typed(box)).toEqual([])
+})
