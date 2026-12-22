@@ -689,6 +689,19 @@ describe('the taker routes for MokuTab (#1343)', () => {
     off.stop()
   })
 
+  test('a return: final is none; off or a node without the store is share_off, never none or 503', async () => {
+    const client = 'mokutab/3.0.0 laptop/work'
+    const ret = { grant_id: 'grant-0001', take_ids: ['take-0001-xxxx'], gen: 1, reason: 'expired', erased: 'yes' }
+    for (const [h, status, code] of [
+      [harness({ share: share(true) }), 404, 'none'],
+      [harness({ share: share(false) }), 409, 'share_off'],
+      [harness({ store: null }), 409, 'share_off'],
+    ] as const) {
+      const r = await h.call('POST', 'shared/return', { client, body: ret })
+      expect([r.status, r.json.code]).toEqual([status, code])
+    }
+  })
+
   test('on: an unknown take is refused; a return must be a return; all need the token', async () => {
     const h = harness({ share: share(true) })
     const got = await h.call('POST', 'shared/entry?profile=work', { client, body: { take_id: 'take-0001-xxxx' } })
@@ -696,5 +709,19 @@ describe('the taker routes for MokuTab (#1343)', () => {
     expect((await h.call('POST', 'shared/return', { body: { erased: 'yes' } })).status).toBe(400)
     const ret = { grant_id: 'grant-0001', take_ids: ['take-0001-xxxx'], gen: 1, reason: 'expired', erased: 'yes' }
     expect((await h.call('POST', 'shared/return', { body: ret })).json.code).toBe('none')
+    // As MokuTab sends a lease it could not erase: the list, and no take id. It is a return, not a bad one.
+    const left = { ...ret, erased: 'no' }
+    expect((await h.call('POST', 'shared/return', { body: left })).json.code).toBe('none')
+  })
+})
+
+describe('shared routes on a node (review of #1380)', () => {
+  test('no store here is none, not 503, and the token is still asked', async () => {
+    const h = harness({ store: null })
+    const client = 'mokutab/3.0.0 laptop/work'
+    const r = await h.call('GET', 'shared/actions?profile=work', { client })
+    expect([r.status, r.json.code]).toEqual([404, 'none'])
+    expect((await h.call('GET', 'shared/actions?profile=work', { client, token: null })).status).toBe(401)
+    expect((await h.call('GET', 'entry?account=1234567', {})).status).toBe(503)
   })
 })

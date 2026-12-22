@@ -282,3 +282,96 @@ describe('the publish ban, erase and return', () => {
     expect(toOwner.length).toBe(before + 1)
   })
 })
+
+describe('review of #1381', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('a session given stays: the two minutes send nothing about it', async () => {
+    await given()
+    const before = toOwner.length
+    await advance(600_000)
+    expect(toOwner.length).toBe(before)
+    expect(nsBorrowBans(ACCT, USER, now)).toBe(true)
+  })
+})
+
+describe('a retake that did not import (review of #1381)', () => {
+  test('it leaves the borrow, and a yes for the take before it lifts the ban', async () => {
+    const first = await started()
+    await taker.postKey(BENS, first, (await popupKey()).pub)
+    taker.confirm(first)
+    await taker.entry(BENS, first)
+    const again = await started()
+    expect(again).not.toBe(first)
+    await advance(120_001)
+    expect(readNsState().borrows[`${ACCT}\0${USER}`]?.takeIds).toEqual([first])
+    const back = { grant_id: G, take_id: first, take_ids: [first], gen: 1, reason: 'returned' as const, erased: 'yes' as const }
+    expect(await taker.returned(back)).toBe(true)
+    expect(nsBorrowBans(ACCT, USER, now + 15 * 60_000 + 1)).toBe(false)
+  })
+})
+
+describe('a take_ok that never came (review of #1381)', () => {
+  test('after two minutes A hears not_written and the account is free', async () => {
+    const t = await taker.take(G, BENS)
+    expect(t.ok).toBe(true)
+    toOwner.length = 0
+    await advance(120_001)
+    expect(toOwner).toMatchObject([{ t: 'return', erased: 'not_written', gen: 1 }])
+  })
+
+  test('a revoke naming a take B does not hold: not_written with its gen', async () => {
+    toOwner.length = 0
+    await taker.onMessage(A, { t: 'revoke', grant_id: G, reason: 'revoked', take_id: 'take-lost-01', gen: 3 })
+    await settle()
+    expect(toOwner).toMatchObject([{ t: 'return', take_id: 'take-lost-01', erased: 'not_written', gen: 3 }])
+  })
+})
+
+describe('erase jobs (review of #1381)', () => {
+  async function imported(): Promise<void> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    await taker.entry(BENS, takeId)
+  }
+
+  test('one job at a time, naming the grant; asked again after five minutes without a yes', async () => {
+    await imported()
+    now += 36_000_001
+    for (let i = 0; i < 3; i++) taker.tick()
+    const jobsNow = jobs.pending(BENS, ['erase'])
+    expect(jobsNow).toMatchObject([{ type: 'erase', grant_id: G }])
+    erased = { erased: 'unknown' }
+    await bridges()
+    taker.tick()
+    expect(jobs.pending(BENS, ['erase'])).toHaveLength(0)
+    now += 5 * 60_000
+    taker.tick()
+    expect(jobs.pending(BENS, ['erase'])).toHaveLength(1)
+  })
+
+  test('a yes about another grant is not a yes', async () => {
+    await imported()
+    taker.giveBack(G)
+    erased = { erased: 'yes', grant_id: 'grant-9999', take_ids: ['take-0001-xxxxxxxx'] }
+    await bridges()
+    expect(toOwner.at(-1)).toMatchObject({ t: 'return', erased: 'unknown' })
+  })
+})
+
+describe('a publish with no user (review of #1381)', () => {
+  test('is banned while any session of the account is borrowed', async () => {
+    expect(nsBorrowBans(ACCT, null, now)).toBe(false)
+    const takeId = await started()
+    expect(takeId).toBeTruthy()
+    expect(nsBorrowBans(ACCT, null, now)).toBe(true)
+    expect(nsBorrowBans('7654321', null, now)).toBe(false)
+  })
+})

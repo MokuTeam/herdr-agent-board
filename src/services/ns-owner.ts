@@ -37,6 +37,7 @@ import {
   nsGrantAt,
   nsLeaseSeconds,
   nsNewGrant,
+  nsReleased,
 } from '../core/ns-share.ts'
 import type { NsJobs } from './ns-jobs.ts'
 
@@ -104,16 +105,20 @@ export function createNsOwner(d: NsOwnerDeps) {
       d.now(),
       ttlS,
     )
-    nsSaveGrant(g, who(), d.now())
+    const kept = { ...g, boxes: Object.fromEntries(peers.map(p => [p.peer, p.box])) }
+    nsSaveGrant(kept, who(), d.now())
     const sent: string[] = []
-    for (const p of peers) if (await sendGrant(g, p)) sent.push(p.peer)
+    for (const p of peers) if (await sendGrant(kept, p)) sent.push(p.peer)
     return { ok: true, grant_id: id, sent }
   }
+
+  /** Whether a peer still has the key the grant was made for: after a new Trust it takes a new grant. */
+  const sameBox = (g: { boxes?: Record<string, string> }, p: NsPeer): boolean => g.boxes?.[p.peer] === p.box
 
   /** The grant message of a grant still open, with the rest of its life (2.1: the envelope lives 1 h). */
   async function sendGrant(g: Omit<NsGrantRecord, 'usedTakes'>, to: NsPeer): Promise<boolean> {
     const left = Math.floor((g.expiresAt - d.now()) / 1000)
-    if (left < 60 || nsGrantAt(g, d.now()) !== 'open') return false
+    if (left < 60 || nsGrantAt(g, d.now()) !== 'open' || !sameBox(g, to)) return false
     return d.send(
       to,
       { t: 'grant', grant_id: g.id, account: g.account, user: g.user, ttl_s: left, mode: 'shared_account' },
@@ -128,9 +133,17 @@ export function createNsOwner(d: NsOwnerDeps) {
     const s = readNsState()
     for (const g of Object.values(s.grants)) if (g.recipients.includes(id)) await sendGrant(g, to)
     for (const l of Object.values(s.leases)) {
-      if (l.holder === id && l.ended && l.issued.some(t => !l.closed.includes(t)) && l.exit !== 'confirmed')
-        await sendRevoke(l.grantId, to, l, l.ended.why)
+      if (l.holder !== id || !l.ended || nsReleased(l)) continue
+      // A revoke closes B's offer, so it goes only for a grant that is over. A dead session is said as
+      // that; a term that ran out or a return B makes by itself (2.7).
+      if (grantOver(l.grantId)) await sendRevoke(l.grantId, to, l, l.ended.why)
+      else if (l.ended.why === 'dead') await d.send(to, nsDeadMsg(l, 'session_ended'), NS_TTL_S.dead)
     }
+  }
+
+  const grantOver = (grantId: string): boolean => {
+    const g = readNsState().grants[grantId]
+    return !g || nsGrantAt(g, d.now()) !== 'open'
   }
 
   const sendRevoke = (grantId: string, to: NsPeer, lease: NsLease | null, reason: string): Promise<boolean> =>
@@ -167,6 +180,7 @@ export function createNsOwner(d: NsOwnerDeps) {
       if (early.code !== 'replay') await refuse(to, msg, early.code)
       return
     }
+    if (!sameBox(g, to)) return refuse(to, msg, 'untrusted')
     if (!nsShareAllowed(settings(), g.account, g.user)) return refuse(to, msg, 'policy')
     if (rateLimited(g.id, from)) return refuse(to, msg, 'rate')
 
@@ -290,7 +304,8 @@ export function createNsOwner(d: NsOwnerDeps) {
     const now = d.now()
     for (const l of nsExpireLeases(x => who(x.holder), now)) {
       const to = peerOf(l.holder)
-      if (to) await sendRevoke(l.grantId, to, l, 'expired')
+      // A lease that ran out under a grant still open ends by itself on B (2.7).
+      if (to && grantOver(l.grantId)) await sendRevoke(l.grantId, to, l, 'expired')
     }
     for (const l of Object.values(readNsState().leases)) {
       if (l.ended) continue
