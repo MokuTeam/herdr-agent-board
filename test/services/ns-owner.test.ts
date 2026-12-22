@@ -54,7 +54,11 @@ const publish = (value = JSID, user = USER) =>
   )
 const advance = (ms: number) => {
   now += ms
-  for (const t of timers) if (!t.done && t.at <= now) (t.done = true), t.fn()
+  for (const t of timers) {
+    if (t.done || t.at > now) continue
+    t.done = true
+    t.fn()
+  }
 }
 /** Runs a take, the fake bridge answering jobs while it waits. */
 async function take(from: string, takeId: string, grantId = 'grant-0001'): Promise<void> {
@@ -99,7 +103,9 @@ beforeEach(async () => {
       timers.push(t)
       return t
     },
-    clearTimeout: h => void ((h as { done?: boolean }).done = true),
+    clearTimeout: h => {
+      ;(h as { done?: boolean }).done = true
+    },
     randomId: () => `job-${++ids}-xxxxxxxx`,
   })
   owner = createNsOwner({
@@ -107,7 +113,10 @@ beforeEach(async () => {
     jobs,
     me: () => ({ peer: A, name: 'anna' }),
     peers: () => peers,
-    send: async (to, msg) => (sent.push({ to: to.peer, msg }), true),
+    send: async (to, msg) => {
+      sent.push({ to: to.peer, msg })
+      return true
+    },
     putBlob: async (_to, blob, hash) => {
       onPut?.()
       if (putFails) return null
