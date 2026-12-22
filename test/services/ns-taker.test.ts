@@ -167,7 +167,9 @@ async function started(): Promise<string> {
 describe('a take to an import', () => {
   test('the whole way: code, confirm, entry once, sealed to the popup, and nothing in clear on the way', async () => {
     const takeId = await started()
-    expect(taker.pending(BENS)).toEqual([{ take_id: takeId, grant_id: G, account: ACCT, user: USER, ready: false }])
+    expect(taker.pending(BENS)).toEqual([
+      { take_id: takeId, grant_id: G, account: ACCT, user: USER, ready: false, expires_in_ms: NS_HOLD_MS },
+    ])
     expect(taker.pending(LAPTOP)).toEqual([])
     const k = await popupKey()
     expect(await taker.postKey(BENS, takeId, k.pub)).toBe('ok')
