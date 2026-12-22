@@ -947,6 +947,11 @@ export async function collect(
     if (p.agent_session?.value) continue
     const s = asleepByPane.get(p.pane_id)
     const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
+    // MokuPilot's own console holds no dialog of Claude's: no look at it, here or by `observed` (#1364).
+    if (dayActive && !waking && !!day?.pane && p.pane_id === day.pane) {
+      startupResume.set(p.pane_id, null)
+      continue
+    }
     if (st === 'blocked') {
       probeList.push({
         pane: p.pane_id,

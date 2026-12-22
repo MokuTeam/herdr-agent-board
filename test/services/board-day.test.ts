@@ -22,7 +22,7 @@ const PANE = 'w1:p9N'
 const home = (box: Sandbox): string => box.env.HOME as string
 const configDir = (box: Sandbox): string => join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board')
 const stateDir = (box: Sandbox): string => join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board')
-const dayFolder = (box: Sandbox): string => join(home(box), '.meeting-copilot', 'day', dayName(new Date()))
+const dayFolder = (box: Sandbox, date = dayName(new Date())): string => join(home(box), '.meeting-copilot', 'day', date)
 const put = (file: string, value: unknown): void => {
   mkdirSync(join(file, '..'), { recursive: true })
   writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value))
@@ -75,8 +75,8 @@ function registry(box: Sandbox, status = 'idle', profile = '.claude', cwd = 'C:\
 }
 
 /** The day's state.json as MokuPilot writes it, with the keys of the contract (#331). */
-function dayState(box: Sandbox, over: Record<string, unknown> = {}): void {
-  put(join(dayFolder(box), 'state.json'), {
+function dayState(box: Sandbox, over: Record<string, unknown> = {}, date?: string): void {
+  put(join(dayFolder(box, date), 'state.json'), {
     provider: 'claude',
     model: 'opus',
     cwd: 'C:\\Work',
@@ -91,8 +91,8 @@ function dayState(box: Sandbox, over: Record<string, unknown> = {}): void {
 }
 
 /** The messages in the day's inbox, oldest first, as MokuPilot's watcher reads them. */
-function inbox(box: Sandbox): { from: string; text: string; at: number }[] {
-  const dir = join(dayFolder(box), 'inbox')
+function inbox(box: Sandbox, date?: string): { from: string; text: string; at: number }[] {
+  const dir = join(dayFolder(box, date), 'inbox')
   if (!existsSync(dir)) return []
   return readdirSync(dir)
     .filter(f => /^\d{16}-[0-9a-f]{8}\.json$/.test(f))
@@ -160,12 +160,15 @@ test('a MokuPilot day session: one card under its Claude name in its pane’s wo
   expect(inbox(box)).toEqual([
     { from: 'the user, on the agent board', text: 'Check the invoices, please', at: expect.any(Number) },
   ])
+  // A look at another pane's screen is a refresh's own (services/resume-dialog.ts); none at MokuPilot's (#1364).
+  const look = ['pane', 'read', 'w1:p1', '--source', 'visible'].join(' ')
   expect(
     box
       .calls()
       .slice(before)
-      .filter(c => c[1] !== 'snapshot'),
+      .filter(c => c[1] !== 'snapshot' && c.join(' ') !== look),
   ).toEqual([])
+  expect(box.calls().filter(c => c.includes(PANE))).toEqual([])
 
   // Nothing of herdr's for it: its pane is MokuPilot's console.
   for (const act of ['sleep', 'restart', 'archive', 'focus', 'fork', 'mokupilot']) {
@@ -196,6 +199,34 @@ test('a MokuPilot day session: one card under its Claude name in its pane’s wo
   // Its own `board doing` (Claude Code's session id in its Bash tool) is on its card.
   await cli(box, ['doing', 'Разбираю почту'], { CLAUDE_CODE_SESSION_ID: DAY })
   expect((await board(box)).items.find(i => i.key === DAY)?.doing).toBe('Разбираю почту')
+})
+
+test('a day that runs past midnight (#1373): its card stays, and what is sent to it goes to the inbox it reads', async () => {
+  const box = await sandbox()
+  const date = '2026-11-05'
+  herdrState(box)
+  registry(box)
+  dayState(box, {}, date)
+  const started = new Date(2026, 10, 5, 12).getTime() / 1000
+  put(join(home(box), '.meeting-copilot', 'app.json'), { pid: process.pid, started })
+  const { url, items } = await board(box, { scheduleTickSec: 0.2 })
+  expect(items.map(i => i.key).sort()).toEqual([DAY, OTHER].sort())
+  expect(items.find(i => i.key === DAY)).toMatchObject({ pane: null, name: 'work-a7', day: true })
+
+  const res = await post(url, DAY, 'message', { session: DAY, text: 'Check the invoices, please' })
+  expect([res.status, await res.json()]).toEqual([200, { ok: true }])
+  put(join(configDir(box), 'config.json'), { language: 'en', port: Number(new URL(url).port) })
+  const sent = await cli(box, ['send', 'work-a7', 'The totals are in'], { CLAUDE_CODE_SESSION_ID: OTHER })
+  expect(sent).toContain('ok · queued for work-a7')
+  for (let tries = 0; inbox(box, date).length < 2; tries++) {
+    if (tries > 200) throw new Error('the message did not reach the inbox')
+    await Bun.sleep(50)
+  }
+  expect(inbox(box, date).map(m => m.text)).toEqual([
+    'Check the invoices, please',
+    expect.stringContaining('The totals are in'),
+  ])
+  expect(readdirSync(join(home(box), '.meeting-copilot', 'day'))).toEqual([date])
 })
 
 test('a day in another profile than the default one: its card says that profile, as its hooks would', async () => {
@@ -233,6 +264,15 @@ test('no day card: an ended day, one whose session is not running, a day of pi, 
       {},
     ],
     ['not running', box => dayState(box), {}],
+    [
+      'of an earlier date, its app started since',
+      box => {
+        registry(box)
+        dayState(box, {}, '2026-11-05')
+        put(join(home(box), '.meeting-copilot', 'app.json'), { pid: process.pid, started: Date.now() / 1000 })
+      },
+      {},
+    ],
     [
       'pi',
       box => {

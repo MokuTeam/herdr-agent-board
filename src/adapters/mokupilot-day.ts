@@ -1,14 +1,20 @@
 // MokuPilot's day folder (#331, core/mokupilot-day.ts): the day running now, and a message put in
-// its inbox for MokuPilot to type into the day session.
+// its inbox for MokuPilot to type into the day session. MokuPilot takes the folder of the date the
+// day starts on and keeps it until the day ends, so past midnight it is an earlier date's (#1373).
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
+import type { MokupilotAppFile } from '../core/mokupilot.ts'
 import {
   type DaySession,
+  dayAlive,
+  dayEnded,
   dayName,
-  endedAgentDay,
+  dayRuns,
+  earlierAgentDay,
+  hadDay,
   isTerminalDay,
   type PiDay,
   parseDayState,
@@ -17,6 +23,7 @@ import {
   rotatedFrom,
 } from '../core/mokupilot-day.ts'
 import { readConfigFile } from './config-file.ts'
+import { readMokupilotApp } from './mokupilot-app.ts'
 import { mokupilotHere } from './mokupilot-call.ts'
 
 export type { PiDay }
@@ -28,43 +35,105 @@ export function dayRoot(home = homedir()): string {
   return own === '~' || /^~[\\/]/.test(own) ? join(home, own.slice(1)) : own
 }
 
-/** The day running now, with its folder; null for none, or a state.json that cannot be read. */
-export function runningDay({
-  root = dayRoot(),
-  now = new Date(),
-}: {
+export interface DayLook {
   root?: string
   now?: Date
-} = {}): (DaySession & { folder: string }) | null {
-  const folder = join(root, dayName(now))
+  /** MokuPilot's app while it runs, null for none; asked only about a day of an earlier date. */
+  app?: () => MokupilotAppFile | null
+}
+
+/** A folder's state.json: null for none, undefined when it cannot be read (half-written, or held by another program). */
+function readState(folder: string): unknown {
   try {
-    const raw = readFileSync(join(folder, 'state.json'), 'utf8').replace(/^\uFEFF/, '')
-    const day = parseDayState(JSON.parse(raw))
-    return day && { ...day, folder }
-  } catch {
-    return null
+    return JSON.parse(readFileSync(join(folder, 'state.json'), 'utf8').replace(/^\uFEFF/, ''))
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
   }
 }
 
+/** The names of the day folders before `date`, oldest first; throws when they cannot be listed. */
+const foldersBefore = (root: string, date: string): string[] =>
+  readdirSync(root)
+    .filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n) && n < date)
+    .sort()
+
+/** How long an earlier folder's day found over is not looked at again: MokuPilot's heartbeat comes as often. */
+const LOOK_AGAIN_MS = 30_000
+
 /**
- * Match a pane-less Codex thread id against today's running MokuPilot Codex day on this device
+ * The newest earlier folder with an unfinished day ('' for none), whether a newer one had a day, and
+ * until when nothing is looked at. Kept for a root and date: a board asks at every refresh.
+ */
+let unfinished = { of: '', date: '', newer: false, until: 0 }
+
+function newestUnfinished(root: string, today: string, now: number): Omit<typeof unfinished, 'of'> {
+  let newer = false
+  const lookAgain = { date: '', newer, until: now + LOOK_AGAIN_MS }
+  let folders: string[]
+  try {
+    folders = foldersBefore(root, today)
+  } catch {
+    return lookAgain
+  }
+  let newest = true
+  for (const date of folders.reverse()) {
+    const state = readState(join(root, date))
+    if (state === null) continue
+    if (dayRuns(state)) return { date, newer, until: 0 }
+    // The newest may be the running one, held for a moment or between two conversations.
+    if (newest && !dayEnded(state)) return lookAgain
+    newest = false
+    newer ||= hadDay(state)
+  }
+  return { date: '', newer, until: Number.POSITIVE_INFINITY }
+}
+
+/**
+ * The folder of the day running now, of any provider, with its state.json as read: today's, else the
+ * newest earlier one with an unfinished day, while that day is alive (#1373). null for none.
+ */
+function runningFolder({ root = dayRoot(), now = new Date(), app = readMokupilotApp }: DayLook) {
+  const today = dayName(now)
+  const at = now.getTime()
+  const state = readState(join(root, today))
+  if (dayRuns(state)) return { date: today, folder: join(root, today), state }
+  if (state === undefined) return null
+  const of = JSON.stringify([root, today])
+  if (unfinished.of === of && at < unfinished.until) return null
+  if (unfinished.of !== of || !unfinished.date) unfinished = { of, ...newestUnfinished(root, today, at) }
+  const { date } = unfinished
+  if (!date) return null
+  const folder = join(root, date)
+  const earlier = readState(folder)
+  if (!dayRuns(earlier)) {
+    if (dayEnded(earlier)) unfinished.of = '' // the folders are looked through again
+    return null
+  }
+  const newer = unfinished.newer || hadDay(state)
+  if (dayAlive(earlier, { date, now: at, newer, started: () => app()?.started ?? null }))
+    return { date, folder, state: earlier }
+  unfinished.until = at + LOOK_AGAIN_MS
+  return null
+}
+
+/** The day running now, with its folder; null for none, or a state.json that cannot be read. */
+export function runningDay(look: DayLook = {}): (DaySession & { folder: string }) | null {
+  const found = runningFolder(look)
+  const day = parseDayState(found?.state)
+  return found && day && { ...day, folder: found.folder }
+}
+
+/**
+ * Match a pane-less Codex thread id against the running MokuPilot Codex day on this device
  * (`fork_session` equal to `session`, case-insensitive). Null when MokuPilot is disabled, no
  * Codex day runs, or the id does not match.
  */
 export function runningCodexDay(
   session: string | undefined,
-  {
-    root = dayRoot(),
-    now = new Date(),
-    disabled = readConfigFile()?.mokupilot === false,
-  }: {
-    root?: string
-    now?: Date
-    disabled?: boolean
-  } = {},
+  { disabled = readConfigFile()?.mokupilot === false, ...look }: DayLook & { disabled?: boolean } = {},
 ): (DaySession & { folder: string }) | null {
   if (disabled || !session || !isCodexSession(session)) return null
-  const day = runningDay({ root, now })
+  const day = runningDay(look)
   if (!day || day.provider !== CODEX_AGENT) return null
   if (day.session.toLowerCase() !== session.toLowerCase()) return null
   return day
@@ -72,55 +141,41 @@ export function runningCodexDay(
 
 /**
  * What the earlier days' folders said, read once for each conversation: a node asks at every refresh.
- * shortcut: a day marked as ended after that is found by the next conversation, look again when days overlap.
+ * shortcut: what an earlier day writes after that is found by the next conversation, look again when days overlap.
  */
 let earlierDays = { of: '', from: [] as string[] }
 
 /**
  * The conversations the running day `session` follows on from (#403), oldest first: those of every
  * earlier day MokuPilot ran as its agent (#1358: also one before days the board missed, or before
- * the owner's terminal day), then today's own earlier ones; none for a terminal day. null while
- * today's state.json cannot be read or does not name `session` as its running conversation (yet):
- * the caller may look again.
+ * the owner's terminal day), then the running day's own earlier ones; none for a terminal day. null
+ * while the running day's state.json cannot be read or does not name `session` as its running
+ * conversation (yet): the caller may look again.
  */
-export function dayPredecessors(
-  session: string,
-  { root = dayRoot(), now = new Date() }: { root?: string; now?: Date } = {},
-): string[] | null {
-  const read = (folder: string): unknown => {
-    try {
-      return JSON.parse(readFileSync(join(root, folder, 'state.json'), 'utf8').replace(/^\uFEFF/, ''))
-    } catch {
-      return null
-    }
-  }
-  const today = dayName(now)
-  const state = read(today)
-  const current = parseDayState(state)
-  if (!current || current.session.toLowerCase() !== session.toLowerCase()) return null
-  if (isTerminalDay(state)) return []
-  const of = JSON.stringify([root, today, current.session])
+export function dayPredecessors(session: string, look: DayLook = {}): string[] | null {
+  const root = look.root ?? dayRoot()
+  const found = runningFolder({ ...look, root })
+  const current = parseDayState(found?.state)
+  if (!found || !current || current.session.toLowerCase() !== session.toLowerCase()) return null
+  if (isTerminalDay(found.state)) return []
+  const of = JSON.stringify([root, found.date, current.session])
   if (earlierDays.of !== of) {
     try {
-      const folders = readdirSync(root).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n) && n < today)
-      earlierDays = { of, from: folders.sort().flatMap(n => endedAgentDay(read(n))) }
+      earlierDays = {
+        of,
+        from: foldersBefore(root, found.date).flatMap(n => earlierAgentDay(readState(join(root, n)))),
+      }
     } catch {
       earlierDays = { of: '', from: [] }
     }
   }
-  return [...new Set([...earlierDays.from, ...rotatedFrom(state)])].filter(
+  return [...new Set([...earlierDays.from, ...rotatedFrom(found.state)])].filter(
     s => s.toLowerCase() !== session.toLowerCase(),
   )
 }
 
 /** The pi day running now (#393), null for none or a state.json that cannot be read. */
-export function runningPiDay({ root = dayRoot(), now = new Date() }: { root?: string; now?: Date } = {}): PiDay | null {
-  try {
-    return parsePiDay(JSON.parse(readFileSync(join(root, dayName(now), 'state.json'), 'utf8').replace(/^\uFEFF/, '')))
-  } catch {
-    return null
-  }
-}
+export const runningPiDay = (look: DayLook = {}): PiDay | null => parsePiDay(runningFolder(look)?.state)
 
 export interface DayGateOptions {
   /** Whether MokuPilot has run on this computer. */
