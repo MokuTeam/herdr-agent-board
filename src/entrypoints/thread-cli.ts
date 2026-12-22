@@ -700,6 +700,23 @@ class Run {
     }
   }
 
+  /**
+   * A path the master would read on its own disk, from a session of a node: refused here too, for a
+   * node not updated yet that forwards it whole (the key says which device it came from).
+   */
+  noNodePath(why: string): void {
+    const a = this.ctx.actor
+    if (a.kind === 'session' && parseNodeKey(a.key)) throw new ThreadError('node_path', why)
+  }
+
+  /** `--folder`: none clears it; a link is no folder; a path is made absolute, from a node's session never. */
+  folderGiven(folder: string): string | null {
+    if (folder.trim().toLowerCase() === 'none') return null
+    if (/^[a-z][a-z0-9+.-]+:/i.test(folder)) throw new Usage(`--folder is a folder, not a link: "${folder}"`)
+    this.noNodePath("a folder on the session's computer is not visible to the board")
+    return resolve(folder)
+  }
+
   thread(word: string | undefined): ThreadHead {
     if (!word) throw new Usage('which thread? give its key')
     return findThread(this.db, word, this.ctx.lane)
@@ -979,7 +996,7 @@ class Run {
                 : null,
           }),
           ...(ref !== undefined && { ref: ref.trim().toLowerCase() === 'none' ? null : ref }),
-          ...(folder !== undefined && { folder: folder.trim().toLowerCase() === 'none' ? null : resolve(folder) }),
+          ...(folder !== undefined && { folder: this.folderGiven(folder) }),
           ...(verify !== undefined && { verify: verify === 'on' }),
           ...(continuation !== undefined && { continueLocal: continuation === 'on' }),
           ...(title !== undefined && { title }),
@@ -1004,7 +1021,10 @@ class Run {
         const head = this.thread(key)
         // A path as this session meant it: the board that reads it runs in another folder.
         // (anything with a scheme of its own, `ftp://`, `javascript:`, stays as given and is refused)
-        const where = pinTargetKind(target) || /^[a-z][a-z0-9+.-]+:/i.test(target) ? target : resolve(target)
+        const kind = pinTargetKind(target)
+        const relative = !kind && !/^[a-z][a-z0-9+.-]+:/i.test(target)
+        if (relative || kind === 'path') this.noNodePath("a file on the session's computer is not visible to the board")
+        const where = relative ? resolve(target) : target
         const w = pinThread(this.write, head, {
           title,
           target: where,

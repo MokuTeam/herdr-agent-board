@@ -313,3 +313,32 @@ test('the folder of a case on a node is said with its device and is not looked a
   assert.deepEqual(r.folders, [{ path: '/srv/work', name: 'work', device: 'server-1' }])
   void mkdirSync
 })
+
+test("on the master: a node's session cannot pin or set a path (it would be read on this disk), a link or a thread key is fine; --folder takes no link from anyone", async () => {
+  const { run } = setUp()
+  const node: Party = { kind: 'session', key: '@laptop:pane-wB:p1', name: 'nodey' }
+  await run(anna, ['new', 'EA-22002 order feed'])
+  await run(anna, ['new', 'Second'])
+  for (const args of [
+    ['pin', 'atlas-1', 'Prices', './spec.docx'],
+    ['pin', 'atlas-1', 'Prices', '/srv/work/prices.xlsx'],
+    ['set', 'atlas-1', '--folder', '/srv/work'],
+    ['set', 'atlas-1', '--folder', 'work'],
+  ]) {
+    const r = await run(node, args)
+    assert.equal(r.code, 1, args.join(' '))
+    assert.match(r.err, /not visible to the board/)
+  }
+  assert.equal((await run(node, ['pin', 'atlas-1', 'Jira', JIRA])).code, 0)
+  assert.equal((await run(node, ['pin', 'atlas-1', 'Sub', 'atlas-2'])).code, 0)
+  assert.equal((await run(node, ['set', 'atlas-1', '--folder', 'none'])).code, 0)
+  // the master's own session keeps its paths
+  assert.equal((await run(anna, ['pin', 'atlas-1', 'Spec', './spec.docx'])).code, 0)
+  assert.equal((await run(anna, ['set', 'atlas-1', '--folder', '/work/anna'])).code, 0)
+  // a link is no folder: not turned into <cwd>/https:/...
+  for (const who of [anna, node]) {
+    const r = await run(who, ['set', 'atlas-1', '--folder', 'https://example.com/x'])
+    assert.equal(r.code, 1)
+    assert.match(r.err, /not a link/)
+  }
+})

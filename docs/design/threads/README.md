@@ -1109,7 +1109,7 @@ starts from it.
   `{text, at, by}`. An entry's `set` carries `ref` (null clears) and `state`; `applyEntry` folds them,
   and earlier states stay in the feed. A head has `ref` and `state` only once they are set, so a
   board without cases gives the heads it always gave.
-- **The top block** (herdr-7). Two more nullable columns (migration 15): `pins`, a JSON list of
+- **The top block** (herdr-7). Two more nullable columns (migration 16): `pins`, a JSON list of
   `{id, title, target, kind?, note?, at, by}` in the order pinned, and `folder` (a path given for the
   thread). An entry's `set` carries `pin` (a slot, added at the end or replaced in place), `unpin`
   (a slot) and `folder` (null clears); `applyEntry` stamps a pin with the entry's time and author. The
