@@ -91,6 +91,8 @@ describe('NetSuite messages through Team', () => {
 
   test('a peer coming online is told', async () => {
     const w = await world(true)
+    // The handshake's roster already has anna online: let that be told first.
+    await until(() => w.online.length === 1, 'online from the roster')
     w.online.length = 0
     w.ws.recv({ t: 'presence', peer: w.anna.pub, online: true, at: w.s.clock.now(), ns: 1 })
     await until(() => w.online.length === 1, 'online')
