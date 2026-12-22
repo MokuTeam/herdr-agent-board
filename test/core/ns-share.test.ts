@@ -477,3 +477,12 @@ describe('returns after not_written (review of #1377)', () => {
     assert.deepEqual(nsCheckTake(g, r.lease, C, T2, NOW), { ok: true, retake: false })
   })
 })
+
+describe('a sign-out and a retake (review of #1377)', () => {
+  test('no retake of a lease whose sign-out was asked or confirmed', () => {
+    const g = grant()
+    const asked = nsRequestExit(lease(g))
+    for (const l of [asked, nsExitResult(asked, 'confirmed', 1)])
+      assert.deepEqual(nsCheckTake(g, l, B, T2, NOW), { ok: false, code: 'held' })
+  })
+})

@@ -322,7 +322,9 @@ export function nsCheckTake(
   if (lease.ended === null && now < lease.endsAt) {
     // A retake is of the same lease only: the same peer under another grant, account or user is not.
     const same = lease.grantId === grant.id && lease.account === grant.account && lease.user === grant.user
-    return lease.holder === from && same ? { ok: true, retake: true } : { ok: false, code: 'leased' }
+    if (lease.holder !== from || !same) return { ok: false, code: 'leased' }
+    // A sign-out asked or confirmed is about what was lent then: a new copy would slip past it.
+    return lease.exit === 'none' ? { ok: true, retake: true } : { ok: false, code: 'held' }
   }
   return nsReleased(lease) && lease.ended !== null ? { ok: true, retake: false } : { ok: false, code: 'held' }
 }
