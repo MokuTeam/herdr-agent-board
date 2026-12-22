@@ -14,6 +14,7 @@ import {
   nsApplyReturn,
   nsApplyRevoke,
   nsCheckTake,
+  nsDoneWait,
   nsEndLease,
   nsExitResult,
   nsGrantAt,
@@ -410,11 +411,11 @@ describe("an offer on B's side (2.2, 2.6)", () => {
     const w = nsStartTake(o, T1, NOW + 1)
     assert.ok(w)
     assert.equal(nsStartTake(w, T2, NOW + 2), null)
-    assert.equal(nsAcceptTakeOk(w, A, takeOk), true)
-    assert.equal(nsAcceptTakeOk(w, B, takeOk), false)
-    assert.equal(nsAcceptTakeOk(w, A, { ...takeOk, take_id: T2 }), false)
-    assert.equal(nsAcceptTakeOk(w, A, { ...takeOk, grant_id: 'grant-0002' }), false)
-    assert.equal(nsAcceptTakeOk(o, A, takeOk), false)
+    assert.equal(nsAcceptTakeOk(w, A, takeOk, NOW), true)
+    assert.equal(nsAcceptTakeOk(w, B, takeOk, NOW), false)
+    assert.equal(nsAcceptTakeOk(w, A, { ...takeOk, take_id: T2 }, NOW), false)
+    assert.equal(nsAcceptTakeOk(w, A, { ...takeOk, grant_id: 'grant-0002' }, NOW), false)
+    assert.equal(nsAcceptTakeOk(o, A, takeOk, NOW), false)
   })
 
   test('a take_no frees the wait for its id only, from A only', () => {
@@ -431,7 +432,7 @@ describe("an offer on B's side (2.2, 2.6)", () => {
     assert.ok(w)
     const r = nsApplyRevoke(w, A, { t: 'revoke', grant_id: G, reason: 'revoked' })
     assert.equal(r.status, 'closed')
-    assert.equal(nsAcceptTakeOk(r, A, takeOk), false)
+    assert.equal(nsAcceptTakeOk(r, A, takeOk, NOW), false)
     assert.equal(nsStartTake(r, T2, NOW + 2), null)
   })
 
@@ -439,5 +440,79 @@ describe("an offer on B's side (2.2, 2.6)", () => {
     const o = nsNewOffer(msg, A, NOW)
     assert.deepEqual(nsApplyRevoke(o, B, { t: 'revoke', grant_id: G, reason: 'revoked' }), o)
     assert.deepEqual(nsApplyRevoke(o, A, { t: 'revoke', grant_id: 'grant-0002', reason: 'revoked' }), o)
+  })
+})
+
+describe('review of #1377', () => {
+  test('a live lease is retaken only under its own grant, account and user', () => {
+    const l = lease()
+    for (const g of [
+      nsNewGrant('grant-0002', '1234567', 'a@b.co', [B], NOW, 3600),
+      nsNewGrant(G, '7654321', 'a@b.co', [B], NOW, 3600),
+      nsNewGrant(G, '1234567', 'x@y.co', [B], NOW, 3600),
+    ])
+      assert.deepEqual(nsCheckTake(g, l, B, T2, NOW), { ok: false, code: 'leased' })
+  })
+})
+
+describe('returns after not_written (review of #1377)', () => {
+  test('the take before a retake that never arrived is returned with yes and released', () => {
+    const g = grant()
+    const two = nsIssue(g, lease(g), B, T2, 2, 3600, NOW)
+    const a = nsApplyReturn(two, B, ret({ take_id: T2, gen: 2, erased: 'not_written' }), NOW)
+    assert.ok(a.ok)
+    const b = nsApplyReturn(a.lease, B, ret({ take_ids: [T1], gen: 1, erased: 'yes' }), NOW)
+    assert.ok(b.ok)
+    assert.equal(nsReleased(b.lease), true)
+  })
+  test('while the take in force is open, the one before stays stale', () => {
+    const g = grant()
+    const two = nsIssue(g, lease(g), B, T2, 2, 3600, NOW)
+    assert.deepEqual(nsApplyReturn(two, B, ret({ take_ids: [T1], erased: 'yes' }), NOW), { ok: false, why: 'stale' })
+  })
+  test('not_written on the only take ends the lease and frees the account', () => {
+    const g = grant()
+    const r = nsApplyReturn(lease(g), B, ret({ erased: 'not_written' }), NOW)
+    assert.ok(r.ok)
+    assert.notEqual(r.lease.ended, null)
+    assert.deepEqual(nsCheckTake(g, r.lease, C, T2, NOW), { ok: true, retake: false })
+  })
+})
+
+describe('a sign-out and a retake (review of #1377)', () => {
+  test('no retake of a lease whose sign-out was asked or confirmed', () => {
+    const g = grant()
+    const asked = nsRequestExit(lease(g))
+    for (const l of [asked, nsExitResult(asked, 'confirmed', 1)])
+      assert.deepEqual(nsCheckTake(g, l, B, T2, NOW), { ok: false, code: 'held' })
+  })
+})
+
+describe('the wait for a take_ok (review of #1377)', () => {
+  const offer = () =>
+    nsNewOffer({ t: 'grant', grant_id: G, account: '1', user: 'a@b.co', ttl_s: 3600, mode: 'shared_account' }, B, NOW)
+  test('over after 120 s: a new take may start and the late take_ok is not taken', () => {
+    const o = nsStartTake(offer(), T1, NOW)
+    assert.ok(o)
+    assert.equal(nsStartTake(o, T2, NOW + 119_999), null)
+    assert.equal(nsStartTake(o, T2, NOW + 120_000)?.awaiting, T2)
+    const msg = { t: 'take_ok', grant_id: G, take_id: T1 } as never
+    assert.equal(nsAcceptTakeOk(o, B, msg, NOW + 1), true)
+    assert.equal(nsAcceptTakeOk(o, B, msg, NOW + 120_000), false)
+  })
+  test('closed once taken', () => {
+    const o = nsStartTake(offer(), T1, NOW)
+    assert.ok(o)
+    assert.equal(nsDoneWait(o, T2).awaiting, T1)
+    assert.equal(nsDoneWait(o, T1).awaiting, null)
+  })
+})
+
+describe('numbers (review of #1377)', () => {
+  test('a grant is at most 24 h, a lease at most 10 h, and neither is NaN', () => {
+    for (const s of [Number.NaN, Number.POSITIVE_INFINITY, 0, 24 * 3600 + 1])
+      assert.throws(() => nsNewGrant(G, '1', 'a@b.co', [B], NOW, s), RangeError)
+    for (const s of [Number.NaN, 0, 10 * 3600 + 1]) assert.throws(() => lease(grant(), B, T1, 1, s), RangeError)
+    assert.throws(() => lease(grant(), B, T1, Number.NaN), RangeError)
   })
 })
