@@ -339,10 +339,12 @@ export function createNsTaker(d: NsTakerDeps) {
   /** What MokuTab says after an import was refused or a lease ended on its side (2.5). */
   async function returned(msg: Omit<NsReturnMsg, 't'>): Promise<boolean> {
     // By the borrow itself: its offer may be gone while B still holds the session.
-    const b = Object.values(readNsState().borrows).find(
+    let b = Object.values(readNsState().borrows).find(
       x => x.grantId === msg.grant_id && x.takeIds.includes(msg.take_id),
     )
     if (!b || (msg.gen !== b.gen && msg.gen !== b.gens?.[msg.take_id])) return false
+    await dropWaiting(b, msg.take_id)
+    b = nsBorrowOf(readNsState(), b.account, b.user) ?? b
     const h = held.get(msg.take_id)
     if (h) drop(h)
     // A `yes` removed every cookie of the account's host in the profile; `not_written` only its own id.
@@ -353,6 +355,12 @@ export function createNsTaker(d: NsTakerDeps) {
     return true
   }
 
+  /** A retake not yet given never reaches the profile once the borrow is being ended: said first. */
+  async function dropWaiting(b: NsBorrow, keep?: string): Promise<void> {
+    for (const h of [...held.values()].filter(x => x.takeId !== keep && !x.given && b.takeIds.includes(x.takeId)))
+      await giveUp(h, 'not_written')
+  }
+
   /** When each borrow was last asked to be erased; Infinity while the job waits for its answer. */
   const asked = new Map<string, number>()
 
@@ -361,10 +369,14 @@ export function createNsTaker(d: NsTakerDeps) {
     const key = `${b.account}\0${b.user}`
     if (asked.get(key) === Number.POSITIVE_INFINITY) return
     asked.set(key, Number.POSITIVE_INFINITY)
+    await dropWaiting(b)
     const r = await d.jobs.erase({ machine: b.machine, profile: b.profile }, b.account, b.grantId)
     asked.set(key, d.now())
-    const takeId = b.takeIds.at(-1) as string
-    const msg = { grant_id: b.grantId, take_id: takeId, gen: b.gen, reason }
+    const now = nsBorrowOf(readNsState(), b.account, b.user)
+    if (!now || now.clearedAt !== null) return
+    // With `yes`, the take in force is the last MokuTab knows of; its list must hold the one named.
+    const takeId = r.takeIds.findLast(t => now.takeIds.includes(t)) ?? (now.takeIds.at(-1) as string)
+    const msg = { grant_id: b.grantId, take_id: takeId, gen: now.gens?.[takeId] ?? now.gen, reason }
     await returned({ ...msg, erased: r.erased, ...(r.erased === 'yes' && { take_ids: r.takeIds }) })
   }
 

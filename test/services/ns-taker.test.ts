@@ -400,3 +400,27 @@ describe('a second owner of the same session (review of the stack)', () => {
     expect(readNsState().borrows[`${ACCT}\0${USER}`]?.grantId).toBe(G)
   })
 })
+
+describe('Return while a retake waits (review of the stack)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('the retake is said not_written first, then yes for the take in the profile', async () => {
+    const first = await given()
+    const again = await started()
+    erased = { erased: 'yes', take_ids: [first] }
+    toOwner.length = 0
+    taker.giveBack(G)
+    await bridges()
+    expect(toOwner).toMatchObject([
+      { t: 'return', take_id: again, erased: 'not_written' },
+      { t: 'return', take_id: first, erased: 'yes', take_ids: [first] },
+    ])
+    expect(Object.values(readNsState().leases)[0]?.closed.sort()).toEqual([first, again].sort())
+  })
+})
