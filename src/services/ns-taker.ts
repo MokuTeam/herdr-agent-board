@@ -333,6 +333,9 @@ export function createNsTaker(d: NsTakerDeps) {
       return { ok: false, code: 'none' }
     }
     const cipher = await nsSealEntry(takeId, h.pub, plain)
+    // Ended while it was sealed (the two minutes, another key, a report): it is not given, so that
+    // what was said of it, or what a later tick says (`not_written`), stays true.
+    if (held.get(takeId) !== h) return { ok: false, code: 'none' }
     const gen = h.about.gen
     const o = readNsState().offers[h.grantId]
     if (o) nsGivenTake(o.account, o.user, takeId)
