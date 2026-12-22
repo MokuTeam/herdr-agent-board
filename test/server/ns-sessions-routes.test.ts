@@ -665,3 +665,14 @@ describe('a borrowed session (#1343, 4.4)', () => {
     expect((await free.call('POST', 'entry', { body: entry() })).status).toBe(200)
   })
 })
+
+describe('shared routes on a node (review of #1380)', () => {
+  test('no store here is none, not 503, and the token is still asked', async () => {
+    const h = harness({ store: null })
+    const client = 'mokutab/3.0.0 laptop/work'
+    const r = await h.call('GET', 'shared/actions?profile=work', { client })
+    expect([r.status, r.json.code]).toEqual([404, 'none'])
+    expect((await h.call('GET', 'shared/actions?profile=work', { client, token: null })).status).toBe(401)
+    expect((await h.call('GET', 'entry?account=1234567', {})).status).toBe(503)
+  })
+})

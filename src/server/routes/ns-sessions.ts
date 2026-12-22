@@ -277,6 +277,15 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
     return store ? { store } : nsFail('store_unavailable')
   }
 
+  /**
+   * The gate of the shared-session routes: a node without the store answers `none`, not 503, which
+   * MokuTab would take as "no store at all" and leave the store alone for a while.
+   */
+  const sharedGate = (req: Request, ctx: RouteContext): Response | { store: NsStore } => {
+    const g = gate(req, ctx)
+    return g instanceof Response && g.status === 503 ? nsFail('none') : g
+  }
+
   /** Who asked, for the log: the bridge's client line and the node that relayed it. */
   const who = (req: Request, ctx: RouteContext): string => {
     const client = nsLabel(req.headers.get(NS_CLIENT_HEADER), 120)
@@ -300,7 +309,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'GET',
       path: `${NS_PREFIX}/shared/actions`,
       handle(req, ctx) {
-        const g = gate(req, ctx)
+        const g = sharedGate(req, ctx)
         if (g instanceof Response) return g
         const where = sharedWhere(req, ctx.url)
         if (!where) return bad('profile')
@@ -311,7 +320,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'POST',
       path: `${NS_PREFIX}/shared/actions/result`,
       async handle(req, ctx) {
-        const g = gate(req, ctx)
+        const g = sharedGate(req, ctx)
         if (g instanceof Response) return g
         const where = sharedWhere(req, ctx.url)
         if (!where) return bad('profile')
