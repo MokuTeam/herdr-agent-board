@@ -571,3 +571,24 @@ describe("a restart of B's board while a take waits (final pass)", () => {
     expect(toOwner).toEqual([])
   })
 })
+
+describe('the two minutes run out while the entry is sealed (final pass)', () => {
+  test('nothing is given, and the take ends not_written', async () => {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    const asked = taker.entry(BENS, takeId)
+    now += NS_HOLD_MS
+    for (const t of timers.filter(x => !x.done && x.at <= now)) {
+      t.done = true
+      t.fn()
+    }
+    taker.tick()
+    expect(await asked).toEqual({ ok: false, code: 'none' })
+    await bridges()
+    taker.tick()
+    await bridges()
+    expect(Object.values(readNsState().borrows).filter(b => b.clearedAt === null)).toEqual([])
+    expect(toOwner.filter(m => m.t === 'return').at(-1)).toMatchObject({ take_id: takeId, erased: 'not_written' })
+  })
+})

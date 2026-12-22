@@ -402,10 +402,10 @@ export function nsApplyReturn(l: NsLease, from: string, msg: NsReturnMsg, now: n
     return { ok: true, lease: nsOpenTakes(next).length ? next : nsEndLease(next, 'returned', now) }
   }
   // A retake that never reached B leaves B with the take before it: its `yes` counts, with the `gen`
-  // B was given then.
+  // B was given then. That one may be higher than the retake's: the store's count starts again with A.
   const before = msg.erased === 'yes' && l.closed.includes(l.current)
   if (msg.take_id !== l.current && !before) return { ok: false, why: 'stale' }
-  if (msg.gen !== l.gen && !(before && msg.gen < l.gen)) return { ok: false, why: 'gen' }
+  if (msg.gen !== l.gen && !(before && msg.take_id !== l.current)) return { ok: false, why: 'gen' }
   const ended = nsEndLease(l, returnEnd(msg.reason), now)
   if (msg.erased !== 'yes') return { ok: true, lease: ended }
   const listed = msg.take_ids ?? []
