@@ -742,3 +742,20 @@ describe('a return without a gen (review of the stack)', () => {
     }
   })
 })
+
+describe('a profile with a space (review of the stack)', () => {
+  test('is a profile on every shared route', async () => {
+    const share = createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })
+    const h = harness({ share })
+    const client = 'mokutab/3.0.0 laptop/Work Profile'
+    const done = share.jobs.whoami({ machine: 'laptop', profile: 'Work Profile' }, A)
+    const got = await h.call('GET', 'shared/actions?profile=Work%20Profile', { client, caps: 'whoami' })
+    const [job] = got.json.actions as { id: string }[]
+    const body = { id: job?.id, type: 'whoami', account: A, user: U, fp: 'abcdef01' }
+    expect((await h.call('POST', 'shared/actions/result', { client, body })).status).toBe(200)
+    expect(await done).toEqual({ user: U, fp: 'abcdef01' })
+    const entryRes = await h.call('POST', 'shared/entry', { client, body: { take_id: 'take-0001-xxxx' } })
+    expect(entryRes.json.code).toBe('none')
+    share.stop()
+  })
+})

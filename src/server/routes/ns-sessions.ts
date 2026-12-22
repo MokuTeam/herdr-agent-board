@@ -232,9 +232,14 @@ export const nsCapsOf = (req: Request): string[] =>
 
 /** The profile that asks about a shared session: the machine of the client line, the profile of `?profile=`. */
 function sharedWhere(req: Request, url: URL): NsWhere | null {
-  const client = whereFromRequest(req, new URL(url.pathname, url))
-  const profile = url.searchParams.get('profile') ?? client?.profile
-  return nsWhereOf({ machine: client?.machine, profile })
+  // `<client> <machine>/<profile>`, and both names may hold spaces: a browser profile is often
+  // "Work Profile", which the store's own reader of this line does not take.
+  const line = nsLabel(req.headers.get(NS_CLIENT_HEADER), 120)?.trim() ?? ''
+  const where = line.slice(line.indexOf(' ') + 1)
+  const slash = line.includes(' ') ? where.indexOf('/') : -1
+  const machine = slash > 0 ? where.slice(0, slash).trim() : undefined
+  const profile = url.searchParams.get('profile') ?? (slash > 0 ? where.slice(slash + 1).trim() : undefined)
+  return nsWhereOf({ machine, profile })
 }
 
 export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
