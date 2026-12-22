@@ -506,3 +506,12 @@ describe('the wait for a take_ok (review of #1377)', () => {
     assert.equal(nsDoneWait(o, T1).awaiting, null)
   })
 })
+
+describe('numbers (review of #1377)', () => {
+  test('a grant is at most 24 h, a lease at most 10 h, and neither is NaN', () => {
+    for (const s of [Number.NaN, Number.POSITIVE_INFINITY, 0, 24 * 3600 + 1])
+      assert.throws(() => nsNewGrant(G, '1', 'a@b.co', [B], NOW, s), RangeError)
+    for (const s of [Number.NaN, 0, 10 * 3600 + 1]) assert.throws(() => lease(grant(), B, T1, 1, s), RangeError)
+    assert.throws(() => lease(grant(), B, T1, Number.NaN), RangeError)
+  })
+})

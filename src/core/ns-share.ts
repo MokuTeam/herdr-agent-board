@@ -238,6 +238,9 @@ export interface NsGrant {
   status: NsGrantStatus
 }
 
+/** A whole number from 1 to `max`: NaN and Infinity would make a grant or a lease with no end. */
+const whole = (n: number, max: number): boolean => Number.isInteger(n) && n >= 1 && n <= max
+
 export function nsNewGrant(
   id: string,
   account: string,
@@ -246,6 +249,7 @@ export function nsNewGrant(
   now: number,
   ttlS: number,
 ): NsGrant {
+  if (!whole(ttlS, NS_GRANT_MAX_S) || !Number.isFinite(now)) throw new RangeError('ns: a grant of no such length')
   return { id, account, user, recipients: [...recipients], expiresAt: now + ttlS * 1000, status: 'open' }
 }
 
@@ -346,6 +350,8 @@ export function nsIssue(
 ): NsLease {
   const check = nsCheckTake(grant, lease, from, takeId, now)
   if (!check.ok) throw new Error(`ns: cannot issue a take: ${check.code}`)
+  if (!whole(leaseS, NS_LEASE_MAX_S) || !whole(gen, Number.MAX_SAFE_INTEGER) || !Number.isFinite(now))
+    throw new RangeError('ns: a take of no such length or generation')
   if (lease && check.retake) return { ...lease, gen, current: takeId, issued: [...lease.issued, takeId] }
   const endsAt = Math.min(now + leaseS * 1000, grant.expiresAt)
   return {
