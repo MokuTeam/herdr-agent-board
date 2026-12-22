@@ -7,7 +7,7 @@ import { writeNsShareSettings } from '../../src/adapters/ns-share-settings.ts'
 import { nsBorrowBans, readNsState } from '../../src/adapters/ns-share-store.ts'
 import { nsShareFile, nsTransfersFile } from '../../src/adapters/paths.ts'
 import { nsCode, nsOpenEntry } from '../../src/core/ns-entry.ts'
-import { createNsStore, nsFingerprint, nsPublishOf, type NsStore } from '../../src/core/ns-sessions.ts'
+import { createNsStore, type NsStore, nsFingerprint, nsPublishOf } from '../../src/core/ns-sessions.ts'
 import type { NsMsg } from '../../src/core/ns-share.ts'
 import { b64u } from '../../src/core/team.ts'
 import { type BoxKeyPair, generateBoxKey } from '../../src/core/team-box.ts'
@@ -280,5 +280,23 @@ describe('the publish ban, erase and return', () => {
     online = true
     await taker.peerOnline(A)
     expect(toOwner.length).toBe(before + 1)
+  })
+})
+
+describe('review of #1381', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('a session given stays: the two minutes send nothing about it', async () => {
+    await given()
+    const before = toOwner.length
+    await advance(600_000)
+    expect(toOwner.length).toBe(before)
+    expect(nsBorrowBans(ACCT, USER, now)).toBe(true)
   })
 })

@@ -301,7 +301,9 @@ export function createNsTaker(d: NsTakerDeps) {
     }
     const cipher = await nsSealEntry(takeId, h.pub, plain)
     const gen = h.about.gen
+    // Given: the two minutes are over for it. What MokuTab does with it comes as a return.
     h.blob = undefined
+    drop(h)
     return { ok: true, cipher, gen }
   }
 
