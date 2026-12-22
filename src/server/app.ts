@@ -534,7 +534,9 @@ export async function startServer({
     team: () => team,
     // shortcut: the hello says `ns` as of its connect, so switching the passkey shows to peers on the
     // next reconnect; reconnect on the switch when that is noticed.
-    enabled: () => teamConfig(cfg.team) !== null && teamConfirm.required(),
+    // Not on a node: it relays none of the shared routes to its master, so its MokuTab could neither
+    // give nor take. shortcut: nodes are left out, until the relay carries those routes and their caps.
+    enabled: () => teamConfig(cfg.team) !== null && teamConfirm.required() && !isNodeOnly(cfg),
     log,
   })
   const nsPage = createNsPage({ share: nsShare, store: nsStore, team: () => team })
