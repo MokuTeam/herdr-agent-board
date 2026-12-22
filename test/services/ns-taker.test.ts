@@ -471,3 +471,22 @@ describe('an owner away for days (final review)', () => {
     expect(readNsState().returns).toEqual({})
   })
 })
+
+describe('an id left in the erased marker (final review)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('does not go to A: only the ids of this borrow', async () => {
+    const takeId = await given()
+    erased = { erased: 'yes', take_ids: ['take-of-an-earlier-lease', takeId] }
+    toOwner.length = 0
+    taker.giveBack(G)
+    await bridges()
+    expect(toOwner).toMatchObject([{ t: 'return', erased: 'yes', take_ids: [takeId] }])
+  })
+})
