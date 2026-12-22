@@ -725,3 +725,20 @@ describe('shared routes on a node (review of #1380)', () => {
     expect((await h.call('GET', 'entry?account=1234567', {})).status).toBe(503)
   })
 })
+
+describe('a return without a gen (review of the stack)', () => {
+  test('gen null or a retake named is a return, not a bad request', async () => {
+    const h = harness({
+      share: createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} }),
+    })
+    const client = 'mokutab/3.0.0 laptop/work'
+    const base = { grant_id: 'grant-0001', reason: 'not_imported', erased: 'not_written' }
+    for (const body of [
+      { ...base, take_id: 'take-0001-xxxx', gen: null },
+      { ...base, reason: 'returned', erased: 'yes', take_id: 'take-0002-xxxx', take_ids: ['take-0001-xxxx'], gen: 1 },
+    ]) {
+      const r = await h.call('POST', 'shared/return', { client, body })
+      expect([r.status, r.json.code]).toEqual([404, 'none'])
+    }
+  })
+})

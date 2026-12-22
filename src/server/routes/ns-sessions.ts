@@ -395,7 +395,15 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
         const ids = Array.isArray(b.take_ids) ? (b.take_ids as unknown[]) : undefined
         // MokuTab lists them whatever it found; the list counts only with `yes` (6.3).
         const { take_ids: _listed, ...rest } = b
-        const msg = readNs({ t: 'return', ...(b.erased === 'yes' ? b : rest), take_id: b.take_id ?? ids?.at(-1) })
+        // With `yes` the take named is one the list holds: MokuTab may name a retake it never imported.
+        const named = b.erased === 'yes' && ids && !ids.includes(b.take_id) ? ids.at(-1) : (b.take_id ?? ids?.at(-1))
+        // MokuTab has no `gen` for an entry it never got (`gen: null`): B knows what it was given.
+        const known =
+          typeof b.grant_id === 'string' && typeof named === 'string'
+            ? deps.share?.taker.genOf(b.grant_id, named)
+            : null
+        const gen = b.gen ?? known ?? 1
+        const msg = readNs({ t: 'return', ...(b.erased === 'yes' ? b : rest), take_id: named, gen })
         if (msg?.t !== 'return') return bad('return')
         if (!deps.share?.enabled()) return nsFail('share_off')
         const { t: _, ...what } = msg as NsReturnMsg
