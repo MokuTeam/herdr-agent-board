@@ -299,7 +299,8 @@ export type NsTakeCheck = { ok: true; retake: boolean } | { ok: false; code: NsT
 /**
  * Whether A may start a take now, from the state alone (2.3 step 3, 5.1). What the store, the policy
  * and MokuTab say is the caller's. A refusal named `replay` is no answer to send: the take id was
- * used, the message is dropped and logged.
+ * used, the message is dropped and logged. It knows only the ids of this lease: remembering every id
+ * used under the grant until the grant's end plus 12 h (6.3) is the caller's (the store's `usedTakes`).
  * - grant not open: `revoked` or `expired`, for everyone, the same B included;
  * - not a recipient: `untrusted`;
  * - a take id used in this lease: `replay`;
