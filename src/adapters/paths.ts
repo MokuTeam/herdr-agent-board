@@ -74,6 +74,10 @@ export const teamOutboxFile = (): string => join(stateDir(), 'team-outbox.json')
 export const teamReactionsFile = (): string => join(stateDir(), 'team-reactions.json')
 export const teamPinsFile = (): string => join(stateDir(), 'team-pins.json')
 export const teamAuditFile = (): string => join(stateDir(), 'team-audit.jsonl')
+// NetSuite session sharing (#1343, ns-share-store.ts): the grants, leases and offers, never a value.
+export const nsShareFile = (): string => join(stateDir(), 'ns-share.json')
+/** Who took which shared account when (#1343, design 2.9), for the owner. */
+export const nsTransfersFile = (): string => join(stateDir(), 'ns-transfers.jsonl')
 // What agents drafted for a person to send (`board team draft`); the running board with `team` set writes it.
 export const teamDraftsFile = (): string => join(stateDir(), 'team-drafts.json')
 // The threads this board has seen or started (#216): titles, links, who handles each, muted ones.
