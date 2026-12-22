@@ -329,6 +329,16 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
     },
     {
       method: 'GET',
+      path: `${NS_PREFIX}/caps`,
+      handle(req, ctx) {
+        const g = gate(req, ctx)
+        if (g instanceof Response) return g
+        // 404 reads to MokuTab as contract 1: no sharing here.
+        return deps.share?.enabled() ? ok({ contract: 2, features: ['share-source', 'share-import'] }) : nsFail('none')
+      },
+    },
+    {
+      method: 'GET',
       path: `${NS_PREFIX}/shared/pending`,
       handle(req, ctx) {
         const g = gate(req, ctx)

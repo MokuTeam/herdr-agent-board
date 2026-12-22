@@ -173,6 +173,17 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
         : t(un ? 'team.confirm.unreactTeam' : 'team.confirm.reactTeam', { emoji })
       return { title, note: unlocks }
     }
+    case 'ns-share': {
+      const account = [a.account, a.user].filter(x => typeof x === 'string').join(' · ')
+      const items: string[] = [account]
+      if (Array.isArray(a.names)) items.push(t('ns.share.confirmTo', { names: a.names.map(String).join(', ') }))
+      if (typeof a.profile === 'string') items.push(t('ns.share.confirmProfile', { profile: a.profile }))
+      if (a.shared === true) items.push(t('ns.share.client'))
+      if (a.shared === false) items.push(t('ns.share.notClient'))
+      if (a.deny === true) items.push(t('ns.share.never'))
+      const op = a.op === 'grant' || a.op === 'take' || a.op === 'confirm' ? a.op : 'settings'
+      return { title: t(`ns.share.ask.${op}`, { who: who ?? '' }), items }
+    }
     case 'passkey-add':
       return { title: t('team.confirm.add') }
     case 'passkey-remove':

@@ -88,6 +88,13 @@ export function createNsShare(d: NsShareDeps) {
     taker,
     enabled: d.enabled,
     capsOf,
+    /** The profiles a take can go to: their MokuTab polled lately and can import and erase. */
+    profiles: (): NsWhere[] =>
+      [...seen].flatMap(([key, v]) => {
+        const [machine = '', profile = ''] = key.split('\0')
+        const can = now() - v.at <= NS_CAPS_MS && v.caps.includes('erase') && v.caps.includes('import')
+        return can ? [{ machine, profile }] : []
+      }),
     /** A poll of a profile's MokuTab, with what it says it can do. */
     seen(where: NsWhere, caps: readonly string[]): void {
       seen.set(keyOf(where), { caps, at: now() })

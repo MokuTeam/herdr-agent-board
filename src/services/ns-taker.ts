@@ -28,6 +28,7 @@ import {
   nsStartTake,
   nsTakeNo,
 } from '../core/ns-share.ts'
+import { b64u } from '../core/team.ts'
 import type { BoxKeyPair } from '../core/team-box.ts'
 import type { NsJobs } from './ns-jobs.ts'
 import type { NsPeer } from './ns-owner.ts'
@@ -287,6 +288,36 @@ export function createNsTaker(d: NsTakerDeps) {
       })
   }
 
+  /** The takes under way, for the page: `pub` is what the page computes the code from. */
+  function takes(): {
+    take_id: string
+    account: string
+    user: string
+    machine: string
+    profile: string
+    confirmed: boolean
+    pub?: string
+  }[] {
+    const s = readNsState()
+    return [...held.values()].flatMap(h => {
+      const o = s.offers[h.grantId]
+      if (!o || h.given) return []
+      const { machine, profile } = h.where
+      const pub = h.pub && h.blob ? b64u(h.pub) : undefined
+      return [
+        {
+          take_id: h.takeId,
+          account: o.account,
+          user: o.user,
+          machine,
+          profile,
+          confirmed: h.confirmed,
+          ...(pub && { pub }),
+        },
+      ]
+    })
+  }
+
   /** The session, once, sealed to the popup's key: only for a confirmed take of this profile. */
   async function entry(where: NsWhere, takeId: string): Promise<NsEntryResult> {
     const h = held.get(takeId)
@@ -390,7 +421,7 @@ export function createNsTaker(d: NsTakerDeps) {
     for (const r of returns.values()) if (r.to === id) await d.send(to, r.msg, NS_TTL_S.return)
   }
 
-  return { take, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
+  return { take, takes, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
 }
 
 export type NsTaker = ReturnType<typeof createNsTaker>

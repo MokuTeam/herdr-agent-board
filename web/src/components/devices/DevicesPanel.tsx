@@ -62,6 +62,7 @@ import { AddServer, LoginLines } from './AddServer.tsx'
 import { DeviceMarkerMark } from './DeviceChip.tsx'
 import { MasterHandover } from './MasterHandover.tsx'
 import { NsSessionsSection } from './NsSessionsSection.tsx'
+import { NsShareSection } from './NsShareSection.tsx'
 
 export interface DevicesPanelProps {
   open: boolean
@@ -274,6 +275,7 @@ export function DevicesPanel({
           />
         )}
         <NsSessionsSection open={open} canEdit={canEdit} {...(nsSessions && { initial: nsSessions })} />
+        <NsShareSection open={open} canEdit={canEdit} />
         {!nodeOnly && <AddServer open={open} {...(setup && { initial: setup })} />}
         {!nodeOnly && (
           <AddComputer

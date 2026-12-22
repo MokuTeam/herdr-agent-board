@@ -274,6 +274,7 @@ import { createNodeSetup, type NodeSetup } from '../services/nodes/setup.ts'
 import { createNodesTelegram } from '../services/nodes/telegram.ts'
 import { createNodeUpdater, type NodeUpdater } from '../services/nodes/update.ts'
 import { createUplinkRunner, type UplinkRunner } from '../services/nodes/uplink.ts'
+import { createNsPage } from '../services/ns-page.ts'
 import { createNsSessionsNotify } from '../services/ns-sessions-notify.ts'
 import { createNsShare } from '../services/ns-share.ts'
 import { tellOwnerWatchers } from '../services/owner-watch.ts'
@@ -351,6 +352,7 @@ import { masterRelayRoute, nodeCallRoutes, nodeDoorRoutes } from './routes/node.
 import { createNodeProxy, type NodeProxy } from './routes/node-proxy.ts'
 import { computerSetupRoutes, handoverRoutes, nodeSetupRoutes, nodesRoutes, relaySetupRoutes } from './routes/nodes.ts'
 import { nsNodeRoute, nsSessionRoutes } from './routes/ns-sessions.ts'
+import { nsShareRoutes } from './routes/ns-share.ts'
 import { ownerServicesRoutes } from './routes/owner-services.ts'
 import { pageLogRoute } from './routes/page-log.ts'
 import { pilotCallRoutes } from './routes/pilot-call.ts'
@@ -525,8 +527,17 @@ export async function startServer({
   const { cfg, log } = deps
   // The NetSuite session store (#860): values in this memory only; the master's, a pure node relays.
   const nsStore = createNsStore()
-  // NetSuite session sharing (#1343): off until the board declares it (the last pull request).
-  const nsShare = createNsShare({ store: nsStore, team: () => team, enabled: () => false, log })
+  // NetSuite session sharing (#1343): only with Team and "Confirm with a passkey" on, since each
+  // share and take waits for that passkey. Off, the board does not say `ns` and acts on nothing.
+  const nsShare = createNsShare({
+    store: nsStore,
+    team: () => team,
+    // shortcut: the hello says `ns` as of its connect, so switching the passkey shows to peers on the
+    // next reconnect; reconnect on the switch when that is noticed.
+    enabled: () => teamConfig(cfg.team) !== null && teamConfirm.required(),
+    log,
+  })
+  const nsPage = createNsPage({ share: nsShare, store: nsStore, team: () => team })
   // Each MokuTab bridge state dir here gets <dir>/ns-store-token (its URL on line 2 when not the
   // default), written once the board listens (below), rescanned periodically, and rescanned when a
   // token does not match (adapters/ns-store-tokens.ts).
@@ -1734,7 +1745,9 @@ export async function startServer({
       work,
       () => ownerConfirmationOpen,
       refresh,
+      nsPage,
     ),
+    ...nsShareRoutes(nsPage, teamConfirm),
     ...ownerServicesRoutes(
       teamConfirm,
       () => {

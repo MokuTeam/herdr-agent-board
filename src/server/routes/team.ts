@@ -86,6 +86,7 @@ import type { Config } from '../../core/types.ts'
 import { safeName, TEAM_FILE_PATH } from '../../core/upload-name.ts'
 import { threadsConfig } from '../../core/work-threads.ts'
 import { localAttachment, readLocalAttachment } from '../../services/local-attachment-read.ts'
+import type { NsPage } from '../../services/ns-page.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import type { PostFile, PostTarget, TeamService } from '../../services/team-hub.ts'
 import type { TeamRouter } from '../../services/team-router.ts'
@@ -360,6 +361,8 @@ export function teamRoutes(
   work?: WorkHub,
   ownerConfirmationOpen?: () => boolean,
   ownerServicesChanged?: () => void,
+  /** NetSuite session sharing (#1343): its confirmed actions are done here, with the rest. */
+  ns?: NsPage,
 ): Route[] {
   const lanes = (): Pick<Config, 'categories' | 'team'> => cfg ?? { categories: [] }
 
@@ -426,6 +429,7 @@ export function teamRoutes(
   async function perform(a: OwnerAction): Promise<{ status: number; body: Record<string, unknown> }> {
     if (a.kind.startsWith('thread-'))
       return work ? performThreadAction(work, a) : { status: 409, body: { ok: false, error: 'off' } }
+    if (a.kind === 'ns-share') return ns ? ns.perform(a) : { status: 409, body: { ok: false, error: 'off' } }
     if (a.kind === 'send') {
       const file = a.file ? uploadNow(a.file) : undefined
       if (typeof file === 'string') return { status: 400, body: { ok: false, error: file } }
@@ -523,6 +527,7 @@ export function teamRoutes(
   /** What the confirmation window shows, in the board's words: names from the roster, never the asker's. */
   function describe(a: OwnerAction): Record<string, unknown> {
     if (a.kind.startsWith('thread-')) return describeThreadAction(a, peer => team.nameOf(peer))
+    if (a.kind === 'ns-share') return ns?.describe(a) ?? { kind: a.kind }
     if (a.kind === 'send') {
       const id = a.thread?.id
       const known = id ? team.threads().find(t => t.key === threadKey(a.to, id)) : undefined
