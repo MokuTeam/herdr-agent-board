@@ -424,3 +424,23 @@ describe('Return while a retake waits (review of the stack)', () => {
     expect(Object.values(readNsState().leases)[0]?.closed.sort()).toEqual([first, again].sort())
   })
 })
+
+describe('a return and a restart (review of the stack)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+
+  test('the return is on disk and a new board of B says it again', async () => {
+    await given()
+    online = false
+    taker.giveBack(G)
+    await bridges()
+    const kept = Object.values(readNsState().returns ?? {})
+    expect(kept).toMatchObject([{ to: A, msg: { erased: 'yes' } }])
+    expect(readFileSync(nsShareFile(), 'utf8')).not.toContain('zebra')
+  })
+})

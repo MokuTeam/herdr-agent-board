@@ -10,6 +10,7 @@ import {
   nsClearBorrow,
   nsDropBorrowTake,
   nsSaveBorrow,
+  nsSaveReturn,
   readNsState,
 } from '../adapters/ns-share-store.ts'
 import { appendNsTransfers, type NsTransfer } from '../adapters/ns-transfers.ts'
@@ -109,11 +110,8 @@ export function createNsTaker(d: NsTakerDeps) {
     ])
   }
 
-  /** Returns not yet known to reach A are sent again when A is back; kept in memory and the journal. */
-  const returns = new Map<string, { to: string; msg: NsReturnMsg }>()
-
   async function sendReturn(to: string, msg: NsReturnMsg): Promise<void> {
-    returns.set(msg.take_id, { to, msg })
+    nsSaveReturn(to, msg, d.now())
     journal('return', msg.grant_id, to, { take_id: msg.take_id, erased: msg.erased, reason: msg.reason })
     const peer = peerOf(to)
     if (peer) await d.send(peer, msg, NS_TTL_S.return)
@@ -451,7 +449,9 @@ export function createNsTaker(d: NsTakerDeps) {
   async function peerOnline(id: string): Promise<void> {
     const to = peerOf(id)
     if (!to) return
-    for (const r of returns.values()) if (r.to === id) await d.send(to, r.msg, NS_TTL_S.return)
+    // A does not acknowledge a return: each is said again until it is pruned; A drops what it knows.
+    for (const r of Object.values(readNsState().returns ?? {}))
+      if (r.to === id) await d.send(to, r.msg, NS_TTL_S.return)
   }
 
   return { take, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
