@@ -370,7 +370,9 @@ export function nsPrune(now: number): void {
       Object.keys(offers).length === Object.keys(s.offers).length &&
       Object.keys(borrows).length === Object.keys(s.borrows).length &&
       Object.keys(returns).length === Object.keys(s.returns ?? {}).length
-    return same ? { out: undefined } : { state: { ...s, leases, grants, offers, borrows, returns }, out: undefined }
+    return same
+      ? { out: undefined }
+      : { state: { ...s, leases, grants, offers, borrows, ...(s.returns && { returns }) }, out: undefined }
   })
 }
 

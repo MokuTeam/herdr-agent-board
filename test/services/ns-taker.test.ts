@@ -435,7 +435,8 @@ describe('a return and a restart (review of the stack)', () => {
   }
 
   test('the return is on disk and a new board of B says it again', async () => {
-    await given()
+    const takeId = await given()
+    erased = { erased: 'yes', take_ids: [takeId] }
     online = false
     taker.giveBack(G)
     await bridges()

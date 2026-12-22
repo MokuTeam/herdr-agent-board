@@ -334,6 +334,12 @@ export function createNsTaker(d: NsTakerDeps) {
     return { ok: true, cipher, gen }
   }
 
+  /** The `gen` B was given with a take, for a report that carries none. */
+  function genOf(grantId: string, takeId: string): number | null {
+    const b = Object.values(readNsState().borrows).find(x => x.grantId === grantId && x.takeIds.includes(takeId))
+    return b ? (b.gens?.[takeId] ?? b.gen) : null
+  }
+
   /** What MokuTab says after an import was refused or a lease ended on its side (2.5). */
   async function returned(msg: Omit<NsReturnMsg, 't'>): Promise<boolean> {
     // By the borrow itself: its offer may be gone while B still holds the session.
@@ -353,10 +359,12 @@ export function createNsTaker(d: NsTakerDeps) {
     return true
   }
 
+  const waitingOf = (b: NsBorrow, keep?: string): Held[] =>
+    [...held.values()].filter(x => x.takeId !== keep && !x.given && b.takeIds.includes(x.takeId))
+
   /** A retake not yet given never reaches the profile once the borrow is being ended: said first. */
   async function dropWaiting(b: NsBorrow, keep?: string): Promise<void> {
-    for (const h of [...held.values()].filter(x => x.takeId !== keep && !x.given && b.takeIds.includes(x.takeId)))
-      await giveUp(h, 'not_written')
+    for (const h of waitingOf(b, keep)) await giveUp(h, 'not_written')
   }
 
   /** When each borrow was last asked to be erased; Infinity while the job waits for its answer. */
@@ -367,7 +375,8 @@ export function createNsTaker(d: NsTakerDeps) {
     const key = `${b.account}\0${b.user}`
     if (asked.get(key) === Number.POSITIVE_INFINITY) return
     asked.set(key, Number.POSITIVE_INFINITY)
-    await dropWaiting(b)
+    // Awaited only when there is something to say: the erase job goes out at once otherwise.
+    if (waitingOf(b).length) await dropWaiting(b)
     const r = await d.jobs.erase({ machine: b.machine, profile: b.profile }, b.account, b.grantId)
     asked.set(key, d.now())
     const now = nsBorrowOf(readNsState(), b.account, b.user)
@@ -454,7 +463,7 @@ export function createNsTaker(d: NsTakerDeps) {
       if (r.to === id) await d.send(to, r.msg, NS_TTL_S.return)
   }
 
-  return { take, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
+  return { genOf, take, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
 }
 
 export type NsTaker = ReturnType<typeof createNsTaker>
