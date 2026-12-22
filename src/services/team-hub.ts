@@ -785,6 +785,8 @@ export function createTeam({
             if (f.caps) next.caps = f.caps
             delete next.box
             if (f.box) next.box = f.box
+            delete next.ns
+            if (f.ns) next.ns = f.ns
           }
           return next
         })
