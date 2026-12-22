@@ -303,7 +303,7 @@ export type NsTakeCheck = { ok: true; retake: boolean } | { ok: false; code: NsT
  * - grant not open: `revoked` or `expired`, for everyone, the same B included;
  * - not a recipient: `untrusted`;
  * - a take id used in this lease: `replay`;
- * - a live lease of another peer: `leased`; of the same peer: the new take replaces the old (`retake`);
+ * - a live lease of another peer: `leased`; of the same peer under the same grant: the new take replaces the old (`retake`);
  * - a lease that is over and not released, whoever asks, the same B too: `held`.
  * A lease whose term ran out but was not ended yet counts as held: `nsEndLease` first.
  */
@@ -319,8 +319,11 @@ export function nsCheckTake(
   if (!grant.recipients.includes(from)) return { ok: false, code: 'untrusted' }
   if (lease?.issued.includes(takeId)) return { ok: false, code: 'replay' }
   if (!lease) return { ok: true, retake: false }
-  if (lease.ended === null && now < lease.endsAt)
-    return lease.holder === from ? { ok: true, retake: true } : { ok: false, code: 'leased' }
+  if (lease.ended === null && now < lease.endsAt) {
+    // A retake is of the same lease only: the same peer under another grant, account or user is not.
+    const same = lease.grantId === grant.id && lease.account === grant.account && lease.user === grant.user
+    return lease.holder === from && same ? { ok: true, retake: true } : { ok: false, code: 'leased' }
+  }
   return nsReleased(lease) && lease.ended !== null ? { ok: true, retake: false } : { ok: false, code: 'held' }
 }
 

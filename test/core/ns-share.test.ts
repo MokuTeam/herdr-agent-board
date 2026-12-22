@@ -441,3 +441,15 @@ describe("an offer on B's side (2.2, 2.6)", () => {
     assert.deepEqual(nsApplyRevoke(o, A, { t: 'revoke', grant_id: 'grant-0002', reason: 'revoked' }), o)
   })
 })
+
+describe('review of #1377', () => {
+  test('a live lease is retaken only under its own grant, account and user', () => {
+    const l = lease()
+    for (const g of [
+      nsNewGrant('grant-0002', '1234567', 'a@b.co', [B], NOW, 3600),
+      nsNewGrant(G, '7654321', 'a@b.co', [B], NOW, 3600),
+      nsNewGrant(G, '1234567', 'x@y.co', [B], NOW, 3600),
+    ])
+      assert.deepEqual(nsCheckTake(g, l, B, T2, NOW), { ok: false, code: 'leased' })
+  })
+})
