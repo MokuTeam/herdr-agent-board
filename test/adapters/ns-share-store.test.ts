@@ -50,7 +50,7 @@ beforeEach(() => void isolatedHome())
 
 describe('the state on disk', () => {
   test('nothing is there before something is written; the file is 0600', () => {
-    expect(readNsState()).toEqual({ v: 1, grants: {}, leases: {}, offers: {} })
+    expect(readNsState()).toEqual({ v: 1, grants: {}, leases: {}, offers: {}, borrows: {} })
     save()
     expect(statSync(nsShareFile()).mode & 0o777).toBe(0o600)
   })
@@ -135,7 +135,7 @@ describe('the state on disk', () => {
     nsPrune(NOW + 11 * H)
     expect(Object.keys(readNsState().leases)).toHaveLength(1)
     nsPrune(NOW + 100 * 24 * H)
-    expect(readNsState()).toEqual({ v: 1, grants: {}, leases: {}, offers: {} })
+    expect(readNsState()).toEqual({ v: 1, grants: {}, leases: {}, offers: {}, borrows: {} })
   })
 
   test('an offer is kept, changed and pruned', () => {

@@ -67,7 +67,14 @@ interface Call {
   caps?: string
 }
 
-function harness(o: { store?: NsStore | null; jobs?: NsJobs; routes?: (r: Route[]) => Route[] } = {}) {
+function harness(
+  o: {
+    store?: NsStore | null
+    borrowed?: (a: string, u: string | null) => boolean
+    jobs?: NsJobs
+    routes?: (r: Route[]) => Route[]
+  } = {},
+) {
   const store = o.store === undefined ? createNsStore() : o.store
   const logs: string[] = []
   let prefs: NsNotifyPrefs = NO_NS_NOTIFY_PREFS
@@ -83,6 +90,7 @@ function harness(o: { store?: NsStore | null; jobs?: NsJobs; routes?: (r: Route[
     },
     log: l => logs.push(l),
     ...(o.jobs && { jobs: o.jobs }),
+    ...(o.borrowed && { borrowed: o.borrowed }),
   })
   const routes = o.routes ? o.routes(base) : base
   return {
@@ -642,5 +650,18 @@ describe('shared actions (#1343)', () => {
     const h = harness()
     expect((await h.call('GET', 'shared/actions?profile=work', { client })).json.actions).toEqual([])
     expect((await h.call('GET', 'shared/actions?profile=work', {})).status).toBe(400)
+  })
+})
+
+describe('a borrowed session (#1343, 4.4)', () => {
+  test('its publish is refused with borrowed, for any new JSESSIONID and through a relay; others pass', async () => {
+    const h = harness({ borrowed: (a, u) => a === A && u === U })
+    for (const extra of [{}, { relayFrom: 'node-1' }]) {
+      const res = await h.call('POST', 'entry', { body: entry(), ...extra })
+      expect([res.status, res.json.code]).toEqual([409, 'borrowed'])
+    }
+    expect(h.store.list()).toEqual([])
+    const free = harness({ borrowed: () => false })
+    expect((await free.call('POST', 'entry', { body: entry() })).status).toBe(200)
   })
 })

@@ -54,6 +54,7 @@ export type NsCode =
   | 'dead_fp'
   | 'store_full'
   | 'store_unavailable'
+  | 'borrowed'
 
 const MESSAGES: Record<NsCode, string> = {
   bad_request: 'the request is not one the store takes',
@@ -64,6 +65,7 @@ const MESSAGES: Record<NsCode, string> = {
   dead_fp: 'this session is dead and is never published again',
   store_full: 'the store holds as many live sessions as it takes',
   store_unavailable: 'the store is not reachable now: behave as without one',
+  borrowed: 'this session is borrowed from another board and is not published back',
 }
 
 const STATUS: Record<NsCode, number> = {
@@ -75,6 +77,7 @@ const STATUS: Record<NsCode, number> = {
   dead_fp: 409,
   store_full: 409,
   store_unavailable: 503,
+  borrowed: 409,
 }
 
 /** A failure as the contract has it. `message` never holds a value. */
@@ -89,6 +92,8 @@ export interface NsPrefsDeps {
 }
 
 export interface NsRoutesDeps {
+  /** Whether (account, user) is borrowed here, so its publish is refused (#1343). */
+  borrowed?: (account: string, user: string | null) => boolean
   /** What the board asks MokuTab for shared sessions (#1343); absent, nothing is asked. */
   jobs?: NsJobs
   /** The store, or null on a pure node (its master holds the store): 503 store_unavailable. */
@@ -333,6 +338,8 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
         } catch (err) {
           return bad(err instanceof NsBodyError ? err.field : 'body')
         }
+        // An account+user borrowed from another board is not published back (#1343, 4.4).
+        if (deps.borrowed?.(p.account, p.user)) return nsFail('borrowed')
         const r = g.store.publish(p)
         if (!r.ok) return nsFail(r.code)
         if (r.stored)

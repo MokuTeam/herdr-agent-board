@@ -1,0 +1,396 @@
+// B's side of NetSuite session sharing (#1343, design 2.2 to 2.8 and 6.2): the offers, a take, the
+// session held sealed for two minutes, MokuTab's one-time key and the person's confirmation, the
+// entry given once, erase and return, and what the hub being away does. The hub and the bridge are
+// reached through `deps`. The passkey on Take and Confirm is the route's (PR 8).
+
+import {
+  type NsBorrow,
+  nsBorrowOf,
+  nsChangeOffer,
+  nsClearBorrow,
+  nsSaveBorrow,
+  readNsState,
+} from '../adapters/ns-share-store.ts'
+import { appendNsTransfers, type NsTransfer } from '../adapters/ns-transfers.ts'
+import { type NsCipher, nsCode, nsPubOf, nsSealEntry } from '../core/ns-entry.ts'
+import { NS_TTL_S, type NsBlobAbout, openNsBlob } from '../core/ns-seal.ts'
+import { type NsWhere, nsAccount, nsUser } from '../core/ns-sessions.ts'
+import {
+  type NsErased,
+  type NsMsg,
+  type NsReturnMsg,
+  type NsReturnReason,
+  type NsRevokeMsg,
+  type NsTakeOkMsg,
+  nsAcceptTakeOk,
+  nsApplyRevoke,
+  nsNewOffer,
+  nsStartTake,
+  nsTakeNo,
+} from '../core/ns-share.ts'
+import type { BoxKeyPair } from '../core/team-box.ts'
+import type { NsJobs } from './ns-jobs.ts'
+import type { NsPeer } from './ns-owner.ts'
+
+/** What a take that reaches no import waits, in all (2.3 step 9). */
+export const NS_HOLD_MS = 120_000
+/** Refusals of a key or an entry that close a take (4.5). */
+export const NS_KEY_ERRORS = 5
+/** A MokuTab must say it can do both, else the profile is too old for a take (6.4). */
+const NEEDED = ['erase', 'import']
+
+export interface NsTakerDeps {
+  jobs: NsJobs
+  me(): { peer: string; name: string; box: BoxKeyPair } | null
+  peers(): NsPeer[]
+  send(to: NsPeer, msg: NsMsg, ttlS: number): Promise<boolean>
+  getBlob(id: string): Promise<Uint8Array | null>
+  /** What the profile's MokuTab last said it can do, and only if it polled lately. */
+  capsOf(where: NsWhere): readonly string[]
+  now(): number
+  randomId(): string
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(h: unknown): void
+  log(line: string): void
+}
+
+interface Held {
+  takeId: string
+  grantId: string
+  from: string
+  where: NsWhere
+  /** Sealed still: the values are read out only to seal them to the popup's key. */
+  blob?: Uint8Array | undefined
+  hash?: string
+  about?: NsBlobAbout
+  pub?: Uint8Array<ArrayBuffer>
+  confirmed: boolean
+  given: boolean
+  errors: number
+  timer: unknown
+}
+
+export type NsTakeStart = { ok: true; take_id: string } | { ok: false; why: 'offer' | 'profile' | 'offline' | 'busy' }
+export type NsKeyResult = 'ok' | 'key_invalid'
+export type NsEntryResult = { ok: true; cipher: NsCipher; gen: number } | { ok: false; code: 'key_invalid' | 'none' }
+export interface NsPending {
+  take_id: string
+  grant_id: string
+  account: string
+  user: string
+  ready: boolean
+}
+
+export function createNsTaker(d: NsTakerDeps) {
+  /** Takes under way, in memory only: a restart loses them, and then B answers `unknown` (2.8). */
+  const held = new Map<string, Held>()
+
+  const peerOf = (id: string): NsPeer | null => d.peers().find(p => p.peer === id) ?? null
+
+  const journal = (event: NsTransfer['event'], grantId: string, from: string, more: Partial<NsTransfer> = {}): void => {
+    const o = readNsState().offers[grantId]
+    const me = d.me()
+    appendNsTransfers([
+      {
+        at: d.now(),
+        event,
+        grant_id: grantId,
+        giver: { peer: from, name: peerOf(from)?.name ?? from.slice(0, 8) },
+        taker: { peer: me?.peer ?? '', name: me?.name ?? '' },
+        account: o?.account ?? '',
+        user: o?.user ?? '',
+        ...more,
+      },
+    ])
+  }
+
+  /** Returns not yet known to reach A are sent again when A is back; kept in memory and the journal. */
+  const returns = new Map<string, { to: string; msg: NsReturnMsg }>()
+
+  async function sendReturn(to: string, msg: NsReturnMsg): Promise<void> {
+    returns.set(msg.take_id, { to, msg })
+    journal('return', msg.grant_id, to, { take_id: msg.take_id, erased: msg.erased, reason: msg.reason })
+    const peer = peerOf(to)
+    if (peer) await d.send(peer, msg, NS_TTL_S.return)
+  }
+
+  const drop = (h: Held): void => {
+    d.clearTimeout(h.timer)
+    held.delete(h.takeId)
+    const o = readNsState().offers[h.grantId]
+    if (o?.awaiting === h.takeId) nsChangeOffer(h.grantId, c => (c ? { ...c, awaiting: null } : null))
+  }
+
+  /** A take that ends before an import: nothing is in the profile for this id, or nothing is known. */
+  async function giveUp(h: Held, erased: NsErased, reason: NsReturnReason = 'not_imported'): Promise<void> {
+    drop(h)
+    const o = readNsState().offers[h.grantId]
+    const gen = h.about?.gen
+    // Without a `take_ok` there is no gen: A closes such an id by its own void.
+    if (!o || gen === undefined) return
+    const b = nsBorrowOf(readNsState(), o.account, o.user)
+    // Ban lifts only when no earlier take of this borrow may still be in the profile.
+    if (erased === 'not_written' && b && b.takeIds.every(t => t === h.takeId)) nsClearBorrow(o.account, o.user, d.now())
+    await sendReturn(h.from, { t: 'return', grant_id: h.grantId, take_id: h.takeId, gen, reason, erased })
+  }
+
+  async function take(grantId: string, where: NsWhere): Promise<NsTakeStart> {
+    const o = readNsState().offers[grantId]
+    if (!o) return { ok: false, why: 'offer' }
+    const to = peerOf(o.from)
+    if (!to || !d.me()) return { ok: false, why: 'offline' }
+    if (!NEEDED.every(c => d.capsOf(where).includes(c))) return { ok: false, why: 'profile' }
+    const takeId = d.randomId()
+    const started = nsStartTake(o, takeId, d.now())
+    if (!started) return { ok: false, why: o.awaiting ? 'busy' : 'offer' }
+    nsChangeOffer(grantId, () => started)
+    const h: Held = {
+      takeId,
+      grantId,
+      from: o.from,
+      where,
+      confirmed: false,
+      given: false,
+      errors: 0,
+      timer: undefined,
+    }
+    h.timer = d.setTimeout(() => void giveUp(h, h.given ? 'unknown' : 'not_written'), NS_HOLD_MS)
+    held.set(takeId, h)
+    const nonce = d.randomId().padEnd(16, '0').slice(0, 64)
+    if (!(await d.send(to, { t: 'take', grant_id: grantId, take_id: takeId, nonce }, NS_TTL_S.take))) {
+      drop(h)
+      return { ok: false, why: 'offline' }
+    }
+    return { ok: true, take_id: takeId }
+  }
+
+  /** The `take_ok`: only for the awaited id, from the grant's sender; the blob's hash, key, and words checked. */
+  async function takeOk(from: string, msg: NsTakeOkMsg): Promise<void> {
+    const o = readNsState().offers[msg.grant_id]
+    const h = held.get(msg.take_id)
+    const me = d.me()
+    if (!o || !h || !me || !nsAcceptTakeOk(o, from, msg)) {
+      d.log('ns: dropped a take_ok that was not awaited')
+      return
+    }
+    const about: NsBlobAbout = {
+      from,
+      grant_id: msg.grant_id,
+      take_id: msg.take_id,
+      account: o.account,
+      user: o.user,
+      fp: msg.fp,
+      gen: msg.gen,
+      lease_s: msg.lease_s,
+    }
+    h.about = about
+    const blob = await d.getBlob(msg.blob)
+    if (!held.has(h.takeId)) return
+    const plain = blob && (await openPlain(blob, msg.hash, about))
+    if (!plain || !held.has(h.takeId)) return void (await giveUp(h, 'not_written'))
+    h.blob = blob as Uint8Array
+    h.hash = msg.hash
+    nsSaveBorrow(
+      {
+        grantId: msg.grant_id,
+        from,
+        account: o.account,
+        user: o.user,
+        gen: msg.gen,
+        machine: h.where.machine,
+        profile: h.where.profile,
+        endsAt: d.now() + msg.lease_s * 1000,
+      },
+      msg.take_id,
+    )
+    nsChangeOffer(msg.grant_id, c => (c ? { ...c, awaiting: null } : null))
+  }
+
+  /**
+   * The plain session of a blob, or null. The hash before anything is decrypted; then what is inside
+   * must say the grant's account and user and the take_ok's fp, gen and length. The store's account
+   * and user are compared as the store keys them.
+   */
+  async function openPlain(blob: Uint8Array, hash: string, about: NsBlobAbout): Promise<Uint8Array | null> {
+    const me = d.me()
+    if (!me) return null
+    const opened = await openNsBlob(blob, hash, { peer: me.peer, box: me.box }, about)
+    if (!opened.ok) return null
+    try {
+      const v = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(opened.plain)) as Record<string, unknown>
+      return nsAccount(v.account) === about.account &&
+        nsUser(v.user) === about.user &&
+        v.fp === about.fp &&
+        v.gen === about.gen &&
+        v.lease_s === about.lease_s &&
+        Array.isArray(v.cookies) &&
+        v.cookies.length > 0
+        ? opened.plain
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  const bad = async (h: Held): Promise<'key_invalid'> => {
+    h.errors += 1
+    if (h.errors >= NS_KEY_ERRORS) await giveUp(h, 'not_written')
+    return 'key_invalid'
+  }
+
+  /** The popup's one-time key. The first is kept; another for the same take closes it (6.2). */
+  async function postKey(where: NsWhere, takeId: string, pub: unknown): Promise<NsKeyResult> {
+    const h = held.get(takeId)
+    if (!h || h.where.machine !== where.machine || h.where.profile !== where.profile) return 'key_invalid'
+    const key = nsPubOf(pub)
+    if (!key) return bad(h)
+    if (h.pub) {
+      if (h.pub.every((x, i) => x === key[i])) return 'ok'
+      await giveUp(h, h.given ? 'unknown' : 'not_written')
+      return 'key_invalid'
+    }
+    h.pub = key
+    return 'ok'
+  }
+
+  /** What the page shows for a take: the code of the key it was given. */
+  async function code(takeId: string): Promise<string | null> {
+    const h = held.get(takeId)
+    return h?.pub ? nsCode(takeId, h.pub) : null
+  }
+
+  /** The person compared the codes and passed the passkey; only then is the take ready for MokuTab. */
+  function confirm(takeId: string): boolean {
+    const h = held.get(takeId)
+    if (!h?.pub || h.given) return false
+    h.confirmed = true
+    return true
+  }
+
+  function pending(where: NsWhere): NsPending[] {
+    const s = readNsState()
+    return [...held.values()]
+      .filter(h => h.where.machine === where.machine && h.where.profile === where.profile)
+      .flatMap(h => {
+        const o = s.offers[h.grantId]
+        return o
+          ? [
+              {
+                take_id: h.takeId,
+                grant_id: h.grantId,
+                account: o.account,
+                user: o.user,
+                ready: !!h.blob && h.confirmed,
+              },
+            ]
+          : []
+      })
+  }
+
+  /** The session, once, sealed to the popup's key: only for a confirmed take of this profile. */
+  async function entry(where: NsWhere, takeId: string): Promise<NsEntryResult> {
+    const h = held.get(takeId)
+    if (!h || h.where.machine !== where.machine || h.where.profile !== where.profile) return { ok: false, code: 'none' }
+    if (!h.blob || !h.pub || !h.about || !h.hash || !h.confirmed || h.given) return { ok: false, code: await bad(h) }
+    // Marked before the first await: two calls at once get one answer.
+    h.given = true
+    const plain = await openPlain(h.blob, h.hash, h.about)
+    if (!plain) {
+      await giveUp(h, 'not_written')
+      return { ok: false, code: 'none' }
+    }
+    const cipher = await nsSealEntry(takeId, h.pub, plain)
+    const gen = h.about.gen
+    h.blob = undefined
+    return { ok: true, cipher, gen }
+  }
+
+  /** What MokuTab says after an import was refused or a lease ended on its side (2.5). */
+  async function returned(msg: Omit<NsReturnMsg, 't'>): Promise<boolean> {
+    const o = readNsState().offers[msg.grant_id]
+    if (!o) return false
+    const b = nsBorrowOf(readNsState(), o.account, o.user)
+    if (!b || b.grantId !== msg.grant_id || !b.takeIds.includes(msg.take_id) || b.gen !== msg.gen) return false
+    const h = held.get(msg.take_id)
+    if (h) drop(h)
+    // A `yes` removed every cookie of the account's host in the profile; `not_written` only its own id.
+    const gone = msg.erased === 'yes' && b.takeIds.every(t => msg.take_ids?.includes(t))
+    const never = msg.erased === 'not_written' && b.takeIds.every(t => t === msg.take_id)
+    if (gone || never) nsClearBorrow(o.account, o.user, d.now())
+    await sendReturn(b.from, { t: 'return', ...msg })
+    return true
+  }
+
+  /** Asks MokuTab to erase what a borrow put in its profile, and reports what it found. */
+  async function erase(b: NsBorrow, reason: NsReturnReason): Promise<void> {
+    const r = await d.jobs.erase({ machine: b.machine, profile: b.profile }, b.account)
+    const takeId = b.takeIds.at(-1) as string
+    const msg = { grant_id: b.grantId, take_id: takeId, gen: b.gen, reason }
+    await returned({ ...msg, erased: r.erased, ...(r.erased === 'yes' && { take_ids: r.takeIds }) })
+  }
+
+  const openBorrows = (grantId: string): NsBorrow[] =>
+    Object.values(readNsState().borrows).filter(b => b.grantId === grantId && b.clearedAt === null)
+
+  /** A grant, a take's answer, a revoke or a dead session from A. */
+  async function onMessage(from: string, msg: NsMsg): Promise<void> {
+    if (msg.t === 'grant') {
+      nsChangeOffer(msg.grant_id, cur => {
+        // A grant closed here stays closed: an old envelope does not bring it back (2.2).
+        if (cur)
+          return cur.from === from && cur.status === 'open' ? { ...cur, expiresAt: d.now() + msg.ttl_s * 1000 } : cur
+        return nsNewOffer(msg, from, d.now())
+      })
+      return
+    }
+    if (msg.t === 'take_ok') return takeOk(from, msg)
+    if (msg.t === 'take_no') {
+      nsChangeOffer(msg.grant_id, o => (o ? nsTakeNo(o, from, msg) : null))
+      const h = held.get(msg.take_id)
+      if (h && h.from === from) drop(h)
+      journal('take_no', msg.grant_id, from, { take_id: msg.take_id, code: msg.code })
+      return
+    }
+    if (msg.t === 'revoke') return revoked(from, msg)
+    if (msg.t === 'dead') {
+      const o = readNsState().offers[msg.grant_id]
+      if (!o || o.from !== from) return
+      for (const b of openBorrows(msg.grant_id)) if (b.takeIds.includes(msg.take_id)) void erase(b, 'dead_at_recipient')
+    }
+  }
+
+  async function revoked(from: string, msg: NsRevokeMsg): Promise<void> {
+    const o = readNsState().offers[msg.grant_id]
+    if (!o || o.from !== from) return
+    nsChangeOffer(msg.grant_id, c => (c ? nsApplyRevoke(c, from, msg) : null))
+    for (const h of [...held.values()].filter(x => x.grantId === msg.grant_id && !x.given))
+      await giveUp(h, 'not_written', 'revoked')
+    journal('revoke', msg.grant_id, from, { reason: msg.reason })
+    const reason: NsReturnReason = msg.reason === 'expired' ? 'expired' : 'revoked'
+    for (const b of openBorrows(msg.grant_id)) void erase(b, reason)
+  }
+
+  /** The person's Return button (2.5). */
+  function giveBack(grantId: string): boolean {
+    const open = openBorrows(grantId)
+    for (const b of open) void erase(b, 'returned')
+    return open.length > 0
+  }
+
+  /** The clock: leases that ran out are erased. */
+  function tick(): void {
+    for (const b of Object.values(readNsState().borrows))
+      if (b.clearedAt === null && d.now() >= b.endsAt) void erase(b, 'expired')
+  }
+
+  /** A is back: what it may not have heard is said again (2.8). */
+  async function peerOnline(id: string): Promise<void> {
+    const to = peerOf(id)
+    if (!to) return
+    for (const r of returns.values()) if (r.to === id) await d.send(to, r.msg, NS_TTL_S.return)
+  }
+
+  return { take, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
+}
+
+export type NsTaker = ReturnType<typeof createNsTaker>
