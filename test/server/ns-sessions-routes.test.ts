@@ -1,3 +1,4 @@
+import { nsSaveBorrow } from '../../src/adapters/ns-share-store.ts'
 // The NetSuite session store's routes (#860, server/routes/ns-sessions.ts, contract
 // ns-store-contract-v1.md) and its bridge token files (adapters/ns-store-tokens.ts), dispatched as
 // the board does: X-Board and the token on every call (the list may go without the token), the
@@ -756,6 +757,40 @@ describe('a profile with a space (review of the stack)', () => {
     expect(await done).toEqual({ user: U, fp: 'abcdef01' })
     const entryRes = await h.call('POST', 'shared/entry', { client, body: { take_id: 'take-0001-xxxx' } })
     expect(entryRes.json.code).toBe('none')
+    share.stop()
+  })
+})
+
+describe('a yes that does not name every take of the borrow (review of the pair, point 1)', () => {
+  const client = 'mokutab/3.0.0 laptop/work'
+  const where = { machine: 'laptop', profile: 'work' }
+  const seeded = () => {
+    const share = createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })
+    const b = { grantId: 'grant-0001', from: 'a'.repeat(43), account: A, user: U, gen: 1, ...where }
+    for (const takeId of ['take-0001-xxxx', 'take-0002-xxxx'])
+      nsSaveBorrow({ ...b, endsAt: Date.now() + 3_600_000 }, takeId)
+    return { share, h: harness({ share }) }
+  }
+  const yes = { erased: 'yes', take_ids: ['take-0001-xxxx'] }
+  const openBody = { code: 'open_takes', open_take_ids: ['take-0002-xxxx'] }
+
+  test('shared/return answers the open ids, and 200 once they are named', async () => {
+    const { share, h } = seeded()
+    const body = { grant_id: 'grant-0001', take_id: 'take-0001-xxxx', gen: 1, reason: 'returned', ...yes }
+    const r = await h.call('POST', 'shared/return', { client, body })
+    expect([r.status, r.json]).toMatchObject([409, openBody])
+    const all = { ...body, take_ids: ['take-0001-xxxx', 'take-0002-xxxx'] }
+    expect((await h.call('POST', 'shared/return', { client, body: all })).status).toBe(200)
+    share.stop()
+  })
+
+  test('the erase job result answers them too', async () => {
+    const { share, h } = seeded()
+    void share.jobs.erase(where, A, 'grant-0001')
+    const got = await h.call('GET', 'shared/actions', { client, caps: 'erase' })
+    const [job] = got.json.actions as { id: string }[]
+    const r = await h.call('POST', 'shared/actions/result', { client, body: { id: job?.id, type: 'erase', ...yes } })
+    expect([r.status, r.json]).toMatchObject([409, openBody])
     share.stop()
   })
 })

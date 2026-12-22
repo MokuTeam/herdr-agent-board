@@ -73,6 +73,8 @@ interface Held {
   given: boolean
   errors: number
   timer: unknown
+  /** When the hold above ends, on this clock: said to MokuTab, whose popup code must not outlive it. */
+  until: number
 }
 
 export type NsTakeStart =
@@ -86,6 +88,7 @@ export interface NsPending {
   account: string
   user: string
   ready: boolean
+  expires_in_ms: number
 }
 
 export function createNsTaker(d: NsTakerDeps) {
@@ -168,6 +171,7 @@ export function createNsTaker(d: NsTakerDeps) {
       given: false,
       errors: 0,
       timer: undefined,
+      until: d.now() + NS_HOLD_MS,
     }
     h.timer = d.setTimeout(() => void giveUp(h, h.given ? 'unknown' : 'not_written'), NS_HOLD_MS)
     held.set(takeId, h)
@@ -309,6 +313,7 @@ export function createNsTaker(d: NsTakerDeps) {
                 account: o.account,
                 user: o.user,
                 ready: !!h.blob && h.confirmed,
+                expires_in_ms: Math.max(0, h.until - d.now()),
               },
             ]
           : []
@@ -371,6 +376,17 @@ export function createNsTaker(d: NsTakerDeps) {
     return b ? (b.gens?.[takeId] ?? b.gen) : null
   }
 
+  /**
+   * The takes of a borrow that a `yes` did not name: the borrow stays for them, so the `yes` is not
+   * answered as done, and MokuTab keeps its marker and says it again with them. A take still waiting
+   * is not one: it is ended here, `not_written`.
+   */
+  function openTakes(grantId: string, listed: readonly unknown[]): string[] {
+    return openBorrows(grantId).flatMap(b =>
+      b.takeIds.filter(t => !listed.includes(t) && !waitingOf(b).some(h => h.takeId === t)),
+    )
+  }
+
   /** What MokuTab says after an import was refused or a lease ended on its side (2.5). */
   async function returned(msg: Omit<NsReturnMsg, 't'>): Promise<boolean> {
     // By the borrow itself: its offer may be gone while B still holds the session.
@@ -383,13 +399,17 @@ export function createNsTaker(d: NsTakerDeps) {
     const h = held.get(msg.take_id)
     if (h) drop(h)
     // A `yes` removed every cookie of the account's host in the profile; `not_written` only its own id.
-    if (msg.erased === 'yes' && b.takeIds.every(t => msg.take_ids?.includes(t)))
-      nsClearBorrow(b.account, b.user, d.now())
+    const all = msg.erased === 'yes' && b.takeIds.every(t => msg.take_ids?.includes(t))
+    if (all) nsClearBorrow(b.account, b.user, d.now())
     else if (msg.erased === 'not_written') nsDropBorrowTake(b.account, b.user, msg.take_id, d.now())
     // A refuses a list naming a take it did not issue under this lease, and MokuTab's marker may still
     // hold the id of an earlier one (its return's answer was lost): only this borrow's ids go.
     const ours = msg.take_ids?.filter(t => b.takeIds.includes(t))
-    await sendReturn(b.from, { t: 'return', ...msg, ...(ours && { take_ids: ours }) })
+    // A takes a return for the take in force: a list that covers the borrow is said for its last one,
+    // whichever MokuTab named.
+    const last = b.takeIds.at(-1) as string
+    const named = all ? { take_id: last, gen: b.gens?.[last] ?? b.gen } : {}
+    await sendReturn(b.from, { t: 'return', ...msg, ...named, ...(ours && { take_ids: ours }) })
     return true
   }
 
@@ -497,7 +517,22 @@ export function createNsTaker(d: NsTakerDeps) {
       if (r.to === id) await d.send(to, r.msg, NS_TTL_S.return)
   }
 
-  return { genOf, take, takes, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
+  return {
+    openTakes,
+    genOf,
+    take,
+    takes,
+    onMessage,
+    postKey,
+    code,
+    confirm,
+    pending,
+    entry,
+    returned,
+    giveBack,
+    tick,
+    peerOnline,
+  }
 }
 
 export type NsTaker = ReturnType<typeof createNsTaker>
