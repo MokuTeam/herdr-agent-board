@@ -333,3 +333,35 @@ describe('a take_ok that never came (review of #1381)', () => {
     expect(toOwner).toMatchObject([{ t: 'return', take_id: 'take-lost-01', erased: 'not_written', gen: 3 }])
   })
 })
+
+describe('erase jobs (review of #1381)', () => {
+  async function imported(): Promise<void> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    await taker.entry(BENS, takeId)
+  }
+
+  test('one job at a time, naming the grant; asked again after five minutes without a yes', async () => {
+    await imported()
+    now += 36_000_001
+    for (let i = 0; i < 3; i++) taker.tick()
+    const jobsNow = jobs.pending(BENS, ['erase'])
+    expect(jobsNow).toMatchObject([{ type: 'erase', grant_id: G }])
+    erased = { erased: 'unknown' }
+    await bridges()
+    taker.tick()
+    expect(jobs.pending(BENS, ['erase'])).toHaveLength(0)
+    now += 5 * 60_000
+    taker.tick()
+    expect(jobs.pending(BENS, ['erase'])).toHaveLength(1)
+  })
+
+  test('a yes about another grant is not a yes', async () => {
+    await imported()
+    taker.giveBack(G)
+    erased = { erased: 'yes', grant_id: 'grant-9999', take_ids: ['take-0001-xxxxxxxx'] }
+    await bridges()
+    expect(toOwner.at(-1)).toMatchObject({ t: 'return', erased: 'unknown' })
+  })
+})

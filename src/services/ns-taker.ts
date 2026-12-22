@@ -35,6 +35,8 @@ import type { NsPeer } from './ns-owner.ts'
 
 /** What a take that reaches no import waits, in all (2.3 step 9). */
 export const NS_HOLD_MS = 120_000
+/** How long after an erase that did not show the session gone it is asked again. */
+export const NS_ERASE_AGAIN_MS = 5 * 60_000
 /** Refusals of a key or an entry that close a take (4.5). */
 export const NS_KEY_ERRORS = 5
 /** A MokuTab must say it can do both, else the profile is too old for a take (6.4). */
@@ -340,9 +342,16 @@ export function createNsTaker(d: NsTakerDeps) {
     return true
   }
 
-  /** Asks MokuTab to erase what a borrow put in its profile, and reports what it found. */
+  /** When each borrow was last asked to be erased; Infinity while the job waits for its answer. */
+  const asked = new Map<string, number>()
+
+  /** Asks MokuTab to erase what a borrow put in its profile, and reports what it found. One job at a time. */
   async function erase(b: NsBorrow, reason: NsReturnReason): Promise<void> {
-    const r = await d.jobs.erase({ machine: b.machine, profile: b.profile }, b.account)
+    const key = `${b.account}\0${b.user}`
+    if (asked.get(key) === Number.POSITIVE_INFINITY) return
+    asked.set(key, Number.POSITIVE_INFINITY)
+    const r = await d.jobs.erase({ machine: b.machine, profile: b.profile }, b.account, b.grantId)
+    asked.set(key, d.now())
     const takeId = b.takeIds.at(-1) as string
     const msg = { grant_id: b.grantId, take_id: takeId, gen: b.gen, reason }
     await returned({ ...msg, erased: r.erased, ...(r.erased === 'yes' && { take_ids: r.takeIds }) })
@@ -400,10 +409,19 @@ export function createNsTaker(d: NsTakerDeps) {
     return open.length > 0
   }
 
-  /** The clock: leases that ran out are erased. */
+  /**
+   * The clock: what ran out, or was revoked, and is not shown gone is erased, again after a while if
+   * the answer was not `yes` (a revoke may find an import still under way).
+   */
   function tick(): void {
-    for (const b of Object.values(readNsState().borrows))
-      if (b.clearedAt === null && d.now() >= b.endsAt) void erase(b, 'expired')
+    const s = readNsState()
+    for (const b of Object.values(s.borrows)) {
+      if (b.clearedAt !== null) continue
+      const over = d.now() >= b.endsAt
+      if (!over && s.offers[b.grantId]?.status !== 'closed') continue
+      if (d.now() - (asked.get(`${b.account}\0${b.user}`) ?? 0) >= NS_ERASE_AGAIN_MS)
+        void erase(b, over ? 'expired' : 'revoked')
+    }
   }
 
   /** A is back: what it may not have heard is said again (2.8). */
