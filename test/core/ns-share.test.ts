@@ -14,6 +14,7 @@ import {
   nsApplyReturn,
   nsApplyRevoke,
   nsCheckTake,
+  nsDoneWait,
   nsEndLease,
   nsExitResult,
   nsGrantAt,
