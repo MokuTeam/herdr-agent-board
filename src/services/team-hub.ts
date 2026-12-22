@@ -806,6 +806,8 @@ export function createTeam({
       case 'roster':
         takeRoster(f.peers)
         await takeBoxes()
+        // What a reconnect or a restart of this board missed: a peer already online sends no presence.
+        for (const p of roster) if (p.online) ns?.onOnline(p.peer)
         return
       case 'presence':
         // Coming online says what the board understands now (an upgrade, #216); going offline says nothing of it.

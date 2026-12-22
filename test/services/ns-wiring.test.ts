@@ -91,8 +91,19 @@ describe('NetSuite messages through Team', () => {
 
   test('a peer coming online is told', async () => {
     const w = await world(true)
+    w.online.length = 0
     w.ws.recv({ t: 'presence', peer: w.anna.pub, online: true, at: w.s.clock.now(), ns: 1 })
     await until(() => w.online.length === 1, 'online')
+    expect(w.online).toEqual([w.anna.pub])
+  })
+})
+
+describe('after a reconnect of this board (review of the stack)', () => {
+  test('a peer already online on the roster is told too', async () => {
+    const w = await world(true)
+    w.online.length = 0
+    w.ws.recv({ t: 'roster', peers: [{ peer: w.anna.pub, name: 'anna', online: true, ns: 1 }] })
+    await until(() => w.online.length === 1, 'online from the roster')
     expect(w.online).toEqual([w.anna.pub])
   })
 })
