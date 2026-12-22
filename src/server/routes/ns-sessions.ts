@@ -232,9 +232,14 @@ export const nsCapsOf = (req: Request): string[] =>
 
 /** The profile that asks about a shared session: the machine of the client line, the profile of `?profile=`. */
 function sharedWhere(req: Request, url: URL): NsWhere | null {
-  const client = whereFromRequest(req, new URL(url.pathname, url))
-  const profile = url.searchParams.get('profile') ?? client?.profile
-  return nsWhereOf({ machine: client?.machine, profile })
+  // `<client> <machine>/<profile>`, and both names may hold spaces: a browser profile is often
+  // "Work Profile", which the store's own reader of this line does not take.
+  const line = nsLabel(req.headers.get(NS_CLIENT_HEADER), 120)?.trim() ?? ''
+  const where = line.slice(line.indexOf(' ') + 1)
+  const slash = line.includes(' ') ? where.indexOf('/') : -1
+  const machine = slash > 0 ? where.slice(0, slash).trim() : undefined
+  const profile = url.searchParams.get('profile') ?? (slash > 0 ? where.slice(slash + 1).trim() : undefined)
+  return nsWhereOf({ machine, profile })
 }
 
 export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
@@ -405,7 +410,15 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
         const ids = Array.isArray(b.take_ids) ? (b.take_ids as unknown[]) : undefined
         // MokuTab lists them whatever it found; the list counts only with `yes` (6.3).
         const { take_ids: _listed, ...rest } = b
-        const msg = readNs({ t: 'return', ...(b.erased === 'yes' ? b : rest), take_id: b.take_id ?? ids?.at(-1) })
+        // With `yes` the take named is one the list holds: MokuTab may name a retake it never imported.
+        const named = b.erased === 'yes' && ids && !ids.includes(b.take_id) ? ids.at(-1) : (b.take_id ?? ids?.at(-1))
+        // MokuTab has no `gen` for an entry it never got (`gen: null`): B knows what it was given.
+        const known =
+          typeof b.grant_id === 'string' && typeof named === 'string'
+            ? deps.share?.taker.genOf(b.grant_id, named)
+            : null
+        const gen = b.gen ?? known ?? 1
+        const msg = readNs({ t: 'return', ...(b.erased === 'yes' ? b : rest), take_id: named, gen })
         if (msg?.t !== 'return') return bad('return')
         if (!deps.share?.enabled()) return nsFail('share_off')
         const { t: _, ...what } = msg as NsReturnMsg

@@ -10,6 +10,7 @@ import {
   nsClearBorrow,
   nsDropBorrowTake,
   nsSaveBorrow,
+  nsSaveReturn,
   readNsState,
 } from '../adapters/ns-share-store.ts'
 import { appendNsTransfers, type NsTransfer } from '../adapters/ns-transfers.ts'
@@ -74,7 +75,9 @@ interface Held {
   timer: unknown
 }
 
-export type NsTakeStart = { ok: true; take_id: string } | { ok: false; why: 'offer' | 'profile' | 'offline' | 'busy' }
+export type NsTakeStart =
+  | { ok: true; take_id: string }
+  | { ok: false; why: 'offer' | 'profile' | 'offline' | 'busy' | 'borrowed' }
 export type NsKeyResult = 'ok' | 'key_invalid'
 export type NsEntryResult = { ok: true; cipher: NsCipher; gen: number } | { ok: false; code: 'key_invalid' | 'none' }
 export interface NsPending {
@@ -108,11 +111,8 @@ export function createNsTaker(d: NsTakerDeps) {
     ])
   }
 
-  /** Returns not yet known to reach A are sent again when A is back; kept in memory and the journal. */
-  const returns = new Map<string, { to: string; msg: NsReturnMsg }>()
-
   async function sendReturn(to: string, msg: NsReturnMsg): Promise<void> {
-    returns.set(msg.take_id, { to, msg })
+    nsSaveReturn(to, msg, d.now())
     journal('return', msg.grant_id, to, { take_id: msg.take_id, erased: msg.erased, reason: msg.reason })
     const peer = peerOf(to)
     if (peer) await d.send(peer, msg, NS_TTL_S.return)
@@ -142,11 +142,18 @@ export function createNsTaker(d: NsTakerDeps) {
     await sendReturn(h.from, { t: 'return', grant_id: h.grantId, take_id: h.takeId, gen, reason, erased })
   }
 
+  /** Whether this account+user is still borrowed under another grant: one borrow is kept, not two. */
+  function heldElsewhere(account: string, user: string, grantId: string): boolean {
+    const b = nsBorrowOf(readNsState(), account, user)
+    return !!b && b.clearedAt === null && b.grantId !== grantId
+  }
+
   async function take(grantId: string, where: NsWhere): Promise<NsTakeStart> {
     const o = readNsState().offers[grantId]
     if (!o) return { ok: false, why: 'offer' }
     const to = peerOf(o.from)
     if (!to || !d.me()) return { ok: false, why: 'offline' }
+    if (heldElsewhere(o.account, o.user, grantId)) return { ok: false, why: 'borrowed' }
     if (!NEEDED.every(c => d.capsOf(where).includes(c))) return { ok: false, why: 'profile' }
     const takeId = d.randomId()
     const started = nsStartTake(o, takeId, d.now())
@@ -207,6 +214,8 @@ export function createNsTaker(d: NsTakerDeps) {
     if (!held.has(h.takeId)) return
     const plain = blob && (await openPlain(blob, msg.hash, about))
     if (!plain || !held.has(h.takeId)) return void (await giveUp(h, 'not_written'))
+    // Another offer of the same session may have got there first.
+    if (heldElsewhere(o.account, o.user, msg.grant_id)) return void (await giveUp(h, 'not_written'))
     h.blob = blob as Uint8Array
     h.hash = msg.hash
     nsSaveBorrow(
@@ -356,13 +365,21 @@ export function createNsTaker(d: NsTakerDeps) {
     return { ok: true, cipher, gen }
   }
 
+  /** The `gen` B was given with a take, for a report that carries none. */
+  function genOf(grantId: string, takeId: string): number | null {
+    const b = Object.values(readNsState().borrows).find(x => x.grantId === grantId && x.takeIds.includes(takeId))
+    return b ? (b.gens?.[takeId] ?? b.gen) : null
+  }
+
   /** What MokuTab says after an import was refused or a lease ended on its side (2.5). */
   async function returned(msg: Omit<NsReturnMsg, 't'>): Promise<boolean> {
     // By the borrow itself: its offer may be gone while B still holds the session.
-    const b = Object.values(readNsState().borrows).find(
+    let b = Object.values(readNsState().borrows).find(
       x => x.grantId === msg.grant_id && x.takeIds.includes(msg.take_id),
     )
     if (!b || (msg.gen !== b.gen && msg.gen !== b.gens?.[msg.take_id])) return false
+    await dropWaiting(b, msg.take_id)
+    b = nsBorrowOf(readNsState(), b.account, b.user) ?? b
     const h = held.get(msg.take_id)
     if (h) drop(h)
     // A `yes` removed every cookie of the account's host in the profile; `not_written` only its own id.
@@ -373,6 +390,14 @@ export function createNsTaker(d: NsTakerDeps) {
     return true
   }
 
+  const waitingOf = (b: NsBorrow, keep?: string): Held[] =>
+    [...held.values()].filter(x => x.takeId !== keep && !x.given && b.takeIds.includes(x.takeId))
+
+  /** A retake not yet given never reaches the profile once the borrow is being ended: said first. */
+  async function dropWaiting(b: NsBorrow, keep?: string): Promise<void> {
+    for (const h of waitingOf(b, keep)) await giveUp(h, 'not_written')
+  }
+
   /** When each borrow was last asked to be erased; Infinity while the job waits for its answer. */
   const asked = new Map<string, number>()
 
@@ -381,10 +406,15 @@ export function createNsTaker(d: NsTakerDeps) {
     const key = `${b.account}\0${b.user}`
     if (asked.get(key) === Number.POSITIVE_INFINITY) return
     asked.set(key, Number.POSITIVE_INFINITY)
+    // Awaited only when there is something to say: the erase job goes out at once otherwise.
+    if (waitingOf(b).length) await dropWaiting(b)
     const r = await d.jobs.erase({ machine: b.machine, profile: b.profile }, b.account, b.grantId)
     asked.set(key, d.now())
-    const takeId = b.takeIds.at(-1) as string
-    const msg = { grant_id: b.grantId, take_id: takeId, gen: b.gen, reason }
+    const now = nsBorrowOf(readNsState(), b.account, b.user)
+    if (!now || now.clearedAt !== null) return
+    // With `yes`, the take in force is the last MokuTab knows of; its list must hold the one named.
+    const takeId = r.takeIds.findLast(t => now.takeIds.includes(t)) ?? (now.takeIds.at(-1) as string)
+    const msg = { grant_id: b.grantId, take_id: takeId, gen: now.gens?.[takeId] ?? now.gen, reason }
     await returned({ ...msg, erased: r.erased, ...(r.erased === 'yes' && { take_ids: r.takeIds }) })
   }
 
@@ -459,10 +489,12 @@ export function createNsTaker(d: NsTakerDeps) {
   async function peerOnline(id: string): Promise<void> {
     const to = peerOf(id)
     if (!to) return
-    for (const r of returns.values()) if (r.to === id) await d.send(to, r.msg, NS_TTL_S.return)
+    // A does not acknowledge a return: each is said again until it is pruned; A drops what it knows.
+    for (const r of Object.values(readNsState().returns ?? {}))
+      if (r.to === id) await d.send(to, r.msg, NS_TTL_S.return)
   }
 
-  return { take, takes, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
+  return { genOf, take, takes, onMessage, postKey, code, confirm, pending, entry, returned, giveBack, tick, peerOnline }
 }
 
 export type NsTaker = ReturnType<typeof createNsTaker>

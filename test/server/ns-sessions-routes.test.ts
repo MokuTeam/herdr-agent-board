@@ -725,3 +725,37 @@ describe('shared routes on a node (review of #1380)', () => {
     expect((await h.call('GET', 'entry?account=1234567', {})).status).toBe(503)
   })
 })
+
+describe('a return without a gen (review of the stack)', () => {
+  test('gen null or a retake named is a return, not a bad request', async () => {
+    const h = harness({
+      share: createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} }),
+    })
+    const client = 'mokutab/3.0.0 laptop/work'
+    const base = { grant_id: 'grant-0001', reason: 'not_imported', erased: 'not_written' }
+    for (const body of [
+      { ...base, take_id: 'take-0001-xxxx', gen: null },
+      { ...base, reason: 'returned', erased: 'yes', take_id: 'take-0002-xxxx', take_ids: ['take-0001-xxxx'], gen: 1 },
+    ]) {
+      const r = await h.call('POST', 'shared/return', { client, body })
+      expect([r.status, r.json.code]).toEqual([404, 'none'])
+    }
+  })
+})
+
+describe('a profile with a space (review of the stack)', () => {
+  test('is a profile on every shared route', async () => {
+    const share = createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })
+    const h = harness({ share })
+    const client = 'mokutab/3.0.0 laptop/Work Profile'
+    const done = share.jobs.whoami({ machine: 'laptop', profile: 'Work Profile' }, A)
+    const got = await h.call('GET', 'shared/actions?profile=Work%20Profile', { client, caps: 'whoami' })
+    const [job] = got.json.actions as { id: string }[]
+    const body = { id: job?.id, type: 'whoami', account: A, user: U, fp: 'abcdef01' }
+    expect((await h.call('POST', 'shared/actions/result', { client, body })).status).toBe(200)
+    expect(await done).toEqual({ user: U, fp: 'abcdef01' })
+    const entryRes = await h.call('POST', 'shared/entry', { client, body: { take_id: 'take-0001-xxxx' } })
+    expect(entryRes.json.code).toBe('none')
+    share.stop()
+  })
+})
