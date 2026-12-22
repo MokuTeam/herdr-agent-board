@@ -592,8 +592,9 @@ row's session is kept over the one an entry names; a held done sent back names i
 session in the entry (`set.back`) when that is not the one that wrote it. On a node, the day's card
 carries the conversations it had before (`dayFrom`, the newest 200), as the day folder is there and
 the threads are on the master. The conversations before are those of every earlier day MokuPilot ran
-as its agent, not of the latest one only: what a board that was off, or a day in the owner's own
-terminal (which takes nothing over), left behind moves with the next agent day.
+as its agent, not of the latest one only, and one never marked as ended counts too (#1373): what a
+board that was off, or a day in the owner's own terminal (which takes nothing over), left behind
+moves with the next agent day.
 
 ### 6.3 A cursor, so nothing is told twice and nothing is lost
 
