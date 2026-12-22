@@ -338,7 +338,7 @@ export function resumedCodexDialog(
 
 /**
  * Invalidate cached/in-flight waking probes for panes that got a native SID, changed terminal, or
- * vanished. The id from a Codex pane's command line is no native SID: its probes stand while it is the same.
+ * vanished. The id from a Codex pane's command line is no native SID: its probes stand while that Codex runs.
  */
 export function pruneStartupDialogCache(
   panes: ReadonlyArray<{
@@ -358,6 +358,9 @@ export function pruneStartupDialogCache(
     if (!p || native(p) || (p.terminal_id ?? '') !== hit.terminal) {
       startupDialogCache.delete(pane)
     } else if (hit.session && expected(p) !== hit.session) {
+      startupDialogCache.delete(pane)
+    } else if (hit.blank !== undefined && !commandLineSession(p)) {
+      // Its Codex is gone, asleep in the same terminal too: the one a wake starts there may ask again (#1370).
       startupDialogCache.delete(pane)
     }
   }

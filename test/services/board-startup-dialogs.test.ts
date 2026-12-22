@@ -351,6 +351,79 @@ test('#1370: the id from the command line keeps what was read; its own from herd
   }
 })
 
+test('#1370: asleep and woken in the same terminal, a resumed Codex is read again', async () => {
+  let screen = codexComposer()
+  const p = resumedPane('w4:pWAKE', () => screen)
+  const codex = {
+    pane_id: 'w4:pWAKE',
+    terminal_id: 'term_1',
+    agent: 'codex',
+    agent_session: { value: RESUMED, source: 'board:codex-resume' },
+  }
+  const asleep = new Map([['w4:pWAKE', { session: RESUMED, agent: 'codex' }]])
+  expect(await p.look()).toBe('')
+  // Sleep listed while its Codex still runs: nothing to read again yet.
+  pruneStartupDialogCache([codex], asleep)
+  expect(await p.look()).toBe('')
+  expect(p.reads).toBe(1)
+  // Its shell is what the pane holds now.
+  pruneStartupDialogCache([{ pane_id: 'w4:pWAKE', terminal_id: 'term_1' }], asleep)
+  screen = CODEX_TRUST_SCREEN
+  pruneStartupDialogCache([codex], asleep)
+  expect(await p.look()).toBe('Codex startup dialog')
+  expect(p.reads).toBe(2)
+})
+
+test('#1370: the card of a Codex woken in its own pane shows the dialog that is up there', async () => {
+  const box = await sandbox()
+  const wake = await fakeWake()
+  const state = (agent: string | null, screen: string) =>
+    box.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            workspaces: [],
+            tabs: [],
+            panes: [
+              { pane_id: 'p1', terminal_id: 'term_p1', ...(agent && { agent, agent_status: 'idle' }), cwd: box.dir },
+            ],
+          },
+        },
+      },
+      'pane process-info --pane p1': {
+        result: {
+          process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex', 'resume', RESUMED] }] },
+        },
+      },
+      'agent read p1': { text: screen },
+    })
+  state('codex', codexComposer())
+  const srv = await serveBoard(box, { language: 'en', wake: false, wakeUrl: wake.url, refreshSec: 1 })
+  const cardIs = async (what: string, is: (card: Record<string, unknown> | undefined) => boolean) => {
+    for (let tries = 0; !is((await fetchBoard(srv.url)).find(i => i.key === RESUMED)); tries++) {
+      if (tries > 300) throw new Error(`the card is not ${what}`)
+      await Bun.sleep(25)
+    }
+  }
+  const reads = () => box.calls().filter(c => c[0] === 'agent' && c[1] === 'read').length
+  await cardIs('idle', c => c?.status === 'idle')
+  for (let tries = 0; !reads() && tries < 200; tries++) await Bun.sleep(25)
+  expect(reads()).toBe(1)
+
+  // Wake lists it before its Codex exits, and until it sees it up again.
+  wake.sleeping = [
+    { name: 'Helper', pane: 'p1', session: RESUMED, agent: 'codex', slept_at: new Date(SLEPT).toISOString() },
+  ]
+  const asked = () => wake.requests().filter(r => r.path === '/sleeping').length
+  const before = asked()
+  for (let tries = 0; asked() < before + 2 && tries < 300; tries++) await Bun.sleep(25)
+  state(null, '$ ')
+  await cardIs('asleep', c => c?.sleeping === true)
+  state('codex', CODEX_TRUST_SCREEN)
+  await cardIs('blocked', c => c?.status === 'blocked' && c.question === 'Codex startup dialog')
+  expect(reads()).toBe(2)
+})
+
 test('#1370: the card of a resumed Codex shows the dialog and drops it, under its own session; an ordinary one is read once', async () => {
   const box = await sandbox()
   const ORDINARY = '01a15a8a-bd97-7701-a7f7-401e4bec3151'
