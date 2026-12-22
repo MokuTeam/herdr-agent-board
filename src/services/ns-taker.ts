@@ -169,7 +169,7 @@ export function createNsTaker(d: NsTakerDeps) {
     const o = readNsState().offers[msg.grant_id]
     const h = held.get(msg.take_id)
     const me = d.me()
-    if (!o || !h || !me || !nsAcceptTakeOk(o, from, msg)) {
+    if (!o || !h || !me || !nsAcceptTakeOk(o, from, msg, d.now())) {
       d.log('ns: dropped a take_ok that was not awaited')
       return
     }
