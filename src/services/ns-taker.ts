@@ -9,6 +9,7 @@ import {
   nsChangeOffer,
   nsClearBorrow,
   nsDropBorrowTake,
+  nsGivenTake,
   nsSaveBorrow,
   nsSaveReturn,
   readNsState,
@@ -333,6 +334,8 @@ export function createNsTaker(d: NsTakerDeps) {
     }
     const cipher = await nsSealEntry(takeId, h.pub, plain)
     const gen = h.about.gen
+    const o = readNsState().offers[h.grantId]
+    if (o) nsGivenTake(o.account, o.user, takeId)
     // Given: the two minutes are over for it. What MokuTab does with it comes as a return.
     h.blob = undefined
     drop(h)
@@ -358,11 +361,15 @@ export function createNsTaker(d: NsTakerDeps) {
 
   /** What MokuTab says after an import was refused or a lease ended on its side (2.5). */
   async function returned(msg: Omit<NsReturnMsg, 't'>): Promise<boolean> {
-    // By the borrow itself: its offer may be gone while B still holds the session.
+    // By the borrow itself: its offer may be gone while B still holds the session. A `yes` removed
+    // every cookie, so it is for the borrow any listed id belongs to: the one id it names may be a
+    // retake dropped since (`not_written`), or carry the `gen` of another.
+    const listed = msg.erased === 'yes' ? (msg.take_ids ?? []) : []
     let b = Object.values(readNsState().borrows).find(
-      x => x.grantId === msg.grant_id && x.takeIds.includes(msg.take_id),
+      x => x.grantId === msg.grant_id && (x.takeIds.includes(msg.take_id) || listed.some(t => x.takeIds.includes(t))),
     )
-    if (!b || (msg.gen !== b.gen && msg.gen !== b.gens?.[msg.take_id])) return false
+    if (!b) return false
+    if (msg.erased !== 'yes' && msg.gen !== b.gen && msg.gen !== b.gens?.[msg.take_id]) return false
     await dropWaiting(b, msg.take_id)
     b = nsBorrowOf(readNsState(), b.account, b.user) ?? b
     const h = held.get(msg.take_id)
@@ -375,9 +382,10 @@ export function createNsTaker(d: NsTakerDeps) {
     // hold the id of an earlier one (its return's answer was lost): only this borrow's ids go.
     const ours = msg.take_ids?.filter(t => b.takeIds.includes(t))
     // A takes a return for the take in force: a list that covers the borrow is said for its last one,
-    // whichever MokuTab named.
-    const last = b.takeIds.at(-1) as string
-    const named = all ? { take_id: last, gen: b.gens?.[last] ?? b.gen } : {}
+    // whichever MokuTab named; a `yes` that does not, for the last one it lists, with B's own `gen`.
+    const ids = b.takeIds
+    const last = (all ? ids.at(-1) : (listed.findLast(t => ids.includes(t)) ?? msg.take_id)) as string
+    const named = msg.erased === 'yes' ? { take_id: last, gen: b.gens?.[last] ?? b.gen } : {}
     await sendReturn(b.from, { t: 'return', ...msg, ...named, ...(ours && { take_ids: ours }) })
     return true
   }
@@ -470,6 +478,13 @@ export function createNsTaker(d: NsTakerDeps) {
     const s = readNsState()
     for (const b of Object.values(s.borrows)) {
       if (b.clearedAt !== null) continue
+      // Waiting on disk and not held in memory: a restart came between `take_ok` and the entry.
+      for (const takeId of b.waiting ?? []) {
+        if (held.has(takeId) || !b.takeIds.includes(takeId)) continue
+        nsDropBorrowTake(b.account, b.user, takeId, d.now())
+        void neverHad(b.from, b.grantId, takeId, b.gens?.[takeId] ?? b.gen)
+      }
+      if (nsBorrowOf(readNsState(), b.account, b.user)?.clearedAt !== null) continue
       const over = d.now() >= b.endsAt
       if (!over && s.offers[b.grantId]?.status !== 'closed') continue
       if (d.now() - (asked.get(`${b.account}\0${b.user}`) ?? 0) >= NS_ERASE_AGAIN_MS)

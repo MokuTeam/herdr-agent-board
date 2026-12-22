@@ -65,6 +65,9 @@ async function bridges(): Promise<void> {
   await settle()
 }
 
+/** A new board of B over the same state on disk. */
+let restart: () => NsTaker
+
 beforeEach(async () => {
   isolatedHome()
   now = START
@@ -107,7 +110,7 @@ beforeEach(async () => {
     randomId: () => G,
     log: () => {},
   })
-  taker = createNsTaker({
+  const deps: Parameters<typeof createNsTaker>[0] = {
     jobs,
     me: () => ({ peer: B, name: 'ben', box: keys.B as BoxKeyPair }),
     peers: () => (online ? peers('B') : []),
@@ -129,7 +132,9 @@ beforeEach(async () => {
       ;(h as { done?: boolean }).done = true
     },
     log: () => {},
-  })
+  }
+  taker = createNsTaker(deps)
+  restart = () => createNsTaker(deps)
   store.publish(
     nsPublishOf({
       account: ACCT,
@@ -518,5 +523,51 @@ describe('a yes that does not name every take (review of the pair, point 1)', ()
   test('pending says how long the take still lives', async () => {
     await started()
     expect(taker.pending(BENS)[0]?.expires_in_ms).toBe(NS_HOLD_MS)
+  })
+})
+
+describe('a yes after a retake was dropped, or with another gen (final pass)', () => {
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    return takeId
+  }
+  const openNow = () => Object.values(readNsState().borrows).filter(b => b.clearedAt === null)
+
+  test('naming the take since dropped, or a wrong gen, it still ends the borrow and names one A knows', async () => {
+    const first = await given()
+    const second = await given()
+    const gen = taker.genOf(G, first) as number
+    const msg = { grant_id: G, take_id: second, gen, reason: 'returned' } as const
+    expect(await taker.returned({ ...msg, erased: 'not_written' })).toBe(true)
+    toOwner.length = 0
+    expect(await taker.returned({ ...msg, gen: gen + 7, erased: 'yes', take_ids: [first, second] })).toBe(true)
+    expect(openNow()).toEqual([])
+    expect(toOwner).toMatchObject([{ t: 'return', take_id: first, gen, take_ids: [first] }])
+  })
+})
+
+describe("a restart of B's board while a take waits (final pass)", () => {
+  test('the take was never given: it is said not_written and the borrow ends', async () => {
+    await started()
+    toOwner.length = 0
+    restart().tick()
+    await bridges()
+    expect(Object.values(readNsState().borrows).filter(b => b.clearedAt === null)).toEqual([])
+    expect(toOwner).toMatchObject([{ t: 'return', erased: 'not_written' }])
+  })
+
+  test('a take given stays borrowed', async () => {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    taker.confirm(takeId)
+    expect((await taker.entry(BENS, takeId)).ok).toBe(true)
+    toOwner.length = 0
+    restart().tick()
+    await bridges()
+    expect(Object.values(readNsState().borrows).filter(b => b.clearedAt === null)).toHaveLength(1)
+    expect(toOwner).toEqual([])
   })
 })
