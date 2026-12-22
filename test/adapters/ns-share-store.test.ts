@@ -14,6 +14,7 @@ import {
   nsReturnIn,
   nsRevokeIn,
   nsSaveGrant,
+  nsVoidTake,
   readNsState,
 } from '../../src/adapters/ns-share-store.ts'
 import {
@@ -23,7 +24,7 @@ import {
   trimNsTransfers,
 } from '../../src/adapters/ns-transfers.ts'
 import { nsShareFile, nsTransfersFile } from '../../src/adapters/paths.ts'
-import { type NsReturnMsg, nsNewGrant, nsNewOffer } from '../../src/core/ns-share.ts'
+import { type NsReturnMsg, nsNewGrant, nsNewOffer, nsReleased } from '../../src/core/ns-share.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const B = 'B'.repeat(43)
@@ -198,5 +199,19 @@ describe('the journal of transfers', () => {
     appendNsTransfers([])
     expect(readNsTransfers()).toEqual([])
     expect(() => statSync(nsTransfersFile())).toThrow()
+  })
+})
+
+describe('a retake that was not sent (review of #1380)', () => {
+  test('the holder returns the take before it with yes, and the account is free', () => {
+    const now = 1_800_000_000_000
+    const who = { giver: { peer: 'A'.repeat(43), name: 'anna' }, taker: { peer: B, name: 'ben' } }
+    nsSaveGrant(nsNewGrant(G, '1234567', 'a@b.co', [B], now, 3600), who, now)
+    expect(nsIssueTake(G, B, 'take-00001', 1, 600, who, now).ok).toBe(true)
+    expect(nsIssueTake(G, B, 'take-00002', 2, 600, who, now).ok).toBe(true)
+    nsVoidTake('1234567', 'a@b.co', 'take-00002', who, now)
+    const back = { t: 'return', grant_id: G, take_id: 'take-00001', gen: 1, reason: 'returned', erased: 'yes' } as const
+    expect(nsReturnIn(B, { ...back, take_ids: ['take-00001'] }, who, now)).toEqual({ ok: true })
+    expect(Object.values(readNsState().leases).map(l => nsReleased(l))).toEqual([true])
   })
 })
