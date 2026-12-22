@@ -112,7 +112,14 @@ export function createNsPage(d: {
       }
     }
     const t = d.share.taker.takes().find(x => x.take_id === a.take)
-    return { ...base, account: t?.account, user: t?.user, profile: t && `${t.machine}/${t.profile}` }
+    // The popup's public key, from which the window computes the code to compare; never the code.
+    return {
+      ...base,
+      account: t?.account,
+      user: t?.user,
+      profile: t && `${t.machine}/${t.profile}`,
+      ...(t?.pub && { take_id: t.take_id, pub: t.pub }),
+    }
   }
 
   async function perform(a: NsShareAction): Promise<NsShareReply> {

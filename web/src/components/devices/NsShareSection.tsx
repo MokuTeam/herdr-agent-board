@@ -57,7 +57,7 @@ const clock = (ms: number): string =>
   new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 /** The code of a popup's key, computed here: no answer of the board carries it. */
-function Code({ takeId, pub }: { takeId: string; pub: string }) {
+export function Code({ takeId, pub }: { takeId: string; pub: string }) {
   const [code, setCode] = useState('')
   useEffect(() => {
     const raw = nsPubOf(pub)

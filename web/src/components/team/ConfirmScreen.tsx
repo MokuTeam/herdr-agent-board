@@ -11,6 +11,7 @@ import { isReply, postJson, type Reply, replyOf } from '../../api/client.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { assertionJson, attestationJson, creationOptions, requestOptions } from '../../models/passkey.ts'
 import { confirmed, confirmPath } from '../../models/team-confirm.ts'
+import { Code } from '../devices/NsShareSection.tsx'
 
 /** Where passkeys are made and used (navigator.credentials). */
 export type PasskeyCredentials = Pick<CredentialsContainer, 'get' | 'create'>
@@ -23,6 +24,8 @@ export interface ConfirmLines {
   /** The text that goes out, shown as it will go. */
   text?: string
   note?: string
+  /** A borrowed session's popup key: its code is computed here and shown (#1343). */
+  code?: { takeId: string; pub: string }
 }
 
 /** A shared thread as the confirmation names it (#394): its key and title, as the board said them. */
@@ -182,7 +185,9 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
       if (a.shared === false) items.push(t('ns.share.notClient'))
       if (a.deny === true) items.push(t('ns.share.never'))
       const op = a.op === 'grant' || a.op === 'take' || a.op === 'confirm' ? a.op : 'settings'
-      return { title: t(`ns.share.ask.${op}`, { who: who ?? '' }), items }
+      const code =
+        typeof a.take_id === 'string' && typeof a.pub === 'string' ? { takeId: a.take_id, pub: a.pub } : undefined
+      return { title: t(`ns.share.ask.${op}`, { who: who ?? '' }), items, ...(code && { code }) }
     }
     case 'passkey-add':
       return { title: t('team.confirm.add') }
@@ -314,6 +319,7 @@ export function ConfirmScreen({
         </ul>
       )}
       {lines.text !== undefined && <pre className="team-confirm-text">{lines.text}</pre>}
+      {lines.code && <Code takeId={lines.code.takeId} pub={lines.code.pub} />}
       {lines.note && <p className="team-confirm-note">{lines.note}</p>}
       {/* Before the browser's own dialog: what can sign here (#367). A Mac without Touch ID or
           iCloud Keychain offers only a phone, which cannot sign for localhost. */}
