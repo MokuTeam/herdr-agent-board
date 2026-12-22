@@ -57,6 +57,7 @@ export type NsCode =
   | 'store_unavailable'
   | 'borrowed'
   | 'key_invalid'
+  | 'share_off'
 
 const MESSAGES: Record<NsCode, string> = {
   bad_request: 'the request is not one the store takes',
@@ -69,6 +70,7 @@ const MESSAGES: Record<NsCode, string> = {
   store_unavailable: 'the store is not reachable now: behave as without one',
   borrowed: 'this session is borrowed from another board and is not published back',
   key_invalid: 'no take for this key',
+  share_off: 'session sharing is not on here now: ask again later',
 }
 
 const STATUS: Record<NsCode, number> = {
@@ -82,6 +84,7 @@ const STATUS: Record<NsCode, number> = {
   store_unavailable: 503,
   borrowed: 409,
   key_invalid: 409,
+  share_off: 409,
 }
 
 /** A failure as the contract has it. `message` never holds a value. */
@@ -383,8 +386,9 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'POST',
       path: `${NS_PREFIX}/shared/return`,
       async handle(req, ctx) {
-        const g = sharedGate(req, ctx)
-        if (g instanceof Response) return g
+        // `none` here is final, there is no such lease; what may change later is `share_off`, never 503.
+        const g = gate(req, ctx)
+        if (g instanceof Response) return g.status === 503 ? nsFail('share_off') : g
         const b = await bodyOf(req)
         if (!b) return bad('body')
         // A lease-wide return lists its take ids and names none: the last is the one in force.
@@ -393,7 +397,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
         const { take_ids: _listed, ...rest } = b
         const msg = readNs({ t: 'return', ...(b.erased === 'yes' ? b : rest), take_id: b.take_id ?? ids?.at(-1) })
         if (msg?.t !== 'return') return bad('return')
-        if (!deps.share?.enabled()) return nsFail('none')
+        if (!deps.share?.enabled()) return nsFail('share_off')
         const { t: _, ...what } = msg as NsReturnMsg
         return (await deps.share.taker.returned(what)) ? ok({}) : nsFail('none')
       },
