@@ -23,7 +23,7 @@ import {
   trimNsTransfers,
 } from '../../src/adapters/ns-transfers.ts'
 import { nsShareFile, nsTransfersFile } from '../../src/adapters/paths.ts'
-import { nsNewGrant, nsNewOffer, type NsReturnMsg } from '../../src/core/ns-share.ts'
+import { type NsReturnMsg, nsNewGrant, nsNewOffer } from '../../src/core/ns-share.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const B = 'B'.repeat(43)

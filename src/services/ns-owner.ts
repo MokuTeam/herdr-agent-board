@@ -37,6 +37,7 @@ import {
   nsGrantAt,
   nsLeaseSeconds,
   nsNewGrant,
+  nsReleased,
 } from '../core/ns-share.ts'
 import type { NsJobs } from './ns-jobs.ts'
 
@@ -128,9 +129,17 @@ export function createNsOwner(d: NsOwnerDeps) {
     const s = readNsState()
     for (const g of Object.values(s.grants)) if (g.recipients.includes(id)) await sendGrant(g, to)
     for (const l of Object.values(s.leases)) {
-      if (l.holder === id && l.ended && l.issued.some(t => !l.closed.includes(t)) && l.exit !== 'confirmed')
-        await sendRevoke(l.grantId, to, l, l.ended.why)
+      if (l.holder !== id || !l.ended || nsReleased(l)) continue
+      // A revoke closes B's offer, so it goes only for a grant that is over. A dead session is said as
+      // that; a term that ran out or a return B makes by itself (2.7).
+      if (grantOver(l.grantId)) await sendRevoke(l.grantId, to, l, l.ended.why)
+      else if (l.ended.why === 'dead') await d.send(to, nsDeadMsg(l, 'session_ended'), NS_TTL_S.dead)
     }
+  }
+
+  const grantOver = (grantId: string): boolean => {
+    const g = readNsState().grants[grantId]
+    return !g || nsGrantAt(g, d.now()) !== 'open'
   }
 
   const sendRevoke = (grantId: string, to: NsPeer, lease: NsLease | null, reason: string): Promise<boolean> =>
@@ -290,7 +299,8 @@ export function createNsOwner(d: NsOwnerDeps) {
     const now = d.now()
     for (const l of nsExpireLeases(x => who(x.holder), now)) {
       const to = peerOf(l.holder)
-      if (to) await sendRevoke(l.grantId, to, l, 'expired')
+      // A lease that ran out under a grant still open ends by itself on B (2.7).
+      if (to && grantOver(l.grantId)) await sendRevoke(l.grantId, to, l, 'expired')
     }
     for (const l of Object.values(readNsState().leases)) {
       if (l.ended) continue

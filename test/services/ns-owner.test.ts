@@ -304,7 +304,10 @@ describe('revoke, expiry, death and sign-out', () => {
     advance(36_000_000 + 1)
     publish()
     await owner.tick()
-    expect(sent.map(s => [s.to, s.msg.t, (s.msg as { reason?: string }).reason])).toEqual([[B, 'revoke', 'expired']])
+    // The grant is still open: B erases by its own clock, and a revoke would close its offer.
+    expect(sent).toEqual([])
+    await owner.peerOnline(B)
+    expect(sent.map(s => s.msg.t)).toEqual(['grant'])
     await take(C, 'take-00002')
     expect(codes()).toEqual(['held'])
     await owner.onMessage(B, {
@@ -355,5 +358,28 @@ describe('revoke, expiry, death and sign-out', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(readNsTransfers().map(l => l.event)).toContain('released')
+  })
+})
+
+describe('review of #1380', () => {
+  beforeEach(async () => {
+    share()
+    await grantIt()
+    await take(B, 'take-00001')
+    sent.length = 0
+  })
+
+  test('a grant that ran out under a lease: the holder hears a revoke', async () => {
+    now += 13 * 3_600_000
+    await owner.tick()
+    expect(sent.map(s => s.msg.t)).toContain('revoke')
+  })
+
+  test('a dead session is said again as dead, not as a revoke', async () => {
+    store.dead({ account: ACCT, user: USER, fp: nsFingerprint(JSID), reason: 'logout' } as never)
+    await owner.tick()
+    sent.length = 0
+    await owner.peerOnline(B)
+    expect(sent.map(s => s.msg.t)).toEqual(['grant', 'dead'])
   })
 })
