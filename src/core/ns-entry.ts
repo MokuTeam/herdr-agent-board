@@ -2,7 +2,19 @@
 // person compares and the session sealed to the one-time key of the popup. ECDH P-256, HKDF-SHA256
 // and AES-256-GCM, as the extension does with WebCrypto.
 
-import { b64u, unb64u } from './team.ts'
+// Base64url of its own: the page imports this file, and core/team.ts would bring node:crypto with it.
+const b64u = (bytes: Uint8Array): string => {
+  let bin = ''
+  for (const x of bytes) bin += String.fromCharCode(x)
+  return btoa(bin).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+}
+
+/** The bytes of a canonical base64url string, or null. */
+function unb64u(s: unknown): Uint8Array<ArrayBuffer> | null {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) return null
+  const bytes = Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0))
+  return b64u(bytes) === s ? bytes : null
+}
 
 const enc = (s: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(s) as Uint8Array<ArrayBuffer>
 const CODE_LABEL = 'ns-share-code-v1'

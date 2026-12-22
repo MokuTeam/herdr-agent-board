@@ -64,6 +64,11 @@ export interface NsBorrow {
 
 /** Grants, offers and released leases are forgotten this long after their end. */
 export const NS_KEEP_MS = 12 * 3_600_000
+/**
+ * B's returns stay longer: A holds the account until it hears one, has no way to say it did, and may be
+ * away for days. shortcut: an A away longer than this stays held; an acknowledgement would end that.
+ */
+export const NS_RETURN_KEEP_MS = 30 * 24 * 3_600_000
 
 export class NsStateError extends Error {
   constructor() {
@@ -363,7 +368,9 @@ export function nsPrune(now: number): void {
     const borrows = Object.fromEntries(
       Object.entries(s.borrows).filter(([, b]) => b.clearedAt === null || now < b.clearedAt + NS_KEEP_MS),
     )
-    const returns = Object.fromEntries(Object.entries(s.returns ?? {}).filter(([, r]) => now < r.at + NS_KEEP_MS))
+    const returns = Object.fromEntries(
+      Object.entries(s.returns ?? {}).filter(([, r]) => now < r.at + NS_RETURN_KEEP_MS),
+    )
     const same =
       Object.keys(leases).length === Object.keys(s.leases).length &&
       Object.keys(grants).length === Object.keys(s.grants).length &&

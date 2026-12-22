@@ -386,7 +386,10 @@ export function createNsTaker(d: NsTakerDeps) {
     if (msg.erased === 'yes' && b.takeIds.every(t => msg.take_ids?.includes(t)))
       nsClearBorrow(b.account, b.user, d.now())
     else if (msg.erased === 'not_written') nsDropBorrowTake(b.account, b.user, msg.take_id, d.now())
-    await sendReturn(b.from, { t: 'return', ...msg })
+    // A refuses a list naming a take it did not issue under this lease, and MokuTab's marker may still
+    // hold the id of an earlier one (its return's answer was lost): only this borrow's ids go.
+    const ours = msg.take_ids?.filter(t => b.takeIds.includes(t))
+    await sendReturn(b.from, { t: 'return', ...msg, ...(ours && { take_ids: ours }) })
     return true
   }
 
