@@ -79,7 +79,7 @@ export function inputDraft(ansiScreen: unknown): string | null {
 
 // The line under a dialog that says how to answer it: "Enter to confirm · Esc to cancel", "Esc to
 // start without it", "Enter to select · ↑/↓ to navigate". Not a working Claude's "esc to interrupt".
-const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
+export const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
 const CHOICE = /^\s*❯\s*\S/
 
 /**

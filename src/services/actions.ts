@@ -27,8 +27,8 @@ import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { claudeTurnStopped } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
-import { codexChoiceDialog, codexDraft, startupDialogTitle } from '../core/dialogs/codex-input.ts'
-import { inputDraft } from '../core/dialogs/input-box.ts'
+import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
+import { choiceDialog, inputDraft } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -714,7 +714,7 @@ export function namedWaitMs(): number {
 async function inStartupDialog(pane: string, kind: string | null): Promise<boolean> {
   if (kind !== 'claude' && kind !== CODEX_AGENT) return false
   const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000).catch(() => null)
-  return startupDialogTitle(screen, kind) !== null
+  return kind === 'claude' ? choiceDialog(screen) : codexKeyedDialog(screen)
 }
 
 /**
@@ -1093,17 +1093,18 @@ export async function send(
     // herdr can call Codex idle in a startup dialog, and one resumed by its id has its session from its
     // command line before the dialog is answered (#1367): every message looks for a dialog, as Enter
     // would answer it. Codex has the same trouble with a draft, which Enter sends together with the
-    // text: only a scheduled message looks for one. Every other session makes the calls it made.
+    // text: only a scheduled message looks for one. It waits and looks again, so a draft that reads like
+    // an option may count as a dialog there. Any other message is refused for good: a dialog needs its key hint.
     if (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT) {
       const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
-      if (codexChoiceDialog(screen)) return { ...inDialog(), draft: false }
-      if (guardDraft) {
-        const draft = codexDraft(screen)
-        if (draft) return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
-        const fresh = await agentGet(pane)
-        const after = refused(fresh)
-        if (after) return after
-      }
+      if (guardDraft ? codexChoiceDialog(screen) : codexKeyedDialog(screen)) return { ...inDialog(), draft: false }
+      if (guardDraft && codexDraft(screen))
+        return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
+      // As for Claude: the read can take time, and the pane may hold a dialog or another session by now.
+      const fresh = await agentGet(pane)
+      const after = refused(fresh)
+      if (after) return after
+      if (fresh?.kind !== agent?.kind) return changed()
     }
     if (probe) return { ok: true }
     if (verifyDelivery && isCodexItem(item))
