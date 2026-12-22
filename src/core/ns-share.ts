@@ -447,6 +447,8 @@ export interface NsOffer {
   status: 'open' | 'closed'
   /** The take id B is waiting a `take_ok` for. */
   awaiting: string | null
+  /** B's clock when that wait began; it lasts `NS_TAKE_LIFE_S`. */
+  awaitingSince?: number
 }
 
 export const nsNewOffer = (grant: NsGrantMsg, from: string, now: number): NsOffer => ({
@@ -461,13 +463,26 @@ export const nsNewOffer = (grant: NsGrantMsg, from: string, now: number): NsOffe
 
 /** B starts a take: one at a time, a new id for each attempt; the offer must be open and not past its end. */
 export function nsStartTake(o: NsOffer, takeId: string, now: number): NsOffer | null {
-  if (o.status !== 'open' || now >= o.expiresAt || o.awaiting !== null) return null
-  return { ...o, awaiting: takeId }
+  if (o.status !== 'open' || now >= o.expiresAt || (o.awaiting !== null && !nsWaitOver(o, now))) return null
+  return { ...o, awaiting: takeId, awaitingSince: now }
 }
 
+/** Whether the wait for a `take_ok` ran past a take's life. */
+export const nsWaitOver = (o: NsOffer, now: number): boolean => now - (o.awaitingSince ?? 0) >= NS_TAKE_LIFE_S * 1000
+
+/** The wait for `takeId` is over: the `take_ok` was taken, or none came in time. */
+export const nsDoneWait = (o: NsOffer, takeId: string): NsOffer =>
+  o.awaiting === takeId ? { ...o, awaiting: null } : o
+
 /** B takes a `take_ok` only from the grant's sender, for the take id it awaits, not one a revoke named. */
-export function nsAcceptTakeOk(o: NsOffer, from: string, msg: NsTakeOkMsg): boolean {
-  return o.status === 'open' && from === o.from && msg.grant_id === o.grantId && o.awaiting === msg.take_id
+export function nsAcceptTakeOk(o: NsOffer, from: string, msg: NsTakeOkMsg, now: number): boolean {
+  return (
+    !nsWaitOver(o, now) &&
+    o.status === 'open' &&
+    from === o.from &&
+    msg.grant_id === o.grantId &&
+    o.awaiting === msg.take_id
+  )
 }
 
 /** A `take_no` ends the wait for its take id and nothing else. */

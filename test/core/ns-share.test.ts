@@ -410,11 +410,11 @@ describe("an offer on B's side (2.2, 2.6)", () => {
     const w = nsStartTake(o, T1, NOW + 1)
     assert.ok(w)
     assert.equal(nsStartTake(w, T2, NOW + 2), null)
-    assert.equal(nsAcceptTakeOk(w, A, takeOk), true)
-    assert.equal(nsAcceptTakeOk(w, B, takeOk), false)
-    assert.equal(nsAcceptTakeOk(w, A, { ...takeOk, take_id: T2 }), false)
-    assert.equal(nsAcceptTakeOk(w, A, { ...takeOk, grant_id: 'grant-0002' }), false)
-    assert.equal(nsAcceptTakeOk(o, A, takeOk), false)
+    assert.equal(nsAcceptTakeOk(w, A, takeOk, NOW), true)
+    assert.equal(nsAcceptTakeOk(w, B, takeOk, NOW), false)
+    assert.equal(nsAcceptTakeOk(w, A, { ...takeOk, take_id: T2 }, NOW), false)
+    assert.equal(nsAcceptTakeOk(w, A, { ...takeOk, grant_id: 'grant-0002' }, NOW), false)
+    assert.equal(nsAcceptTakeOk(o, A, takeOk, NOW), false)
   })
 
   test('a take_no frees the wait for its id only, from A only', () => {
@@ -431,7 +431,7 @@ describe("an offer on B's side (2.2, 2.6)", () => {
     assert.ok(w)
     const r = nsApplyRevoke(w, A, { t: 'revoke', grant_id: G, reason: 'revoked' })
     assert.equal(r.status, 'closed')
-    assert.equal(nsAcceptTakeOk(r, A, takeOk), false)
+    assert.equal(nsAcceptTakeOk(r, A, takeOk, NOW), false)
     assert.equal(nsStartTake(r, T2, NOW + 2), null)
   })
 
@@ -484,5 +484,25 @@ describe('a sign-out and a retake (review of #1377)', () => {
     const asked = nsRequestExit(lease(g))
     for (const l of [asked, nsExitResult(asked, 'confirmed', 1)])
       assert.deepEqual(nsCheckTake(g, l, B, T2, NOW), { ok: false, code: 'held' })
+  })
+})
+
+describe('the wait for a take_ok (review of #1377)', () => {
+  const offer = () =>
+    nsNewOffer({ t: 'grant', grant_id: G, account: '1', user: 'a@b.co', ttl_s: 3600, mode: 'shared_account' }, B, NOW)
+  test('over after 120 s: a new take may start and the late take_ok is not taken', () => {
+    const o = nsStartTake(offer(), T1, NOW)
+    assert.ok(o)
+    assert.equal(nsStartTake(o, T2, NOW + 119_999), null)
+    assert.equal(nsStartTake(o, T2, NOW + 120_000)?.awaiting, T2)
+    const msg = { t: 'take_ok', grant_id: G, take_id: T1 } as never
+    assert.equal(nsAcceptTakeOk(o, B, msg, NOW + 1), true)
+    assert.equal(nsAcceptTakeOk(o, B, msg, NOW + 120_000), false)
+  })
+  test('closed once taken', () => {
+    const o = nsStartTake(offer(), T1, NOW)
+    assert.ok(o)
+    assert.equal(nsDoneWait(o, T2).awaiting, T1)
+    assert.equal(nsDoneWait(o, T1).awaiting, null)
   })
 })
