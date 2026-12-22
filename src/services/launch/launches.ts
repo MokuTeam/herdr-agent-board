@@ -196,6 +196,7 @@ const view = (l: Launch): LaunchView => ({
   workspaceId: l.workspaceId || null,
   state: l.state,
   step: l.step,
+  ...(l.state === 'trust' && l.trustTarget && { trustTarget: l.trustTarget }),
   error: l.error,
   kind: l.kind,
   pane: l.pane,

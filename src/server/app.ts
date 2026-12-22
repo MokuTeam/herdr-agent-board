@@ -1515,10 +1515,10 @@ export async function startServer({
       return item ? { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) } : null
     },
   })
-  // A MokuPilot day's watches carried to its new conversation (#403, services/day-watches.ts), then
-  // `board thread watch --owner` (#434, services/owner-watch.ts): after each refresh, what waits on
-  // the owner told to the sessions that watch it. Threads off: nothing; no day card and no such
-  // watch: one query.
+  // A MokuPilot day's watches and open threads carried to its new conversation (#403, #1358,
+  // services/day-watches.ts), then `board thread watch --owner` (#434, services/owner-watch.ts):
+  // after each refresh, what waits on the owner told to the sessions that watch it. Threads off:
+  // nothing; no day card and no such watch: one query.
   const dayWatches = dayWatchTick()
   const ownerTick = (): void => {
     const c = threadsConfig(cfg.threads)
@@ -1527,7 +1527,7 @@ export async function startServer({
       const items = board.stale() ? null : board.items()
       withThreadsDb(false, db => {
         if (!db) return
-        dayWatches({ db, cfg: c, items, now: Date.now(), log })
+        dayWatches({ db, cfg: c, items: items && allItems(), now: Date.now(), log })
         tellOwnerWatchers({
           db,
           cfg: c,

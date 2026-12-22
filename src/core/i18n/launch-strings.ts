@@ -76,6 +76,9 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.turn.starts': 'Waiting for its turn: {running} of {max} starts and wakes under way',
     'launch.turn.order': 'Waiting for its turn: {ahead} ahead',
     'launch.trust.title': 'Claude asks to trust this folder',
+    'launch.trust.repository': 'Claude asks to trust this repository',
+    'launch.trust.repositoryHint': 'Claude can then read, edit and run files anywhere in this repository.',
+    'launch.trust.trustingRepository': 'Trusting the repository…',
     'launch.trust.hint':
       'It can then read, edit and run files there. Trust it if you know what is in it; else close the tab.',
     'launch.trust.go': 'Trust and continue',
@@ -276,6 +279,9 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.turn.starts': 'Ждёт очереди: идут {running} из {max} запусков и пробуждений',
     'launch.turn.order': 'Ждёт очереди: впереди {ahead}',
     'launch.trust.title': 'Claude спрашивает, доверять ли этой папке',
+    'launch.trust.repository': 'Claude спрашивает, доверять ли этому репозиторию',
+    'launch.trust.repositoryHint': 'Тогда Claude сможет читать, менять и запускать файлы во всём репозитории.',
+    'launch.trust.trustingRepository': 'Доверяю репозиторию…',
     'launch.trust.hint':
       'Тогда он сможет читать, менять и запускать файлы в ней. Доверяй, если знаешь, что там; иначе закрой вкладку.',
     'launch.trust.go': 'Доверять и продолжить',

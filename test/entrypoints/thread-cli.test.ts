@@ -115,8 +115,11 @@ test("the worked example (3.7): the master hears one line of the worker's result
     (await run(master, ['new', '--parent', 'atlas-1', '--to', 'atlas-mapper', 'Map the 2019 price columns'])).out,
     'ok · atlas-2 · doing · atlas-mapper',
   )
-  // Nothing for anyone yet: the master's own changes are not news to it, the assignee hears answers only.
-  assert.deepEqual(listEntries(), [])
+  // The master's own changes are not news to it; the assignee hears it is its work (#1314), and has read that.
+  const [handed, ...others] = listEntries()
+  assert.deepEqual(others, [])
+  assert.equal(handed?.key, mapper.kind === 'session' ? mapper.key : '')
+  deliver('pane-wP:p2')
   const report = join(dir, 'out', 'mapping-report.md')
   mkdirSync(join(dir, 'out'))
   writeFileSync(report, `# Mapping\n${'row ok\n'.repeat(1200)}`)
@@ -394,6 +397,7 @@ test('watch --idle on a lane holds the line for a free session, also over the cr
   const cleo: Party = { kind: 'session', key: 'cleo-1', name: 'cleo' }
   await run(cleo, ['watch', '--mine'])
   await run(master, ['new', '--to', 'cleo', 'Check the totals'], { findSession: async () => cleo })
+  deliver('cleo-1')
   await run(mapper, ['post', 'atlas-2', '--status', 'waiting', '--waiting', 'the ERP export'])
   assert.equal(events('cleo-1')[0]?.text, 'atlas-2 waiting: the ERP export. More: board thread changes')
 })
@@ -584,6 +588,7 @@ test('#693 owner post schedules immediate wake delivery to assignee (or creator 
   // Status-only owner post (no text, files or links) does NOT wake a sleeper or bypass gapSec.
   const dan: Party = { kind: 'session', key: 'dan-1', name: 'dan' }
   await run(master, ['new', '--to', 'dan', 'Status only task'], { findSession: async () => dan })
+  deliver('dan-1')
   await run(dan, ['unwatch', 'atlas-6'])
   await run(owner, ['post', 'atlas-6', '--status', 'dropped'])
   expect(events('dan-1')).toEqual([])

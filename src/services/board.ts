@@ -9,11 +9,11 @@ import { quotaOnPane } from '../adapters/agy-quota.ts'
 import { allCards, rewriteCard, writeCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
-import { herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
+import { commandLineSession, herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import type { LinksIndex } from '../adapters/links.ts'
 import { callAgentsGate, taskBoard } from '../adapters/mokupilot-call.ts'
-import { dayGate } from '../adapters/mokupilot-day.ts'
+import { dayGate, dayPredecessors } from '../adapters/mokupilot-day.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
@@ -36,7 +36,7 @@ import {
   decisionsConfig,
 } from '../core/decisions.ts'
 import { resumeQuestion } from '../core/dialogs/claude-resume.ts'
-import { startupDialogTitle } from '../core/dialogs/codex-input.ts'
+import { codexComposerUp, codexKeyedDialog, startupDialogTitle } from '../core/dialogs/codex-input.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
@@ -44,6 +44,7 @@ import { isLaunchSlug } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
+import { MAX_DAY_FROM } from '../core/mokupilot-day.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
@@ -206,10 +207,29 @@ interface ContextFile {
 }
 
 const STARTUP_DIALOG_CACHE_MS = 10_000
+const startupDialogCacheMs = (): number => knobMs('BOARD_STARTUP_DIALOG_MS', STARTUP_DIALOG_CACHE_MS)
 const MAX_WAKING_DIALOG_PROBES = 4
+/**
+ * When a resumed Codex pane is left alone (#1370): after its composer in two reads in a row, as the first may
+ * see what an earlier Codex left on the screen, or after six in a row with no dialog, whatever they show.
+ */
+const COMPOSER_LOOKS = 2
+const MAX_BLANK_LOOKS = 6
 const startupDialogCache = new Map<
   string,
-  { terminal: string; session: string | null; at: number; title: string | null; resume: number | null | undefined }
+  {
+    terminal: string
+    session: string | null
+    at: number
+    title: string | null
+    resume: number | null | undefined
+    /** A Codex pane resumed by its id: how many reads in a row showed no dialog. */
+    blank?: number
+    /** The same: how many in a row showed the composer. */
+    composer?: number
+    /** The same: it is not read again. */
+    over?: boolean
+  }
 >()
 const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number; invalidated: boolean }>()
 let wakingDialogGen = 0
@@ -226,7 +246,7 @@ async function cachedStartupDialog(
   now: number,
 ): Promise<{ title: string | null; resume: number | null | undefined }> {
   const hit = startupDialogCache.get(pane)
-  if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
+  if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < startupDialogCacheMs())
     return { title: hit.title, resume: hit.resume }
   // Do not start a duplicate read while a background probe for this pane is still in-flight.
   if (wakingDialogInFlight.has(pane)) return { title: hit?.title ?? null, resume: hit?.resume }
@@ -242,7 +262,8 @@ async function cachedStartupDialog(
  * (#1252). Never awaited in collect: requires a non-empty terminal_id, returns the cached fixed
  * label (if fresh and matching the exact terminal_id + saved SID), and schedules at most one
  * in-flight read per pane under a global cap. Invalidation marks the token so late results are
- * never published, while the in-flight slot is released only on actual settlement.
+ * never published, while the in-flight slot is released only on actual settlement. `resumed`: for
+ * resumedCodexDialog, the reads end once the composer is up.
  */
 export function probeWakingDialogBg(
   pane: string,
@@ -251,13 +272,18 @@ export function probeWakingDialogBg(
   session: string,
   now: number,
   read: (pane: string) => Promise<string> = p => herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000),
+  resumed = false,
 ): string {
   if (!terminal) return ''
   const hit = startupDialogCache.get(pane)
   let current = ''
+  let blank = 0
+  let composer = 0
   if (hit && hit.terminal === terminal && hit.session === session) {
     current = hit.title ?? ''
-    if (now - hit.at < STARTUP_DIALOG_CACHE_MS) return current
+    blank = hit.blank ?? 0
+    composer = hit.composer ?? 0
+    if (hit.over || now - hit.at < startupDialogCacheMs()) return current
   } else if (hit) {
     startupDialogCache.delete(pane)
   }
@@ -277,6 +303,16 @@ export function probeWakingDialogBg(
       if (token.invalidated) return
       const cur = wakingDialogInFlight.get(pane)
       if (!cur || cur !== token) return
+      if (resumed) {
+        // Keyed: a draft like "1. fix the parser" is no dialog.
+        const title = startupDialogTitle(screen, 'codex', codexKeyedDialog(screen))
+        blank = title ? 0 : blank + 1
+        composer = codexComposerUp(screen) ? composer + 1 : 0
+        const over = composer >= COMPOSER_LOOKS || blank >= MAX_BLANK_LOOKS
+        const at = Date.now()
+        startupDialogCache.set(pane, { terminal, session, at, title, resume: null, blank, composer, over })
+        return
+      }
       const title = screen ? startupDialogTitle(screen, agent) : null
       const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
       startupDialogCache.set(pane, { terminal, session, at: Date.now(), title, resume })
@@ -287,33 +323,62 @@ export function probeWakingDialogBg(
   return current
 }
 
-/** Invalidate cached/in-flight waking probes for panes that got a native SID, changed terminal, or vanished. */
+/**
+ * The startup dialog in a Codex pane resumed by its id (#1370), '' for none. Its session is known from
+ * its command line while the dialog is still up, and stays known that way for the pane's whole life, so
+ * its screen is read in the background only until the composer is up: for an ordinary one that is two
+ * reads. None while it works, which answers a dialog too. `look`: whether to read at all, or only say
+ * what an earlier read found.
+ */
+export function resumedCodexDialog(
+  pane: string,
+  terminal: string,
+  session: string,
+  status: AgentStatus,
+  now: number,
+  look: boolean,
+  read?: (pane: string) => Promise<string>,
+): string {
+  const hit = startupDialogCache.get(pane)
+  const title = hit?.terminal === terminal && hit.session === session ? (hit.title ?? '') : ''
+  if (status === 'working') {
+    if (title) startupDialogCache.delete(pane)
+    return ''
+  }
+  return look ? probeWakingDialogBg(pane, 'codex', terminal, session, now, read, true) : title
+}
+
+/**
+ * Invalidate cached/in-flight waking probes for panes that got a native SID, changed terminal, or
+ * vanished. The id from a Codex pane's command line is no native SID: its probes stand while that Codex runs.
+ */
 export function pruneStartupDialogCache(
   panes: ReadonlyArray<{
     pane_id: string
     terminal_id?: string | undefined
     agent?: string | undefined
-    agent_session?: { value?: string | null | undefined } | null | undefined
+    agent_session?: { value?: string | null; source?: unknown } | null
   }>,
   asleepByPane: ReadonlyMap<string, { session?: string | undefined; agent?: string | undefined }>,
 ): void {
   const live = new Map(panes.map(p => [p.pane_id, p]))
+  const native = (p: (typeof panes)[number]): boolean => !!p.agent_session?.value && !commandLineSession(p)
+  const expected = (p: (typeof panes)[number]): string | undefined =>
+    commandLineSession(p) ?? asleepByPane.get(p.pane_id)?.session
   for (const [pane, hit] of startupDialogCache) {
     const p = live.get(pane)
-    if (!p || p.agent_session?.value || (p.terminal_id ?? '') !== hit.terminal) {
+    if (!p || native(p) || (p.terminal_id ?? '') !== hit.terminal) {
       startupDialogCache.delete(pane)
-    } else if (hit.session && asleepByPane.get(pane)?.session !== hit.session) {
+    } else if (hit.session && expected(p) !== hit.session) {
+      startupDialogCache.delete(pane)
+    } else if (hit.blank !== undefined && !commandLineSession(p)) {
+      // Its Codex is gone, asleep in the same terminal too: the one a wake starts there may ask again (#1370).
       startupDialogCache.delete(pane)
     }
   }
   for (const [pane, tok] of wakingDialogInFlight) {
     const p = live.get(pane)
-    if (
-      !p ||
-      p.agent_session?.value ||
-      (p.terminal_id ?? '') !== tok.terminal ||
-      asleepByPane.get(pane)?.session !== tok.session
-    ) {
+    if (!p || native(p) || (p.terminal_id ?? '') !== tok.terminal || expected(p) !== tok.session) {
       tok.invalidated = true
     }
   }
@@ -464,6 +529,7 @@ type Base = Pick<
   | 'cwd'
   | 'status'
   | 'sleeping'
+  | 'unnamed'
   | 'focused'
   | 'activity'
   | 'alive'
@@ -472,6 +538,7 @@ type Base = Pick<
   | 'pipe'
   | 'fromFile'
   | 'day'
+  | 'dayFrom'
   | 'service'
   | 'by'
   | 'bgTasks'
@@ -500,6 +567,11 @@ export interface CollectOptions {
     live: ReturnType<Deps['homes']['liveSessions']>,
     startupResume?: ReadonlyMap<string, number | null>,
   ) => void
+  /**
+   * Whether the caller collects again and again (the web board, the board in the terminal): what a
+   * resumed Codex pane's screen shows is read in the background, for its next time (#1370).
+   */
+  startupDialogs?: boolean
   /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
   moves?: readonly MoveView[] | null
 }
@@ -511,7 +583,15 @@ export interface CollectOptions {
  */
 export async function collect(
   deps: Deps,
-  { helpers = false, links = null, seen: panesSeen = () => {}, onBgChange, observed, moves }: CollectOptions = {},
+  {
+    helpers = false,
+    links = null,
+    seen: panesSeen = () => {},
+    onBgChange,
+    observed,
+    startupDialogs = false,
+    moves,
+  }: CollectOptions = {},
 ): Promise<Item[]> {
   const { cfg } = deps
   const isNode = nodeConfig(cfg.node) !== null
@@ -546,9 +626,11 @@ export async function collect(
       // If herdr's PreInvocation hook reported an agy subagent UUID, resolve back to its root conversation (#650).
       const session = rawSession ? (deps.agy.rootSession(rawSession) ?? rawSession) : null
       let info = session ? deps.agy.transcriptInfo(session) : null
-      const turn = session && session === rawSession ? cards.get(session)?.agyQuotaTurn : undefined
+      const card = session && session === rawSession ? cards.get(session) : undefined
+      const turn = card?.agyQuotaTurn
       if (session && turn && turn.pane === p.pane_id && turn.terminal === p.terminal_id) {
-        const quota = deps.agyQuota?.(turn, p, session, onBgChange) ?? quotaOnPane(turn, p, session)
+        const step = card.agyQuotaStep ?? turn.step
+        const quota = deps.agyQuota?.(turn, step, p, session, onBgChange) ?? quotaOnPane(turn, p, session)
         if (quota) info = { ...info, lostAccess: quota }
       }
       const runningSubagent = !!session && deps.agy.hasRunningSubagent(session)
@@ -836,6 +918,8 @@ export async function collect(
     dayActive &&
     (sameSessionId(session, day.session) || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
+  // A node says what its day follows on from (#1358): its master has the threads, not the day folder.
+  const dayFrom = isNode && day && dayActive ? dayPredecessors(day.session)?.slice(-MAX_DAY_FROM) : null
 
   // Sleeping sessions indexed by pane so a waking Claude/Codex pane blocked on a startup dialog
   // before herdr knows its native SID keeps its saved card instead of spawning an orphan pane-<id> (#1252).
@@ -847,14 +931,20 @@ export async function collect(
 
   // Probe startup dialogs in parallel ONLY for blocked Claude/Codex panes without native SID,
   // with a short per-pane cache keyed by terminal_id + session (#1252).
-  // Waking idle panes use non-blocking background probes (probeWakingDialogBg) so collect never waits.
+  // Waking idle panes and Codex panes resumed by their id use non-blocking background probes
+  // (probeWakingDialogBg) so collect never waits.
   const dialogTitles = new Map<string, string>()
   const startupResume = new Map<string, number | null>()
   const probeList: Array<{ pane: string; agent: 'claude' | 'codex'; terminal: string; session: string | null }> = []
   for (const p of snap.panes) {
     if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
-    if (p.agent_session?.value) continue
     const st: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
+    const resumedId = commandLineSession(p)
+    if (resumedId) {
+      const title = resumedCodexDialog(p.pane_id, p.terminal_id ?? '', resumedId, st, now, startupDialogs)
+      if (title) dialogTitles.set(p.pane_id, title)
+    }
+    if (p.agent_session?.value) continue
     const s = asleepByPane.get(p.pane_id)
     const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
     if (st === 'blocked') {
@@ -944,6 +1034,7 @@ export async function collect(
         cwd: p.cwd ?? reg?.cwd ?? '',
         status,
         sleeping: false,
+        ...(waking && { unnamed: true as const }),
         focused: p.pane_id === snap.focused_pane_id,
         activity: numberOf(reg?.statusUpdatedAt) ?? 0,
         // Its Claude process: whether it runs, since when, and the pipe other sessions write to.
@@ -986,6 +1077,7 @@ export async function collect(
         since: null,
         pipe: '',
         day: true,
+        ...(dayFrom && { dayFrom }),
       })
     } else if (dayReg) {
       add({
@@ -1004,6 +1096,7 @@ export async function collect(
         since: numberOf(dayReg.startedAt) ?? null,
         pipe: typeof dayReg.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
         day: true,
+        ...(dayFrom && { dayFrom }),
       })
     }
   }

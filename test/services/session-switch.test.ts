@@ -66,7 +66,7 @@ import { exitBookkeeping, resumeBookkeeping } from '../support/claude-bookkeepin
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { pngHeader } from '../support/image-headers.ts'
-import { trustScreen } from '../support/trust-screen.ts'
+import { claudeTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
 const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
 const AGY = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
@@ -683,6 +683,23 @@ describe('a move that goes through', () => {
     expect(existsSync(claudeSessionFile(w.claudeDir, PROJECT, out.session))).toBe(true)
   })
 
+  test('agy to Claude pins only a full --model on the new card for the next wake', async () => {
+    for (const model of ['claude-opus-5-5', 'opus']) {
+      const w = world('agy', AGY)
+      agySource(w)
+      const out = await switchSession(w.ports, {
+        item: w.item(),
+        to: { agent: 'claude' },
+        model,
+        trust: false,
+        caller: {},
+      })
+      if (!out.ok) throw new Error(out.error)
+      expect(runs(w)).toEqual([`board resume ${out.session} --profile default --model ${model}`])
+      expect(readCard(out.session)?.modelWant).toBe(model === 'opus' ? undefined : model)
+    }
+  })
+
   test("agy to Claude: the card's name goes along as Claude Code's own records of it, at the file's end; a card without a name gets none", async () => {
     const w = world('agy', AGY)
     agySource(w)
@@ -854,8 +871,10 @@ describe("what #1117's Done when asks", () => {
 })
 
 describe('--trust', () => {
-  /** agy to Claude with --trust; Claude stops at a trust dialog of `folder`, which the keys answer. */
-  async function trusted(folder: string) {
+  /** agy to Claude, stopped at a trust dialog that follows the keys sent. */
+  async function trusted(folder: string, scope?: 'repository' | 'folder', trust = true, openedFrom?: string) {
+    const screen = (selected: 'no' | 'yes') =>
+      scope ? claudeTrustScreen(scope, folder, selected, openedFrom) : trustScreen(folder, { selected })
     const w = world('agy', AGY)
     agySource(w)
     w.starts = false
@@ -867,13 +886,13 @@ describe('--trust', () => {
         if (!m) return
         id = m[1] as string
         Object.assign(w.pane, { agent: 'claude', agent_status: 'blocked', agent_session: { value: id } })
-        w.io.screens['w1:p1'] = trustScreen(folder)
+        w.io.screens['w1:p1'] = screen('no')
       },
     )
     w.io.on(
       a => a[1] === 'send-keys' && a[3] === 'down',
       () => {
-        w.io.screens['w1:p1'] = trustScreen(folder, { selected: 'yes' })
+        w.io.screens['w1:p1'] = screen('yes')
       },
     )
     w.io.on(
@@ -885,10 +904,29 @@ describe('--trust', () => {
         w.io.busy.add('w1:p1')
       },
     )
-    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: true, caller: {} })
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust, caller: {} })
     const pressed = w.io.calls.filter(c => c[1] === 'send-keys' && (c[3] === 'down' || c[3] === 'enter'))
     return { out, pressed, id }
   }
+
+  test('only --trust answers a repository above the switch folder (#1352)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '400'
+    try {
+      const root = join(PROJECT, '..')
+      const repo = await trusted(root, 'repository')
+      expect(repo.out).toMatchObject({ ok: true, session: repo.id })
+      expect(repo.pressed.map(c => c[3])).toEqual(['down', 'enter'])
+      const worktree = await trusted(join(root, 'main'), 'repository', true, PROJECT)
+      expect(worktree.out).toMatchObject({ ok: true, session: worktree.id })
+      expect(worktree.pressed.map(c => c[3])).toEqual(['down', 'enter'])
+      expect((await trusted(root, 'repository', true, join(root, 'other'))).pressed).toEqual([])
+      expect((await trusted(root, 'repository', false)).pressed).toEqual([])
+      expect((await trusted(root, 'folder')).pressed).toEqual([])
+      expect((await trusted(join(root, 'other'), 'repository')).pressed).toEqual([])
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
 
   test("answers the trust dialog of the move's own folder, and leaves one of another folder alone", async () => {
     process.env.BOARD_SWITCH_READY_MS = '400'

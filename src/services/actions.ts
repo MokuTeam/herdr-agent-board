@@ -27,8 +27,8 @@ import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { claudeTurnStopped } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
-import { codexChoiceDialog, codexDraft } from '../core/dialogs/codex-input.ts'
-import { inputDraft } from '../core/dialogs/input-box.ts'
+import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
+import { choiceDialog, inputDraft } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -710,17 +710,27 @@ export function namedWaitMs(): number {
   return Number.isInteger(ms) && ms >= 0 ? ms : NAMED_WAIT_MS
 }
 
+/** Whether a Claude or Codex pane shows a startup dialog now; one whose screen cannot be read does not. */
+async function inStartupDialog(pane: string, kind: string | null): Promise<boolean> {
+  if (kind !== 'claude' && kind !== CODEX_AGENT) return false
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000).catch(() => null)
+  return kind === 'claude' ? choiceDialog(screen) : codexKeyedDialog(screen)
+}
+
 /**
  * herdr's agent in the pane a wake just brought the session back to (#267). herdr names the
  * session there only once its own SessionStart hook reported it (a PowerShell script on Windows),
  * which can come seconds after Claude is up and idle, all a wake waits for: while the pane's agent
  * has no session, it is asked again. No agent, another session, or none by the deadline is
- * answered as it is.
+ * answered as it is. No name comes before a startup dialog is answered (#1367): an agent whose
+ * screen shows one is answered at once, as blocked whatever herdr says.
  */
 async function namedAgent(pane: string, session: string | null): Promise<HerdrAgent | null> {
   for (const deadline = Date.now() + namedWaitMs(); ; await pause(NAMED_POLL_MS)) {
     const agent = await agentGet(pane)
-    if (!agent || agent.session || !session || Date.now() >= deadline) return agent
+    if (!agent || agent.session || !session) return agent
+    if (await inStartupDialog(pane, agent.kind)) return { ...agent, status: 'blocked' }
+    if (Date.now() >= deadline) return agent
   }
 }
 
@@ -878,7 +888,8 @@ async function enterAfterPicture(
 
 /**
  * Type a message into the session's prompt, waking it first. Refused while it waits for a
- * decision or Claude's visible screen has no recognizable input box, even if herdr says idle.
+ * decision, Claude's visible screen has no recognizable input box or Codex's shows a dialog, even
+ * if herdr says idle.
  * With `free`, also while it works (instead of queueing into its turn); with `draft`, also while
  * the user has unsent text in its input box (the scheduler's guards). Those refusals say `busy`,
  * plus `dialog` or `draft` for those two. `woken`: the caller woke the session itself just now
@@ -930,6 +941,12 @@ export async function send(
     ok: false,
     error: t('err.sessionChanged', { name: item.name }),
   })
+  const inDialog = (): Extract<ActionResult, { ok: false }> => ({
+    ok: false,
+    busy: true,
+    dialog: true,
+    error: t('err.blocked', { name: item.name }),
+  })
   if (boundTerminal !== undefined && (!item.session || !item.pane || item.day || item.sleeping)) return changed()
   if (item?.day) return toDay(item, text)
   // Being moved to the other agent (#1117): nothing typed, it waits as for a session at work.
@@ -956,8 +973,7 @@ export async function send(
       return changed()
     if (permitAgyDelivery && agent.status !== 'idle' && agent.status !== 'done')
       return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
-    if (agent.status === 'blocked')
-      return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }) }
+    if (agent.status === 'blocked') return inDialog()
     if (
       free &&
       ((agent.status === 'working' &&
@@ -983,9 +999,14 @@ export async function send(
   // Whether a Claude input box was empty just before the message went in (#1327).
   let emptyBefore = false
   try {
-    // Only a Claude session just woken waits for its name; pi's names its session file at once.
-    const named = (item.sleeping || woken) && !isPiItem(item)
+    // Only a session just woken waits for its name, whoever woke it: once its agent is up, its card is
+    // awake before herdr names it (`unnamed`, #1360). pi's names its session file at once. The card's
+    // own `blocked` is not asked: it stands for some seconds after a startup dialog is answered (#1367).
+    const waking = item.sleeping || woken || item.unnamed
+    const named = waking && !isPiItem(item)
     const agent = named ? await namedAgent(pane, expectedSession) : await agentGet(pane)
+    // In a startup dialog (#1252): the session is the card's, herdr only does not name it yet.
+    if (named && expectedSession && agent && !agent.session && agent.status === 'blocked') return inDialog()
     // Recheck after wake too: the pane may now host a different session.
     const before = refused(agent)
     const kind = agent?.kind === 'claude' || agent?.kind === PI_AGENT || agent?.kind === AGY_AGENT ? agent.kind : null
@@ -1069,17 +1090,21 @@ export async function send(
       if (blocked) return blocked
       if (target.agent_status !== 'idle' && target.agent_status !== 'done') return changed()
     }
-    // Codex has the same trouble with a draft: Enter sends it together with the text. Only a scheduled
-    // message looks, and only at a Codex session, so every other session makes the calls it made.
-    if (guardDraft && (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT)) {
+    // herdr can call Codex idle in a startup dialog, and one resumed by its id has its session from its
+    // command line before the dialog is answered (#1367): every message looks for a dialog, as Enter
+    // would answer it. Codex has the same trouble with a draft, which Enter sends together with the
+    // text: only a scheduled message looks for one. It waits and looks again, so a draft that reads like
+    // an option may count as a dialog there. Any other message is refused for good: codexKeyedDialog.
+    if (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT) {
       const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
-      if (codexChoiceDialog(screen))
-        return { ok: false, busy: true, draft: false, dialog: true, error: t('err.blocked', { name: item.name }) }
-      const draft = codexDraft(screen)
-      if (draft) return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
+      if (guardDraft ? codexChoiceDialog(screen) : codexKeyedDialog(screen)) return { ...inDialog(), draft: false }
+      if (guardDraft && codexDraft(screen))
+        return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
+      // As for Claude: the read can take time, and the pane may hold a dialog or another session by now.
       const fresh = await agentGet(pane)
       const after = refused(fresh)
       if (after) return after
+      if (fresh?.kind !== agent?.kind) return changed()
     }
     if (probe) return { ok: true }
     if (verifyDelivery && isCodexItem(item))

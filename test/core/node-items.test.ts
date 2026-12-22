@@ -3,6 +3,7 @@
 // types, strings cut to the board's own lengths, and nothing of the node's payload but its items,
 // launches and schedule entries.
 import { describe, expect, test } from 'bun:test'
+import { MAX_DAY_FROM } from '../../src/core/mokupilot-day.ts'
 import { nodePart } from '../../src/core/node-items.ts'
 
 const SID = '1f0e3c1a-5b7d-4c2e-9a10-3c4b5d6e7f80'
@@ -62,6 +63,15 @@ describe('nodePart', () => {
     expect(got?.items[0]?.lostAccess).toEqual(lostAccess)
     expect(got?.items.map(i => i.lostAccess?.source)).toEqual(['agy-quota', undefined, undefined, undefined])
     expect(got?.items.map(i => i.lostAccess?.agyPicker)).toEqual([true, undefined, undefined, undefined])
+  })
+
+  test('a day card names the conversations before it, prefixed; of too many the oldest go, the card stays (#1358)', () => {
+    const ids = Array.from({ length: MAX_DAY_FROM + 50 }, (_, i) => `day-${i}`)
+    const from = (dayFrom: unknown) => nodePart({ items: [item({ day: true, dayFrom })] }, 'server-1')?.items
+    expect(from(['a', 5, 'b'])?.[0]?.dayFrom).toEqual(['@server-1:a', '@server-1:b'])
+    expect(from(ids)?.[0]?.dayFrom).toEqual(ids.slice(50).map(s => `@server-1:${s}`))
+    expect(from('a')).toHaveLength(1)
+    expect(from('a')?.[0]).not.toHaveProperty('dayFrom')
   })
 
   test('keys prefixed, each item a device; pane-1 of two devices stays two keys', () => {

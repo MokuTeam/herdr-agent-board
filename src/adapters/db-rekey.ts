@@ -147,6 +147,7 @@ interface CursorDbRow {
   seq: number
   at: number
   asked: number
+  given: number
 }
 
 function rekeyThreadWatch(db: Database, map: KeyMap): number {
@@ -185,7 +186,7 @@ function rekeyThreadWatch(db: Database, map: KeyMap): number {
 }
 
 function rekeyThreadCursor(db: Database, map: KeyMap): number {
-  const rows = db.query('SELECT session, seq, at, asked FROM thread_cursor').all() as CursorDbRow[]
+  const rows = db.query('SELECT session, seq, at, asked, given FROM thread_cursor').all() as CursorDbRow[]
   let changed = 0
   const merged = new Map<string, CursorDbRow>()
   for (const r of rows) {
@@ -200,13 +201,14 @@ function rekeyThreadCursor(db: Database, map: KeyMap): number {
         seq: Math.max(prev.seq, r.seq),
         at: Math.max(prev.at, r.at),
         asked: Math.max(prev.asked, r.asked),
+        given: Math.max(prev.given, r.given),
       })
     }
   }
   if (changed === 0) return 0
   db.exec('DELETE FROM thread_cursor')
-  const ins = db.query('INSERT INTO thread_cursor (session, seq, at, asked) VALUES (?, ?, ?, ?)')
-  for (const r of merged.values()) ins.run(r.session, r.seq, r.at, r.asked)
+  const ins = db.query('INSERT INTO thread_cursor (session, seq, at, asked, given) VALUES (?, ?, ?, ?, ?)')
+  for (const r of merged.values()) ins.run(r.session, r.seq, r.at, r.asked, r.given)
   return changed
 }
 

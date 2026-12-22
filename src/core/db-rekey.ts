@@ -192,6 +192,7 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       seq: 'none',
       at: 'none',
       asked: 'none',
+      given: 'none',
     },
   },
   workdesk_dialog_bindings: {
@@ -446,10 +447,10 @@ export function mapColumnValue(
   if (kind === 'json-entry-set') {
     let changed = false
     const copy: Record<string, unknown> = { ...val }
-    if ('assignee' in val && val.assignee !== null) {
-      const r = mapParty(val.assignee, map)
+    for (const field of ['assignee', 'back']) {
+      const r = mapParty(val[field], map)
       if (r.changed) {
-        copy.assignee = r.value
+        copy[field] = r.value
         changed = true
       }
     }

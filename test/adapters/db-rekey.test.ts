@@ -195,8 +195,8 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
         { session: `@box-2:${S1}`, name: 'Atlas', target: 'mine', what: 'asks', idle: true, wake: false },
         212,
       )
-      moveCursor(tx, S1, { seq: 10, at: 220, asked: 9 })
-      moveCursor(tx, `@server-1:${S1}`, { seq: 20, at: 221, asked: 19 })
+      moveCursor(tx, S1, { seq: 10, at: 220, asked: 9, given: 11 })
+      moveCursor(tx, `@server-1:${S1}`, { seq: 20, at: 221, asked: 19, given: 21 })
       return created.head.id
     })
 
@@ -291,8 +291,8 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
     expect(watchesOf(db, `@laptop:${S1}`).map(w => w.what)).toEqual(['status'])
     expect(watchesOf(db, S1).map(w => w.what)).toEqual(['all'])
     expect(watchesOf(db, `@box-2:${S1}`).map(w => w.what)).toEqual(['asks'])
-    expect(cursorOf(db, `@laptop:${S1}`)?.seq).toBe(10)
-    expect(cursorOf(db, S1)?.seq).toBe(20)
+    expect(cursorOf(db, `@laptop:${S1}`)).toEqual({ seq: 10, at: 220, asked: 9, given: 11 })
+    expect(cursorOf(db, S1)).toEqual({ seq: 20, at: 221, asked: 19, given: 21 })
 
     expect(getDecision(db, 'dec1')?.session).toBe(`@laptop:${S1}`)
     expect(getDecision(db, 'dec2')?.session).toBe(S2)

@@ -4,7 +4,11 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { delimiter, join } from 'node:path'
 import { createClaudeHome } from '../../src/adapters/claude-home.ts'
 import { bareShell, memoryTable, nothingUnder, treeBytes } from '../../src/adapters/pane-facts.ts'
-import { projectFolderName } from '../../src/core/resume.ts'
+import { projectFolderName, resumeCommand } from '../../src/core/resume.ts'
+import { agyWakeLine } from '../../src/core/wake/agy.ts'
+import { piWakeLine } from '../../src/core/wake/pi.ts'
+import { codexWakeLine } from '../../src/services/wake/codex.ts'
+import { lineFor } from '../../src/services/wake/pane-ops.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
 import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
@@ -280,6 +284,83 @@ function resumeIn(
   rmSync(s.log, { force: true })
   return boardResume(box, args, s, env, cwd)
 }
+
+test('#1353 wake, restart and restore leave [1m] out of the shell and pass it to Claude as one word', async () => {
+  const box = await sandbox()
+  const home = box.env.USERPROFILE as string
+  const project = join(box.dir, 'Проект 50%')
+  mkdirSync(project)
+  const s = setUp(box, { node: { id: 'target', workRoot: project, folders: 'strict' } })
+  const settings = join(s.work, 'settings.json')
+  const original = '{"model":"opus[1m]","keep":true}\n'
+  writeFileSync(settings, original)
+  writeFileSync(join(home, '.claude', 'settings.json'), '{"model":"opus"}')
+  putCard(box, SID, { profileDir: s.work, modelWant: 'sonnet' })
+  putTranscript(s.work, projectFolderName(project), SID, project)
+  const context = join(box.cards, '..', 'context')
+  mkdirSync(context, { recursive: true })
+  const status = join(context, `${SID}.json`)
+  writeFileSync(status, '{"model":"Opus 5.5"}')
+
+  // A scheduled restart wakes through the same lineFor as a direct wake.
+  const wake = lineFor(SID, 'work')
+  const restore = resumeCommand({
+    event: 'SessionStart',
+    session: SID,
+    env: { HERDR_ENV: '1' },
+    home,
+    dir: s.work,
+    profiles: [{ id: 'work', dir: s.work, title: 'Work', color: '#888888', hidden: false }],
+  })
+  expect(wake).toEqual({ line: COMMAND.join(' ') })
+  expect(restore).toEqual(COMMAND)
+  if (!('line' in wake) || !restore) throw new Error('missing resume command')
+  const commands = [
+    [wake.line.split(' '), home],
+    [restore, project],
+  ] as const
+  for (const [command, cwd] of commands) {
+    const r = await resumeIn(box, s, command.slice(2), cwd)
+    expect(r.code, r.out).toBe(7)
+    expect(r.claude?.args).toEqual(['--model', 'opus[1m]', '--resume', SID])
+    expect(r.claude?.configDir).toBe(s.work)
+    expect(realpathSync(r.claude?.cwd ?? '')).toBe(realpathSync(project))
+  }
+  writeFileSync(status, '{"model":"Sonnet 5","size":1000000}')
+  const changed = await resumeIn(box, s, [SID, '--profile', 'default'], home)
+  expect(changed.claude?.args).toEqual(['--model', 'sonnet', '--resume', SID])
+  expect(changed.claude?.configDir).toBe(s.work)
+  expect(readFileSync(settings, 'utf8')).toBe(original)
+  expect(box.calls()).toEqual([])
+})
+
+test('#1353 a transcript supplies the family without a status line, even with missing or broken settings', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const settings = join(s.work, 'settings.json')
+  rmSync(settings)
+  const folder = join(s.work, 'projects', projectFolderName(box.dir))
+  mkdirSync(folder, { recursive: true })
+  const message = { model: 'claude-sonnet-5-5[1m]', content: [] }
+  writeFileSync(join(folder, `${SID}.jsonl`), JSON.stringify({ type: 'assistant', message }))
+  const run = async (...extra: string[]) => (await resumeIn(box, s, [SID, ...extra], box.dir)).claude?.args
+  putCard(box, SID, { profileDir: s.work })
+  expect(await run()).toEqual(['--model', 'sonnet[1m]', '--resume', SID])
+  expect(existsSync(settings)).toBe(false)
+  writeFileSync(settings, '{')
+  expect(await run()).toEqual(['--model', 'sonnet[1m]', '--resume', SID])
+  expect(readFileSync(settings, 'utf8')).toBe('{')
+  putCard(box, SID, { profileDir: s.work, modelWant: 'claude-sonnet-5-5' })
+  expect(await run()).toEqual(['--model', 'claude-sonnet-5-5', '--resume', SID])
+  expect(await run('--model', 'haiku')).toEqual(['--model', 'haiku', '--resume', SID])
+})
+
+test('#1353 other agents keep their own resume commands', () => {
+  expect(lineFor('pane-w1:p1', 'work')).toHaveProperty('error')
+  expect(agyWakeLine(SID)).toBe(`board resume --agy ${SID}`)
+  expect(codexWakeLine(SID)).toBe(`board resume --codex ${SID}`)
+  expect(piWakeLine(`C:\\Проект 50%\\t_${SID}.jsonl`)).toBe(`board resume --pi ${SID}`)
+})
 
 test('board resume stays in the pane’s folder when the transcript is there (a restored pane)', async () => {
   const box = await sandbox()

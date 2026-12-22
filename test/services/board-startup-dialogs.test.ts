@@ -3,7 +3,7 @@
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { codexChoiceDialog, codexDraft, startupDialogTitle } from '../../src/core/dialogs/codex-input.ts'
 import { promptScreen } from '../../src/core/dialogs/input-box.ts'
-import { probeWakingDialogBg, pruneStartupDialogCache } from '../../src/services/board.ts'
+import { probeWakingDialogBg, pruneStartupDialogCache, resumedCodexDialog } from '../../src/services/board.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { sandbox } from '../support/sandbox.ts'
@@ -220,4 +220,280 @@ test('#1252: serveBoard keeps saved waking SID without waiting, labels blocked p
   })
   // Ordinary idle pane (not waking) gets ZERO agent read calls.
   expect(box.calls().some(c => c[0] === 'agent' && c[1] === 'read' && c[2] === 'w4:pIDLE')).toBe(false)
+})
+
+// #1370: a Codex pane resumed with `codex resume <id>` has its session from its command line, for its whole
+// life, before its startup dialog is answered too.
+const RESUMED = '01a15a8a-bd97-7701-a7f7-401e4bec3149'
+const CODEX_TRUST_SCREEN = [
+  '> You are in /home/user/Проект 100%',
+  '',
+  '  Do you trust the contents of this directory? Working with untrusted contents comes with higher risk.',
+  '',
+  '› 1. Yes, continue',
+  '  2. No, quit',
+  '',
+  '  Press enter to continue',
+].join('\n')
+const codexComposer = (draft = ''): string =>
+  `› ${draft || '\x1b[2mAsk Codex to do anything\x1b[0m'}\n\n  GPT-6.1-Sol low · /work/Acme · Helper\n  ← for agents`
+
+/** Looks at one resumed pane as the board does, each time past what the cache holds; `reads` counts its screen reads. */
+function resumedPane(pane: string, screen: () => string | Promise<string>) {
+  let at = Date.now()
+  const it = {
+    reads: 0,
+    async look(status: 'idle' | 'working' | 'blocked' = 'idle', opts: { terminal?: string; look?: boolean } = {}) {
+      at += 11_000
+      const ask = (now: number) =>
+        resumedCodexDialog(pane, opts.terminal ?? 'term_1', RESUMED, status, now, opts.look ?? true, async () => {
+          it.reads++
+          return screen()
+        })
+      ask(at)
+      await Bun.sleep(1)
+      return ask(Date.now())
+    },
+  }
+  return it
+}
+
+test('#1370: an ordinary resumed Codex costs two screen reads, however long it runs, with a draft like an option too', async () => {
+  for (const [i, draft] of ['', 'half a thought', '1. fix the parser'].entries()) {
+    const p = resumedPane(`w4:pONE${i}`, () => codexComposer(draft))
+    for (let n = 0; n < 20; n++) expect(await p.look(n % 5 === 4 ? 'working' : 'idle')).toBe('')
+    expect(p.reads).toBe(2)
+  }
+})
+
+test('#1370: a resumed Codex says its startup dialogs while they are up, and none once they are answered', async () => {
+  let screen = ''
+  const p = resumedPane('w4:pDLG', () => screen)
+  expect(await p.look()).toBe('')
+  screen = CODEX_TRUST_SCREEN
+  expect(await p.look()).toBe('Codex startup dialog')
+  expect(await p.look('blocked')).toBe('Codex startup dialog')
+  screen = CODEX_MODEL_MIGRATION_SCREEN
+  expect(await p.look()).toBe('Codex model selection dialog')
+  // Its hint cut off by a short pane.
+  screen = CODEX_TRUST_SCREEN.split('\n').slice(0, -2).join('\n')
+  expect(await p.look()).toBe('Codex startup dialog')
+  screen = codexComposer()
+  for (let n = 0; n < 4; n++) expect(await p.look()).toBe('')
+  expect(p.reads).toBe(7)
+})
+
+test('#1370: a composer an earlier Codex left on the screen does not hide the dialog that comes up after it', async () => {
+  let screen = codexComposer()
+  const p = resumedPane('w4:pOLD', () => screen)
+  expect(await p.look()).toBe('')
+  screen = CODEX_TRUST_SCREEN
+  expect(await p.look()).toBe('Codex startup dialog')
+  // Once between two dialogs, or before a blank screen, it does not end the reads either.
+  screen = codexComposer()
+  expect(await p.look()).toBe('')
+  screen = ''
+  expect(await p.look()).toBe('')
+  screen = codexComposer()
+  expect(await p.look()).toBe('')
+  screen = CODEX_MODEL_MIGRATION_SCREEN
+  expect(await p.look()).toBe('Codex model selection dialog')
+  screen = codexComposer()
+  for (let n = 0; n < 4; n++) expect(await p.look()).toBe('')
+  expect(p.reads).toBe(8)
+})
+
+test('#1370: a turn answers the dialog at once, with no read', async () => {
+  let screen = CODEX_TRUST_SCREEN
+  const p = resumedPane('w4:pTURN', () => screen)
+  expect(await p.look()).toBe('Codex startup dialog')
+  screen = codexComposer()
+  expect(await p.look('working')).toBe('')
+  expect(p.reads).toBe(1)
+  expect(await p.look()).toBe('')
+  expect(p.reads).toBe(2)
+})
+
+test('#1370: a screen that shows neither, or cannot be read, is given up on after six reads', async () => {
+  const blank = resumedPane('w4:pBLANK', () => 'Loading')
+  const failing = resumedPane('w4:pFAIL', () => Promise.reject(new Error('capture unavailable')))
+  for (let n = 0; n < 12; n++) {
+    expect(await blank.look()).toBe('')
+    expect(await failing.look()).toBe('')
+  }
+  expect([blank.reads, failing.reads]).toEqual([6, 6])
+})
+
+test('#1370: a resumed Codex is never waited for, and never read by who collects once', async () => {
+  const once = resumedPane('w4:pONCE', () => CODEX_TRUST_SCREEN)
+  expect(await once.look('idle', { look: false })).toBe('')
+  expect(once.reads).toBe(0)
+  // What the board's own reads found is said to such a one too.
+  expect(await once.look()).toBe('Codex startup dialog')
+  expect(await once.look('idle', { look: false })).toBe('Codex startup dialog')
+  expect(once.reads).toBe(1)
+
+  // No terminal to tell one Codex in the pane from the next: not read.
+  expect(await once.look('idle', { terminal: '' })).toBe('')
+  expect(once.reads).toBe(1)
+
+  let answer = (_: string): void => {}
+  const slow = resumedPane('w4:pSLOW', () => new Promise(resolve => (answer = resolve)))
+  expect(await slow.look()).toBe('')
+  expect(await slow.look()).toBe('')
+  expect(slow.reads).toBe(1)
+  answer(CODEX_TRUST_SCREEN)
+  await Bun.sleep(1)
+  expect(await slow.look('idle', { look: false })).toBe('Codex startup dialog')
+})
+
+test('#1370: the id from the command line keeps what was read; its own from herdr, another id, another terminal or no Codex drops it', async () => {
+  const resumed = { value: RESUMED, source: 'board:codex-resume' }
+  const pane = { pane_id: 'w4:pKEEP', terminal_id: 'term_1', agent: 'codex', agent_session: resumed }
+  const p = resumedPane('w4:pKEEP', () => codexComposer())
+  await p.look()
+  pruneStartupDialogCache([pane], new Map())
+  await p.look()
+  pruneStartupDialogCache([pane], new Map())
+  await p.look()
+  let reads = 2
+  expect(p.reads).toBe(reads)
+  for (const panes of [
+    [{ ...pane, agent_session: { value: RESUMED, source: 'herdr:codex' } }],
+    [{ ...pane, agent_session: { ...resumed, value: '01a15a8a-bd97-7701-a7f7-401e4bec3150' } }],
+    [{ ...pane, terminal_id: 'term_2' }],
+    [{ pane_id: 'w4:pKEEP', terminal_id: 'term_1' }],
+    [],
+  ]) {
+    pruneStartupDialogCache(panes, new Map())
+    for (let n = 0; n < 3; n++) await p.look()
+    reads += 2
+    expect(p.reads).toBe(reads)
+  }
+})
+
+test('#1370: asleep and woken in the same terminal, a resumed Codex is read again', async () => {
+  let screen = codexComposer()
+  const p = resumedPane('w4:pWAKE', () => screen)
+  const codex = {
+    pane_id: 'w4:pWAKE',
+    terminal_id: 'term_1',
+    agent: 'codex',
+    agent_session: { value: RESUMED, source: 'board:codex-resume' },
+  }
+  const asleep = new Map([['w4:pWAKE', { session: RESUMED, agent: 'codex' }]])
+  for (let n = 0; n < 2; n++) expect(await p.look()).toBe('')
+  // Sleep listed while its Codex still runs: nothing to read again yet.
+  pruneStartupDialogCache([codex], asleep)
+  expect(await p.look()).toBe('')
+  expect(p.reads).toBe(2)
+  // Its shell is what the pane holds now, under the composer it left.
+  pruneStartupDialogCache([{ pane_id: 'w4:pWAKE', terminal_id: 'term_1' }], asleep)
+  pruneStartupDialogCache([codex], asleep)
+  expect(await p.look()).toBe('')
+  screen = CODEX_TRUST_SCREEN
+  expect(await p.look()).toBe('Codex startup dialog')
+  expect(p.reads).toBe(4)
+})
+
+/** The board's own server: a screen may be read again at its next refresh, not only after 10 s. */
+const LOOK_AGAIN = { BOARD_STARTUP_DIALOG_MS: '100' }
+
+test('#1370: the card of a Codex woken in its own pane shows the dialog that is up there', async () => {
+  const box = await sandbox()
+  const wake = await fakeWake()
+  const state = (agent: string | null, screen: string) =>
+    box.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            workspaces: [],
+            tabs: [],
+            panes: [
+              { pane_id: 'p1', terminal_id: 'term_p1', ...(agent && { agent, agent_status: 'idle' }), cwd: box.dir },
+            ],
+          },
+        },
+      },
+      'pane process-info --pane p1': {
+        result: {
+          process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex', 'resume', RESUMED] }] },
+        },
+      },
+      'agent read p1': { text: screen },
+    })
+  state('codex', codexComposer())
+  const srv = await serveBoard(box, { language: 'en', wake: false, wakeUrl: wake.url, refreshSec: 1 }, LOOK_AGAIN)
+  const cardIs = async (what: string, is: (card: Record<string, unknown> | undefined) => boolean) => {
+    for (let tries = 0; !is((await fetchBoard(srv.url)).find(i => i.key === RESUMED)); tries++) {
+      if (tries > 300) throw new Error(`the card is not ${what}`)
+      await Bun.sleep(25)
+    }
+  }
+  const reads = () => box.calls().filter(c => c[0] === 'agent' && c[1] === 'read').length
+  await cardIs('idle', c => c?.status === 'idle')
+  for (let tries = 0; reads() < 2 && tries < 300; tries++) await Bun.sleep(25)
+
+  // Wake lists it before its Codex exits, and until it sees it up again.
+  wake.sleeping = [
+    { name: 'Helper', pane: 'p1', session: RESUMED, agent: 'codex', slept_at: new Date(SLEPT).toISOString() },
+  ]
+  const asked = () => wake.requests().filter(r => r.path === '/sleeping').length
+  const before = asked()
+  for (let tries = 0; asked() < before + 2 && tries < 300; tries++) await Bun.sleep(25)
+  expect(reads()).toBe(2)
+  state(null, '$ ')
+  await cardIs('asleep', c => c?.sleeping === true)
+  state('codex', CODEX_TRUST_SCREEN)
+  await cardIs('blocked', c => c?.status === 'blocked' && c.question === 'Codex startup dialog')
+})
+
+test('#1370: the card of a resumed Codex shows the dialog and drops it, under its own session; an ordinary one is read twice', async () => {
+  const box = await sandbox()
+  const ORDINARY = '01a15a8a-bd97-7701-a7f7-401e4bec3151'
+  const resumedBy = (id: string) => ({
+    result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex', 'resume', id] }] } },
+  })
+  const pane = (pane_id: string, agent_status: string) => ({
+    pane_id,
+    terminal_id: `term_${pane_id}`,
+    agent: 'codex',
+    agent_status,
+    cwd: box.dir,
+  })
+  const state = (status: string) =>
+    box.state({
+      'api snapshot': {
+        result: { snapshot: { workspaces: [], tabs: [], panes: [pane('p1', status), pane('p2', 'idle')] } },
+      },
+      'pane process-info --pane p1': resumedBy(RESUMED),
+      'pane process-info --pane p2': resumedBy(ORDINARY),
+      'agent read p1': { text: status === 'idle' ? CODEX_TRUST_SCREEN : codexComposer() },
+      'agent read p2': { text: codexComposer('1. fix the parser') },
+    })
+  state('idle')
+  const srv = await serveBoard(box, { language: 'en', wake: false, refreshSec: 1 }, LOOK_AGAIN)
+  const card = async (session: string) => (await fetchBoard(srv.url)).find(i => i.key === session)
+  const cardIs = async (status: string) => {
+    for (let tries = 0; (await card(RESUMED))?.status !== status; tries++) {
+      if (tries > 200) throw new Error(`the card is not ${status}`)
+      await Bun.sleep(25)
+    }
+  }
+  await cardIs('blocked')
+  expect(await card(RESUMED)).toMatchObject({
+    session: RESUMED,
+    pane: 'p1',
+    column: 'me',
+    attention: 'decision',
+    question: 'Codex startup dialog',
+  })
+  state('working')
+  await cardIs('working')
+  expect((await card(RESUMED))?.question).toBeFalsy()
+  expect(await card(ORDINARY)).toMatchObject({ session: ORDINARY, pane: 'p2', status: 'idle' })
+  const calls = (...words: string[]) => box.calls().filter(c => words.every((w, i) => c[i] === w)).length
+  const refreshes = calls('api', 'snapshot')
+  for (let tries = 0; calls('api', 'snapshot') < refreshes + 3 && tries < 300; tries++) await Bun.sleep(25)
+  expect(calls('agent', 'read', 'p2')).toBe(2)
 })

@@ -1190,7 +1190,10 @@ test('thread turn routes by authenticated device even when two nodes share a nat
   const notices = () => prompts(other.box).filter(p => p[3]?.includes('atlas-1 still doing, no report this turn.'))
   herdrOf(other.box, pane(other.box))
   await waitFor('creator received exactly one notice', async () => notices().length === 1 && reminders().length === 0)
-  expect(prompts(node.box)).toHaveLength(0)
+  // The worker on the other node hears once that the thread is its work (#1314).
+  expect(prompts(node.box).map(p => p[3])).toEqual([
+    '[board reminder from threads] atlas-1 (handed to you) doing: Build. More: board thread changes',
+  ])
   herdrOf(
     other.box,
     pane(other.box).map(p => ({ ...p, agent_status: 'working' })),
@@ -1362,6 +1365,8 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     'Partial scan',
   ])
   expect(made.code, made.stderr).toBe(0)
+  // The worker reads that it was handed over (#1314): no line of it is left to send.
+  expect((await cli(node.box, ['--session', sid, 'thread', 'changes'])).stdout).toContain('Partial scan')
   // Seed the existing flag to exercise the lifecycle and dispatcher before the CLI opt-in is implemented.
   const db = new Database(join(stateFolder(pair.master.box), 'board.db'))
   try {
@@ -1492,6 +1497,7 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
       'Stop after next checkpoint',
     ])
     expect(created.code, created.stderr).toBe(0)
+    expect((await cli(node.box, ['--session', sid, 'thread', 'changes'])).stdout).toContain('Stop after')
     const state = (text: string) => cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-2', '--state', text])
     expect((await state('checkpoint without opt-in')).code).not.toBe(0)
     const wrongActor = await cli(node.box, ['--session', sid, 'thread', 'set', 'atlas-2', '--continue', 'on'])
@@ -1697,6 +1703,7 @@ test.each(['hook', 'lost hook', 'late dialog', 'late draft', 'unknown'] as const
       'Partial scan',
     ])
     expect(created.code, created.stderr).toBe(0)
+    expect((await cli(node.box, ['--session', sid, 'thread', 'changes'])).stdout).toContain('Partial scan')
     async function turn(n: PairNode, event: 'PreInvocation' | 'Stop', extra: Record<string, unknown> = {}) {
       await nativeHook(
         n,

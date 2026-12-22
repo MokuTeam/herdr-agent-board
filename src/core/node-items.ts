@@ -16,6 +16,7 @@ import { type BgTaskSummary, MAX_BG_TASK_DETAIL } from './bg-task.ts'
 import { checklistActive, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT } from './checklist.ts'
 import { decisionAnswerOf } from './decisions.ts'
 import { type MokupilotStatus, mokupilotStatusOf } from './mokupilot.ts'
+import { MAX_DAY_FROM } from './mokupilot-day.ts'
 import { linkDecisionOf } from './node-uplink.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
 import { type DeviceLane, type SwitchTargets, switchTargets } from './payload.ts'
@@ -317,6 +318,7 @@ const LAUNCH: Record<string, Check> = {
   workspace: str(LEN.name),
   workspaceId: orNull(str(LEN.id)),
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
+  trustTarget: shape({ scope: oneOf('folder', 'repository'), folder: nonEmpty(LEN.path) }, ['scope', 'folder']),
   step: oneOf(
     'prepare',
     'queue',
@@ -456,6 +458,8 @@ const ITEM: Record<string, Check> = {
   fork: orNull(shape({ of: ref, at: num }, ['of', 'at'])),
   call: orNull(call),
   day: yes,
+  // Oldest first: a list too long loses the oldest.
+  dayFrom: (v, k) => list(ref, MAX_DAY_FROM)(Array.isArray(v) ? v.slice(-MAX_DAY_FROM) : v, k),
   profile: orNull(str(LEN.id)),
   profileFolder: str(LEN.path),
   profileWanted: str(LEN.id),

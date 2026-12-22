@@ -3128,14 +3128,22 @@ file into threads on each refresh, marked as pi's, and refuses an edit of them o
 changes in pi; you can still close one). Once that day is over they are ordinary threads. Without
 MokuPilot, or with `"mokupilot": false`, nothing of it is read.
 
-The session that creates a thread hears of its status changes; a session hears no line about its own
-change, and several changes before a line goes out are one line. A sleeping session is not woken for
-a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A MokuPilot day
-session gets it through its inbox. Its watches follow the day (#403): when the day goes on in a new
-conversation (MokuPilot rotated a long one, or a new day started after a day MokuPilot ran as its
-agent), the web board moves the earlier conversation's watches to the new one, with a line still
-pending for it, so the new one hears the same threads without watching them again. The owner watch
-is MokuPilot's to move.
+The session that creates a thread hears of its status changes. The session a thread is given to
+(`new --to`, `set --assignee`) hears that once, `atlas-13 (handed to you) doing: <title>`, and from
+then on what the creator and you write in it: notes, files, a status (#1314). A session hears no line
+about its own change, and several changes before a line goes out are one line. A sleeping session is
+not woken for a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A
+MokuPilot day session gets it through its inbox. Its watches and its open threads follow the day (#403,
+#1358): when the day goes on in a new conversation (MokuPilot rotated a long one, or a new day
+started), the web board moves the watches of the earlier ones to it, with a line still pending for
+them, and makes it the creator or the assignee of the open threads they made or hold. The earlier
+ones are that day's own and those of every day before it that MokuPilot ran as its agent, so a day
+the board missed is made up for later; a day in your own terminal takes nothing over and leaves it
+all for the next agent day. So the new one hears the same threads
+without watching them again, and whoever works on a thread the day handed out hears what it writes
+there. Each entry keeps the conversation that wrote it; a closed thread stays as it ended. A day on
+another device is followed too, once that device's board is of this version. The owner watch is
+MokuPilot's to move.
 
 With the key absent nothing changes: no brief line, nothing in the payload, nothing in the hook that
 runs on every prompt, the tables in `board.db` stay empty, and no task board is read. Not yet:

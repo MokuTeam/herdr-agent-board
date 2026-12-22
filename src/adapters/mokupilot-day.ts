@@ -9,6 +9,7 @@ import {
   type DaySession,
   dayName,
   endedAgentDay,
+  isTerminalDay,
   type PiDay,
   parseDayState,
   parsePiDay,
@@ -70,10 +71,17 @@ export function runningCodexDay(
 }
 
 /**
- * The conversations the running day `session` follows on from (#403), oldest first: the latest
- * earlier day's when that was a Claude day MokuPilot ran as its agent, then today's own earlier
- * ones. null while today's state.json cannot be read or does not name `session` as its running
- * conversation (yet): the caller may look again.
+ * What the earlier days' folders said, read once for each conversation: a node asks at every refresh.
+ * shortcut: a day marked as ended after that is found by the next conversation, look again when days overlap.
+ */
+let earlierDays = { of: '', from: [] as string[] }
+
+/**
+ * The conversations the running day `session` follows on from (#403), oldest first: those of every
+ * earlier day MokuPilot ran as its agent (#1358: also one before days the board missed, or before
+ * the owner's terminal day), then today's own earlier ones; none for a terminal day. null while
+ * today's state.json cannot be read or does not name `session` as its running conversation (yet):
+ * the caller may look again.
  */
 export function dayPredecessors(
   session: string,
@@ -90,15 +98,19 @@ export function dayPredecessors(
   const state = read(today)
   const current = parseDayState(state)
   if (!current || current.session.toLowerCase() !== session.toLowerCase()) return null
-  let earlier: string[] = []
-  try {
-    const before = readdirSync(root)
-      .filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n) && n < today)
-      .sort()
-      .at(-1)
-    if (before) earlier = endedAgentDay(read(before))
-  } catch {}
-  return [...new Set([...earlier, ...rotatedFrom(state)])].filter(s => s.toLowerCase() !== session.toLowerCase())
+  if (isTerminalDay(state)) return []
+  const of = JSON.stringify([root, today, current.session])
+  if (earlierDays.of !== of) {
+    try {
+      const folders = readdirSync(root).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n) && n < today)
+      earlierDays = { of, from: folders.sort().flatMap(n => endedAgentDay(read(n))) }
+    } catch {
+      earlierDays = { of: '', from: [] }
+    }
+  }
+  return [...new Set([...earlierDays.from, ...rotatedFrom(state)])].filter(
+    s => s.toLowerCase() !== session.toLowerCase(),
+  )
 }
 
 /** The pi day running now (#393), null for none or a state.json that cannot be read. */

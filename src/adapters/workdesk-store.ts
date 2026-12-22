@@ -127,6 +127,8 @@ export function workdeskStore(db: BoardDb) {
             lane: LANE.test(master.lane) ? master.lane : 'board',
             title: label,
             to: assignee,
+            // release() tells it.
+            briefed: true,
             ref: `workdesk:${task.id}`,
             accept,
             verify,

@@ -141,8 +141,9 @@ board thread open <key>
 board thread import <task board file> [--lane <id>]
 board thread share <key> <name|team|channel> [--history]
   <key>: a key (atlas-12), the first 8 characters of an id, or a bare number in your lane. Every
-  command takes --json. A thread's creator hears of its status changes, its assignee of the owner's
-  answers: one line, "[board reminder from threads] atlas-13 done: <summary>", never its own changes.
+  command takes --json. A thread's creator hears of its status changes; its assignee that it was handed
+  over, then what the creator and the owner write in it: one line, "[board reminder from threads]
+  atlas-13 done: <summary>", never its own changes.
   --notify <session>: delivers the entry to that session at once, waking it if it sleeps (repeatable; name or key, as board send takes).
   watch --owner: whatever starts or stops waiting on the owner, any lane, a card's board ask too, as
   "[board reminder from asks] anna asks the owner: <question> · ben: settled"; not your own.

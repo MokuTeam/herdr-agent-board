@@ -131,6 +131,29 @@ test('a second move adds a link, and two ways back end where the card began', ()
   expect(two?.card).toEqual(old)
 })
 
+test("an agy conversation's quota marks stay with it, and come back with it (#1356)", () => {
+  const marks = (step: number, pane: string) => ({
+    agyTurnSteps: step,
+    agyQuotaStep: step,
+    agyQuotaTurn: { step, pane, terminal: `term-${step}`, sequence: step + 1, before: [`before-${step}`] },
+    agyQuotaSeen: [`seen-${step}`],
+  })
+  const agyOld: Card = { ...old, ...marks(500, 'w1:p1') }
+  const agyNew: Card = { ...hook, ...marks(40, 'w1:p2') }
+  // To an agy session, from Claude and from another agy one: the marks its own start hook wrote.
+  for (const from of [old, agyOld]) {
+    const moved = movedCard(from, agyNew, move)
+    expect(moved).toMatchObject(marks(40, 'w1:p2'))
+    expect(restoredCards(moved)).toEqual({ key: OLD, card: from, prior: { card: agyNew } })
+  }
+  // To one that has none yet, or to Claude: none go along.
+  for (const target of [hook, null]) {
+    const moved = movedCard(agyOld, target, move)
+    expect(Object.keys(moved).filter(k => k.startsWith('agy'))).toEqual([])
+    expect(restoredCards(moved)?.card).toEqual(agyOld)
+  }
+})
+
 test('earlierSessions: the earlier links without a card of their own, nothing for a board without chains', () => {
   const head = movedCard(old, null, move)
   expect(earlierSessions(new Map([[NEW, head]]))).toEqual(new Set([OLD]))

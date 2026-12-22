@@ -145,25 +145,62 @@ test('rotatedFrom and endedAgentDay: the conversations a Claude or Codex day had
     expect(endedAgentDay(not)).toEqual([])
 })
 
-test("dayPredecessors: the latest earlier agent day's conversations, then today's rotated ones", () => {
+/** A root of day folders, each with the state.json given, text as it is. */
+function dayFolders() {
   const root = mkdtempSync(join(tmpdir(), 'дни 100% '))
-  const now = new Date(2026, 10, 20, 9, 0)
   const put = (name: string, state: unknown) => {
     mkdirSync(join(root, name), { recursive: true })
-    writeFileSync(join(root, name, 'state.json'), JSON.stringify(state))
+    writeFileSync(join(root, name, 'state.json'), typeof state === 'string' ? state : JSON.stringify(state))
   }
-  const ended = { provider: 'claude', mode: 'agent', ended_at: 1795104031.0 }
+  return { root, put }
+}
+const ended = { provider: 'claude', mode: 'agent', ended_at: 1795104031.0 }
+const now = new Date(2026, 10, 20, 9, 0)
+
+test("dayPredecessors: every earlier agent day's conversations, oldest first, then today's rotated ones", () => {
+  const { root, put } = dayFolders()
   put('2026-11-17', { ...ended, fork_session: 'old' })
   put('2026-11-19', { ...ended, fork_session: 'y2', rotated_from: ['y1'] })
   put('2026-11-21', { ...ended, fork_session: 'tomorrow' })
   mkdirSync(join(root, 'notes'))
   expect(dayPredecessors('t3', { root, now })).toBeNull() // no day today
   put('2026-11-20', { provider: 'claude', fork_session: 't3', ended_at: null, rotated_from: ['t1', 't2'] })
-  expect(dayPredecessors('t3', { root, now })).toEqual(['y1', 'y2', 't1', 't2'])
+  expect(dayPredecessors('t3', { root, now })).toEqual(['old', 'y1', 'y2', 't1', 't2'])
   // Not today's running conversation (yet): look again later.
   expect(dayPredecessors('t2', { root, now })).toBeNull()
-  // The day before was the owner's terminal day: today's own only.
-  put('2026-11-19', { ...ended, mode: 'terminal', fork_session: 'own' })
-  expect(dayPredecessors('t3', { root, now })).toEqual(['t1', 't2'])
   expect(dayPredecessors('t3', { root: join(root, 'missing'), now })).toBeNull()
+})
+
+test("dayPredecessors: a folder that is broken, empty, still running, pi's or the owner's terminal day hides no other", () => {
+  const { root, put } = dayFolders()
+  put('2026-11-12', { ...ended, provider: 'codex', fork_session: 'first' })
+  put('2026-11-13', '{ "provider": "claude", "fork')
+  mkdirSync(join(root, '2026-11-14'))
+  put('2026-11-15', { ...ended, ended_at: null, fork_session: 'running' })
+  put('2026-11-16', { ...ended, provider: 'pi', fork_session: 'pi' })
+  put('2026-11-17', { ...ended, fork_session: 'later' })
+  put('2026-11-19', { ...ended, mode: 'terminal', fork_session: 'own', rotated_from: ['own0'] })
+  put('2026-11-20', { provider: 'claude', mode: 'agent', fork_session: 'today', ended_at: null })
+  expect(dayPredecessors('today', { root, now })).toEqual(['first', 'later'])
+})
+
+test("dayPredecessors: the owner's terminal day follows on from nothing, its own earlier ones neither", () => {
+  const { root, put } = dayFolders()
+  put('2026-11-19', { ...ended, fork_session: 'agent' })
+  put('2026-11-20', { ...ended, mode: 'terminal', fork_session: 'own', ended_at: null, rotated_from: ['own0'] })
+  expect(dayPredecessors('own', { root, now })).toEqual([])
+})
+
+test("dayPredecessors: the earlier folders are read once for each conversation, today's each time", () => {
+  const { root, put } = dayFolders()
+  const today = { provider: 'claude', mode: 'agent', ended_at: null }
+  put('2026-11-18', { ...ended, fork_session: 'a' })
+  put('2026-11-20', { ...today, fork_session: 't1' })
+  expect(dayPredecessors('t1', { root, now })).toEqual(['a'])
+  put('2026-11-18', { ...ended, fork_session: 'changed' })
+  put('2026-11-19', { ...ended, fork_session: 'b' })
+  put('2026-11-20', { ...today, fork_session: 't1', rotated_from: ['t0'] })
+  expect(dayPredecessors('t1', { root, now })).toEqual(['a', 't0'])
+  put('2026-11-20', { ...today, fork_session: 't2', rotated_from: ['t0', 't1'] })
+  expect(dayPredecessors('t2', { root, now })).toEqual(['changed', 'b', 't0', 't1'])
 })

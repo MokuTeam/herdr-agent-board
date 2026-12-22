@@ -513,7 +513,11 @@ export function shareThread(ctx: ThreadsCtx & { me: string }, head: ThreadHead, 
   }
   // Without this board's private entries and those that never went out of an earlier sharing:
   // their fields are no more the peers' than their text is (#563).
-  const set = shareSet(theirHead(head, entriesOf(ctx.db, head.id), ctx.me))
+  const entries = entriesOf(ctx.db, head.id)
+  const set = shareSet(theirHead(head, entries, ctx.me))
+  // The session that holds it by the key it has now, not the one the entries knew it by (#1358).
+  if (head.assignee?.kind === 'session' && sameParty(set.assignee, foldShared(head, entries, ctx.me).assignee))
+    set.assignee = head.assignee
   // What postEntry would refuse is refused before the scope changes (#562).
   notMirrored(ctx, head, set)
   const was = getThread(ctx.db, head.id)?.scope ?? head.scope

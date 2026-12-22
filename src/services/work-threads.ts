@@ -37,10 +37,11 @@ import {
   type EntryInput,
   entriesAfter,
   entriesOf,
+  followOpenThreads,
   getThread,
-  mineIds,
   moveCursor,
   needsOwner,
+  openThreadSessions,
   putWatch,
   setCursor,
   setNotified,
@@ -102,6 +103,7 @@ import {
   type Party,
   type SessionParty,
   SUMMARY_MAX,
+  sameParty,
   sharedOf,
   statusChanged,
   TEXT_MAX,
@@ -131,7 +133,8 @@ export interface EventSchedule {
 
 export const fileSchedule: EventSchedule = {
   list: () => listEntries(),
-  add: fields => addEntry(fields),
+  // A line carried over (carryWatches) is over the cap: one refused would keep the whole day from moving.
+  add: fields => addEntry(fields, { overCap: fields.by === CARRIED_BY }),
   // Under the entry's lock: one the scheduler claimed meanwhile is on its way and stays (undefined),
   // a removed one comes back as null.
   takeBack: id => updateEntry(id, e => (e.claim ? undefined : (null as unknown as ScheduleEntry))) === null,
@@ -395,6 +398,8 @@ interface NewThreadInput {
   laneDefault?: boolean
   /** Sessions to notify directly on creation (#1192). */
   notify?: readonly NotifyTarget[]
+  /** The caller tells the assignee of the thread itself: no line says it was handed over (#1314). */
+  briefed?: boolean
 }
 
 /** `board thread new`: a thread in its lane, `next` unless given to someone or started. */
@@ -470,11 +475,11 @@ export function newThreadIn(
       type: 'note',
       set: { accept: line },
     }).head
-  // The creator hears how it goes; the assignee hears the owner's answers to its questions.
+  // The creator hears how it goes; the assignee hears it is its work now, then what the creator and the owner write.
   const own = sessionWatch(ctx.actor, made.head.id, 'status')
   if (own) putWatch(tx, own, ctx.now, true)
   const theirs = input.to && sessionWatch(input.to, made.head.id, 'answers')
-  if (theirs) putWatch(tx, theirs, ctx.now, true)
+  if (theirs) putWatch(tx, theirs, ctx.now, true, input.briefed ? undefined : made.entry.seq - 1)
   return made
 }
 
@@ -499,6 +504,8 @@ export interface PostInput {
   accept?: readonly string[]
   /** Owner post written directly by the owner (CLI `post` or `/api/threads/:id` `post`) opts into direct wake/delivery (#693). */
   directOwner?: boolean
+  /** The caller tells the new assignee of the thread itself: no line says it was handed over (#1314). */
+  briefed?: boolean
   /** Suppresses direct wake/delivery on internal owner transitions (#693). */
   noDirect?: boolean
   /** Sessions to notify directly when this entry is written (#1192). */
@@ -658,6 +665,11 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
       )
     set.hold = true
   }
+  // A held done that goes back to its writer names it when it goes by another key by now (#1358).
+  if (head.proposed?.verify && (set.verdict === 'fail' || (ctx.actor.kind === 'owner' && set.status === 'doing'))) {
+    const wrote = entriesOf(ctx.db, head.id).findLast(e => e.set?.hold)?.author
+    if (!sameParty(wrote, head.proposed.by)) set.back = head.proposed.by
+  }
   notMirrored(ctx, head, input.waitingOn !== undefined ? { ...set, waitingOn: input.waitingOn } : set)
   if (input.waitingOn !== undefined) {
     set.waitingOn = lineOf(input.waitingOn, WAITING_MAX, 'waiting')
@@ -738,9 +750,9 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
       // A held done (#492): its writer hears the verdict that sends it back.
       const held = set.hold && sessionWatch(ctx.actor, head.id, 'answers')
       if (held) putWatch(tx, held, ctx.now, true)
-      // A new assignee hears the owner's answers to its questions.
+      // A new assignee hears it is its work now, then what the creator and the owner write.
       const theirs = set.assignee && sessionWatch(set.assignee, head.id, 'answers')
-      if (theirs) putWatch(tx, theirs, ctx.now, true)
+      if (theirs) putWatch(tx, theirs, ctx.now, true, input.briefed ? undefined : r.entry.seq - 1)
       // The last open sub-thread closed: the parent says so.
       const parentId = r.head.parent
       if (parentId && isOpen(r.before.status) && !isOpen(r.head.status)) {
@@ -852,6 +864,7 @@ export function setFields(
     continuationAgent?: string | null
     /** The new assignee's lane (#903): moves the thread there when its lane was only the creator's default. */
     assigneeLane?: string | null
+    briefed?: boolean
   },
 ): Written {
   const set: EntrySet = {}
@@ -895,7 +908,7 @@ export function setFields(
   }
   if (!Object.keys(set).length) throw new ThreadError('empty', `nothing to set: ${settable(ctx, head)}`)
   const same = set.ref && isOpen(head.status) ? sameRefOpen(ctx, set.ref, set.lane ?? head.lane, head.id) : undefined
-  const w = postEntry(ctx, head, { set })
+  const w = postEntry(ctx, head, { set, ...(input.briefed && { briefed: true }) })
   return same ? { ...w, sameRef: same } : w
 }
 
@@ -984,28 +997,31 @@ export function unwatch(ctx: ThreadsCtx, session: string, target: string): numbe
 export const CARRIED_BY = 'threads-carried'
 
 /**
- * A MokuPilot day's new conversation `to` takes over the watches of the day's earlier ones,
- * `from`, oldest first (#403), so it hears what they heard without watching again. Each earlier
- * one is first told what it has not heard yet, as it would be (never its own entries), and that
- * line goes to `to` as it is, one no later change replaces; then its watches move with what they
- * hear and when they began (a target `to` watches already keeps `to`'s, the newest earlier
- * conversation's before an older one's), its `mine` also as watches on the open threads it created
- * or was given (their creator and assignee are the old session), and its cursor goes. `to`'s
- * cursor starts after everything that line covers and never moves back; the gap after the line
- * holds. The owner watch stays: MokuPilot moves that one itself. How many watches moved.
+ * A MokuPilot day's new conversation `to` takes over the watches and the open threads of the day's
+ * earlier ones, `from`, oldest first (#403, #1358), so it hears what they heard without watching
+ * again, and what it writes in a thread they handed out is the creator's. Each earlier one is first
+ * told what it has not heard yet, as it would be (never its own entries), and that line goes to
+ * `to` as it is, one no later change replaces; then its watches move with what they hear and when
+ * they began (a target `to` watches already keeps `to`'s, the newest earlier conversation's before
+ * an older one's), and its cursor goes. `to`'s cursor starts after everything that line covers and
+ * never moves back; the gap after the line holds. The owner watch stays: MokuPilot moves that one
+ * itself. Last, its open threads name `to` as their creator, assignee or the writer of a held done,
+ * watched or not (followOpenThreads). How many watches and fields of threads moved.
  */
-export function carryWatches(
-  ctx: ThreadsCtx,
-  to: Extract<Party, { kind: 'session' }>,
-  from: readonly string[],
-): number {
+export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly string[]): number {
   const schedule = ctx.schedule ?? fileSchedule
   return ctx.db.write(byOf(ctx.actor), tx => {
     let moved = 0
+    // A day follows on from every one before it (#1358): those that left nothing cost nothing.
+    const left = openThreadSessions(ctx.db)
+    for (const w of watchesOf(ctx.db)) left.add(w.session)
     for (const old of [...from].reverse()) {
-      if (old === to.key) continue
+      if (old === to.key || !left.has(old)) continue
       const ws = watchesOf(ctx.db, old).filter(w => w.target !== OWNER)
-      if (!ws.length) continue
+      if (!ws.length) {
+        moved += followOpenThreads(tx, old, to)
+        continue
+      }
       tellOne(ctx, schedule, old, tx)
       const oldKey = ctx.resolveKey ? ctx.resolveKey(old) : old
       const toKey = ctx.resolveKey ? ctx.resolveKey(to.key) : to.key
@@ -1017,19 +1033,13 @@ export function carryWatches(
         schedule.takeBack(id)
       }
       const cursor = cursorOf(ctx.db, old)
-      const open = ws.some(w => w.target === MINE)
-        ? mineIds(ctx.db, old).filter(id => {
-            const h = getThread(ctx.db, id)
-            return !!h && isOpen(h.status)
-          })
-        : []
-      for (const w of ws)
-        for (const target of w.target === MINE ? [MINE, ...open] : [w.target])
-          addWatchKept(tx, { ...w, session: to.key, name: to.name || w.name, target }, ctx.now)
+      for (const w of ws) addWatchKept(tx, { ...w, session: to.key, name: to.name || w.name }, ctx.now)
       moved += ws.length
       dropWatchesOf(tx, old, [OWNER])
       setCursor(tx, old, null)
-      moveCursor(tx, to.key, { seq: threadsRev(ctx.db), at: cursor?.at ?? 0, asked: cursor?.asked ?? 0 })
+      const rev = threadsRev(ctx.db)
+      moveCursor(tx, to.key, { seq: rev, at: cursor?.at ?? 0, asked: cursor?.asked ?? 0, given: rev })
+      moved += followOpenThreads(tx, old, to)
     }
     return moved
   })
@@ -1061,6 +1071,20 @@ function entryLevel(e: ThreadEntry, before: ThreadHead | null, after: ThreadHead
   if (e.type === 'ask') return LEVEL.asks
   return LEVEL.all
 }
+
+/** The fields that say something of the work; a title, a lane, a parent or a switch is housekeeping. */
+const WORK_FIELDS = ['status', 'summary', 'waitingOn', 'state', 'accept'] as const
+
+/**
+ * What the assignee's own watch hears besides answers (#1314): what the thread's creator or the owner
+ * wrote in it: words, files, links, a status. Not the board's own entries, nor a done held for a
+ * verifier, which is no news yet.
+ */
+const fromGiver = (e: ThreadEntry, h: ThreadHead): boolean =>
+  e.type !== 'system' &&
+  !e.set?.hold &&
+  (e.author.kind === 'owner' || sameParty(e.author, h.createdBy)) &&
+  !!(e.text || e.files?.length || e.links?.length || WORK_FIELDS.some(k => e.set?.[k] !== undefined))
 
 /** Whether `w` covers the thread `h` for the session `session`. */
 function covers(w: Watch, h: ThreadHead, session: string): boolean {
@@ -1101,13 +1125,19 @@ interface Heard {
   byThread: Map<string, { head: ThreadHead; entries: ThreadEntry[] }>
   /** Owner posts targeting `session` in this window (#693). */
   ownerPosts: OwnerPostRef[]
+  /** The entries (their seq) heard as an assignee's news: the hand-over, what the creator and the owner write (#1314). */
+  news: number[]
+  /** Nothing else was heard: no answer, no verdict, no status a watch asked for. */
+  onlyNews: boolean
 }
 
 /**
  * What `session` hears of the entries written after `since` and up to `until`: every thread one of
  * its watches covers, with the entries that watch is wide enough for and that came after the watch
- * began, never the session's own; plus any direct owner post on a thread it holds (assignee, or
- * creator when unassigned) (#693). `all`: every such entry, whatever the watch's width (`board thread changes`).
+ * began, never the session's own; on a thread another handed to it, also that it was, and what the
+ * creator and the owner write there (#1314); plus any direct owner post on a thread it holds
+ * (assignee, or creator when unassigned) (#693). `all`: every such entry, whatever the watch's width (`board thread changes`).
+ * `news`: an assignee's news is only what came after `after` or is in `told` (a pending event's own).
  */
 export function heardSince(
   db: BoardDb,
@@ -1117,14 +1147,17 @@ export function heardSince(
   all = false,
   directSeqs?: ReadonlySet<number>,
   resolvedSession?: string,
+  news?: { after: number; told: ReadonlySet<number> },
 ): Heard {
   const watches = watchesOf(db, session)
   const matched = new Set<Watch>()
   const byThread = new Map<string, { head: ThreadHead; entries: ThreadEntry[] }>()
   const items: DigestItem[] = []
   const ownerPosts: OwnerPostRef[] = []
+  const newsSeqs: number[] = []
+  let onlyNews = true
   const fresh = entriesAfter(db, since, until).filter(e => !isSession(e.author, session))
-  if (!fresh.length) return { items, matched: [], byThread, ownerPosts }
+  if (!fresh.length) return { items, matched: [], byThread, ownerPosts, news: newsSeqs, onlyNews: false }
   const isDirect = (e: ThreadEntry): boolean => isOwnerPostContent(e) && (all || !!directSeqs?.has(e.seq))
   const threads = new Map<string, ThreadEntry[]>()
   for (const e of fresh) threads.set(e.thread, [...(threads.get(e.thread) ?? []), e])
@@ -1155,30 +1188,47 @@ export function heardSince(
     let verified = false
     let closed: number | undefined
     let ownerNote: string | undefined
+    let handed = false
     let local = saidBy === null || isLocal(saidBy)
+    // A session that made the thread and holds it hears as its creator does.
+    const made = isSession(head.createdBy, session)
+    const holds = !made && isSession(head.assignee, session)
+    const notified = (e: ThreadEntry): boolean =>
+      !!e.notified?.some(p => p.key === session || (resolvedSession !== undefined && p.key === resolvedSession))
+    // The entries of one write share its time: a direct notice (#1192) of the first said them all.
+    const noticed = new Set(list.filter(notified).map(e => e.at))
     for (const e of list) {
-      if (
-        !all &&
-        e.notified?.some(p => p.key === session || (resolvedSession !== undefined && p.key === resolvedSession))
-      )
-        continue
+      if (!all && notified(e)) continue
       const st = states.get(e.id)
+      const given = !made && isSession(e.set?.assignee, session) && !isSession(st?.before?.assignee, session)
+      // One a pending event tells stays in it, also when its creator has moved to another key since.
+      const toHolder = holds && !noticed.has(e.at) && (!!news?.told.has(e.seq) || fromGiver(e, head))
+      const writer = e.set?.back ?? st?.before?.proposed?.by
       // A failed verification (#492) is the held done's writer's to hear, as an answer is.
-      const fails = e.set?.verdict === 'fail' && isSession(st?.before?.proposed?.by, session)
+      const fails = e.set?.verdict === 'fail' && isSession(writer, session)
       // So is the owner keeping a held done open: it is back with its writer.
       const reopened =
         e.author.kind === 'owner' &&
         !!st?.before?.proposed?.verify &&
         !st.after.proposed &&
         st.after.status === 'doing' &&
-        isSession(st.before.proposed.by, session)
+        isSession(writer, session)
       const level = fails || reopened ? LEVEL.answers : st ? entryLevel(e, st.before, st.after) : LEVEL.all
-      const by = ws.filter(w => e.seq > w.since && (all || LEVEL[w.what] >= level))
+      const began = ws.filter(w => e.seq > w.since)
+      const asked = began.filter(w => all || LEVEL[w.what] >= level)
+      const asNews =
+        !news || e.seq > news.after || news.told.has(e.seq)
+          ? began.filter(w => (given && w.target === head.id) || (toHolder && w.what === 'answers'))
+          : []
+      const by = [...asked, ...asNews]
       const forOwner = ownerTarget?.key === session && isDirect(e)
       if (!by.length && !forOwner) continue
+      if (asNews.length) newsSeqs.push(e.seq)
+      if (asked.length || forOwner) onlyNews = false
       for (const w of by) matched.add(w)
       heard.push(e)
       if (level <= LEVEL.status && !fails && !reopened) status = true
+      if (given && asNews.length) handed = true
       if (e.type === 'ask') ask = e.text
       if (fails) failed = e.text
       if (reopened) kept = true
@@ -1211,6 +1261,7 @@ export function heardSince(
       ...(verified && { verified }),
       ...(closed && { closed }),
       ...(ownerNote !== undefined && { ownerNote: cleanText(ownerNote, MAX_TEXT) }),
+      ...(handed && isOpen(head.status) && { handed: holds ? ('you' as const) : ('someone else' as const) }),
       entries: heard.length,
       local,
     })
@@ -1224,7 +1275,7 @@ export function heardSince(
     const only = byThread.get(i.head.id)?.entries.every(e => e.closed)
     return !(only && i.closed && childrenOf(db, i.head.id).every(k => closedHere.has(k.id)))
   })
-  return { items: told, matched: [...matched], byThread, ownerPosts }
+  return { items: told, matched: [...matched], byThread, ownerPosts, news: newsSeqs, onlyNews }
 }
 
 /** Who was told of a write, and how many watchers could not be (their sessions read `changes`). */
@@ -1282,7 +1333,10 @@ function tellOne(
     seq: direct ? Math.max(0, direct.seq - 1) : rev,
     at: 0,
     asked: direct ? Math.max(0, direct.seq - 1) : rev,
+    given: rev,
   }
+  // Whatever comes of it, all up to now was looked at: silent now, it is no news later (#1314).
+  if (hadCursor) moveCursor(tx, session, { given: rev })
   const targetKey = ctx.resolveKey ? ctx.resolveKey(session) : session
   const pending = pendingOf(schedule, targetKey) ?? (targetKey !== session ? pendingOf(schedule, session) : undefined)
   const directSeqs = new Set<number>()
@@ -1291,21 +1345,32 @@ function tellOne(
     if (typeof o?.seq === 'number') directSeqs.add(o.seq)
   }
   const pendingSince = typeof pending?.threadsSince === 'number' ? pending.threadsSince : undefined
+  // An older board's event names no news: what it did not say then stays unsaid.
+  const told = new Set<number>(Array.isArray(pending?.threadsNews) ? pending.threadsNews : [])
   let since = pendingSince ?? cursor.seq
-  let heard = heardSince(ctx.db, session, since, rev, false, directSeqs, targetKey)
+  let heard = heardSince(ctx.db, session, since, rev, false, directSeqs, targetKey, { after: cursor.given, told })
   if (!heard.items.length) return false
   let text = digestLine(heard.items)
   let hasOwnerPost = heard.ownerPosts.length > 0
   // Nothing new for this session in what was written: its pending event stands as it is (unless an
   // owner post upgrades a delayed or noWake event to wake and deliver now).
-  if (pending && pending.text === text && (!hasOwnerPost || (pending.noWake !== true && pending.next <= ctx.now)))
+  if (
+    pending &&
+    pending.text === text &&
+    String(pending.threadsNews ?? []) === String(heard.news) &&
+    !!pending.threadsOnlyNews === heard.onlyNews &&
+    (!hasOwnerPost || (pending.noWake !== true && pending.next <= ctx.now))
+  )
     return false
   // Replaced, not changed in place; one claimed meanwhile goes as it is and this one follows it.
   const replaced = pending ? schedule.takeBack(pending.id) : false
   if (pending && !replaced) {
     since = cursor.seq
     const freshSeqs = new Set<number>(direct ? [direct.seq] : [])
-    heard = heardSince(ctx.db, session, since, rev, false, freshSeqs, targetKey)
+    heard = heardSince(ctx.db, session, since, rev, false, freshSeqs, targetKey, {
+      after: cursor.given,
+      told: new Set(),
+    })
     if (!heard.items.length) return false
     text = digestLine(heard.items)
     hasOwnerPost = heard.ownerPosts.length > 0
@@ -1334,8 +1399,10 @@ function tellOne(
     ...(hasOwnerPost && { ownerPosts: heard.ownerPosts }),
     threadsSince: since,
     threadsSeq: rev,
+    ...(heard.news.length && { threadsNews: heard.news }),
+    ...(heard.onlyNews && { threadsOnlyNews: true }),
   })
-  moveCursor(tx, session, { seq: rev, at: next, ...(!hadCursor && { asked: cursor.asked }) })
+  moveCursor(tx, session, { seq: rev, at: next, given: rev, ...(!hadCursor && { asked: cursor.asked }) })
   return true
 }
 

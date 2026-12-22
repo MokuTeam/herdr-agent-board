@@ -328,6 +328,21 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE threads ADD COLUMN folder TEXT;
     `,
   },
+  {
+    version: 16,
+    store: 'threads',
+    // An assignee hears its thread's creator (#1314); `given` is the last change looked at for that.
+    // A cursor stood still while nothing was heard, so what the creators wrote before this step would
+    // all be news now: both marks start at the newest entry. What a session was still to hear is in
+    // its pending event, which has its own start. `asked` stays: `board thread changes` lists what
+    // was not read.
+    sql: `
+      ALTER TABLE thread_cursor ADD COLUMN given INTEGER NOT NULL DEFAULT 0;
+      UPDATE thread_cursor SET
+        seq = max(seq, (SELECT coalesce(max(e.seq), 0) FROM thread_entries e)),
+        given = (SELECT coalesce(max(e.seq), 0) FROM thread_entries e);
+    `,
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

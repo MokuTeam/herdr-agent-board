@@ -16,6 +16,8 @@ describe('a message with files', () => {
   let state = ''
   let uploads = ''
   let upload = ''
+  // Today's: the board removes the older days as it starts (keepUploadsDays).
+  const day = new Date().toISOString().slice(0, 10)
   const cleanups: (() => void | Promise<void>)[] = []
 
   beforeAll(async () => {
@@ -27,12 +29,13 @@ describe('a message with files', () => {
         },
       },
       'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
       'agent prompt': { result: {} },
     })
     state = join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board')
     uploads = join(state, 'uploads')
-    mkdirSync(join(uploads, '2026-11-20'), { recursive: true })
-    upload = join(uploads, '2026-11-20', 'notes.txt')
+    mkdirSync(join(uploads, day), { recursive: true })
+    upload = join(uploads, day, 'notes.txt')
     writeFileSync(upload, 'anna')
     const board = await serveBoard(box)
     base = board.url
@@ -75,7 +78,7 @@ describe('a message with files', () => {
 
   test('an upload goes as its path, as before, a name with spaces, another alphabet and % too', async () => {
     await typed([upload])
-    const odd = join(uploads, '2026-11-20', 'заметки 100% ben.png')
+    const odd = join(uploads, day, 'заметки 100% ben.png')
     writeFileSync(odd, 'ben')
     await typed([upload, odd])
   })
@@ -99,6 +102,7 @@ describe('a message with files', () => {
         },
       },
       'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
       'agent prompt': { error: 'Command failed: herdr agent prompt p secret-words-here' },
     })
     const r = await fetch(`${base}/api/session/pane-p/message`, {
@@ -116,6 +120,7 @@ describe('a message with files', () => {
         },
       },
       'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
       'agent prompt': { result: {} },
     })
   })
@@ -144,7 +149,7 @@ describe('a message with files', () => {
 
   test('the uploads folder itself, a file not there, or a relative path is refused', async () => {
     await refused([uploads])
-    await refused([join(uploads, '2026-11-20', 'missing.txt')])
+    await refused([join(uploads, day, 'missing.txt')])
     await refused(['relative/notes.txt'])
   })
 

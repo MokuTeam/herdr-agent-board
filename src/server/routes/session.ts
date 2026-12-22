@@ -160,7 +160,17 @@ function tailLimit(params?: URLSearchParams): number | undefined {
 
 async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const { deps } = app
-  const { transcript: savedTranscript, claudeRoot, alive, since, paneStartedAt: _p, pipe, apiError, ...shown } = item
+  const {
+    transcript: savedTranscript,
+    claudeRoot,
+    alive,
+    since,
+    paneStartedAt: _p,
+    unnamed: _u,
+    pipe,
+    apiError,
+    ...shown
+  } = item
   const transcript =
     savedTranscript ??
     (nodeConfig(deps.cfg.node)

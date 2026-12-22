@@ -45,6 +45,7 @@ function herdrOf(box: Sandbox, panes: FakePane[], agentStatus = 'idle'): void {
     'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } },
     ...(first && { 'pane get': { result: { pane: first } } }),
     'agent get': { result: { agent: { agent: first?.agent ?? 'codex', agent_status: agentStatus } } },
+    'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
     'agent prompt': { result: {} },
     'pane read': { text: 'PS> the node screen\n' },
   })

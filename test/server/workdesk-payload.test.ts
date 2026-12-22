@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BoardPayload } from '../../src/core/payload.ts'
 import { serveBoard } from '../support/board-server.ts'
@@ -11,6 +11,7 @@ import {
   paneCalls,
   projectDir,
   SID,
+  scheduleDir,
   stateDir,
   transcript,
   twoProfiles,
@@ -60,8 +61,14 @@ test('server reports the queue and a scoped Workdesk assignment wakes its sleepi
 test('a running Codex master receives the Workdesk thread in its own pane', async () => {
   const box = await sandbox()
   const session = '018f5280-4ef2-42e8-9b0f-4517daaf0d36'
+  // Its rollout, as Codex writes it: a reminder counts as delivered once its text is in there (#943).
+  const logs = join(box.env.HOME as string, '.codex', 'sessions', '2026', '12', '05')
+  const rollout = join(logs, `rollout-2026-12-05T09-00-00-${session}.jsonl`)
+  mkdirSync(logs, { recursive: true })
+  writeFileSync(rollout, `${JSON.stringify({ type: 'session_meta', payload: { id: session, cwd: box.dir } })}\n`)
   const pane = {
     pane_id: 'codex-pane',
+    terminal_id: 'codex-terminal',
     cwd: box.dir,
     terminal_title_stripped: 'Board-codex-master',
     agent: 'codex',
@@ -70,6 +77,7 @@ test('a running Codex master receives the Workdesk thread in its own pane', asyn
   }
   box.state({
     'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
+    'pane get codex-pane': { result: { pane } },
     'agent get codex-pane': { result: { agent: pane } },
     'agent read codex-pane': { text: '› \n  gpt-6.2-sol · 100%' },
     'agent prompt codex-pane': { result: {} },
@@ -85,6 +93,13 @@ test('a running Codex master receives the Workdesk thread in its own pane', asyn
   expect(payload.workdesk).toBeDefined()
   const prompts = () => box.calls().filter(call => call[0] === 'agent' && call[1] === 'prompt')
   await until(() => prompts().length > 0)
+  const content = [{ type: 'input_text', text: prompts()[0]?.[3] }]
+  appendFileSync(
+    rollout,
+    `${JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content } })}\n`,
+  )
+  // Delivered: its reminder is gone from the schedule, and it went once.
+  await until(() => !readdirSync(scheduleDir(box)).some(name => /^[0-9a-f]{6}\.json$/.test(name)))
   const threads = rows(join(stateDir(box), 'board.db'))
   expect(threads).toHaveLength(1)
   const thread = threads[0]

@@ -30,7 +30,7 @@ test('tellWatchers and carryWatches use resolveKey for schedule entries while pr
     expect(posted.told).toEqual([BARE])
     expect(
       listEntries()
-        .filter(e => e.by === 'threads')
+        .filter(e => e.by === 'threads' && e.key !== WORKER.key)
         .map(e => e.key),
     ).toEqual([`@laptop:${BARE}`])
 

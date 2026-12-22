@@ -58,7 +58,7 @@ async function main(): Promise<void> {
   const paired = !!(trackTurn && rawConfig && nodeConfig(rawConfig.node))
   if (paired && (input.parentConversationId || input.parent_conversation_id)) return emit(null)
   if (event === 'Stop' && !trackTurn && readCard(sid)?.agyQuotaStep === undefined) return emit(null)
-  const agent = await agentGet(pane, 2000)
+  const agent = await agentGet(pane, 2000, true)
   if (agent?.kind !== AGY_AGENT) return emit(null)
   // If herdr already knows the pane's conversation id, only that root conversation may write its card.
   // Before herdr's PreInvocation hook reports for the first time (`agent.session === null`), allow
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
     Number.isSafeInteger(steps) &&
     steps >= 0
   ) {
-    await beginAgyQuota(pane, sid, steps)
+    await beginAgyQuota(pane, sid, steps, agent.terminal)
   }
   let nativeNew = false
   if (
