@@ -8,6 +8,7 @@ import {
   nsBorrowOf,
   nsChangeOffer,
   nsClearBorrow,
+  nsDropBorrowTake,
   nsSaveBorrow,
   readNsState,
 } from '../adapters/ns-share-store.ts'
@@ -128,9 +129,8 @@ export function createNsTaker(d: NsTakerDeps) {
     const gen = h.about?.gen
     // Without a `take_ok` there is no gen: A closes such an id by its own void.
     if (!o || gen === undefined) return
-    const b = nsBorrowOf(readNsState(), o.account, o.user)
-    // Ban lifts only when no earlier take of this borrow may still be in the profile.
-    if (erased === 'not_written' && b && b.takeIds.every(t => t === h.takeId)) nsClearBorrow(o.account, o.user, d.now())
+    // The ban lifts only when no earlier take of this borrow may still be in the profile.
+    if (erased === 'not_written') nsDropBorrowTake(o.account, o.user, h.takeId, d.now())
     await sendReturn(h.from, { t: 'return', grant_id: h.grantId, take_id: h.takeId, gen, reason, erased })
   }
 
@@ -309,16 +309,17 @@ export function createNsTaker(d: NsTakerDeps) {
 
   /** What MokuTab says after an import was refused or a lease ended on its side (2.5). */
   async function returned(msg: Omit<NsReturnMsg, 't'>): Promise<boolean> {
-    const o = readNsState().offers[msg.grant_id]
-    if (!o) return false
-    const b = nsBorrowOf(readNsState(), o.account, o.user)
-    if (!b || b.grantId !== msg.grant_id || !b.takeIds.includes(msg.take_id) || b.gen !== msg.gen) return false
+    // By the borrow itself: its offer may be gone while B still holds the session.
+    const b = Object.values(readNsState().borrows).find(
+      x => x.grantId === msg.grant_id && x.takeIds.includes(msg.take_id),
+    )
+    if (!b || (msg.gen !== b.gen && msg.gen !== b.gens?.[msg.take_id])) return false
     const h = held.get(msg.take_id)
     if (h) drop(h)
     // A `yes` removed every cookie of the account's host in the profile; `not_written` only its own id.
-    const gone = msg.erased === 'yes' && b.takeIds.every(t => msg.take_ids?.includes(t))
-    const never = msg.erased === 'not_written' && b.takeIds.every(t => t === msg.take_id)
-    if (gone || never) nsClearBorrow(o.account, o.user, d.now())
+    if (msg.erased === 'yes' && b.takeIds.every(t => msg.take_ids?.includes(t)))
+      nsClearBorrow(b.account, b.user, d.now())
+    else if (msg.erased === 'not_written') nsDropBorrowTake(b.account, b.user, msg.take_id, d.now())
     await sendReturn(b.from, { t: 'return', ...msg })
     return true
   }

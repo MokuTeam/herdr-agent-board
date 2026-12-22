@@ -300,3 +300,19 @@ describe('review of #1381', () => {
     expect(nsBorrowBans(ACCT, USER, now)).toBe(true)
   })
 })
+
+describe('a retake that did not import (review of #1381)', () => {
+  test('it leaves the borrow, and a yes for the take before it lifts the ban', async () => {
+    const first = await started()
+    await taker.postKey(BENS, first, (await popupKey()).pub)
+    taker.confirm(first)
+    await taker.entry(BENS, first)
+    const again = await started()
+    expect(again).not.toBe(first)
+    await advance(120_001)
+    expect(readNsState().borrows[`${ACCT}\0${USER}`]?.takeIds).toEqual([first])
+    const back = { grant_id: G, take_id: first, take_ids: [first], gen: 1, reason: 'returned', erased: 'yes' } as const
+    expect(await taker.returned(back)).toBe(true)
+    expect(nsBorrowBans(ACCT, USER, now + 15 * 60_000 + 1)).toBe(false)
+  })
+})

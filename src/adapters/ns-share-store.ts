@@ -50,6 +50,8 @@ export interface NsBorrow {
   gen: number
   /** Every take id of this lease, the current one last. */
   takeIds: string[]
+  /** The `gen` each of them came with. */
+  gens?: Record<string, number>
   machine: string
   profile: string
   /** B's clock: the end of the lease as told. */
@@ -425,7 +427,24 @@ export function nsSaveBorrow(b: Omit<NsBorrow, 'takeIds' | 'clearedAt'>, takeId:
     const key = leaseKey(b.account, b.user)
     const cur = own(s.borrows, key)
     const before = cur && cur.grantId === b.grantId && cur.clearedAt === null ? cur.takeIds : []
-    const next: NsBorrow = { ...b, takeIds: [...before.filter(t => t !== takeId), takeId], clearedAt: null }
+    const gens = { ...(before.length ? cur?.gens : undefined), [takeId]: b.gen }
+    const next: NsBorrow = { ...b, takeIds: [...before.filter(t => t !== takeId), takeId], gens, clearedAt: null }
+    return { state: { ...s, borrows: { ...s.borrows, [key]: next } }, out: undefined }
+  })
+}
+
+/**
+ * A take that never reached the profile leaves the borrow, and the take before it is the one in
+ * force again; with no other, the borrow is cleared.
+ */
+export function nsDropBorrowTake(account: string, user: string, takeId: string, now: number): void {
+  change(s => {
+    const key = leaseKey(account, user)
+    const b = own(s.borrows, key)
+    if (!b || b.clearedAt !== null || !b.takeIds.includes(takeId)) return { out: undefined }
+    const takeIds = b.takeIds.filter(t => t !== takeId)
+    const last = takeIds.at(-1)
+    const next: NsBorrow = last ? { ...b, takeIds, gen: b.gens?.[last] ?? b.gen } : { ...b, clearedAt: now }
     return { state: { ...s, borrows: { ...s.borrows, [key]: next } }, out: undefined }
   })
 }
