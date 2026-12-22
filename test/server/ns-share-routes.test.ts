@@ -2,6 +2,7 @@
 // shares or takes, what narrows at once, this computer only, and what a confirmed action does.
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { readNsShareSettings } from '../../src/adapters/ns-share-settings.ts'
+import { nsIssueTake, nsLogRefusal, nsRevokeIn, nsSaveGrant } from '../../src/adapters/ns-share-store.ts'
 import { createNsStore } from '../../src/core/ns-sessions.ts'
 import { localOnly } from '../../src/core/remote.ts'
 import { nsShareActionOf, nsShareRoutes } from '../../src/server/routes/ns-share.ts'
@@ -80,5 +81,35 @@ describe('the page routes (#1343)', () => {
     expect((await h.page.perform(nsShareActionOf(grant) as never)).body).toEqual({ ok: false, error: 'policy' })
     await set(false, false)
     expect(readNsShareSettings()).toMatchObject({ shared_accounts: [], deny_accounts: [] })
+  })
+})
+
+describe('a grant that is over and still holds the account (final review)', () => {
+  const HOLDER = 'h'.repeat(43)
+  const who = { giver: { peer: 'a'.repeat(43), name: 'anna' } }
+  const seed = (id: string, expiresAt: number, at: number) =>
+    nsSaveGrant({ id, account: ACCT, user: USER, recipients: [HOLDER], expiresAt, status: 'open' }, who, at)
+  const grants = (h: ReturnType<typeof setup>) => h.page.view().grants as Record<string, unknown>[]
+
+  test('revoked with a take open: shown as over, with its holder; the journal has the refusal code', () => {
+    const h = setup(true)
+    const now = Date.now()
+    seed('grant-0001', now + 3_600_000, now)
+    expect(nsIssueTake('grant-0001', HOLDER, 'take-0001-xxxx', 1, 3600, who, now).ok).toBe(true)
+    nsRevokeIn('grant-0001', who, now)
+    expect(grants(h)).toMatchObject([{ grant_id: 'grant-0001', over: true, busy: {} }])
+    nsLogRefusal('grant-0001', 'take-0002-xxxx', 'revoked', who, now)
+    expect((h.page.view().journal as unknown[])[0]).toMatchObject({ event: 'take_no', code: 'revoked' })
+  })
+
+  test('expired with a take open stays; revoked with nothing taken goes', () => {
+    const h = setup(true)
+    const past = Date.now() - 7_200_000
+    seed('grant-0001', past + 3_600_000, past)
+    expect(nsIssueTake('grant-0001', HOLDER, 'take-0001-xxxx', 1, 3600, who, past).ok).toBe(true)
+    expect(grants(h)).toMatchObject([{ grant_id: 'grant-0001', over: true }])
+    seed('grant-0002', Date.now() + 3_600_000, Date.now())
+    nsRevokeIn('grant-0002', who, Date.now())
+    expect(grants(h).map(g => g.grant_id)).toEqual(['grant-0001'])
   })
 })
