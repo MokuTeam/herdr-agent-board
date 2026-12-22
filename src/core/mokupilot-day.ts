@@ -129,17 +129,15 @@ const ALIVE_MS = 120_000
 /**
  * Whether the unfinished day of an earlier date's folder still runs (#1373): its heartbeat is fresh,
  * or, from a MokuPilot that writes none, its app (`started`: when, unix seconds; null for none that
- * runs) was there before that date ended, as one started later does not resume the day, and no
- * `newer` folder had a day.
+ * runs) was there before that date ended, as one started later does not resume the day.
  * shortcut: a pid the system gave to another process counts as the app, until MokuPilot writes alive_at.
  */
 export function dayAlive(
   raw: unknown,
-  { date, now, newer, started }: { date: string; now: number; newer: boolean; started: () => number | null },
+  { date, now, started }: { date: string; now: number; started: () => number | null },
 ): boolean {
   const beat = rec(raw)?.alive_at
   if (typeof beat === 'number') return Math.abs(now - beat * 1000) <= ALIVE_MS
-  if (newer) return false
   const at = started()
   return at !== null && at * 1000 < dayEnd(date)
 }

@@ -61,43 +61,41 @@ const foldersBefore = (root: string, date: string): string[] =>
 const LOOK_AGAIN_MS = 30_000
 
 /**
- * The newest earlier folder with an unfinished day ('' for none), whether a newer one had a day, and
- * until when nothing is looked at. Kept for a root and date: a board asks at every refresh.
+ * The earlier folder with an unfinished day ('' for none), and until when nothing is looked at. Kept
+ * for a root and date: a board asks at every refresh.
  */
-let unfinished = { of: '', date: '', newer: false, until: 0 }
+let unfinished = { of: '', date: '', until: 0 }
 
+/** Looks no further than the newest folder that had a day: MokuPilot runs one at a time, so those before it are over. */
 function newestUnfinished(root: string, today: string, now: number): Omit<typeof unfinished, 'of'> {
-  let newer = false
-  const lookAgain = { date: '', newer, until: now + LOOK_AGAIN_MS }
+  const lookAgain = { date: '', until: now + LOOK_AGAIN_MS }
   let folders: string[]
   try {
     folders = foldersBefore(root, today)
   } catch {
     return lookAgain
   }
-  let newest = true
   for (const date of folders.reverse()) {
     const state = readState(join(root, date))
     if (state === null) continue
-    if (dayRuns(state)) return { date, newer, until: 0 }
-    // The newest may be the running one, held for a moment or between two conversations.
-    if (newest && !dayEnded(state)) return lookAgain
-    newest = false
-    newer ||= hadDay(state)
+    if (dayRuns(state)) return { date, until: 0 }
+    // It may be the running one, held for a moment or between two conversations.
+    if (!dayEnded(state)) return lookAgain
+    if (hadDay(state)) break
   }
-  return { date: '', newer, until: Number.POSITIVE_INFINITY }
+  return { date: '', until: Number.POSITIVE_INFINITY }
 }
 
 /**
- * The folder of the day running now, of any provider, with its state.json as read: today's, else the
- * newest earlier one with an unfinished day, while that day is alive (#1373). null for none.
+ * The folder of the day running now, of any provider, with its state.json as read: today's, else, when
+ * today had none, the newest earlier one's unfinished day, while it is alive (#1373). null for none.
  */
 function runningFolder({ root = dayRoot(), now = new Date(), app = readMokupilotApp }: DayLook) {
   const today = dayName(now)
   const at = now.getTime()
   const state = readState(join(root, today))
   if (dayRuns(state)) return { date: today, folder: join(root, today), state }
-  if (state === undefined) return null
+  if (state === undefined || hadDay(state)) return null
   const of = JSON.stringify([root, today])
   if (unfinished.of === of && at < unfinished.until) return null
   if (unfinished.of !== of || !unfinished.date) unfinished = { of, ...newestUnfinished(root, today, at) }
@@ -109,8 +107,7 @@ function runningFolder({ root = dayRoot(), now = new Date(), app = readMokupilot
     if (dayEnded(earlier)) unfinished.of = '' // the folders are looked through again
     return null
   }
-  const newer = unfinished.newer || hadDay(state)
-  if (dayAlive(earlier, { date, now: at, newer, started: () => app()?.started ?? null }))
+  if (dayAlive(earlier, { date, now: at, started: () => app()?.started ?? null }))
     return { date, folder, state: earlier }
   unfinished.until = at + LOOK_AGAIN_MS
   return null

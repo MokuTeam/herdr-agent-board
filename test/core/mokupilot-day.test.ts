@@ -279,6 +279,22 @@ test('an abandoned day never comes back: two unfinished folders, a newer day tha
   expect(runningDay({ root: second.root, now: later(40), app })).toBeNull()
 })
 
+test('behind a newer folder that had a day none is read: an unfinished one stays off, its heartbeat fresh or not', () => {
+  const app = appFile(evening)
+  const alive = { ...running, alive_at: now.getTime() / 1000 }
+  const { root, put } = dayFolders()
+  put('2026-11-17', alive)
+  put('2026-11-18', { ...running, fork_session: null, ended_at: 1 }) // never got a session: no day
+  expect(runningDay({ root, now, app })?.folder).toBe(join(root, '2026-11-17'))
+
+  for (const newer of ['2026-11-18', '2026-11-20']) {
+    const over = dayFolders()
+    over.put('2026-11-17', alive)
+    over.put(newer, { ...running, fork_session: 'newer', ended_at: 1 })
+    expect([newer, runningDay({ root: over.root, now, app })]).toEqual([newer, null])
+  }
+})
+
 test('the earlier folders: not looked at while a day of today runs, listed once a date, a broken one again', () => {
   const app = appFile(evening)
   const { root, put } = dayFolders()
@@ -287,10 +303,11 @@ test('the earlier folders: not looked at while a day of today runs, listed once 
     throw new Error('app.json is not needed')
   }
   expect(runningDay({ root, now, app: asked })?.session).toBe('today')
-  put('2026-11-20', { ...running, fork_session: 'today', ended_at: 1 })
-  expect(runningDay({ root, now: later(2), app: asked })).toBeNull()
-  put('2026-11-19', { ...running, alive_at: later(3).getTime() / 1000 })
-  expect(runningDay({ root, now: later(4), app: asked })).toBeNull()
+  const none = dayFolders()
+  none.put('2026-11-18', { ...running, ended_at: 1 })
+  expect(runningDay({ root: none.root, now, app: asked })).toBeNull()
+  none.put('2026-11-19', { ...running, alive_at: later(3).getTime() / 1000 })
+  expect(runningDay({ root: none.root, now: later(4), app: asked })).toBeNull()
 
   // Caught half-written at midnight: read again half a minute later.
   const second = dayFolders()
