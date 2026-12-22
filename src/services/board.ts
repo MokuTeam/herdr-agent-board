@@ -207,8 +207,13 @@ interface ContextFile {
 }
 
 const STARTUP_DIALOG_CACHE_MS = 10_000
+const startupDialogCacheMs = (): number => knobMs('BOARD_STARTUP_DIALOG_MS', STARTUP_DIALOG_CACHE_MS)
 const MAX_WAKING_DIALOG_PROBES = 4
-/** Screens in a row with neither a dialog nor a composer before a resumed Codex pane is left alone (#1370). */
+/**
+ * When a resumed Codex pane is left alone (#1370): after its composer in two reads in a row, as the first may
+ * see what an earlier Codex left on the screen, or after six in a row with no dialog, whatever they show.
+ */
+const COMPOSER_LOOKS = 2
 const MAX_BLANK_LOOKS = 6
 const startupDialogCache = new Map<
   string,
@@ -218,8 +223,11 @@ const startupDialogCache = new Map<
     at: number
     title: string | null
     resume: number | null | undefined
-    /** A Codex pane resumed by its id: its blank screens in a row, and whether it is not to be read again. */
+    /** A Codex pane resumed by its id: how many reads in a row showed no dialog. */
     blank?: number
+    /** The same: how many in a row showed the composer. */
+    composer?: number
+    /** The same: it is not read again. */
     over?: boolean
   }
 >()
@@ -238,7 +246,7 @@ async function cachedStartupDialog(
   now: number,
 ): Promise<{ title: string | null; resume: number | null | undefined }> {
   const hit = startupDialogCache.get(pane)
-  if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
+  if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < startupDialogCacheMs())
     return { title: hit.title, resume: hit.resume }
   // Do not start a duplicate read while a background probe for this pane is still in-flight.
   if (wakingDialogInFlight.has(pane)) return { title: hit?.title ?? null, resume: hit?.resume }
@@ -270,10 +278,12 @@ export function probeWakingDialogBg(
   const hit = startupDialogCache.get(pane)
   let current = ''
   let blank = 0
+  let composer = 0
   if (hit && hit.terminal === terminal && hit.session === session) {
     current = hit.title ?? ''
     blank = hit.blank ?? 0
-    if (hit.over || now - hit.at < STARTUP_DIALOG_CACHE_MS) return current
+    composer = hit.composer ?? 0
+    if (hit.over || now - hit.at < startupDialogCacheMs()) return current
   } else if (hit) {
     startupDialogCache.delete(pane)
   }
@@ -296,9 +306,11 @@ export function probeWakingDialogBg(
       if (resumed) {
         // Keyed: a draft like "1. fix the parser" is no dialog.
         const title = startupDialogTitle(screen, 'codex', codexKeyedDialog(screen))
-        const looks = title ? 0 : blank + 1
-        const over = codexComposerUp(screen) || looks >= MAX_BLANK_LOOKS
-        startupDialogCache.set(pane, { terminal, session, at: Date.now(), title, resume: null, blank: looks, over })
+        blank = title ? 0 : blank + 1
+        composer = codexComposerUp(screen) ? composer + 1 : 0
+        const over = composer >= COMPOSER_LOOKS || blank >= MAX_BLANK_LOOKS
+        const at = Date.now()
+        startupDialogCache.set(pane, { terminal, session, at, title, resume: null, blank, composer, over })
         return
       }
       const title = screen ? startupDialogTitle(screen, agent) : null
@@ -314,8 +326,8 @@ export function probeWakingDialogBg(
 /**
  * The startup dialog in a Codex pane resumed by its id (#1370), '' for none. Its session is known from
  * its command line while the dialog is still up, and stays known that way for the pane's whole life, so
- * its screen is read in the background only until the composer is up: for an ordinary one that is one
- * read. None while it works, which answers a dialog too. `look`: whether to read at all, or only say
+ * its screen is read in the background only until the composer is up: for an ordinary one that is two
+ * reads. None while it works, which answers a dialog too. `look`: whether to read at all, or only say
  * what an earlier read found.
  */
 export function resumedCodexDialog(
