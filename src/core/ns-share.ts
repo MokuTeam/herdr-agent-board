@@ -238,6 +238,9 @@ export interface NsGrant {
   status: NsGrantStatus
 }
 
+/** A whole number from 1 to `max`: NaN and Infinity would make a grant or a lease with no end. */
+const whole = (n: number, max: number): boolean => Number.isInteger(n) && n >= 1 && n <= max
+
 export function nsNewGrant(
   id: string,
   account: string,
@@ -246,6 +249,7 @@ export function nsNewGrant(
   now: number,
   ttlS: number,
 ): NsGrant {
+  if (!whole(ttlS, NS_GRANT_MAX_S) || !Number.isFinite(now)) throw new RangeError('ns: a grant of no such length')
   return { id, account, user, recipients: [...recipients], expiresAt: now + ttlS * 1000, status: 'open' }
 }
 
@@ -299,11 +303,12 @@ export type NsTakeCheck = { ok: true; retake: boolean } | { ok: false; code: NsT
 /**
  * Whether A may start a take now, from the state alone (2.3 step 3, 5.1). What the store, the policy
  * and MokuTab say is the caller's. A refusal named `replay` is no answer to send: the take id was
- * used, the message is dropped and logged.
+ * used, the message is dropped and logged. It knows only the ids of this lease: remembering every id
+ * used under the grant until the grant's end plus 12 h (6.3) is the caller's (the store's `usedTakes`).
  * - grant not open: `revoked` or `expired`, for everyone, the same B included;
  * - not a recipient: `untrusted`;
  * - a take id used in this lease: `replay`;
- * - a live lease of another peer: `leased`; of the same peer: the new take replaces the old (`retake`);
+ * - a live lease of another peer: `leased`; of the same peer under the same grant: the new take replaces the old (`retake`);
  * - a lease that is over and not released, whoever asks, the same B too: `held`.
  * A lease whose term ran out but was not ended yet counts as held: `nsEndLease` first.
  */
@@ -319,8 +324,13 @@ export function nsCheckTake(
   if (!grant.recipients.includes(from)) return { ok: false, code: 'untrusted' }
   if (lease?.issued.includes(takeId)) return { ok: false, code: 'replay' }
   if (!lease) return { ok: true, retake: false }
-  if (lease.ended === null && now < lease.endsAt)
-    return lease.holder === from ? { ok: true, retake: true } : { ok: false, code: 'leased' }
+  if (lease.ended === null && now < lease.endsAt) {
+    // A retake is of the same lease only: the same peer under another grant, account or user is not.
+    const same = lease.grantId === grant.id && lease.account === grant.account && lease.user === grant.user
+    if (lease.holder !== from || !same) return { ok: false, code: 'leased' }
+    // A sign-out asked or confirmed is about what was lent then: a new copy would slip past it.
+    return lease.exit === 'none' ? { ok: true, retake: true } : { ok: false, code: 'held' }
+  }
   return nsReleased(lease) && lease.ended !== null ? { ok: true, retake: false } : { ok: false, code: 'held' }
 }
 
@@ -340,6 +350,8 @@ export function nsIssue(
 ): NsLease {
   const check = nsCheckTake(grant, lease, from, takeId, now)
   if (!check.ok) throw new Error(`ns: cannot issue a take: ${check.code}`)
+  if (!whole(leaseS, NS_LEASE_MAX_S) || !whole(gen, Number.MAX_SAFE_INTEGER) || !Number.isFinite(now))
+    throw new RangeError('ns: a take of no such length or generation')
   if (lease && check.retake) return { ...lease, gen, current: takeId, issued: [...lease.issued, takeId] }
   const endsAt = Math.min(now + leaseS * 1000, grant.expiresAt)
   return {
@@ -375,7 +387,9 @@ export type NsReturnResult =
  * - `yes` closes the take ids it lists, and each must be an issued one (`unknown_take` otherwise).
  *   A take id issued and not listed stays open, so the hold stays;
  * - `no` and `unknown` close nothing; the lease is over, the hold stays.
- * Every answer but `not_written` over a live lease ends it as returned.
+ * - after `not_written` closed the take in force, a `yes` for an earlier one is taken.
+ * Every answer but `not_written` over a live lease ends it as returned; `not_written` ends it only
+ * when it closes the last open take.
  */
 export function nsApplyReturn(l: NsLease, from: string, msg: NsReturnMsg, now: number): NsReturnResult {
   if (from !== l.holder) return { ok: false, why: 'sender' }
@@ -383,10 +397,15 @@ export function nsApplyReturn(l: NsLease, from: string, msg: NsReturnMsg, now: n
   if (!l.issued.includes(msg.take_id)) return { ok: false, why: 'unknown_take' }
   if (msg.erased === 'not_written') {
     const closed = l.closed.includes(msg.take_id) ? l.closed : [...l.closed, msg.take_id]
-    return { ok: true, lease: { ...l, closed } }
+    const next = { ...l, closed }
+    // Nothing left open: the lease is over, or the account would stay lent to nobody.
+    return { ok: true, lease: nsOpenTakes(next).length ? next : nsEndLease(next, 'returned', now) }
   }
-  if (msg.take_id !== l.current) return { ok: false, why: 'stale' }
-  if (msg.gen !== l.gen) return { ok: false, why: 'gen' }
+  // A retake that never reached B leaves B with the take before it: its `yes` counts, with the `gen`
+  // B was given then.
+  const before = msg.erased === 'yes' && l.closed.includes(l.current)
+  if (msg.take_id !== l.current && !before) return { ok: false, why: 'stale' }
+  if (msg.gen !== l.gen && !(before && msg.gen < l.gen)) return { ok: false, why: 'gen' }
   const ended = nsEndLease(l, returnEnd(msg.reason), now)
   if (msg.erased !== 'yes') return { ok: true, lease: ended }
   const listed = msg.take_ids ?? []
@@ -434,6 +453,8 @@ export interface NsOffer {
   status: 'open' | 'closed'
   /** The take id B is waiting a `take_ok` for. */
   awaiting: string | null
+  /** B's clock when that wait began; it lasts `NS_TAKE_LIFE_S`. */
+  awaitingSince?: number
 }
 
 export const nsNewOffer = (grant: NsGrantMsg, from: string, now: number): NsOffer => ({
@@ -448,13 +469,26 @@ export const nsNewOffer = (grant: NsGrantMsg, from: string, now: number): NsOffe
 
 /** B starts a take: one at a time, a new id for each attempt; the offer must be open and not past its end. */
 export function nsStartTake(o: NsOffer, takeId: string, now: number): NsOffer | null {
-  if (o.status !== 'open' || now >= o.expiresAt || o.awaiting !== null) return null
-  return { ...o, awaiting: takeId }
+  if (o.status !== 'open' || now >= o.expiresAt || (o.awaiting !== null && !nsWaitOver(o, now))) return null
+  return { ...o, awaiting: takeId, awaitingSince: now }
 }
 
+/** Whether the wait for a `take_ok` ran past a take's life. */
+export const nsWaitOver = (o: NsOffer, now: number): boolean => now - (o.awaitingSince ?? 0) >= NS_TAKE_LIFE_S * 1000
+
+/** The wait for `takeId` is over: the `take_ok` was taken, or none came in time. */
+export const nsDoneWait = (o: NsOffer, takeId: string): NsOffer =>
+  o.awaiting === takeId ? { ...o, awaiting: null } : o
+
 /** B takes a `take_ok` only from the grant's sender, for the take id it awaits, not one a revoke named. */
-export function nsAcceptTakeOk(o: NsOffer, from: string, msg: NsTakeOkMsg): boolean {
-  return o.status === 'open' && from === o.from && msg.grant_id === o.grantId && o.awaiting === msg.take_id
+export function nsAcceptTakeOk(o: NsOffer, from: string, msg: NsTakeOkMsg, now: number): boolean {
+  return (
+    !nsWaitOver(o, now) &&
+    o.status === 'open' &&
+    from === o.from &&
+    msg.grant_id === o.grantId &&
+    o.awaiting === msg.take_id
+  )
 }
 
 /** A `take_no` ends the wait for its take id and nothing else. */
