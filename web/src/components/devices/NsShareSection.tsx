@@ -37,6 +37,19 @@ export interface NsShareView {
   journal: { at: number; event: string; account: string; user: string; giver: string; taker?: string }[]
 }
 
+export const NS_SHARE_OFF: NsShareView = {
+  enabled: false,
+  peers: [],
+  sessions: [],
+  settings: null,
+  grants: [],
+  offers: [],
+  borrows: [],
+  takes: [],
+  profiles: [],
+  journal: [],
+}
+
 /** How often the list is read again while the panel is open: a popup's key comes at any moment. */
 const POLL_MS = 3000
 
@@ -71,11 +84,16 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
   }, [])
 
   useEffect(() => {
-    if (!open || initial) return
-    load()
+    if (open && !initial) load()
+  }, [open, initial, load])
+
+  // Read again only while sharing is on: a board without it is asked once.
+  const on = !!view?.enabled
+  useEffect(() => {
+    if (!open || initial || !on) return
     const timer = setInterval(load, POLL_MS)
     return () => clearInterval(timer)
-  }, [open, initial, load])
+  }, [open, initial, on, load])
 
   if (!view?.enabled) return null
 
