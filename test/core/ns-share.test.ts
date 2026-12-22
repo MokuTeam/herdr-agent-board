@@ -453,3 +453,27 @@ describe('review of #1377', () => {
       assert.deepEqual(nsCheckTake(g, l, B, T2, NOW), { ok: false, code: 'leased' })
   })
 })
+
+describe('returns after not_written (review of #1377)', () => {
+  test('the take before a retake that never arrived is returned with yes and released', () => {
+    const g = grant()
+    const two = nsIssue(g, lease(g), B, T2, 2, 3600, NOW)
+    const a = nsApplyReturn(two, B, ret({ take_id: T2, gen: 2, erased: 'not_written' }), NOW)
+    assert.ok(a.ok)
+    const b = nsApplyReturn(a.lease, B, ret({ take_ids: [T1], gen: 1, erased: 'yes' }), NOW)
+    assert.ok(b.ok)
+    assert.equal(nsReleased(b.lease), true)
+  })
+  test('while the take in force is open, the one before stays stale', () => {
+    const g = grant()
+    const two = nsIssue(g, lease(g), B, T2, 2, 3600, NOW)
+    assert.deepEqual(nsApplyReturn(two, B, ret({ take_ids: [T1], erased: 'yes' }), NOW), { ok: false, why: 'stale' })
+  })
+  test('not_written on the only take ends the lease and frees the account', () => {
+    const g = grant()
+    const r = nsApplyReturn(lease(g), B, ret({ erased: 'not_written' }), NOW)
+    assert.ok(r.ok)
+    assert.notEqual(r.lease.ended, null)
+    assert.deepEqual(nsCheckTake(g, r.lease, C, T2, NOW), { ok: true, retake: false })
+  })
+})

@@ -378,7 +378,9 @@ export type NsReturnResult =
  * - `yes` closes the take ids it lists, and each must be an issued one (`unknown_take` otherwise).
  *   A take id issued and not listed stays open, so the hold stays;
  * - `no` and `unknown` close nothing; the lease is over, the hold stays.
- * Every answer but `not_written` over a live lease ends it as returned.
+ * - after `not_written` closed the take in force, a `yes` for an earlier one is taken.
+ * Every answer but `not_written` over a live lease ends it as returned; `not_written` ends it only
+ * when it closes the last open take.
  */
 export function nsApplyReturn(l: NsLease, from: string, msg: NsReturnMsg, now: number): NsReturnResult {
   if (from !== l.holder) return { ok: false, why: 'sender' }
@@ -386,10 +388,15 @@ export function nsApplyReturn(l: NsLease, from: string, msg: NsReturnMsg, now: n
   if (!l.issued.includes(msg.take_id)) return { ok: false, why: 'unknown_take' }
   if (msg.erased === 'not_written') {
     const closed = l.closed.includes(msg.take_id) ? l.closed : [...l.closed, msg.take_id]
-    return { ok: true, lease: { ...l, closed } }
+    const next = { ...l, closed }
+    // Nothing left open: the lease is over, or the account would stay lent to nobody.
+    return { ok: true, lease: nsOpenTakes(next).length ? next : nsEndLease(next, 'returned', now) }
   }
-  if (msg.take_id !== l.current) return { ok: false, why: 'stale' }
-  if (msg.gen !== l.gen) return { ok: false, why: 'gen' }
+  // A retake that never reached B leaves B with the take before it: its `yes` counts, with the `gen`
+  // B was given then.
+  const before = msg.erased === 'yes' && l.closed.includes(l.current)
+  if (msg.take_id !== l.current && !before) return { ok: false, why: 'stale' }
+  if (msg.gen !== l.gen && !(before && msg.gen < l.gen)) return { ok: false, why: 'gen' }
   const ended = nsEndLease(l, returnEnd(msg.reason), now)
   if (msg.erased !== 'yes') return { ok: true, lease: ended }
   const listed = msg.take_ids ?? []
