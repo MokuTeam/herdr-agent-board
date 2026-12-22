@@ -20,6 +20,7 @@ export interface NsShareView {
     user: string
     expires_at: number
     recipients: string[]
+    over?: boolean
     busy?: { name: string; until: number; ended: boolean }
   }[]
   offers: { grant_id: string; from: string; account: string; user: string; expires_at: number }[]
@@ -34,7 +35,16 @@ export interface NsShareView {
     pub?: string
   }[]
   profiles: { machine: string; profile: string }[]
-  journal: { at: number; event: string; account: string; user: string; giver: string; taker?: string }[]
+  journal: {
+    at: number
+    event: string
+    account: string
+    user: string
+    giver: string
+    taker?: string
+    code?: string
+    erased?: string
+  }[]
 }
 
 export const NS_SHARE_OFF: NsShareView = {
@@ -179,7 +189,7 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
       {view.grants.map(g => (
         <div className="ns-row" key={g.grant_id}>
           <p>
-            {t('ns.share.granted', {
+            {t(g.over ? 'ns.share.over' : 'ns.share.granted', {
               account: g.account,
               user: g.user,
               names: g.recipients.join(', '),
@@ -192,9 +202,11 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
             </p>
           )}
           <div className="ns-actions">
-            <button type="button" disabled={!canEdit} onClick={() => act({ op: 'revoke', grant_id: g.grant_id })}>
-              {t('ns.share.revoke')}
-            </button>
+            {!g.over && (
+              <button type="button" disabled={!canEdit} onClick={() => act({ op: 'revoke', grant_id: g.grant_id })}>
+                {t('ns.share.revoke')}
+              </button>
+            )}
             <button type="button" disabled={!canEdit} onClick={() => act({ op: 'signout', grant_id: g.grant_id })}>
               {t('ns.share.signout')}
             </button>
@@ -267,6 +279,8 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
             {view.journal.map(e => (
               <li key={`${e.at} ${e.event} ${e.account} ${e.user}`}>
                 {clock(e.at)} · {e.event} · {e.account} · {e.user} · {e.giver} → {e.taker ?? ''}
+                {e.code && ` · ${e.code}`}
+                {e.erased && ` · erased: ${e.erased}`}
               </li>
             ))}
           </ul>

@@ -5,6 +5,7 @@ import { type NsShareSettings, readNsShareSettings, writeNsShareSettings } from 
 import { readNsState } from '../adapters/ns-share-store.ts'
 import { readNsTransfers } from '../adapters/ns-transfers.ts'
 import type { NsStore } from '../core/ns-sessions.ts'
+import { nsReleased } from '../core/ns-share.ts'
 import type { OwnerAction } from '../core/team-confirm.ts'
 import type { NsShare } from './ns-share.ts'
 import type { TeamService } from './team-hub.ts'
@@ -35,20 +36,24 @@ export function createNsPage(d: {
     const s = readNsState()
     const settings = readNsShareSettings()
     const t = now()
-    const grants = Object.values(s.grants)
-      .filter(g => g.status === 'open' && g.expiresAt > t)
-      .map(g => {
-        const lease = Object.values(s.leases).find(l => l.grantId === g.id)
-        return {
+    const grants = Object.values(s.grants).flatMap(g => {
+      const lease = Object.values(s.leases).find(l => l.grantId === g.id)
+      const over = g.status !== 'open' || g.expiresAt <= t
+      // A grant that is over stays while it holds the account: the owner must see why, and can sign out.
+      if (over && (!lease || nsReleased(lease))) return []
+      return [
+        {
           grant_id: g.id,
           account: g.account,
           user: g.user,
           expires_at: g.expiresAt,
           recipients: g.recipients.map(nameOf),
           // Held until B shows it gone or A's sign-out is confirmed, whatever the term.
+          ...(over && { over }),
           ...(lease && { busy: { name: nameOf(lease.holder), until: lease.endsAt, ended: !!lease.ended } }),
-        }
-      })
+        },
+      ]
+    })
     const offers = Object.values(s.offers)
       .filter(o => o.status === 'open' && o.expiresAt > t)
       .map(o => ({
