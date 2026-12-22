@@ -3,8 +3,8 @@
 // account to whom, when and for how long. Never a cookie value, a JSESSIONID, a `fp`, a blob, a key
 // or a code: a line is built field by field from the list below, whatever else the caller holds.
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
-import { stateDir, nsTransfersFile } from './paths.ts'
 import { renameWithRetry, withLock, writeSynced } from './json-store.ts'
+import { nsTransfersFile, stateDir } from './paths.ts'
 
 export const NS_TRANSFER_EVENTS = [
   'grant',

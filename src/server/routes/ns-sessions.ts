@@ -38,6 +38,7 @@ import {
   nsWhereOf,
 } from '../../core/ns-sessions.ts'
 import { NO_NS_NOTIFY_PREFS, type NsNotifyPrefs, setAccountNotify } from '../../core/ns-sessions-notify.ts'
+import type { NsJobs } from '../../services/ns-jobs.ts'
 import { json, type Route, type RouteContext } from '../http.ts'
 import { namedEvent } from '../sse.ts'
 
@@ -88,6 +89,8 @@ export interface NsPrefsDeps {
 }
 
 export interface NsRoutesDeps {
+  /** What the board asks MokuTab for shared sessions (#1343); absent, nothing is asked. */
+  jobs?: NsJobs
   /** The store, or null on a pure node (its master holds the store): 503 store_unavailable. */
   store(): NsStore | null
   /** Whether the header's value is one of this computer's bridge tokens. */
@@ -207,6 +210,21 @@ function whereFromRequest(req: Request, url: URL): NsWhere | null {
   return nsWhereOf({ machine: tail.slice(0, slash), profile: tail.slice(slash + 1) })
 }
 
+/** What a MokuTab says it can do for sharing (#1343), from `X-NS-Store-Caps`: a comma-separated list. */
+export const nsCapsOf = (req: Request): string[] =>
+  (req.headers.get('x-ns-store-caps') ?? '')
+    .slice(0, 256)
+    .split(',')
+    .map(c => c.trim())
+    .filter(Boolean)
+
+/** The profile that asks about a shared session: the machine of the client line, the profile of `?profile=`. */
+function sharedWhere(req: Request, url: URL): NsWhere | null {
+  const client = whereFromRequest(req, new URL(url.pathname, url))
+  const profile = url.searchParams.get('profile') ?? client?.profile
+  return nsWhereOf({ machine: client?.machine, profile })
+}
+
 export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
   let memPrefs = NO_NS_NOTIFY_PREFS
   const prefs: NsPrefsDeps = deps.prefs ?? {
@@ -272,7 +290,35 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
   const entry = `${NS_PREFIX}/entry`
   const lock = `${NS_PREFIX}/lock`
 
+  const shared: Route[] = [
+    {
+      method: 'GET',
+      path: `${NS_PREFIX}/shared/actions`,
+      handle(req, ctx) {
+        const g = gate(req, ctx)
+        if (g instanceof Response) return g
+        const where = sharedWhere(req, ctx.url)
+        if (!where) return bad('profile')
+        return ok({ actions: deps.jobs?.pending(where, nsCapsOf(req)) ?? [] })
+      },
+    },
+    {
+      method: 'POST',
+      path: `${NS_PREFIX}/shared/actions/result`,
+      async handle(req, ctx) {
+        const g = gate(req, ctx)
+        if (g instanceof Response) return g
+        const where = sharedWhere(req, ctx.url)
+        if (!where) return bad('profile')
+        const b = await bodyOf(req)
+        if (!b) return bad('body')
+        return deps.jobs?.result(where, b) ? ok({}) : nsFail('none')
+      },
+    },
+  ]
+
   const routes: Route[] = [
+    ...shared,
     {
       method: 'POST',
       path: entry,

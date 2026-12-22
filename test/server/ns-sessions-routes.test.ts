@@ -5,6 +5,7 @@
 // lock and its release by holder, a remote listener refused, a node's relayed request taken
 // without the token, a node's route that checks the token before the relay and turns the relay's
 // own failures into store_unavailable. No cookie value in any log line or error body.
+
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,6 +21,7 @@ import { createNsStore, type NsStore, nsFingerprint } from '../../src/core/ns-se
 import { NO_NS_NOTIFY_PREFS, type NsNotifyPrefs, setAccountNotify } from '../../src/core/ns-sessions-notify.ts'
 import { dispatch, type GuardState, type Route } from '../../src/server/http.ts'
 import { type NsRelay, nsNodeRoute, nsSessionRoutes } from '../../src/server/routes/ns-sessions.ts'
+import { createNsJobs, type NsJobs } from '../../src/services/ns-jobs.ts'
 
 const SECRET = 'fake-route-jsessionid-7f3a'
 const SECOND = 'fake-route-jsessionid-9b21'
@@ -62,9 +64,10 @@ interface Call {
   remote?: boolean
   relayFrom?: string
   client?: string
+  caps?: string
 }
 
-function harness(o: { store?: NsStore | null; routes?: (r: Route[]) => Route[] } = {}) {
+function harness(o: { store?: NsStore | null; jobs?: NsJobs; routes?: (r: Route[]) => Route[] } = {}) {
   const store = o.store === undefined ? createNsStore() : o.store
   const logs: string[] = []
   let prefs: NsNotifyPrefs = NO_NS_NOTIFY_PREFS
@@ -79,6 +82,7 @@ function harness(o: { store?: NsStore | null; routes?: (r: Route[]) => Route[] }
       },
     },
     log: l => logs.push(l),
+    ...(o.jobs && { jobs: o.jobs }),
   })
   const routes = o.routes ? o.routes(base) : base
   return {
@@ -91,6 +95,7 @@ function harness(o: { store?: NsStore | null; routes?: (r: Route[]) => Route[] }
       const token = c.token === undefined ? TOKEN : c.token
       if (token !== null) headers['x-ns-store-token'] = token
       if (c.client) headers['x-ns-store-client'] = c.client
+      if (c.caps) headers['x-ns-store-caps'] = c.caps
       const req = new Request(`http://127.0.0.1:12999/api/ns-sessions/${path}`, {
         method,
         headers,
@@ -603,5 +608,39 @@ describe('bridge token files', () => {
     expect(macTokens.refresh()).toBe(1)
     const macTok = readFileSync(join(macBridge, NS_TOKEN_FILE), 'utf8').split('\n')[0] as string
     expect(macTokens.check(macTok)).toBe(true)
+  })
+})
+
+describe('shared actions (#1343)', () => {
+  const client = 'mokutab/3.0.0 laptop/work'
+  const jobsOf = () =>
+    createNsJobs({ now: () => 0, setTimeout: () => 0, clearTimeout: () => {}, randomId: () => 'job-0001-xxxxxxxx' })
+
+  test('a profile sees its own jobs with its caps, answers once; token and X-Board as the rest', async () => {
+    const jobs = jobsOf()
+    const h = harness({ jobs })
+    const done = jobs.whoami({ machine: 'laptop', profile: 'work' }, A)
+    const get = (c: Call, profile = 'work') => h.call('GET', `shared/actions?profile=${profile}`, c)
+    expect((await get({ client, caps: 'share-policy,whoami' })).json.actions).toMatchObject([
+      { type: 'whoami', account: A },
+    ])
+    // Another profile, another machine, a MokuTab that does not say it can: nothing.
+    expect((await get({ client, caps: 'whoami' }, 'other')).json.actions).toEqual([])
+    expect((await get({ client: 'mokutab/3.0.0 server/work', caps: 'whoami' })).json.actions).toEqual([])
+    expect((await get({ client })).json.actions).toEqual([])
+    expect((await get({ client, token: null })).status).toBe(401)
+    expect((await get({ client, board: false })).status).toBe(401)
+    const result = { id: 'job-0001-xxxxxxxx', type: 'whoami', account: A, user: U, fp: 'abcdef01' }
+    const other = await h.call('POST', 'shared/actions/result?profile=other', { client, body: result })
+    expect(other.status).toBe(404)
+    expect((await h.call('POST', 'shared/actions/result?profile=work', { client, body: result })).json.ok).toBe(true)
+    expect(await done).toEqual({ user: U, fp: 'abcdef01' })
+    expect((await h.call('POST', 'shared/actions/result?profile=work', { client, body: result })).status).toBe(404)
+  })
+
+  test('with nothing to ask, the list is empty; no client line, no profile is bad', async () => {
+    const h = harness()
+    expect((await h.call('GET', 'shared/actions?profile=work', { client })).json.actions).toEqual([])
+    expect((await h.call('GET', 'shared/actions?profile=work', {})).status).toBe(400)
   })
 })
