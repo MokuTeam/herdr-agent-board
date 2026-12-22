@@ -465,6 +465,15 @@ describe('returns after not_written (review of #1377)', () => {
     assert.ok(b.ok)
     assert.equal(nsReleased(b.lease), true)
   })
+  test('a restart of A counts gen from 1 again: the take before still counts with its higher gen', () => {
+    const g = grant()
+    const two = nsIssue(g, lease(g, B, T1, 7), B, T2, 1, 3600, NOW)
+    const a = nsApplyReturn(two, B, ret({ take_id: T2, gen: 1, erased: 'not_written' }), NOW)
+    assert.ok(a.ok)
+    const b = nsApplyReturn(a.lease, B, ret({ take_ids: [T1], gen: 7, erased: 'yes' }), NOW)
+    assert.ok(b.ok)
+    assert.equal(nsReleased(b.lease), true)
+  })
   test('while the take in force is open, the one before stays stale', () => {
     const g = grant()
     const two = nsIssue(g, lease(g), B, T2, 2, 3600, NOW)
