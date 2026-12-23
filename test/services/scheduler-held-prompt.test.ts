@@ -229,11 +229,15 @@ test('a Codex that asks whether to update holds its messages: the sender is told
     'api snapshot': { result: { snapshot: { panes: [codex, sender], tabs: [], workspaces: [] } } },
     'agent get p1': { result: { agent: codex } },
     'agent get p2': { result: { agent: sender } },
+    'pane get p1': { result: { pane: codex } },
+    'pane process-info --pane p1': {
+      result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex'] }] } },
+    },
     'agent read p1': { text: shown },
     'agent read p2': { text: screen() },
     'agent prompt': { result: {} },
   })
-  put(box, message('d4d4d4', { key: 'pane-p1' }))
+  put(box, message('d4d4d4', { key: 'pane-p1', pane: 'p1', codexRun: '11@term_1' }))
   await scheduler(box, 300)
   await until(() => prompts(box, 'p2').length === 1)
   expect(prompts(box, 'p2')[0]).toContain('Your 1 message to p1 waits: its Codex has been asking')
@@ -242,4 +246,80 @@ test('a Codex that asks whether to update holds its messages: the sender is told
   await Bun.sleep(800)
   expect(prompts(box, 'p2')).toHaveLength(1)
   expect(typedInto(box, 'p1')).toEqual([])
+})
+
+const NAMED = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5c'
+/** A Codex in pane p1, idle at its empty input box, as process 11 of terminal term_1; the sender s2 in pane p2. */
+function freshCodex(box: Sandbox, session?: string): void {
+  const codex = {
+    pane_id: 'p1',
+    terminal_id: 'term_1',
+    agent: 'codex',
+    agent_status: 'idle',
+    cwd: box.dir,
+    ...(session && { agent_session: { value: session } }),
+  }
+  const sender = { pane_id: 'p2', agent: 'claude', agent_session: { value: 's2' }, agent_status: 'idle', cwd: box.dir }
+  box.state({
+    'api snapshot': { result: { snapshot: { panes: [codex, sender], tabs: [], workspaces: [] } } },
+    'agent get p1': { result: { agent: codex } },
+    'agent get p2': { result: { agent: sender } },
+    'pane get p1': { result: { pane: codex } },
+    'pane process-info --pane p1': {
+      result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex'] }] } },
+    },
+    'agent read p1': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol low · /work/Acme · Helper' },
+    'agent read p2': { text: screen() },
+    'agent prompt': { result: {} },
+  })
+}
+const logged = (box: Sandbox): Record<string, unknown>[] =>
+  existsSync(join(dirOf(box), 'log.jsonl'))
+    ? readFileSync(join(dirOf(box), 'log.jsonl'), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(l => JSON.parse(l))
+    : []
+
+for (const [name, codexRun, session] of [
+  ['another terminal took its pane', '11@term_0', undefined],
+  ['another one was started in the same shell', '7@term_1', undefined],
+  ['another one there has a session already', '7@term_1', NAMED],
+] as const) {
+  test(`a message for a Codex that is gone is not typed into the one in its pane: ${name} (#1342)`, async () => {
+    const box = await sandbox()
+    freshCodex(box, session)
+    put(box, message('e5e5e5', { key: 'pane-p1', name: 'Первый 100%', pane: 'p1', cwd: box.dir, codexRun }))
+    await scheduler(box)
+    await until(() => prompts(box, 'p2').length === 1)
+    expect(prompts(box, 'p2')[0]).toContain('Your message to Первый 100% was not delivered')
+    expect(prompts(box, 'p2')[0]).toContain('message e5e5e5')
+    expect(read(box, 'e5e5e5')).toBeNull()
+    expect(logged(box).find(l => l.id === 'e5e5e5')).toMatchObject({ result: 'missed', why: 'gone' })
+    await Bun.sleep(600)
+    expect(prompts(box, 'p2')).toHaveLength(1)
+    expect(typedInto(box, 'p1')).toEqual([])
+  })
+}
+
+test('a message that does not say which Codex it is for waits, and is not typed into one with no session (#1342)', async () => {
+  const box = await sandbox()
+  freshCodex(box)
+  put(box, message('f6f6f6', { key: 'pane-p1', pane: 'p1', cwd: box.dir }))
+  await scheduler(box)
+  await until(() => !!read(box, 'f6f6f6')?.why)
+  await Bun.sleep(600)
+  expect(read(box, 'f6f6f6')?.why).toContain('journal')
+  expect(typedInto(box, 'p1')).toEqual([])
+})
+
+test('a message for a Codex named by its first prompt since goes to its session (#1342)', async () => {
+  const box = await sandbox()
+  freshCodex(box, NAMED)
+  put(box, message('a7a7a7', { key: 'pane-p1', name: 'p1', pane: 'p1', cwd: box.dir, codexRun: '7,11@term_1' }))
+  await scheduler(box)
+  await until(() => read(box, 'a7a7a7')?.key === NAMED)
+  expect(read(box, 'a7a7a7')).not.toHaveProperty('codexRun')
+  expect(read(box, 'a7a7a7')).not.toHaveProperty('movedFrom')
+  expect(prompts(box, 'p2')).toEqual([])
 })

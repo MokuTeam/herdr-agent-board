@@ -422,6 +422,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.thread.closed': 'Closed without an answer',
     'err.send': 'Could not send to {name}: {why}',
     'err.codexDeliveryUnavailable': 'Waiting for the Codex conversation journal',
+    'err.codexWhich':
+      'This Codex has had no prompt yet, and the board cannot tell which one the message is for. Type its first prompt in its terminal, or send the message again',
     'err.codexDeliveryUnknown': 'Codex delivery could not be confirmed. Check the conversation before resending.',
     'err.gone': 'The session is no longer on the board',
     'err.unavailable': 'Session unavailable',
@@ -814,6 +816,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Your {n} message to {name} waits: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours goes in by itself',
       'Your {n} messages to {name} wait: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours go in by themselves',
     ],
+    'sched.codexGone.told':
+      'Your message to {name} was not delivered: the board no longer finds the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
@@ -1280,6 +1284,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.thread.closed': 'Закрыт без ответа',
     'err.send': 'Не отправил в {name}: {why}',
     'err.codexDeliveryUnavailable': 'Ждём журнал диалога Codex',
+    'err.codexWhich':
+      'У этого Codex ещё не было ни одного запроса, и доска не может понять, какому Codex сообщение. Напиши ему первый запрос в терминале или отправь сообщение ещё раз',
     'err.codexDeliveryUnknown': 'Не удалось подтвердить доставку в Codex. Проверь диалог перед повторной отправкой.',
     'err.gone': 'Сессии больше нет на доске',
     'err.unavailable': 'Сессия недоступна',
@@ -1669,6 +1675,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Твои {n} сообщения для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
       'Твои {n} сообщений для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
     ],
+    'sched.codexGone.told':
+      'Твоё сообщение для {name} не доставлено: доска больше не находит Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',

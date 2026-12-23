@@ -233,7 +233,7 @@ const startupDialogCache = new Map<
     blank?: number
     /** The same: how many in a row showed the composer. */
     composer?: number
-    /** The same: it is not read again. */
+    /** The same: it is not read again, unless herdr calls it blocked. */
     over?: boolean
   }
 >()
@@ -285,11 +285,13 @@ export function probeWakingDialogBg(
   let current = ''
   let blank = 0
   let composer = 0
+  let past = false
   if (hit && hit.terminal === terminal && hit.session === session) {
     current = hit.title ?? ''
     blank = hit.blank ?? 0
     composer = hit.composer ?? 0
-    if (hit.over || now - hit.at < startupDialogCacheMs()) return current
+    past = hit.over === true
+    if (now - hit.at < startupDialogCacheMs()) return current
   } else if (hit) {
     startupDialogCache.delete(pane)
   }
@@ -311,10 +313,12 @@ export function probeWakingDialogBg(
       if (!cur || cur !== token) return
       if (resumed) {
         // Keyed: a draft like "1. fix the parser" is no dialog.
-        const title = startupDialogTitle(screen, 'codex', codexKeyedDialog(screen))
+        const shown = startupDialogTitle(screen, 'codex', codexKeyedDialog(screen))
+        // Past its start only the update question is one: an approval is the transcript's to tell (#1342).
+        const title = past && shown !== CODEX_UPDATE_DIALOG ? null : shown
         blank = title ? 0 : blank + 1
         composer = codexComposerUp(screen) ? composer + 1 : 0
-        const over = composer >= COMPOSER_LOOKS || blank >= MAX_BLANK_LOOKS
+        const over = past || composer >= COMPOSER_LOOKS || blank >= MAX_BLANK_LOOKS
         const at = Date.now()
         startupDialogCache.set(pane, { terminal, session, at, title, resume: null, blank, composer, over })
         return
@@ -333,8 +337,9 @@ export function probeWakingDialogBg(
  * The startup dialog in a Codex pane resumed by its id (#1370), '' for none. Its session is known from
  * its command line while the dialog is still up, and stays known that way for the pane's whole life, so
  * its screen is read in the background only until the composer is up: for an ordinary one that is two
- * reads. None while it works, which answers a dialog too. `look`: whether to read at all, or only say
- * what an earlier read found.
+ * reads. None while it works, which answers a dialog too. After that it is read only while herdr calls it
+ * blocked, for the update question (#1342). `look`: whether to read at all, or only say what an earlier
+ * read found.
  */
 export function resumedCodexDialog(
   pane: string,
@@ -346,7 +351,12 @@ export function resumedCodexDialog(
   read?: (pane: string) => Promise<string>,
 ): string {
   const hit = startupDialogCache.get(pane)
-  const title = hit?.terminal === terminal && hit.session === session ? (hit.title ?? '') : ''
+  const own = hit?.terminal === terminal && hit.session === session ? hit : undefined
+  const title = own?.title ?? ''
+  if (own?.over && status !== 'blocked') {
+    own.title = null
+    return ''
+  }
   if (status === 'working') {
     if (title) startupDialogCache.delete(pane)
     return ''
@@ -563,6 +573,7 @@ type Base = Pick<
   | 'status'
   | 'sleeping'
   | 'unnamed'
+  | 'codexRun'
   | 'focused'
   | 'activity'
   | 'alive'
@@ -1077,6 +1088,7 @@ export async function collect(
         status,
         sleeping: false,
         ...(waking && { unnamed: true as const }),
+        ...(!session && p.codex_run && { codexRun: p.codex_run }),
         focused: p.pane_id === snap.focused_pane_id,
         activity: numberOf(reg?.statusUpdatedAt) ?? 0,
         // Its Claude process: whether it runs, since when, and the pipe other sessions write to.

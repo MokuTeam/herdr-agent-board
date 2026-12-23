@@ -16,6 +16,7 @@
 //   computer, which one (`fromDevice`). The receiver is told to answer with `board send`
 //   (core/schedule-rules.ts promptOf), which works on every computer of the board.
 import { type BgTaskSummary, bgTaskActive, isBgTaskStuck } from './bg-task.ts'
+import { CODEX_AGENT } from './codex.ts'
 import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
 import { cleanName, cleanText, MAX_TEXT } from './schedule-rules.ts'
@@ -44,6 +45,8 @@ export interface Target {
   bgTasks?: BgTaskSummary
   /** The ids its card had before it followed its session to a new one (#1118, the item's `chain`). */
   earlier?: string[]
+  /** A Codex with no session id yet: which one it is (the item's `codexRun`, #1342). */
+  codexRun?: string
 }
 
 /** Who sends: the session's key (a node's session's carries the device's prefix) and its name on the board. */
@@ -167,6 +170,7 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
       movedAt: typeof i.movedAt === 'number' && Number.isFinite(i.movedAt) ? i.movedAt : null,
       ...(bgTaskActive(i.bgTasks as BgTaskSummary | undefined) && { bgTasks: i.bgTasks as BgTaskSummary }),
       ...(earlier.some(Boolean) && { earlier: earlier.filter(Boolean) }),
+      ...(str(i.codexRun) && { codexRun: str(i.codexRun) }),
     })
   }
   const hasBoardNode = all.some(t => t.device === LEGACY_MASTER)
@@ -433,6 +437,7 @@ export function messageEntry(target: Target, text: string, from: Sender, now: nu
     // This computer's session: its pane and folder find it again after /clear (core/schedule-rules.ts targetOf).
     ...(target.device === null && target.pane && { pane: target.pane }),
     ...(target.device === null && target.cwd && { cwd: target.cwd }),
+    ...(target.codexRun && { codexRun: target.codexRun }),
     text,
     at: now,
     next: now,
@@ -517,8 +522,12 @@ export function checkSendFilesMessage(message: unknown): string | null {
 export const sendTooBig = (bytes: number): string =>
   `files total ${Math.ceil(bytes / 1048576)} MB; ${MAX_UPLOAD >> 20} MB at most per send (use git or a shared place)`
 
-export function sendBlocked(target: Pick<Target, 'status' | 'name'>): string | null {
-  return target.status === 'no-pane' ? `${target.name}: ${t('projectMaster.offline')}` : null
+export function sendBlocked(target: Pick<Target, 'status' | 'name' | 'agent' | 'session' | 'codexRun'>): string | null {
+  if (target.status === 'no-pane') return `${target.name}: ${t('projectMaster.offline')}`
+  // Its key is its pane's alone: a message could reach another Codex started there later (#1342).
+  if (target.agent === CODEX_AGENT && !target.session && !target.codexRun)
+    return `${target.name}: ${t('err.codexWhich')}`
+  return null
 }
 
 /** `board send`'s entry and the line it prints, or why it sends nothing. */

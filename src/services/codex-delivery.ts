@@ -2,7 +2,7 @@
 import { type FileHandle, open, readFile, stat } from 'node:fs/promises'
 import { knobMs, pause } from '../adapters/pacing.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
-import { CODEX_AGENT, codexUserEcho } from '../core/codex.ts'
+import { CODEX_AGENT, codexUserEcho, sameCodexRun } from '../core/codex.ts'
 import { t } from '../core/lang.ts'
 import type { Item } from '../core/types.ts'
 import type { ActionResult } from './actions.ts'
@@ -42,6 +42,7 @@ async function firstPromptIn(path: string | null, text: string): Promise<boolean
 /**
  * Type a message into Codex and see it in the conversation's rollout. An item with no session is a Codex
  * that has had no prompt yet (#1342): it has no rollout before this one, and herdr names its session after it.
+ * `codexRun` says which Codex that is; another one in the pane by now gets nothing.
  */
 export async function submitCodexReminder(
   deps: Deps,
@@ -50,6 +51,7 @@ export async function submitCodexReminder(
   text: string,
   free: boolean,
   permit?: () => boolean,
+  codexRun = '',
 ): Promise<ActionResult> {
   const session = item.session ?? null
   const path = deps.codex.transcriptPath(session)
@@ -63,6 +65,9 @@ export async function submitCodexReminder(
     const target = await identity()
     if (!target?.terminal_id || target.agent !== CODEX_AGENT || (target.agent_session?.value ?? null) !== session)
       return { ok: false, error: t('err.sessionChanged', { name: item.name }) }
+    if (!session && !target.codex_run) return { ok: false, error: t('err.codexDeliveryUnavailable') }
+    if (!session && !sameCodexRun(codexRun, target.codex_run ?? ''))
+      return { ok: false, replaced: true, error: t('err.sessionChanged', { name: item.name }) }
     if (target.agent_status === 'blocked')
       return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }) }
     const status = target.agent_status

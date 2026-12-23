@@ -53,7 +53,7 @@
 import { type FSWatcher, mkdirSync, watch } from 'node:fs'
 import { beginReport, deferReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
 import { readCard } from '../adapters/cards.ts'
-import { type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
+import { codexRunIn, type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
@@ -69,7 +69,7 @@ import {
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
-import { CODEX_AGENT, isCodexItem } from '../core/codex.ts'
+import { CODEX_AGENT, isCodexItem, sameCodexRun } from '../core/codex.ts'
 import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
@@ -190,6 +190,8 @@ export type RemoteSent =
       /** Typed into its input box there, its Enter not confirmed (#1327); it is not typed again. */
       unsent?: true
       beforeSend?: true
+      /** Another Codex is in the pane there of the one it was for (`codexRun`, #1342). */
+      replaced?: true
       /** Being moved to the other agent there (#1117); busy too, so it waits as for a session at work. */
       moving?: boolean
     }
@@ -213,6 +215,7 @@ export interface RemoteDelivery {
       verifyDelivery?: boolean
       continuationBudgetMs?: number
       continuationAgent?: ContinuationAgent
+      codexRun?: string
     },
   ): Promise<RemoteSent>
 }
@@ -705,6 +708,12 @@ export function startScheduler({
       logRun(record(entry, Date.now(), receipt.state))
       return
     }
+    // Queued for one Codex (#1342): whatever its pane holds now, it goes into that one or nowhere.
+    if (entry.codexRun && entry.pane) {
+      const live = await codexRunIn(entry.pane)
+      if (live && !sameCodexRun(entry.codexRun, live)) return lost(entry, now)
+      if (!live && item) return wait(entry, now, t('err.codexDeliveryUnavailable'), false)
+    }
     // On time (the default) goes into a working session too, queued into its turn as the user's
     // own mid-turn messages are; `idle` entries wait until it is free. A dialog always waits:
     // typing would answer it.
@@ -720,6 +729,12 @@ export function startScheduler({
       // prompt the one it was set for.
       batch = batch.map(e => {
         if (e.key === item.key) return e
+        // The same Codex, named by its first prompt since: from here on its session id says which it is.
+        if (e.codexRun) {
+          const { codexRun: _r, ...rest } = { ...e, key: item.key, name: item.name }
+          updateEntry(e.id, ({ codexRun: _c, ...s }) => ({ ...s, key: item.key, name: item.name }))
+          return rest
+        }
         const movedFrom = e.movedFrom ?? { key: e.key, name: e.name ?? '' }
         updateEntry(e.id, s => ({ ...s, key: item.key, name: item.name, movedFrom: s.movedFrom ?? movedFrom }))
         return { ...e, key: item.key, name: item.name, movedFrom }
@@ -777,6 +792,7 @@ export function startScheduler({
             free: !!entry.idle,
             draft: true,
             verifyDelivery,
+            codexRun: entry.codexRun,
             ...(continuation && {
               permitCodexDelivery: () =>
                 (permitted =
@@ -817,6 +833,7 @@ export function startScheduler({
         return
       }
       if (r.deliveryUnknown) return
+      if (r.replaced) return lost(entry, now)
       why = whyNot(r)
       if (why === 'draft') draftId = r.draftId
     }
@@ -889,10 +906,7 @@ export function startScheduler({
           name: item.name,
           min: Math.max(1, Math.round((now - since) / 60_000)),
         })
-        addEntry(
-          { key: from.key, name: from.name, text, at: now, next: now, idle: true, noWake: true, by: 'agent' },
-          { overCap: true },
-        )
+        tell(from, text, now)
         const behindWhat = why === 'dialog' ? "Codex's update question" : 'unsent text'
         log(
           `schedule: ${from.name || from.key} told: ${ids.length} message(s) wait behind ${behindWhat} in ${item.name}`,
@@ -971,6 +985,10 @@ export function startScheduler({
       return false
     }
     if (!claim(entry.id, now)) return false
+    if (entry.codexRun && remoteItem?.codexRun && !sameCodexRun(entry.codexRun, remoteItem.codexRun)) {
+      lost(entry, now)
+      return true
+    }
     if (codex && !holdCodexDelivery(entry, now)) return false
     const r = await via.send(entry.key, promptOf(entry, Date.now()), {
       requestId: `${entry.id}-${entry.next}`,
@@ -978,6 +996,7 @@ export function startScheduler({
       noWake: entry.noWake === true,
       ...(entry.kind === 'telegram' && { draft: true }),
       verifyDelivery: true,
+      ...(entry.codexRun && { codexRun: entry.codexRun }),
     })
     if (r.ok) {
       sent(entry)
@@ -991,6 +1010,10 @@ export function startScheduler({
     if (r.deliveryUnknown) {
       holdCodexDelivery(entry, now)
       return false
+    }
+    if (r.replaced) {
+      lost(entry, now)
+      return true
     }
     if (r.offline) {
       holdNode(entry, now)
@@ -1286,6 +1309,7 @@ export function startScheduler({
       ...record(entry, now, entry.cron && drop ? 'dropped' : 'missed', why),
       ...(entry.cron && drop && { n: goneRuns }),
     })
+    if (drop && gone && entry.codexRun) tellLost(entry, now)
     if (drop && Array.isArray(entry.ownerPosts) && entry.ownerPosts.length && threadsConfig(cfg.threads)) {
       if (recordOwnerPostFailure(entry, why, now, log)) onChange()
     }
@@ -1343,13 +1367,39 @@ export function startScheduler({
    * End a remote entry immediately as missed (revoked or forgotten device, or session gone from
    * the node's payload after it returns, #695).
    */
-  function endRemote(entry: ScheduleEntry, now: number, why: string): void {
-    if (removeEntry(entry.id, 'missed')) {
+  function endRemote(entry: ScheduleEntry, now: number, why: string): boolean {
+    const ended = !!removeEntry(entry.id, 'missed')
+    if (ended) {
       logRun(record(entry, now, 'missed', why))
       if (Array.isArray(entry.ownerPosts) && entry.ownerPosts.length && threadsConfig(cfg.threads)) {
         if (recordOwnerPostFailure(entry, why, now, log)) onChange()
       }
     }
+    return ended
+  }
+
+  /** The Codex a message was queued for is gone, and another one has its pane (#1342): missed at once, its sender told. */
+  function lost(entry: ScheduleEntry, now: number): void {
+    if (endRemote(entry, now, 'gone')) tellLost(entry, now)
+  }
+
+  function tellLost({ from, name, key, by, text }: ScheduleEntry, now: number): void {
+    if (!from || from.key === key || by === 'user') return
+    try {
+      const start = text.length > 200 ? `${text.slice(0, 200)}…` : text
+      tell(from, t('sched.codexGone.told', { name: name || key, text: start }), now)
+      log(`schedule: ${from.name || from.key} told: the Codex its message was for (${name || key}) is gone`)
+    } catch (err) {
+      log(`schedule: telling ${from.name || from.key}: ${messageOf(err)}`)
+    }
+  }
+
+  /** A line for whoever sent an entry, once it is free; a sleeping one is not woken for it. */
+  function tell(from: SessionRef, text: string, now: number): void {
+    addEntry(
+      { key: from.key, name: from.name, text, at: now, next: now, idle: true, noWake: true, by: 'agent' },
+      { overCap: true },
+    )
   }
 
   /**

@@ -385,13 +385,23 @@ describe('startScheduler', () => {
         box.state({
           'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
           'pane get': { result: { pane } },
+          'pane process-info': {
+            result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex'] }] } },
+          },
           'agent get': { result: { agent: pane } },
           'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol low · /work/Acme · Helper' },
           'agent prompt': { result: {} },
         })
       }
       state()
-      put(box, { id: 'c0de02', key: 'pane-p1', text: 'Verify 100% (доставка)', next: Date.now() - 1000 })
+      put(box, {
+        id: 'c0de02',
+        key: 'pane-p1',
+        pane: 'p1',
+        codexRun: '11@term_1',
+        text: 'Verify 100% (доставка)',
+        next: Date.now() - 1000,
+      })
       box.run(
         'scheduler',
         { scheduleTickSec: 0.15, wakeUrl: null },

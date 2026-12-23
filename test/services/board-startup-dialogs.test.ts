@@ -304,6 +304,27 @@ test('#1370: a composer an earlier Codex left on the screen does not hide the di
   expect(p.reads).toBe(8)
 })
 
+test('#1342: past its start a resumed Codex is read only while herdr calls it blocked, and only its update question is named', async () => {
+  const UPDATE = 'Codex update question (Esc skips it)'
+  let screen = codexComposer()
+  const p = resumedPane('w4:pLATE', () => screen)
+  for (let n = 0; n < 4; n++) expect(await p.look()).toBe('')
+  expect(p.reads).toBe(2)
+  screen = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+  expect(await p.look()).toBe('')
+  expect(p.reads).toBe(2)
+  expect(await p.look('blocked')).toBe(UPDATE)
+  expect(await p.look('blocked')).toBe(UPDATE)
+  // Skipped: gone at once, with no read, and not back with the next approval.
+  screen = CODEX_TRUST_SCREEN
+  expect(await p.look()).toBe('')
+  expect(p.reads).toBe(4)
+  expect(await p.look('blocked')).toBe('')
+  screen = codexComposer()
+  for (const status of ['blocked', 'idle', 'working', 'idle'] as const) expect(await p.look(status)).toBe('')
+  expect(p.reads).toBe(6)
+})
+
 test('#1370: a turn answers the dialog at once, with no read', async () => {
   let screen = CODEX_TRUST_SCREEN
   const p = resumedPane('w4:pTURN', () => screen)

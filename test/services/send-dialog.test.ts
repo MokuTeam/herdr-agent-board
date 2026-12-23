@@ -475,11 +475,14 @@ const freshCodex = (text: string, agent_status = 'idle') => {
   return {
     'agent get': { result: { agent: pane } },
     'pane get': { result: { pane } },
+    'pane process-info': {
+      result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex'] }] } },
+    },
     'agent read': { text },
     'agent prompt': { result: {} },
   }
 }
-const SCHEDULED = { draft: true, verifyDelivery: true }
+const SCHEDULED = { draft: true, verifyDelivery: true, codexRun: '11@term1' }
 
 for (const [name, text, status, refusal] of [
   ['its update question', screen('codex-update'), 'idle', { busy: true, dialog: true }],
@@ -494,6 +497,21 @@ for (const [name, text, status, refusal] of [
     box.state(freshCodex(text, status))
     const out = await box.run('send', { item: freshItem, cfg: { language: 'en' }, text: 'hello', opts: SCHEDULED })
       .exited
+    expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, ...refusal })
+    expect(typed(box)).toEqual([])
+  })
+}
+
+for (const [name, codexRun, refusal] of [
+  ['of the same terminal, started again', '21@term1', { replaced: true }],
+  ['of another terminal', '11@term0', { replaced: true }],
+  ['it does not name', undefined, { error: 'Waiting for the Codex conversation journal' }],
+] as const) {
+  test(`a scheduled message never goes into a Codex with no session id ${name} (#1342)`, async () => {
+    const box = await sandbox()
+    box.state(freshCodex(codexComposer()))
+    const opts = { ...SCHEDULED, codexRun }
+    const out = await box.run('send', { item: freshItem, cfg: { language: 'en' }, text: 'hello', opts }).exited
     expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, ...refusal })
     expect(typed(box)).toEqual([])
   })
