@@ -7,9 +7,12 @@
 import {
   ackBytes,
   authBytes,
+  type BoxClaim,
+  boxBytes,
   type Envelope,
   type ErrorCode,
   type Frame,
+  type HubFiles,
   type KeyPair,
   type Message,
   openEnvelope,
@@ -18,6 +21,7 @@ import {
   sign,
   TEAM_PROTOCOL,
 } from '../../src/core/team.ts'
+import type { BoxKeyPair } from '../../src/core/team-box.ts'
 import { backoffMs } from '../../src/core/tunnel.ts'
 
 export interface Clock {
@@ -63,8 +67,12 @@ export interface LinkOptions {
   random?: () => number
   socket?: (url: string) => WsLike
   log: (line: string) => void
-  /** Each welcome: the bridge's roster name. */
-  onWelcome: (name: string) => void
+  /** The bridge's box key (#389); its signed public half goes in `hello`. None: no files. */
+  box?: BoxKeyPair
+  /** Each welcome: the bridge's roster name, and what the hub takes in files. */
+  onWelcome: (name: string, files: HubFiles | null) => void
+  /** A blob frame (#389). */
+  onBlob?: (f: Frame) => void
   onRoster: (peers: RosterPeer[]) => void
   onPresence: (f: Extract<Frame, { t: 'presence' }>) => void
   /** A message whose signature and shape passed; resolves once it is kept, and the link acks it then. */
@@ -82,6 +90,8 @@ export interface HubLink {
   stop(): void
   /** Sends a message now when online; false otherwise (it goes after the next welcome). */
   send(env: Envelope): boolean
+  /** Sends one blob frame (#389); false when offline. */
+  sendBlob(f: Frame): boolean
   state(): LinkState
 }
 
@@ -92,6 +102,7 @@ export function createHubLink(o: LinkOptions): HubLink {
   let ws: WsLike | null = null
   let gen = 0
   let authed = false
+  let claim: BoxClaim | null = null
   let attempt = 0
   let lastRx = 0
   let state: LinkState = 'off'
@@ -148,10 +159,15 @@ export function createHubLink(o: LinkOptions): HubLink {
       return
     }
     ws = w
-    w.onopen = () => {
+    w.onopen = async () => {
+      if (o.box && !claim) {
+        const bytes = boxBytes({ box: o.box.pub, peer: o.key.pub })
+        claim = { key: o.box.pub, sig: await sign(o.key.pkcs8, bytes) }
+      }
       if (mine !== gen) return
       lastRx = clock.now()
-      frame({ t: 'hello', v: TEAM_PROTOCOL, peer: o.key.pub, client: `assistant-bridge/${o.version}`, caps: o.caps })
+      const client = `assistant-bridge/${o.version}`
+      frame({ t: 'hello', v: TEAM_PROTOCOL, peer: o.key.pub, client, caps: o.caps, ...(claim ? { box: claim } : {}) })
     }
     w.onmessage = e => {
       if (mine !== gen || typeof e.data !== 'string') return
@@ -201,7 +217,7 @@ export function createHubLink(o: LinkOptions): HubLink {
           frame({ t: 'ping' })
         }, PING_MS)
         setState('online')
-        o.onWelcome(f.name)
+        o.onWelcome(f.name, f.files ?? null)
         for (const env of o.unsettled()) frame({ t: 'send', env })
         return
       case 'roster':
@@ -236,6 +252,7 @@ export function createHubLink(o: LinkOptions): HubLink {
         frame({ t: 'pong' })
         return
       default:
+        if (authed && f.t.startsWith('blob_')) o.onBlob?.(f)
         return
     }
   }
@@ -255,6 +272,11 @@ export function createHubLink(o: LinkOptions): HubLink {
     send: env => {
       if (!authed || !ws) return false
       frame({ t: 'send', env })
+      return true
+    },
+    sendBlob: f => {
+      if (!authed || !ws) return false
+      frame(f)
       return true
     },
     state: () => state,

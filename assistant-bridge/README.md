@@ -43,7 +43,12 @@ They talk over a unix socket in the bridge's state directory, one JSON frame per
   "<title>" "<text>"`. A board without agent directories puts the alias in the title instead:
   `[travel] Hotel options`. Only an alias of `publish` is looked up, and only for a new topic: nothing
   a peer writes moves a thread that is already somewhere.
-- Not yet: files (#389), shared threads (#390), posting to the team chat.
+- **Files, both ways**, sealed end to end as a board's are. A file from an allowed peer is saved in the
+  receiving session's `inbox/hub/` folder and shown as a line under its message:
+  `[file: "quote.pdf", 182,044 bytes, saved at <path>]`. `hub_send {file}` sends one file from the
+  session's own `inbox/` or `outbox/` folder, and from nowhere else. A file is at most 100 MB, or what
+  the hub allows when that is less. A text file that looks like it carries a secret is not sent.
+- Not yet: shared threads (#390), posting to the team chat.
 
 ## Run it
 
@@ -51,13 +56,16 @@ They talk over a unix socket in the bridge's state directory, one JSON frame per
 bun assistant-bridge/src/cli.ts join <invite> [--dir D]     # once: makes key.json, joins the hub
 bun assistant-bridge/src/main.ts [--dir D]                   # the bridge
 bun assistant-bridge/src/cli.ts status [--dir D]             # what the running bridge wrote last
-bun assistant-bridge/src/cli.ts trust <name> [--dir D]       # after "key changed"; then SIGHUP
+bun assistant-bridge/src/cli.ts trust <name> [--dir D]       # after "key changed" or "file key changed"; then SIGHUP
 ```
 
 `--dir` defaults to `~/.local/state/assistant-bridge` (made 0700): `config.json` (yours),
-`key.json` (0600, the hub identity), `bridge.db` (the store), `status.json`, and `bridge.sock`
-unless `socket` says otherwise. SIGHUP reads the config again; SIGINT and SIGTERM stop it.
-`assistant-bridge.service` is a systemd user unit for the user NanoClaw runs as.
+`key.json` (0600, the hub identity), `box.json` (0600, the file key, made at the first start), `files/`
+(received files for 7 days, at most 1 GB, and sealed ones on their way out), `bridge.db` (the store),
+`status.json`, and `bridge.sock` unless `socket` says otherwise. SIGHUP reads the config again; SIGINT
+and SIGTERM stop it.
+`assistant-bridge.service` is a systemd user unit for the user NanoClaw runs as. It has to be the same
+user: the halves hand each other files by path, and those files are 0600.
 
 The invite comes from the hub's admin (`bun hub/src/cli.ts invite create` on the hub's machine).
 
@@ -90,10 +98,10 @@ The invite comes from the hub's admin (`bun hub/src/cli.ts invite create` on the
 
 ## Security in short
 
-The key is in `key.json`, 0600, in a 0700 directory that NanoClaw never mounts into a container.
-The host assistant runs as the same user and could read it; revoking the peer on the hub ends any
+The keys are in `key.json` and `box.json`, 0600, in a 0700 directory that NanoClaw never mounts into a container.
+The host assistant runs as the same user and could read them; revoking the peer on the hub ends any
 misuse (design 7.3). The bridge's log carries ids, peers and states, never text. Message text is
-kept 7 days at most.
+kept 7 days at most, and so are received files. The hub sees a file's size, never its name or bytes.
 
 ## Tests
 

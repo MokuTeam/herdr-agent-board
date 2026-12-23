@@ -6,6 +6,7 @@
 import { GENERAL } from '../../src/core/team.ts'
 import { DEFAULT_LIMITS, safeName } from '../../src/core/team-agents.ts'
 import type { Role } from './config.ts'
+import type { MessageFile } from './store.ts'
 
 /** A pair thread has the bridge as its only recipient; team and channel copies reach everyone. */
 export type Scope = 'pair' | 'team' | 'channel'
@@ -181,18 +182,50 @@ export const capNotice = (max: number): string =>
 export const changedNotice = (name: string): string =>
   `hub: ${name}'s key changed on the hub; their messages are held until you trust it (assistant-bridge trust ${name})`
 
+export const boxChangedNotice = (name: string): string =>
+  `hub: the file key of ${name}'s board changed on the hub; no files go to it until you trust it (assistant-bridge trust ${name})`
+
 /** The one line a peer not on the allow list gets (design 8.1). */
 export const refusalText = (owner: string): string => `This assistant takes messages from ${owner}'s board only.`
+
+const FILE_WHY: Record<string, string> = {
+  key: 'it was not sealed for this bridge',
+  data: 'it arrived damaged',
+  hash: 'it arrived damaged',
+  big: 'it is too large',
+  timeout: 'the hub stopped answering',
+  disk: 'the bridge could not save or read it',
+  gone: 'it is no longer kept here',
+  full: 'the folder of received files is full',
+  no_blob: 'the hub no longer has it',
+  off: 'this bridge takes no files',
+}
+
+/** The words of a reason a file did not go through: ours, or the hub's code as is. */
+export const fileWhy = (why: string): string => FILE_WHY[why] ?? `the hub said ${why}`
+
+/** The line under a message that carried a file. The name is the sender's text: one quoted line, no quotes in it. */
+export function fileLine(f: MessageFile): string {
+  const name = oneLine(f.name ?? 'a file', 120).replaceAll('"', "'")
+  const size = f.size === undefined ? '' : `, ${f.size.toLocaleString('en-US')} bytes`
+  if (f.path) return `[file: "${name}"${size}, saved at ${f.path}]`
+  return `[file: "${name}"${size}${f.why ? `, not received: ${fileWhy(f.why)}` : ''}]`
+}
+
+/** A message's text with the line of its file under it. */
+export const withFile = (text: string, f: MessageFile | undefined | null): string =>
+  f ? `${text ? `${text}\n` : ''}${fileLine(f)}` : text
 
 export interface InboxItem {
   head: string
   text: string
+  file?: MessageFile | null
 }
 
 /** `hub_inbox`'s answer: newest last, each cut to INBOX_EACH, the whole to INBOX_ALL, unless full. */
 export function inboxText(items: InboxItem[], full: boolean): string {
   if (items.length === 0) return 'nothing waits in the hub inbox'
-  const parts = items.map(i => `${i.head}\n${full ? i.text : oneLineCut(i.text, INBOX_EACH)}`)
+  const parts = items.map(i => `${i.head}\n${withFile(full ? i.text : oneLineCut(i.text, INBOX_EACH), i.file)}`)
   if (full) return parts.join('\n\n')
   const out: string[] = []
   let size = 0

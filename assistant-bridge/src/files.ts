@@ -1,9 +1,11 @@
 // The bridge's files in its state directory (#384, design 3.2 and 7.1): config.json (the owner's),
-// key.json (the hub identity, mode 0600), bridge.db (the store), status.json (for `status`).
+// key.json (the hub identity, mode 0600), box.json (the key files are sealed to, #389, mode 0600),
+// bridge.db (the store), status.json (for `status`), files/ (what came and what is going out).
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { generateKey, isPeerId, type KeyPair } from '../../src/core/team.ts'
+import { type BoxKeyPair, generateBoxKey } from '../../src/core/team-box.ts'
 import { type ConfigResult, parseConfig } from './config.ts'
 
 export const DEFAULT_DIR = join(homedir(), '.local', 'state', 'assistant-bridge')
@@ -11,8 +13,10 @@ export const DEFAULT_DIR = join(homedir(), '.local', 'state', 'assistant-bridge'
 export const paths = (dir: string) => ({
   config: join(dir, 'config.json'),
   key: join(dir, 'key.json'),
+  box: join(dir, 'box.json'),
   db: join(dir, 'bridge.db'),
   status: join(dir, 'status.json'),
+  files: join(dir, 'files'),
 })
 
 /** The state directory, made 0700 when it is not there. */
@@ -43,7 +47,7 @@ export function readKey(dir: string): KeyPair | null {
 }
 
 /** Writes a file whole, mode 0600, through a temporary one so a crash leaves the old or the new. */
-export function writePrivate(file: string, text: string): void {
+export function writePrivate(file: string, text: string | Uint8Array): void {
   const tmp = `${file}.${process.pid}.tmp`
   writeFileSync(tmp, text, { mode: 0o600 })
   if (process.platform !== 'win32') chmodSync(tmp, 0o600)
@@ -81,4 +85,24 @@ export async function ensureKey(dir: string): Promise<{ key: KeyPair; fresh: boo
   const key = await generateKey()
   writePrivate(paths(dir).key, `${JSON.stringify(key)}\n`)
   return { key, fresh: true }
+}
+
+/**
+ * The X25519 key files are sealed to, made and saved the first time (#389). Its own file, not a
+ * field of key.json: a bridge from before files reads key.json as it always did. A box.json that
+ * does not read is an error and not a new key: the peers have the old one pinned.
+ */
+export async function ensureBoxKey(dir: string): Promise<BoxKeyPair> {
+  const file = paths(dir).box
+  if (existsSync(file)) {
+    let v: { pkcs8?: unknown; pub?: unknown } = {}
+    try {
+      v = JSON.parse(readFileSync(file, 'utf8')) as typeof v
+    } catch {}
+    if (typeof v?.pkcs8 !== 'string' || !isPeerId(v.pub)) throw new Error(`${file} does not read as a key`)
+    return { pkcs8: v.pkcs8, pub: v.pub }
+  }
+  const box = await generateBoxKey()
+  writePrivate(file, `${JSON.stringify(box)}\n`)
+  return box
 }

@@ -13,7 +13,10 @@ export const BRIDGE_PROTOCOL = 1
  * frames grow by names, never by the number above: a side that does not know a name leaves it alone,
  * so an old module works with a new bridge and the other way round.
  */
-export const BRIDGE_FEATURES = ['bind', 'threads']
+export const BRIDGE_FEATURES = ['bind', 'threads', 'files']
+
+/** The largest file either half hands the other; the hub's own limit may be lower. */
+export const MAX_FILE_BYTES = 100 * 1024 * 1024
 
 /** The longest line either side reads; a longer one is dropped and the connection closed. */
 export const MAX_LINE = 64 * 1024
@@ -33,7 +36,19 @@ export interface Topic {
   name?: string
 }
 
-/** `hub_send`'s arguments, as the agent gave them. */
+/**
+ * A file one half hands the other (#389): a path on the machine both run on, never bytes in a line.
+ * With a `deliver` or a `result`, `path` also stands in the text where the agent is told where the
+ * file is; the module copies the file into the session's folder and puts its own path there. A
+ * module older than this shows the bridge's path as it is.
+ */
+export interface HandedFile {
+  path: string
+  /** A plain file name: no separators, not a path. */
+  name: string
+}
+
+/** `hub_send`'s arguments, as the agent gave them; `file` is the module's private copy of what the agent named. */
 export interface SendArgs {
   /** A hub thread's ref: 8 or more characters of a topic's id, `team`, or `general:<peer name>`. */
   thread?: string
@@ -43,6 +58,7 @@ export interface SendArgs {
   text: string
   /** The ref of the message answered (8 or more characters of its id). */
   replyTo?: string
+  file?: HandedFile
 }
 
 /** `hub_inbox`'s arguments. */
@@ -81,10 +97,10 @@ export type ModuleFrame =
  */
 export type BridgeFrame =
   | { t: 'welcome'; v: number; features?: string[] }
-  | { t: 'deliver'; id: string; at: Location; trigger: 0 | 1; text: string }
+  | { t: 'deliver'; id: string; at: Location; trigger: 0 | 1; text: string; files?: HandedFile[] }
   | { t: 'schedule'; id: string; at: Location; when: string; text: string }
   | { t: 'notice'; id: string; at: Location; text: string }
-  | { t: 'result'; req: string; ok: boolean; text: string }
+  | { t: 'result'; req: string; ok: boolean; text: string; files?: HandedFile[] }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isStr = (v: unknown): v is string => typeof v === 'string'
@@ -108,6 +124,21 @@ function readJson(line: string): Record<string, unknown> | null {
   }
 }
 
+/** A handed file: an absolute path and a name that is only a name. */
+function readFile(v: unknown): HandedFile | null {
+  if (!isRecord(v) || !isStr(v.path) || !isStr(v.name)) return null
+  if (!v.path.startsWith('/') || v.path.length > 4096 || !printable(v.path)) return null
+  if (v.name === '' || v.name === '.' || v.name === '..' || v.name.length > 255) return null
+  return printable(v.name) && !/[/\\]/.test(v.name) ? { path: v.path, name: v.name } : null
+}
+
+/** The files of a frame as a field to spread; a broken entry is left out, its path stays in the text. */
+function readFiles(v: unknown): { files?: HandedFile[] } {
+  if (!Array.isArray(v)) return {}
+  const files = v.map(readFile).filter(f => f !== null)
+  return files.length > 0 ? { files } : {}
+}
+
 function readSendArgs(v: unknown): SendArgs | null {
   if (!isRecord(v) || !isStr(v.text)) return null
   const out: SendArgs = { text: v.text }
@@ -116,6 +147,11 @@ function readSendArgs(v: unknown): SendArgs | null {
     const x = v[k]
     if (!isStr(x)) return null
     out[k] = x
+  }
+  if (v.file !== undefined) {
+    const file = readFile(v.file)
+    if (!file) return null
+    out.file = file
   }
   return out
 }
@@ -191,7 +227,7 @@ export function parseBridgeFrame(line: string): BridgeFrame | null {
         : { t: 'welcome', v: v.v }
     case 'deliver':
       return isId(v.id) && isLocation(v.at) && (v.trigger === 0 || v.trigger === 1) && isStr(v.text)
-        ? { t: 'deliver', id: v.id, at: v.at, trigger: v.trigger, text: v.text }
+        ? { t: 'deliver', id: v.id, at: v.at, trigger: v.trigger, text: v.text, ...readFiles(v.files) }
         : null
     case 'schedule':
       return isId(v.id) && isLocation(v.at) && isStr(v.when) && !Number.isNaN(Date.parse(v.when)) && isStr(v.text)
@@ -201,7 +237,7 @@ export function parseBridgeFrame(line: string): BridgeFrame | null {
       return isId(v.id) && isLocation(v.at) && isStr(v.text) ? { t: 'notice', id: v.id, at: v.at, text: v.text } : null
     case 'result':
       return isId(v.req) && typeof v.ok === 'boolean' && isStr(v.text)
-        ? { t: 'result', req: v.req, ok: v.ok, text: v.text }
+        ? { t: 'result', req: v.req, ok: v.ok, text: v.text, ...readFiles(v.files) }
         : null
     default:
       return null

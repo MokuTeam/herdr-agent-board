@@ -49,7 +49,10 @@ if (cmd === 'join') {
   const pin = store.pins().find(p => p.name === arg)
   if (!pin) fail(`${arg} is not pinned; is it on the allow list?`)
   if (pin.status !== 'changed' || !pin.seen) {
-    console.log(`ok · ${arg} is trusted already`)
+    const box = store.box(pin.peer)?.status === 'changed'
+    // The bridge pins the file key it sees next.
+    if (box) store.unbox(pin.peer)
+    console.log(box ? `ok · the new file key of ${arg} is trusted` : `ok · ${arg} is trusted already`)
   } else {
     store.pin(arg, pin.seen, Date.now())
     console.log(

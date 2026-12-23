@@ -1,4 +1,4 @@
-// The assistant bridge (#384, phases 1 and 3, issues #386 and #388): one hub peer for a NanoClaw
+// The assistant bridge (#384, phases 1 to 4, issues #386 to #389): one hub peer for a NanoClaw
 // assistant. Hub messages go to the host assistant's inbox topic, or to the place a thread is bound
 // to; the ones addressed to the assistant wake it, the rest wait for a scheduled read. The assistant
 // writes back with hub_send from any topic: a new topic is bound to the topic it came from, so the
@@ -9,11 +9,15 @@
 // 4.2). A group speaks only in its own threads, opens new topics only with an owner, and its
 // hub_inbox shows only its own; the host assistant keeps reaching everything.
 import { randomUUID } from 'node:crypto'
+import { existsSync, rmSync } from 'node:fs'
 import {
   ackBytes,
+  type BoxClaim,
   DEFAULT_TTL_S,
   type Envelope,
+  type FileRef,
   GENERAL,
+  hasFiles,
   hasReplies,
   hasThreads,
   type KeyPair,
@@ -25,9 +29,11 @@ import {
   type ThreadRef,
   validTitle,
   verify,
+  verifyBox,
 } from '../../src/core/team.ts'
 import {
   DEFAULT_LIMITS,
+  fileScanText,
   inboundKey,
   legacyText,
   loopCount,
@@ -37,17 +43,24 @@ import {
   TEAM,
   threadKey,
 } from '../../src/core/team-agents.ts'
+import { type BoxKeyPair, usableBox, wrapSecret } from '../../src/core/team-box.ts'
 import { directoryBody, directoryMark, validAbout } from '../../src/core/team-directory.ts'
+import { checkMeta, fileContext, mimeOf, sealFile } from '../../src/core/team-file.ts'
 import { type DirectoryEntry, MAX_DIRECTORY, MAX_TITLE } from '../../src/core/team-wire.ts'
+import { safeName as diskName } from '../../src/core/upload-name.ts'
+import { createFileBox, readHanded, tooLarge } from './attachments.ts'
+import { type Blobs, createBlobs, type Fetched, type Upload } from './blobs.ts'
 import type { BridgeConfig, Role } from './config.ts'
 import { type Clock, createHubLink, type HubLink, type LinkState, realClock, type WsLike } from './hub-link.ts'
 import { listenModule, type ModuleSocket } from './module-socket.ts'
 import {
   batchRow,
   boundRow,
+  boxChangedNotice,
   capNotice,
   changedNotice,
   delivered,
+  fileWhy,
   type HeaderParts,
   header,
   inboxText,
@@ -61,19 +74,22 @@ import {
   type ThreadLine,
   threadsText,
   wakeOrBatch,
+  withFile,
 } from './policy.ts'
 import {
   type BindArgs,
   BRIDGE_FEATURES,
   BRIDGE_PROTOCOL,
   type BridgeFrame,
+  type HandedFile,
   type InboxArgs,
   type Location,
+  MAX_FILE_BYTES,
   type ModuleFrame,
   type SendArgs,
   type Topic,
 } from './protocol.ts'
-import { type Directory, INBOX, type Store, type StoredMessage, type Thread } from './store.ts'
+import { type Directory, INBOX, type MessageFile, type Store, type StoredMessage, type Thread } from './store.ts'
 
 /** What the bridge says it understands (design 4.7). */
 export const BRIDGE_CAPS = ['threads', 'replies', 'channels', 'assistant']
@@ -101,6 +117,9 @@ export interface BridgeOptions {
   socket?: (url: string) => WsLike
   random?: () => number
   onStatus?: (s: BridgeStatus) => void
+  /** The bridge's file key and its folder for files (#389); without both it takes no files. */
+  box?: BoxKeyPair
+  files?: string
 }
 
 export interface Bridge {
@@ -124,6 +143,25 @@ export function createBridge(o: BridgeOptions): Bridge {
   const sent = new Set<string>()
   let pumpTimer: unknown
   let pruneTimer: unknown
+  /** The hub's limit for a file: undefined before the first welcome, null when it takes none. */
+  let hubMax: number | null | undefined
+  /** The box claims already checked, by peer, so a presence does not verify the same one again. */
+  const boxMarks = new Map<string, string>()
+  const files = o.files ? createFileBox(o.files) : null
+  const blobs: Blobs | null =
+    o.box && files
+      ? createBlobs({
+          peer: o.key.pub,
+          box: o.box,
+          clock,
+          send: f => link.sendBlob(f),
+          ups: () => store.uploads(),
+          downs: () =>
+            store.byState(['fetching'], null).flatMap(m => (m.file?.ref ? [{ id: m.id, ref: m.file.ref }] : [])),
+          onUp: uploaded,
+          onDown: fetched,
+        })
+      : null
 
   const status = (): BridgeStatus => ({
     link: link.state(),
@@ -257,8 +295,18 @@ export function createBridge(o: BridgeOptions): Bridge {
     trigger: 0 | 1,
     text: string,
     due: number,
+    files?: HandedFile[],
   ): void {
-    store.addJob({ id: randomUUID(), kind, location, trigger, text, due, createdAt: clock.now() })
+    store.addJob({
+      id: randomUUID(),
+      kind,
+      location,
+      trigger,
+      text,
+      due,
+      createdAt: clock.now(),
+      ...(files && { files }),
+    })
   }
   function notice(text: string): void {
     if (cfg.inbox.notice === 'none' && text.startsWith('hub: new ')) return
@@ -281,7 +329,8 @@ export function createBridge(o: BridgeOptions): Bridge {
       const at = toModule(j.location)
       if (!at) continue
       let f: BridgeFrame
-      if (j.kind === 'deliver') f = { t: 'deliver', id: j.id, at, trigger: j.trigger, text: j.text }
+      if (j.kind === 'deliver')
+        f = { t: 'deliver', id: j.id, at, trigger: j.trigger, text: j.text, ...(j.files && { files: j.files }) }
       else if (j.kind === 'schedule')
         f = { t: 'schedule', id: j.id, at, when: new Date(j.due).toISOString(), text: j.text }
       else f = { t: 'notice', id: j.id, at, text: j.text }
@@ -291,12 +340,12 @@ export function createBridge(o: BridgeOptions): Bridge {
   }
 
   /** A wake for a location, held to the gap after the last one (design 5.2): close messages share it. */
-  function queueWake(location: Location, text: string): void {
+  function queueWake(location: Location, text: string, files?: HandedFile[]): void {
     const now = clock.now()
     const gap = cfg.wake.gapSec * 1000
     const last = store.lastWake(location)
     const due = !last ? now : last.due > now ? last.due : now - last.due < gap ? last.due + gap : now
-    addJob('deliver', location, 1, text, due)
+    addJob('deliver', location, 1, text, due, files)
   }
 
   /** The next batch read for a location, unless one is ahead already (design 5.3). */
@@ -327,13 +376,7 @@ export function createBridge(o: BridgeOptions): Bridge {
   }
 
   /** A kept message from an allowed peer goes where its thread goes, waking or waiting. */
-  function route(
-    m: StoredMessage,
-    t: Thread,
-    role: Role,
-    isNew: boolean,
-    location: Location = t.location ?? INBOX,
-  ): void {
+  function route(m: StoredMessage, t: Thread, role: Role, location: Location = t.location ?? INBOX): void {
     const now = clock.now()
     const ref = refOf(t.scope, t.id, t.scope === TEAM ? null : nameOf(t.scope))
     const run = loopCount(store.threadRunEntries(t.key, m.id), cfg.loopWindowMin, now)
@@ -355,11 +398,9 @@ export function createBridge(o: BridgeOptions): Bridge {
       maxPerHour: cfg.wake.maxPerHour,
     })
     if (d.why === 'cap' && store.tellOnce('cap', now - HOUR, now)) notice(capNotice(cfg.wake.maxPerHour))
-    if (isNew && t.id !== GENERAL && t.title)
-      notice(newTopicNotice(scope, m.name, m.peer, t.title) + (location === INBOX ? '' : ` (to ${aliasOf(location)})`))
     store.setState(m.id, d.wake ? 'delivered' : 'batched')
     store.touchThread(t.key, now)
-    if (d.wake) queueWake(location, delivered(headerFor(m, t, role), m.text))
+    if (d.wake) queueWake(location, delivered(headerFor(m, t, role), withFile(m.text, m.file)), handed(m.file))
     else ensureSchedule(location)
   }
 
@@ -386,7 +427,7 @@ export function createBridge(o: BridgeOptions): Bridge {
       replyTo: msg.body.replyTo ?? null,
       ts: msg.ts,
       at: now,
-      state: role ? 'batched' : held ? 'held' : 'dropped',
+      state: role ? (msg.body.file ? 'fetching' : 'batched') : held ? 'held' : 'dropped',
       location: null,
     }
     if (!role && !held) {
@@ -419,10 +460,128 @@ export function createBridge(o: BridgeOptions): Bridge {
     // shortcut: not to a group, which may answer only threads bound to it; use a topic for one.
     const aside = role && pair && t.id === GENERAL && t.location === null ? publishedPlace(msg.body.at, role) : null
     const location = t.location ?? (aside && groupOf(aside) === null ? aside : INBOX)
-    store.addMessage({ ...base, location })
-    if (role) route({ ...base, location }, t, role, isNew, location)
+    const kept: StoredMessage = { ...base, location, ...(msg.body.file && { file: { ref: msg.body.file } }) }
+    store.addMessage(kept)
+    if (role) {
+      if (isNew && t.id !== GENERAL && t.title)
+        notice(
+          newTopicNotice(scopeOf(ref), name, msg.from, t.title) +
+            (location === INBOX ? '' : ` (to ${aliasOf(location)})`),
+        )
+      // A message with a file waits for it: it is shown, and wakes, once the file is here or cannot be.
+      if (msg.body.file) fetchFiles()
+      else route(kept, t, role, location)
+    }
     pump()
     changed()
+  }
+
+  // ---- files (#389, design 6.4)
+
+  /** A received file as the module takes it: the bridge's path, and a name safe on disk. */
+  const handed = (f: MessageFile | null | undefined): HandedFile[] | undefined =>
+    f?.path ? [{ path: f.path, name: diskName(f.name ?? 'file') }] : undefined
+  /** A file as hub_inbox shows it: the bridge keeps a received one for a week. */
+  const shownFile = (f: MessageFile | null | undefined): MessageFile | null =>
+    f?.path && !existsSync(f.path)
+      ? { ...(f.name && { name: f.name }), ...(f.size !== undefined && { size: f.size }), why: 'gone' }
+      : (f ?? null)
+
+  /** Fetches what waits; with no file key, or a hub without files, each is settled as not received. */
+  function fetchFiles(): void {
+    if (blobs && hubMax !== null) blobs.kick()
+    else for (const m of store.byState(['fetching'], null)) fetched(m.id, { ok: false, why: 'off' })
+  }
+
+  /** A file is here, or cannot be: its message goes its way now. */
+  function fetched(id: string, got: Fetched): void {
+    const m = store.message(id)
+    if (!m) return
+    const file: MessageFile = {
+      ...(got.meta && { name: got.meta.name, size: got.meta.size }),
+      ...(got.ok ? (files?.save(id, got.meta.name, got.bytes) ?? { why: 'off' }) : { why: got.why }),
+    }
+    const role = roleOf(m.peer)
+    const t = store.thread(m.thread)
+    store.setFile(id, file)
+    if (role && t) route({ ...m, file }, t, role, m.location ?? INBOX)
+    else store.setState(id, heldBy(m.peer) ? 'held' : 'dropped')
+    pump()
+    changed()
+  }
+
+  /** An upload ended: its message goes now, or the topic that sent it is told why it does not. */
+  function uploaded(u: Upload, why: string | null): void {
+    store.endUpload(u.blob)
+    rmSync(u.path, { force: true })
+    const out = store.out(u.msg)
+    store.setOut(u.msg, why ? 'refused' : 'queued', clock.now())
+    if (why) notGone(u.msg, why)
+    else if (out) link.send(JSON.parse(out.env) as Envelope)
+    changed()
+  }
+  function notGone(id: string, why: string): void {
+    const m = store.message(id)
+    if (!m?.file) return
+    queueWake(
+      m.location ?? INBOX,
+      `[hub] your message to ${m.name} with the file "${m.file.name ?? 'a file'}" did not go: ${fileWhy(why)}`,
+    )
+    pump()
+  }
+
+  /** A trusted peer's file key: its signature is checked, and the first one seen is pinned (#371). */
+  async function takeBox(peer: string, claim: BoxClaim | undefined): Promise<void> {
+    if (!claim || !roleOf(peer)) return
+    const mark = `${claim.key} ${claim.sig}`
+    if (boxMarks.get(peer) === mark && store.box(peer)) return
+    if (!(await verifyBox(peer, claim)) || !(await usableBox(claim.key))) return
+    boxMarks.set(peer, mark)
+    if (!store.seeBox(peer, claim.key)) return
+    notice(boxChangedNotice(nameOf(peer)))
+    pump()
+  }
+  function takeBoxes(): void {
+    for (const p of roster.values())
+      takeBox(p.peer, p.box).catch(err => o.log(`file key: ${err instanceof Error ? err.message : err}`))
+  }
+
+  /** Reads, checks and seals a file for a peer; the sealed bytes wait on disk for the hub. */
+  async function sealFor(
+    peer: string,
+    file: HandedFile,
+  ): Promise<{ ref: FileRef; path: string; name: string; size: number } | { why: string }> {
+    const who = nameOf(peer)
+    if (!files || !blobs || hubMax === null) return { why: 'this hub takes no files' }
+    if (hubMax === undefined) return { why: 'the hub is not connected yet; try again in a minute' }
+    const max = Math.min(hubMax, MAX_FILE_BYTES)
+    const rp = roster.get(peer)
+    if (!hasFiles(rp)) return { why: `${who}'s board takes no files` }
+    await takeBox(peer, rp?.box)
+    const pin = store.box(peer)
+    if (!pin) return { why: `${who}'s board has not published a file key yet` }
+    if (pin.status === 'changed')
+      return { why: `the file key of ${who} changed; the owner has to run: assistant-bridge trust ${who}` }
+    const got = readHanded(file.path, max)
+    if ('why' in got) return got
+    const words = fileScanText(got.bytes)
+    const secret = secretHit(file.name) ?? (words === null ? null : secretHit(words))
+    if (secret) return { why: `the file looks like it carries ${secret}; secrets never go into a hub thread` }
+    const meta = checkMeta({ name: file.name, type: mimeOf(file.name), size: got.bytes.length })
+    if (!meta) return { why: 'the file name cannot be sent' }
+    const blob = randomUUID()
+    const sealed = await sealFile(got.bytes, meta, blob)
+    if (sealed.blob.length > max) return { why: tooLarge(max) }
+    const w = await wrapSecret(sealed.secret, [{ peer, box: pin.key }], fileContext(blob))
+    const ref: FileRef = {
+      blob,
+      size: sealed.blob.length,
+      hash: sealed.hash,
+      eph: w.eph,
+      key: w.keys[peer] as string,
+      meta: sealed.meta,
+    }
+    return { ref, path: files.putUp(blob, sealed.blob), name: meta.name, size: meta.size }
   }
 
   /** Held messages of keys trusted since (after a reload): routed now, in order. */
@@ -431,8 +590,10 @@ export function createBridge(o: BridgeOptions): Bridge {
       const role = roleOf(m.peer)
       const t = store.thread(m.thread)
       if (!role || !t) continue
-      route(m, t, role, false)
+      if (m.file?.ref) store.setState(m.id, 'fetching')
+      else route(m, t, role)
     }
+    fetchFiles()
     pump()
   }
 
@@ -453,6 +614,7 @@ export function createBridge(o: BridgeOptions): Bridge {
     thread: ThreadRef | undefined,
     agent: string,
     replyTo?: string,
+    up?: { ref: FileRef; path: string },
   ): Promise<Message> {
     const rp = roster.get(peer)
     const withThread = thread && hasThreads(rp)
@@ -471,11 +633,22 @@ export function createBridge(o: BridgeOptions): Bridge {
         agent,
         ...(withThread && { thread }),
         ...(replyTo && hasReplies(rp) && { replyTo }),
+        ...(up && { file: up.ref }),
       },
     }
     const env = await sealEnvelope(o.key, msg)
-    store.addOut({ id: msg.id, to: peer, env: JSON.stringify(env), state: 'queued', at: clock.now() })
-    link.send(env)
+    store.addOut({
+      id: msg.id,
+      to: peer,
+      env: JSON.stringify(env),
+      state: up ? 'uploading' : 'queued',
+      at: clock.now(),
+    })
+    if (up) {
+      // The hub has to hold the file before the message that names it.
+      store.addUpload({ blob: up.ref.blob, msg: msg.id, to: peer, hash: up.ref.hash, path: up.path })
+      blobs?.kick()
+    } else link.send(env)
     return msg
   }
 
@@ -513,7 +686,7 @@ export function createBridge(o: BridgeOptions): Bridge {
   async function handleSend(from: Location, a: SendArgs): Promise<{ ok: boolean; text: string }> {
     const now = clock.now()
     const text = a.text
-    if (!text.trim()) return no('the text is empty')
+    if (!text.trim() && !a.file) return no('the text is empty')
     if (text.length > MAX_TEXT) return no(`the text is longer than ${MAX_TEXT} characters`)
     const secret = secretHit(text)
     if (secret) return no(`it looks like it carries ${secret}; secrets never go into a hub thread`)
@@ -559,7 +732,7 @@ export function createBridge(o: BridgeOptions): Bridge {
       return no(`${DEFAULT_LIMITS.peerHour} posts in the last hour to ${nameOf(peer)}; try later`)
     if (store.sentSince(now - 24 * HOUR, { peer }).length >= DEFAULT_LIMITS.peerDay)
       return no(`${DEFAULT_LIMITS.peerDay} posts today to ${nameOf(peer)}; try tomorrow`)
-    if (store.sentSince(now - DEFAULT_LIMITS.echoMin * 60_000, { thread: key }).some(m => m.text === text))
+    if (!a.file && store.sentSince(now - DEFAULT_LIMITS.echoMin * 60_000, { thread: key }).some(m => m.text === text))
       return no('the same text went to that thread a few minutes ago')
 
     let replyTo: string | undefined
@@ -568,6 +741,9 @@ export function createBridge(o: BridgeOptions): Bridge {
       if (!m || m.thread !== key) return no(`there is no message ${a.replyTo} in that thread`)
       replyTo = m.id
     }
+
+    const up = a.file ? await sealFor(peer, a.file) : undefined
+    if (up && 'why' in up) return no(up.why)
 
     const threadRef: ThreadRef | undefined = fresh
       ? { id: fresh.id, title: fresh.title }
@@ -586,7 +762,7 @@ export function createBridge(o: BridgeOptions): Bridge {
         location: from === INBOX ? null : from,
       })
     else if (t && !store.thread(t.key)) store.addThread({ ...t })
-    const msg = await post(peer, text, threadRef, aliasOf(from), replyTo)
+    const msg = await post(peer, text, threadRef, aliasOf(from), replyTo, up)
     store.addMessage({
       id: msg.id,
       thread: key,
@@ -601,6 +777,7 @@ export function createBridge(o: BridgeOptions): Bridge {
       at: now,
       state: 'sent',
       location: from,
+      ...(up && { file: { name: up.name, size: up.size } }),
     })
     const after = store.thread(key)
     if (after) {
@@ -612,11 +789,11 @@ export function createBridge(o: BridgeOptions): Bridge {
     const ref = refOf(peer, fresh?.id ?? t?.id ?? GENERAL, nameOf(peer))
     return {
       ok: true,
-      text: `ok · sent to ${nameOf(peer)} in thread ${ref}${link.state() === 'online' ? '' : ' (goes out when the hub is back)'}`,
+      text: `ok · sent to ${nameOf(peer)} in thread ${ref}${link.state() === 'online' ? '' : ' (goes out when the hub is back)'}${up ? ' (the file goes up first; you are told if it fails)' : ''}`,
     }
   }
 
-  function handleInbox(from: Location, a: InboxArgs): { ok: boolean; text: string } {
+  function handleInbox(from: Location, a: InboxArgs): { ok: boolean; text: string; files?: HandedFile[] } {
     const group = groupOf(from)
     // A group reads what waits anywhere in it; a host topic reads its own.
     let items =
@@ -639,12 +816,18 @@ export function createBridge(o: BridgeOptions): Bridge {
     const shown = items.flatMap(m => {
       const t = store.thread(m.thread)
       const role = roleOf(m.peer)
-      return t && role ? [{ head: header(headerFor(m, t, role)), text: m.text, id: m.id }] : []
+      return t && role ? [{ head: header(headerFor(m, t, role)), text: m.text, id: m.id, file: shownFile(m.file) }] : []
     })
     if (!again) for (const s of shown) store.setState(s.id, 'read')
     changed()
     const read = inboxText(shown, a.full === true)
-    return { ok: true, text: again && shown.length > 0 ? `nothing new; the last messages here:\n\n${read}` : read }
+    // Only the files whose line is in the text; the rest of a cut list comes with the next read.
+    const got = shown.flatMap(s => handed(s.file) ?? []).filter(f => read.includes(f.path))
+    return {
+      ok: true,
+      files: got,
+      text: again && shown.length > 0 ? `nothing new; the last messages here:\n\n${read}` : read,
+    }
   }
 
   /** Where a thread's messages go now, in the form a caller's `from` has. */
@@ -706,7 +889,11 @@ export function createBridge(o: BridgeOptions): Bridge {
         topics = f.topics
         resolveInbox()
         sent.clear()
-        mod?.send({ t: 'welcome', v: BRIDGE_PROTOCOL, features: BRIDGE_FEATURES })
+        mod?.send({
+          t: 'welcome',
+          v: BRIDGE_PROTOCOL,
+          features: blobs ? BRIDGE_FEATURES : BRIDGE_FEATURES.filter(x => x !== 'files'),
+        })
         pump()
         changed()
         return
@@ -716,8 +903,8 @@ export function createBridge(o: BridgeOptions): Bridge {
         return
       case 'call': {
         const from = fromModule(f.from)
-        const answer = (r: { ok: boolean; text: string }) =>
-          mod?.send({ t: 'result', req: f.req, ok: r.ok, text: r.text })
+        const answer = (r: { ok: boolean; text: string; files?: HandedFile[] }) =>
+          mod?.send({ t: 'result', req: f.req, ok: r.ok, text: r.text, ...(r.files?.length && { files: r.files }) })
         if (f.op === 'send')
           void handleSend(from, f.args)
             .then(answer)
@@ -796,20 +983,27 @@ export function createBridge(o: BridgeOptions): Bridge {
   const link: HubLink = createHubLink({
     hub: cfg.hub,
     key: o.key,
-    caps: BRIDGE_CAPS,
+    caps: blobs ? [...BRIDGE_CAPS, 'files'] : BRIDGE_CAPS,
+    ...(blobs && o.box && { box: o.box }),
     version: o.version ?? 'dev',
     clock,
     ...(o.random && { random: o.random }),
     ...(o.socket && { socket: o.socket }),
     log: o.log,
-    onWelcome: name => {
+    onWelcome: (name, hubFiles) => {
       myName = name
+      hubMax = hubFiles?.max ?? null
+      blobs?.online(hubFiles !== null)
+      if (!hubFiles) for (const u of store.uploads()) uploaded(u, 'off')
+      fetchFiles()
       changed()
     },
+    onBlob: f => blobs?.frame(f),
     onRoster: peers => {
       roster.clear()
       for (const p of peers) if (p.peer !== o.key.pub) roster.set(p.peer, p)
       pinAllowed()
+      takeBoxes()
       offerDirectories()
       pump()
       changed()
@@ -821,8 +1015,11 @@ export function createBridge(o: BridgeOptions): Bridge {
       if (f.online) {
         delete next.caps
         if (f.caps) next.caps = f.caps
+        delete next.box
+        if (f.box) next.box = f.box
       }
       roster.set(f.peer, next)
+      if (f.online) takeBoxes()
     },
     onMessage,
     onState: async f => {
@@ -843,16 +1040,26 @@ export function createBridge(o: BridgeOptions): Bridge {
       changed()
     },
     onRefused: (id, code) => {
+      if (blobs?.refused(id, code)) return
       if (!store.out(id)) return
       store.setOut(id, 'refused', clock.now())
       o.log(`hub: refused ${id.slice(0, 8)} (${code})`)
       // Not sent again until the list changes, as the board does.
       settleDirectory(id, 'acked')
+      notGone(id, code)
       changed()
     },
     unsettled: () => store.unsettled().map(i => JSON.parse(i.env) as Envelope),
-    onStateChange: () => changed(),
+    onStateChange: () => {
+      if (link.state() !== 'online') blobs?.offline()
+      changed()
+    },
   })
+
+  function prune(): void {
+    store.prune(clock.now())
+    files?.sweep(clock.now(), new Set(store.uploads().map(u => u.path)))
+  }
 
   return {
     start: async () => {
@@ -866,9 +1073,9 @@ export function createBridge(o: BridgeOptions): Bridge {
         },
       })
       resolveInbox()
-      store.prune(clock.now())
+      prune()
       pruneTimer = clock.setInterval(() => {
-        store.prune(clock.now())
+        prune()
         offerDirectories()
       }, HOUR)
       link.start()
@@ -876,6 +1083,7 @@ export function createBridge(o: BridgeOptions): Bridge {
     },
     stop: async () => {
       link.stop()
+      blobs?.offline()
       if (pumpTimer !== undefined) clock.clearTimeout(pumpTimer)
       if (pruneTimer !== undefined) clock.clearInterval(pruneTimer)
       pumpTimer = pruneTimer = undefined
@@ -885,6 +1093,7 @@ export function createBridge(o: BridgeOptions): Bridge {
     reload: next => {
       cfg = next
       pinAllowed()
+      takeBoxes()
       resolveInbox()
       releaseHeld()
       offerDirectories()
