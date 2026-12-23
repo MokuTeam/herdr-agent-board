@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import { configDir, stateDir } from '../../src/adapters/paths.ts'
-import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { addEntry, askSleep, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { appendEntry, findThread, threadsRev } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { MAX_PER_SESSION, promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
@@ -730,6 +730,7 @@ test.each([
   ['card ask', [], false],
   ['reminder', [], false],
   ['turn-resume reminder', [], false],
+  ['queued sleep', [], true],
   ['self assignment', [], false],
   ['active verify', [], false],
   ['held verify', [], false],
@@ -827,6 +828,8 @@ test.each([
           next: Date.now() + 60_000,
         })
       : null
+  // `board sleep --self` as the last step of a turn queues it before Stop runs.
+  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent' })
   if (scenario === 'active verify' || scenario === 'held verify') {
     const db = openDb({ create: false })
     assert.ok(db)
@@ -937,6 +940,7 @@ test.each([
   ['wait', undefined],
   ['ask', undefined],
   ['pending reminder', undefined],
+  ['queued sleep', 'queued'],
   ['new native turn supersedes a pending checkpoint', undefined],
 ] as const)('local continuation · %s', async (scenario, expected) => {
   const { run } = setUp({ threads: { cases: true } })
@@ -968,6 +972,7 @@ test.each([
   if (scenario === 'wait') writeCard(worker.key, { wait: 'CI' })
   if (scenario === 'ask') writeCard(worker.key, { ask: 'Approve?' })
   if (scenario === 'pending reminder') addEntry({ key: worker.key, text: 'backup', next: Date.now() + 60_000 })
+  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent' })
   const target = scenario === 'wrong assignee' ? master : worker
   stopThreadTurn(target.key, Date.now(), true)
   stopThreadTurn(target.key, Date.now(), true)

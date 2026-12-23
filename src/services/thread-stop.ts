@@ -15,7 +15,7 @@ import {
   claimedAgyTurn,
   continuationForPrompt,
   isContinuationForTurn,
-  isThreadNews,
+  isNoWait,
   pairedContinuationStart,
   reserveContinuation,
   supersedeContinuations,
@@ -95,7 +95,7 @@ export function hasThreadWait(assignee: string, from?: ContinuationTurn): boolea
   return !!(
     card?.wait ||
     card?.ask ||
-    listEntries().some(entry => entry.key === assignee && !isThreadNews(entry) && !isContinuationForTurn(entry, from))
+    listEntries().some(entry => entry.key === assignee && !isNoWait(entry) && !isContinuationForTurn(entry, from))
   )
 }
 

@@ -109,6 +109,12 @@ export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationT
  */
 export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'threads' && entry.threadsOnlyNews === true
 
+/**
+ * A pending entry the session is not waiting on: news as above, and the board's own request to put
+ * it to sleep, which `board sleep --self` queues before the turn's Stop runs.
+ */
+export const isNoWait = (entry: ScheduleEntry): boolean => isThreadNews(entry) || entry.kind === 'sleep'
+
 function allowed(head: ThreadHead | null, sid: string, agent: ContinuationAgent): head is ThreadHead {
   return (
     !!head &&
@@ -232,7 +238,7 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
     card?.wait ||
     card?.ask ||
     entries.some(
-      e => e.key === key && !isThreadNews(e) && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
+      e => e.key === key && !isNoWait(e) && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
     )
   )
     return null
