@@ -56,8 +56,11 @@ function openSent(db: BoardDb, sent: readonly string[]): string[] {
   })
 }
 
-/** Use the local entry sequence so a report in the same millisecond still counts. */
-export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?: string, pairedMarker?: string): void {
+/**
+ * Use the local entry sequence so a report in the same millisecond still counts. `nativePrompt`: a
+ * local Codex or Claude Code turn's prompt, which is a continuation's own or fresh input.
+ */
+export function beginThreadTurn(assignee: string, at = Date.now(), nativePrompt?: string, pairedMarker?: string): void {
   withThreadsDb(false, db => {
     if (!db) return
     const receipt = pairedMarker === undefined ? undefined : pairedContinuationStart(db, assignee, pairedMarker)
@@ -70,8 +73,8 @@ export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?:
         const continuation =
           receipt ??
           (pairedMarker?.startsWith('agy') ? claimedAgyTurn(db, assignee) : undefined) ??
-          (codexPrompt === undefined ? undefined : continuationForPrompt(db, assignee, codexPrompt))
-        if ((codexPrompt !== undefined || pairedMarker !== undefined) && !continuation)
+          (nativePrompt === undefined ? undefined : continuationForPrompt(db, assignee, nativePrompt))
+        if ((nativePrompt !== undefined || pairedMarker !== undefined) && !continuation)
           supersedeContinuations(
             db,
             assignee,

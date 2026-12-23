@@ -1642,6 +1642,143 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
   }
 }, 60_000)
 
+test('paired Claude Code continuation is typed once into the same session, and stops on request', async () => {
+  const sid = 'cccccccc-1111-4111-8111-111111111111'
+  const claudePane = (box: Sandbox, status: 'working' | 'idle') => ({
+    ...pane(box)[0],
+    pane_id: 'p1',
+    agent_session: { value: sid },
+    agent_status: status,
+  })
+  const rule = '─'.repeat(40)
+  const emptyBox = ['● done', rule, '❯ ', rule, '  ⏵⏵ bypass permissions on'].join('\n')
+  const pair = await nodePair({
+    count: 2,
+    env: ENV,
+    masterCfg: { threads: { on: true, cases: true }, scheduleTickSec: 0.2 },
+    masterPanes: () => [],
+    panes: (_id, box) => [claudePane(box, 'working')],
+    nodeCfg: () => ({ refreshSec: 0.2 }),
+  })
+  const [node, other] = pair.nodes
+  if (!node || !other) throw new Error('need both nodes')
+  const target = `@${node.id}:${sid}`
+  const show = (box: Sandbox, status: 'working' | 'idle') => {
+    const agent = claudePane(box, status)
+    box.state({
+      'api snapshot': { result: { snapshot: { panes: [agent], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent } },
+      'pane get': { result: { pane: agent } },
+      'agent prompt': { result: {} },
+      'agent read': { text: emptyBox },
+    })
+  }
+  for (const n of [node, other]) {
+    nodeConfigFile(n)
+    show(n.box, 'working')
+    await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+    await waitFor('threads feature flag', async () => {
+      const path = join(stateFolder(n.box), 'node', 'master-flags.json')
+      return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).on.includes('threads')
+    })
+  }
+  writeConfig(pair.master.box, pair.masterConfig)
+  await waitFor('master sees the Claude session', async () => {
+    const { items } = await fetch(`${pair.master.url}/api/board`).then(r => r.json())
+    return items.some((i: { key: string; agent: string }) => i.key === target && i.agent === 'claude')
+  })
+  const creator = (args: string[]) => cli(other.box, ['--session', sid, 'thread', ...args])
+  const made = await creator(['new', '--lane', 'atlas', '--to', target, '--continue', 'Send 100'])
+  expect(made.code, made.stderr).toBe(0)
+  expect((await cli(node.box, ['--session', sid, 'thread', 'changes'])).stdout).toContain('Send 100')
+  const db = new Database(join(stateFolder(pair.master.box), 'board.db'))
+  try {
+    const run = () => db.query('SELECT phase, depth, agent FROM thread_continuations').get()
+    const turn = async (event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan') => {
+      await nativeHook(node, 'hook', { hook_event_name: event, session_id: sid, prompt })
+      const dir = join(stateFolder(node.box), 'node', 'outbox')
+      await waitFor('turn received by master', async () => !existsSync(dir) || readdirSync(dir).length === 0)
+    }
+    const becomes = (want: Record<string, unknown>) =>
+      waitFor(`continuation ${JSON.stringify(want)}`, async () => {
+        const now = run() as Record<string, unknown> | null
+        return !!now && Object.entries(want).every(([k, v]) => now[k] === v)
+      })
+    /** The scheduler has removed a continuation that went or was disarmed: until then it counts as a wait. */
+    const retired = () =>
+      waitFor('continuation entry retired', async () => {
+        const dir = join(stateFolder(pair.master.box), 'schedule')
+        return !readdirSync(dir).some(
+          f => f.endsWith('.json') && readFileSync(join(dir, f), 'utf8').includes('thread-continuation'),
+        )
+      })
+    const checkpoint = async (text: string) => {
+      const post = await cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-1', '--state', text])
+      expect(post.code, post.stderr).toBe(0)
+    }
+    await turn('UserPromptSubmit')
+    await checkpoint('9 checked, 0 sent')
+    await turn('Stop')
+    await turn('Stop')
+    await becomes({ depth: 1, agent: 'claude' })
+    expect(prompts(node.box)).toHaveLength(0)
+
+    show(node.box, 'idle')
+    node.proc.send('refresh')
+    const prompt = await waitFor(
+      'continuation typed into the session',
+      async () => prompts(node.box).find(p => p[3]?.includes('atlas-1 checkpoint rev'))?.[3],
+    )
+    await turn('UserPromptSubmit', prompt)
+    await becomes({ phase: 'started', depth: 1, agent: 'claude' })
+
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const restarted = await serveBoard(pair.master.box, { ...pair.masterConfig, threads: true }, pair.env)
+    await waitFor('uplink after master restart', async () => {
+      const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
+      return devices.filter((d: { link?: { state: string } }) => d.link?.state === 'online').length === 2
+    })
+    await turn('UserPromptSubmit', prompt)
+    await becomes({ phase: 'started', depth: 1, agent: 'claude' })
+    expect(prompts(node.box)).toHaveLength(1)
+    expect(prompts(other.box)).toHaveLength(0)
+
+    await retired()
+    // Busy, so that the next one waits: the creator turns --continue off before it goes.
+    show(node.box, 'working')
+    node.proc.send('refresh')
+    await waitFor('master sees the session busy', async () => {
+      const { items } = await fetch(`${restarted.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; status: string }) => i.key === target && i.status === 'working')
+    })
+    await turn('UserPromptSubmit')
+    await checkpoint('18 checked, 2 sent')
+    await turn('Stop')
+    await becomes({ depth: 2, agent: 'claude' })
+    // Fresh input disarms it.
+    await turn('UserPromptSubmit', 'stop for a moment')
+    await becomes({ phase: 'cancelled' })
+    await retired()
+    await checkpoint('27 checked, 3 sent')
+    await turn('Stop')
+    await becomes({ depth: 3, agent: 'claude' })
+    const off = await creator(['set', 'atlas-1', '--continue', 'off'])
+    expect(off.code, off.stderr).toBe(0)
+    // Read again when the session is free for it: cancelled, nothing typed.
+    show(node.box, 'idle')
+    node.proc.send('refresh')
+    await becomes({ phase: 'cancelled' })
+    await turn('UserPromptSubmit')
+    expect((await cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-1', '--state', 'late'])).code).not.toBe(0)
+    await turn('Stop')
+    await becomes({ phase: 'cancelled', depth: 3 })
+    expect(prompts(node.box)).toHaveLength(1)
+  } finally {
+    db.close()
+  }
+}, 60_000)
+
 test.each(['hook', 'lost hook', 'late dialog', 'late draft', 'unknown'] as const)(
   'paired Antigravity continuation · %s',
   async mode => {

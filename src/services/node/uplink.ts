@@ -25,7 +25,8 @@ import { createOutbox, type Outbox, type OutboxCall } from '../../adapters/node-
 import { knobMs } from '../../adapters/pacing.ts'
 import { packSendBundle } from '../../adapters/send-files.ts'
 import { AGY_AGENT, AGY_THREAD_TURN, isAgySession } from '../../core/agy.ts'
-import { CODEX_AGENT, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
+import { CLAUDE_THREAD_TURN, CODEX_AGENT, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { SPAWN_FOLLOW_MAX_SEC } from '../../core/launch/spawn-node.ts'
 import {
   fileTooBig,
@@ -206,6 +207,7 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
     if (turn) {
       const [, phase, stamp, wait, pane, nativeSid = session, marker] = forwarded
       const agy = !!marker && AGY_THREAD_TURN.test(marker)
+      const claude = !!marker && phase === 'start' && CLAUDE_THREAD_TURN.test(marker)
       if (
         session.startsWith('@') ||
         !nativeSid ||
@@ -213,7 +215,7 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
         argv.length < 5 ||
         argv.length > 7 ||
         (marker !== undefined &&
-          (!(agy || CODEX_THREAD_TURN.test(marker)) || (phase === 'stop' && marker.includes(':')))) ||
+          (!(agy || claude || CODEX_THREAD_TURN.test(marker)) || (phase === 'stop' && marker.includes(':')))) ||
         !pane ||
         pane.length > 256 ||
         (phase !== 'start' && phase !== 'stop') ||
@@ -245,7 +247,7 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
           (session !== nativeSid ||
             (agy
               ? agent.kind !== AGY_AGENT || !isAgySession(nativeSid)
-              : agent.kind !== CODEX_AGENT || !isCodexSession(nativeSid))))
+              : agent.kind !== (claude ? CLAUDE_AGENT : CODEX_AGENT) || !isCodexSession(nativeSid))))
       )
         return {
           status: 200,

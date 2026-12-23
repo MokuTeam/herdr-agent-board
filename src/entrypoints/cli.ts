@@ -231,7 +231,7 @@ import {
 import { switchedOff } from '../core/feature-switch.ts'
 import { translator } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
-import { agyCommand, codexCommand } from '../core/launch/agents.ts'
+import { agyCommand, CLAUDE_AGENT, codexCommand } from '../core/launch/agents.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
 import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
@@ -5240,7 +5240,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       const item = Array.isArray(body?.items)
         ? body.items.find(i => isRecord(i) && i.key === key && i.session === paired.key)
         : null
-      return item?.agent === CODEX_AGENT ? CODEX_AGENT : null
+      return item?.agent === CODEX_AGENT || item?.agent === CLAUDE_AGENT ? item.agent : null
     },
     sessionLane: async key => {
       if (foundLanes.has(key)) return foundLanes.get(key) ?? null

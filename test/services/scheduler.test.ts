@@ -5,7 +5,9 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
+import { appendEntry, createThread, getThread } from '../../src/adapters/work-thread-store.ts'
 import { clockIn, localZone } from '../../src/core/time.ts'
+import { reserveContinuation } from '../../src/services/thread-continuation.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(15_000)
@@ -107,6 +109,55 @@ describe('startScheduler', () => {
     assert.equal(read(box, 'aaaaa1'), null)
     assert.equal(runs(box)[0]?.result, 'sent')
   })
+
+  test.each(['', 'half a sentence'])(
+    'a local Claude Code continuation is typed once, into an empty box only (typed: "%s")',
+    async typed => {
+      const box = await sandbox()
+      const sid = 'cccccccc-1111-4111-8111-111111111111'
+      const agent = { agent: 'claude', agent_status: 'idle', agent_session: { value: sid } }
+      herdrWith(box, 'idle', {
+        'api snapshot': {
+          result: { snapshot: { panes: [{ pane_id: 'p1', ...agent, cwd: box.dir }], tabs: [], workspaces: [] } },
+        },
+        'agent get': { result: { agent } },
+        'agent read': { text: screen(typed) },
+      })
+      mkdirSync(dirOf(box), { recursive: true })
+      const db = openDb({ path: join(dirOf(box), '..', 'board.db') })
+      assert.ok(db)
+      const holder = { kind: 'session', key: sid, name: 'sender' } as const
+      const at = Date.now()
+      const head = db.write('test', tx => {
+        const made = createThread(tx, {
+          lane: 'atlas',
+          title: 'Send 100',
+          status: 'doing',
+          author: { kind: 'owner' },
+          assignee: holder,
+          continueLocal: 'claude',
+          at,
+        }).head
+        const written = appendEntry(tx, made.id, { at, author: holder, type: 'note', set: { state: '9 checked' } })
+        return { id: made.id, written: written.entry }
+      })
+      const live = getThread(db, head.id)
+      assert.ok(live)
+      expect(reserveContinuation(db, live, head.written, sid, undefined, 'claude')).toBe(true)
+      db.close()
+      await scheduler(box, { threads: { cases: true } })
+      if (typed) {
+        await until(() => box.calls().some(a => a[0] === 'agent' && a[1] === 'read'))
+        await sleep(1000)
+        expect(prompts(box)).toHaveLength(0)
+      } else {
+        await until(() => prompts(box).length === 1)
+        await sleep(1000)
+        expect(prompts(box)).toHaveLength(1)
+        expect(prompts(box)[0]).toStartWith('[board reminder; thread continuation] ')
+      }
+    },
+  )
 
   test('continuation recovery failure leaves an ordinary reminder deliverable', async () => {
     const box = await sandbox()

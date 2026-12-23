@@ -33,7 +33,7 @@ function setUp(threads: unknown = CASES, over: Partial<ThreadCmdContext> = {}) {
       actor,
       lane: 'atlas',
       findSession: async w => sessions[w] ?? null,
-      sessionAgent: async key => (key === keyOf(cleo) ? 'codex' : 'claude'),
+      sessionAgent: async key => (key === keyOf(cleo) ? 'codex' : 'pi'),
       out: l => out.push(l),
       err: l => err.push(l),
       now: NOW,

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { CONTINUATION_HEADER } from '../core/codex.ts'
+import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import { beginThreadTurn, hasThreadWait, stopThreadTurn } from '../services/thread-stop.ts'
@@ -24,14 +25,26 @@ export async function threadTurn(
   codex?: { prompt?: string },
   nativeSid = assignee,
   agy?: { digest: string } | true,
+  claude?: { prompt?: string },
 ): Promise<boolean> {
   if (parseNodeKey(assignee) || !at) return false
   if (nodeConfig(cfg.node)) {
     if (!pane) return false
-    const prompt = phase === 'start' ? codex?.prompt : undefined
-    const marker = prompt?.startsWith(CONTINUATION_HEADER)
-      ? `codex:${createHash('sha256').update(prompt).digest('hex')}`
-      : 'codex'
+    const prompt = phase === 'start' ? (codex ?? claude)?.prompt : undefined
+    const digest = prompt?.startsWith(CONTINUATION_HEADER) ? createHash('sha256').update(prompt).digest('hex') : null
+    // Claude Code sends a marker only for a continuation's own prompt, which only a master that
+    // takes the marker types: every other turn goes as it went.
+    const marker = codex
+      ? digest
+        ? `codex:${digest}`
+        : 'codex'
+      : agy
+        ? agy === true
+          ? AGY_AGENT
+          : `${AGY_AGENT}:${agy.digest}`
+        : claude && digest
+          ? `claude:${digest}`
+          : null
     await callBoard(
       cfg.port,
       2500,
@@ -44,7 +57,7 @@ export async function threadTurn(
         phase === 'stop' && hasThreadWait(assignee) ? '1' : '0',
         pane,
         nativeSid,
-        ...(codex ? [marker] : agy ? [agy === true ? AGY_AGENT : `${AGY_AGENT}:${agy.digest}`] : []),
+        ...(marker ? [marker] : []),
       ],
       session: assignee,
       lane: null,
@@ -53,8 +66,9 @@ export async function threadTurn(
     return false // The schedule, if changed, is on the master.
   }
   if (phase === 'start') {
-    beginThreadTurn(assignee, at, codex ? (codex.prompt ?? '') : undefined)
+    const native = codex ?? claude
+    beginThreadTurn(assignee, at, native ? (native.prompt ?? '') : undefined)
     return false
   }
-  return stopThreadTurn(assignee, at, !!codex)
+  return stopThreadTurn(assignee, at, claude ? CLAUDE_AGENT : !!codex)
 }

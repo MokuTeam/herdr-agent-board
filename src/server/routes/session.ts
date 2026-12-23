@@ -31,6 +31,7 @@ import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
 import { publicHelper } from '../../core/helpers.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { checkName } from '../../core/launch/names.ts'
 import type { MessageGate } from '../../core/message-gate.ts'
 import { modelFamily } from '../../core/model-check.ts'
@@ -264,6 +265,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const legacyDeadline = body.continuationDeadline
   const continued = budget !== undefined || legacyDeadline !== undefined
   const agy = continued && body.continuationAgent === AGY_AGENT
+  const claude = continued && body.continuationAgent === CLAUDE_AGENT
   const deadline =
     typeof budget === 'number' && Number.isSafeInteger(budget) && budget > 0 && budget <= CONTINUATION_TIMEOUT_MS
       ? Date.now() + budget
@@ -272,7 +274,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
         : null
   const canContinue = () => deadline !== null && Date.now() < deadline && !hasThreadWait(item.key)
   const exactAgy = (i: Item) => isAgyItem(i) && i.session === item.key && deps.agy.rootSession(i.session) === i.session
-  const exactAgent = (i: Item) => (agy ? exactAgy(i) : isCodexItem(i))
+  const exactAgent = (i: Item) => (agy ? exactAgy(i) : claude ? i.agent === CLAUDE_AGENT : isCodexItem(i))
   if (
     continued &&
     (!item.session ||
@@ -286,9 +288,9 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     return Promise.resolve(changed(item))
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
-  const draft = agy || body.draft === true
+  const draft = agy || claude || body.draft === true
   const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item) && !item.day
-  const free = agy || (verifyDelivery && (continued || body.idleOnly === true))
+  const free = agy || claude || (verifyDelivery && (continued || body.idleOnly === true))
   const payload = [
     body.session ?? null,
     body.text,
@@ -297,6 +299,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ...(verifyDelivery ? ['verify-delivery', free] : []),
     ...(continued ? [budget ?? legacyDeadline] : []),
     ...(agy ? [AGY_AGENT] : []),
+    ...(claude ? [CLAUDE_AGENT] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -342,7 +345,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
             },
           }
         : continued
-          ? { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }
+          ? { requireAgent: claude ? CLAUDE_AGENT : CODEX_AGENT, permitCodexDelivery: canContinue }
           : {}),
     })
     deps.log(`message ${fresh.name}: ${howSent(sent)} (${text.length} characters, ${files.length} files)`)

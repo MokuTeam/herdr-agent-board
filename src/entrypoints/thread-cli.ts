@@ -145,7 +145,7 @@ board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
 
 /** What the usage says more while case files are on (#488). */
 export const CASES_USAGE = `case files (#488):
-board thread new [--lane <id>] [--ref <ticket id or link>] [--to <Codex session> --continue] "<title>"
+board thread new [--lane <id>] [--ref <ticket id or link>] [--to <Claude Code or Codex session> --continue] "<title>"
 board thread set <key> --ref <r|none>
 board thread set <key> --continue on|off      Checkpoint continuation, creator or owner
 board thread list --ref <r>                    the threads with that reference, closed ones too

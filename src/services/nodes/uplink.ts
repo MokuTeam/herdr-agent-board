@@ -37,7 +37,7 @@ import { postUpload } from '../../adapters/send-files.ts'
 import { AGY_AGENT, AGY_THREAD_TURN, isAgySession } from '../../core/agy.ts'
 import { formatListLines, laneList } from '../../core/board-list.ts'
 import { itemLane } from '../../core/categories.ts'
-import { CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
+import { CLAUDE_THREAD_TURN, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
 import {
   type CardDecision,
   cardDecisionOf,
@@ -47,6 +47,7 @@ import {
 } from '../../core/decisions.ts'
 import { takeEvents } from '../../core/event-stream.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { OWNER_THREAD_SUBS } from '../../core/master-relay.ts'
 import {
   fileTooBig,
@@ -612,7 +613,10 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         call.files.length ||
         (call.argv.length !== 5 && call.argv.length !== 6) ||
         (marker !== undefined &&
-          (!(agy ? isAgySession(call.session) : CODEX_THREAD_TURN.test(marker) && isCodexSession(call.session)) ||
+          (!(agy
+            ? isAgySession(call.session)
+            : (CODEX_THREAD_TURN.test(marker) || (phase === 'start' && CLAUDE_THREAD_TURN.test(marker))) &&
+              isCodexSession(call.session)) ||
             (phase === 'stop' && marker.includes(':')))) ||
         (phase !== 'start' && phase !== 'stop') ||
         !/^\d{1,15}$/.test(stamp ?? '') ||
@@ -624,8 +628,10 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       if (!who) return refused('not a session of the node')
       if (threadsConfig(o.cfg.threads)) {
         const { beginThreadTurn, stopThreadTurn } = await import('../thread-stop.ts')
-        if (phase === 'start') beginThreadTurn(who.key, at, undefined, marker)
-        else stopThreadTurn(who.key, at, agy ? AGY_AGENT : marker === 'codex', wait === '1')
+        // A node's Claude Code turn mostly goes without a marker: its session's card says the agent.
+        const claude = !marker && who.item?.agent === CLAUDE_AGENT && who.item.session === call.session
+        if (phase === 'start') beginThreadTurn(who.key, at, undefined, claude ? CLAUDE_AGENT : marker)
+        else stopThreadTurn(who.key, at, agy ? AGY_AGENT : claude ? CLAUDE_AGENT : marker === 'codex', wait === '1')
       }
       return { code: 0, out: [], err: [] }
     }
