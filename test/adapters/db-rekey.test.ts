@@ -149,7 +149,7 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
         },
       })
       // Directly populate proposed, scope.request.by, state, verify.run.key so every JSON column is exercised.
-      tx.db.query('UPDATE threads SET proposed = ?, scope = ?, state = ?, verify = ? WHERE id = ?').run(
+      tx.db.query('UPDATE threads SET proposed = ?, scope = ?, state = ?, verify = ?, pins = ? WHERE id = ?').run(
         JSON.stringify({ by: { kind: 'session', key: S1, name: 'Anna' }, at: 203, why: 'done', verify: true }),
         JSON.stringify({
           kind: 'local',
@@ -168,6 +168,15 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
           fails: 0,
           last: null,
         }),
+        JSON.stringify([
+          {
+            id: 'doc',
+            title: 'Doc',
+            target: 'https://x.example/d',
+            at: 204,
+            by: { kind: 'session', key: S1, name: 'Anna' },
+          },
+        ]),
         created.head.id,
       )
       // Swap-cycle test in thread_watch and thread_cursor: both `S1` and `@server-1:S1` exist!
@@ -266,6 +275,7 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
     })
     expect(head?.state?.by).toEqual({ kind: 'session', key: `@laptop:${WIN_PI}`, name: 'Cleo' })
     expect(head?.verify?.run?.key).toBe(PANE)
+    expect(head?.pins?.[0]?.by).toEqual({ kind: 'session', key: `@laptop:${S1}`, name: 'Anna' })
 
     const entries = entriesOf(db, t1)
     expect(entries[0]?.author).toEqual({ kind: 'session', key: `@laptop:${S1}`, name: 'Anna' })

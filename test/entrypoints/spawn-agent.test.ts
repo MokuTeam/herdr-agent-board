@@ -1848,6 +1848,25 @@ test('spawn-agent --thread: the case brief typed in, the new session its assigne
   assert.deepEqual(shown.thread.assignee, { kind: 'session', key: SID, name: 'atlas-1' })
 }, 60_000)
 
+test("spawn-agent --thread: the thread's own work folder comes before a holder's, and with no holder it is enough", async () => {
+  const box = await sandbox()
+  box.state({ ...STATE, 'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } } })
+  boardConfig(box, { port: 9, wakeUrl: FAKE_WAKE, threads: { cases: true } })
+  const folder = join(box.dir, 'thread folder')
+  mkdirSync(folder)
+  const made = await boardCli(box, ['thread', 'new', '--lane', 'atlas', 'Import mapping'])
+  assert.match(made.stdout, /^ok · atlas-1/, made.stderr)
+  const set = await boardCli(box, ['thread', 'set', 'atlas-1', '--folder', folder])
+  assert.equal(set.code, 0, set.stderr)
+  const task = join(box.dir, 'task.txt')
+  writeFileSync(task, 'Check the client reply.')
+  const r = await runSpawn(box, ['--thread', 'atlas-1', '--workspace', 'wA', '--brief-file', task, '--session-id', SID])
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stderr, /atlas-1 starts in .*thread folder, the work folder of the thread/)
+  const calls = box.calls().map(a => a.join(' '))
+  assert.ok(calls.includes(`tab create --workspace wA --cwd ${folder} --label atlas-1 --no-focus`), calls.join('\n'))
+}, 60_000)
+
 test('spawn-agent --thread: refused before anything starts with case files off, an unknown thread, or no folder to start in', async () => {
   const box = await sandbox()
   box.state(STATE)

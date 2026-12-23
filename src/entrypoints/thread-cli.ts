@@ -25,6 +25,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
+import { isDirHere, statPin } from '../adapters/case-paths.ts'
 import { type BoardDb, DbError, openDb } from '../adapters/db.ts'
 import {
   childrenOf,
@@ -54,7 +55,19 @@ import { OWNER } from '../core/owner-watch.ts'
 import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import { parseTaskFile, TaskFileError } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
-import { caseBriefText, caseHeadLines, caseSessionViews, isCase, sameRef, sameRefNote } from '../core/work-cases.ts'
+import {
+  caseBriefText,
+  caseFolders,
+  caseHeadLines,
+  caseSessionViews,
+  folderLines,
+  isCase,
+  PIN_MAX,
+  pinTargetKind,
+  pinWords,
+  sameRef,
+  sameRefNote,
+} from '../core/work-cases.ts'
 import {
   isOpen,
   isSession,
@@ -75,6 +88,7 @@ import {
   type ThreadEntry,
   type ThreadFile,
   type ThreadHead,
+  type ThreadPin,
   type ThreadsConfig,
   threadLink,
   threadsConfig,
@@ -95,9 +109,11 @@ import {
   newThread,
   openAsk,
   pairedCheckpointWriter,
+  pinThread,
   postEntry,
   setFields,
   type ThreadsCtx,
+  unpinThread,
   unwatch,
   type Written,
   watch,
@@ -151,7 +167,13 @@ board thread set <key> --continue on|off      Checkpoint continuation, creator o
 board thread list --ref <r>                    the threads with that reference, closed ones too
 board thread post <key> --state "<where it stands, what is next, what it waits on>"
 board thread done <key> --state "<where it stands>" ["<summary>"]
-board thread brief <key>                       the case for a fresh session: state, sessions, files, last entries
+board thread brief <key>                       the case for a fresh session: folders, pinned artifacts, state, sessions, files, last entries
+board thread pin <key> "<title>" <link|path> [--slot <id>] [--kind <kind>] [--note "<line>"]
+                                               Pin a document or link on the case's top block (3 to 5 of them);
+                                               the same --slot again replaces it: keep it current when a new version appears
+board thread unpin <key> <slot>
+board thread pins <key>                        the folders and pinned artifacts, with what the board sees of local files
+board thread set <key> --folder <path|none>    The folder the case is worked in (else its sessions' folders)
   A state keeps its lines (2,000 characters, 30 lines); it stays on this board, as the reference and
   the sessions do. spawn-agent --thread <key> starts a new session from the brief and gives it the thread.`
 
@@ -201,9 +223,12 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
 /** The flags case files add (#488), only while they are on: off, every command takes what it took. */
 const CASE_FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
   new: { values: ['--ref'], bare: [] },
-  set: { values: ['--ref'], bare: [] },
+  set: { values: ['--ref', '--folder'], bare: [] },
   list: { values: ['--ref'], bare: [] },
   brief: { values: [], bare: [] },
+  pin: { values: ['--slot', '--kind', '--note'], bare: [] },
+  unpin: { values: [], bare: [] },
+  pins: { values: [], bare: [] },
 }
 
 const CONTINUATION_FLAGS: typeof CASE_FLAGS = {
@@ -552,6 +577,25 @@ async function forward(
       'no_session',
       "run it from a session: on a node, board thread goes to the board's computer as a session's",
     )
+  // A path on a node's own disk means nothing to the master, which would read it as its own: a pin's
+  // target and a folder given for the thread are links or the board's own, never this computer's.
+  if (sub === 'pin' || sub === 'set') {
+    // Every optional flag on: which of them the master has on is its to say, not this node's.
+    const a = parseArgs(sub, args, true, { decisions: true, verify: true, paired: true, subLanes: true })
+    const target = sub === 'pin' ? a.words[2] : a.one('--folder')
+    if (
+      target !== undefined &&
+      !(sub === 'set' && target.trim().toLowerCase() === 'none') &&
+      pinTargetKind(target) !== 'url' &&
+      pinTargetKind(target) !== 'thread'
+    )
+      return fail(
+        'node_path',
+        sub === 'pin'
+          ? "a file on this node is not visible to the board: pin a link, or post the file with --file and pin the thread's copy from the board's computer"
+          : "a folder on this node is not visible to the board: it shows the folders of the case's sessions with this device named",
+      )
+  }
   const argv = [sub, ...args]
   // The board command takes --idle out of every command's words: watch gets it back.
   if (ctx.idle && sub === 'watch' && !args.includes('--idle')) {
@@ -654,6 +698,23 @@ class Run {
       // owner's Send on the page (#394), since any program can run the command.
       ownerHolds: true,
     }
+  }
+
+  /**
+   * A path the master would read on its own disk, from a session of a node: refused here too, for a
+   * node not updated yet that forwards it whole (the key says which device it came from).
+   */
+  noNodePath(why: string): void {
+    const a = this.ctx.actor
+    if (a.kind === 'session' && parseNodeKey(a.key)) throw new ThreadError('node_path', why)
+  }
+
+  /** `--folder`: none clears it; a link is no folder; a path is made absolute, from a node's session never. */
+  folderGiven(folder: string): string | null {
+    if (folder.trim().toLowerCase() === 'none') return null
+    if (/^[a-z][a-z0-9+.-]+:/i.test(folder)) throw new Usage(`--folder is a folder, not a link: "${folder}"`)
+    this.noNodePath("a folder on the session's computer is not visible to the board")
+    return resolve(folder)
   }
 
   thread(word: string | undefined): ThreadHead {
@@ -914,6 +975,7 @@ class Run {
         const title = a.one('--title')
         const lane = a.one('--lane')
         const ref = a.one('--ref')
+        const folder = a.one('--folder')
         const continuation = a.one('--continue')
         if (continuation !== undefined && continuation !== 'on' && continuation !== 'off')
           throw new Usage('--continue is on or off')
@@ -934,6 +996,7 @@ class Run {
                 : null,
           }),
           ...(ref !== undefined && { ref: ref.trim().toLowerCase() === 'none' ? null : ref }),
+          ...(folder !== undefined && { folder: this.folderGiven(folder) }),
           ...(verify !== undefined && { verify: verify === 'on' }),
           ...(continuation !== undefined && { continueLocal: continuation === 'on' }),
           ...(title !== undefined && { title }),
@@ -948,6 +1011,43 @@ class Run {
       }
       case 'show':
         return this.show()
+      case 'pin': {
+        if (!this.cfg.cases) throw new Usage(`no command "board thread ${sub}"`)
+        const [key, title, target, ...more] = a.words
+        if (!key || title === undefined || target === undefined || more.length)
+          throw new Usage(
+            'usage: board thread pin <key> "<title>" <link|path> [--slot <id>] [--kind <kind>] [--note "<line>"]',
+          )
+        const head = this.thread(key)
+        // A path as this session meant it: the board that reads it runs in another folder.
+        // (anything with a scheme of its own, `ftp://`, `javascript:`, stays as given and is refused)
+        const kind = pinTargetKind(target)
+        const relative = !kind && !/^[a-z][a-z0-9+.-]+:/i.test(target)
+        if (relative || kind === 'path') this.noNodePath("a file on the session's computer is not visible to the board")
+        const where = relative ? resolve(target) : target
+        const w = pinThread(this.write, head, {
+          title,
+          target: where,
+          ...(a.one('--slot') !== undefined && { slot: a.one('--slot') }),
+          ...(a.one('--kind') !== undefined && { kind: a.one('--kind') }),
+          ...(a.one('--note') !== undefined && { note: a.one('--note') }),
+        })
+        const set = w.entry.set?.pin
+        return this.wrote(w, [
+          `${w.replaced ? 'replaced' : 'pinned'} ${set?.id ?? ''}`,
+          `${w.head.pins?.length ?? 0}/${PIN_MAX}`,
+        ])
+      }
+      case 'unpin': {
+        if (!this.cfg.cases) throw new Usage(`no command "board thread ${sub}"`)
+        const [key, slot, ...more] = a.words
+        if (!key || !slot || more.length) throw new Usage('usage: board thread unpin <key> <slot>')
+        const w = unpinThread(this.write, this.thread(key), slot)
+        return this.wrote(w, [`unpinned ${w.entry.set?.unpin ?? ''}`, `${w.head.pins?.length ?? 0}/${PIN_MAX}`])
+      }
+      case 'pins':
+        if (!this.cfg.cases) throw new Usage(`no command "board thread ${sub}"`)
+        return this.pins()
       case 'brief':
         // Case files (#488); off, no such command, as before.
         if (!this.cfg.cases) throw new Usage(`no command "board thread ${sub}"`)
@@ -1027,10 +1127,43 @@ class Run {
   }
 
   /** `brief <key>` (#488): the case for a fresh session, without a model (core/work-cases.ts caseBriefText). */
+  /** The top block of a case: its folders, and its pinned artifacts with what this computer sees of a local file. */
+  private async topBlock(head: ThreadHead, c: Awaited<ReturnType<typeof readCase>>) {
+    const folders = caseFolders(head, c.sessions, c.live).map(f => (f.device ? f : { ...f, exists: isDirHere(f.path) }))
+    const pinLive = (p: ThreadPin): { exists?: boolean; mtime?: number } => statPin(p.target)
+    return { folders, pinLive }
+  }
+
+  async pins(): Promise<void> {
+    const head = this.thread(this.a.words[0])
+    if (this.a.words.length > 1) throw new Usage('usage: board thread pins <key>')
+    const c = await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false })
+    const top = await this.topBlock(head, c)
+    if (this.json) {
+      this.out(
+        JSON.stringify({
+          ok: true,
+          key: head.key,
+          max: PIN_MAX,
+          folders: top.folders,
+          pins: (head.pins ?? []).map(p => ({ ...p, ...top.pinLive(p) })),
+        }),
+      )
+      return
+    }
+    const lines = [...folderLines(top.folders), ...(head.pins ?? []).map(p => pinWords(p, this.now, top.pinLive(p)))]
+    this.out(
+      lines.length
+        ? lines.join('\n')
+        : `${head.key}: no folder and no pins (board thread pin ${head.key} "<title>" <link|path>)`,
+    )
+  }
+
   async brief(): Promise<void> {
     const head = this.thread(this.a.words[0])
     if (this.a.words.length > 1) throw new Usage('usage: board thread brief <key>')
     const c = await readCase(this.db, head, this.ctx.cases ?? {})
+    const top = await this.topBlock(head, c)
     const parent = head.parent ? getThread(this.db, head.parent) : null
     const fileAt = await this.resolveFiles(c.entries)
     const text = caseBriefText({
@@ -1039,6 +1172,8 @@ class Run {
       sessions: c.sessions,
       live: c.live,
       reminders: c.reminders,
+      folders: top.folders,
+      pinLive: top.pinLive,
       link: threadLink(this.base, head.key),
       now: this.now,
       fileAt,
@@ -1053,6 +1188,8 @@ class Run {
           thread: head,
           sessions: caseSessionViews(c.sessions, c.live),
           reminders: c.reminders,
+          folders: top.folders,
+          pins: (head.pins ?? []).map(p => ({ ...p, ...top.pinLive(p) })),
           text,
         }),
       )
@@ -1078,6 +1215,7 @@ class Run {
     // thread that is no case is shown as before, and nobody is asked where its sessions are.
     const c =
       this.cfg.cases && isCase(head) ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false }) : null
+    const top = c ? await this.topBlock(head, c) : null
     const fileAt = await this.resolveFiles(entries)
     if (this.json) {
       this.out(
@@ -1085,7 +1223,10 @@ class Run {
           ok: true,
           thread: head,
           ...(c && {
-            case: { sessions: caseSessionViews(c.sessions, c.live) },
+            case: {
+              sessions: caseSessionViews(c.sessions, c.live),
+              ...(top && { folders: top.folders, pins: (head.pins ?? []).map(p => ({ ...p, ...top.pinLive(p) })) }),
+            },
           }),
           link,
           parent: parent?.key ?? null,
@@ -1110,7 +1251,7 @@ class Run {
         fileAt,
         full,
         ...(sharingOf(head) && { shared: true }),
-        ...(c && { caseLines: caseHeadLines(head, c.sessions, c.live, this.now) }),
+        ...(c && { caseLines: caseHeadLines(head, c.sessions, c.live, this.now, top ?? undefined) }),
         ...(head.proposed?.verify && !head.verify?.run && { verifiers: verifyingThreads(this.db).length }),
       }),
     )

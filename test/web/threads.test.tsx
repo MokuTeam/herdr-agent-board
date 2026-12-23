@@ -217,6 +217,28 @@ test('the feed: status lines quiet, words as messages, an open question as a blo
   ])
 })
 
+test('the feed: a pin, an unpin and a folder are the top block’s, not lines of the feed; a state still is', () => {
+  const head = row({ key: 'atlas-3' })
+  const pin = { id: 'doc', title: 'Doc', target: 'https://x.example/d' }
+  const entries = [
+    entry(1, { author: master, type: 'system', set: { title: 'x', status: 'doing', lane: 'atlas' } }),
+    entry(2, { private: true, set: { pin } }),
+    entry(3, { private: true, set: { unpin: 'doc' } }),
+    entry(4, { private: true, set: { folder: '/work/a' } }),
+    entry(5, { private: true, set: { state: 'Mapped' } }),
+    entry(6, { private: true, set: { pin, state: 'Both' } }),
+    entry(7, { text: 'a note', private: true, set: { pin } }),
+  ]
+  const feed = feedOf(head, entries, null)
+  expect(feed.map(f => (f.kind === 'status' ? `${f.kind}:${f.did}` : f.kind))).toEqual([
+    'day',
+    'status:created',
+    'status:state',
+    'status:fields',
+    'message',
+  ])
+})
+
 test("a remote page offers threads only when hello says it is the owner's own login with threads on", async () => {
   const { helloOf } = await import('../../web/src/models/remote-page.ts')
   expect(helloOf({ board: 'agent-board', threads: true })?.threads).toBe(true)

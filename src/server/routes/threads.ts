@@ -5,7 +5,7 @@
 //   GET  /api/threads?lane=&status=&mine=<session>&since=<rev>&closed=1   heads only
 //   GET  /api/threads/<key or id>?last=&since=&full=1                      the head and entries
 //   POST /api/threads {op: 'new', lane, title, parent?, to?, doing?}
-//   POST /api/threads/<key or id> {op: 'post' | 'set' | 'ask' | 'answer' | 'confirm' | 'keep', ...}
+//   POST /api/threads/<key or id> {op: 'post' | 'set' | 'ask' | 'answer' | 'confirm' | 'keep' | 'pin' | 'unpin', ...}
 //   POST /api/threads/<key or id> {op: 'send', entry}        a shared entry to the peers (#394)
 //   POST /api/threads/<key or id> {op: 'share', to, history?} | 'unshare' | 'decline-share'
 //                                 | 'take' | 'decline' (an offer) | 'history'
@@ -19,6 +19,7 @@
 // stays on the computer (localOnly), as it writes into the Claude profiles there.
 
 import { resolve } from 'node:path'
+import { isDirHere, statPin } from '../../adapters/case-paths.ts'
 import { editThreads, readThreadsSettings } from '../../adapters/config-file.ts'
 import type { BoardDb } from '../../adapters/db.ts'
 import { isRecord } from '../../adapters/json-store.ts'
@@ -39,7 +40,14 @@ import { OWNER as OWNER_WATCH } from '../../core/owner-watch.ts'
 import { type OwnerAction, unlocks } from '../../core/team-confirm.ts'
 import type { Config } from '../../core/types.ts'
 import { THREAD_FILE_PATH } from '../../core/upload-name.ts'
-import { caseSessions, caseSessionViews, isCase, type SessionLive } from '../../core/work-cases.ts'
+import {
+  caseFolders,
+  caseSessions,
+  caseSessionViews,
+  isCase,
+  type PinView,
+  type SessionLive,
+} from '../../core/work-cases.ts'
 import {
   afterN,
   isOpen,
@@ -72,9 +80,11 @@ import {
   keepOpen,
   newThread,
   openAsk,
+  pinThread,
   postEntry,
   setFields,
   type ThreadsCtx,
+  unpinThread,
   withThreadsDb,
 } from '../../services/work-threads.ts'
 import { type Handler, json, type Route } from '../http.ts'
@@ -203,7 +213,14 @@ function refusal(err: unknown): Response {
 }
 
 /** Every thread's key by id, and its sub-threads counted: what a list row names. */
-function rowsOf(db: BoardDb, heads: readonly ThreadHead[]): ThreadRow[] {
+/** A head as the page gets it: the case's top block (pins, folder) only while case files are on. */
+const caseless = <T extends ThreadHead>(h: T, cases: boolean): T => {
+  if (cases || (!h.pins && !h.folder)) return h
+  const { pins: _pins, folder: _folder, ...rest } = h
+  return rest as T
+}
+
+function rowsOf(db: BoardDb, heads: readonly ThreadHead[], cases = true): ThreadRow[] {
   const keys = new Map(
     (db.db.query('SELECT id, key FROM threads').all() as { id: string; key: string }[]).map(r => [r.id, r.key]),
   )
@@ -218,7 +235,7 @@ function rowsOf(db: BoardDb, heads: readonly ThreadHead[]): ThreadRow[] {
     kids.set(r.parent, c)
   }
   return heads.map(h => ({
-    ...h,
+    ...caseless(h, cases),
     parentKey: h.parent ? (keys.get(h.parent) ?? null) : null,
     children: kids.get(h.id) ?? { done: 0, all: 0 },
   }))
@@ -304,7 +321,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       return json(200, {
         ok: true,
         rev: threadsRev(db),
-        threads: rowsOf(db, shown),
+        threads: rowsOf(db, shown, !!on()?.cases),
         ...(since === undefined && shut.length > CLOSED_MAX && { moreClosed: shut.length - CLOSED_MAX }),
       })
     })
@@ -325,10 +342,10 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
           : full
             ? all
             : all.slice(-Math.min(last ?? ENTRIES_DEFAULT, ENTRIES_DEFAULT))
-      const [row] = rowsOf(db, [head]) as [ThreadRow]
+      const [row] = rowsOf(db, [head], !!on()?.cases) as [ThreadRow]
       const view: ThreadView = {
         head: row,
-        children: rowsOf(db, childrenOf(db, head.id)),
+        children: rowsOf(db, childrenOf(db, head.id), !!on()?.cases),
         entries: entries.map(e => entryView(e, app.state)),
         earlier: all.length - entries.length,
         ask: openAsk(head, all)?.id ?? null,
@@ -362,7 +379,9 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
     try {
       live = sessions.length ? app.caseLive?.(sessions.map(s => s.key)) : undefined
     } catch {}
-    return { sessions: caseSessionViews(sessions, live) }
+    const folders = caseFolders(head, sessions, live).map(f => (f.device ? f : { ...f, exists: isDirHere(f.path) }))
+    const pins = head.pins?.map((p): PinView => ({ ...p, ...statPin(p.target) }))
+    return { sessions: caseSessionViews(sessions, live), ...(pins && { pins }), ...(folders.length && { folders }) }
   }
 
   /** A thread a body names as a parent, or none. */
@@ -552,6 +571,21 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         }
         case 'keep':
           return { written: keepOpen(ctx, head) }
+        // The top block of a case (herdr-7): the owner's own pin and unpin, as the CLI's.
+        case 'pin': {
+          const pin = isRecord(body.pin) ? body.pin : {}
+          return {
+            written: pinThread(ctx, head, {
+              slot: pin.id ?? pin.slot,
+              title: pin.title,
+              target: pin.target,
+              kind: pin.kind,
+              note: pin.note,
+            }),
+          }
+        }
+        case 'unpin':
+          return { written: unpinThread(ctx, head, body.slot) }
         case 'watch':
           throw new ThreadError('later', t('thread.err.later'))
         default:
@@ -566,7 +600,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
     let out: Record<string, unknown> = {
       ok: true,
       key: written.head.key,
-      head: written.head,
+      head: caseless(written.head, !!on()?.cases),
       entry: { ...entry, ...(publicFiles && { files: publicFiles }) },
     }
     const answered = 'answered' in done ? done.answered : undefined

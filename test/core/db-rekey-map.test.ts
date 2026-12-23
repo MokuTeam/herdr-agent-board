@@ -43,6 +43,11 @@ const SAMPLES: Record<ColumnRekeyKind, (key: string) => string> = {
   'json-actor': key => JSON.stringify({ key, name: 'Anna' }),
   'json-proposed': key => JSON.stringify({ by: party(key), at: 1 }),
   'json-state': key => JSON.stringify({ text: 'x', by: party(key) }),
+  'json-pins': key =>
+    JSON.stringify([
+      { id: 'doc', by: party(OTHER) },
+      { id: 'xlsx', by: party(key) },
+    ]),
   'json-scope': key => JSON.stringify({ kind: 'local', request: { by: party(key) } }),
   'json-verify': key => JSON.stringify({ run: { key, at: 2 } }),
   'json-entry-set': key => JSON.stringify({ assignee: party(key), back: party(key), verifier: { key } }),

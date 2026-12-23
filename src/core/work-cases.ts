@@ -14,14 +14,19 @@ import {
   oneLine,
   type Party,
   PEER_NOTE,
+  PIN_KINDS,
+  type PinKind,
+  type PinSet,
   partyName,
   printable,
   quotedPeer,
   sharingOf,
   sizeText,
+  THREAD_KEY,
   type ThreadEntry,
   type ThreadFile,
   type ThreadHead,
+  type ThreadPin,
   whenText,
 } from './work-threads.ts'
 
@@ -41,6 +46,174 @@ const BRIEF_REMINDERS = 8
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g
+
+/** Pinned artifacts of a case (herdr-7): the owner asked for 3 to 5; the one constant to change. */
+export const PIN_MAX = 5
+export const PIN_TITLE_MAX = 80
+export const PIN_NOTE_MAX = 200
+export const PIN_TARGET_MAX = 1000
+const SLOT = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+/** A slot id as given: lower case, letters, digits, `_` and `-`, 32 characters at most; null when it is none of that. */
+export const cleanSlot = (v: unknown): string | null => {
+  const s = oneLine(v, 100).toLowerCase()
+  return SLOT.test(s) ? s : null
+}
+
+/** What a target is: an http(s) URL, an absolute path (POSIX or Windows) or a thread key. */
+export function pinTargetKind(target: string): 'url' | 'path' | 'thread' | null {
+  if (/^https?:\/\//i.test(target)) {
+    try {
+      const u = new URL(target)
+      return u.hostname ? 'url' : null
+    } catch {
+      return null
+    }
+  }
+  if (THREAD_KEY.test(target)) return 'thread'
+  if (/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(target)) return 'path'
+  return null
+}
+
+/** The kind a target looks like, when the pin does not say: Jira and Google by their address, files by their extension. */
+export function guessPinKind(target: string): PinKind {
+  const what = pinTargetKind(target)
+  if (what === 'thread') return 'thread'
+  if (what === 'url') {
+    let host = ''
+    let path = ''
+    try {
+      const u = new URL(target)
+      host = u.hostname.toLowerCase()
+      path = u.pathname.toLowerCase()
+    } catch {}
+    if (host === 'docs.google.com') return path.startsWith('/spreadsheets') ? 'gsheet' : 'gdoc'
+    if (host.endsWith('atlassian.net') || host.startsWith('jira.') || /\/browse\/[a-z][a-z0-9]*-\d+/.test(path))
+      return 'jira'
+    return 'link'
+  }
+  const ext = /\.([a-z0-9]{1,5})$/i.exec(target)?.[1]?.toLowerCase()
+  if (ext === 'docx' || ext === 'doc') return 'docx'
+  if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') return 'xlsx'
+  return /[\\/]$/.test(target) || !ext ? 'folder' : 'file'
+}
+
+export type PinCheck = { ok: true; pin: PinSet } | { ok: false; why: string }
+
+/**
+ * A pin as given (`board thread pin`, the route): title one line, a target that is a URL, a thread
+ * key or an absolute path (the caller makes a relative path absolute), a kind (guessed when not
+ * given), one line of note, a slot (the kind's name, or the title's first word, when not given).
+ */
+export function cleanPin(v: {
+  slot?: unknown
+  title?: unknown
+  target?: unknown
+  kind?: unknown
+  note?: unknown
+}): PinCheck {
+  const title = oneLine(v.title, 10_000)
+  if (!title) return { ok: false, why: 'a pin needs a title' }
+  if (title.length > PIN_TITLE_MAX)
+    return { ok: false, why: `the title has ${title.length} characters; ${PIN_TITLE_MAX} at most` }
+  const target = oneLine(v.target, 10_000)
+  if (!target) return { ok: false, why: 'a pin needs a target: an http(s) link, a thread key or an absolute path' }
+  if (target.length > PIN_TARGET_MAX)
+    return { ok: false, why: `the target has ${target.length} characters; ${PIN_TARGET_MAX} at most` }
+  if (!pinTargetKind(target))
+    return {
+      ok: false,
+      why: `the target must be an http(s) link, a thread key or an absolute path, not ${clip(target, 60)}`,
+    }
+  let kind: PinKind
+  if (v.kind === undefined || v.kind === '') kind = guessPinKind(target)
+  else if (typeof v.kind === 'string' && PIN_KIND_SET.has(v.kind)) kind = v.kind as PinKind
+  else return { ok: false, why: `the kind is one of ${[...PIN_KIND_SET].join(', ')}` }
+  const note = v.note === undefined ? '' : oneLine(v.note, 10_000)
+  if (note.length > PIN_NOTE_MAX)
+    return { ok: false, why: `the note has ${note.length} characters; ${PIN_NOTE_MAX} at most` }
+  let id: string | null
+  if (v.slot === undefined || v.slot === '')
+    id = (kind === 'link' || kind === 'file' ? cleanSlot(title.split(/\s+/)[0]) : null) ?? kind
+  else id = cleanSlot(v.slot)
+  if (!id)
+    return { ok: false, why: 'the slot is lower case letters, digits, - and _, 32 characters at most: --slot doc' }
+  return { ok: true, pin: { id, title, target, kind, ...(note && { note }) } }
+}
+const PIN_KIND_SET: ReadonlySet<string> = new Set(PIN_KINDS)
+
+/** A pin as `show`, `pins` and the brief put it on a line. */
+export function pinWords(p: ThreadPin, now: number, live?: { exists?: boolean; mtime?: number }): string {
+  const bits = [
+    `${p.id}: ${p.title}`,
+    p.target,
+    p.kind && p.kind !== 'link' ? `(${p.kind})` : '',
+    `set ${whenText(p.at, now)}`,
+    live?.exists === false
+      ? 'MISSING on disk'
+      : live?.mtime !== undefined
+        ? `file changed ${whenText(live.mtime, now)}`
+        : '',
+    p.note ?? '',
+  ]
+  return clip(bits.filter(Boolean).join(' · '), 400)
+}
+
+/** A folder of a case for the top block: where, on which device, and what the board can say of it here. */
+export interface CaseFolder {
+  path: string
+  name: string
+  /** The node it is on; none: this computer. */
+  device?: string
+  /** Given for the thread (`board thread folder`) rather than read from a session. */
+  given?: true
+  /** Local only: whether it is there. */
+  exists?: boolean
+}
+
+/** A pin as the routes give it: a local file or folder also says whether it is there, and when it last changed. */
+export interface PinView extends ThreadPin {
+  exists?: boolean
+  mtime?: number
+}
+
+/** The last segment of a path, either kind of slash; the path when it has none. */
+export const baseName = (p: string): string =>
+  p
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]/)
+    .pop() || p
+
+/**
+ * The folders of a case: the one given for the thread first, then the folder of each session, the
+ * one that holds the case first, then the other writers newest first; each folder once.
+ */
+export function caseFolders(
+  head: Pick<ThreadHead, 'folder'>,
+  sessions: readonly CaseSession[],
+  live: ReadonlyMap<string, SessionLive> | undefined,
+): CaseFolder[] {
+  const out: CaseFolder[] = []
+  const seen = new Set<string>()
+  const add = (path: string | undefined, device: string | undefined, given?: true): void => {
+    if (!path) return
+    const k = `${device ?? ''}\0${path}`
+    if (seen.has(k)) return
+    seen.add(k)
+    out.push({ path, name: baseName(path), ...(device && { device }), ...(given && { given }) })
+  }
+  add(head.folder, undefined, true)
+  const order = [...sessions].sort((a, b) => Number(b.holds) - Number(a.holds))
+  for (const s of order) {
+    const l = live?.get(s.key)
+    add(l?.cwd, l?.device)
+  }
+  return out
+}
+
+/** The folders as `show`, `pins` and the brief put them: `folder <path>` (on <device>) per line, the first the one to work in. */
+export const folderLines = (folders: readonly CaseFolder[]): string[] =>
+  folders.map(f => `folder ${f.path}${f.device ? ` (on ${f.device})` : ''}${f.exists === false ? ' (not there)' : ''}`)
 
 /** A reference as given, one line; why not when it is empty or too long. */
 export function cleanRef(v: unknown): { ok: true; ref: string } | { ok: false; why: 'empty' | 'long'; length: number } {
@@ -103,7 +276,11 @@ export function sameRefNote(same: readonly { key: string; title: string }[] | un
 }
 
 /** A thread is a case once it has a reference or a state. */
-export const isCase = (h: Pick<ThreadHead, 'ref' | 'state'>): boolean => !!(h.ref || h.state)
+export const isCase = (h: Pick<ThreadHead, 'ref' | 'state' | 'pins' | 'folder'>): boolean =>
+  !!(h.ref || h.state || h.pins?.length || h.folder)
+
+/** The fields of an entry that are a case's own and stay on this board. */
+export const CASE_KEYS: readonly string[] = ['ref', 'state', 'pin', 'unpin', 'folder']
 
 /** An entry that carries nothing but case fields: it stays on this board (private), shared thread or not. */
 export function caseOnly(e: {
@@ -113,9 +290,7 @@ export function caseOnly(e: {
   files?: readonly unknown[]
 }): boolean {
   const keys = Object.keys(e.set ?? {})
-  return (
-    !e.text && !e.links?.length && !e.files?.length && keys.length > 0 && keys.every(k => k === 'ref' || k === 'state')
-  )
+  return !e.text && !e.links?.length && !e.files?.length && keys.length > 0 && keys.every(k => CASE_KEYS.includes(k))
 }
 
 // ------------------------------------------------------------------ sessions
@@ -284,9 +459,15 @@ export function caseHeadLines(
   sessions: readonly CaseSession[],
   live: ReadonlyMap<string, SessionLive> | undefined,
   now: number,
+  top?: { folders?: readonly CaseFolder[]; pinLive?: (p: ThreadPin) => { exists?: boolean; mtime?: number } },
 ): string[] {
   const out: string[] = []
   if (head.ref) out.push(`ref ${head.ref}`)
+  // The top block (herdr-7): the folders to work in, then the pinned artifacts, in order.
+  // (only where a folder was given or something is pinned: a case with sessions alone shows its sessions, as before)
+  if (top?.folders?.length && (head.folder || head.pins?.length))
+    out.push(...folderLines(top.folders).map(l => l.replace(/^folder /, 'folder: ')))
+  if (head.pins?.length) out.push('Pinned:', ...head.pins.map(p => `  ${pinWords(p, now, top?.pinLive?.(p))}`))
   if (head.state)
     out.push(
       `state ${whenText(head.state.at, now)} by ${nameIn(head.state.by, live)}: ${head.state.text.replace(/\s*\n\s*/g, ' / ')}`,
@@ -328,6 +509,9 @@ export interface CaseBriefInput {
   keyOfId?: (id: string) => string
   /** The parent's key, when it has one. */
   parentKey?: string | null
+  /** The folders of the case and what the board sees of a pinned local file now (the top block). */
+  folders?: readonly CaseFolder[]
+  pinLive?: (p: ThreadPin) => { exists?: boolean; mtime?: number }
   /**
    * The session the brief is for, when it is the one the thread is given to (spawn-agent --thread):
    * the head names it as "you" and the session that held the case before it.
@@ -392,6 +576,13 @@ export function caseBriefText(c: CaseBriefInput): string {
     ),
     ...(shared ? [PEER_NOTE] : []),
   ]
+  // The top block, before the feed: where the case is worked and its pinned artifacts, which a fresh
+  // session keeps current (`board thread pin <key> ... --slot <slot>`).
+  const top = [
+    ...(c.folders?.length ? ['Folder:', ...folderLines(c.folders).map(l => `- ${l.replace(/^folder /, '')}`)] : []),
+    ...(h.pins?.length ? ['Pinned:', ...h.pins.map(p => clip(`- ${pinWords(p, c.now, c.pinLive?.(p))}`, 400))] : []),
+    `Keep the thread's pinned artifacts current: when a new doc version or Jira link appears, board thread pin ${h.key} "<title>" <link or path> --slot <the same slot>; keep 3 to ${PIN_MAX} important items, not every file.`,
+  ]
   const state = h.state
     ? [`State, ${whenText(h.state.at, c.now)} by ${nameIn(h.state.by, c.live)}:`, h.state.text]
     : ['State: none written yet.']
@@ -434,7 +625,7 @@ export function caseBriefText(c: CaseBriefInput): string {
   ]
   const criteria = h.verify?.accept ?? []
   const acceptance = criteria.length ? ['Acceptance criteria:', ...criteria.map(line => `- ${plain(line)}`)] : []
-  const fixed = [head, acceptance, state, sessions, reminders, files, links, footer]
+  const fixed = [head, acceptance, top, state, sessions, reminders, files, links, footer]
   const used = fixed.reduce((n, part) => n + part.reduce((m, l) => m + l.length + 1, 0), 0)
   // The newest entries in what is left, each on one line and cut; older ones counted.
   const entryLines = c.entries.map(e =>
@@ -459,6 +650,7 @@ export function caseBriefText(c: CaseBriefInput): string {
   const text = [
     ...head,
     ...acceptance,
+    ...top,
     ...state,
     ...sessions,
     ...reminders,

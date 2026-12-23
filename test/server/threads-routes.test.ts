@@ -27,9 +27,11 @@ const master: Party = { kind: 'session', key: '11111111-1111-4111-8111-111111111
 const mapper: Party = { kind: 'session', key: 'pane-wP:p2', name: 'atlas-mapper' }
 const sessions: Record<string, Party> = { master, 'atlas-mapper': mapper }
 const STATE = { port: 12422, token: '', stale: () => false }
+/** The same board and its database with other threads settings (a board whose case files were turned off). */
+const setUpAgain = (threads: unknown) => setUp(threads, false)
 
-function setUp(threads: unknown = true) {
-  isolatedHome()
+function setUp(threads: unknown = true, home = true) {
+  if (home) isolatedHome()
   const told: { session: string; text: string }[] = []
   const cleared: { key: string; question: string }[] = []
   let tells: { ok: true } | { ok: false; error: string } = { ok: true }
@@ -340,6 +342,112 @@ test("a proposed close (3.5): Confirm closes it with the agent's words, Keep ope
   assert.equal(done.status, 'done')
   assert.equal(done.summary, 'mapped with the 2019 list, checked twice')
   assert.equal(done.proposed, null)
+})
+
+test('the top block over HTTP (herdr-7): pin and unpin by the owner, the payload says what is on disk, the limit is a 400, case files off sends nothing of it', async () => {
+  const { mkdtempSync, rmSync, utimesSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const dir = mkdtempSync(join(tmpdir(), 'top-'))
+  const file = join(dir, 'prices.xlsx')
+  writeFileSync(file, 'x')
+  utimesSync(file, new Date('2026-12-20T10:00:00Z'), new Date('2026-12-20T10:00:00Z'))
+  try {
+    const { call, cli } = setUp({ cases: true })
+    await cli(master, ['new', '--to', 'atlas-mapper', 'EA-22002'])
+    // The case's folders: the owner's pick first.
+    await cli(master, ['set', 'atlas-1', '--folder', dir])
+    const pinned = await call('POST', '/api/threads/atlas-1', {
+      op: 'pin',
+      pin: { id: 'xlsx', title: 'Prices', target: file },
+    })
+    assert.equal(pinned.status, 200)
+    await call('POST', '/api/threads/atlas-1', {
+      op: 'pin',
+      pin: { id: 'jira', title: 'Jira', target: 'https://acme.atlassian.net/browse/EA-22002' },
+    })
+    await call('POST', '/api/threads/atlas-1', {
+      op: 'pin',
+      pin: { id: 'gone', title: 'Gone', target: join(dir, 'gone.docx') },
+    })
+    let view = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+    assert.deepEqual(
+      view.case?.pins?.map(p => [p.id, p.kind, p.exists, p.mtime]),
+      [
+        ['xlsx', 'xlsx', true, Date.parse('2026-12-20T10:00:00Z')],
+        ['jira', 'jira', undefined, undefined],
+        ['gone', 'docx', false, undefined],
+      ],
+    )
+    assert.deepEqual(view.case?.folders, [{ path: dir, name: dir.split('/').pop(), given: true, exists: true }])
+    assert.deepEqual(
+      view.head.pins?.map(p => p.id),
+      ['xlsx', 'jira', 'gone'],
+    )
+    // The file changes on disk: the next read has the new time, with nothing pinned again.
+    utimesSync(file, new Date('2026-12-21T09:00:00Z'), new Date('2026-12-21T09:00:00Z'))
+    view = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+    assert.equal(view.case?.pins?.[0]?.mtime, Date.parse('2026-12-21T09:00:00Z'))
+    // A new version in the same slot replaces it in place; the sixth is a 400 that names the slots.
+    await call('POST', '/api/threads/atlas-1', { op: 'pin', pin: { id: 'xlsx', title: 'Prices v2', target: file } })
+    view = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+    assert.deepEqual(
+      view.head.pins?.map(p => p.title),
+      ['Prices v2', 'Jira', 'Gone'],
+    )
+    for (const id of ['a', 'b'])
+      await call('POST', '/api/threads/atlas-1', {
+        op: 'pin',
+        pin: { id, title: id, target: `https://x.example/${id}` },
+      })
+    const sixth = await call('POST', '/api/threads/atlas-1', {
+      op: 'pin',
+      pin: { id: 'c', title: 'c', target: 'https://x.example/c' },
+    })
+    assert.equal(sixth.status, 400)
+    assert.match(JSON.stringify(sixth.body), /5 pins already/)
+    // Bad input is a 400, and nothing is written.
+    for (const pin of [
+      { id: 'z', title: 'z', target: 'javascript:alert(1)' },
+      { id: '__proto__', title: 'z', target: 'https://x.example/' },
+      {},
+    ]) {
+      assert.equal((await call('POST', '/api/threads/atlas-1', { op: 'pin', pin })).status, 400)
+    }
+    assert.equal((await call('POST', '/api/threads/atlas-1', { op: 'unpin', slot: 'nope' })).status, 400)
+    assert.equal((await call('POST', '/api/threads/atlas-1', { op: 'unpin', slot: 'jira' })).status, 200)
+    view = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+    assert.deepEqual(
+      view.head.pins?.map(p => p.id),
+      ['xlsx', 'gone', 'a', 'b'],
+    )
+    // Another thread has no top block of its own.
+    await cli(master, ['new', 'Plain'])
+    const plain = (await call('GET', '/api/threads/atlas-2')).body as ThreadView
+    assert.equal(plain.case, undefined)
+    assert.equal('pins' in plain.head, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the top block with case files off: the owner cannot pin, and a thread that has pins sends none', async () => {
+  const { cli } = setUp({ cases: true })
+  await cli(master, ['new', 'Case'])
+  await cli(master, ['pin', 'atlas-1', 'Jira', 'https://acme.atlassian.net/browse/EA-1'])
+  // The same board, case files turned off: the page's payload has no case and no pins, a pin is refused.
+  const off = setUpAgain({ agents: true })
+  const view = (await off.call('GET', '/api/threads/atlas-1')).body as ThreadView
+  assert.equal(view.case, undefined)
+  assert.equal('pins' in view.head, false)
+  assert.equal('folder' in view.head, false)
+  const list = (await off.call('GET', '/api/threads')).body as { threads: ThreadRow[] }
+  assert.equal('pins' in (list.threads[0] as object), false)
+  const refused = await off.call('POST', '/api/threads/atlas-1', {
+    op: 'pin',
+    pin: { id: 'a', title: 'a', target: 'https://x.example/' },
+  })
+  assert.equal(refused.status, 400)
+  assert.match(JSON.stringify(refused.body), /case files are off/)
 })
 
 test('the revision stream: the revision as it stands, then a `rev` event each time it moves, and only then', async () => {

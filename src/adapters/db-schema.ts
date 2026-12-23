@@ -333,6 +333,16 @@ export const MIGRATIONS: readonly Migration[] = [
         given = (SELECT coalesce(max(e.seq), 0) FROM thread_entries e);
     `,
   },
+  {
+    version: 16,
+    store: 'threads',
+    // The top block of a case (core/work-cases.ts): its pinned artifacts as its entries fold them
+    // (JSON list, ordered) and its work folder; NULL for a thread that never had them.
+    sql: `
+      ALTER TABLE threads ADD COLUMN pins TEXT;
+      ALTER TABLE threads ADD COLUMN folder TEXT;
+    `,
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

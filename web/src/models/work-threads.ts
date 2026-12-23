@@ -240,7 +240,7 @@ export function feedOf(head: ThreadHead, entries: readonly ThreadEntryView[], op
   const shared = sharingOf(head) !== null
   let h: ThreadHead | null = null
   let day = ''
-  const { verify: _verify, ...rest } = head
+  const { verify: _verify, pins: _pins, folder: _folder, ...rest } = head
   const blank: ThreadHead = {
     ...rest,
     title: '',
@@ -315,7 +315,7 @@ export function feedOf(head: ThreadHead, entries: readonly ThreadEntryView[], op
                           set.state !== undefined &&
                           Object.keys(set).length === 1
                         ? 'state'
-                        : !words && !e.files?.length && !e.links?.length && Object.keys(set).length
+                        : !words && !e.files?.length && !e.links?.length && Object.keys(set).length && !topOnly(set)
                           ? 'fields'
                           : null
     if (did) out.push({ kind: 'status', entry: e, did, to: after.status })
@@ -323,6 +323,9 @@ export function feedOf(head: ThreadHead, entries: readonly ThreadEntryView[], op
   }
   return out
 }
+
+/** An entry that only pins, unpins or sets the folder: the case's top block shows it, the feed does not (herdr-7). */
+const topOnly = (set: object): boolean => Object.keys(set).every(k => k === 'pin' || k === 'unpin' || k === 'folder')
 
 /** A case's state in the feed (#488): its first three lines on one, cut at 200 characters. */
 export function stateLines(text: string): string {

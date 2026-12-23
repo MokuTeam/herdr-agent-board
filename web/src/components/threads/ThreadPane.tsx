@@ -341,7 +341,13 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
             <KeyText text={head.summary} onOpen={onOpen} />
           </p>
         )}
-        <CaseHead head={head} sessions={view.case?.sessions} />
+        <CaseHead
+          head={head}
+          sessions={view.case?.sessions}
+          pins={view.case?.pins}
+          folders={view.case?.folders}
+          onOpen={onOpen}
+        />
         {head.proposed && (
           <div className="wt-proposed">
             <p>

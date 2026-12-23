@@ -23,6 +23,8 @@ import {
   keyOf,
   MINE,
   type Party,
+  PIN_KINDS,
+  type PinKind,
   type Proposed,
   type SessionParty,
   type SharedScope,
@@ -33,6 +35,7 @@ import {
   type ThreadFile,
   type ThreadHead,
   type ThreadLink,
+  type ThreadPin,
   type ThreadScope,
   type ThreadStatus,
   type VerifyHead,
@@ -76,6 +79,8 @@ interface HeadRow {
   state: string | null
   continue_local: number | null
   verify: string | null
+  pins: string | null
+  folder: string | null
 }
 
 interface EntryRow {
@@ -98,7 +103,7 @@ interface EntryRow {
 }
 
 const HEAD_COLUMNS =
-  'id, key, lane, title, summary, status, waiting_on, proposed, assignee, parent, scope, created_by, created_at, updated_at, done_at, rev, origin, ref, state, verify, continue_local'
+  'id, key, lane, title, summary, status, waiting_on, proposed, assignee, parent, scope, created_by, created_at, updated_at, done_at, rev, origin, ref, state, verify, continue_local, pins, folder'
 const ENTRY_COLUMNS =
   'id, thread, n, seq, at, author, type, text, fields, links, files, reply_to, private, closed, out, notified'
 
@@ -174,7 +179,31 @@ function headOf(r: HeadRow): ThreadHead {
     ...(r.continue_local !== null && { continueLocal: r.continue_local === 2 ? 'agy' : r.continue_local === 1 }),
     ...(stateOf(r.state) && { state: stateOf(r.state) as CaseState }),
     ...(verifyOf(r.verify) && { verify: verifyOf(r.verify) as VerifyHead }),
+    ...(pinsOf(r.pins) && { pins: pinsOf(r.pins) as ThreadPin[] }),
+    ...(r.folder !== null && r.folder !== '' && { folder: r.folder }),
   }
+}
+
+/** A case's pins as stored: JSON list; an item that does not read as a pin is left out, none when nothing is left. */
+function pinsOf(s: string | null): ThreadPin[] | null {
+  const v = parse(s)
+  if (!Array.isArray(v)) return null
+  const out: ThreadPin[] = []
+  for (const p of v) {
+    if (!isObj(p) || typeof p.id !== 'string' || typeof p.title !== 'string' || typeof p.target !== 'string') continue
+    if (typeof p.at !== 'number' || !isParty(p.by)) continue
+    out.push({
+      id: p.id,
+      title: p.title,
+      target: p.target,
+      ...(typeof p.kind === 'string' &&
+        (PIN_KINDS as readonly string[]).includes(p.kind) && { kind: p.kind as PinKind }),
+      ...(typeof p.note === 'string' && p.note !== '' && { note: p.note }),
+      at: p.at,
+      by: p.by,
+    })
+  }
+  return out.length ? out : null
 }
 
 /** A thread's verification as stored (#492); null for none, or a value that does not read as one. */
@@ -656,17 +685,19 @@ const saveHead = (tx: Tx, h: ThreadHead, fresh: boolean): void => {
     json(h.state),
     json(h.verify),
     h.continueLocal === undefined ? null : h.continueLocal === 'agy' ? 2 : Number(h.continueLocal),
+    json(h.pins),
+    h.folder ?? null,
   ]
   if (fresh)
     tx.db
       .query(
-        `INSERT INTO threads (${HEAD_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO threads (${HEAD_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(...values)
   else
     tx.db
       .query(
-        `UPDATE threads SET key = ?2, lane = ?3, title = ?4, summary = ?5, status = ?6, waiting_on = ?7, proposed = ?8, assignee = ?9, parent = ?10, scope = ?11, created_by = ?12, created_at = ?13, updated_at = ?14, done_at = ?15, rev = ?16, origin = ?17, ref = ?18, state = ?19, verify = ?20, continue_local = ?21 WHERE id = ?1`,
+        `UPDATE threads SET key = ?2, lane = ?3, title = ?4, summary = ?5, status = ?6, waiting_on = ?7, proposed = ?8, assignee = ?9, parent = ?10, scope = ?11, created_by = ?12, created_at = ?13, updated_at = ?14, done_at = ?15, rev = ?16, origin = ?17, ref = ?18, state = ?19, verify = ?20, continue_local = ?21, pins = ?22, folder = ?23 WHERE id = ?1`,
       )
       .run(...values)
 }

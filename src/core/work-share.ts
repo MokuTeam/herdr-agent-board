@@ -99,7 +99,14 @@ export function sharedOrder(entries: readonly ThreadEntry[], me: string): Thread
 }
 
 /** A thread before its first entry: what folding its feed starts from (its id, key, lane, scope and creator kept). */
-export const blankHead = ({ ref: _ref, state: _state, verify: _verify, ...h }: ThreadHead): ThreadHead => ({
+export const blankHead = ({
+  ref: _ref,
+  state: _state,
+  verify: _verify,
+  pins: _pins,
+  folder: _folder,
+  ...h
+}: ThreadHead): ThreadHead => ({
   ...h,
   title: '',
   summary: '',
