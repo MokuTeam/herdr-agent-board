@@ -475,6 +475,14 @@ describe('returns after not_written (review of #1377)', () => {
     assert.equal(nsReleased(b.lease), true)
   })
   // A return pressed while a retake is on its way: the yes for the take before may come first.
+  test('an earlier yes listing the current take also ends the lease', () => {
+    const g = grant()
+    const two = nsIssue(g, lease(g), B, T2, 2, 3600, NOW)
+    const result = nsApplyReturn(two, B, ret({ take_id: T1, take_ids: [T1, T2], erased: 'yes' }), NOW)
+    assert.ok(result.ok)
+    assert.notEqual(result.lease.ended, null)
+    assert.equal(nsReleased(result.lease), true)
+  })
   test('a yes for the earlier take while the retake is open closes it, and not_written then frees', () => {
     const g = grant()
     const two = nsIssue(g, lease(g), B, T2, 2, 3600, NOW)
