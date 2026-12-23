@@ -409,14 +409,14 @@ export function nsApplyReturn(l: NsLease, from: string, msg: NsReturnMsg, now: n
   const earlier = msg.take_id !== l.current
   if (earlier && msg.erased !== 'yes') return { ok: false, why: 'stale' }
   if (!earlier && msg.gen !== l.gen) return { ok: false, why: 'gen' }
-  const open = earlier && !l.closed.includes(l.current)
-  const ended = open ? l : nsEndLease(l, returnEnd(msg.reason), now)
-  if (msg.erased !== 'yes') return { ok: true, lease: ended }
+  if (msg.erased !== 'yes') return { ok: true, lease: nsEndLease(l, returnEnd(msg.reason), now) }
   const listed = msg.take_ids ?? []
   if (!listed.every(t => l.issued.includes(t))) return { ok: false, why: 'unknown_take' }
   if (listed.length === 0) return { ok: false, why: 'list' }
   const closed = [...new Set([...l.closed, ...listed])]
-  return { ok: true, lease: { ...ended, closed } }
+  const next = { ...l, closed }
+  const open = earlier && !closed.includes(l.current)
+  return { ok: true, lease: open ? next : nsEndLease(next, returnEnd(msg.reason), now) }
 }
 
 const returnEnd = (r: NsReturnReason): NsEndWhy =>

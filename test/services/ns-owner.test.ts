@@ -458,6 +458,9 @@ describe('review of the stack', () => {
     share()
     await grantIt([B])
     owner = createNsOwner({ ...deps, open: () => false })
+    sent.length = 0
+    await owner.peerOnline(B)
+    expect(sent).toEqual([])
     await take(B, 'take-00001')
     expect(codes()).toEqual(['policy'])
   })
