@@ -14,10 +14,12 @@ import { join } from 'node:path'
 import { root, sandbox } from '../support/sandbox.ts'
 
 /**
- * main before #500: server/board-state.ts as every board without `nodes` runs it. A later change
- * that means to change the payload of a board without `nodes` moves this to its own commit on main.
+ * server/board-state.ts as every board without `nodes` runs it: main before #500 (f596a6f4) with the
+ * fields every board's payload has got since: spawnLimits (#815), quietWindow (#1096), browserView
+ * (#1185). A later change that means to change the payload of a board without `nodes` moves this to
+ * its own commit on main.
  */
-const BASE = 'f596a6f4'
+const BASE = '8188ee1d'
 const SID = '5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d'
 const REMOTE = '6a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0e'
 

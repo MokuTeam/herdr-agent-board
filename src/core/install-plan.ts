@@ -23,9 +23,13 @@ type Settings = Record<string, unknown>
 
 // Ours, from any version: main wrote `node "…agent-board…\src\hook.mjs"` (this branch, until the
 // entrypoints moved, `bun "…"`); now `"<bun>" "…agent-board…/src/entrypoints/hook.ts"`. The file
-// name comes right after a separator, so `…/prehook.mjs` is someone else's.
-const OUR_HOOK = /agent-board.*[\\/](hook\.mjs|entrypoints[\\/]hook\.ts)/
-const OUR_STATUS_LINE = /agent-board.*[\\/](statusline\.mjs|entrypoints[\\/]statusline\.ts)/
+// name comes right after a separator, so `…/prehook.mjs` is someone else's. The .mjs names are
+// common ones: a home folder named like the board (/home/agent-board, a node's) does not make every
+// hook.mjs under it ours (#1168).
+const OUR_HOOK =
+  /(?<![\\/](?:home|Users)[\\/][^\\/]*)agent-board.*[\\/]hook\.mjs|agent-board.*[\\/]entrypoints[\\/]hook\.ts/
+const OUR_STATUS_LINE =
+  /(?<![\\/](?:home|Users)[\\/][^\\/]*)agent-board.*[\\/]statusline\.mjs|agent-board.*[\\/]entrypoints[\\/]statusline\.ts/
 const OUR_TOAST = /agent-board.*[\\/]toast\.ps1/
 // On macOS the hook is the Bun entrypoint (boardFiles gives it there only); elsewhere such a hook,
 // in a settings.json copied from a Mac, is left alone as before.

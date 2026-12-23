@@ -342,6 +342,9 @@ describe('isOurCommand', () => {
       'node "C:\\Users\\me\\AppData\\Roaming\\herdr\\plugins\\agent-board\\src\\statusline.mjs"',
       // This branch before the entrypoints moved: bun on PATH, same .mjs files.
       'bun "C:\\Users\\me\\herdr-agent-board\\src\\hook.mjs"',
+      // The board in a home folder named like it (a node's).
+      'node /home/agent-board/agent-board/src/hook.mjs',
+      'node "/home/agent-board/.config/herdr/plugins/agent-board/src/statusline.mjs"',
     ])
       assert.equal(isOurCommand(command), true, command)
   })
@@ -368,6 +371,10 @@ describe('isOurCommand', () => {
       'node "C:\\Users\\me\\agent-board-notes\\prehook.mjs"',
       'node /home/me/agent-board/tools/prestatusline.mjs',
       'bun "/home/me/agent-board/src/myentrypoints/hook.ts"',
+      // Under a home folder named like the board, a node's (#1168).
+      'node "/home/agent-board/.herdr/plugins/herdr-wake/src/hook.mjs" pre-send',
+      'node /home/agent-board/hooks/statusline.mjs',
+      'node "C:\\Users\\agent-board\\tools\\hook.mjs"',
       'npx ccusage statusline',
       '',
     ])
