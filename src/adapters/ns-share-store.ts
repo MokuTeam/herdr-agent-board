@@ -5,13 +5,14 @@
 // is an error, not an empty state: an empty state would free an account that a hold keeps.
 import { existsSync, mkdirSync } from 'node:fs'
 import {
-  type NsGrant,
   NS_TAKES_PER_GRANT,
   NS_TAKES_PER_HOUR,
+  type NsEndWhy,
+  type NsGrant,
   type NsLease,
-  type NsTakeNoCode,
   type NsOffer,
   type NsReturnMsg,
+  type NsTakeNoCode,
   type NsTakeRefusal,
   nsApplyReturn,
   nsCheckTake,
@@ -25,11 +26,12 @@ import {
   nsRevokeGrant,
 } from '../core/ns-share.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
-import { appendNsTransfers, readNsTransfers, type NsParty, type NsTransfer } from './ns-transfers.ts'
+import { appendNsTransfers, type NsParty, type NsTransfer, readNsTransfers } from './ns-transfers.ts'
 import { nsShareFile, stateDir } from './paths.ts'
 
 /** A grant, and every take id seen under it: a replay is refused after the lease it was for is gone. */
-export type NsGrantRecord = NsGrant & { usedTakes: string[] }
+/** `boxes`: each recipient's box key as it was at Grant (2.3 step 3, 4.3). */
+export type NsGrantRecord = NsGrant & { usedTakes: string[]; boxes?: Record<string, string> }
 
 export interface NsState {
   v: 1
@@ -355,5 +357,52 @@ export function nsPrune(now: number): void {
       Object.keys(grants).length === Object.keys(s.grants).length &&
       Object.keys(offers).length === Object.keys(s.offers).length
     return same ? { out: undefined } : { state: { ...s, leases, grants, offers }, out: undefined }
+  })
+}
+
+/** A take_no that never reached the check under the lock: its line in the journal, and the id used up. */
+export function nsLogRefusal(grantId: string, takeId: string, code: string, who: NsWho, now: number): void {
+  change(s => {
+    const g = own(s.grants, grantId)
+    if (!g) return { out: undefined }
+    appendNsTransfers([
+      line('take_no', now, who, { grant_id: g.id, account: g.account, user: g.user }, { take_id: takeId, code }),
+    ])
+    return g.usedTakes.includes(takeId) ? { out: undefined } : { state: used(s, g, takeId), out: undefined }
+  })
+}
+
+/**
+ * A take A recorded and then did not send (the blob did not go up, the grant was revoked meanwhile):
+ * A knows nothing of it reached B, so it closes that id itself. With nothing left open the lease ends
+ * as returned and is free.
+ */
+export function nsVoidTake(account: string, user: string, takeId: string, who: NsWho, now: number): void {
+  change(s => {
+    const key = leaseKey(account, user)
+    const l = own(s.leases, key)
+    if (!l?.issued.includes(takeId)) return { out: undefined }
+    const closed = l.closed.includes(takeId) ? l.closed : [...l.closed, takeId]
+    let next: NsLease = { ...l, closed }
+    if (nsReleased(next)) next = nsEndLease(next, 'returned', now)
+    appendNsTransfers([
+      line('return', now, who, about(l), { take_id: takeId, erased: 'not_written', reason: 'not_sent' }),
+    ])
+    return { state: { ...s, leases: { ...s.leases, [key]: next } }, out: undefined }
+  })
+}
+
+/** Ends a lease for `why` (the session died, or changed); the hold stays. The ended lease, or null. */
+export function nsEndLeaseIn(account: string, user: string, why: NsEndWhy, who: NsWho, now: number): NsLease | null {
+  return change<NsLease | null>(s => {
+    const key = leaseKey(account, user)
+    const l = own(s.leases, key)
+    if (!l || l.ended) return { out: null }
+    const ended = nsEndLease(l, why, now)
+    appendNsTransfers([
+      line(why === 'dead' ? 'dead' : 'revoke', now, who, about(l), { take_id: l.current }),
+      ...holdLines(l, ended, now, who),
+    ])
+    return { state: { ...s, leases: { ...s.leases, [key]: ended } }, out: ended }
   })
 }

@@ -46,11 +46,12 @@ import { createDeviceStore, nodesDir } from './node-store.ts'
 import {
   cardsDir,
   nodeDir,
+  nsShareFile,
+  nsShareSettingsFile,
+  nsTransfersFile,
   scheduleDir,
   stateDir,
   teamAgentsFile,
-  nsShareFile,
-  nsTransfersFile,
   teamAuditFile,
   teamBlobsFile,
   teamBoxFile,
@@ -276,6 +277,7 @@ export function collectMasterState(
     addSpec('team-reads.json', teamReadsFile(), 'team')
     // NetSuite session sharing (#1343): a new master must know what is lent and what is borrowed.
     addSpec('ns-share.json', nsShareFile(), 'team', PRIVATE_MODE)
+    addSpec('ns-share-settings.json', nsShareSettingsFile(), 'team', PRIVATE_MODE)
     addSpec('ns-transfers.jsonl', nsTransfersFile(), 'team', PRIVATE_MODE)
     for (const f of listFilesRecursive(teamFilesDir(), 'team-files')) {
       addSpec(f.rel, f.abs, 'team')
@@ -657,6 +659,7 @@ export function takeLocalBackup(id: string, now: number = Date.now()): BackupMan
     ['team-reads.json', teamReadsFile(), undefined],
     ['ns-share.json', nsShareFile(), PRIVATE_MODE],
     ['ns-transfers.jsonl', nsTransfersFile(), PRIVATE_MODE],
+    ['ns-share-settings.json', nsShareSettingsFile(), PRIVATE_MODE],
     ['calendar-reminders.json', remindersFile(), undefined],
     ['owner-watch.json', ownerWatchFile(), PRIVATE_MODE],
     ['rekey-state.json', join(stateRoot, 'rekey-state.json'), undefined],
@@ -856,6 +859,7 @@ function retirableOldMasterFiles(): { rel: string; abs: string }[] {
     ['team-reads.json', teamReadsFile()],
     ['ns-share.json', nsShareFile()],
     ['ns-transfers.jsonl', nsTransfersFile()],
+    ['ns-share-settings.json', nsShareSettingsFile()],
   ] as const)
     one(rel, abs)
   for (const [prefix, absDir] of [
