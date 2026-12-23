@@ -1,6 +1,7 @@
 // Reproduction and regression tests for #1252: Claude Code Mode and Codex startup/model dialogs
 // appearing during wake/launch before herdr knows the native session ID.
 import { expect, setDefaultTimeout, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { codexChoiceDialog, codexDraft, startupDialogTitle } from '../../src/core/dialogs/codex-input.ts'
 import { promptScreen } from '../../src/core/dialogs/input-box.ts'
 import { probeWakingDialogBg, pruneStartupDialogCache, resumedCodexDialog } from '../../src/services/board.ts'
@@ -496,4 +497,67 @@ test('#1370: the card of a resumed Codex shows the dialog and drops it, under it
   const refreshes = calls('api', 'snapshot')
   for (let tries = 0; calls('api', 'snapshot') < refreshes + 3 && tries < 300; tries++) await Bun.sleep(25)
   expect(calls('agent', 'read', 'p2')).toBe(2)
+})
+
+test('#1342: the update question is named on the card of a Codex with no session yet, resumed by its id, or named by herdr; an approval is not taken for it', async () => {
+  const box = await sandbox()
+  const NAMED = '01a15a8a-bd97-7701-a7f7-401e4bec3152'
+  const APPROVAL = '01a15a8a-bd97-7701-a7f7-401e4bec3153'
+  const shown = (name: string) => ({
+    text: readFileSync(new URL(`../support/screens/${name}.txt`, import.meta.url), 'utf8'),
+  })
+  const pane = (pane_id: string, agent_status: string, value?: string) => ({
+    pane_id,
+    terminal_id: `term_${pane_id}`,
+    agent: 'codex',
+    agent_status,
+    cwd: box.dir,
+    ...(value && { agent_session: { value } }),
+  })
+  const state = (named: string, screen: { text: string }) =>
+    box.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            workspaces: [],
+            tabs: [],
+            panes: [
+              pane('p1', 'blocked'),
+              pane('p2', 'idle'),
+              pane('p3', named, NAMED),
+              pane('p4', 'blocked', APPROVAL),
+            ],
+          },
+        },
+      },
+      'pane process-info --pane p2': {
+        result: {
+          process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex', 'resume', RESUMED] }] },
+        },
+      },
+      'agent read p1': shown('codex-update'),
+      'agent read p2': shown('codex-update'),
+      'agent read p3': screen,
+      'agent read p4': shown('codex-permission-3'),
+    })
+  state('blocked', shown('codex-update'))
+  const srv = await serveBoard(box, { language: 'en', wake: false, refreshSec: 1 }, LOOK_AGAIN)
+  const card = async (key: string) => (await fetchBoard(srv.url)).find(i => i.key === key)
+  const asks = async (key: string, question: string) => {
+    for (let tries = 0; ((await card(key))?.question || '') !== question; tries++) {
+      if (tries > 300) throw new Error(`${key} asks "${(await card(key))?.question}", not "${question}"`)
+      await Bun.sleep(25)
+    }
+  }
+  for (const key of ['pane-p1', RESUMED, NAMED]) {
+    await asks(key, 'Codex update question (Esc skips it)')
+    expect(await card(key)).toMatchObject({ status: 'blocked', column: 'me', attention: 'decision' })
+  }
+  expect(box.calls().some(c => c[1] === 'read' && c[2] === 'p4')).toBe(true)
+  expect((await card(APPROVAL))?.question).toBeFalsy()
+  // Skipped in the terminal: the card drops it, and an idle Codex herdr names is not read.
+  state('idle', { text: codexComposer() })
+  await asks(NAMED, '')
+  // Nothing was ever typed into any of them.
+  expect(box.calls().filter(c => ['prompt', 'send-keys', 'send-text', 'run'].includes(c[1] ?? ''))).toEqual([])
 })

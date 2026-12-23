@@ -70,6 +70,7 @@ import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem } from '../core/codex.ts'
+import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { matchNodeKey, nodeConfig, parseNodeKey } from '../core/nodes.ts'
@@ -711,8 +712,8 @@ export function startScheduler({
     let why = !item ? other || 'gone' : held ? (item.status === 'blocked' ? 'dialog' : 'busy') : ''
     // All of them wait together, so they are tried together again.
     let batch = [entry, ...more]
-    // The unsent text that holds them back, when that is why they wait (#1327).
-    let draftId: string | undefined
+    // The unsent text that holds them back, when that is why they wait (#1327), or Codex's update question (#1342).
+    let draftId = item && stuckInUpdate(item, why)
     if (item && !why) {
       batch = batch.filter(e => claim(e.id, now))
       // Followed into the session that took its pane: the card and the log say the new one, the
@@ -821,11 +822,18 @@ export function startScheduler({
     }
     for (const e of batch)
       wait(e, now, why, !item, item && draftId ? sinceFields(e, item, draftId, now) : NOT_BEHIND_DRAFT)
-    if (item && draftId) tellSenders(item, now)
+    if (item && draftId) tellSenders(item, now, why)
   }
 
   /** How long the same unsent text must sit in an input box before the board says so (HELD_PROMPT_MS). */
   const heldMs = (): number => knobMs('BOARD_HELD_PROMPT_MS', HELD_PROMPT_MS)
+
+  /**
+   * Codex's update question on the screen of the session an entry waits for (#1342), said in place of the
+   * unsent text's fingerprint: no work ends it, so its senders are told as for a text left in the box.
+   */
+  const stuckInUpdate = (item: Item, why: string): string | undefined =>
+    why === 'dialog' && item.question === CODEX_UPDATE_DIALOG ? CODEX_UPDATE_DIALOG : undefined
 
   /**
    * What a wait behind unsent text in the input box says about it (#1327): which text it is (a
@@ -839,7 +847,7 @@ export function startScheduler({
       .map(e => numberOf(e.draftSince))
       .filter((n): n is number => n !== undefined)
     const since = Math.min(now, ...sinces)
-    const settled = item.status === 'done' || item.status === 'idle'
+    const settled = item.status === 'done' || item.status === 'idle' || draftId === CODEX_UPDATE_DIALOG
     return {
       draftId,
       draftSince: since,
@@ -854,10 +862,10 @@ export function startScheduler({
    * stretch of the same text: how many of theirs wait, for how long, and that the board does not clear
    * or send that text. A later message of a sender already told is not told again. A session's own
    * reminders to itself and the owner's have no one to tell; a sleeping sender is not woken for it,
-   * so it hears when it is awake.
+   * so it hears when it is awake. The same for those Codex's update question holds back (`why` dialog).
    */
-  function tellSenders(item: Item, now: number): void {
-    const behind = listEntries().filter(e => e.key === item.key && e.why === 'draft' && e.held === true)
+  function tellSenders(item: Item, now: number, why: string): void {
+    const behind = listEntries().filter(e => e.key === item.key && e.why === why && e.held === true)
     const told = new Set(behind.filter(e => e.told !== undefined && e.from).map(e => `${e.from?.key}|${e.draftId}`))
     const bySender = new Map<string, { from: SessionRef; ids: string[]; since: number }>()
     for (const e of behind) {
@@ -876,7 +884,7 @@ export function startScheduler({
       // Marked first: a notice that cannot be made is not tried again on every tick.
       for (const id of ids) updateEntry(id, e => ({ ...e, told: now }))
       try {
-        const text = t('sched.held.told', {
+        const text = t(why === 'dialog' ? 'sched.update.told' : 'sched.held.told', {
           n: ids.length,
           name: item.name,
           min: Math.max(1, Math.round((now - since) / 60_000)),
@@ -885,7 +893,10 @@ export function startScheduler({
           { key: from.key, name: from.name, text, at: now, next: now, idle: true, noWake: true, by: 'agent' },
           { overCap: true },
         )
-        log(`schedule: ${from.name || from.key} told: ${ids.length} message(s) wait behind unsent text in ${item.name}`)
+        const behindWhat = why === 'dialog' ? "Codex's update question" : 'unsent text'
+        log(
+          `schedule: ${from.name || from.key} told: ${ids.length} message(s) wait behind ${behindWhat} in ${item.name}`,
+        )
       } catch (err) {
         log(`schedule: telling ${from.name || from.key}: ${messageOf(err)}`)
       }
@@ -1001,8 +1012,10 @@ export function startScheduler({
     // Offline hold time never counts against scheduleWaitMin once the node is back.
     const base = entry.why === NODE_OFFLINE_WHY ? { ...entry, tried: undefined } : entry
     // Behind unsent text in the node's input box (#1327): held and told as a session of this board is.
-    const why = r.gone ? 'gone' : whyNot(r)
-    const draftId = why === 'draft' ? r.draftId : undefined
+    // One in Codex's update question (#1342) waits for a dialog there, though a "when free" entry hears "busy".
+    const asked = remoteItem && r.busy ? stuckInUpdate(remoteItem, 'dialog') : undefined
+    const why = r.gone ? 'gone' : asked ? 'dialog' : whyNot(r)
+    const draftId = why === 'draft' ? r.draftId : asked
     wait(
       base,
       now,
@@ -1010,7 +1023,7 @@ export function startScheduler({
       !!r.gone,
       remoteItem && draftId ? sinceFields(entry, remoteItem, draftId, now) : NOT_BEHIND_DRAFT,
     )
-    if (remoteItem && draftId) tellSenders(remoteItem, now)
+    if (remoteItem && draftId) tellSenders(remoteItem, now, why)
     return false
   }
 

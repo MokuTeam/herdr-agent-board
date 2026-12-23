@@ -25,10 +25,10 @@ import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { canSendNowAgent } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { claudeTurnStopped } from '../core/board.ts'
-import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
+import { CODEX_AGENT, codexInputReady, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
 import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
-import { choiceDialog, inputDraft } from '../core/dialogs/input-box.ts'
+import { choiceDialog, inputDraft, stripAnsi } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -955,7 +955,13 @@ export async function send(
   // A sleeping session whose pane is gone wakes in a new tab: pi's (#178), Claude's that wake closed (#204).
   if (!item?.pane && !item?.sleeping) return { ok: false, error: t('err.noPane') }
   const expectedSession = item.session ?? null
-  if (verifyDelivery && isCodexItem(item) && (!expectedSession || !isCodexSession(expectedSession)))
+  // A Codex that has had no prompt has no session id yet: its first one names it (#1342). A thread's
+  // continuation goes on with a conversation, so it needs one.
+  if (
+    verifyDelivery &&
+    isCodexItem(item) &&
+    (expectedSession ? !isCodexSession(expectedSession) : !!permitCodexDelivery)
+  )
     return { ok: false, error: t('err.codexDeliveryUnavailable') }
   const refused = (agent: HerdrAgent | null): Extract<ActionResult, { ok: false }> | null => {
     const actualSession =
@@ -1100,6 +1106,9 @@ export async function send(
       if (guardDraft ? codexChoiceDialog(screen) : codexKeyedDialog(screen)) return { ...inDialog(), draft: false }
       if (guardDraft && codexDraft(screen))
         return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
+      // One just started drops what is typed before its hooks are done and its input field is up (#1342).
+      if (verifyDelivery && !expectedSession && !codexInputReady(stripAnsi(screen)))
+        return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
       // As for Claude: the read can take time, and the pane may hold a dialog or another session by now.
       const fresh = await agentGet(pane)
       const after = refused(fresh)

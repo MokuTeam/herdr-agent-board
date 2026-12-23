@@ -810,6 +810,10 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Your {n} message to {name} waits: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours goes in by itself',
       'Your {n} messages to {name} wait: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours go in by themselves',
     ],
+    'sched.update.told': [
+      'Your {n} message to {name} waits: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours goes in by itself',
+      'Your {n} messages to {name} wait: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours go in by themselves',
+    ],
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
@@ -1659,6 +1663,11 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Твоё {n} сообщение для {name} ждёт: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твоё уйдёт само',
       'Твои {n} сообщения для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
       'Твои {n} сообщений для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
+    ],
+    'sched.update.told': [
+      'Твоё {n} сообщение для {name} ждёт: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твоё уйдёт само',
+      'Твои {n} сообщения для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
+      'Твои {n} сообщений для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
     ],
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',

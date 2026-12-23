@@ -51,7 +51,7 @@ test('board resume --codex passes the exact UUID, rollout cwd and home to Codex'
   ])
   expect(exit, err).toBe(7)
   const ran = JSON.parse(out)
-  expect(ran.args).toEqual(['--no-daemon', 'resume', ID])
+  expect(ran.args).toEqual(['--no-daemon', '-c', 'check_for_update_on_startup=false', 'resume', ID])
   expect(realpathSync(ran.cwd)).toBe(realpathSync(cwd))
   expect(ran.home).toBe(home)
   expect(box.calls()).toEqual([])

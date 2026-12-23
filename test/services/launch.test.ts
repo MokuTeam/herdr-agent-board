@@ -2380,6 +2380,8 @@ test('Codex on PATH (#426): offered with its models; a start goes through herdrâ
     'gpt-6.1-sol',
     '-c',
     'model_reasoning_effort="high"',
+    '-c',
+    'check_for_update_on_startup=false',
   ])
   // No Claude profile: neither its env on the tab, nor its arguments, nor a session id Codex would not take.
   assert.equal(callOf(box, 'tab', 'create').includes('--env'), false)
@@ -2429,7 +2431,14 @@ test('a Codex from the window gets --no-daemon when its --help lists it, so the 
   )
   assert.equal(l.state, 'done', l.error)
   const start = callOf(box, 'agent', 'start')
-  assert.deepEqual(start.slice(start.indexOf('--')), ['--', '--model', 'gpt-6.1-sol', '--no-daemon'])
+  assert.deepEqual(start.slice(start.indexOf('--')), [
+    '--',
+    '--model',
+    'gpt-6.1-sol',
+    '--no-daemon',
+    '-c',
+    'check_for_update_on_startup=false',
+  ])
 }, 60_000)
 
 test('Codex from the window with codexHome in config.json: the tab gets CODEX_HOME; a Claude start beside it does not', async () => {

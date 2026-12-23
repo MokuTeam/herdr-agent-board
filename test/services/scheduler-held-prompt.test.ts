@@ -219,3 +219,27 @@ test('another text in the box is another stretch: the sender is told again for i
   expect(prompts(box, 'p2')[1]).toContain('wait')
   expect(typedInto(box, 'p1')).toEqual([])
 })
+
+test('a Codex that asks whether to update holds its messages: the sender is told once, nothing is typed into it (#1342)', async () => {
+  const box = await sandbox()
+  const shown = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+  const codex = { pane_id: 'p1', terminal_id: 'term_1', agent: 'codex', agent_status: 'blocked', cwd: box.dir }
+  const sender = { pane_id: 'p2', agent: 'claude', agent_session: { value: 's2' }, agent_status: 'idle', cwd: box.dir }
+  box.state({
+    'api snapshot': { result: { snapshot: { panes: [codex, sender], tabs: [], workspaces: [] } } },
+    'agent get p1': { result: { agent: codex } },
+    'agent get p2': { result: { agent: sender } },
+    'agent read p1': { text: shown },
+    'agent read p2': { text: screen() },
+    'agent prompt': { result: {} },
+  })
+  put(box, message('d4d4d4', { key: 'pane-p1' }))
+  await scheduler(box, 300)
+  await until(() => prompts(box, 'p2').length === 1)
+  expect(prompts(box, 'p2')[0]).toContain('Your 1 message to p1 waits: its Codex has been asking')
+  expect(prompts(box, 'p2')[0]).toContain('whether to update')
+  expect(read(box, 'd4d4d4')).toMatchObject({ why: 'dialog', held: true })
+  await Bun.sleep(800)
+  expect(prompts(box, 'p2')).toHaveLength(1)
+  expect(typedInto(box, 'p1')).toEqual([])
+})

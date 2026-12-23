@@ -365,6 +365,66 @@ describe('startScheduler', () => {
     },
   )
 
+  test.each(['echo', 'no echo'] as const)(
+    'a message to a Codex with no session id yet is its first prompt, seen in the rollout it opens (%s, #1342)',
+    async outcome => {
+      const box = await sandbox()
+      const sid = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5c'
+      const home = join(box.dir, 'codex')
+      const folder = join(home, 'sessions', '2026', '12', '18')
+      const prompt = '[board reminder] Verify 100% (доставка)'
+      const state = (session?: string) => {
+        const pane = {
+          pane_id: 'p1',
+          terminal_id: 'term_1',
+          agent: 'codex',
+          agent_status: session ? 'working' : 'idle',
+          cwd: box.dir,
+          ...(session && { agent_session: { value: session } }),
+        }
+        box.state({
+          'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
+          'pane get': { result: { pane } },
+          'agent get': { result: { agent: pane } },
+          'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol low · /work/Acme · Helper' },
+          'agent prompt': { result: {} },
+        })
+      }
+      state()
+      put(box, { id: 'c0de02', key: 'pane-p1', text: 'Verify 100% (доставка)', next: Date.now() - 1000 })
+      box.run(
+        'scheduler',
+        { scheduleTickSec: 0.15, wakeUrl: null },
+        { CODEX_HOME: home, BOARD_CODEX_DELIVERY_MS: outcome === 'echo' ? '10000' : '1500' },
+      )
+      await until(() => prompts(box).length === 1)
+      // Its hook names the session with this prompt, and the rollout begins with it.
+      mkdirSync(folder, { recursive: true })
+      const said = outcome === 'echo' ? prompt : 'something the user typed first'
+      const lines = [
+        { type: 'session_meta', payload: { id: sid, cwd: box.dir } },
+        {
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: said }] },
+        },
+      ]
+      writeFileSync(
+        join(folder, `rollout-2026-12-18T09-00-00-${sid}.jsonl`),
+        lines.map(l => `${JSON.stringify(l)}\n`).join(''),
+      )
+      state(sid)
+      if (outcome === 'echo') {
+        await until(() => runs(box).some(run => run.result === 'sent'))
+        expect(read(box, 'c0de02')).toBeNull()
+      } else {
+        await until(() => read(box, 'c0de02')?.why === 'delivery-unknown' && !runs(box).length)
+        await sleep(2500)
+        expect(read(box, 'c0de02')?.why).toBe('delivery-unknown')
+      }
+      expect(prompts(box)).toEqual([prompt])
+    },
+  )
+
   test('--idle: a working session gets it once it is free; one that stays busy has it logged as missed', async () => {
     const box = await sandbox()
     herdrWith(box, 'working')

@@ -36,7 +36,12 @@ import {
   decisionsConfig,
 } from '../core/decisions.ts'
 import { resumeQuestion } from '../core/dialogs/claude-resume.ts'
-import { codexComposerUp, codexKeyedDialog, startupDialogTitle } from '../core/dialogs/codex-input.ts'
+import {
+  CODEX_UPDATE_DIALOG,
+  codexComposerUp,
+  codexKeyedDialog,
+  startupDialogTitle,
+} from '../core/dialogs/codex-input.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
@@ -190,7 +195,8 @@ function askedText(
   if (attention === 'ask') return card.ask || secretAsk(card)
   if (attention === 'question') return info.question ?? ''
   if (attention !== 'decision') return ''
-  if (!tool?.pending) return startupDialog
+  // Codex asks it before it goes on with the conversation: a tool that conversation ended in is not what waits.
+  if (!tool?.pending || startupDialog === CODEX_UPDATE_DIALOG) return startupDialog
   return tool.name === 'AskUserQuestion'
     ? (tool.detail ?? '')
     : t('note.permission', { what: `${tool.label}${tool.detail ? ` · ${tool.detail}` : ''}` })
@@ -349,22 +355,49 @@ export function resumedCodexDialog(
 }
 
 /**
+ * Codex's update question in a pane whose session herdr names and calls blocked (#1342), '' for anything
+ * else that blocks it: an approval looks the same to herdr, and the card has it from the transcript. The
+ * screen is read in the background while the pane is blocked; `look` as for resumedCodexDialog.
+ */
+export function blockedCodexUpdate(
+  pane: string,
+  terminal: string,
+  session: string,
+  now: number,
+  look: boolean,
+  read?: (pane: string) => Promise<string>,
+): string {
+  const hit = startupDialogCache.get(pane)
+  const title = look
+    ? probeWakingDialogBg(pane, 'codex', terminal, session, now, read)
+    : hit?.terminal === terminal && hit.session === session
+      ? hit.title
+      : ''
+  return title === CODEX_UPDATE_DIALOG ? title : ''
+}
+
+/**
  * Invalidate cached/in-flight waking probes for panes that got a native SID, changed terminal, or
  * vanished. The id from a Codex pane's command line is no native SID: its probes stand while that Codex runs.
+ * So do those of a Codex herdr names, while it is blocked (blockedCodexUpdate).
  */
 export function pruneStartupDialogCache(
   panes: ReadonlyArray<{
     pane_id: string
     terminal_id?: string | undefined
     agent?: string | undefined
+    agent_status?: string | undefined
     agent_session?: { value?: string | null; source?: unknown } | null
   }>,
   asleepByPane: ReadonlyMap<string, { session?: string | undefined; agent?: string | undefined }>,
 ): void {
   const live = new Map(panes.map(p => [p.pane_id, p]))
-  const native = (p: (typeof panes)[number]): boolean => !!p.agent_session?.value && !commandLineSession(p)
+  const blocked = (p: (typeof panes)[number]): string | undefined =>
+    (p.agent === CODEX_AGENT && p.agent_status === 'blocked' && p.agent_session?.value) || undefined
+  const native = (p: (typeof panes)[number]): boolean =>
+    !!p.agent_session?.value && !commandLineSession(p) && !blocked(p)
   const expected = (p: (typeof panes)[number]): string | undefined =>
-    commandLineSession(p) ?? asleepByPane.get(p.pane_id)?.session
+    commandLineSession(p) ?? blocked(p) ?? asleepByPane.get(p.pane_id)?.session
   for (const [pane, hit] of startupDialogCache) {
     const p = live.get(pane)
     if (!p || native(p) || (p.terminal_id ?? '') !== hit.terminal) {
@@ -942,6 +975,10 @@ export async function collect(
     const resumedId = commandLineSession(p)
     if (resumedId) {
       const title = resumedCodexDialog(p.pane_id, p.terminal_id ?? '', resumedId, st, now, startupDialogs)
+      if (title) dialogTitles.set(p.pane_id, title)
+    } else if (p.agent === CODEX_AGENT && st === 'blocked' && p.agent_session?.value) {
+      const { value } = p.agent_session
+      const title = blockedCodexUpdate(p.pane_id, p.terminal_id ?? '', value, now, startupDialogs)
       if (title) dialogTitles.set(p.pane_id, title)
     }
     if (p.agent_session?.value) continue
