@@ -338,7 +338,7 @@ describe("a return on A's side (2.5, 5.2, 6.3)", () => {
 
   test('another answer about a replaced take id is stale; a wrong gen is dropped', () => {
     const l = twoTakes()
-    assert.deepEqual(nsApplyReturn(l, B, ret({ take_id: T1, gen: 1, erased: 'yes', take_ids: [T1] }), NOW + 5), {
+    assert.deepEqual(nsApplyReturn(l, B, ret({ take_id: T1, gen: 1, erased: 'no' }), NOW + 5), {
       ok: false,
       why: 'stale',
     })
@@ -474,10 +474,17 @@ describe('returns after not_written (review of #1377)', () => {
     assert.ok(b.ok)
     assert.equal(nsReleased(b.lease), true)
   })
-  test('while the take in force is open, the one before stays stale', () => {
+  // A return pressed while a retake is on its way: the yes for the take before may come first.
+  test('a yes for the earlier take while the retake is open closes it, and not_written then frees', () => {
     const g = grant()
     const two = nsIssue(g, lease(g), B, T2, 2, 3600, NOW)
-    assert.deepEqual(nsApplyReturn(two, B, ret({ take_ids: [T1], erased: 'yes' }), NOW), { ok: false, why: 'stale' })
+    const a = nsApplyReturn(two, B, ret({ take_ids: [T1], erased: 'yes' }), NOW)
+    assert.ok(a.ok)
+    assert.deepEqual(nsOpenTakes(a.lease), [T2])
+    assert.equal(a.lease.ended, null)
+    const b = nsApplyReturn(a.lease, B, ret({ take_id: T2, gen: 2, erased: 'not_written' }), NOW)
+    assert.ok(b.ok)
+    assert.equal(nsReleased(b.lease), true)
   })
   test('not_written on the only take ends the lease and frees the account', () => {
     const g = grant()
