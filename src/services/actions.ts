@@ -69,7 +69,9 @@ import { defaultTabOps, openTab } from './wake/tabs.ts'
  * `code: 'stale'` with `dialog`: herdr says it waits in a dialog, but its screen shows none (#164).
  * A wake refused because wake is slow to answer (it may be waking that very session: nothing was
  * typed) says `wakeBusy`; the board's own wake that failed on a herdr call says `herdrDown`. A
- * reminder waits for either without counting the wait (services/scheduler.ts). `draftId`: with
+ * reminder waits for either without counting the wait (services/scheduler.ts). `wakeLater`: wake did
+ * not begin it (it did not answer, it stops, no turn to start), so it says nothing of the session
+ * (#1389). `draftId`: with
  * `draft`, for a Claude session, what the unsent text in its input box is (heldDraft), so a wait can
  * tell the same text from a new one. `unsent` (#1327): the message is typed into the input box and stays there, its
  * Enter did not go through; it is not typed again (`deliveryUnknown` as well).
@@ -87,6 +89,7 @@ export type ActionResult =
       code?: 'stale'
       wakeBusy?: boolean
       herdrDown?: boolean
+      wakeLater?: true
       unsupported?: boolean
       deliveryUnknown?: true
     }

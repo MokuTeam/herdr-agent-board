@@ -168,6 +168,24 @@ describe('nodePart', () => {
     ])
   })
 
+  test("a node's session that does not take what is due for it says so on the master's card (#1389)", () => {
+    const got = nodePart(
+      {
+        items: [item()],
+        launches: [],
+        schedules: [
+          { id: 'a1b2c3', key: SID, text: 'x', next: 5, stuck: true, stuckSince: 7, stuckWhy: 'dialog' },
+          { id: 'd4e5f6', key: SID, text: 'x', next: 5, stuck: 1, stuckSince: '7', stuckWhy: {} },
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.schedules.map(e => [e.stuck, e.stuckSince, e.stuckWhy])).toEqual([
+      [true, 7, 'dialog'],
+      [undefined, undefined, undefined],
+    ])
+  })
+
   test('a field that is not what the type says is dropped, not passed on', () => {
     const got = nodePart(
       {

@@ -538,7 +538,7 @@ test('turned off while the reaper’s sleep is under way: it keeps its port and 
   for (const path of ['/sleep', '/wake']) {
     const res = await post(`${wake.url}${path}`, JSON.stringify({ target: 'Ledger' }))
     expect(res.status).toBe(503)
-    expect(await res.json()).toEqual({ ok: false, error: 'wake is stopping' })
+    expect(await res.json()).toEqual({ ok: false, error: 'wake is stopping', busy: true })
   }
   expect(wake.proc.exitCode).toBeNull()
 
@@ -569,7 +569,7 @@ test('asked to restart (a code change): new sleeps and wakes get 503, the sleep 
   for (const path of ['/sleep', '/wake']) {
     const res = await post(`${wake.url}${path}`, JSON.stringify({ target: 'Ledger' }))
     expect(res.status).toBe(503)
-    expect(await res.json()).toEqual({ ok: false, error: 'wake is restarting' })
+    expect(await res.json()).toEqual({ ok: false, error: 'wake is restarting', busy: true })
   }
   expect(wake.proc.exitCode).toBeNull()
 

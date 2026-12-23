@@ -208,6 +208,29 @@ test('a message with a picture typed in with its Enter unconfirmed counts as typ
   expect(prompts(box, 'p1')).toHaveLength(1)
 })
 
+test('unsent text past the wait of a stuck session (#1389): the sender hears of it from the line above alone', async () => {
+  const box = await sandbox()
+  herdrWith(box, 'done', 'half a thought')
+  put(box, message('d4d4d4', { from: { key: 's3', name: 'Off the board' } }))
+  put(box, message('d5d5d5'))
+  const proc = box.run(
+    'scheduler',
+    {
+      categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+      wakeUrl: null,
+      wake: { enabled: false },
+      scheduleTickSec: 0.2,
+    },
+    { BOARD_HELD_PROMPT_MS: '1500', BOARD_STUCK_MS: '400' },
+  )
+  await until(() => proc.messages.some(m => (m as { ready?: boolean }).ready))
+  await until(() => prompts(box, 'p2').length === 1)
+  await Bun.sleep(600)
+  expect(prompts(box, 'p2')).toHaveLength(1)
+  expect(prompts(box, 'p2')[0]).toContain('its input box has held the same unsent text')
+  expect(read(box, 'd5d5d5')).toMatchObject({ stuck: true, stuckWhy: 'draft' })
+})
+
 test('another text in the box is another stretch: the sender is told again for it', async () => {
   const box = await sandbox()
   herdrWith(box, 'done', 'first thought')

@@ -2025,6 +2025,15 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   not count) is not touched: the scheduler tries again every tick (15 s) and sends once it can.
   After `scheduleWaitMin` (240) minutes of trying, the run is logged as missed: a one-off entry
   goes, a cron one moves to its next time.
+- A session that does not take what is due for it is told about (#1389): at once when its wake
+  failed (it stopped at a dialog, say), after 30 minutes of tries for any other reason. One line,
+  once until it takes something or is at work again, however many entries wait and also over a
+  restart of the board: which session, how many wait, since when and why, never their text. It goes
+  to the sessions that sent them (a sleeping one is not woken for it) and to the one picked in
+  Settings → Sleep and wake… (woken), but not to a session that is stuck itself; the card of the
+  stuck session says the same. Not called stuck: a session at work, one asleep whose entries are
+  not to wake it, and a device that is offline, which has its own line. The quiet window and the
+  time the board was off do not count.
 - An entry belongs to the session it is for. After `/clear`, which gives the session a new id,
   it goes to the Claude session now in the same pane and folder (the folder herdr gives the
   pane, not the shell's after a `cd`), and the prompt says it was set before `/clear`.
@@ -2421,6 +2430,8 @@ phone sees it read only):
 - **Put idle sessions to sleep** (the reaper), off by default, after 60 minutes, and the sessions
   never to put to sleep: names, workspace labels or titles, exact in any case, or `/regex/`, one
   per line.
+- **Tell of a stuck session**: the one session that hears when another does not take what is due for
+  it, besides those that sent it (#1389). Nobody by default.
 - **Telegram messages (tg-mcp)**: Auto or Off, Off by default. While wake runs it says what it
   found: "connected to <host>", "no tg-mcp set up", or the last poll's error.
 - **Install claude-tg**: the launcher below.
@@ -2695,6 +2706,7 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `pollTimeoutSec` | `25` | the Telegram long poll |
 | `listSleepingDays` | `7` | ListAgents lists sessions asleep for less than this |
 | `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude, and as a safety net when the question stays on a local Claude pane (after a herdr restart or a manual resume); also in Settings → Sleep and wake… |
+| `alertTo` | none | `{ "key", "name" }` of the session told when another one does not take what is due for it (#1389); also in Settings → Sleep and wake… |
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude

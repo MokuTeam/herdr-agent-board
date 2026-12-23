@@ -810,6 +810,21 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Your {n} message to {name} waits: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours goes in by itself',
       'Your {n} messages to {name} wait: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours go in by themselves',
     ],
+    'card.stuck': ['{n} entry waits since {since}. {why}', '{n} entries wait since {since}. {why}'],
+    'card.stuckHint':
+      'What is due for this session does not reach it. Whoever sent it is told, and the session picked in Settings → Sleep and wake…',
+    'sched.stuck.told': [
+      '{name} does not take what is due for it: {n} entry waits since {since}. {why}',
+      '{name} does not take what is due for it: {n} entries wait since {since}. {why}',
+    ],
+    'sched.stuck.dialog': 'A dialog is open in its terminal',
+    'sched.stuck.draft': 'Its input box holds unsent text',
+    'sched.stuck.gone': 'It is not on the board',
+    'sched.stuck.wake': 'Sleep and wake does not answer, or cannot start it now',
+    'sched.stuck.node': 'Its device could not wake it or type into it',
+    'sched.stuck.other': 'The board could not reach it in its terminal',
+    // why as it came: a failed wake's own words
+    'sched.stuck.as': '{why}',
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
@@ -1660,6 +1675,26 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Твои {n} сообщения для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
       'Твои {n} сообщений для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
     ],
+    'card.stuck': [
+      '{n} запись ждёт с {since}. {why}',
+      '{n} записи ждут с {since}. {why}',
+      '{n} записей ждут с {since}. {why}',
+    ],
+    'card.stuckHint':
+      'Сессия не получает то, что ей пора получить. Об этом сказано отправителям и сессии, выбранной в Настройки → Сон и пробуждение…',
+    'sched.stuck.told': [
+      '{name} не получает то, что ей пора получить: {n} запись ждёт с {since}. {why}',
+      '{name} не получает то, что ей пора получить: {n} записи ждут с {since}. {why}',
+      '{name} не получает то, что ей пора получить: {n} записей ждут с {since}. {why}',
+    ],
+    'sched.stuck.dialog': 'В её терминале открыт диалог',
+    'sched.stuck.draft': 'В её поле ввода недописанный текст',
+    'sched.stuck.gone': 'Её нет на доске',
+    'sched.stuck.wake': 'Сон и пробуждение не отвечают или не могут сейчас её запустить',
+    'sched.stuck.node': 'Её устройство не смогло её разбудить или набрать в неё текст',
+    'sched.stuck.other': 'Доска не смогла достучаться до её терминала',
+    // why as it came: a failed wake's own words
+    'sched.stuck.as': '{why}',
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',

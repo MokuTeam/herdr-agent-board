@@ -26,9 +26,10 @@ export interface SleepingSession {
 
 /**
  * `{ ok: true }`, or `{ ok: false, error }` with a message for the user. A pi session woken in
- * another pane than its own (a new tab, #178) says where.
+ * another pane than its own (a new tab, #178) says where. `wakeLater`: the wake was not begun (wake
+ * did not answer, it stops, or had no turn for it to start): no word on the session itself (#1389).
  */
-export type WakeResult = { ok: true; pane?: string } | { ok: false; error: string }
+export type WakeResult = { ok: true; pane?: string } | { ok: false; error: string; wakeLater?: true }
 export type SleepResult = { ok: true } | { ok: false; error: string }
 
 export interface SleepProvider {
@@ -124,7 +125,11 @@ export function createHerdrWake(
       try {
         const r = await post('/wake', item, WAKE_TIMEOUT_MS)
         if (!r.ok)
-          return { ok: false, error: t('err.wake', { name: item.name, why: String(r.error ?? t('err.noAnswer')) }) }
+          return {
+            ok: false,
+            error: t('err.wake', { name: item.name, why: String(r.error ?? t('err.noAnswer')) }),
+            ...(r.busy === true && { wakeLater: true as const }),
+          }
         // Where it woke: a pi/agy session's pane, or a new tab for one whose pane was gone (#178, #204, #631).
         const pane =
           typeof r.pane === 'string' &&
@@ -134,7 +139,7 @@ export function createHerdrWake(
             : null
         return pane ? { ok: true, pane } : { ok: true }
       } catch (err) {
-        return { ok: false, error: t(NAMED[who].down, { why: messageOf(err) }) }
+        return { ok: false, wakeLater: true, error: t(NAMED[who].down, { why: messageOf(err) }) }
       }
     },
 

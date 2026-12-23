@@ -93,6 +93,16 @@ describe('wake and sleep', () => {
     expect(down.ok === false && down.error).toContain('ECONNREFUSED')
   })
 
+  test('wake: one that was not begun is told from one the session failed (#1389)', async () => {
+    const ask = (body: unknown) => createHerdrWake('http://x', fakeFetch(() => json(body)).fetch).wake(item)
+    expect(await ask({ ok: false, error: 'wake is stopping', busy: true })).toMatchObject({
+      ok: false,
+      wakeLater: true,
+    })
+    expect(await createHerdrWake('http://x', downFetch('ECONNREFUSED')).wake(item)).toMatchObject({ wakeLater: true })
+    expect(await ask({ ok: false, error: 'it waits for an answer' })).not.toHaveProperty('wakeLater')
+  })
+
   test('sleep posts to /sleep and maps the router refusals', async () => {
     const f = fakeFetch(() => json({ ok: true }))
     expect(await createHerdrWake('http://x', f.fetch).sleep(item)).toEqual({ ok: true })
