@@ -1,11 +1,14 @@
 // NetSuite session sharing put together (#1343): the jobs MokuTab polls, the owner's and the taker's
 // side, and the Team transport between them. Off until the board declares `ns` (the last pull request
-// turns it on with the passkey and the page): while off, no message is acted on and MokuTab is told
-// there is nothing to do.
+// turns it on with the passkey and the page). Off means no new grant and no new take: what is lent or
+// borrowed already ends as usual, by its term, a revoke or a return.
 import { randomBytes } from 'node:crypto'
-import { nsBorrowBans } from '../adapters/ns-share-store.ts'
+import { existsSync } from 'node:fs'
+import { readNsShareSettings } from '../adapters/ns-share-settings.ts'
+import { type NsState, nsBorrowBans, readNsState } from '../adapters/ns-share-store.ts'
+import { nsShareFile } from '../adapters/paths.ts'
 import type { NsStore, NsWhere } from '../core/ns-sessions.ts'
-import type { NsMsg } from '../core/ns-share.ts'
+import { type NsMsg, nsReleased } from '../core/ns-share.ts'
 import { createNsJobs } from './ns-jobs.ts'
 import { createNsOwner } from './ns-owner.ts'
 import { createNsTaker } from './ns-taker.ts'
@@ -20,10 +23,20 @@ export interface NsShareDeps {
   store: NsStore
   /** The Team service, made after this: asked for when needed. */
   team(): Pick<TeamService, 'nsMe' | 'nsPeers' | 'sendNs' | 'putNsBlob' | 'getNsBlob'> | null
+  /** Team and "Confirm with a passkey" are on: what a new grant or take needs. */
   enabled(): boolean
+  /** Whether this board takes part at all (not a node); else nothing runs, whatever is on disk. */
+  usable?: () => boolean
   now?: () => number
   log(line: string): void
 }
+
+/** Something lent, borrowed or under way, which has to end as usual with sharing off too. */
+const open = (s: NsState, t: number): boolean =>
+  Object.values(s.grants).some(g => g.status === 'open' && g.expiresAt > t) ||
+  Object.values(s.leases).some(l => !nsReleased(l)) ||
+  Object.values(s.borrows).some(b => b.clearedAt === null) ||
+  Object.values(s.offers).some(o => o.awaiting !== null)
 
 const id = (): string => randomBytes(16).toString('base64url')
 
@@ -45,7 +58,23 @@ export function createNsShare(d: NsShareDeps) {
     return s && now() - s.at <= NS_CAPS_MS ? s.caps : []
   }
 
+  const usable = d.usable ?? (() => true)
+  /** New grants and takes: the owner's own switch, off until turned on, and what it needs. */
+  const on = (): boolean => usable() && d.enabled() && readNsShareSettings()?.enabled === true
+  /** Messages, erase jobs and the pages of MokuTab: while on, or while something is still to end. */
+  const live = (): boolean => {
+    if (on()) return true
+    if (!usable()) return false
+    try {
+      return open(readNsState(), now())
+    } catch {
+      // A state that does not read may hold anything: said, not hidden.
+      return true
+    }
+  }
+
   const owner = createNsOwner({
+    open: on,
     store: d.store,
     jobs,
     me: () => me(),
@@ -72,7 +101,8 @@ export function createNsShare(d: NsShareDeps) {
 
   let timer: ReturnType<typeof setInterval> | undefined
   const tick = (): void => {
-    if (!d.enabled()) return
+    // With nothing ever shared there is nothing to look at, and nothing is written.
+    if (!usable() || !existsSync(nsShareFile())) return
     void owner.tick().catch(e => d.log(`ns: ${e instanceof Error ? e.message : String(e)}`))
     try {
       taker.tick()
@@ -86,7 +116,8 @@ export function createNsShare(d: NsShareDeps) {
     jobs,
     owner,
     taker,
-    enabled: d.enabled,
+    on,
+    enabled: live,
     capsOf,
     /** A poll of a profile's MokuTab, with what it says it can do. */
     seen(where: NsWhere, caps: readonly string[]): void {
@@ -96,12 +127,14 @@ export function createNsShare(d: NsShareDeps) {
     borrowed: (account: string, user: string | null): boolean => nsBorrowBans(account, user, now()),
     /** A message of a trusted peer: each side takes what is its own. */
     onMessage(from: string, msg: NsMsg): void {
-      if (!d.enabled()) return
+      // A grant is new business; the rest ends what there is.
+      if (!usable() || (msg.t === 'grant' && !on())) return
       void owner.onMessage(from, msg).catch(failed)
       void taker.onMessage(from, msg).catch(failed)
     },
     onOnline(from: string): void {
-      if (!d.enabled()) return
+      // Not gated on `live`: a return of B's is said again after its borrow is closed.
+      if (!usable() || !existsSync(nsShareFile())) return
       void owner.peerOnline(from).catch(failed)
       void taker.peerOnline(from).catch(failed)
     },

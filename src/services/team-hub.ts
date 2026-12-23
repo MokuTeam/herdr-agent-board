@@ -2108,7 +2108,7 @@ export function createTeam({
 
   /** What a change of reconnects for: the hub, the name, and (#394) whether the hello says `work`. */
   const signatureOf = (c: TeamConfig | null): string =>
-    c ? `${c.hub}\n${c.name ?? ''}${workOn() ? '\nwork' : ''}` : ''
+    c ? `${c.hub}\n${c.name ?? ''}${workOn() ? '\nwork' : ''}${ns?.enabled() ? '\nns' : ''}` : ''
 
   function begin(): void {
     const c = config()
