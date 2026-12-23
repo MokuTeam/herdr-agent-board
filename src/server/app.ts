@@ -981,7 +981,7 @@ export async function startServer({
   let workHub: WorkHub | null = null
   nsShare.start()
   const team = createTeam({
-    ns: { enabled: nsShare.enabled, onMessage: nsShare.onMessage, onOnline: nsShare.onOnline },
+    ns: { enabled: nsShare.enabled, accepting: nsShare.on, onMessage: nsShare.onMessage, onOnline: nsShare.onOnline },
     cfg,
     log,
     version: PLUGIN_VERSION || 'dev',

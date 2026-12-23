@@ -22,7 +22,7 @@ afterEach(() => {
 
 const take: NsMsg = { t: 'take_no', grant_id: 'grant-0001', take_id: 'take-0001-xxxx', code: 'leased' }
 
-async function world(enabled: boolean) {
+async function world(enabled: boolean, accepting = () => enabled) {
   const got: Array<[string, NsMsg]> = []
   const online: string[] = []
   const s = setup(
@@ -30,6 +30,7 @@ async function world(enabled: boolean) {
     {
       ns: {
         enabled: () => enabled,
+        accepting,
         onMessage: (from, msg) => got.push([from, msg]),
         onOnline: from => online.push(from),
       },
@@ -45,6 +46,16 @@ async function world(enabled: boolean) {
 }
 
 describe('NetSuite messages through Team', () => {
+  test('turning sharing back on reconnects even with an outstanding borrow', async () => {
+    let accepting = false
+    const { s } = await world(true, () => accepting)
+    s.svc.refresh()
+    expect(s.sockets).toHaveLength(1)
+    accepting = true
+    s.svc.refresh()
+    await until(() => s.sockets.length === 2, 'new presence for renewed offers')
+  })
+
   test('the hello says ns only while on', async () => {
     const on = await world(true)
     expect(on.ws.of('hello')[0]).toMatchObject({ ns: 1 })
