@@ -3899,7 +3899,9 @@ most 10 hours (Settings, Devices). It has a switch of its own, off by default, a
 
 - **On the master only.** A node does not announce sharing and relays none of
   `/api/ns-sessions/shared/*` to its master: a browser profile on a node can neither give a session
-  nor take one.
+  nor take one. Return all borrowed sessions and wait for confirmation before moving the master.
+  The old computer becomes a node and its Chrome profiles can no longer receive erase jobs or
+  report the return, leaving the owner’s account on hold.
 - **The borrower's board and its bridge are trusted.** The owner's board holds the account until the
   borrower reports the session erased, and it cannot check that report. Anyone who has the bridge
   token of the borrower's board can read the ids of a take under way and report it `erased` while the
