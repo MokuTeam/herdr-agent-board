@@ -176,7 +176,7 @@ export interface WakeEngineDeps {
   processTable?: (() => Promise<readonly MemRow[] | null>) | null
 }
 
-/** `busy`: it had no turn to start (#1207), which says nothing of the session (#1389). */
+/** `busy`: it was not begun, for want of a turn to start (#1207) say, which is no word on the session (#1389). */
 export type TargetAnswer =
   | { ok: true; pane: string; name: string; already?: true }
   | { ok: false; error: string; busy?: true }
@@ -1578,7 +1578,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     if (codexGoing.has(s.session)) {
       const error = `${s.name} is already changing state`
       deps.log(`${s.name} (codex) did not wake: ${error}`)
-      return { ok: false, error }
+      return refusedTarget(error)
     }
     codexGoing.add(s.session)
     try {

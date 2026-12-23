@@ -93,14 +93,20 @@ describe('wake and sleep', () => {
     expect(down.ok === false && down.error).toContain('ECONNREFUSED')
   })
 
-  test('wake: one that was not begun is told from one the session failed (#1389)', async () => {
-    const ask = (body: unknown) => createHerdrWake('http://x', fakeFetch(() => json(body)).fetch).wake(item)
-    expect(await ask({ ok: false, error: 'wake is stopping', busy: true })).toMatchObject({
-      ok: false,
-      wakeLater: true,
-    })
-    expect(await createHerdrWake('http://x', downFetch('ECONNREFUSED')).wake(item)).toMatchObject({ wakeLater: true })
-    expect(await ask({ ok: false, error: 'it waits for an answer' })).not.toHaveProperty('wakeLater')
+  test('wake: only one that ran and failed says so, not a refused turn, an HTTP error or no answer (#1389)', async () => {
+    const ask = (body: unknown, status = 200) =>
+      createHerdrWake('http://x', fakeFetch(() => Response.json(body, { status })).fetch).wake(item)
+    expect(await ask({ ok: false, error: 'it waits for an answer' })).toMatchObject({ ok: false, wakeFailed: true })
+    const others = [
+      await ask({ ok: false, error: 'gave up after 40 s', busy: true }),
+      await ask({ ok: false, error: 'herdr timed out' }, 500),
+      await ask({ ok: false, error: 'wake is stopping' }, 503),
+      await createHerdrWake('http://x', downFetch('ECONNREFUSED')).wake(item),
+    ]
+    for (const r of others) {
+      expect(r.ok).toBe(false)
+      expect(r).not.toHaveProperty('wakeFailed')
+    }
   })
 
   test('sleep posts to /sleep and maps the router refusals', async () => {

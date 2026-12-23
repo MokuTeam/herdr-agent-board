@@ -824,6 +824,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.draft === true && typeof a.draftId === 'string' && { draftId: a.draftId }),
         // Typed into its input box there, its Enter not confirmed (#1327): not typed again.
         ...(a.unsent === true && { unsent: true }),
+        // Its wake there ran and failed (#1389). An older node does not say so: any refusal is a wait then.
+        ...(a.wakeFailed === true && { wakeFailed: true }),
         // Being moved to the other agent there (#1117): it waits as for a session at work.
         ...(a.code === 'moving' && { busy: true, moving: true }),
       }

@@ -117,8 +117,8 @@ export function sessionRefOf(v: unknown): SessionRef | null {
 }
 
 /**
- * The picked session on the board now: by its key, else the card that followed it to a new id
- * (/clear, a move to another agent), else the only one with its name.
+ * The picked session, or a sender, on the board now: by its key, else the card that followed it to a
+ * new id (a move to another agent), else the only one with its name (after a /clear).
  */
 export function pickedOn<T extends Pick<Item, 'key' | 'name' | 'chain'>>(
   ref: SessionRef | null | undefined,

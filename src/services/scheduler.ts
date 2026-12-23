@@ -200,6 +200,8 @@ export type RemoteSent =
       deliveryUnknown?: true
       /** Typed into its input box there, its Enter not confirmed (#1327); it is not typed again. */
       unsent?: true
+      /** The node woke it for this and it did not come back, or a dialog is all there is of it (#1389). */
+      wakeFailed?: true
       beforeSend?: true
       /** Being moved to the other agent there (#1117); busy too, so it waits as for a session at work. */
       moving?: boolean
@@ -427,7 +429,7 @@ export function startScheduler({
         }
       }
       // Sessions that do not take what is due (#1389), said before the next try of each.
-      if (!paused && !stopped && all.some(e => e.stuckSince !== undefined)) {
+      if (!paused && !stopped && all.some(e => e.stuckSince !== undefined || e.about !== undefined)) {
         const said = tellStuck({
           items: withRemote(items),
           alertTo: wakeConfig(cfg.wake).alertTo,
@@ -481,6 +483,8 @@ export function startScheduler({
       }
       for (const entry of due) {
         if (!workdeskDue(entry)) continue
+        // A line on a stretch that is over, taken back just now (#1389).
+        if (entry.about !== undefined && !getEntry(entry.id)) continue
         const continuation = entry.kind === CONTINUATION_KIND
         try {
           if (continuation && retireContinuation(entry)) continue
@@ -745,7 +749,12 @@ export function startScheduler({
       batch = batch.map(e => {
         if (e.key === item.key) return e
         const movedFrom = e.movedFrom ?? { key: e.key, name: e.name ?? '' }
-        updateEntry(e.id, s => ({ ...s, key: item.key, name: item.name, movedFrom: s.movedFrom ?? movedFrom }))
+        updateEntry(e.id, s => ({
+          ...withoutStretch(s),
+          key: item.key,
+          name: item.name,
+          movedFrom: s.movedFrom ?? movedFrom,
+        }))
         return { ...e, key: item.key, name: item.name, movedFrom }
       })
       const first = batch[0]
@@ -763,7 +772,7 @@ export function startScheduler({
           for (const e of batch) hold(e, now)
           return
         }
-        if (!r.ok) stuck = wakeFailed(r)
+        if (!r.ok) stuck = wakeSays(r)
       }
       const verifyDelivery = isCodexItem(item) && !item.day
       if (r.ok && verifyDelivery && !entry.receipt && !continuation) {
@@ -814,13 +823,14 @@ export function startScheduler({
             woken: !!item.sleeping,
           })
           if (!permitted) return cancelContinuation()
+          if (!r.ok) stuck = sendSays(r, item)
         } catch (err) {
           if (entry.receipt) settleReport(entry, 'delivery-unknown')
           throw err
         }
         if (entry.receipt && !r.ok && r.busy) {
           deferReport(entry)
-          return wait(entry, now, r.draft ? 'draft' : r.dialog ? 'dialog' : 'busy', false)
+          return wait(entry, now, r.draft ? 'draft' : r.dialog ? 'dialog' : 'busy', false, {}, stuck)
         }
         if (entry.receipt && !r.ok) {
           settleReport(entry, 'delivery-unknown')
@@ -844,10 +854,6 @@ export function startScheduler({
       if (r.deliveryUnknown) return
       why = whyNot(r)
       if (why === 'draft') draftId = r.draftId
-      // Woken, and a dialog is all there is of it: as a wake that ended there.
-      if (item.sleeping && r.dialog) stuck = { atOnce: true }
-      // Unsent text in a session at work: its turn is what the entry waits for.
-      if (r.draft && item.status === 'working') stuck = { why: 'busy' }
     }
     for (const e of batch)
       wait(e, now, why, !item, item && draftId ? sinceFields(e, item, draftId, now) : NOT_BEHIND_DRAFT, stuck)
@@ -858,11 +864,18 @@ export function startScheduler({
   const stuckMs = (): number => knobMs('BOARD_STUCK_MS', STUCK_MS)
 
   /**
-   * A wake that failed, as a stretch has it (#1389): said at once, in wake's own words. One that could
-   * not begin (wake or herdr not answering, no turn to start) says nothing of the session: as any wait.
+   * What a refused wake says of its session (#1389): one that ran and failed is said at once, in its own
+   * words. One not begun (wake or herdr not answering, no turn to start) is no word on it: as any wait.
    */
-  const wakeFailed = (r: Extract<ActionResult, { ok: false }>): StuckAs =>
-    r.herdrDown || r.wakeLater ? { why: 'wake' } : { why: cleanText(r.error, 300), atOnce: true }
+  const wakeSays = (r: { error: string; wakeFailed?: true }): StuckAs =>
+    r.wakeFailed ? { why: cleanText(r.error, 300), atOnce: true } : { why: 'wake' }
+
+  /**
+   * What a refused message says of its session (#1389): with unsent text in one at work it is its turn
+   * the entry waits for; a dialog in one woken for it is how that wake ended.
+   */
+  const sendSays = (r: { draft?: boolean; dialog?: boolean }, item: Item): StuckAs =>
+    r.draft && item.status === 'working' ? { why: 'busy' } : r.dialog && item.sleeping ? { atOnce: true } : {}
 
   /** The time watched since the last try: a gap (the board was off, the quiet window) is not in it. */
   const watchedSince = (entry: ScheduleEntry, now: number): number =>
@@ -1072,10 +1085,11 @@ export function startScheduler({
   /** What a node's refusal says of its session (#1389), as run() has it for one of this computer. */
   function remoteStuck(r: Extract<RemoteSent, { ok: false }>, item: Item | undefined): StuckAs {
     if (r.draft && item?.status === 'working') return { why: 'busy' }
-    if (!item?.sleeping || r.gone) return {}
-    if (r.dialog) return { atOnce: true }
-    // The node's words may be of its wake or of its send, which can quote the message: a word of ours.
-    return r.busy || r.error === 'node-timeout' ? {} : { why: 'node', atOnce: true }
+    // At once only on the node's word that a wake ran. Anything else (no turn to start there, another
+    // message on its way, no answer in time, an older node) may be a session that comes up a minute
+    // later. Its own words may be of its send then, which can quote the message: a word of ours.
+    if (r.wakeFailed) return r.dialog ? { atOnce: true } : wakeSays(r)
+    return item?.sleeping && !r.gone && !r.busy ? { why: 'node' } : {}
   }
 
   /**
@@ -1130,8 +1144,7 @@ export function startScheduler({
         waking--
         deps.wake.forget()
       })
-      if (!woke.ok)
-        return waitsForWake(item, woke) ? hold(entry, now) : retry(entry, woke.error, true, wakeFailed(woke))
+      if (!woke.ok) return waitsForWake(item, woke) ? hold(entry, now) : retry(entry, woke.error, true, wakeSays(woke))
       const noted = updateEntry(entry.id, e => ({
         ...e,
         step: 'note',
@@ -1327,6 +1340,8 @@ export function startScheduler({
         ...e,
         ...extra,
         ...stretchFields(e, say, { now, step, limit: stuckMs(), atOnce: stuck.atOnce === true }),
+        // A line on a stuck session (#1389) is worth one wake that fails, not one a tick: then it waits.
+        ...(e.alert === true && stuck.atOnce && { noWake: true }),
         pendingSince: e.pendingSince ?? now,
         tried: now,
         waited,

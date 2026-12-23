@@ -11,6 +11,7 @@ import { startScheduler } from '../../src/services/scheduler.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { DEAD_MS, nodePair, PAIR_ENV, type Pair, showPanes } from '../support/node-pair.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { asleepInFile, herdrAsleep, projectDir, SID } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
 setDefaultTimeout(30_000)
@@ -282,11 +283,59 @@ describe('offline node hold (#695)', () => {
     node.proxy.restore()
     await until(() => readEntry(pair.master.box, 'f00001')?.stuck === true, 15_000)
     expect(readEntry(pair.master.box, 'f00001')).toMatchObject({ stuckWhy: 'dialog', stuckTold: ['s-master'] })
-    const said = [...lines(), ...prompts(pair.master.box)]
-    expect(said).toHaveLength(1)
-    expect(said[0]).toMatch(
+    // Waiting for its reader, or typed in already.
+    const said = (): string[] => [...lines(), ...prompts(pair.master.box)]
+    await until(() => said().length > 0)
+    expect(lines().length).toBeLessThanOrEqual(1)
+    expect(said()[0]).toMatch(
       /does not take what is due for it: 2 entries wait since .+\. A dialog is open in its terminal$/,
     )
+  }, 60_000)
+
+  test('a sleeping session of a node: told at once only on the node’s word that its wake ran and failed (#1389)', async () => {
+    const key = `@server-1:${SID}`
+    const pair = await nodePair({
+      masterPanes: box => [
+        { pane_id: 'm1', agent: 'claude', agent_session: { value: 's-master' }, agent_status: 'idle', cwd: box.dir },
+      ],
+      masterCfg: { scheduleTickSec: 0.2 },
+      // Asleep there, its transcript gone: the node may not wake it.
+      nodeSetup: (_id, box) => {
+        const cwd = projectDir(box)
+        asleepInFile(box, { cwd, profileDir: join(box.env.HOME as string, '.claude') })
+      },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    herdrAsleep(node.box, projectDir(node.box))
+    node.proc.send('refresh')
+    await until(async () => {
+      const b = await boardJson(pair.master.url)
+      return ((b.items as { key: string; sleeping?: boolean }[]) ?? []).some(i => i.key === key && i.sleeping)
+    }, 15_000)
+
+    const asked = (): number => node.proxy.requests.filter(r => r.endsWith(`/api/session/${SID}/message`)).length
+    const answer = async (body: Record<string, unknown>): Promise<void> => {
+      node.proxy.intercept = async (_method, path) =>
+        path.endsWith('/message') ? Response.json(body, { status: 409 }) : null
+      const before = asked()
+      await until(() => asked() >= before + 3, 10_000)
+    }
+    const from = { key: 's-master', name: 'Sender' }
+    node.proxy.intercept = async (_method, path) =>
+      path.endsWith('/message') ? new Response('', { status: 500 }) : null
+    putEntry(pair.master.box, { id: 'f10001', key, text: 'one', next: Date.now() - 1000, from })
+    // No turn to start there, herdr not answering, another message on its way or an older node: a wait.
+    await answer({ ok: false, wakeBusy: true, error: 'gave up after 40 s' })
+    await answer({ ok: false, herdrDown: true, error: 'herdr timed out' })
+    await answer({ ok: false, error: 'another message is on its way' })
+    expect(readEntry(pair.master.box, 'f10001')).toMatchObject({ stuckWhy: 'node' })
+    expect(readEntry(pair.master.box, 'f10001')?.stuck).toBeUndefined()
+    // The node itself, which refuses the wake for good.
+    node.proxy.intercept = null
+    await until(() => readEntry(pair.master.box, 'f10001')?.stuck === true, 15_000)
+    expect(readEntry(pair.master.box, 'f10001')).toMatchObject({ stuckTold: ['s-master'] })
+    expect(String(readEntry(pair.master.box, 'f10001')?.stuckWhy)).toContain('Report')
   }, 60_000)
 
   test('revoking a device ends held entries immediately as missed with node-revoked', async () => {

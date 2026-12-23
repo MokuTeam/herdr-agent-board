@@ -2030,10 +2030,13 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   once until it takes something or is at work again, however many entries wait and also over a
   restart of the board: which session, how many wait, since when and why, never their text. It goes
   to the sessions that sent them (a sleeping one is not woken for it) and to the one picked in
-  Settings → Sleep and wake… (woken), but not to a session that is stuck itself; the card of the
-  stuck session says the same. Not called stuck: a session at work, one asleep whose entries are
-  not to wake it, and a device that is offline, which has its own line. The quiet window and the
-  time the board was off do not count.
+  Settings → Sleep and wake… (woken, once if that fails), but not to a session that is stuck
+  itself; the card of the stuck session says the same. **With nobody picked the senders are told all
+  the same, on every board that has this version**: the setting only adds a reader. A line not
+  delivered by the time its stretch ends is taken back. A wake that did not begin (wake does not
+  answer, no turn to start) is a wait, not a failure. Not called stuck: a session at work, one
+  asleep whose entries are not to wake it, and a device that is offline, which has its own line. The
+  quiet window and the time the board was off do not count.
 - An entry belongs to the session it is for. After `/clear`, which gives the session a new id,
   it goes to the Claude session now in the same pane and folder (the folder herdr gives the
   pane, not the shell's after a `cd`), and the prompt says it was set before `/clear`.
@@ -2431,7 +2434,8 @@ phone sees it read only):
   never to put to sleep: names, workspace labels or titles, exact in any case, or `/regex/`, one
   per line.
 - **Tell of a stuck session**: the one session that hears when another does not take what is due for
-  it, besides those that sent it (#1389). Nobody by default.
+  it, besides those that sent it (#1389), who are told whether or not one is picked. Nobody by
+  default.
 - **Telegram messages (tg-mcp)**: Auto or Off, Off by default. While wake runs it says what it
   found: "connected to <host>", "no tg-mcp set up", or the last poll's error.
 - **Install claude-tg**: the launcher below.

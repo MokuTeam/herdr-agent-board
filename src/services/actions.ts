@@ -69,9 +69,9 @@ import { defaultTabOps, openTab } from './wake/tabs.ts'
  * `code: 'stale'` with `dialog`: herdr says it waits in a dialog, but its screen shows none (#164).
  * A wake refused because wake is slow to answer (it may be waking that very session: nothing was
  * typed) says `wakeBusy`; the board's own wake that failed on a herdr call says `herdrDown`. A
- * reminder waits for either without counting the wait (services/scheduler.ts). `wakeLater`: wake did
- * not begin it (it did not answer, it stops, no turn to start), so it says nothing of the session
- * (#1389). `draftId`: with
+ * reminder waits for either without counting the wait (services/scheduler.ts). `wakeFailed` (#1389):
+ * a wake ran and the session did not come back, or one the board may not make; any other refusal of a
+ * sleeping session is no word on the session itself. `draftId`: with
  * `draft`, for a Claude session, what the unsent text in its input box is (heldDraft), so a wait can
  * tell the same text from a new one. `unsent` (#1327): the message is typed into the input box and stays there, its
  * Enter did not go through; it is not typed again (`deliveryUnknown` as well).
@@ -89,12 +89,19 @@ export type ActionResult =
       code?: 'stale'
       wakeBusy?: boolean
       herdrDown?: boolean
-      wakeLater?: true
+      wakeFailed?: true
       unsupported?: boolean
       deliveryUnknown?: true
     }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** A wake of the board's own that ran and did not bring the session back. */
+const notWoken = (name: string, why: string): ActionResult => ({
+  ok: false,
+  wakeFailed: true,
+  error: t('err.wake', { name, why }),
+})
 
 // What the unsent text in an input box is, to tell the same text from another across tries (#1327): a
 // fingerprint with a salt of this process alone, so it tells nothing of the text to whoever reads it in
@@ -161,7 +168,7 @@ async function wakeAgyHereNow(deps: Deps, item: Item): Promise<ActionResult> {
     )
     if (!outcome.ok) {
       deps.log(`wake: ${item.name} (${codex ? CODEX_AGENT : AGY_AGENT}) did not wake: ${outcome.error}`)
-      return { ok: false, error: t('err.wake', { name: item.name, why: outcome.error }) }
+      return notWoken(item.name, outcome.error)
     }
     deps.log(`wake: woke ${item.name} (${codex ? CODEX_AGENT : AGY_AGENT}) in ${outcome.pane} from the board`)
     return { ok: true, pane: outcome.pane }
@@ -201,7 +208,7 @@ async function wakePiHereNow(deps: Deps, item: Item): Promise<ActionResult> {
       timeoutMs,
       log: text => deps.log(`wake: ${text}`),
     })
-    if (!outcome.ok) return { ok: false, error: t('err.wake', { name: item.name, why: outcome.error }) }
+    if (!outcome.ok) return notWoken(item.name, outcome.error)
     deps.log(`wake: woke ${item.name} (pi) in ${outcome.pane} from the board`)
     return { ok: true, pane: outcome.pane }
   } catch (err) {
@@ -361,7 +368,7 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
   } catch (err) {
     return { ok: false, herdrDown: true, error: t('err.wake', { name: item.name, why: messageOf(err) }) }
   }
-  if (!outcome.ok) return { ok: false, error: t('err.wake', { name: item.name, why: outcome.error }) }
+  if (!outcome.ok) return notWoken(item.name, outcome.error)
   if (!freed) await cliWakeHerdr.rename(pane, null).catch(() => {})
   deps.log(`wake: woke ${item.name} in ${pane} from the board`)
   return freed ? { ok: true, pane } : { ok: true }
@@ -445,10 +452,10 @@ export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): P
   // accepts pane and name aliases, which must not resolve an exact SID to another sleeper.
   if (exactSid && item.agent === 'claude') {
     const check = canWakeAgain(deps, item, deps.profiles())
-    return check.ok ? wakeHere(deps, item) : { ok: false, error: check.error }
+    return check.ok ? wakeHere(deps, item) : { ok: false, wakeFailed: true, error: check.error }
   }
   const check = await checkWake(deps, item)
-  if (!check.ok) return { ok: false, error: check.error }
+  if (!check.ok) return { ok: false, error: check.error, ...(check.refused && { wakeFailed: true as const }) }
   if (isPiItem(item)) return wakePiItem(deps, item)
   if (isCodexItem(item) && exactSid) return wakeAgyHere(deps, item)
   if (isAgyItem(item) || isCodexItem(item)) return wakeAgyItem(deps, item)

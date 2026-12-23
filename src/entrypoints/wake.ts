@@ -354,8 +354,8 @@ function fromHere(req: Request, port: number): boolean {
   return !req.headers.has('origin') && (host === `127.0.0.1:${port}` || host === `localhost:${port}`)
 }
 
-const failed = (status: number, error: string, more: { busy?: true } = {}): Response =>
-  new Response(JSON.stringify({ ok: false, error, ...more }), { status, headers: JSON_HEADERS })
+const failed = (status: number, error: string): Response =>
+  new Response(JSON.stringify({ ok: false, error }), { status, headers: JSON_HEADERS })
 
 /**
  * 200 with the answer pretty-printed (a one-space indent, as the old router's), 404 with an empty
@@ -374,7 +374,7 @@ async function answer(req: Request, port: number): Promise<Response> {
       req.method === 'POST' &&
       (path === '/wake' || path === '/sleep' || path === '/route' || path === '/hold')
     )
-      return failed(503, leaving.why, { busy: true })
+      return failed(503, leaving.why)
     const out = await api(req, url)
     if (out === null) return new Response(null, { status: 404 })
     return new Response(JSON.stringify(out, null, 1), { headers: JSON_HEADERS })
