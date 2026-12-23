@@ -8,7 +8,7 @@ const ESCAPES = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x
 const RULE = /^\s*─{8,}/
 // The rule over the box carries the session's name at its right end ("──── anna ─"). A name
 // longer than the rule takes its whole start, cut with "…" and no run of dashes left (#484).
-const NAMED_RULE = /^\s*─*\s+\S.*\s─\s*$/
+export const NAMED_RULE = /^\s*─*\s+\S.*\s─\s*$/
 const width = (s: string): number => [...s.trimEnd()].length
 
 /**

@@ -1,0 +1,13 @@
+● Here is what I need to know first.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Size ✔   Toppings ✔   When   Submit
+
+  Deliver when?
+    1. Now
+       Right away
+    2. Later
+       In the evening
+  ❯ 3. Type something else
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel

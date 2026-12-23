@@ -1586,7 +1586,11 @@ marks that change the direction of text.
 A permission prompt ("Do you want to proceed?") shows its title, what the tool will do and the
 terminal's own choices (Yes, Yes and don't ask again, No...), read from the screen as drawn; one
 click or digit picks one. A very long prompt is cut on the board with a mark ("12 more lines: see
-the terminal screen"), never silently.
+the terminal screen"), never silently. From Claude Code 2.1.354 a prompt taller than its pane
+says how much of it is above the screen. The command may be up there, so such a prompt can only be
+refused from the board: the sheet offers "No" alone and says that "Yes" needs the terminal, and the
+board presses no other digit for it. A warning under the command still shows when the command does
+not; with nothing left above the question but the countdown, the prompt is not shown at all.
 
 In a pane herdr says runs [pi](https://pi.dev), the board reads pi's dialogs instead
 (`src/core/dialogs/pi-dialogs.ts`, pi 1.3): the menu an extension asks with `ctx.ui.select` or
@@ -1619,6 +1623,21 @@ as found on a live session (Claude Code 2.1, `src/core/dialogs/questions.ts`):
 - Several questions, or one multi-choice question, end on a "Review your answers" screen that
   lists every answer above "1. Submit answers". Left and right arrows move between the questions.
 
+Claude Code 2.1.354 draws the form anew ("Ask · Color" over the question, "Type something else",
+the footer in lower case), and the board reads both looks. Its keys differ in a few places:
+
+- A lone multi-choice question is submitted by its "Submit" row, with no review.
+- On "Next" and "Submit" digits do nothing, so the board goes up to the options first.
+- Text left in the own answer goes along with a picked option as a note, so the board clears it
+  before it picks one. In a multi-choice question it clears the text too, ticked or not, when no
+  own answer is wanted. Ctrl+U clears one line of a wrapped text at a time.
+- The review lists the answers under the questions' headers, a multi-choice question's in the
+  order they were ticked. It must still hold exactly the board's answers.
+- In a short pane the options fold ("+2 more options"): the board moves the cursor to a folded one
+  to see whether it is ticked.
+- Its terminal shows no previews: the tool refuses a question that has them, and Claude asks again
+  without.
+
 What keeps it from pressing keys in the wrong place:
 
 - The answer needs fresh herdr data, like a message, and comes only from the board's own page
@@ -1640,7 +1659,8 @@ What keeps it from pressing keys in the wrong place:
   fingerprint of its title, text, question and choices exactly as drawn, every character and
   space (`rm -rf build_*` is not `rm -rf build`); where the cursor stands does not count. The
   same for pi's menu and text input, before every key; neither does what pi's field holds, nor a
-  timed dialog's countdown ("(12s)").
+  timed dialog's countdown ("(12s)"), nor the notice that Claude Code will block an unattended
+  session's request in so many minutes.
 - On the page, a click or a digit in the first half second after another dialog took the place
   of the one on show is not taken (permission prompts can come back to back), nor is a held key.
   A form that went through stays as "Answered" until herdr sees the session move on (at most 10

@@ -1,0 +1,12 @@
+  ❯ 1. Move them to an archive folder
+       (Recommended)
+       I make a folder beside the library
+       (\PHOTOS_archive_spring) and move the
+       1300 pictures there instead of deleting
+       them. They leave the library, stay
+       exactly as they are, and can be moved
+       back. We remove the folder later with a
+       separate OK. Downside: one more folder in
+       the library, ben should know about it.
+ ↑ 10 more lines · +3 more options
+  enter to select · esc to cancel
