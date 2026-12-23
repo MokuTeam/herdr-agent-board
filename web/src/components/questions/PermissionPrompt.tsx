@@ -28,7 +28,7 @@ export function PermissionPrompt({ shown, form, canMutate, on = { click() {} } }
       aria-busy={form.status === 'sending'}
     >
       <b>{t(pi ? 'why.select' : 'why.permission')}</b>
-      {pi && d.cut && <div className="perm-more">{t('qa.cut')}</div>}
+      {d.cut && <div className="perm-more">{t('qa.cut')}</div>}
       {d.title && <div className="perm-title">{d.title}</div>}
       {body && <pre className="perm-body">{body}</pre>}
       {d.more ? <div className="perm-more">{t('qa.perm.more', { n: d.more })}</div> : null}

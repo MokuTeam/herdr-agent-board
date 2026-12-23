@@ -1586,7 +1586,9 @@ marks that change the direction of text.
 A permission prompt ("Do you want to proceed?") shows its title, what the tool will do and the
 terminal's own choices (Yes, Yes and don't ask again, No...), read from the screen as drawn; one
 click or digit picks one. A very long prompt is cut on the board with a mark ("12 more lines: see
-the terminal screen"), never silently.
+the terminal screen"), never silently. From Claude Code 2.1.354 a prompt taller than its pane
+says how much of it is above the screen: the sheet then says so too, and a prompt with nothing of
+its text left on the screen is not shown and has to be answered in the terminal.
 
 In a pane herdr says runs [pi](https://pi.dev), the board reads pi's dialogs instead
 (`src/core/dialogs/pi-dialogs.ts`, pi 1.3): the menu an extension asks with `ctx.ui.select` or
@@ -1618,6 +1620,20 @@ as found on a live session (Claude Code 2.1, `src/core/dialogs/questions.ts`):
   "Submit" for a lone question) under the options goes on with Enter.
 - Several questions, or one multi-choice question, end on a "Review your answers" screen that
   lists every answer above "1. Submit answers". Left and right arrows move between the questions.
+
+Claude Code 2.1.354 draws the form anew ("Ask · Color" over the question, "Type something else",
+the footer in lower case), and the board reads both looks. Its keys differ in a few places:
+
+- A lone multi-choice question is submitted by its "Submit" row, with no review.
+- On "Next" and "Submit" digits do nothing, so the board goes up to the options first.
+- Text left in the own answer goes along with a picked option as a note, so the board clears it
+  before it picks one. Ctrl+U clears one line of a wrapped text at a time.
+- The review lists the answers under the questions' headers, a multi-choice question's in the
+  order they were ticked. It must still hold exactly the board's answers.
+- In a short pane the options fold ("+2 more options"): the board moves the cursor to a folded one
+  to see whether it is ticked.
+- Its terminal shows no previews: the tool refuses a question that has them, and Claude asks again
+  without.
 
 What keeps it from pressing keys in the wrong place:
 

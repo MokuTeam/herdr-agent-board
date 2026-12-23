@@ -1,0 +1,16 @@
+● Here is what I need to know first.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Platforms
+
+  Which platforms should the build target?
+    1. [ ] Windows
+           x64 installer
+    2. [ ] macOS
+           Universal binary
+    3. [✔] Linux
+           AppImage and deb
+  ❯ 4. [✔] FreeBSD
+       Submit
+
+  ↑/↓ to navigate · enter to confirm · ctrl+g to edit in Vim · esc to cancel

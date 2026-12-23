@@ -27,6 +27,24 @@
 //   the options goes on with Enter.
 // A permission prompt: a title ("Bash command", "Create file"), what the tool will do between
 // dashed rules, "Do you want to ...?" and numbered options; a digit picks one at once.
+//
+// The same dialogs as Claude Code 2.1.354 draws and drives them (sessions started before an update
+// go on drawing the older ones):
+// - A head line, "Ask · Color" for a lone question and "Ask  Size ✔   Toppings   When   Submit" for
+//   several (✔ answered), then the question ("│ " before each line of a long one), its options and
+//   "N. Type something else", all two spaces in. No "Chat about this". The footer is in lower case,
+//   ends with "esc to cancel", and a narrow pane drops parts of it.
+// - Keys are as above but for these. On "Next" ("Submit") a digit does nothing, and neither there
+//   nor on the own-answer row does left change the tab. Ctrl+u clears one line of the screen, not
+//   the whole field. Text left in the own answer goes along with a picked option, as a note. A lone
+//   multiSelect question is submitted by its "Submit" row, with no review.
+// - The review lists the answers under the questions' headers ("Size:  Large"), a multiSelect's in
+//   the order they were ticked, one with a comma in quotes. An answered option or own answer has
+//   " ✔" after the first line of its text.
+// - No previews: the tool refuses a question that has them, and Claude asks again without.
+// - In a short pane the options fold around the cursor ("↓ 3 more", "+2 more options"), and what is
+//   still too tall loses its top: "↑ 4 more lines" above the footer counts it. A permission
+//   prompt loses its top the same way. Its footer is "tab to amend · ... · esc to cancel".
 // pi's menu and text input are read in pi-dialogs.ts, and only for panes that run pi.
 
 import { createHash } from 'node:crypto'
@@ -49,7 +67,7 @@ export interface DialogOption {
   spaced?: boolean
   /** The option as drawn (its lines, without the cursor), for the fingerprint. */
   raw?: string[]
-  /** Above the screen's edge in a cut dialog: nothing of it is read. */
+  /** Above the screen's edge in a cut dialog, or folded away in a short pane: nothing of it is read. */
   hidden?: boolean
 }
 export interface Tab {
@@ -70,11 +88,17 @@ export interface QuestionDialog {
    * the first row shown are `hidden`, and the cursor is null while it stands on one of them.
    */
   cut: boolean
+  /** Drawn, and driven, as by Claude Code 2.1.354. */
+  ask?: true
 }
 export interface ReviewDialog {
   kind: 'review'
   tabs: Tab[]
   answers: { question: string; answer: string }[]
+  /** From Claude Code 2.1.354, instead of `answers`: the list as drawn, each answer under its question's header. */
+  listed?: string
+  /** The top of the list may be off the screen. */
+  cut?: boolean
   options: DialogOption[]
   cursor: number | null
 }
@@ -83,6 +107,8 @@ export interface PermissionDialog {
   title: string
   body: string[]
   prompt: string
+  /** The top is off the screen, the title with it: `body` is what shows of the text. */
+  cut?: true
   options: DialogOption[]
   cursor: number | null
   fingerprint: string
@@ -103,6 +129,7 @@ export type PublicDialog =
       title: string
       body: string[]
       more: number
+      cut?: true
       prompt: string
       options: { n: number; label: string }[]
       fingerprint: string
@@ -129,7 +156,7 @@ const NEXT = /^(❯| )\s{3,}(Next|Submit)\s*$/
 const BOX = /\s{2,}[┌│└].*$/
 // Claude Code 2.1.303 draws a bar before every line of a question; earlier versions none.
 const QUESTION_BAR = /^│ ?/
-const PLACEHOLDER = /^Type something\.?$/
+const PLACEHOLDER = /^Type something(?: else|\.)?$/
 export const OTHER_LIMIT = 1000
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
@@ -209,7 +236,7 @@ export function answerText(question: FormQuestion, pick: AnswerPick): string {
  *   { kind: 'permission', title, body, prompt, options, cursor, fingerprint }
  * options: [{ n, label, text, checked, cursor }]; text has the wrapped lines under the first;
  * checked is null outside multiSelect. cursor: the option number, 'next', or null. cut: the
- * question dialog's top is off the screen (cutQuestion).
+ * question dialog's top is off the screen (cutQuestion, askDialog).
  * `agent`: what herdr says the pane runs. A pi pane is read for pi's dialogs only
  * (pi-dialogs.ts: 'select' and 'input'); every other one for Claude Code's.
  */
@@ -220,7 +247,8 @@ export function parseDialog(screen: unknown, agent?: string | null): Dialog | nu
     .map(l => l.trimEnd())
   if (agent === PI_AGENT) return parsePiDialog(lines)
   if (agent === CODEX_AGENT) return codexPermission(lines)
-  return questionDialog(lines) ?? permissionDialog(lines)
+  const low = lowEnd(lines, PERM_FOOTER)
+  return askDialog(lines) ?? (low && permissionDialog(lines, low)) ?? questionDialog(lines) ?? permissionDialog(lines)
 }
 
 function questionDialog(lines: string[]): QuestionDialog | ReviewDialog | null {
@@ -317,6 +345,135 @@ function cutQuestion(lines: string[]): QuestionDialog | null {
     preview: false,
     cut: true,
   }
+}
+
+// Claude Code 2.1.354's question dialog. Its rule is the only line that starts at the edge.
+const ASK_RULE = /^─{8,}$/
+const ASK_HEAD = /^ {2}Ask(?: · | {2})/
+// An option row: the cursor, or an arrow on the last row shown before folded ones.
+const ASK_ROW = /^ {2}([❯↑↓ ]) (\d+)\. (?:\[( |✔)\] )?(.*)$/
+const ASK_NEXT = /^ {2}(❯| ) {4}(Next|Submit)$/
+// What a short pane leaves out: options in their place, options and lines above the footer.
+const ASK_FOLD = /^ {4}([↑↓]) (\d+) more$/
+const ASK_FOLDED = /(?:^ {2}| · )\+(\d+) more options?\b/
+const ASK_ABOVE = /^ ↑ (\d+) more lines?\b/
+const ASK_FOOTER = /^(?:(?:↑\/↓|←\/→|enter|space|\w+\+\S+) to [^·]+ · )*esc to cancel$/
+const PERM_FOOTER = /^(?:(?:tab|\w+\+\S+(?: \S+)?) to [^·]+ · )*esc to cancel$/
+
+/** The end of a 2.1.354 dialog: the line its footer starts on, and what it says is left out above that. */
+interface LowEnd {
+  end: number
+  /** Lines of the dialog above the screen: 1 is its rule alone. */
+  above: number
+  /** Options folded away. */
+  folded: number
+}
+
+/** Where a dialog that ends the screen with `footer` (which a narrow pane wraps) ends, or null. */
+function lowEnd(lines: string[], footer: RegExp): LowEnd | null {
+  let last = lines.length - 1
+  while (last >= 0 && !(lines[last] ?? '').trim()) last--
+  let end = -1
+  for (let i = last, text = ''; i >= 0 && last - i < 5 && (lines[i] ?? '').trim(); i--) {
+    text = wrapJoin(lines[i] ?? '', text)
+    if (footer.test(text)) end = i
+  }
+  if (end < 0) return null
+  let above = 0
+  let folded = 0
+  for (; end > 0; end--) {
+    const a = ASK_ABOVE.exec(lines[end - 1] ?? '')
+    const f = ASK_FOLDED.exec(lines[end - 1] ?? '')
+    if (!a && !f) break
+    above ||= Number(a?.[1] ?? 0)
+    folded ||= Number(f?.[1] ?? 0)
+  }
+  return { end, above, folded }
+}
+
+const hiddenRow = (n: number): DialogOption => ({ n, label: '', text: '', checked: null, cursor: false, hidden: true })
+
+/** The question dialog or its review as Claude Code 2.1.354 draws them, at the end of the screen. */
+function askDialog(lines: string[]): QuestionDialog | ReviewDialog | null {
+  const low = lowEnd(lines, ASK_FOOTER)
+  if (!low) return null
+  let top = low.end
+  while (top > 0 && !ASK_RULE.test(lines[top - 1] ?? '')) top--
+  const cut = !ASK_HEAD.test(lines[top] ?? '')
+  // Without its rule a dialog starts at the top of the screen, and says what is above.
+  if (top === 0 ? !low.above : cut) return null
+  let i = top
+  const head: string[] = []
+  if (!cut) for (; i < low.end && (lines[i] ?? '').trim(); i++) head.push((lines[i] ?? '').trim())
+  let row = i
+  while (row < low.end && !ASK_ROW.test(lines[row] ?? '')) row++
+  const from = Number(ASK_ROW.exec(row < low.end ? (lines[row] ?? '') : '')?.[2])
+  if (!from) return null
+  const text = lines
+    .slice(i, row)
+    .filter(l => l.trim() && !ASK_FOLD.test(l))
+    .map(l => l.replace(/^ {2}/, ''))
+  const options = Array.from({ length: from - 1 }, (_, j) => hiddenRow(j + 1))
+  let next: QuestionDialog['next'] = null
+  let below = low.folded - options.length
+  for (const line of lines.slice(row, low.end)) {
+    const m = ASK_ROW.exec(line)
+    const nx = ASK_NEXT.exec(line)
+    const fold = ASK_FOLD.exec(line)
+    const last = options.at(-1)
+    if (m) {
+      if (Number(m[2]) !== options.length + 1) return null
+      // shortcut: an option whose own label ends in " ✔" is not matched and is left to the terminal,
+      // until one turns up.
+      const rest = m[3] === undefined ? (m[4] ?? '').replace(/\s+✔$/, '') : (m[4] ?? '')
+      options.push({
+        n: options.length + 1,
+        label: rest.trim(),
+        text: norm(rest),
+        spaced: /^\s/.test(rest),
+        checked: m[3] === undefined ? null : m[3] === '✔',
+        cursor: m[1] === '❯',
+      })
+    } else if (nx) next = { label: nx[2] ?? '', cursor: nx[1] === '❯' }
+    else if (fold) below = Number(fold[2])
+    else if (last && line.trim()) last.text = wrapJoin(last.text, line)
+  }
+  for (; below > 0; below--) options.push(hiddenRow(options.length + 1))
+  const tabs = askTabs(head)
+  // Two rows at most (a very short pane has no room for "Cancel"): a question has its own-answer row too.
+  if (options.length < 3 && options[0]?.text === 'Submit answers' && (options[1]?.text ?? 'Cancel') === 'Cancel')
+    return {
+      kind: 'review',
+      tabs,
+      answers: [],
+      listed: norm(text.join(' ')),
+      cut,
+      options,
+      cursor: options.find(o => o.cursor)?.n ?? null,
+    }
+  if (!cut && !text.length) return null
+  return {
+    kind: 'question',
+    tabs,
+    question: text.length ? questionText(text) : '',
+    options,
+    next,
+    cursor: cursorOf({ options, next }),
+    editing: !!options.at(-1)?.cursor,
+    preview: false,
+    cut,
+    ask: true,
+  }
+}
+
+/** The tabs of the head line, which a narrow pane wraps between them. */
+function askTabs(head: string[]): Tab[] {
+  const bar = head.join('   ')
+  if (/^Ask · /.test(bar)) return [{ header: bar.slice('Ask · '.length), answered: false }]
+  return bar
+    .split(/\s{2,}/)
+    .slice(1, -1)
+    .map(tab => ({ header: tab.replace(/ ✔$/, ''), answered: / ✔$/.test(tab) }))
 }
 
 /** Numbered rows from `start` (the first numbered `first`), each with the lines indented under it, until a rule or the footer. */
@@ -440,9 +597,10 @@ function codexPermission(lines: string[]): PermissionDialog | null {
 
 const PERM_OPTION = /^\s{0,3}(?:(❯)\s+)?(\d+)\.\s+(.*)$/
 
-function permissionDialog(lines: string[]): PermissionDialog | null {
-  let foot = -1
-  for (let i = lines.length - 1; i >= 0; i--) {
+/** The permission prompt; `low`: one that ends as Claude Code 2.1.354 draws it. */
+function permissionDialog(lines: string[], low?: LowEnd): PermissionDialog | null {
+  let foot = low?.end ?? -1
+  for (let i = lines.length - 1; !low && i >= 0; i--) {
     if (/^\s*Esc to cancel/.test(lines[i] ?? '')) {
       foot = i
       break
@@ -465,6 +623,8 @@ function permissionDialog(lines: string[]): PermissionDialog | null {
   const options: DialogOption[] = []
   for (let i = first; i < foot; i++) {
     const line = lines[i] ?? ''
+    // An arrow for the cursor: a pane too short for the options, not all of them are here.
+    if (low && /^ [↑↓] \d+\. /.test(line)) return null
     const m = PERM_OPTION.exec(line)
     const o = options.at(-1)
     if (m && Number(m[2]) === options.length + 1) {
@@ -486,19 +646,27 @@ function permissionDialog(lines: string[]): PermissionDialog | null {
   while (p > 0 && !(lines[p] ?? '').trim()) p--
   const prompt = (lines[p] ?? '').trim()
   if (options.length < 2 || !prompt.endsWith('?') || !options.some(o => o.cursor)) return null
+  const rule = low ? ASK_RULE : RULE
   let top = p - 1
-  while (top > 0 && !RULE.test(lines[top] ?? '') && p - top < 120) top--
-  const rest = lines.slice(RULE.test(lines[top] ?? '') ? top + 1 : top, p).filter(l => !DASHED.test(l))
+  while (top > 0 && !rule.test(lines[top] ?? '') && p - top < 120) top--
+  const ruled = rule.test(lines[top] ?? '')
+  // Off the screen with its rule: the title too, unless the rule was all there was above.
+  if (low && !ruled && !low.above) return null
+  const cut = !!low && !ruled && low.above > 1
+  const rest = lines.slice(ruled ? top + 1 : Math.max(top, 0), p).filter(l => !DASHED.test(l))
   while (rest.length && !(rest[0] ?? '').trim()) rest.shift()
-  const title = (rest.shift() ?? '').trim()
+  const title = cut ? '' : (rest.shift() ?? '').trim()
   const body = rest.filter(l => !/^\s*Tip:/.test(l))
   while (body.length && !(body.at(-1) ?? '').trim()) body.pop()
+  // Nothing on the screen says what would be allowed: that is for the terminal.
+  if (cut && !body.length) return null
   // The dialog's own one-space margin off, the tool's indentation kept.
   const shown = body.every(l => !l.trim() || l.startsWith(' ')) ? body.map(l => l.slice(1)) : body
   // Everything as drawn, every character and space: `rm -rf build_*` and `rm -rf build` must
-  // not pass for the same prompt. Only where the cursor stands is left out.
+  // not pass for the same prompt. Only where the cursor stands is left out. Of a cut one, how
+  // many lines are above the screen as well.
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([title, shown, prompt, options.map(o => o.raw)]))
+    .update(JSON.stringify([title, shown, prompt, options.map(o => o.raw), ...(cut ? [low.above] : [])]))
     .digest('hex')
     .slice(0, 24)
   return {
@@ -506,6 +674,7 @@ function permissionDialog(lines: string[]): PermissionDialog | null {
     title,
     body: shown,
     prompt,
+    ...(cut && { cut }),
     options,
     cursor: options.find(o => o.cursor)?.n ?? null,
     fingerprint,
@@ -528,6 +697,7 @@ export function publicDialog(d: Dialog | null | undefined): PublicDialog | null 
       title: clip(d.title, LINE),
       body: d.body.slice(0, BODY_LINES).map(l => clip(l, LINE)),
       more: Math.max(0, d.body.length - BODY_LINES),
+      ...(d.cut && { cut: d.cut }),
       prompt: clip(d.prompt, LINE),
       options: d.options.map(o => ({ n: o.n, label: clip(o.text, LINE) })),
       fingerprint: d.fingerprint,
@@ -552,12 +722,13 @@ export function publicDialog(d: Dialog | null | undefined): PublicDialog | null 
 /**
  * The screen shows question `q` of the dialog: its text and its options in order. A cut dialog is
  * held to the same: all of the question must show, so one cut into its question or its options
- * is never taken for it (tooTall says why).
+ * is never taken for it (tooTall says why). Options folded away under a question that shows whole
+ * are only counted.
  */
 export function onQuestion(d: Dialog | null | undefined, q: FormQuestion): d is QuestionDialog {
   if (d?.kind !== 'question' || flat(d.question) !== flat(q.question)) return false
   if (d.options.length !== q.options.length + (q.preview ? 0 : 1)) return false
-  return q.options.every((o, j) => flat(d.options[j]?.text).startsWith(flat(o.label)))
+  return q.options.every((o, j) => d.options[j]?.hidden || flat(d.options[j]?.text).startsWith(flat(o.label)))
 }
 
 /**
@@ -596,12 +767,43 @@ export function sameText(shown: unknown, wanted: unknown): boolean {
 
 /** The review screen lists exactly these answers. */
 export function reviewMatches(d: Dialog | null | undefined, questions: FormQuestion[], picks: AnswerPick[]): boolean {
-  if (d?.kind !== 'review' || d.answers.length !== questions.length) return false
+  if (d?.kind !== 'review') return false
+  if (d.listed !== undefined) return listsAnswers(d.listed, questions, picks)
+  if (d.answers.length !== questions.length) return false
   return questions.every((q, i) => {
     const shown = d.answers[i]
     const pick = picks[i]
     return !!shown && !!pick && flat(shown.question) === flat(q.question) && sameText(shown.answer, answerText(q, pick))
   })
+}
+
+/**
+ * 2.1.354's review holds these answers and nothing else: under each question's header what was
+ * picked for it, in any order. Read flat and without quotes, as an answer with a comma is quoted.
+ */
+function listsAnswers(listed: string, questions: FormQuestion[], picks: AnswerPick[]): boolean {
+  const bare = (s: string): string => flat(s).replace(/["\\]/g, '')
+  // What is left of `text` after these answers, for each order they fit in.
+  const after = (text: string, answers: string[]): string[] =>
+    answers.length
+      ? answers.flatMap((a, i) => {
+          if (!text.startsWith(a)) return []
+          const others = answers.filter((_, j) => j !== i)
+          const left = text.slice(a.length)
+          return !others.length ? [left] : left.startsWith(',') ? after(left.slice(1), others) : []
+        })
+      : [text]
+  let left = [bare(listed)]
+  for (const [i, q] of questions.entries()) {
+    const pick = picks[i]
+    const head = bare(`${q.header}:`)
+    const answers = [
+      ...(pick?.choose ?? []).map(n => q.options[n - 1]?.label ?? ''),
+      ...(pick?.other ? [pick.other] : []),
+    ]
+    left = left.filter(s => s.startsWith(head)).flatMap(s => after(s.slice(head.length), answers.map(bare)))
+  }
+  return left.includes('')
 }
 
 /** The arrow keys from one row to another (the "Next" row counts as the one after the last option). */
