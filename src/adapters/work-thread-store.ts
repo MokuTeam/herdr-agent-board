@@ -194,6 +194,7 @@ function verifyOf(s: string | null): VerifyHead | null {
       : null,
     fails: Number(v.fails) || 0,
     last: isVerdict(v.last) ? v.last : null,
+    ...(v.asked === true && { asked: true as const }),
   }
 }
 
@@ -369,6 +370,17 @@ export function verifyingThreads(db: Pick<BoardDb, 'db'>): ThreadHead[] {
     db.db
       .query(
         `SELECT ${HEAD_COLUMNS} FROM threads WHERE verify IS NOT NULL AND json_valid(verify) AND json_type(verify, '$.run') = 'object'`,
+      )
+      .all() as HeadRow[]
+  ).map(headOf)
+}
+
+/** Threads whose last verdict waits on the session that made them (#1189), with no done held since. */
+export function askedThreads(db: Pick<BoardDb, 'db'>): ThreadHead[] {
+  return (
+    db.db
+      .query(
+        `SELECT ${HEAD_COLUMNS} FROM threads WHERE status = 'waiting' AND proposed IS NULL AND verify IS NOT NULL AND json_valid(verify) AND json_extract(verify, '$.asked') = 1`,
       )
       .all() as HeadRow[]
   ).map(headOf)
@@ -987,11 +999,9 @@ export function addWatchKept(tx: Tx, w: Watch, at: number): void {
     .run(w.session, w.target, w.what, w.idle ? 1 : 0, w.wake ? 1 : 0, w.name, at, w.since)
 }
 
-/** Every watch of `session` but those on the targets `keep` names; how many went. */
-export function dropWatchesOf(tx: Tx, session: string, keep: readonly WatchTarget[] = []): number {
-  const marks = keep.map(() => '?').join(', ')
-  const sql = `DELETE FROM thread_watch WHERE session = ?${keep.length ? ` AND target NOT IN (${marks})` : ''}`
-  return tx.db.query(sql).run(session, ...keep).changes
+/** Every watch of `session`; how many went. */
+export function dropWatchesOf(tx: Tx, session: string): number {
+  return tx.db.query('DELETE FROM thread_watch WHERE session = ?').run(session).changes
 }
 
 export interface Cursor {

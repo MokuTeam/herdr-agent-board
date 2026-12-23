@@ -2,17 +2,17 @@
 // as the sessions run it, the board's verifier side over a host that records what it would start and
 // archive, the schedule and the database in a temp state folder. The start against the fake herdr is
 // test/server/verify.test.ts.
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getArchived, updateArchived } from '../../src/adapters/archive-store.ts'
 import { type BoardDb, openDb } from '../../src/adapters/db.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
-import { getThread, setScope, threadByKey } from '../../src/adapters/work-thread-store.ts'
-import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
+import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { entriesOf, getThread, rekeySession, setScope, threadByKey } from '../../src/adapters/work-thread-store.ts'
+import { MAX_PER_SESSION, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
-import type { Party, ThreadHead } from '../../src/core/work-threads.ts'
+import { NOTIFY_BY, type Party, type ThreadHead } from '../../src/core/work-threads.ts'
 import { THREAD_USAGE, type ThreadCmdContext, threadCmd, VERIFY_USAGE } from '../../src/entrypoints/thread-cli.ts'
 import { holdEntries } from '../../src/services/archive.ts'
 import {
@@ -23,6 +23,7 @@ import {
 } from '../../src/services/launch/launcher.ts'
 import type { LaunchState, StartOptions } from '../../src/services/launch/launches.ts'
 import { outgoing } from '../../src/services/work-share.ts'
+import { answerAsk } from '../../src/services/work-threads.ts'
 import { createVerifier, type VerifyHost } from '../../src/services/work-verify.ts'
 import { isolatedHome } from '../support/env.ts'
 
@@ -1023,4 +1024,287 @@ test('#693 verify switchedOff writes owner notes without waking or directly sche
   const benEvents = events(ben)
   expect(benEvents.every(e => e.noWake === true)).toBe(true)
   expect(benEvents.some(e => e.ownerPosts !== undefined)).toBe(false)
+})
+
+// ------------------------------------------------------------------ who settles it (#1189)
+
+type S = ReturnType<typeof setUp>
+const keyOf = (p: Party): string => (p as { key: string }).key
+/** The board's own look-up of a session by its key, as `--notify` has it. */
+const onBoard = (...there: Party[]): Partial<ThreadCmdContext> => ({
+  findNotify: async word => {
+    const p = there.find(x => keyOf(x) === word)
+    return p?.kind === 'session' ? { key: p.key, name: p.name, agent: 'claude' } : null
+  },
+})
+const card = (p: Party, over: Partial<Item> = {}): Item =>
+  ({
+    key: keyOf(p),
+    session: keyOf(p),
+    name: (p as { name: string }).name,
+    pane: 'wP:p1',
+    status: 'idle',
+    ...over,
+  }) as Item
+const notices = (p: Party): ScheduleEntry[] => listEntries().filter(e => e.key === keyOf(p) && e.by === NOTIFY_BY)
+const withDb = <T>(fn: (db: BoardDb) => T): T => {
+  const db = openDb() as BoardDb
+  try {
+    return fn(db)
+  } finally {
+    db.close()
+  }
+}
+const ownerCtx = (db: BoardDb) => ({
+  db,
+  cfg: { agents: true, gapSec: 60, share: true, verify: null },
+  actor: owner,
+  now: NOW,
+})
+
+/** `worker` says done, a verifier starts and gives `outcome`. */
+async function judged(s: S, key: string, outcome: string, line: string, over: Partial<ThreadCmdContext>, worker = ben) {
+  await s.run(worker, ['done', key, 'all rows mapped'])
+  await s.verifier().sweep(async () => s.items)
+  deliver(master)
+  deliver(ben)
+  return s.run(verifierOf(s.head(key)), ['verdict', key, outcome, line], over)
+}
+/** The verdict that asks somebody: the second fail in a row, or an unsure. */
+async function asks(s: S, how: string, over: Partial<ThreadCmdContext>, worker = ben) {
+  if (how === 'unsure') return judged(s, 'atlas-1', 'unsure', 'no access to the orders', over, worker)
+  await judged(s, 'atlas-1', 'fail', 'rows 3-9 missing', over, worker)
+  return judged(s, 'atlas-1', 'fail', 'row 4 still missing', over, worker)
+}
+const SAID: Record<string, string> = {
+  'second fail': 'verification failed twice: row 4 still missing',
+  unsure: 'the verifier could not check: no access to the orders',
+}
+const BOTH = Object.keys(SAID)
+
+test.each(BOTH)('%s on a thread a session made: that session is asked, at once, not the owner', async how => {
+  const s = setUp()
+  await verifyThread(s)
+  const r = await asks(s, how, onBoard(master, ben))
+  expect(r).toEqual({ code: 0, out: `ok · atlas-1 · waiting · verdict ${how === 'unsure' ? how : 'fail'}`, err: '' })
+  expect(s.head('atlas-1')).toMatchObject({
+    status: 'waiting',
+    waitingOn: `master: ${SAID[how]}`,
+    verify: { fails: 0, last: how === 'unsure' ? how : 'fail', run: null },
+  })
+  const [line, ...more] = notices(master)
+  expect(more).toEqual([])
+  expect(line?.text).toBe(
+    `atlas-1 waits on master: ${SAID[how]}. Yours to settle: accept the work with board thread done atlas-1 "<summary>", or send it back with board thread post atlas-1 --status doing "<what to fix>". Reasons: board thread show atlas-1`,
+  )
+  // It wakes a sleeping creator and goes now; its watch says nothing on top of it.
+  expect(line?.noWake).toBeUndefined()
+  expect(line?.next).toBe(NOW)
+  expect(events(master)).toEqual([])
+  // Asleep, it is still there to answer: nothing moves on.
+  const v = s.verifier()
+  for (const t of [0, 10 * 60_000]) {
+    s.at(NOW + t)
+    await v.sweep(async () => [...s.items, card(master, { status: 'sleeping', sleeping: true })])
+  }
+  expect(s.head('atlas-1').status).toBe('waiting')
+})
+
+test.each(['atlas', 'vlane'])('accepted: the done of the creator closes it unverified, in lane %s', async lane => {
+  const s = setUp()
+  await s.run(master, ['new', '--lane', lane, '--to', 'ben', '--verify', 'Map the price columns'])
+  const key = `${lane}-1`
+  await judged(s, key, 'unsure', 'no access to the orders', onBoard(master))
+  // Nobody else's done passes the gate meanwhile: it is held, and then the creator waits for its verdict.
+  assert.match((await s.run(cleo, ['done', key, 'looks fine'])).out, /done held/)
+  expect((await s.json(master, ['done', key, 'checked the orders'])).error).toBe('held')
+  await s.verifier().sweep(async () => [...s.items, { ...card(cleo), cwd: s.folder } as Item])
+  await s.run(verifierOf(s.head(key)), ['verdict', key, 'unsure', 'still no access'], onBoard(master))
+  deliver(ben)
+  expect((await s.run(master, ['done', key, 'checked the orders myself'])).out).toBe(`ok · ${key} · done`)
+  expect(s.head(key)).toMatchObject({ status: 'done', summary: 'checked the orders myself', proposed: null })
+  expect(s.head(key).verify).not.toHaveProperty('asked')
+  expect(events(ben)[0]?.text).toBe(`${key} done: checked the orders myself. More: board thread changes`)
+})
+
+test('sent back: the worker hears it, its next done is verified again and the count starts anew', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'second fail', onBoard(master))
+  deliver(ben)
+  await s.run(master, ['post', 'atlas-1', '--status', 'doing', '--summary', 'row 4 is on sheet 2', 'look there'])
+  expect(events(ben)[0]?.text).toBe('atlas-1 doing: row 4 is on sheet 2. More: board thread changes')
+  expect(s.head('atlas-1').verify).not.toHaveProperty('asked')
+  // The creator's word was for that verdict only: from here its own done is held as any.
+  const again = await judged(s, 'atlas-1', 'fail', 'row 5 missing', onBoard(master))
+  expect(again.out).toBe('ok · atlas-1 · doing · verdict fail')
+  expect(s.head('atlas-1').verify?.fails).toBe(1)
+  expect((await s.run(master, ['done', 'atlas-1', 'fine'])).out).toContain('done held')
+})
+
+test('it asks the owner when it cannot decide, and the answer puts the thread back with it', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'unsure', onBoard(master))
+  await s.run(master, ['ask', 'atlas-1', 'May it go without the orders?'])
+  expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: 'May it go without the orders?' })
+  const answered = withDb(db => answerAsk(ownerCtx(db), getThread(db, s.head('atlas-1').id) as ThreadHead, 'yes'))
+  expect(answered.asker).toEqual(master as never)
+  expect(s.head('atlas-1')).toMatchObject({ status: 'waiting', waitingOn: `master: ${SAID.unsure}` })
+  expect((await s.run(master, ['done', 'atlas-1', 'without the orders'])).out).toBe('ok · atlas-1 · done')
+})
+
+const share = (s: S): void =>
+  withDb(db => {
+    const id = s.head('atlas-1').id
+    db.write('test', tx =>
+      setScope(tx, id, { kind: 'peer', peer: 'peer-ben', topic: `peer-ben/${id}`, key: 'atlas-1', by: 'me', at: NOW }),
+    )
+  })
+const fromMaster = ['new', '--to', 'ben', '--verify', 'Map the price columns']
+const toOwner: [
+  string,
+  { by?: Party; args?: string[]; worker?: Party; over: Partial<ThreadCmdContext>; shared?: true },
+][] = [
+  [
+    'the owner made it',
+    { by: owner, args: ['new', '--lane', 'atlas', ...fromMaster.slice(1)], over: onBoard(master, ben) },
+  ],
+  ['its creator is archived or gone', { over: onBoard(ben) }],
+  [
+    'its creator went on in a new conversation (/clear)',
+    { over: { findNotify: async () => ({ key: keyOf(cleo), name: 'master', agent: 'claude' }) } },
+  ],
+  [
+    'the board cannot say who it is',
+    {
+      over: {
+        findNotify: async () => {
+          throw new Error('fits more than one session')
+        },
+      },
+    },
+  ],
+  ['its creator is the worker itself', { by: ben, over: onBoard(ben) }],
+  ['its creator said the done of a thread it gave away', { worker: master, over: onBoard(master, ben) }],
+  ['it is shared', { over: onBoard(master), shared: true }],
+]
+for (const how of BOTH)
+  test.each(toOwner)(`${how}, %s: the owner is asked, as before`, async (_what, c) => {
+    const s = setUp()
+    s.items.push({ ...card(master), cwd: s.folder } as Item)
+    await s.run(c.by ?? master, c.args ?? fromMaster)
+    if (c.shared) share(s)
+    const r = await asks(s, how, c.over, c.worker)
+    expect(r.code).toBe(0)
+    expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: SAID[how] })
+    expect(s.head('atlas-1').verify).not.toHaveProperty('asked')
+    expect([...notices(master), ...notices(ben), ...notices(cleo)]).toEqual([])
+  })
+
+test('the schedule takes no notice for the creator: the owner is asked', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  for (let i = 0; i < MAX_PER_SESSION; i++)
+    addEntry({ key: keyOf(master), text: `later ${i}`, at: NOW, next: NOW + 1e9 })
+  const r = await asks(s, 'second fail', onBoard(master))
+  expect(r.code).toBe(0)
+  expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: SAID['second fail'] })
+})
+
+describe('a creator that goes away after it was asked', () => {
+  const MIN = 60_000
+  const asked = async (creator: Party = master) => {
+    const s = setUp()
+    await s.run(creator, fromMaster)
+    await asks(s, 'second fail', onBoard(creator))
+    expect(s.head('atlas-1').status).toBe('waiting')
+    return s
+  }
+
+  test('three minutes off the board: the thread goes to the owner, once', async () => {
+    const s = await asked()
+    const v = s.verifier()
+    const tick = (min: number, ...there: Item[]) => {
+      s.at(NOW + min * MIN)
+      return v.sweep(async () => [...s.items, ...there])
+    }
+    await tick(0)
+    await tick(2)
+    // Back within the grace (a restart, a move): the count starts again.
+    await tick(2.5, card(master))
+    await tick(4)
+    await tick(6)
+    expect(s.head('atlas-1').status).toBe('waiting')
+    await tick(7)
+    expect(s.head('atlas-1')).toMatchObject({
+      status: 'owner',
+      waitingOn: SAID['second fail'],
+      verify: { last: 'fail' },
+    })
+    // What the owner makes of it stays as the owner put it.
+    await s.run(owner, ['post', 'atlas-1', '--status', 'waiting', '--waiting', 'the client'])
+    await tick(8)
+    await tick(20)
+    expect(s.head('atlas-1')).toMatchObject({ status: 'waiting', waitingOn: 'the client' })
+  })
+
+  test('one on a device that is offline: the owner after the same time; online it stays its own', async () => {
+    const far: Party = { kind: 'session', key: `@laptop:${keyOf(master)}`, name: 'master' }
+    const s = await asked(far)
+    let online = true
+    s.host.node = () => ({ configured: true, online, status: null })
+    const v = s.verifier()
+    const tick = (min: number) => {
+      s.at(NOW + min * MIN)
+      return v.sweep(async () => [...s.items, card(far, { device: 'laptop' })])
+    }
+    await tick(0)
+    await tick(10)
+    expect(s.head('atlas-1').status).toBe('waiting')
+    online = false
+    await tick(11)
+    await tick(14)
+    expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: SAID['second fail'] })
+  })
+
+  test('moved to another device: it settles the thread by its new key', async () => {
+    const s = await asked()
+    const far: Party = { kind: 'session', key: `@laptop:${keyOf(master)}`, name: 'master' }
+    withDb(db => db.write('test', tx => rekeySession(tx, keyOf(master), keyOf(far))))
+    const v = s.verifier()
+    for (const min of [0, 10]) {
+      s.at(NOW + min * MIN)
+      await v.sweep(async () => [...s.items, card(far, { device: 'laptop' })])
+    }
+    expect(s.head('atlas-1').status).toBe('waiting')
+    expect((await s.run(far, ['done', 'atlas-1', 'row 4 is empty in the source'])).out).toBe('ok · atlas-1 · done')
+  })
+
+  test('nothing waits on a creator: the board is not read for it', async () => {
+    const s = setUp()
+    await verifyThread(s)
+    await s.run(master, ['post', 'atlas-1', '--status', 'waiting', '--waiting', 'the client'])
+    let read = 0
+    await s.verifier().sweep(async () => {
+      read++
+      return []
+    })
+    expect(read).toBe(0)
+  })
+})
+
+test('a thread that waited on the owner before the update stays there; its creator says done as a proposal', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'second fail', {})
+  expect(s.head('atlas-1').status).toBe('owner')
+  const v = s.verifier()
+  for (const t of [0, 10 * 60_000]) {
+    s.at(NOW + t)
+    await v.sweep(async () => [...s.items, card(master)])
+  }
+  expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: SAID['second fail'] })
+  expect((await s.run(master, ['done', 'atlas-1', 'fine'])).out).toContain('proposed done, the owner confirms')
+  withDb(db => expect(entriesOf(db, s.head('atlas-1').id).filter(e => e.set?.verdict)).toHaveLength(2))
 })

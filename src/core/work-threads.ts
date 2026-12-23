@@ -194,8 +194,9 @@ export interface VerifyRun {
 
 /**
  * How a verification ended (#492): `pass` (done), `fail` (back to the worker; the second in a row
- * goes to the owner), `unsure` (the verifier could not check something: the owner), `timeout` (no
- * verdict in time) and `error` (no verifier could be started): the owner.
+ * goes to the session that made the thread, #1189, else to the owner), `unsure` (the verifier could
+ * not check something: the same two), `timeout` (no verdict in time) and `error` (no verifier could
+ * be started): the owner.
  */
 export const VERDICTS = ['pass', 'fail', 'unsure', 'timeout', 'error'] as const
 export type Verdict = (typeof VERDICTS)[number]
@@ -204,7 +205,8 @@ export const isVerdict = (v: unknown): v is Verdict => VERDICTS.includes(v as Ve
 /**
  * A thread's verification (#492), folded from its entries: whether it asks for it (`lane`: turned
  * on by `verify.lanes` when it was made, which only the owner turns off), its acceptance lines, the
- * verifier running now, the fails in a row, and how the last one ended.
+ * verifier running now, the fails in a row, and how the last one ended. `asked`: its verdict waits
+ * on the session that made the thread (#1189), until that one or the owner settles it.
  */
 export interface VerifyHead {
   on: boolean
@@ -213,6 +215,7 @@ export interface VerifyHead {
   run: VerifyRun | null
   fails: number
   last: Verdict | null
+  asked?: true
 }
 
 /** A thread's head: what applying every entry's `set` in order gives, kept in its row. */
@@ -812,9 +815,10 @@ export function laneIsDefault(entries: readonly ThreadEntry[]): boolean {
 /**
  * The verification after an entry (#492), or undefined for a thread that never had one: on or off,
  * an acceptance line, a verifier started, a verdict (the run ends; a fail that leaves the thread
- * with its worker counts, anything that reaches the owner or passes starts the count again). A held
- * done that went without a verdict (the owner confirmed it or kept it open, the worker went on)
- * ends the run too: its verifier's word no longer counts.
+ * with its worker counts, anything that reaches the thread's creator or the owner or passes starts
+ * the count again). A held done that went without a verdict (the owner confirmed it or kept it open,
+ * the worker went on) ends the run too: its verifier's word no longer counts. A verdict that leaves
+ * the thread `waiting` waits on its creator (#1189), also while that one asks the owner about it.
  */
 function foldVerify(head: ThreadHead, next: ThreadHead, s: EntrySet): VerifyHead | undefined {
   const touched =
@@ -834,8 +838,11 @@ function foldVerify(head: ThreadHead, next: ThreadHead, s: EntrySet): VerifyHead
   if (s.verdict !== undefined) {
     v.run = null
     v.last = s.verdict
-    v.fails = s.verdict === 'fail' && next.status !== 'owner' ? v.fails + 1 : 0
+    v.fails = s.verdict === 'fail' && next.status === 'doing' ? v.fails + 1 : 0
+    if (next.status === 'waiting') v.asked = true
+    else delete v.asked
   } else if (head.proposed?.verify && !next.proposed?.verify && s.verifier === undefined) v.run = null
+  if (next.status !== 'waiting' && next.status !== 'owner') delete v.asked
   return v
 }
 /** What a parent's system entry says when its last open sub-thread closed. */
@@ -1131,12 +1138,18 @@ export const NOTIFY_BY = 'threads-notify'
 /**
  * The immediate notification line for a `--notify` entry (#1192):
  * `<author> in <key> #<n>: <body> (reply: board thread post <key> ...; full: board thread show <key> --since <n-1>)`
- * Bounded to `MAX_TEXT` with control characters stripped.
+ * Bounded to `MAX_TEXT` with control characters stripped. A verdict left to the thread's creator
+ * (#1189) says how to settle it instead.
  */
 export function notifyLine(
   head: Pick<ThreadHead, 'key' | 'title' | 'status'>,
   entry: Pick<ThreadEntry, 'n' | 'author' | 'type' | 'text' | 'set' | 'files' | 'links'>,
 ): string {
+  if (entry.set?.verdict && entry.set.status === 'waiting')
+    return cleanText(
+      `${head.key} waits on ${entry.set.waitingOn}. Yours to settle: accept the work with board thread done ${head.key} "<summary>", or send it back with board thread post ${head.key} --status doing "<what to fix>". Reasons: board thread show ${head.key}`,
+      MAX_TEXT,
+    )
   const author = partyName(entry.author) || 'owner'
   const prefix = `${author} in ${head.key} #${entry.n}: `
   const since = Math.max(0, entry.n - 1)

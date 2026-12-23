@@ -328,6 +328,28 @@ describe('a held done', () => {
     expect(() => setFields(by(two), live(head), { verify: false })).toThrow('does not turn verification off')
   })
 
+  test('a verdict left to the day (#1189), not delivered when it goes on: the new conversation gets it and settles it', () => {
+    const head = checked(one, ben)
+    post(ben, head, { status: 'done', summary: 'all of them' })
+    deliver(one, ben)
+    post(dan, head, {
+      text: 'no access to the orders',
+      status: 'waiting',
+      waitingOn: 'work-c0: no access to the orders',
+      set: { verdict: 'unsure' },
+      notify: [one],
+    })
+    const [asked = ''] = lines(one)
+    expect(asked).toStartWith('atlas-1 waits on work-c0: no access to the orders. Yours to settle: ')
+    goOn(two, [one])
+    expect([lines(one), lines(two)]).toEqual([[], [asked]])
+    expect(pending(two)[0]?.noWake).toBeUndefined()
+    expect(post(two, head, { status: 'done', summary: 'checked them' }).head).toMatchObject({
+      status: 'done',
+      proposed: null,
+    })
+  })
+
   test('a proposed close confirmed after the move: done, with the words it was proposed with', () => {
     const head = give(lead, one)
     post(one, head, { status: 'owner', waitingOn: 'which year' })

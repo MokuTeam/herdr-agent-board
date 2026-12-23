@@ -233,7 +233,7 @@ grace; one that had a card and is gone from the board sends the thread to the ow
 
 **Holding.** A session's done is held while `threads.verify` is set, the thread asks for it, is open
 and is not waiting on the owner (there the owner is the gate: the proposal of 3.5). The owner's done is
-never held, and the owner may confirm a held done or keep it open: it goes back to `doing`, its writer
+never held, nor is the creator's while a verdict waits on it (below), and the owner may confirm a held done or keep it open: it goes back to `doing`, its writer
 hears "atlas-13 kept open by the owner: your done is back with you" (level `answers`), and its
 verifier ends as after a verdict (its word no longer counts; archived once free). A second
 done while one is held is refused: the verifier checks the words it was given (`post --status doing`
@@ -287,9 +287,26 @@ session but the verifier reads a running verifier's id from `board thread` (it i
 the command prints); the owner's command and the page show it. This keeps a confused agent from closing
 its own work; it is no wall against a hostile process on the same computer, which can read the board's
 files. A pass needs its report and
-closes the thread done with the held done's words as its summary. A fail sends it back to `doing`; the
-second in a row goes to the owner. `unsure` goes to the owner and is no fail. Anything else the
-verifier writes is refused. The verdict moves the `verify` entry to now and into its archive phase.
+closes the thread done with the held done's words as its summary. A fail sends it back to `doing`.
+The second in a row and an `unsure`, which is no fail, are for whoever handed the work out (#1189),
+below. Anything else the verifier writes is refused. The verdict moves the `verify` entry to now and
+into its archive phase.
+
+**Who settles it (#1189).** A second fail and an `unsure` go to the session that made the thread: status
+`waiting`, waiting on "<its name>: <the verifier's line>", and a direct notice (6, `--notify`) that
+wakes it and says how to settle it. Its `done` accepts the work and is not held (`verify.asked` in the
+head says the verdict waits on it; the thread's own creator only, and not while another done is
+held); its `doing` sends the work back, which the assignee hears as anything its creator writes. When
+it cannot decide it asks the owner (`board thread ask`), and the answer puts the thread back to
+`waiting` on it. The owner is asked in its place (status `owner`, as before #1189) when the owner made
+the thread, when it is shared, when its creator said the held done itself, when the schedule takes no
+notice for it, and when it is not on the board under the key the thread names: archived, gone, or
+cleared (a conversation after `/clear` knows nothing of the work). The sweep looks after a verdict
+left to a creator: one off the board, or on a device that is offline, for three minutes sends the
+thread to the owner with the same line, once; the owner's own `waiting` after that stays. A creator
+moved to another key, or a day gone on in a new conversation, is followed by the head (6.2). A
+`timeout` and an `error` stay the owner's: no verifier judged the work. A thread that waited on the
+owner already when the board was updated stays there.
 
 **The time limit and the archive** are that one schedule entry, which the scheduler hands to the
 verifier side before anything is typed: due while the thread still waits on that verifier (30 minutes
@@ -304,8 +321,8 @@ it; an entry in that phase is left to its retries.
 verdict; its writer gets an `answers` watch. A fail is the writer's, as an answer is: "atlas-13
 verification failed: <line>. Reasons: board thread show atlas-13"; a `status` or `asks` watcher hears
 nothing of it, an `all` watcher `atlas-13 +1`. A pass is a status change: "atlas-13 done (verified):
-<summary>", said only when the entries heard hold that pass. A fail that reaches the owner, `unsure`, a
-timeout and an error are status changes to the owner, with what it waits on.
+<summary>", said only when the entries heard hold that pass. A fail or an `unsure` left to the
+creator, one that reaches the owner, a timeout and an error are status changes, with what it waits on.
 
 **A shared thread.** The held done goes to the peers as a proposal to the owner does (its note, not its
 status or summary), so a teammate's board shows the thread still `doing`. The verifier's start, a
@@ -581,7 +598,7 @@ hear more than its creator does. A watch set with `board thread watch` on the th
 of the assignee's own and hears what it asked for, and still that the thread was handed over.
 
 A MokuPilot day changes its session about once a day, and its open threads go with it as its watches
-do (#403, #1358): the heads that name the earlier conversation as creator, assignee or writer of a
+do (#403, #1358), the owner watch too unless the new conversation has its own (#1375): the heads that name the earlier conversation as creator, assignee or writer of a
 held done name the new one. The heads move, rather than every reader taking the two for one party,
 because all that reads them (the owner watch, a verifier's start, a continuation, housekeeping,
 `list --mine`, a line's address) needs the session that is there now, and a session moved to another
@@ -615,7 +632,9 @@ for that, heard or not. `seq` stays where it is while nothing is heard, so witho
 written while another session held the thread would turn up once the thread changes hands. The pending
 event names the entries it holds as such news (`threadsNews`), and says when it holds nothing else
 (`threadsOnlyNews`): such an event is not something the session waits for, so it holds back neither
-the "still doing, no report" notice nor a continuation. The step that added `given` started it
+the "still doing, no report" notice nor a continuation. It also names the entries that sent the
+session's held done back (`threadsBack`, #1365): they name the writer by the key it had then, so a line
+made again after the session moved would no longer know them as its own. The step that added `given` started it
 and `seq` at the newest entry, so a board that is updated does not tell its assignees old news.
 
 ### 6.4 Delivery
