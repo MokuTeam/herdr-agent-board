@@ -41,7 +41,7 @@ import { cleanupAgyClone, cloneAgyConversation, probeAgyForkSync } from '../../a
 import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
-import { noDaemonArgs } from '../../adapters/codex-flags.ts'
+import { codexStartArgs } from '../../adapters/codex-flags.ts'
 import { cachedCodexModels } from '../../adapters/codex-home.ts'
 import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
@@ -62,7 +62,7 @@ import { isSidebarPane } from '../../core/board-pane.ts'
 import { laneFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
-import { codexChoiceDialog } from '../../core/dialogs/codex-input.ts'
+import { codexChoiceDialog, codexUpdateDialog } from '../../core/dialogs/codex-input.ts'
 import { importsDialog, keyTowardYes, ownImports, trustFor } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
@@ -598,10 +598,10 @@ export async function spawnAgent(
     !isAgy && !isCodex && (!!o.fork || ((!!o.model || !!cardCategory) && !o.resume && !choosesSession(program)))
   const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? agyClonedId : o.sessionId
   // The model goes after the profile's arguments: of two --model, Claude, pi and agy take the last.
-  // Codex: the pane's env must reach the session (adapters/codex-flags.ts).
+  // Codex: the pane's env must reach the session, and no update question may stop it (adapters/codex-flags.ts).
   const line = [
     ...program,
-    ...(isCodex ? await noDaemonArgs(program) : []),
+    ...(isCodex ? await codexStartArgs(program) : []),
     ...modelArgs(o.model),
     ...(isCodex ? codexOptions(o) : []),
   ]
@@ -785,7 +785,7 @@ export async function spawnAgent(
         }
         throw new Error(
           isCodex
-            ? `Codex in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
+            ? `Codex in ${pane} waits for a dialog (${codexUpdateDialog(shown) ? 'its update question: Esc skips it' : 'folder trust?'}). Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
             : kind === PI_AGENT || kind === AGY_AGENT
               ? `${naming.title} in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
               : `Claude in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, `/rename ${o.name}`)} and send the brief.`,

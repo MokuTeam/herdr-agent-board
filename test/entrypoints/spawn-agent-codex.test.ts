@@ -17,6 +17,8 @@ import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 // and what the other agents' starts must not pick up from it.
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
 const SID = '01a1e9be-5ce4-7991-a753-2d63c38efc55'
+// Every start: no question whether to update (#1342).
+const NO_UPDATE = '-c check_for_update_on_startup=false'
 const CODEX = (extra: Record<string, unknown> = {}) => ({
   result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'codex', agent_status: 'done', ...extra } },
 })
@@ -184,7 +186,7 @@ test('spawn-agent --agent codex: codex in a new tab, named with /rename, briefed
   assert.equal(r.stdout.trim(), 'pane=wA:p9 name=Acme invoices agent=acme-invoices-2 kind=codex')
   assert.deepEqual(callList(box), [
     `tab create --workspace wA --cwd ${dir} --label Acme invoices --no-focus`,
-    'pane run wA:p9 codex --model gpt-6.1-sol',
+    `pane run wA:p9 codex ${NO_UPDATE} --model gpt-6.1-sol`,
     'pane get',
     'pane read wA:p9 --source visible',
     'agent list',
@@ -226,14 +228,41 @@ test('a Codex that takes --no-daemon gets it, so the session runs with the pane�
     fakeCodex(yes.box, '      --no-daemon\n          Run without the shared background server'),
   )
   assert.equal(r.code, 0, r.stderr)
-  assert.equal(callList(yes.box)[1], 'pane run wA:p9 codex --no-daemon --model gpt-6.1-sol')
+  assert.equal(callList(yes.box)[1], `pane run wA:p9 codex --no-daemon ${NO_UPDATE} --model gpt-6.1-sol`)
   const old = await codexBox()
   await ask(old.box, old.dir, fakeCodex(old.box, '      --search'))
-  assert.equal(callList(old.box)[1], 'pane run wA:p9 codex --model gpt-6.1-sol')
+  assert.equal(callList(old.box)[1], `pane run wA:p9 codex ${NO_UPDATE} --model gpt-6.1-sol`)
   const own = await codexBox({ launch: { codex: ['codex', '--no-daemon'] } })
   await ask(own.box, own.dir, fakeCodex(own.box, '      --no-daemon'))
-  assert.equal(callList(own.box)[1], 'pane run wA:p9 codex --no-daemon --model gpt-6.1-sol')
+  assert.equal(callList(own.box)[1], `pane run wA:p9 codex --no-daemon ${NO_UPDATE} --model gpt-6.1-sol`)
 }, 60_000)
+
+for (const [asks, dialog] of [
+  [
+    'whether to update, which a managed config can bring back',
+    readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8'),
+  ],
+  ['about the folder', '› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit'],
+] as const) {
+  test(`Codex that asks ${asks}: the start stops, says which question it is and types nothing (#1342)`, async () => {
+    const { box, dir } = await codexBox(
+      {},
+      {
+        ...STATE,
+        'pane get': CODEX({ agent_status: 'blocked' }),
+        'pane read': { text: dialog },
+      },
+    )
+    const args = ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex', '--brief', 'go']
+    const r = await runSpawn(box, args)
+    expect(r.code).toBe(1)
+    const update = asks.startsWith('whether')
+    expect(r.stderr).toContain(
+      `Codex in wA:p9 waits for a dialog (${update ? 'its update question: Esc skips it' : 'folder trust?'})`,
+    )
+    expect(box.calls().filter(c => ['prompt', 'send-keys', 'send-text'].includes(c[1] ?? ''))).toEqual([])
+  })
+}
 
 test('--effort, --approval and --sandbox become -c, -a and -s after the model; launch.codex is typed first', async () => {
   const { box, dir } = await codexBox({ launch: { codex: ['codex', '--search'] } })
@@ -258,7 +287,7 @@ test('--effort, --approval and --sandbox become -c, -a and -s after the model; l
   assert.equal(r.code, 0, r.stderr)
   assert.equal(
     callList(box)[1],
-    'pane run wA:p9 codex --search --model gpt-6.1-sol -c model_reasoning_effort=high -a on-request -s workspace-write',
+    `pane run wA:p9 codex --search ${NO_UPDATE} --model gpt-6.1-sol -c model_reasoning_effort=high -a on-request -s workspace-write`,
   )
 }, 30_000)
 
@@ -267,7 +296,7 @@ test('with no options Codex is started as it is: the user’s config.toml decide
   const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex'])
   assert.equal(r.code, 0, r.stderr)
   assert.equal(callList(box)[0], `tab create --workspace wA --cwd ${dir} --label Helper --no-focus`)
-  assert.equal(callList(box)[1], 'pane run wA:p9 codex')
+  assert.equal(callList(box)[1], `pane run wA:p9 codex ${NO_UPDATE}`)
   // No brief and no model: nothing waits for a session id, and no card is made.
   expect(callList(box).filter(c => c === 'pane get')).toHaveLength(1)
 }, 30_000)
@@ -369,7 +398,7 @@ test('Codex gets all four options after --no-daemon on Linux and Windows (#1309)
       'pane',
       'run',
       'wA:p9',
-      `${program} --no-daemon --model gpt-6.1-sol -c model_reasoning_effort=high -a never -s danger-full-access`,
+      `${program} --no-daemon ${NO_UPDATE} --model gpt-6.1-sol -c model_reasoning_effort=high -a never -s danger-full-access`,
     ])
   }
 }, 30_000)
@@ -402,7 +431,7 @@ test('Codex accepts effort on the default model and trusts only the named folder
   assert.equal(r.code, 0, r.stderr)
   expect(box.calls()[0]).toContain(`CODEX_HOME=${home}`)
   expect(callList(box)[1]).toBe(
-    'pane run wA:p9 codex --no-daemon -c model_reasoning_effort=high -a never -s danger-full-access',
+    `pane run wA:p9 codex --no-daemon ${NO_UPDATE} -c model_reasoning_effort=high -a never -s danger-full-access`,
   )
   expect(readFileSync(file, 'utf8')).toBe(before.replace('"untrusted"', '"trusted"'))
   expect(readFileSync(`${file}.bak-agent-board`, 'utf8')).toBe(before)

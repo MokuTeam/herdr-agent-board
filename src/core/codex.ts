@@ -1,5 +1,6 @@
 // Codex rollouts contain response items and event copies of those same messages. Read the
 // response items only; system instructions, reasoning and tool outputs stay out of the thread.
+import { codexUpdateDialog } from './dialogs/codex-input.ts'
 import { stripAnsi } from './dialogs/input-box.ts'
 import { type LostAccess, parseLostAccess } from './lost-access.ts'
 import { boardNotice } from './notices.ts'
@@ -242,6 +243,34 @@ export function resumedCodexSession(argv: readonly string[], depth = 0): string 
   return null
 }
 
+const CODEX_PROGRAM = /^codex(?:\.(?:exe|cmd|bat|ps1|js|mjs|cjs))?$/i
+
+/**
+ * Which Codex runs in a pane, as `<pid>,<pid>@<terminal>`: the foreground processes that are Codex or start it
+ * (`node codex.js`, `cmd.exe /c codex`) and the pane's terminal; undefined while either is not known. A Codex
+ * that has had no prompt has no session id to know it by, and its pane can hold another one later (#1342).
+ */
+export function codexRunOf(
+  terminal: string | undefined,
+  foreground: readonly { pid: number; args: readonly string[] }[],
+): string | undefined {
+  const pids = foreground
+    .filter(({ args }) =>
+      (args.length === 1 ? tokenizeCommandLine(args[0] ?? '') : args).some(a => CODEX_PROGRAM.test(baseOf(a))),
+    )
+    .map(p => p.pid)
+  return terminal && pids.length ? `${pids.join(',')}@${terminal}` : undefined
+}
+
+/** Whether two codexRunOf are of one Codex: the same terminal and a process in common (a helper of its own comes and goes). */
+export function sameCodexRun(a: string, b: string): boolean {
+  const [x, y] = [a, b].map(run => ({
+    pids: run.slice(0, Math.max(0, run.indexOf('@'))).split(','),
+    terminal: run.slice(run.indexOf('@') + 1),
+  })) as [{ pids: string[]; terminal: string }, { pids: string[]; terminal: string }]
+  return x.terminal === y.terminal && x.pids.some(pid => !!pid && y.pids.includes(pid))
+}
+
 type Rec = Record<string, unknown>
 const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -473,6 +502,8 @@ export const CODEX_NAMING: Naming = {
 /** Codex's input field is on screen: its `›` line, and the status line under it. */
 export function codexInputReady(shown: string): boolean {
   if (codexHooksReview(shown)) return false
+  // Its "enter continue · esc skip" reads like the status line (#1342).
+  if (codexUpdateDialog(shown)) return false
   // A hook still running (SessionStart) holds the first input back.
   if (/(?:running|starting)\s+[^\n]*\bhooks?\b/i.test(shown)) return false
   return /^\s*›/m.test(shown) && /^\s*\S.*·.*$/m.test(shown.split(/^\s*›/m).pop() ?? '')

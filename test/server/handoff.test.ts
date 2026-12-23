@@ -375,7 +375,9 @@ test('handoff moves Claude session to agy with bounded brief, moves thread/lane/
     expect(cliErr).toBe('')
     expect(cliOut).toContain('handed off')
     expect(cliOut).toContain(NEW_CODEX)
-    expect(calls(box)).toContain('agent start cli-codex --kind codex --pane wP:p9 --timeout 120000')
+    expect(calls(box)).toContain(
+      'agent start cli-codex --kind codex --pane wP:p9 --timeout 120000 -- -c check_for_update_on_startup=false',
+    )
   } finally {
     b.proc.kill()
     await b.proc.exited
