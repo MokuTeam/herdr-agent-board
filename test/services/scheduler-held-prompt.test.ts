@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { SYNTHETIC_FROM_KEYS } from '../../src/core/db-rekey.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
@@ -163,6 +164,30 @@ test("an entry with no one to tell (the owner's, a session's own) is flagged hel
   expect(prompts(box, 'p2')).toEqual([])
   expect(prompts(box, 'p1')).toEqual([])
   expect(read(box, 'eeee01')?.told).toBeUndefined()
+})
+
+test("the board's own lines (threads, watch and the like) have no one to tell: nothing is queued for them (#1408)", async () => {
+  const box = await sandbox()
+  herdrWith(box, 'done', 'half a thought')
+  const own = [...SYNTHETIC_FROM_KEYS]
+  expect(own).toContain('threads')
+  own.forEach((key, i) => {
+    put(box, message(`d4d4d${i}`, { from: { key, name: key } }))
+  })
+  // Beside them a session, and one on a device that is away: both are told, the second one later.
+  put(box, message('e5e5e1'))
+  put(box, message('e5e5e2', { from: { key: '@laptop:s9', name: 'Far' } }))
+  await scheduler(box, 300)
+  await until(() => prompts(box, 'p2').length === 1)
+  await until(() => own.every((_, i) => read(box, `d4d4d${i}`)?.held === true))
+  await Bun.sleep(600)
+  expect(
+    all(box)
+      .filter(e => e.key !== 's1')
+      .map(e => e.key),
+  ).toEqual(['@laptop:s9'])
+  expect(own.map((_, i) => read(box, `d4d4d${i}`)?.told)).toEqual(own.map(() => undefined))
+  expect(typedInto(box, 'p1')).toEqual([])
 })
 
 test('a sender already told for this text is not told again for its later message', async () => {
