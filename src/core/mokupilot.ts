@@ -26,6 +26,7 @@
 // Finding it is adapters/setup-facts.ts mokupilotCommand; starting it, services/mokupilot.ts.
 import { t } from './lang.ts'
 import { isRefusedProgram } from './launch/launcher-command.ts'
+import { normDir } from './launch/names.ts'
 import { isRoutableNodeAddress, plainAddress, type Viewer, viewerPlace } from './mokupilot-mode.ts'
 import { LOCAL } from './node-key.ts'
 import type { Item } from './types.ts'
@@ -223,6 +224,44 @@ export const callHarnessOf = (item: Pick<Item, 'agent' | 'session'> | null | und
 /** Whether a MokuPilot call can target this item (Claude Code or Antigravity CLI). */
 export const pilotCallable = (item: Pick<Item, 'agent' | 'session'> | null | undefined): boolean =>
   callHarnessOf(item) !== null
+
+/** `p` is `root` itself or a folder below it (one way of writing the separators, any case). */
+const below = (root: string, p: string): boolean => {
+  const outer = normDir(root)
+  const inner = normDir(p)
+  return inner === outer || inner.startsWith(`${outer}/`)
+}
+
+/** Where a call's folder is: { cwd } the folder to start in, { gone } the linked worktree that is not there. */
+export type CallFolder = { cwd: string } | { gone: string }
+
+/**
+ * The folder a MokuPilot call starts in (#310), where a linked workspace's card does not tell it by
+ * itself: herdr opens such a workspace with the repository's main checkout as its cwd, so the pane
+ * and the card report the checkout while the session works in `<repo>-wt/<ticket>`.
+ * - `worktree`: herdr's linked worktree of its workspace ('': a plain workspace, and every setup
+ *   without `launch.linkedWorkspaces` — then the folder is the one the board has, as before).
+ * - `recorded`: the folder its own card or transcript reports for the session, `cwd`: the pane's.
+ * - `exists`: whether a folder is there.
+ * In a worktree the call goes to that worktree, or to the nearer folder below it when the board
+ * knows one; never back to the main checkout — a worktree that is not there anymore answers
+ * { gone } instead, so the call fails visibly rather than running somewhere else.
+ */
+export function callFolder(
+  { worktree = '', recorded = '', cwd = '' }: { worktree?: string; recorded?: string; cwd?: string },
+  exists: (path: string) => boolean,
+): CallFolder {
+  if (!worktree) {
+    // As before: what the session reported, else the pane's folder, and only when it is there.
+    const start = recorded || cwd
+    return { cwd: start && exists(start) ? start : '' }
+  }
+  if (!exists(worktree)) return { gone: worktree }
+  for (const folder of [recorded, cwd]) {
+    if (folder && below(worktree, folder) && exists(folder)) return { cwd: folder }
+  }
+  return { cwd: worktree }
+}
 
 /**
  * The link the viewer's MokuPilot takes a call from, for a fork of `item`'s session in `cwd` (its
