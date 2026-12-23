@@ -527,8 +527,9 @@ export async function startServer({
   const { cfg, log } = deps
   // The NetSuite session store (#860): values in this memory only; the master's, a pure node relays.
   const nsStore = createNsStore()
-  // NetSuite session sharing (#1343): only with Team and "Confirm with a passkey" on, since each
-  // share and take waits for that passkey. Off, the board does not say `ns` and acts on nothing.
+  // NetSuite session sharing (#1343): its own switch, off by default, and Team and "Confirm with a
+  // passkey", since each share and take waits for that passkey. Off with nothing lent or borrowed,
+  // the board does not say `ns` and acts on nothing.
   const nsShare = createNsShare({
     store: nsStore,
     team: () => team,
@@ -536,10 +537,17 @@ export async function startServer({
     // next reconnect; reconnect on the switch when that is noticed.
     // Not on a node: it relays none of the shared routes to its master, so its MokuTab could neither
     // give nor take. shortcut: nodes are left out, until the relay carries those routes and their caps.
-    enabled: () => teamConfig(cfg.team) !== null && teamConfirm.required() && !isNodeOnly(cfg),
+    enabled: () => teamConfig(cfg.team) !== null && teamConfirm.required(),
+    usable: () => !isNodeOnly(cfg),
     log,
   })
-  const nsPage = createNsPage({ share: nsShare, store: nsStore, team: () => team })
+  const nsPage = createNsPage({
+    share: nsShare,
+    store: nsStore,
+    team: () => team,
+    // The hello says `ns` as of its connect: connected again when the switch turns.
+    changed: () => team.refresh(),
+  })
   // Each MokuTab bridge state dir here gets <dir>/ns-store-token (its URL on line 2 when not the
   // default), written once the board listens (below), rescanned periodically, and rescanned when a
   // token does not match (adapters/ns-store-tokens.ts).

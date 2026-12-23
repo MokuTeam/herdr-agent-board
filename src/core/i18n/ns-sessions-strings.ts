@@ -3,6 +3,15 @@ import type { Lang } from '../types.ts'
 
 export const NS_SESSIONS_STRINGS: Record<Lang, Record<string, string | string[]>> = {
   en: {
+    'ns.share.switch': 'Share sessions with teammates',
+    'ns.share.offNote': 'Off: nothing new is offered or taken. What is already lent or borrowed ends as usual.',
+    'ns.share.neverOff': '"Never share" is lifted',
+    'ns.share.cannot':
+      'MokuTab of the profile that holds this session does not answer sharing requests here (another computer through a node, an old version, or closed): it cannot be granted now.',
+    'ns.share.notSignedOut':
+      'Revoked, but nothing was signed out: the board no longer has what it needs for it. Sign out in NetSuite yourself.',
+    'ns.share.badState': 'The sharing state cannot be read: {why}',
+    'ns.share.ask.switch': 'Turn on sharing NetSuite sessions with teammates',
     'ns.share.title': 'Sharing with teammates',
     'ns.share.about':
       'A shared client session can be lent to a teammate for up to 10 hours. Each grant and take asks your passkey.',
@@ -95,6 +104,15 @@ export const NS_SESSIONS_STRINGS: Record<Lang, Record<string, string | string[]>
     'ns.notice.dead': '{account} session ended at {time}; log in when convenient, the login will be shared',
   },
   ru: {
+    'ns.share.switch': 'Передавать сессии коллегам',
+    'ns.share.offNote': 'Выключено: новое не выдаётся и не берётся. Уже выданное или взятое заканчивается как обычно.',
+    'ns.share.neverOff': 'Снимается запрет «Никогда не передавать»',
+    'ns.share.cannot':
+      'MokuTab профиля, где лежит эта сессия, не отвечает здесь на запросы передачи (другой компьютер через ноду, старая версия или закрыт): выдать её сейчас нельзя.',
+    'ns.share.notSignedOut':
+      'Отозвано, но выхода не было: у борда уже нет того, что для этого нужно. Выйдите из NetSuite сами.',
+    'ns.share.badState': 'Состояние передачи не читается: {why}',
+    'ns.share.ask.switch': 'Включить передачу сессий NetSuite коллегам',
     'ns.share.title': 'Передача коллегам',
     'ns.share.about':
       'Общую клиентскую сессию можно одолжить коллеге на срок до 10 часов. Каждая выдача и взятие требуют вашего passkey.',

@@ -509,7 +509,7 @@ describe('the answer to entry was lost (review of the pair, point 2)', () => {
   test('not_written after the entry was given ends the borrow, also when said again', async () => {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     const given = await taker.entry(BENS, takeId)
     expect(given.ok).toBe(true)
     // MokuTab never saw the answer: it has no gen, and the route takes the one B gave.

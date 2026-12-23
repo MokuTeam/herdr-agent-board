@@ -56,7 +56,9 @@ export type OwnerAction =
   | { kind: 'ns-share'; op: 'grant'; account: string; user: string; recipients: string[] }
   | { kind: 'ns-share'; op: 'settings'; account: string; user: string; shared: boolean; deny: boolean }
   | { kind: 'ns-share'; op: 'take'; grant: string; machine: string; profile: string }
-  | { kind: 'ns-share'; op: 'confirm'; take: string }
+  /** `pub`: the popup's key whose code the person compared; another one there confirms nothing. */
+  | { kind: 'ns-share'; op: 'confirm'; take: string; pub: string }
+  | { kind: 'ns-share'; op: 'switch' }
   | { kind: 'trust'; peer: string }
   | { kind: 'agents'; change: Record<string, unknown> }
   /** A new member's welcome (#355): their switches and the channels they join, in one go. */

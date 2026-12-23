@@ -178,13 +178,14 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
     }
     case 'ns-share': {
       const account = [a.account, a.user].filter(x => typeof x === 'string').join(' · ')
-      const items: string[] = [account]
+      const items: string[] = account ? [account] : []
       if (Array.isArray(a.names)) items.push(t('ns.share.confirmTo', { names: a.names.map(String).join(', ') }))
       if (typeof a.profile === 'string') items.push(t('ns.share.confirmProfile', { profile: a.profile }))
       if (a.shared === true) items.push(t('ns.share.client'))
       if (a.shared === false) items.push(t('ns.share.notClient'))
       if (a.deny === true) items.push(t('ns.share.never'))
-      const op = a.op === 'grant' || a.op === 'take' || a.op === 'confirm' ? a.op : 'settings'
+      if (a.lifts === true) items.push(t('ns.share.neverOff'))
+      const op = a.op === 'grant' || a.op === 'take' || a.op === 'confirm' || a.op === 'switch' ? a.op : 'settings'
       const code =
         typeof a.take_id === 'string' && typeof a.pub === 'string' ? { takeId: a.take_id, pub: a.pub } : undefined
       return { title: t(`ns.share.ask.${op}`, { who: who ?? '' }), items, ...(code && { code }) }

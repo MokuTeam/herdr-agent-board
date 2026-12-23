@@ -3890,8 +3890,12 @@ one tailnet):
 ## NetSuite session sharing
 
 The owner of a client's NetSuite account lets trusted Team peers borrow its signed-in session for at
-most 10 hours (Settings, Devices). It is off until the board has both Team and "Confirm with a
-passkey", on each side.
+most 10 hours (Settings, Devices). It has a switch of its own, off by default, and needs Team and
+"Confirm with a passkey", on each side.
+
+- **Off stops new grants and takes only.** What is already lent or borrowed ends as usual: by its
+  term, a revoke or a return. With Team itself off, a borrowed session is still erased at its term or
+  by Return, and the owner hears of it once Team is back.
 
 - **On the master only.** A node does not announce sharing and relays none of
   `/api/ns-sessions/shared/*` to its master: a browser profile on a node can neither give a session

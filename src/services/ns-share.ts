@@ -118,6 +118,8 @@ export function createNsShare(d: NsShareDeps) {
     taker,
     on,
     enabled: live,
+    /** What turning it on needs is there; says nothing of the owner's own switch. */
+    available: (): boolean => usable() && d.enabled(),
     capsOf,
     /** The profiles a take can go to: their MokuTab polled lately and can import and erase. */
     profiles: (): NsWhere[] =>

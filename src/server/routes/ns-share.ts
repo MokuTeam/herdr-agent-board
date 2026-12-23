@@ -29,7 +29,9 @@ export function nsShareActionOf(b: Record<string, unknown>): NsShareAction | nul
     return isNsId(b.grant_id) && text(b.machine) && text(b.profile)
       ? { kind: 'ns-share', op: 'take', grant: b.grant_id, machine: b.machine, profile: b.profile }
       : null
-  if (b.op === 'confirm') return isNsId(b.take_id) ? { kind: 'ns-share', op: 'confirm', take: b.take_id } : null
+  if (b.op === 'confirm')
+    return isNsId(b.take_id) && text(b.pub) ? { kind: 'ns-share', op: 'confirm', take: b.take_id, pub: b.pub } : null
+  if (b.op === 'switch') return { kind: 'ns-share', op: 'switch' }
   return null
 }
 
@@ -46,11 +48,15 @@ export function nsShareRoutes(page: NsPage, confirm: TeamConfirm): Route[] {
       async handle(req, ctx) {
         const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
         if (refused) return refused
-        if (!page.enabled()) return json(409, { ok: false, error: 'off' })
+        if (!page.shown()) return json(409, { ok: false, error: 'off' })
         const raw = await ctx.rawBody()
         const b = isRecord(raw) ? raw : {}
         if ((b.op === 'revoke' || b.op === 'signout' || b.op === 'return') && isNsId(b.grant_id)) {
           const r = await page.narrow(b.op, b.grant_id)
+          return json(r.status, r.body)
+        }
+        if (b.op === 'off') {
+          const r = page.off()
           return json(r.status, r.body)
         }
         const action = nsShareActionOf(b)

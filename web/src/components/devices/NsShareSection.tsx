@@ -1,9 +1,9 @@
 // NetSuite session sharing under Settings > Devices (#1343): what is shared, offered, borrowed and
 // done, and the owner's buttons. Grant, Take, Confirm and the settings open the passkey window.
-// Shown only while the board has sharing on (Team and "Confirm with a passkey").
+// Shown while the board can share (Team and "Confirm with a passkey") or still holds something shared.
 import { useCallback, useEffect, useState } from 'react'
 import { nsCode, nsPubOf } from '../../../../src/core/ns-entry.ts'
-import { errorText, replyOf } from '../../api/client.ts'
+import { ApiError, errorText, replyOf } from '../../api/client.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { confirmError, ownerPost } from '../../models/team-confirm.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
@@ -11,8 +11,12 @@ import { Switch } from '../team/Switch.tsx'
 
 export interface NsShareView {
   enabled: boolean
-  peers: { peer: string; name: string }[]
-  sessions: { account: string; user: string }[]
+  /** New grants and takes are on; `live`: on, or something lent or borrowed is still to end. */
+  on?: boolean
+  live?: boolean
+  error?: string
+  peers: { peer: string; name: string; fingerprint?: string }[]
+  sessions: { account: string; user: string; can?: boolean }[]
   settings: { shared_accounts: { account: string; user: string }[]; deny_accounts: string[] } | null
   grants: {
     grant_id: string
@@ -80,8 +84,8 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
   const t = useT()
   const { toast } = useBoardContext()
   const [view, setView] = useState<NsShareView | null>(initial ?? null)
-  /** Recipients the owner took out, by account and user. */
-  const [left, setLeft] = useState<Record<string, boolean>>({})
+  /** Recipients the owner ticked: nobody by default, since the hub gives the names. */
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [profile, setProfile] = useState('')
 
   const load = useCallback(() => {
@@ -98,24 +102,38 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
   }, [open, initial, load])
 
   // Read again only while sharing is on: a board without it is asked once.
-  const on = !!view?.enabled
+  const polled = !!view?.live
   useEffect(() => {
-    if (!open || initial || !on) return
+    if (!open || initial || !polled) return
     const timer = setInterval(load, POLL_MS)
     return () => clearInterval(timer)
-  }, [open, initial, on, load])
+  }, [open, initial, polled, load])
 
   if (!view?.enabled) return null
+
+  if (view.error)
+    return (
+      <section className="devices-section ns-share" aria-labelledby="ns-share-head">
+        <h3 id="ns-share-head" className="devices-head">
+          {t('ns.share.title')}
+        </h3>
+        <p className="ns-lock">{t('ns.share.badState', { why: view.error })}</p>
+      </section>
+    )
 
   const act = (body: Record<string, unknown>) =>
     void ownerPost('/api/ns-share', body)
       .then(load)
-      .catch(err => toast(confirmError(err, t) ?? errorText(err, t), true))
+      .catch(err => {
+        const unsigned = err instanceof ApiError && err.reply.error === 'not_signed_out'
+        toast(unsigned ? t('ns.share.notSignedOut') : (confirmError(err, t) ?? errorText(err, t)), true)
+        load()
+      })
 
   const key = (s: { account: string; user: string }) => `${s.account}\u0000${s.user}`
   const shared = view.settings?.shared_accounts ?? []
   const deny = view.settings?.deny_accounts ?? []
-  const chosen = view.peers.filter(p => !left[p.peer])
+  const chosen = view.peers.filter(p => picked[p.peer])
   const target = view.profiles.find(p => `${p.machine}/${p.profile}` === profile) ?? view.profiles[0]
 
   return (
@@ -124,12 +142,24 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
         {t('ns.share.title')}
       </h3>
       <p className="sheet-meta">{t('ns.share.about')}</p>
+      <div className="ns-notify-row">
+        <Switch
+          name="ns-share-on"
+          label={t('ns.share.switch')}
+          on={!!view.on}
+          disabled={!canEdit}
+          onFlip={next => act({ op: next ? 'switch' : 'off' })}
+        />
+        <span>{t('ns.share.switch')}</span>
+      </div>
+      {!view.on && <p className="ns-hint">{t('ns.share.offNote')}</p>}
       {!view.settings && <p className="ns-lock">{t('ns.share.badSettings')}</p>}
 
-      {view.sessions.map(s => {
+      {(view.on ? view.sessions : []).map(s => {
         const isShared = shared.some(a => key(a) === key(s))
         const denied = deny.includes(s.account)
-        const set = (next: { shared: boolean; deny: boolean }) => act({ op: 'settings', ...s, ...next })
+        const set = (next: { shared: boolean; deny: boolean }) =>
+          act({ op: 'settings', account: s.account, user: s.user, ...next })
         return (
           <div className="ns-row" key={key(s)}>
             <div className="ns-row-top">
@@ -158,18 +188,21 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
               {isShared && !denied && (
                 <button
                   type="button"
-                  disabled={!canEdit || !chosen.length}
-                  onClick={() => act({ op: 'grant', ...s, recipients: chosen.map(p => p.peer) })}
+                  disabled={!canEdit || !chosen.length || s.can === false}
+                  onClick={() =>
+                    act({ op: 'grant', account: s.account, user: s.user, recipients: chosen.map(p => p.peer) })
+                  }
                 >
                   {t('ns.share.grant')}
                 </button>
               )}
             </div>
+            {isShared && !denied && s.can === false && <p className="ns-hint">{t('ns.share.cannot')}</p>}
           </div>
         )
       })}
 
-      {shared.length > 0 && (
+      {view.on && shared.length > 0 && (
         <fieldset className="ns-recipients">
           <legend>{t('ns.share.to')}</legend>
           {view.peers.length === 0 && <span className="ns-none">{t('ns.share.noPeers')}</span>}
@@ -177,10 +210,10 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
             <label key={p.peer}>
               <input
                 type="checkbox"
-                checked={!left[p.peer]}
-                onChange={e => setLeft(l => ({ ...l, [p.peer]: !e.target.checked }))}
+                checked={!!picked[p.peer]}
+                onChange={e => setPicked(c => ({ ...c, [p.peer]: e.target.checked }))}
               />{' '}
-              {p.name}
+              {p.name} <code>{p.fingerprint}</code>
             </label>
           ))}
         </fieldset>
@@ -214,7 +247,7 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
         </div>
       ))}
 
-      {view.offers.length > 0 && (
+      {view.on && view.offers.length > 0 && (
         <label>
           {t('ns.share.profile')}{' '}
           <select
@@ -227,8 +260,8 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
           </select>
         </label>
       )}
-      {view.offers.length > 0 && !target && <p className="ns-hint">{t('ns.share.noProfile')}</p>}
-      {view.offers.map(o => (
+      {view.on && view.offers.length > 0 && !target && <p className="ns-hint">{t('ns.share.noProfile')}</p>}
+      {(view.on ? view.offers : []).map(o => (
         <div className="ns-row" key={o.grant_id}>
           <p>{t('ns.share.offer', { name: o.from, account: o.account, user: o.user, time: clock(o.expires_at) })}</p>
           <div className="ns-actions">
@@ -252,7 +285,11 @@ export function NsShareSection({ open, canEdit, initial }: { open: boolean; canE
               <p className="ns-hint">{t('ns.share.compare')}</p>
               <Code takeId={k.take_id} pub={k.pub} />
               <div className="ns-actions">
-                <button type="button" disabled={!canEdit} onClick={() => act({ op: 'confirm', take_id: k.take_id })}>
+                <button
+                  type="button"
+                  disabled={!canEdit}
+                  onClick={() => act({ op: 'confirm', take_id: k.take_id, pub: k.pub })}
+                >
                   {t('ns.share.confirm')}
                 </button>
               </div>
