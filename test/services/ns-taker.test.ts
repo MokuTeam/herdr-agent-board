@@ -2,7 +2,7 @@
 // sealed until MokuTab's one-time key, the code, the entry once, erase and return, and the publish
 // ban. The hub and the bridge are fakes; the state, the crypto and the store are real.
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { writeNsShareSettings } from '../../src/adapters/ns-share-settings.ts'
 import { NS_RETURN_KEEP_MS, nsBorrowBans, nsPrune, readNsState } from '../../src/adapters/ns-share-store.ts'
 import { nsShareFile, nsTransfersFile } from '../../src/adapters/paths.ts'
@@ -631,6 +631,24 @@ describe('review of the stack', () => {
     ])
     expect(borrow()?.clearedAt).not.toBeNull()
     expect(lease() && nsReleased(lease() as NsLease)).toBe(true)
+  })
+
+  test('a legacy multi-profile borrow cannot be cleared by two replies from the last profile', async () => {
+    const first = await given()
+    const second = await given()
+    const state = readNsState()
+    for (const b of Object.values(state.borrows)) delete b.profileTakeIds
+    writeFileSync(nsShareFile(), JSON.stringify(state))
+    toOwner.length = 0
+    erased = { erased: 'not_written' }
+    for (let i = 0; i < 2; i++) {
+      taker.giveBack(G)
+      await bridges()
+    }
+    expect(toOwner).toMatchObject([{ t: 'return', take_id: second, erased: 'not_written' }])
+    expect(borrow()?.takeIds).toEqual([first])
+    expect(borrow()?.clearedAt).toBeNull()
+    expect(lease() && nsReleased(lease() as NsLease)).toBe(false)
   })
 
   test('a pending erase cannot be overtaken by another entry', async () => {

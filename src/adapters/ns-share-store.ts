@@ -118,7 +118,14 @@ function isState(v: unknown): v is NsState {
       o => typeof o.grantId === 'string' && typeof o.expiresAt === 'number' && typeof o.status === 'string',
     ) &&
     (v.borrows === undefined ||
-      entries(v.borrows, b => typeof b.grantId === 'string' && typeof b.account === 'string' && isStrings(b.takeIds)))
+      entries(
+        v.borrows,
+        b =>
+          typeof b.grantId === 'string' &&
+          typeof b.account === 'string' &&
+          isStrings(b.takeIds) &&
+          (b.profileTakeIds === undefined || isStrings(b.profileTakeIds)),
+      ))
   )
 }
 
@@ -493,7 +500,12 @@ export function nsDropBorrowTake(account: string, user: string, takeId: string, 
     if (!b || b.clearedAt !== null || !b.takeIds.includes(takeId)) return { out: undefined }
     const takeIds = b.takeIds.filter(t => t !== takeId)
     const last = takeIds.at(-1)
-    const next: NsBorrow = last ? { ...b, takeIds, gen: b.gens?.[last] ?? b.gen } : { ...b, clearedAt: now }
+    // In a pre-upgrade borrow only the last take is known to belong to the stored
+    // profile. Dropping it must never move that assumption back to an older take.
+    const profileTakeIds = (b.profileTakeIds ?? b.takeIds.slice(-1)).filter(t => t !== takeId)
+    const next: NsBorrow = last
+      ? { ...b, takeIds, profileTakeIds, gen: b.gens?.[last] ?? b.gen }
+      : { ...b, clearedAt: now }
     return { state: { ...s, borrows: { ...s.borrows, [key]: next } }, out: undefined }
   })
 }
