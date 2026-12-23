@@ -384,6 +384,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.codexAllow': 'Allow once',
     'qa.codexDeny': 'Deny',
     'qa.perm.more': ['{n} more line: see the terminal screen', '{n} more lines: see the terminal screen'],
+    'qa.perm.cut':
+      'Its start is above the terminal screen, so here it can only be refused: Yes needs the terminal, where all of it can be read',
     'qa.step.start': 'the start',
     'qa.step.back': 'going back to the first question',
     'qa.step.question': 'opening it',
@@ -1236,6 +1238,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Ещё {n} строки: смотри экран терминала',
       'Ещё {n} строк: смотри экран терминала',
     ],
+    'qa.perm.cut':
+      'Начало выше экрана терминала, поэтому здесь можно только отказать: разрешить можно в терминале, где запрос виден целиком',
     'qa.step.start': 'начало',
     'qa.step.back': 'возврат к первому вопросу',
     'qa.step.question': 'открытие вопроса',

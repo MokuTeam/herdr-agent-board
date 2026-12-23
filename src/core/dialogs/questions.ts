@@ -110,7 +110,10 @@ export interface PermissionDialog {
   title: string
   body: string[]
   prompt: string
-  /** The top is off the screen, the title with it: `body` is what shows of the text. */
+  /**
+   * The top is off the screen, the title with it: `body` is what shows of the text, and `options`
+   * holds only the refusal, as nothing on the screen tells the command from another one that ends alike.
+   */
   cut?: true
   options: DialogOption[]
   cursor: number | null
@@ -601,8 +604,9 @@ function codexPermission(lines: string[]): PermissionDialog | null {
 
 const PERM_OPTION = /^\s{0,3}(?:(❯)\s+)?(\d+)\.\s+(.*)$/
 
+// Only a time may change in it: anything else there would hide a part of the prompt from its fingerprint.
 const BLOCK_NOTICE =
-  /^⚠ Claude Code will automatically block this request in [^,]+, to avoid holding up an unattended session$/
+  /^⚠ Claude Code will automatically block this request in \d+:\d\d, to avoid holding up an unattended session$/
 
 /** A prompt's text without the notice at its end that counts down, and that may come up only later. */
 function untimed(body: string[]): string[] {
@@ -672,7 +676,7 @@ function permissionDialog(lines: string[], low?: LowEnd): PermissionDialog | nul
   const title = cut ? '' : (rest.shift() ?? '').trim()
   const body = rest.filter(l => !/^\s*Tip:/.test(l))
   while (body.length && !(body.at(-1) ?? '').trim()) body.pop()
-  // Nothing on the screen says what would be allowed: that is for the terminal.
+  // Nothing on the screen but the choices and the countdown: that is for the terminal.
   if (cut && !untimed(body).length) return null
   // The dialog's own one-space margin off, the tool's indentation kept.
   const shown = body.every(l => !l.trim() || l.startsWith(' ')) ? body.map(l => l.slice(1)) : body
@@ -689,7 +693,8 @@ function permissionDialog(lines: string[], low?: LowEnd): PermissionDialog | nul
     body: shown,
     prompt,
     ...(cut && { cut }),
-    options,
+    // Every answer goes by these: what is not here cannot be picked, on the page or past it.
+    options: cut ? options.filter(o => /^No\b/.test(o.text)) : options,
     cursor: options.find(o => o.cursor)?.n ?? null,
     fingerprint,
   }

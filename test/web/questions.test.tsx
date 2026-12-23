@@ -351,17 +351,14 @@ describe("Codex's command approval (#426)", () => {
   })
 })
 
-test('a permission prompt taller than the terminal says its start is above the screen', () => {
+test('a permission prompt taller than the terminal says that it can only be refused here', () => {
   const prompt: PublicDialog = {
     kind: 'permission',
     title: '',
     body: ['│ line 60', '│ EOF'],
     more: 0,
     prompt: 'Do you want to proceed?',
-    options: [
-      { n: 1, label: 'Yes' },
-      { n: 2, label: 'No' },
-    ],
+    options: [{ n: 2, label: 'No' }],
     fingerprint: 'cut1',
   }
   const markup = (d: PublicDialog): string => {
@@ -369,8 +366,8 @@ test('a permission prompt taller than the terminal says its start is above the s
     react.mount(held, onScreen(d))
     return serializeNodes(react.markup())
   }
-  expect(markup({ ...prompt, cut: true })).toContain(translator('en')('qa.cut'))
-  expect(markup(prompt)).not.toContain(translator('en')('qa.cut'))
+  expect(markup({ ...prompt, cut: true })).toContain(translator('en')('qa.perm.cut'))
+  expect(markup(prompt)).not.toContain(translator('en')('qa.perm.cut'))
 })
 
 // pi's menu and text input (src/core/dialogs/pi-dialogs.ts): the old page never had them, so the

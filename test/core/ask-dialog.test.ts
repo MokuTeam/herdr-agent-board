@@ -301,13 +301,12 @@ test('a permission prompt: the command, its options and where the cursor is', ()
   expect(parseDialog(quoted)).toMatchObject({ kind: 'permission', fingerprint: bash.fingerprint })
 })
 
-test('a permission prompt taller than its pane says so, and one with nothing of the command left is not read', () => {
+test('a permission prompt taller than its pane says so and offers its refusal alone; with no text left it is not read', () => {
   const text = screen('ask-permission-cut')
   const d = permission('ask-permission-cut')
   expect(d.title).toBe('')
   expect([d.body[0], d.body.at(-1)]).toEqual(['│ line 26', '│ EOF'])
-  expect(d.options).toHaveLength(4)
-  expect(publicDialog(d)).toMatchObject({ kind: 'permission', cut: true })
+  expect(publicDialog(d)).toMatchObject({ kind: 'permission', cut: true, options: [{ n: 4, label: 'No' }] })
   // The same end under another number of lines above: another prompt.
   expect(parseDialog(text.replace('↑ 31 more', '↑ 32 more'))).not.toMatchObject({ fingerprint: d.fingerprint })
   // The rule alone above the screen: everything shows.
@@ -354,6 +353,27 @@ test('a prompt that warns about its command and counts down to its refusal is on
   // The notice alone does not say what would be allowed.
   const alone = text.slice(text.indexOf(' ⚠ ')).replace('   2. No\n\n', '   2. No\n ↑ 13 more lines\n')
   expect(parseDialog(alone)).toBeNull()
+})
+
+test('a text that only begins and ends like the countdown notice is a part of the prompt', () => {
+  const prompt = (dir: string) =>
+    [
+      '─'.repeat(60),
+      ' Bash command',
+      ' ⚠ Claude Code will automatically block this request in',
+      '╌'.repeat(60),
+      ` │ rm -rf ${dir} && echo Done, to avoid holding up an unattended session`,
+      '╌'.repeat(60),
+      '',
+      ' Do you want to proceed?',
+      ' ❯ 1. Yes',
+      '   2. No',
+      '',
+      ' tab to amend · esc to cancel',
+    ].join('\n')
+  const [out, src] = [parseDialog(prompt('out')), parseDialog(prompt('src'))]
+  if (out?.kind !== 'permission' || src?.kind !== 'permission') throw new Error('two prompts')
+  expect(src.fingerprint).not.toBe(out.fingerprint)
 })
 
 test("a session's name under the footer changes nothing", () => {
@@ -436,6 +456,23 @@ test('a lone multiSelect is submitted by its "Submit" row, with no review', asyn
   expect(await drive(fake, PLATFORMS, [{ options: ['Linux', 'macOS'], other: 'FreeBSD' }])).toEqual({ ok: true })
   expect(fake.keysLog).toEqual(['2', '3', 'down', 'down', 'down', 'ctrl+u', 'down', 'enter'])
   expect(fake.submitted).toEqual(['macOS, Linux, FreeBSD'])
+})
+
+test('text left in the own answer of a multiSelect is cleared, ticked or not, and so is a tick with no text', async () => {
+  for (const [other, ticked] of [
+    ['leftover', false],
+    ['leftover', true],
+    ['', true],
+  ] as const)
+    for (const fold of [99, 2, 1]) {
+      const fake = new FakeAsk(PLATFORMS, { lag: 1, fold })
+      const { s } = fake
+      s.other = other
+      if (ticked) s.checked.add(4)
+      expect(await drive(fake, PLATFORMS, [{ options: ['Linux'] }])).toEqual({ ok: true })
+      expect(fake.submitted).toEqual(['Linux'])
+      expect([s.other, s.checked.has(4)]).toEqual(['', false])
+    }
 })
 
 test('several questions, the pane tall or short: ticks, own answers, the review', async () => {
@@ -525,6 +562,37 @@ test('a permission prompt is answered by its digit, and only the one the user sa
   shown = screen('ask-permission-write')
   expect(await drivePermission({ fingerprint, n: 1, io, timing: fast })).toMatchObject({ ok: false, reason: 'changed' })
   expect(keys).toEqual(['4'])
+})
+
+test('a prompt with its top off the screen can only be refused: what differs may be up there', async () => {
+  const full = screen('ask-permission-unattended')
+  const other = full.replace('rm -rf out &&', 'rm -rf src &&')
+  // What a short pane leaves of it: the warning, the countdown and the choices.
+  const low = (s: string) => s.slice(s.indexOf(' │ Dangerous')).replace('   2. No\n\n', '   2. No\n ↑ 10 more lines\n')
+  const prints = [full, other, low(full)].map(s => {
+    const d = parseDialog(s)
+    return d?.kind === 'permission' ? d.fingerprint : null
+  })
+  expect(new Set(prints).size).toBe(3)
+  expect(low(other)).toBe(low(full))
+  expect(publicDialog(parseDialog(low(full)))).toMatchObject({ cut: true, options: [{ n: 2, label: 'No' }] })
+  // Seen whole or cut, then found cut: no key but the refusal of the one seen cut.
+  for (const [seen, n, pressed] of [
+    [prints[0], 1, []],
+    [prints[2], 1, []],
+    [prints[2], 3, []],
+    [prints[2], 2, ['2']],
+  ] as const) {
+    const keys: string[] = []
+    const io = {
+      read: async () => (keys.length ? `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}\n  ⏸ manual mode on` : low(other)),
+      keys: async (...k: string[]) => void keys.push(...k),
+      text: async () => {},
+    }
+    const r = await drivePermission({ fingerprint: seen ?? '', n, io, timing: fast })
+    expect(r).toMatchObject(pressed.length ? { ok: true } : { ok: false, reason: 'changed', sent: 0 })
+    expect(keys).toEqual([...pressed])
+  }
 })
 
 test('a prompt that counts down is answered, and one whose key did not take is not done because a second passed', async () => {

@@ -1587,8 +1587,10 @@ A permission prompt ("Do you want to proceed?") shows its title, what the tool w
 terminal's own choices (Yes, Yes and don't ask again, No...), read from the screen as drawn; one
 click or digit picks one. A very long prompt is cut on the board with a mark ("12 more lines: see
 the terminal screen"), never silently. From Claude Code 2.1.354 a prompt taller than its pane
-says how much of it is above the screen: the sheet then says so too, and a prompt with nothing of
-its text left on the screen is not shown and has to be answered in the terminal.
+says how much of it is above the screen. The command may be up there, so such a prompt can only be
+refused from the board: the sheet offers "No" alone and says that "Yes" needs the terminal, and the
+board presses no other digit for it. A warning under the command still shows when the command does
+not; with nothing left above the question but the countdown, the prompt is not shown at all.
 
 In a pane herdr says runs [pi](https://pi.dev), the board reads pi's dialogs instead
 (`src/core/dialogs/pi-dialogs.ts`, pi 1.3): the menu an extension asks with `ctx.ui.select` or
@@ -1627,7 +1629,8 @@ the footer in lower case), and the board reads both looks. Its keys differ in a 
 - A lone multi-choice question is submitted by its "Submit" row, with no review.
 - On "Next" and "Submit" digits do nothing, so the board goes up to the options first.
 - Text left in the own answer goes along with a picked option as a note, so the board clears it
-  before it picks one. Ctrl+U clears one line of a wrapped text at a time.
+  before it picks one. In a multi-choice question it clears the text too, ticked or not, when no
+  own answer is wanted. Ctrl+U clears one line of a wrapped text at a time.
 - The review lists the answers under the questions' headers, a multi-choice question's in the
   order they were ticked. It must still hold exactly the board's answers.
 - In a short pane the options fold ("+2 more options"): the board moves the cursor to a folded one

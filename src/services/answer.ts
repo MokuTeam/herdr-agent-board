@@ -399,13 +399,15 @@ export async function driveQuestions({
           x => onQuestion(x, q) && sameText(typedOther(x), pick.other) && !!x.options[row - 1]?.checked,
           step,
         )
-      } else if (questionOf(d).options[row - 1]?.hidden) {
-        // Clearing the field takes its tick off too.
-        await clearOther(d, q, step)
-        d = await wait(x => onQuestion(x, q) && !x.options[row - 1]?.hidden && !x.options[row - 1]?.checked, step)
-      } else if (questionOf(d).options[row - 1]?.checked) {
-        await io.keys(String(row))
-        d = await wait(x => onQuestion(x, q) && !x.options[row - 1]?.checked, step)
+      } else {
+        // Text left there is not wanted, ticked or not: a lone question has no review that would show
+        // it (2.1.354). Its tick goes with the text; an empty field may hold one too.
+        if (ask && (questionOf(d).options[row - 1]?.hidden || typedOther(d))) d = await clearOther(d, q, step)
+        if (questionOf(d).options[row - 1]?.checked) {
+          await leaveText(d, i, step)
+          await io.keys(String(row))
+          d = await wait(x => onQuestion(x, q) && !x.options[row - 1]?.checked, step)
+        }
       }
       // On to the next tab by the row under the options.
       const keys = arrows(cursorRow(questionOf(d)) ?? 0, row + 1)

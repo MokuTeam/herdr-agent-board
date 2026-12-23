@@ -1,7 +1,8 @@
 // Claude Code 2.1.354's question dialog (the ask-* files in screens/ were read from it): FakeDialog
 // with what that version draws and does otherwise. Traps included: text left in the own answer goes
 // along with a picked option, a digit on "Next" does nothing, ctrl+u clears one line of a wrapped
-// text, a lone multiSelect is submitted with no review, options fold in a short pane.
+// text and leaves the tick of an empty one, a lone multiSelect is submitted with no review, options
+// fold in a short pane.
 import { type DialogOptions, FakeDialog, type Question } from './fake-dialog.ts'
 
 const RULE = '─'.repeat(60)
@@ -50,8 +51,9 @@ export class FakeAsk extends FakeDialog {
     }
     if (k === 'ctrl+u' && this.editing()) {
       s.caret = null
+      const held = s.other
       s.other = s.other.slice(0, Math.floor(Math.max(0, s.other.length - 1) / FIELD) * FIELD)
-      if (!s.other) s.checked.delete(own)
+      if (held && !s.other) s.checked.delete(own)
       return
     }
     super.key(k)
