@@ -22,7 +22,12 @@ export interface MoveSide {
 }
 
 export interface MoveRecord {
-  v: 1
+  /**
+   * 2: a sleeper's move (slept, #1181). A board from before such moves reads only 1, so it takes the
+   * record for one it does not know and leaves it, instead of finishing it as a running session's.
+   * One a build in between wrote is a 1 with `slept`, and still reads.
+   */
+  v: 1 | 2
   /** The process that runs the move. */
   pid: number
   at: number
@@ -98,7 +103,7 @@ const isRecord = (v: unknown): v is MoveRecord => {
   return (
     typeof r === 'object' &&
     r !== null &&
-    r.v === 1 &&
+    (r.v === 1 || r.v === 2) &&
     typeof r.key === 'string' &&
     typeof r.pane === 'string' &&
     typeof r.log === 'string' &&

@@ -32,7 +32,13 @@ import {
   saveMoveRecord,
   switchesDir,
 } from '../../src/adapters/switch-records.ts'
-import { saveAgySleepers, saveWakeSessions, wakeSessionsFile } from '../../src/adapters/wake-files.ts'
+import {
+  peekWakeForget,
+  saveAgySleepers,
+  saveWakeSessions,
+  wakeForgetFile,
+  wakeSessionsFile,
+} from '../../src/adapters/wake-files.ts'
 import { decodeStep, encodeStep, STEP, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
@@ -49,7 +55,6 @@ import {
   commitRecorded,
   commitSwitch,
   giveUpMove,
-  keptReason,
   moveRuns,
   moveView,
   recoverSwitches,
@@ -60,6 +65,7 @@ import {
   wakeForSwitch,
   whichMove,
 } from '../../src/services/session-switch.ts'
+import { keptReason } from '../../src/services/switch-held.ts'
 import type { AgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine } from '../../src/services/wake/engine.ts'
 import { exitBookkeeping, resumeBookkeeping } from '../support/claude-bookkeeping.ts'
@@ -246,6 +252,7 @@ function world(from: 'claude' | 'agy', session: string): World {
   const wakeCalls: string[] = []
   const boardWake = {
     mode: 'new',
+    holdLevel: async () => 2,
     hold: async (p: string, s: string, release?: boolean, renew?: boolean) => {
       wakeCalls.push(`${release ? 'release' : renew ? 'renew' : 'hold'} ${p} ${s}`)
       return { ok: true, ...(release && { released: true }) }
@@ -2483,18 +2490,37 @@ describe('a sleeper moved without waking it (#1129)', () => {
     expect(readCard(session)?.name).toBe(NAME)
   })
 
-  test("given up while wake keeps refusing, or with wake off: the record goes at the owner's word, saying wake still keeps the old session, by name and id, and it must not be woken; a look with wake off keeps it", async () => {
+  test("given up while wake keeps refusing, or with wake off: the record goes at the owner's word, the old session written down for wake to forget (#1172), said by name and id; a look with wake off keeps it", async () => {
     const w = world('claude', SID)
     await doneButWake(w)
     w.wakeCalls.length = 0
     const out = await giveUpMove({ ...w.ports, wake: w.wake }, SID)
-    const said = t('switch.gaveUp.unforgotten', { name: NAME, target: 'agy', session: SID, why: 'wake is busy' })
+    const said = t('switch.gaveUp.willForget', { name: NAME, target: 'agy', session: SID, why: 'wake is busy' })
     expect(said).toContain(NAME)
     expect(said).toContain(SID)
     expect(out).toEqual({ ok: true, lines: [said] })
-    expect(w.wakeCalls).toEqual([`moved ${SID} ${SID}`, `release ${SID} ${SID}`])
+    // The hold stays until wake forgets it.
+    expect(w.wakeCalls).toEqual([`moved ${SID} ${SID}`])
     expect(w.logs).toContain(said)
     expect(listMoveRecords()).toEqual([])
+    expect([...peekWakeForget().keys()]).toEqual([SID])
+    // The wake started next has it no more, by its id, name or pane.
+    leave(w)
+    w.io.busy.clear()
+    const engine = createWakeEngine({
+      herdr: w.io,
+      homes: createProfileHomes(),
+      profiles: () => profileSet([], w.claudeDir),
+      settings: () => wakeConfig({ enabled: true }),
+      sessionsFile: wakeSessionsFile(),
+      boardOnPath: () => true,
+      scheduled: async () => false,
+      log: () => {},
+    })
+    for (const word of [SID, NAME])
+      expect(await engine.wake(word)).toEqual({ ok: false, error: `no session named ${word} in herdr` })
+    expect((await engine.wakePane('w1:p1')).ok).toBe(false)
+    expect(existsSync(wakeForgetFile())).toBe(false)
 
     const off = world('claude', SID)
     await doneButWake(off)
@@ -2507,9 +2533,85 @@ describe('a sleeper moved without waking it (#1129)', () => {
     const gone = await giveUpMove({ ...off.ports, wake: null }, SID)
     expect(gone).toEqual({
       ok: true,
-      lines: [t('switch.gaveUp.unforgotten', { name: NAME, target: 'agy', session: SID, why: offNow })],
+      lines: [t('switch.gaveUp.willForget', { name: NAME, target: 'agy', session: SID, why: offNow })],
     })
     expect(listMoveRecords()).toEqual([])
+    expect([...peekWakeForget().keys()]).toEqual([SID])
+  })
+
+  test('given up where the old session cannot be written down for wake: its hold let go of, saying wake still keeps it and it must not be woken', async () => {
+    const w = world('claude', SID)
+    await doneButWake(w)
+    w.wakeCalls.length = 0
+    mkdirSync(join(wakeForgetFile(), 'a folder in its place'), { recursive: true })
+    expect(await giveUpMove({ ...w.ports, wake: w.wake }, SID)).toEqual({
+      ok: true,
+      lines: [t('switch.gaveUp.unforgotten', { name: NAME, target: 'agy', session: SID, why: 'wake is busy' })],
+    })
+    expect(w.wakeCalls).toEqual([`moved ${SID} ${SID}`, `release ${SID} ${SID}`])
+    expect(listMoveRecords()).toEqual([])
+  })
+
+  test('a wake that does not say it can hold a sleeper, or does not answer: the move is refused with nothing changed; a session that runs moves without asking (#1181)', async () => {
+    for (const [level, why] of [
+      [1, 'switch.err.wakeOldAsleep'],
+      [null, 'switch.err.wakeDown'],
+    ] as const) {
+      const w = world('claude', SID)
+      claudeSource(w)
+      sleepsIn(w, 'claude', SID)
+      w.wake.holdLevel = async () => level
+      const out = await switchSession(w.ports, {
+        item: sleeper('claude', SID, 'w1:p1'),
+        to: { agent: 'agy' },
+        trust: false,
+        caller: {},
+      })
+      expect(out).toEqual({ ok: false, error: t(why, { name: NAME }) })
+      expect([w.wakeCalls, runs(w), listMoveRecords(), w.pane.label]).toEqual([[], [], [], DOZE])
+      expect(readSessionHead(`claude-${SID}`)).toBeNull()
+    }
+    const w = world('claude', SID)
+    claudeSource(w)
+    w.wake.holdLevel = async () => {
+      throw new Error('asked of a session that runs')
+    }
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    expect(out.ok).toBe(true)
+  })
+
+  test("a sleeper's record is of a version an older board does not read (#1181); a running session's stays 1", async () => {
+    const seen: unknown[] = []
+    for (const state of ['asleep', 'runs'] as const) {
+      const w = world('claude', SID)
+      claudeSource(w)
+      if (state === 'asleep') sleepsIn(w, 'claude', SID)
+      const hold = w.wake.hold
+      w.wake.hold = async (pane, session, release, renew) => {
+        const rec = readMoveRecord(SID)
+        seen.push([state, rec?.v, !!rec?.slept])
+        return hold(pane, session, release, renew)
+      }
+      const item = state === 'asleep' ? sleeper('claude', SID, 'w1:p1') : w.item()
+      const out = await switchSession(w.ports, { item, to: { agent: 'agy' }, trust: false, caller: {} })
+      if (!out.ok) throw new Error(out.error)
+    }
+    expect(seen).toEqual([
+      ['asleep', 2, true],
+      ['runs', 1, false],
+    ])
+  })
+
+  test("the pane's hold is let go of only once the record names the old session's id: a look renewing it right then lets go of the pane too (#1181)", async () => {
+    const w = world('claude', SID)
+    const hold = w.wake.hold
+    const named: unknown[] = []
+    w.wake.hold = async (pane, session, release, renew) => {
+      if (release) named.push([pane, readMoveRecord(SID)?.slept?.hold, readMoveRecord(SID)?.pane])
+      return hold(pane, session, release, renew)
+    }
+    await doneButWake(w)
+    expect(named).toEqual([['w1:p1', SID, '']])
   })
 
   test('the card that moved meanwhile: it carries the mark under its new key, saying why, its pane held by nothing; a move of it is refused, with that line', async () => {
@@ -2799,6 +2901,62 @@ describe('a sleeper moved without waking it (#1129)', () => {
     expect(w.io.calls.filter(c => c[0] === 'tab' && c[1] === 'close')).toEqual([['tab', 'close', 't7']])
     expect(runs(w)).toEqual([])
     expect(w.wakeCalls).toEqual([`release ${SID} ${SID}`])
+  })
+
+  test('cut short after its tab was opened and before its line was typed: the tab is closed while it shows its shell; one that runs something is left, and said (#1181)', async () => {
+    for (const busy of [false, true]) {
+      const w = world('claude', SID)
+      sleepsFreed(w, 'claude', SID)
+      opensTabs(w)
+      const pane = await w.ports.agyOps.newTab('w1', PROJECT, TAB)
+      if (busy) w.io.busy.add(pane)
+      createMoveRecord(
+        stale(w, 'written', { pane, label: null, terminal: 'term-7', slept: { hold: SID, opened: true } }),
+      )
+      const out = await recoverSwitches({ ...w.ports, wake: w.wake })
+      expect(out.settled).toBe(1)
+      expect(w.io.calls.filter(c => c[0] === 'tab' && c[1] === 'close')).toEqual(busy ? [] : [['tab', 'close', 't7']])
+      expect(w.logs.includes(`switch ${NAME}: ${t('switch.undone.tabLeft', { name: NAME, pane })}`)).toBe(busy)
+      expect(typedIn(w, pane)).toEqual([])
+      expect(listMoveRecords()).toEqual([])
+    }
+  })
+
+  test('its tab opened, and the move fails before it types there: a shell still starting is waited for, then the tab is closed (#1181)', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    sleepsFreed(w, 'claude', SID)
+    const opened = opensTabs(w)
+    // The shell starts as the tab opens, and shows its prompt at the third look at it.
+    const newTab = w.ports.agyOps.newTab
+    w.ports.agyOps.newTab = async (workspace, cwd, label) => {
+      const pane = await newTab(workspace, cwd, label)
+      w.io.busy.add(pane)
+      return pane
+    }
+    const processInfo = w.io.processInfo
+    let looks = 0
+    w.io.processInfo = async pane => {
+      if (++looks === 3) w.io.busy.delete(pane)
+      return processInfo(pane)
+    }
+    let reads = 0
+    w.ports.now = () => {
+      // The clock is read right before the line is typed, once the tab is there.
+      if (opened.length && !reads++) throw new Error('the disk went away')
+      return Date.now()
+    }
+    const out = await switchSession(w.ports, {
+      item: sleeper('claude', SID, null),
+      to: { agent: 'agy' },
+      trust: false,
+      caller: {},
+    })
+    expect(out.ok ? '' : out.error).toBe('the disk went away')
+    expect(opened).toHaveLength(1)
+    expect(runs(w)).toEqual([])
+    expect(w.io.calls.filter(c => c[0] === 'tab' && c[1] === 'close')).toEqual([['tab', 'close', 't7']])
+    expect(listMoveRecords()).toEqual([])
   })
 
   test('given up while its target runs in the tab opened for it: wake lets go of its session id, no 💤 over the target', async () => {

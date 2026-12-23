@@ -5,6 +5,8 @@
 import { beforeEach, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createMoveRecord, dropMoveRecord, type MoveRecord } from '../../src/adapters/switch-records.ts'
+import { t } from '../../src/core/lang.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { Deps } from '../../src/services/deps.ts'
@@ -101,6 +103,75 @@ test("a session moved here before packs the folder it runs in here, not the one 
   })
   const r2 = await out2.pack(S2, 'laptop')
   expect(r2.ok && r2.pack.cwd).toBe(fresh)
+})
+
+test('a session a move to the other agent holds (#1169): not packed for another device, a dry run either, its folder not looked at; packed once that move ended', async () => {
+  const dir = join(home, '.claude')
+  const cwd = join(home, 'work', 'Проект x 50%')
+  mkdirSync(cwd, { recursive: true })
+  const project = join(dir, 'projects', projectFolderName(cwd))
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, `${S}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: S })}\n`)
+  const asked: string[] = []
+  const out = createMoveOut({
+    deps: { profiles: () => ({ list: [{ id: 'default', dir, title: 'Default', hidden: false }] }) } as unknown as Deps,
+    items: () =>
+      [
+        {
+          key: S,
+          session: S,
+          name: 'Atlas',
+          agent: 'claude',
+          cwd,
+          sleeping: true,
+          profile: 'default',
+          category: 'atlas',
+        },
+      ] as unknown as Item[],
+    log: () => {},
+    git: {
+      checkout: async at => {
+        asked.push(at)
+        return {
+          root: at,
+          remote: { name: 'origin', url: 'git@github.com:anna/atlas.git', address: 'github.com/anna/atlas' },
+          clean: true,
+          headPushed: true,
+        }
+      },
+      info: async at => ({ root: at, branch: 'main' }),
+      identity: async () => null,
+      changes: async () => ({ head: 'c'.repeat(40), changes: { files: [], deleted: [], odd: [] } }),
+    },
+  })
+  const rec: MoveRecord = {
+    v: 2,
+    pid: process.pid,
+    at: Date.now(),
+    phase: 'written',
+    key: S,
+    name: 'Atlas',
+    pane: '',
+    cwd,
+    label: null,
+    log: `claude-${S}`,
+    source: { agent: 'claude', session: S },
+    target: { agent: 'agy', session: '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0' },
+    slept: { hold: S },
+  }
+  createMoveRecord(rec)
+  const moving = { ok: false, kind: 'busy', why: t('switch.moving', { name: 'Atlas' }) } as const
+  expect(await out.pack(S, 'server-1')).toEqual(moving)
+  expect(await out.pack(S, 'server-1', true)).toEqual(moving)
+  dropMoveRecord(S)
+  // Kept as it is: why, and the way out.
+  createMoveRecord({ ...rec, pid: 0, ended: Date.now(), kept: { why: 'switch.err.commitStuck', at: 1, detail: 'x' } })
+  const kept = await out.pack(S, 'server-1')
+  expect(kept.ok ? '' : kept.why).toContain(`board switch ${S} --give-up`)
+  expect(asked).toEqual([])
+  dropMoveRecord(S)
+  expect((await out.pack(S, 'server-1')).ok).toBe(true)
+  expect(asked).toEqual([cwd])
 })
 
 async function runFinishInSandbox(

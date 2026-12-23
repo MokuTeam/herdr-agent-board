@@ -54,6 +54,13 @@ async function wakeDirOf(deps: Deps, item: Item, list: readonly Profile[]): Prom
   return s?.profile?.dir ?? ''
 }
 
+/**
+ * The refusal while a move to the other agent holds the session's card or its pane (#1169,
+ * services/switch-held.ts), else null. Loaded only by a move, as the pane guard is by a write.
+ */
+const heldBySwitch = async (item: Item): Promise<string | null> =>
+  (await import('./switch-held.ts')).movingRefusal(item)
+
 /** Whether the session `session` runs now in the profile folder `dir`, as its registry there says. */
 const runsIn = (deps: Deps, dir: string, session: string): boolean => deps.homes.forDir(dir).liveSessions().has(session)
 
@@ -115,10 +122,11 @@ export async function moveMany(
     const why =
       item.agent !== 'claude' || !item.session || !SESSION_ID.test(item.session)
         ? 'not a Claude session'
-        : await (async () => {
+        : ((await heldBySwitch(item)) ??
+          (await (async () => {
             const src = moveSource(item, set.list, to.profile, await wakeDirOf(deps, item, set.list))
             return 'error' in src ? src.error : copyBlock(deps, item, src.dir, to.profile)
-          })()
+          })()))
     if (why) done.set(item.key, { target, result: 'refused', why, ...who })
     else checked.push({ target, item })
   }
@@ -177,7 +185,8 @@ export function moveTarget(deps: Pick<Deps, 'profiles'>, id: string): { profile:
  * and is woken again, in the new profile. The notes say what else happened. A move cut off
  * halfway is finished by the next one: a target transcript the same as the source's counts as
  * copied (adapters/move-files.ts copySession). Refused when the session runs again in its profile
- * (a reminder or a message woke it meanwhile): its transcript is being written.
+ * (a reminder or a message woke it meanwhile): its transcript is being written; and while a move to
+ * the other agent holds it (one begun since the sleep, or found by the scheduler).
  */
 export async function moveAsleep(
   deps: Deps,
@@ -189,6 +198,8 @@ export async function moveAsleep(
     platform = process.platform,
   }: { wakeAfter?: boolean; home?: string; platform?: string } = {},
 ): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }> {
+  const held = await heldBySwitch(item)
+  if (held) return { ok: false, error: held }
   const list = deps.profiles().list
   const src = moveSource(item, list, to, await wakeDirOf(deps, item, list))
   if ('error' in src) return { ok: false, error: src.error }

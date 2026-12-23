@@ -36,7 +36,7 @@ import { asPiSleepers, type PiSleepers } from '../core/wake/pi.ts'
 import { asWakeSessions, type WakeSessions } from '../core/wake/sessions.ts'
 import { asWakeStatus, type WakeStatusFile } from '../core/wake/status.ts'
 import type { Switched, SwitchSummary } from '../core/wake/view.ts'
-import { isRecord, renameWithRetry, replaceFile } from './json-store.ts'
+import { isRecord, readJson, renameWithRetry, replaceFile, updateJson } from './json-store.ts'
 import { boardFile, stateDir } from './paths.ts'
 
 export const wakeSessionsFile = (): string => join(stateDir(), 'wake-sessions.json')
@@ -46,6 +46,8 @@ export const wakePiFile = (): string => join(stateDir(), 'wake-pi.json')
 export const wakeCodexFile = (): string => join(stateDir(), 'wake-codex.json')
 
 export const wakeAgyFile = (): string => join(stateDir(), 'wake-agy.json')
+/** The sessions wake is to forget (#1172), there only while it has some: the board adds them, wake takes them off. */
+export const wakeForgetFile = (): string => join(stateDir(), 'wake-forget.json')
 export const wakeLogFile = (): string => join(stateDir(), 'wake.log')
 export const wakeStatusFile = (): string => join(stateDir(), 'wake-status.json')
 export const wakeStartLockFile = (): string => join(stateDir(), 'wake-start.lock')
@@ -288,6 +290,40 @@ export function peekWakeSessions(file = wakeSessionsFile()): WakeSessions {
   } catch {
     return {}
   }
+}
+
+/**
+ * A moved sleeper's old session wake did not forget when it was asked (#1172), written down with the
+ * time: wake drops it at its next look or start. Throws when it cannot be written.
+ */
+export function askWakeToForget(session: string, at: number, file = wakeForgetFile()): void {
+  mkdirSync(dirname(file), { recursive: true })
+  updateJson(file, asked => ({ ...asked, [session.toLowerCase()]: at }), isRecord)
+}
+
+/** What wake is to forget: each session (lower case) and when it was written down; none for no file or a broken one. */
+export function peekWakeForget(file = wakeForgetFile()): Map<string, number> {
+  const asked = readJson(file, isRecord) ?? {}
+  return new Map(Object.entries(asked).filter((e): e is [string, number] => typeof e[1] === 'number'))
+}
+
+/**
+ * Whether what wake keeps of `session`, asleep or last seen at `at`, is what it is to forget: not
+ * once the session went to sleep again later, its owner having resumed it.
+ */
+export const isToForget = (asked: ReadonlyMap<string, number>, session: string, at: number): boolean =>
+  at <= (asked.get(session.toLowerCase()) ?? Number.NEGATIVE_INFINITY)
+
+/** Forgotten: taken off the file, but for one written down again since; the last one takes the file with it. */
+export function wakeForgot(done: ReadonlyMap<string, number>, file = wakeForgetFile()): void {
+  updateJson(
+    file,
+    asked => {
+      const left = Object.entries(asked ?? {}).filter(([session, at]) => done.get(session) !== at)
+      return left.length ? Object.fromEntries(left) : null
+    },
+    isRecord,
+  )
 }
 
 /** When wake last looked, as saved beside its session file (#1209); null when not known. */

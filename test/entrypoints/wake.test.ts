@@ -654,7 +654,8 @@ test('GET /alive answers its pid at once while herdr hangs (the supervisor’s h
   const alive = await fetch(`${wake.url}/alive`, { signal: AbortSignal.timeout(1000) })
   expect(Date.now() - started).toBeLessThan(1000)
   expect(alive.status).toBe(200)
-  expect(await alive.json()).toEqual({ pid: wake.proc.pid })
+  // And what it can hold for a move to the other agent (#1181).
+  expect(await alive.json()).toEqual({ pid: wake.proc.pid, hold: 2 })
   expect((await fetch(`${wake.url}/alive`, { headers: { origin: wake.url } })).status).toBe(403)
   expect((await fetch(`${wake.url}/alive`, { headers: { host: `evil.example:${port}` } })).status).toBe(403)
 })

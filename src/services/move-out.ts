@@ -27,6 +27,7 @@ import type { Item } from '../core/types.ts'
 import { wake } from './actions.ts'
 import type { Deps } from './deps.ts'
 import { type SleepOutcome, sleepMany } from './sleep.ts'
+import { movingRefusal } from './switch-held.ts'
 
 export type PackResult =
   | { ok: true; pack: MovePack; key: string; wasAwake: boolean }
@@ -150,6 +151,9 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       const session = item.session
       // One move of a session at a time: a second would take the first's pack, and its call-off.
       if (packs.has(session)) return { ok: false, why: 'a move of it is on its way already', kind: 'busy' }
+      // Nor while a move to the other agent holds it (#1169): that one reads and writes the same files.
+      const held = await movingRefusal(item)
+      if (held) return { ok: false, why: held, kind: 'busy' }
       const list = deps.profiles().list
       const profile = itemProfile(item, list)
       const dir = profile?.dir ?? item.profileFolder

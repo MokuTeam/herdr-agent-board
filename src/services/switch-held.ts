@@ -1,0 +1,53 @@
+// What a card's move to the other agent (#1117, services/session-switch.ts) says while its record holds
+// the card: why it is kept as it is, and the refusal of what would act on the card meanwhile (its
+// actions, a move to another profile or device, #1169). Apart from the move itself, so `board move`
+// loads none of the move's readers and writers.
+import { paneHolder } from '../adapters/pane-guard.ts'
+import { type MoveRecord, type MoveSide, readMoveRecord } from '../adapters/switch-records.ts'
+import { AGY_AGENT } from '../core/agy.ts'
+import { t } from '../core/lang.ts'
+import { giveUpHow } from '../core/session-switch.ts'
+import type { Item } from '../core/types.ts'
+
+export const targetName = (s: MoveSide): string =>
+  s.agent === AGY_AGENT ? 'agy' : `Claude Code${s.profile ? ` (${s.profile})` : ''}`
+
+/** What every text about a move names. */
+export const paramsOf = (rec: MoveRecord) => ({
+  name: rec.name,
+  target: targetName(rec.target),
+  pane: rec.pane,
+  key: rec.key,
+  why: rec.kept?.detail ?? '',
+  how: giveUpHow(rec),
+})
+
+/**
+ * Why a move cut short is kept as it is, as the web board last said it: for the refusals its card
+ * gives meanwhile, which name board switch --give-up too. Null for a move under way, or one no look
+ * has kept yet.
+ */
+export function keptReason(rec: MoveRecord): string | null {
+  // Kept only by a look that found no process running the move, or by the move as it ended.
+  if (!rec.kept) return null
+  // A `kept` written from outside that does not read (#1119): kept all the same, saying so, never a
+  // throw where the card's actions are refused.
+  const why: unknown = (rec.kept as { why?: unknown }).why
+  return t(typeof why === 'string' ? why : 'switch.keptUnread', paramsOf(rec))
+}
+
+/**
+ * The refusal while a move holds the card (its record) or its pane (another card's move, the target
+ * of a move kept as it is running there, say): a kept one names why and the way out. Null: none. A
+ * card that moved while wake did not forget its old sleeper is not held: that record holds no pane.
+ */
+export async function movingRefusal(item: Pick<Item, 'key' | 'name' | 'pane'>): Promise<string | null> {
+  const own = readMoveRecord(item.key)
+  const held = !own && item.pane ? await paneHolder(item.pane) : null
+  const rec = own ?? (held ? readMoveRecord(held.key) : null)
+  if (!rec) return null
+  const kept = keptReason(rec)
+  return kept
+    ? t('switch.kept', { why: kept, how: giveUpHow(rec) })
+    : t('switch.moving', { name: rec.key === item.key ? item.name : rec.name })
+}
