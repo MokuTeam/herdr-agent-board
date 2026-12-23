@@ -77,6 +77,7 @@ async function busyNode(o: { nodeEnv?: Record<string, string>; masterCfg?: Recor
       BOARD_TEST_PLUGIN_ROOT: repo.dir,
       PATH: [dirname(process.execPath), gitDir()].join(delimiter),
       BOARD_NODE_UPDATE_RETRY_MS: '300',
+      BOARD_NODE_HELD_MS: '1000',
     },
     intercept: async (method, path) => {
       if (method === 'POST' && path === '/api/node/update') await held
@@ -182,6 +183,16 @@ describe('what a restart would cut on a node holds its update (#1398)', () => {
     h.release()
     expect(await h.ended(5000)).toBeNull()
     expect(h.commit()).toBe(h.repo.a)
+    // Held long: `board nodes` says what holds it and since when.
+    await h.pair.waitDevice('server-1', d => d.update?.error === 'held-move', 10_000)
+    const config = join(h.pair.master.box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board')
+    mkdirSync(config, { recursive: true })
+    writeFileSync(
+      join(config, 'config.json'),
+      JSON.stringify({ ...h.pair.masterConfig, port: Number(new URL(h.pair.master.url).port) }),
+    )
+    const listed = await h.pair.master.box.run('cli', { args: ['nodes'], env: { CLAUDE_CODE_SESSION_ID: '' } }).exited
+    expect(listed.stdout).toMatch(/a session move has been under way on the node .* \(since \d\d:\d\d\)/)
   }, 120_000)
 
   test('a MokuPilot call holds it; the update goes once the call ends', async () => {

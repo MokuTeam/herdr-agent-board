@@ -75,6 +75,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
   const clock = o.clock ?? realClock
   const backMs = o.backMs ?? BACK_MS
   const retryMs = knobMs('BOARD_NODE_UPDATE_RETRY_MS', RETRY_MS)
+  const heldMs = knobMs('BOARD_NODE_HELD_MS', HELD_MS)
   const states = new Map<string, DeviceUpdate>()
   /** The pair of commits last tried by itself per device: `<ours>><theirs>`. */
   const tried = new Map<string, string>()
@@ -119,7 +120,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     const since = heldSince.get(id) ?? clock.now()
     heldSince.set(id, since)
     const error = `held-${work}`
-    if (clock.now() - since >= HELD_MS && states.get(id)?.error !== error) {
+    if (clock.now() - since >= heldMs && states.get(id)?.error !== error) {
       if (!saidHeld.has(id)) o.log(`nodes: the update of ${id} to ${short(commit)} is held: ${work} under way there`)
       saidHeld.add(id)
       set(id, { state: 'failed', commit, error, at: since })
