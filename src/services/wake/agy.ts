@@ -11,7 +11,7 @@
 import { existsSync } from 'node:fs'
 import { type AgyHome, createAgyHome } from '../../adapters/agy-home.ts'
 import { type AgyProcess, agyProcessIn } from '../../adapters/agy-processes.ts'
-import { type HerdrPane, herdrText } from '../../adapters/herdr.ts'
+import { commandLineSession, type HerdrPane, herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
@@ -370,8 +370,9 @@ export type AgyWakeOutcome =
 
 /**
  * Any pane already running Codex on `session`, preferring a healthy one over one stopped at
- * Codex's lock screen; relies on the snapshot's resolved `agent_session` and re-verifies only the
- * matching pane.
+ * Codex's lock screen. The panes the snapshot gives that session come first, each verified again.
+ * Then those whose session herdr does not name itself: what the snapshot says of them comes from
+ * their command line and may be 10 s old, from before this Codex started there (#1303).
  */
 async function findRunningCodexPane(
   io: WakeHerdr,
@@ -379,12 +380,14 @@ async function findRunningCodexPane(
   session: string,
 ): Promise<{ pane: HerdrPane; locked: boolean } | null> {
   const want = session.toLowerCase()
+  const runs = (p: HerdrPane): boolean => p.agent === CODEX_AGENT && p.agent_session?.value?.toLowerCase() === want
+  const unsure = (p: HerdrPane): boolean =>
+    p.agent === CODEX_AGENT && !runs(p) && (!p.agent_session?.value || !!commandLineSession(p))
+  const panes = snap.panes as HerdrPane[]
   let firstLocked: HerdrPane | null = null
-  for (const p of snap.panes) {
-    if (p.agent !== CODEX_AGENT || typeof p.agent_session?.value !== 'string') continue
-    if (p.agent_session.value.toLowerCase() !== want) continue
-    const checked = await io.pane(p.pane_id, { verifyCodexResume: true }).catch(() => p as HerdrPane)
-    if (!checked || checked.agent !== CODEX_AGENT || checked.agent_session?.value?.toLowerCase() !== want) continue
+  for (const p of [...panes.filter(runs), ...panes.filter(unsure)]) {
+    const checked = await io.pane(p.pane_id, { verifyCodexResume: true }).catch(() => p)
+    if (!checked || !runs(checked)) continue
     const screen = await io.screen(checked.pane_id).catch(() => '')
     if (!codexOpenElsewhere(screen)) return { pane: checked, locked: false }
     firstLocked ??= checked
