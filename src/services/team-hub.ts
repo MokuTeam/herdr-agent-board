@@ -111,6 +111,7 @@ import {
   MAX_TEXT,
   MAX_TTL_S,
   type Message,
+  type NsSealed,
   type OutState,
   openEnvelope,
   ourCaps,
@@ -514,6 +515,8 @@ interface Options {
   onInbound?: (e: InboundEvent) => void
   /** A reaction came in and flipped a visible reaction (#687): quiet desktop notice only. */
   onReaction?: (e: InboundReactionEvent) => void
+  /** A sealed NetSuite session sharing message from a trusted peer (#1343). Without it, dropped. */
+  onNs?: (from: string, sealed: NsSealed) => void
   socket?: (url: string) => WsLike
   clock?: Clock
   random?: () => number
@@ -557,6 +560,7 @@ export function createTeam({
   onChange,
   onInbound,
   onReaction,
+  onNs,
   socket = url => new WebSocket(url) as unknown as WsLike,
   clock = realClock,
   random = Math.random,
@@ -999,6 +1003,11 @@ export function createTeam({
       // Acked all the same: the hub need not bring it again.
       audit('drop', msg.from, { why: 'channel', id: msg.id })
       log('team: dropped a message (a channel this board is not in, or a thread it does not fit)')
+    } else if (msg.body.ns) {
+      // NetSuite session sharing (#1343): never in the inbox, a thread or a notice, and nothing of it
+      // is read here. From a peer whose key changed it is dropped; no handler is wired yet (PR 5, 6).
+      if (held) audit('drop', msg.from, { why: 'ns_untrusted', id: msg.id })
+      else onNs?.(msg.from, msg.body.ns)
     } else if (msg.body.react) {
       keepReaction(msg, thread, held)
     } else if (msg.body.agents) {
@@ -1011,7 +1020,7 @@ export function createTeam({
     const ts = new Date(clock.now()).toISOString()
     const sig = await sign(me.pkcs8, ackBytes({ by: me.peer, id: msg.id, to: msg.from, ts }))
     frame({ t: 'ack', id: msg.id, ts, sig })
-    if (!msg.body.react && !msg.body.agents && !msg.body.channel) markAcked(msg.from, msg.id, clock.now())
+    if (!msg.body.react && !msg.body.agents && !msg.body.channel && !msg.body.ns) markAcked(msg.from, msg.id, clock.now())
   }
 
   /**

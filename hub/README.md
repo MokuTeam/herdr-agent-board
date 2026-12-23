@@ -145,7 +145,9 @@ NetSuite session sharing (#1343). A board's `hello` may also carry `ns: 1`, a fi
 ninth word of `caps`: `cleanCaps` drops the whole list past eight, so a ninth cap would cost an older
 board all the others, while an older reader simply drops a field it does not know. The hub keeps it per
 member (`peer.ns`, schema 4) and passes it on in the roster and with presence; anything but the number 1
-counts as none. No board says it yet.
+counts as none. No board says it yet. The messages themselves (`body.ns`) are sealed to the taker's box
+(`core/ns-seal.ts`), because the hub reads and keeps every body until it is acked: it sees who wrote to
+whom, when and how much, never an account, a user or a grant id.
 
 Files (#371). A board's `hello` also carries `box: { key, sig }`, its X25519 key and its Ed25519
 signature over it; the hub keeps it only when that signature verifies (schema 3: `peer.box`) and

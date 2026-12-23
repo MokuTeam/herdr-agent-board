@@ -2,6 +2,8 @@
 // body is ever written anywhere but the queue itself.
 import { afterEach, beforeEach, describe, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { sealNsMsg } from '../../src/core/ns-seal.ts'
+import { generateBoxKey } from '../../src/core/team-box.ts'
 import { ackBytes, checkMessage, envelopeBytes, type KeyPair, sign, verify } from '../../src/core/team.ts'
 import { ackOf, type Harness, idOf, keys, msgOf, question, signPayload, startHarness } from './harness.ts'
 
@@ -502,4 +504,34 @@ test('ns: kept from hello, sent in the roster and with presence, changed on a re
     c.frames.some(f => f.t === 'roster' && f.peers.some(x => x.ns !== undefined && x.peer === B.pub)),
     false,
   )
+})
+
+test('ns: the hub relays and keeps a sealed NetSuite message and reads none of it; gone after the ack (#1343)', async () => {
+  const a = await h.join(A, 'anna')
+  const b = await h.join(B, 'ben')
+  const box = await generateBoxKey()
+  const sealed = await sealNsMsg(
+    {
+      t: 'grant',
+      grant_id: 'grant-zebra-0001',
+      account: '7777777',
+      user: 'canary@zebra.example',
+      ttl_s: 3600,
+      mode: 'shared_account',
+    },
+    A.pub,
+    { peer: B.pub, box: box.pub },
+  )
+  const env = await question(A, B.pub, 'NetSuite session sharing', {
+    body: { text: 'NetSuite session sharing', ns: sealed },
+  })
+  a.send({ t: 'send', env })
+  const d = await b.take('deliver')
+  assert.deepEqual(d.env, env)
+  const kept = `${h.db.message(idOf(env))?.payload}\n${JSON.stringify(h.db.auditRows())}`
+  assert.ok(kept.includes(sealed.data))
+  for (const marker of ['grant-zebra', '7777777', 'canary', 'zebra.example']) assert.equal(kept.includes(marker), false)
+  b.send(await ackOf(B, env))
+  while ((await a.take('state')).state !== 'acked') {}
+  assert.equal(h.db.message(idOf(env))?.payload, null)
 })
