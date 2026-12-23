@@ -45,12 +45,15 @@
 // - In a short pane the options fold around the cursor ("↓ 3 more", "+2 more options"), and what is
 //   still too tall loses its top: "↑ 4 more lines" above the footer counts it. A permission
 //   prompt loses its top the same way. Its footer is "tab to amend · ... · esc to cancel".
+// - Under the footer a session with a name has one more line, a rule that carries it.
+// - A permission prompt may warn about the command under its second dashed rule, and in an
+//   unattended session counts down there to the moment Claude Code refuses it by itself.
 // pi's menu and text input are read in pi-dialogs.ts, and only for panes that run pi.
 
 import { createHash } from 'node:crypto'
 import { CODEX_AGENT } from '../codex.ts'
 import { PI_AGENT } from '../pi.ts'
-import { stripAnsi } from './input-box.ts'
+import { NAMED_RULE, stripAnsi } from './input-box.ts'
 import { type InputDialog, type PiDialog, parsePiDialog, type SelectDialog } from './pi-dialogs.ts'
 import { type FormQuestion, LIMITS, questionsOf } from './question-form.ts'
 
@@ -348,7 +351,7 @@ function cutQuestion(lines: string[]): QuestionDialog | null {
 }
 
 // Claude Code 2.1.354's question dialog. Its rule is the only line that starts at the edge.
-const ASK_RULE = /^─{8,}$/
+const ASK_RULE = /^─{8,}/
 const ASK_HEAD = /^ {2}Ask(?: · | {2})/
 // An option row: the cursor, or an arrow on the last row shown before folded ones.
 const ASK_ROW = /^ {2}([❯↑↓ ]) (\d+)\. (?:\[( |✔)\] )?(.*)$/
@@ -369,9 +372,10 @@ interface LowEnd {
   folded: number
 }
 
-/** Where a dialog that ends the screen with `footer` (which a narrow pane wraps) ends, or null. */
+/** Where a dialog that ends the screen with `footer` (which a narrow pane wraps) ends, or null. The session's name may be under it. */
 function lowEnd(lines: string[], footer: RegExp): LowEnd | null {
-  let last = lines.length - 1
+  let last = lines.findLastIndex(l => l.trim())
+  if (NAMED_RULE.test(lines[last] ?? '')) last--
   while (last >= 0 && !(lines[last] ?? '').trim()) last--
   let end = -1
   for (let i = last, text = ''; i >= 0 && last - i < 5 && (lines[i] ?? '').trim(); i--) {
@@ -597,6 +601,16 @@ function codexPermission(lines: string[]): PermissionDialog | null {
 
 const PERM_OPTION = /^\s{0,3}(?:(❯)\s+)?(\d+)\.\s+(.*)$/
 
+const BLOCK_NOTICE =
+  /^⚠ Claude Code will automatically block this request in [^,]+, to avoid holding up an unattended session$/
+
+/** A prompt's text without the notice at its end that counts down, and that may come up only later. */
+function untimed(body: string[]): string[] {
+  const at = body.findLastIndex(l => /^\s*⚠ /.test(l))
+  if (at < 0 || !BLOCK_NOTICE.test(norm(body.slice(at).join(' ')))) return body
+  return body.slice(0, body.slice(0, at).findLastIndex(l => l.trim()) + 1)
+}
+
 /** The permission prompt; `low`: one that ends as Claude Code 2.1.354 draws it. */
 function permissionDialog(lines: string[], low?: LowEnd): PermissionDialog | null {
   let foot = low?.end ?? -1
@@ -659,14 +673,14 @@ function permissionDialog(lines: string[], low?: LowEnd): PermissionDialog | nul
   const body = rest.filter(l => !/^\s*Tip:/.test(l))
   while (body.length && !(body.at(-1) ?? '').trim()) body.pop()
   // Nothing on the screen says what would be allowed: that is for the terminal.
-  if (cut && !body.length) return null
+  if (cut && !untimed(body).length) return null
   // The dialog's own one-space margin off, the tool's indentation kept.
   const shown = body.every(l => !l.trim() || l.startsWith(' ')) ? body.map(l => l.slice(1)) : body
   // Everything as drawn, every character and space: `rm -rf build_*` and `rm -rf build` must
-  // not pass for the same prompt. Only where the cursor stands is left out. Of a cut one, how
-  // many lines are above the screen as well.
+  // not pass for the same prompt. Only where the cursor stands and a countdown are left out. Of a
+  // cut one, how many lines are above the screen as well.
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([title, shown, prompt, options.map(o => o.raw), ...(cut ? [low.above] : [])]))
+    .update(JSON.stringify([title, untimed(shown), prompt, options.map(o => o.raw), ...(cut ? [low.above] : [])]))
     .digest('hex')
     .slice(0, 24)
   return {

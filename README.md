@@ -1656,7 +1656,8 @@ What keeps it from pressing keys in the wrong place:
   fingerprint of its title, text, question and choices exactly as drawn, every character and
   space (`rm -rf build_*` is not `rm -rf build`); where the cursor stands does not count. The
   same for pi's menu and text input, before every key; neither does what pi's field holds, nor a
-  timed dialog's countdown ("(12s)").
+  timed dialog's countdown ("(12s)"), nor the notice that Claude Code will block an unattended
+  session's request in so many minutes.
 - On the page, a click or a digit in the first half second after another dialog took the place
   of the one on show is not taken (permission prompts can come back to back), nor is a held key.
   A form that went through stays as "Answered" until herdr sees the session move on (at most 10

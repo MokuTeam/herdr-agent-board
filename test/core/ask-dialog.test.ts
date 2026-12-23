@@ -322,6 +322,61 @@ test('a permission prompt taller than its pane says so, and one with nothing of 
   expect(parseDialog(text.replace('   3. Yes, and', ' ↓ 3. Yes, and').replace('   4. No\n', ''))).toBeNull()
 })
 
+test('a prompt that warns about its command and counts down to its refusal is one prompt all along', () => {
+  const text = screen('ask-permission-unattended')
+  const d = permission('ask-permission-unattended')
+  expect([d.title, d.prompt]).toEqual(['Bash command', 'Do you want to proceed?'])
+  expect(d.options.map(o => o.text)).toEqual(['Yes', 'No'])
+  const notice =
+    '⚠ Claude Code will automatically block this request in 1:49, to avoid holding up an unattended session'
+  expect(d.body[2]).toStartWith("│ cd '/work/shop/")
+  expect(d.body.slice(-2)).toEqual([
+    "│ This command changes folder, so what it may create, change or delete can't be checked before it runs",
+    notice,
+  ])
+  for (const same of [
+    text.replace('in 1:49,', 'in 0:07,'),
+    text.replace('block this request in 1:49, to', 'block this\n   request in 1:49, to'), // a narrow pane
+    text.replace(` ${notice}\n`, ''), // before the countdown came up
+  ]) {
+    expect(same).not.toBe(text)
+    expect(parseDialog(same)).toMatchObject({ kind: 'permission', fingerprint: d.fingerprint })
+  }
+  // The command, the warning, or a line that only looks like the notice: another prompt.
+  for (const other of [
+    text.replace('rm -rf out &&', 'rm -rf &&'),
+    text.replace('Dangerous rm', 'Harmless rm'),
+    text.replace('an unattended session', 'an unattended session, or not'),
+  ]) {
+    expect(other).not.toBe(text)
+    expect(parseDialog(other)).not.toMatchObject({ fingerprint: d.fingerprint })
+  }
+  // The notice alone does not say what would be allowed.
+  const alone = text.slice(text.indexOf(' ⚠ ')).replace('   2. No\n\n', '   2. No\n ↑ 13 more lines\n')
+  expect(parseDialog(alone)).toBeNull()
+})
+
+test("a session's name under the footer changes nothing", () => {
+  const named = (s: string) => `${s.trimEnd()}\n${'─'.repeat(20)} my session ─\n`
+  for (const name of [
+    'ask-lone',
+    'ask-tabs-2-multi',
+    'ask-tabs-3-typed',
+    'ask-lone-multi',
+    'ask-picked-narrow',
+    'ask-folded',
+    'ask-cut',
+    'ask-review',
+    'ask-review-short',
+    'ask-permission-bash',
+    'ask-permission-cut',
+  ]) {
+    const plain = parseDialog(screen(name))
+    expect(plain).not.toBeNull()
+    expect(parseDialog(named(screen(name)))).toEqual(plain)
+  }
+})
+
 test('nothing else is read as one of these dialogs', () => {
   const lone = screen('ask-lone')
   for (const other of [
@@ -470,4 +525,25 @@ test('a permission prompt is answered by its digit, and only the one the user sa
   shown = screen('ask-permission-write')
   expect(await drivePermission({ fingerprint, n: 1, io, timing: fast })).toMatchObject({ ok: false, reason: 'changed' })
   expect(keys).toEqual(['4'])
+})
+
+test('a prompt that counts down is answered, and one whose key did not take is not done because a second passed', async () => {
+  const { fingerprint } = permission('ask-permission-unattended')
+  for (const takes of [true, false]) {
+    const keys: string[] = []
+    let left = 109
+    const io = {
+      read: async () => {
+        if (takes && keys.length) return `${'─'.repeat(20)} my session ─\n❯ \n${'─'.repeat(33)}\n  ⏸ manual mode on`
+        left--
+        const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+        return screen('ask-permission-unattended').replace('1:49', time)
+      },
+      keys: async (...k: string[]) => void keys.push(...k),
+      text: async () => {},
+    }
+    const r = await drivePermission({ fingerprint, n: 2, io, timing: { timeout: 60, every: 1 } })
+    expect(r).toMatchObject(takes ? { ok: true } : { ok: false, reason: 'unconfirmed' })
+    expect(keys).toEqual(['2'])
+  }
 })
