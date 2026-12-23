@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { serveBoard } from '../support/board-server.ts'
 import { boardConfig, tool } from '../support/mcp-client.ts'
+import { recordFile } from '../support/record-file.ts'
 import { sandbox } from '../support/sandbox.ts'
 import { softAuthenticator } from '../support/soft-authenticator.ts'
 
@@ -224,8 +225,9 @@ test('a passkey issues an isolated MCP identity with attribution, spawn limits a
   expect(cards.items).toContainEqual(expect.objectContaining({ key: service.key, by: `service ${name}` }))
   expect(cards.items.find(item => (item as { name?: string }).name === 'Existing agent')).not.toHaveProperty('by')
   const childKey = ledger.entries[0].child.session ?? `pane-${pane.pane_id}`
-  const cardFile = join(box.cards, `${childKey.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
-  expect(JSON.parse(readFileSync(cardFile, 'utf8'))).toMatchObject({ serviceStartBy: `service ${name}` })
+  expect(JSON.parse(readFileSync(recordFile(box.cards, childKey), 'utf8'))).toMatchObject({
+    serviceStartBy: `service ${name}`,
+  })
 
   expect((await post(url, path, { op: 'revoke', key: service.key })).status).toBe(200)
   expect((await rpc(headers)).status).toBe(401)

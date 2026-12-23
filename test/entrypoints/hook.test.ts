@@ -10,6 +10,7 @@ import { promptOf } from '../../src/core/schedule-rules.ts'
 import { WAKE_SHIPPED } from '../../src/core/wake/config.ts'
 import { threadsBrief, threadsConfig } from '../../src/core/work-threads.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
+import { recordFile } from '../support/record-file.ts'
 import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { notification } from '../support/task-notification.ts'
 
@@ -17,11 +18,14 @@ setDefaultTimeout(15_000)
 
 // The Claude Code hook against a sandbox's cards and config.
 type Card = Record<string, unknown>
-const cardOf = (box: Sandbox, key: string): Card | null =>
-  existsSync(join(box.cards, `${key}.json`)) ? JSON.parse(readFileSync(join(box.cards, `${key}.json`), 'utf8')) : null
+const cardOf = (box: Sandbox, key: string): Card | null => {
+  const file = recordFile(box.cards, key)
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
+}
+/** A card as every version wrote it before #1123: under its key with the other characters as `_`. */
 function putCard(box: Sandbox, card: Card & { key: string }): void {
   mkdirSync(box.cards, { recursive: true })
-  writeFileSync(join(box.cards, `${card.key}.json`), JSON.stringify(card))
+  writeFileSync(join(box.cards, `${card.key.replace(/[^A-Za-z0-9_-]/g, '_')}.json`), JSON.stringify(card))
 }
 const configFile = (box: Sandbox): string =>
   join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
@@ -219,7 +223,6 @@ test("Code Mode's background output is not the user: ask, pin and wait stay, not
 // A pi session runs Claude Code through its bridge: the hook hears of the bridge's Claude session,
 // the board shows pi's (herdr's agent_session of the pane, the session's file), where `board ask` went.
 const PI_KEY = '/home/me/.pi/agent/sessions/--home-me--/2026-10-20T05-10-02-695Z_01a1.jsonl'
-const PI_FILE = PI_KEY.replace(/[^A-Za-z0-9_-]/g, '_')
 const piPane = (box: Sandbox) =>
   box.state({
     'agent get': { result: { agent: { agent: 'pi', agent_status: 'idle', agent_session: { value: PI_KEY } } } },
@@ -228,18 +231,18 @@ const piPane = (box: Sandbox) =>
 test("a pi session: the user's answer clears the ask on pi's card, the board's, not only the bridge's", async () => {
   const box = await sandbox()
   piPane(box)
-  putCard(box, { key: PI_FILE, ask: 'Close the kit?', askSince: 1, pin: 'me', pinAt: 1 })
+  putCard(box, { key: PI_KEY, ask: 'Close the kit?', askSince: 1, pin: 'me', pinAt: 1 })
   putCard(box, { key: 'cc1', briefV: BRIEF_VERSION })
   const hook = (prompt: string) =>
     runHook(box, { hook_event_name: 'UserPromptSubmit', session_id: 'cc1', cwd: box.dir, prompt }, 'w6:p1', {
       PI_CODING_AGENT: 'true',
     })
   await hook('[board reminder from lead-session] check the CI run')
-  expect(cardOf(box, PI_FILE)).toMatchObject({ ask: 'Close the kit?', askSince: 1 })
-  expect(cardOf(box, PI_FILE)?.pin).toBeUndefined()
+  expect(cardOf(box, PI_KEY)).toMatchObject({ ask: 'Close the kit?', askSince: 1 })
+  expect(cardOf(box, PI_KEY)?.pin).toBeUndefined()
   await hook('closed it, go on')
-  expect(cardOf(box, PI_FILE)?.ask).toBeUndefined()
-  expect(cardOf(box, PI_FILE)?.askSince).toBeUndefined()
+  expect(cardOf(box, PI_KEY)?.ask).toBeUndefined()
+  expect(cardOf(box, PI_KEY)?.askSince).toBeUndefined()
   expect(box.calls()).toContainEqual(['agent', 'get', 'w6:p1'])
 })
 
@@ -247,7 +250,7 @@ test("a pi session: the wait reminder comes from pi's card", async () => {
   const box = await sandbox()
   englishConfig(box)
   piPane(box)
-  putCard(box, { key: PI_FILE, wait: 'the client' })
+  putCard(box, { key: PI_KEY, wait: 'the client' })
   putCard(box, { key: 'cc1', briefV: BRIEF_VERSION })
   const prompt = { hook_event_name: 'UserPromptSubmit', session_id: 'cc1', cwd: box.dir, prompt: 'go on' }
   useLanguage('en')
@@ -261,35 +264,35 @@ test("a pi session: pi's card is told the profile of the account its turn went t
   const home = box.env.USERPROFILE as string
   const work = profileFolder(box, '.claude-work')
   piPane(box)
-  putCard(box, { key: PI_FILE, category: 'acme', doing: 'fix the CI' })
+  putCard(box, { key: PI_KEY, category: 'acme', doing: 'fix the CI' })
   const prompt = (sid: string) => ({ hook_event_name: 'UserPromptSubmit', session_id: sid, cwd: box.dir, prompt: 'go' })
   // claude-bridge-work: the bridge runs its Claude in the work folder.
   await runHook(box, prompt('cc1'), 'w6:p1', { PI_CODING_AGENT: 'true', CLAUDE_CONFIG_DIR: work })
-  expect(cardOf(box, PI_FILE)).toMatchObject({
+  expect(cardOf(box, PI_KEY)).toMatchObject({
     category: 'acme',
     doing: 'fix the CI',
     profile: 'work',
     profileDir: work,
   })
-  const first = cardOf(box, PI_FILE)
+  const first = cardOf(box, PI_KEY)
   await Bun.sleep(5)
   await runHook(box, prompt('cc1'), 'w6:p1', { PI_CODING_AGENT: 'true', CLAUDE_CONFIG_DIR: work })
-  expect(cardOf(box, PI_FILE)).toEqual(first)
+  expect(cardOf(box, PI_KEY)).toEqual(first)
   // The session switched to the personal account: the bridge's new Claude runs in ~/.claude.
   await runHook(box, prompt('cc2'), 'w6:p1', { PI_CODING_AGENT: 'true' })
-  expect(cardOf(box, PI_FILE)?.profile).toBe('default')
-  expect(sameDir(String(cardOf(box, PI_FILE)?.profileDir), join(home, '.claude'))).toBe(true)
+  expect(cardOf(box, PI_KEY)?.profile).toBe('default')
+  expect(sameDir(String(cardOf(box, PI_KEY)?.profileDir), join(home, '.claude'))).toBe(true)
 })
 
 test('a Claude session of its own tells no other card its profile', async () => {
   const box = await sandbox()
   const work = profileFolder(box, '.claude-work')
-  putCard(box, { key: PI_FILE, category: 'acme' })
+  putCard(box, { key: PI_KEY, category: 'acme' })
   putCard(box, { key: 's1', briefV: BRIEF_VERSION })
   const prompt = { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: box.dir, prompt: 'go' }
   await runHook(box, prompt, 'w6:p1', { CLAUDE_CONFIG_DIR: work })
   expect(cardOf(box, 's1')?.profile).toBe('work')
-  expect(cardOf(box, PI_FILE)).toEqual({ key: PI_FILE, category: 'acme' })
+  expect(cardOf(box, PI_KEY)).toEqual({ key: PI_KEY, category: 'acme' })
   expect(box.calls()).toEqual([])
 })
 

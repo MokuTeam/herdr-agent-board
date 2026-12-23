@@ -21,6 +21,7 @@ import { defaultProfileDir, mergeProfiles, profileSet } from '../../src/core/pro
 import type { Item } from '../../src/core/types.ts'
 import { checkRequest } from '../../src/services/launch/request.ts'
 import { spareWorktreeRootTab, worktreeSubdir } from '../../src/services/launch/run.ts'
+import { recordFile } from '../support/record-file.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { agyTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
@@ -2250,14 +2251,14 @@ test('a profile that starts pi: pi with the board’s id, named with /name, brie
     },
   })
   writeFileSync(join(box.cards, 'refresh.json'), '{}') // a card that changes: the board looks again
-  const card = join(box.cards, `${file.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
-  await until(() => existsSync(card), 5000)
-  assert.deepEqual(JSON.parse(readFileSync(card, 'utf8')), {
+  await until(() => existsSync(recordFile(box.cards, file)), 5000)
+  const card = JSON.parse(readFileSync(recordFile(box.cards, file), 'utf8'))
+  assert.deepEqual(card, {
     key: file,
     spawnName: 'Pi job',
     category: 'acme',
     profileWant: 'work',
-    updatedAt: JSON.parse(readFileSync(card, 'utf8')).updatedAt,
+    updatedAt: card.updatedAt,
   })
   // The card written under the id before pi was up had nothing else: it is gone.
   assert.equal(existsSync(join(box.cards, `${sid}.json`)), false)
