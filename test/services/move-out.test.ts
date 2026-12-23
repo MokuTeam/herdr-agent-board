@@ -158,7 +158,10 @@ const out = createMoveOut({
 })
 const packed = await out.pack('${S}', 'laptop')
 if (!packed.ok) throw new Error(packed.why)
+// A move on its way holds a node's update until it is finished (#1398).
+const busy = [out.busy?.()]
 const finished = await out.finish('${S}', 'server-2')
+console.log(JSON.stringify([...busy, out.busy?.()]))
 console.log(JSON.stringify(finished))
 process.exit(0)
 `,
@@ -168,7 +171,8 @@ process.exit(0)
   expect([await proc.exited, err]).toEqual([0, ''])
   const result = JSON.parse(out.trim().split('\n').at(-1) ?? 'null') as { ok: boolean; notes: string[] }
   const card = JSON.parse(readFileSync(join(box.cards, `${S}.json`), 'utf8')) as { moved?: { to?: string } }
-  return { result, calls: box.calls(), card }
+  const busy = JSON.parse(out.trim().split('\n').at(-2) ?? 'null') as unknown
+  return { result, calls: box.calls(), card, busy }
 }
 
 test('finish() checks pane get and pane process-info with --pane, preserving main on linux and closing tab on win32 (#642, #888)', async () => {
@@ -187,6 +191,7 @@ test('finish() checks pane get and pane process-info with --pane, preserving mai
     },
     { platform: 'linux' },
   )
+  expect(linuxIdle.busy).toEqual([true, false])
   expect(linuxIdle.result).toEqual({ ok: true, notes: ['its pane closed'] })
   expect(linuxIdle.card.moved?.to).toBe('server-2')
   expect(linuxIdle.calls).toEqual([

@@ -313,7 +313,7 @@ describe('a node updates its plugin', () => {
 describe('a session start under way holds the restart (#1398)', () => {
   // Linux and macOS swap; a Windows node (updated from a master over ssh like any other) hands to its guard.
   for (const platform of ['linux', 'win32'])
-    test(`${platform}: one that began while the new copy was made: nothing is put in, answered starting`, async () => {
+    test(`${platform}: one that began while the new copy was made: nothing is put in, answered working`, async () => {
       let on = false
       const { update, restarts } = make({
         platform,
@@ -322,7 +322,8 @@ describe('a session start under way holds the restart (#1398)', () => {
           on = true
           return { ok: true, detail: '' }
         },
-        starting: () => on,
+        working: () => (on ? 'start' : null),
+        close: async () => (on ? 'start' : null),
         guard: () => {
           throw new Error('the guard must not start')
         },
@@ -330,7 +331,7 @@ describe('a session start under way holds the restart (#1398)', () => {
       const archive = repo.archive(repo.b)
       await update.blob(stream(archive), archive.length)
       const r = await update.update({ commit: repo.b, sha256: sha(archive) })
-      expect([r.status, r.body.error]).toEqual([409, 'starting'])
+      expect([r.status, r.body.error]).toEqual([409, 'working'])
       oldCopyStands()
       expect(restarts).toEqual([])
       expect(update.busy()).toBe(false)

@@ -72,6 +72,8 @@ export interface NodePilotBridge {
   end(grant: NodeBridgeGrant): Promise<Response>
   sync(): void
   close(): void
+  /** A call of this computer's MokuPilot streams through this board now. */
+  live?(): boolean
 }
 
 export interface NodePilotBridgeDeps {
@@ -977,6 +979,8 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
         if (had || existsSync(grantsFile)) saveGrants()
       }
     },
+
+    live: () => activeStreams.size > 0,
 
     close() {
       closed = true

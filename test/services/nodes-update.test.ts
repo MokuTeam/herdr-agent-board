@@ -130,6 +130,25 @@ describe('the master ships its commit to a node by itself', () => {
     expect(bodies.map(b => JSON.parse(b))).toEqual([{ commit: OURS, sha256: SHA }])
   })
 
+  test('a node that says what it works on is looked at again by itself, and the row says what holds it (#1398)', async () => {
+    const h = harness()
+    h.node().update = { status: 409, body: { ok: false, error: 'working', detail: 'call' } }
+    await h.change()
+    expect(h.updater.view('server-1')).toBeNull()
+    const since = h.time.now()
+    // No change of the link: the updater's own timer looks again, and the wait is not forgotten.
+    for (let i = 0; i < 31; i++) {
+      await h.time.advance(61_000)
+      await h.settle()
+    }
+    expect(h.updater.view('server-1')).toEqual({ state: 'failed', commit: OURS, error: 'held-call', at: since })
+    expect(h.logs.filter(l => l.includes('is held'))).toHaveLength(1)
+    h.node().update = { status: 200, body: { ok: true, restarting: true } }
+    await h.time.advance(61_000)
+    await h.settle()
+    expect(state(h.updater.view('server-1'))).toBe('restarting')
+  })
+
   test('sessions in a turn do not hold it: a node with work around the clock catches up too (#1398)', async () => {
     const h = harness()
     h.node().items = [
@@ -155,7 +174,7 @@ describe('the master ships its commit to a node by itself', () => {
 
   test('a node that finds a start as it restarts is not failed: tried again after a minute', async () => {
     const h = harness()
-    h.node().update = { status: 409, body: { ok: false, error: 'starting' } }
+    h.node().update = { status: 409, body: { ok: false, error: 'working', detail: 'start' } }
     await h.change()
     await h.change()
     expect(h.updater.view('server-1')).toBeNull()
@@ -176,7 +195,7 @@ describe('the master ships its commit to a node by itself', () => {
     expect(h.updater.view('server-1')).toBeNull()
     await h.time.advance(2 * 60_000)
     await h.change()
-    expect(h.updater.view('server-1')).toMatchObject({ state: 'failed', error: 'held' })
+    expect(h.updater.view('server-1')).toMatchObject({ state: 'failed', error: 'held-start' })
     h.node().launches = 0
     await h.change()
     expect(state(h.updater.view('server-1'))).toBe('restarting')

@@ -33,6 +33,8 @@ export type PackResult =
   | { ok: false; why: string; kind?: MoveWhy['kind'] | 'gone' | 'busy'; sleep?: SleepOutcome }
 
 export interface MoveOut {
+  /** A move from here is on its way: packed, and not yet finished or called off (#1398). */
+  busy?(): boolean
   /**
    * The session `key` checked, put to sleep and packed; `from`: this board's id as the master names
    * it. `dryRun`: only checked and listed, nothing put to sleep or kept (the list shown before a move).
@@ -253,8 +255,16 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       return { ok: true, pack, key, wasAwake }
     },
 
+    busy() {
+      drop()
+      return packs.size > 0
+    },
+
     file(session, n) {
-      return packs.get(session)?.files[n]?.abs ?? null
+      const p = packs.get(session)
+      // Files still fetched: the move goes on, however long it takes.
+      if (p) p.at = Date.now()
+      return p?.files[n]?.abs ?? null
     },
 
     async abort(session) {

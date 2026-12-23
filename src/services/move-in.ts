@@ -118,6 +118,8 @@ export type MoveInCheck = { ok: true; cwd: string; missing: string[] } | MoveInR
 export type MoveInCommit = { ok: true; cwd: string; launch: string; notes: string[] } | MoveInRefusal
 
 export interface MoveIn {
+  /** A move to here is on its way: its files arriving, or committed and not yet settled (#1398). */
+  busy?(): boolean
   /** Whether the session can come here, its folder made ready, and the blobs still missing. */
   check(raw: unknown): Promise<MoveInCheck>
   /** One file's bytes, kept by their hash until the commit. */
@@ -130,6 +132,8 @@ export interface MoveIn {
   launchState(id: string): string | null
 }
 
+/** A move heard nothing of for this long is over: the master called it off, or is gone (#1398). */
+const INCOMING_MS = 60 * 60_000
 /** Blobs of a move that never committed go after a day. */
 const BLOBS_KEPT_MS = 24 * 3600_000
 
@@ -187,6 +191,8 @@ export function defaultMoveRepo(): MoveRepoOps {
 
 export function createMoveIn(d: MoveInDeps): MoveIn {
   const repo: MoveRepoOps = d.repo ?? defaultMoveRepo()
+  /** When a file or a commit of a move to here last came; 0 once none is on its way. */
+  let incoming = 0
   const blobs = d.blobs ?? blobStore(join(stateDir(), 'move-in'))
   const home = d.home ?? homedir()
   const platform = d.platform ?? process.platform
@@ -594,7 +600,12 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       return { ok: true, cwd: folder.cwd, missing }
     },
 
-    put: (sha, body) => blobs.put(sha, body, MAX_PACK_FILE_BYTES),
+    busy: () => Date.now() - incoming < INCOMING_MS,
+
+    put(sha, body) {
+      incoming = Date.now()
+      return blobs.put(sha, body, MAX_PACK_FILE_BYTES)
+    },
 
     async commit(raw) {
       const p = packOf(raw)
@@ -604,7 +615,11 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       const missing = p.files.filter(f => !blobs.has(f.sha256))
       if (missing.length) return refuse('files', `${missing.length} of its files did not arrive`)
       // One move at a time in a checkout, from its clone to its resume.
-      return oneAtATime(p.folder.address, () => commitIn(p, profile))
+      incoming = Date.now()
+      const done = await oneAtATime(p.folder.address, () => commitIn(p, profile))
+      // Committed: on its way until settled; refused: over.
+      incoming = done.ok ? Date.now() : 0
+      return done
     },
 
     settle(raw) {
@@ -620,9 +635,15 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
         }
       }
       for (const f of p.files) blobs.drop(f.sha256)
+      incoming = 0
       return { ok: true, entries: n }
     },
 
-    launchState: id => d.launch(id)?.state ?? null,
+    launchState(id) {
+      const state = d.launch(id)?.state ?? null
+      // Its resume failed: nothing to settle, the move is over.
+      if (state === 'failed') incoming = 0
+      return state
+    },
   }
 }

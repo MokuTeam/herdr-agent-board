@@ -318,6 +318,10 @@ const BY_HAND: ReadonlySet<string> = new Set([
 ])
 /** The codes the panel has words for; any other is quoted. */
 const UPDATE_CODES: ReadonlySet<string> = new Set([
+  'held-start',
+  'held-delivery',
+  'held-call',
+  'held-move',
   'offline',
   'busy',
   'no-checkout',

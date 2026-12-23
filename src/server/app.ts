@@ -39,7 +39,7 @@ import {
 } from '../adapters/handover-store.ts'
 import { snapshot, workspaceList } from '../adapters/herdr.ts'
 import { hasDesktop, observe as observeComputer } from '../adapters/idle.ts'
-import { isRecord } from '../adapters/json-store.ts'
+import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
 import { knownFolders } from '../adapters/known-folders.ts'
 import { activateNodeRelayKey, createNodeJoinStore, stageNodeRelayKey } from '../adapters/node-join-store.ts'
 import {
@@ -146,7 +146,7 @@ import {
   relayOwnerSetting,
   relayOwnerTeam,
 } from '../core/master-relay.ts'
-import { messageGate } from '../core/message-gate.ts'
+import { type KeptDelivery, messageGate } from '../core/message-gate.ts'
 import { isRoutableNodeAddress } from '../core/mokupilot-mode.ts'
 import { masterHeldIds, withMasterDecisions } from '../core/node-decisions.ts'
 import { dropMovedCards } from '../core/node-items.ts'
@@ -242,6 +242,7 @@ import { createNodeStatus, LIVE as STARTING } from '../services/node/status.ts'
 import { createNodeTelegram } from '../services/node/telegram.ts'
 import { createNodeUpdate, type NodeUpdate } from '../services/node/update.ts'
 import { createNodeUplink, type NodeUplink } from '../services/node/uplink.ts'
+import { createWorkGate, type WorkGate } from '../services/node/work.ts'
 import { createNodeAggregate, type NodeAggregate } from '../services/nodes/aggregate.ts'
 import { type BundleSync, createBundleSync } from '../services/nodes/bundle-sync.ts'
 import { type ComputerSetup, createComputerSetup } from '../services/nodes/computer-setup.ts'
@@ -738,7 +739,15 @@ export async function startServer({
     log,
   })
   const routes: Route[] = []
-  const guards = { port, token: FILE_TOKEN, stale: () => board.stale() }
+  // A node's work a restart would cut (services/node/work.ts, #1398): made with the door; no other board has it.
+  let workGate: WorkGate | null = null
+  const guards = {
+    port,
+    token: FILE_TOKEN,
+    stale: () => board.stale(),
+    work: (method: string, path: string, run: () => Promise<Response>): Promise<Response> =>
+      workGate ? workGate.request(method, path, run) : run(),
+  }
   // Omarchy here: the Terminal style takes the colors of its theme on now, and follows a switch.
   const omarchy = omarchyTheme(() => board.publish())
   // The page as config.json's `look` and Omarchy have it (core/omarchy-theme.ts); else as it is.
@@ -1993,7 +2002,16 @@ export async function startServer({
       find: board.find,
       items: board.items,
       refresh,
-      gate: messageGate(),
+      // On a node a delivered request id is kept past a restart (#1398).
+      gate: messageGate({
+        load: () =>
+          nodeConfig(cfg.node)
+            ? (readJson(join(nodeDir(), 'delivered.json'), (v): v is KeptDelivery[] => Array.isArray(v)) ?? [])
+            : [],
+        save: rows => {
+          if (nodeConfig(cfg.node)) replaceFile(join(nodeDir(), 'delivered.json'), JSON.stringify(rows))
+        },
+      }),
       answering: new Set(),
       nodeAddresses: () => registeredNodeAddresses(),
       rekeyCardState,
@@ -2525,6 +2543,17 @@ export async function startServer({
     // board says go (it writes none of them itself), and puts the copy before back when this board
     // does not come back on the new commit.
     const root = pluginRoot()
+    const gate = createWorkGate({
+      closed: () => scheduler?.pause(),
+      opened: () => {
+        if (!handoverFrozen) scheduler?.resume()
+      },
+    })
+    workGate = gate
+    gate.source('start', () => launches.list().some(l => STARTING.has(l.state)))
+    gate.source('delivery', () => scheduler?.busy() === true)
+    gate.source('call', () => nodePilotCall?.live?.() === true || nodePilotBridge?.live?.() === true)
+    gate.source('move', () => !!moveHalves && (moveHalves.out.busy?.() === true || moveHalves.in.busy?.() === true))
     const update = createNodeUpdate({
       root,
       dir: join(nodeDir(), 'update'),
@@ -2533,7 +2562,9 @@ export async function startServer({
       platform: nodePlatform,
       // run.ts starts the board over IPC: with no such parent nothing would start it again.
       canRestart: typeof process.send === 'function',
-      starting: () => launches.list().some(l => STARTING.has(l.state)),
+      working: gate.working,
+      close: gate.close,
+      open: gate.open,
       // The guard is the code that runs now, from its copy in `old`: that folder stays as it is
       // while the guard changes the plugin's files.
       guard: (file, old) => startGuard(join(old, 'src', 'entrypoints', 'node-update-guard.ts'), file),

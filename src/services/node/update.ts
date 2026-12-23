@@ -74,6 +74,7 @@ import { ARCHIVE_COMMIT_FILE } from '../../core/node-texts.ts'
 import { firstLines, lockChanges, planFor } from '../../core/self-update.ts'
 import { readTar, type TarEntry } from '../../core/tar.ts'
 import type { GitResult, StepResult } from '../self-update.ts'
+import type { Work } from './work.ts'
 
 /** The archive, at most this many bytes: the board's checkout is about 20 MB as a tar, and the door's server takes 128 MB at most. */
 export const MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
@@ -97,8 +98,15 @@ export interface NodeUpdateDeps {
   platform?: string
   /** Whether something starts the board again when it ends (run.ts, over IPC); without it the node does not update itself. */
   canRestart: boolean
-  /** A session start is under way here: the restart would cut it, so the update is answered `starting` (#1398). */
-  starting?(): boolean
+  /**
+   * The work here that a restart would cut (services/node/work.ts, #1398): a session start, a call, a
+   * move, a message that does not end. The update is answered `working` with its kind.
+   */
+  working?(): Work | null
+  /** Nothing new starts, the messages on their way are waited for; what is still under way, or null. */
+  close?(): Promise<Work | null>
+  /** The update did not go in: work starts again. */
+  open?(): void
   /** The swap is done: the board comes back on the new code. `old`: where the copy before it went. */
   restart(old: string): void
   install?: (dir: string) => Promise<{ ok: boolean; detail: string }>
@@ -192,8 +200,9 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
   const recorded = (): boolean => platform === 'win32' && existsSync(pendingFile)
   const taken = (): boolean => busy || uploading || recorded()
 
-  const starting = (): boolean => d.starting?.() === true
-  const later = (): Answer => refuse(409, 'starting', 'a session start is under way on the node')
+  const working = (): Work | null => d.working?.() ?? null
+  const close = async (): Promise<Work | null> => (await d.close?.()) ?? null
+  const later = (work: Work): Answer => refuse(409, 'working', work)
 
   /** Why this node does not update itself at all, or null. */
   function cannot(): Answer | null {
@@ -420,10 +429,11 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
         return no(500, 'install', firstLines(installed.detail))
       }
     }
-    // A start that began while the fetch and bun install ran would be cut short by the restart.
-    if (starting()) {
+    // Work begun while the fetch and bun install ran would be cut short by the restart.
+    const left = await close()
+    if (left) {
       await putBack()
-      return later()
+      return later(left)
     }
     const moved = branch
       ? await git(['merge', '--ff-only', '--quiet', commit])
@@ -464,6 +474,12 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
         await body?.cancel().catch(() => {})
         return refuse(409, 'busy')
       }
+      // Long work: the archive is not taken either, so a call of an hour does not cost one a minute.
+      const work = working()
+      if (work) {
+        await body?.cancel().catch(() => {})
+        return later(work)
+      }
       if (told !== null && told > MAX_ARCHIVE_BYTES) {
         await body?.cancel().catch(() => {})
         return refuse(413, 'too-big')
@@ -496,8 +512,9 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
           removeKept(kept)
           return { status: 200, body: { ok: true, current: true, commit } }
         }
-        // Nothing is touched under a start; asked again once more before the code changes.
-        if (starting()) return later()
+        // Nothing is touched under long work; asked again once more before the code changes.
+        const work = working()
+        if (work) return later(work)
         // A checkout is never unpacked over (#793): git updates it where it is.
         if (gitInside(d.root)) {
           const r = await byGit(commit)
@@ -563,9 +580,10 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
           d.log(`node: the update to ${short(commit)} stopped: its web board does not load`)
           return refuse(500, 'loads', loads.detail)
         }
-        if (starting()) {
+        const left = await close()
+        if (left) {
           dropFresh(fresh)
-          return later()
+          return later(left)
         }
         if (platform === 'win32' && d.guard) {
           const no = await handOver(d.guard, { commit, from, fresh, old })
@@ -598,7 +616,10 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
         return { status: 200, body: { ok: true, commit, restarting: true } }
       } finally {
         // Done: still busy until the board has restarted, so a second update waits for the new code.
-        if (!done) busy = false
+        if (!done) {
+          busy = false
+          d.open?.()
+        }
       }
     },
   }

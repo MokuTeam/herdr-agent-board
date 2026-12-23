@@ -95,6 +95,6 @@ that stays held, a wake that stays slow) has a knob of its own: `BOARD_LOCK_TIME
 `BOARD_DIALOG_WAIT_MS`, `BOARD_NODE_GUARD_MS`, `BOARD_NODE_SPAWN_MS`, `BOARD_NODE_SLICES_MS`,
 `BOARD_REVEAL_UP_MS`, `BOARD_NODE_SEND_MS`, `BOARD_HANDOFF_WAIT_MS`, `BOARD_NODE_SPEND_MS`,
 `BOARD_CARD_REKEY_RETRY_MS`, `BOARD_SWITCH_STOP_MS`, `BOARD_SWITCH_READY_MS`, `BOARD_SWITCH_RUN_MS`, `BOARD_SWITCH_LOOK_MS`, `BOARD_HELD_PROMPT_MS`,
-`BOARD_STARTUP_DIALOG_MS`.
+`BOARD_STARTUP_DIALOG_MS`, `BOARD_NODE_DRAIN_MS`, `BOARD_NODE_UPDATE_RETRY_MS`.
 Unset in production; set them only in tests.
 The test-only variables of a new wait go through `adapters/pacing.ts` (`pause`, `knobMs`).

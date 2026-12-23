@@ -215,13 +215,16 @@ describe('a node whose plugin is a git checkout updates it in place by git', () 
 })
 
 describe('a session start under way holds the restart (#1398)', () => {
-  test('answered starting before anything is fetched or changed; the next update goes', async () => {
+  test('answered working before anything is fetched or changed; the next update goes', async () => {
     cloneAtA()
     let on = true
-    const { update, restarts } = make({ starting: () => on })
+    const { update, restarts } = make({
+      working: () => (on ? 'start' : null),
+      close: async () => (on ? 'start' : null),
+    })
     const r = await send(update, repo.b)
     expect(r.status).toBe(409)
-    expect(r.body.error).toBe('starting')
+    expect(r.body.error).toBe('working')
     checkoutAtA()
     expect(restarts).toEqual([])
     expect(update.busy()).toBe(false)
@@ -239,13 +242,14 @@ describe('a session start under way holds the restart (#1398)', () => {
     cloneAtA()
     let on = false
     const { update, restarts } = make({
-      starting: () => on,
+      working: () => (on ? 'start' : null),
+      close: async () => (on ? 'start' : null),
       installCheckout: async () => {
         on = true
         return { ok: true, detail: '' }
       },
     })
-    expect((await send(update, c)).body.error).toBe('starting')
+    expect((await send(update, c)).body.error).toBe('working')
     checkoutAtA()
     expect(g(root, 'status', '--porcelain')).toBe('')
     expect(restarts).toEqual([])

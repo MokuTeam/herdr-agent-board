@@ -4,16 +4,18 @@
 // the node unpacks, installs, swaps and restarts its board (services/node/update.ts). Made by
 // server/app.ts only once `nodes` is on.
 //
-// By itself, sessions in a turn or not (#1398): a node's restart ends no pane and no agent. Only a
-// start on its way there holds it, and a node that finds one as it is about to restart answers
-// `starting`, which is tried again; held for HELD_MS, the device's view says so. Looked at when the
-// node's link brings a payload, a state or a status (links.ts onChange), which also comes once the
-// link is up after this board starts; there is no timer of its own. At once when asked (`board nodes
+// By itself, sessions in a turn or not (#1398): a node's restart ends no pane and no agent. A start
+// on its way there holds it, and so does a node that answers `working` (a call, a move, a message
+// that does not end: what its restart would cut), which is tried again after RETRY_MS; held for
+// HELD_MS, the device's view says what holds it and since when. Looked at when the node's link
+// brings a payload, a state or a status (links.ts onChange), which also comes once the link is up
+// after this board starts, and on a timer while held. At once when asked (`board nodes
 // update <id>`, the Devices row's Update). Once a try for a pair of commits (this board's,
 // the node's) failed, it is not made again by itself until either commit changes; asked, it is. While
 // it runs, and until the node's status names the new commit, the device's view says so; a node that
 // does not come back on it within BACK_MS is a failure.
 import { createHash } from 'node:crypto'
+import { knobMs } from '../../adapters/pacing.ts'
 import type { DeviceUpdate } from '../../core/nodes.ts'
 import { MAX_ARCHIVE_BYTES } from '../node/update.ts'
 import { type Clock, realClock } from '../tunnel.ts'
@@ -25,9 +27,9 @@ export const BACK_MS = 3 * 60_000
 const SEND_MS = 5 * 60_000
 /** The node's unpack and `bun install --production` may take this long (its own limit is 10 minutes). */
 const UPDATE_MS = 12 * 60_000
-/** A start on its way there for this long, the update waiting on it: the device's view says so. */
+/** Work there for this long, the update waiting on it: the device's view says so. */
 export const HELD_MS = 30 * 60_000
-/** A node that answered `starting` is sent the archive again, by itself, no sooner than this. */
+/** A node that answered `working` is looked at again, by itself, no sooner than this. */
 const RETRY_MS = 60_000
 
 /** What `board nodes update` and the row's Update are answered. */
@@ -72,14 +74,18 @@ const short = (sha: string): string => sha.slice(0, 12)
 export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
   const clock = o.clock ?? realClock
   const backMs = o.backMs ?? BACK_MS
+  const retryMs = knobMs('BOARD_NODE_UPDATE_RETRY_MS', RETRY_MS)
   const states = new Map<string, DeviceUpdate>()
   /** The pair of commits last tried by itself per device: `<ours>><theirs>`. */
   const tried = new Map<string, string>()
   const backTimers = new Map<string, unknown>()
-  /** Since when a start has held a device's update. */
+  /** Since when work there has held a device's update. */
   const heldSince = new Map<string, number>()
-  /** No sooner than this is a device that answered `starting` looked at again. */
+  /** Devices whose hold was logged. */
+  const saidHeld = new Set<string>()
+  /** No sooner than this is a device that answered `working` looked at again. */
   const retryAt = new Map<string, number>()
+  const heldTimers = new Map<string, unknown>()
   /** The last archive made, kept for the next node: one commit at a time. */
   let made: { commit: string; bytes: Uint8Array; sha256: string } | null = null
   let closed = false
@@ -108,15 +114,30 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     return { ok: false, commit, error, ...(detail && { detail }) }
   }
 
-  /**
-   * A start on the way holds the update: nothing is sent, and after HELD_MS the view says it.
-   * shortcut: said and retried at the link's next change (memory and load move it within minutes);
-   * a timer of its own if a node's figures ever stand still.
-   */
-  function hold(id: string, commit: string): void {
+  /** Work on the node holds the update: after HELD_MS the view says what; looked at again on a timer. */
+  function hold(id: string, commit: string, work: string): void {
     const since = heldSince.get(id) ?? clock.now()
     heldSince.set(id, since)
-    if (clock.now() - since >= HELD_MS && states.get(id)?.error !== 'held') fail(id, commit, 'held')
+    const error = `held-${work}`
+    if (clock.now() - since >= HELD_MS && states.get(id)?.error !== error) {
+      if (!saidHeld.has(id)) o.log(`nodes: the update of ${id} to ${short(commit)} is held: ${work} under way there`)
+      saidHeld.add(id)
+      set(id, { state: 'failed', commit, error, at: since })
+    }
+    if (heldTimers.has(id)) return
+    heldTimers.set(
+      id,
+      clock.setTimeout(() => {
+        heldTimers.delete(id)
+        lookAgain(id)
+      }, retryMs + 50),
+    )
+  }
+
+  /** Nothing holds it any more. */
+  function released(id: string): void {
+    heldSince.delete(id)
+    saidHeld.delete(id)
   }
 
   async function archiveOf(commit: string): Promise<typeof made> {
@@ -144,7 +165,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     const link = o.links.link(id)
     if (link?.state().state !== 'online') return fail(id, commit, 'offline')
     set(id, { state: 'updating', commit, at: clock.now() })
-    o.log(`nodes: updating ${id} to ${short(commit)}`)
+    if (!heldSince.has(id)) o.log(`nodes: updating ${id} to ${short(commit)}`)
     const archive = await archiveOf(commit)
     if (!archive) return fail(id, commit, 'git-archive')
     if (archive.bytes.length > MAX_ARCHIVE_BYTES) return fail(id, commit, 'too-big')
@@ -156,6 +177,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
         signal: AbortSignal.timeout(SEND_MS),
       })
       const sent = await answerOf(put)
+      if (sent.error === 'working') return waits(id, commit, sent.detail)
       if (!put.ok)
         return fail(id, commit, words(sent, put.status), typeof sent.detail === 'string' ? sent.detail : undefined)
       if (sent.sha256 !== archive.sha256) return fail(id, commit, 'sha256')
@@ -166,15 +188,8 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
         signal: AbortSignal.timeout(UPDATE_MS),
       })
       const a = await answerOf(res)
-      if (a.error === 'starting') {
-        // Not a failed try: a start reached the node meanwhile.
-        o.log(`nodes: ${id} has a session start under way: the update to ${short(commit)} waits`)
-        tried.delete(id)
-        retryAt.set(id, clock.now() + RETRY_MS)
-        set(id, null)
-        hold(id, commit)
-        return { ok: false, commit, error: 'starting' }
-      }
+      if (a.error === 'working') return waits(id, commit, a.detail)
+      released(id)
       if (!res.ok || a.ok !== true)
         return fail(id, commit, words(a, res.status), typeof a.detail === 'string' ? a.detail : undefined)
       if (a.current === true) {
@@ -196,6 +211,17 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     )
     // The node's board restarts: its link brings the new status, and look() sees the commit.
     return { ok: true, commit }
+  }
+
+  /** The node has work a restart would cut: not a failed try. */
+  function waits(id: string, commit: string, detail: unknown): ShipAnswer {
+    const work = typeof detail === 'string' && ['start', 'delivery', 'call', 'move'].includes(detail) ? detail : 'start'
+    if (!heldSince.has(id)) o.log(`nodes: ${id} has a ${work} under way: the update to ${short(commit)} waits`)
+    tried.delete(id)
+    retryAt.set(id, clock.now() + retryMs)
+    if (states.get(id)?.state === 'updating') set(id, null)
+    hold(id, commit, work)
+    return { ok: false, commit, error: 'working', detail: work }
   }
 
   /**
@@ -232,7 +258,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     const ours = await o.commit()
     if (!ours) return
     const { online, theirs, starting } = facts(id)
-    if (theirs === ours || !starting) heldSince.delete(id)
+    if (theirs === ours) released(id)
     const now = states.get(id)
     if (theirs === ours) {
       if (now?.state === 'restarting') o.log(`nodes: ${id} runs ${short(ours)} now`)
@@ -242,7 +268,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     if (!online || theirs === null || now?.state === 'updating' || now?.state === 'restarting') return
     const pair = `${ours}>${theirs}`
     if (tried.get(id) === pair) return
-    if (starting) return hold(id, ours)
+    if (starting) return hold(id, ours, 'start')
     if ((retryAt.get(id) ?? 0) > clock.now()) return
     tried.set(id, pair)
     if (!(await o.canShip())) {
@@ -252,9 +278,11 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     await send(id, ours)
   }
 
-  const off = o.links.onChange(id => {
+  function lookAgain(id: string): void {
     void look(id).catch(err => o.log(`nodes: update of ${id}: ${err instanceof Error ? err.message : String(err)}`))
-  })
+  }
+
+  const off = o.links.onChange(lookAgain)
 
   return {
     view: id => states.get(id) ?? null,
@@ -287,6 +315,8 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
       off()
       for (const timer of backTimers.values()) clock.clearTimeout(timer)
       backTimers.clear()
+      for (const timer of heldTimers.values()) clock.clearTimeout(timer)
+      heldTimers.clear()
     },
   }
 }

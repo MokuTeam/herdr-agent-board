@@ -241,6 +241,8 @@ export function startScheduler({
   workdeskNodeLink?: (device: string) => Pick<Link, 'fetch'> | null
 }): {
   stop(): void
+  /** A run is on its way (a message into a session, a wake, a restart). */
+  busy(): boolean
   /** Pause scheduled ticks during a master handover (#697). */
   pause(): void
   /** Resume scheduled ticks after a paused/rolled-back handover (#697). */
@@ -1405,6 +1407,7 @@ export function startScheduler({
       clearTimeout(watchTimer)
       for (const w of watchers) w.close()
     },
+    busy: () => ticking || flying.size > 0,
     pause() {
       paused = true
       clearTimeout(timer)
