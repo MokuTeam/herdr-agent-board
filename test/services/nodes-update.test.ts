@@ -130,29 +130,55 @@ describe('the master ships its commit to a node by itself', () => {
     expect(bodies.map(b => JSON.parse(b))).toEqual([{ commit: OURS, sha256: SHA }])
   })
 
-  test('a session in a turn holds it; it goes when the turn ends', async () => {
+  test('sessions in a turn do not hold it: a node with work around the clock catches up too (#1398)', async () => {
     const h = harness()
     h.node().items = [
       { key: 's-1', status: 'working' },
-      { key: 's-2', status: 'idle' },
-    ]
-    await h.change()
-    await h.change()
-    expect(h.node().requests).toEqual([])
-    expect(h.updater.view('server-1')).toBeNull()
-    h.node().items = [
-      { key: 's-1', status: 'idle' },
-      { key: 's-2', status: 'blocked' },
+      { key: 's-2', status: 'working' },
     ]
     await h.change()
     expect(h.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
+    expect(state(h.updater.view('server-1'))).toBe('restarting')
   })
 
-  test('asked, it goes at once though a session is in a turn', async () => {
+  test('a busy node whose checkout refuses (changes, a work branch) is told once and left as before', async () => {
+    for (const error of ['git-dirty', 'git-diverged']) {
+      const h = harness()
+      h.node().items = [{ key: 's-1', status: 'working' }]
+      h.node().update = { status: 409, body: { ok: false, error } }
+      await h.change()
+      await h.change()
+      expect(h.updater.view('server-1')).toMatchObject({ state: 'failed', error })
+      expect(h.node().requests).toHaveLength(2)
+    }
+  })
+
+  test('a node that finds a start as it restarts is not failed: tried again after a minute', async () => {
     const h = harness()
-    h.node().items = [{ key: 's-1', status: 'working' }]
-    expect(await h.updater.ship('server-1')).toEqual({ ok: true, commit: OURS })
-    expect(h.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
+    h.node().update = { status: 409, body: { ok: false, error: 'starting' } }
+    await h.change()
+    await h.change()
+    expect(h.updater.view('server-1')).toBeNull()
+    expect(h.node().requests).toHaveLength(2)
+    h.node().update = { status: 200, body: { ok: true, restarting: true } }
+    await h.time.advance(61_000)
+    await h.change()
+    expect(h.node().requests).toHaveLength(4)
+    expect(state(h.updater.view('server-1'))).toBe('restarting')
+  })
+
+  test('a start that holds it for half an hour is said on the device, and it still goes once the start ends', async () => {
+    const h = harness()
+    h.node().launches = 1
+    await h.change()
+    await h.time.advance(29 * 60_000)
+    await h.change()
+    expect(h.updater.view('server-1')).toBeNull()
+    await h.time.advance(2 * 60_000)
+    await h.change()
+    expect(h.updater.view('server-1')).toMatchObject({ state: 'failed', error: 'held' })
+    h.node().launches = 0
+    await h.change()
     expect(state(h.updater.view('server-1'))).toBe('restarting')
   })
 
@@ -281,10 +307,10 @@ describe('the master ships its commit to a node by itself', () => {
         return OURS
       },
     })
-    h.node().items = [{ key: 's-1', status: 'working' }]
+    h.node().launches = 1
     const first = h.change()
-    // the turn ends while the first look still waits for the commit
-    h.node().items = [{ key: 's-1', status: 'idle' }]
+    // the start ends while the first look still waits for the commit
+    h.node().launches = 0
     await h.change()
     release()
     await first
@@ -292,7 +318,7 @@ describe('the master ships its commit to a node by itself', () => {
     expect(h.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
   })
 
-  test('a start on its way to the node holds it as a turn does', async () => {
+  test('a start on its way to the node holds it', async () => {
     const h = harness()
     h.node().launches = 1
     await h.change()

@@ -631,7 +631,7 @@ describe('Update, on a node on another version (#590)', () => {
     const behind = device('server-3', { sameCommit: false })
     expect(updateLine(behind, en)).toEqual({
       state: 'behind',
-      text: 'Runs another version of the board than this computer. It updates by itself while it is online and none of its sessions is working.',
+      text: 'Runs another version of the board than this computer. It updates by itself while it is online, its sessions working or not; a session start under way there is waited for.',
       offer: true,
     })
     const at = NOW
@@ -727,7 +727,7 @@ describe('Update, on a node on another version (#590)', () => {
       [],
       ["Updating to this computer's version"],
       [
-        'Runs another version of the board than this computer. It updates by itself while it is online and none of its sessions is working.Update',
+        'Runs another version of the board than this computer. It updates by itself while it is online, its sessions working or not; a session start under way there is waited for.Update',
       ],
       ['The update failed: it runs an older board on Windows, which does not update itself: update it by hand once'],
       [],

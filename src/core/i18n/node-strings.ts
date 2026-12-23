@@ -261,7 +261,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updatesArchive': 'updates from archive',
     'node.dev.held': ['{n} entry held until it is back', '{n} entries held until it is back'],
     'node.dev.behind':
-      'Runs another version of the board than this computer. It updates by itself while it is online and none of its sessions is working.',
+      'Runs another version of the board than this computer. It updates by itself while it is online, its sessions working or not; a session start under way there is waited for.',
     'node.dev.update': 'Update',
     'node.dev.updateWhy': "Send this computer's version to it now. Its sessions keep running; only its board restarts.",
     'node.dev.updating': "Updating to this computer's version",
@@ -269,6 +269,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updateFailed': 'The update failed: {why}',
     'node.dev.upd.offline': 'the device is not reachable',
     'node.dev.upd.busy': 'an update is under way already',
+    'node.dev.upd.starting': 'a session start is under way there: the update waits for it',
+    'node.dev.upd.held': 'a session start has been under way there for 30 minutes and holds it',
     'node.dev.upd.revoked': 'the device is revoked',
     'node.dev.upd.no-checkout':
       'this board has no git checkout to send its code from (installed from an archive, or git is missing): update the device by hand',
@@ -823,7 +825,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       '{n} записей ждут возвращения устройства',
     ],
     'node.dev.behind':
-      'Версия доски не такая, как на этом компьютере. Обновится само, когда будет на связи и ни одна его сессия не будет работать.',
+      'Версия доски не такая, как на этом компьютере. Обновится само, когда будет на связи, работают его сессии или нет; начатый там запуск сессии сначала дожидается конца.',
     'node.dev.update': 'Обновить',
     'node.dev.updateWhy':
       'Отправить ему версию этого компьютера сейчас. Сессии продолжат работать, перезапустится только его доска.',
@@ -832,6 +834,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updateFailed': 'Обновление не удалось: {why}',
     'node.dev.upd.offline': 'устройство недоступно',
     'node.dev.upd.busy': 'обновление уже идёт',
+    'node.dev.upd.starting': 'там запускается сессия: обновление ждёт её',
+    'node.dev.upd.held': 'запуск сессии там идёт уже 30 минут и держит обновление',
     'node.dev.upd.revoked': 'устройство отозвано',
     'node.dev.upd.no-checkout':
       'у этой доски нет git-копии, из которой можно отправить код (установлена из архива или нет git): обновите устройство вручную',

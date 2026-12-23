@@ -198,6 +198,7 @@ import { threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { workdeskEventsConfig } from '../core/workdesk-events.ts'
 import { childRunner, createHttpMcp } from '../entrypoints/mcp-http.ts'
+import { callBoard } from '../entrypoints/node-call.ts'
 import { type NoticeDesktop, noticeDesktop } from '../integrations/notice-toast.ts'
 import { type ReminderDesktop, reminderDesktop } from '../integrations/reminder-toast.ts'
 import { type TeamDesktop, teamDesktop } from '../integrations/team-toast.ts'
@@ -228,6 +229,7 @@ import { createNodeDesk } from '../services/node/desk.ts'
 import { createNodeFunctions, functionsDir, type NodeFunctions } from '../services/node/fn-sync.ts'
 import { createNodeGit } from '../services/node/git-access.ts'
 import { createLocalRelayOps, createNodeHandover } from '../services/node/handover.ts'
+import { sendKeptTurns } from '../services/node/kept-turns.ts'
 import { createNodeLaunch } from '../services/node/launch.ts'
 import { createNodeMasterFlags, type NodeMasterFlags } from '../services/node/master-flags.ts'
 import { createMasterRelay, type MasterRelay } from '../services/node/master-relay.ts'
@@ -236,7 +238,7 @@ import { createNodePilotBridge, type NodePilotBridge } from '../services/node/pi
 import { createNodePilotCall, type NodePilotCall } from '../services/node/pilot-call.ts'
 import { createRelayDial, type RelayDial } from '../services/node/relay-dial.ts'
 import { createNodeSecrets } from '../services/node/secrets.ts'
-import { createNodeStatus } from '../services/node/status.ts'
+import { createNodeStatus, LIVE as STARTING } from '../services/node/status.ts'
 import { createNodeTelegram } from '../services/node/telegram.ts'
 import { createNodeUpdate, type NodeUpdate } from '../services/node/update.ts'
 import { createNodeUplink, type NodeUplink } from '../services/node/uplink.ts'
@@ -2531,6 +2533,7 @@ export async function startServer({
       platform: nodePlatform,
       // run.ts starts the board over IPC: with no such parent nothing would start it again.
       canRestart: typeof process.send === 'function',
+      starting: () => launches.list().some(l => STARTING.has(l.state)),
       // The guard is the code that runs now, from its copy in `old`: that folder stays as it is
       // while the guard changes the plugin's files.
       guard: (file, old) => startGuard(join(old, 'src', 'entrypoints', 'node-update-guard.ts'), file),
@@ -3024,7 +3027,7 @@ export async function startServer({
       allowCallParent: (device, parentKey) => nodePilotCalls?.allowsCallParent(device, parentKey) ?? false,
     })
     // This board's commit shipped to a node on another one (#590): by itself when none of its
-    // sessions is in a turn, at once when asked. A board with no git checkout has nothing to send.
+    // starts is on its way there, at once when asked. A board with no git checkout has nothing to send.
     const root = pluginRoot()
     nodeUpdater = createNodeUpdater({
       links: nodeLinks,
@@ -3526,7 +3529,12 @@ export async function startServer({
   // Only a node has one: a board that is no node schedules nothing.
   if (nodeUpdate) {
     const settled = nodeUpdate
+    // The turns hooks could not hand over while this board was down (#1398), now and once more
+    // after a while: one may have been kept while it came up.
+    const turns = () => sendKeptTurns(callBoard(server.port ?? port))
+    void turns()
     void pause(UPDATE_STABLE_MS)
+      .then(turns)
       .then(() => settled.started())
       .catch(err => log(`node: settling the update: ${err instanceof Error ? err.message : String(err)}`))
   }

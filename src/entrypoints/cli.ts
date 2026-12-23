@@ -4512,6 +4512,8 @@ async function nodesCmd(): Promise<void> {
 const UPDATE_WHY: Record<string, string> = {
   offline: 'the node is not reachable',
   busy: 'an update of it is under way already',
+  starting: 'a session start is under way on the node: the update waits for it',
+  held: 'a session start has been under way on the node for 30 minutes and holds the update',
   revoked: 'the device is revoked',
   'too-big': 'the archive is larger than the node takes',
   token: "the node did not take this board's token",

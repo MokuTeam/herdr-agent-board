@@ -310,6 +310,33 @@ describe('a node updates its plugin', () => {
   })
 })
 
+describe('a session start under way holds the restart (#1398)', () => {
+  // Linux and macOS swap; a Windows node (updated from a master over ssh like any other) hands to its guard.
+  for (const platform of ['linux', 'win32'])
+    test(`${platform}: one that began while the new copy was made: nothing is put in, answered starting`, async () => {
+      let on = false
+      const { update, restarts } = make({
+        platform,
+        install: async () => ({ ok: true, detail: '' }),
+        check: async () => {
+          on = true
+          return { ok: true, detail: '' }
+        },
+        starting: () => on,
+        guard: () => {
+          throw new Error('the guard must not start')
+        },
+      })
+      const archive = repo.archive(repo.b)
+      await update.blob(stream(archive), archive.length)
+      const r = await update.update({ commit: repo.b, sha256: sha(archive) })
+      expect([r.status, r.body.error]).toEqual([409, 'starting'])
+      oldCopyStands()
+      expect(restarts).toEqual([])
+      expect(update.busy()).toBe(false)
+    })
+})
+
 describe("the update's files", () => {
   test('swapIn moves entries, not the folder; a rename that fails puts every entry back', () => {
     const fresh = join(dir, 'home', 'agent-board.new')

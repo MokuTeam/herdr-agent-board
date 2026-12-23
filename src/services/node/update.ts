@@ -97,6 +97,8 @@ export interface NodeUpdateDeps {
   platform?: string
   /** Whether something starts the board again when it ends (run.ts, over IPC); without it the node does not update itself. */
   canRestart: boolean
+  /** A session start is under way here: the restart would cut it, so the update is answered `starting` (#1398). */
+  starting?(): boolean
   /** The swap is done: the board comes back on the new code. `old`: where the copy before it went. */
   restart(old: string): void
   install?: (dir: string) => Promise<{ ok: boolean; detail: string }>
@@ -189,6 +191,9 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
   /** An update under way here, or (Windows) a pending record in any phase. Nothing is read off Windows. */
   const recorded = (): boolean => platform === 'win32' && existsSync(pendingFile)
   const taken = (): boolean => busy || uploading || recorded()
+
+  const starting = (): boolean => d.starting?.() === true
+  const later = (): Answer => refuse(409, 'starting', 'a session start is under way on the node')
 
   /** Why this node does not update itself at all, or null. */
   function cannot(): Answer | null {
@@ -415,6 +420,11 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
         return no(500, 'install', firstLines(installed.detail))
       }
     }
+    // A start that began while the fetch and bun install ran would be cut short by the restart.
+    if (starting()) {
+      await putBack()
+      return later()
+    }
     const moved = branch
       ? await git(['merge', '--ff-only', '--quiet', commit])
       : await git(['checkout', '--quiet', '--detach', commit])
@@ -486,6 +496,8 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
           removeKept(kept)
           return { status: 200, body: { ok: true, current: true, commit } }
         }
+        // Nothing is touched under a start; asked again once more before the code changes.
+        if (starting()) return later()
         // A checkout is never unpacked over (#793): git updates it where it is.
         if (gitInside(d.root)) {
           const r = await byGit(commit)
@@ -550,6 +562,10 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
           dropFresh(fresh)
           d.log(`node: the update to ${short(commit)} stopped: its web board does not load`)
           return refuse(500, 'loads', loads.detail)
+        }
+        if (starting()) {
+          dropFresh(fresh)
+          return later()
         }
         if (platform === 'win32' && d.guard) {
           const no = await handOver(d.guard, { commit, from, fresh, old })

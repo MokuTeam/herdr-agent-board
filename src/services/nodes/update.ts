@@ -4,10 +4,12 @@
 // the node unpacks, installs, swaps and restarts its board (services/node/update.ts). Made by
 // server/app.ts only once `nodes` is on.
 //
-// By itself when none of that node's sessions is in a turn: looked at when the node's link brings a
-// payload, a state or a status (links.ts onChange), which also comes once the link is up after this
-// board starts; there is no timer of its own. At once when asked (`board nodes update <id>`, the
-// Devices row's Update), a session in a turn or not. Once a try for a pair of commits (this board's,
+// By itself, sessions in a turn or not (#1398): a node's restart ends no pane and no agent. Only a
+// start on its way there holds it, and a node that finds one as it is about to restart answers
+// `starting`, which is tried again; held for HELD_MS, the device's view says so. Looked at when the
+// node's link brings a payload, a state or a status (links.ts onChange), which also comes once the
+// link is up after this board starts; there is no timer of its own. At once when asked (`board nodes
+// update <id>`, the Devices row's Update). Once a try for a pair of commits (this board's,
 // the node's) failed, it is not made again by itself until either commit changes; asked, it is. While
 // it runs, and until the node's status names the new commit, the device's view says so; a node that
 // does not come back on it within BACK_MS is a failure.
@@ -23,6 +25,10 @@ export const BACK_MS = 3 * 60_000
 const SEND_MS = 5 * 60_000
 /** The node's unpack and `bun install --production` may take this long (its own limit is 10 minutes). */
 const UPDATE_MS = 12 * 60_000
+/** A start on its way there for this long, the update waiting on it: the device's view says so. */
+export const HELD_MS = 30 * 60_000
+/** A node that answered `starting` is sent the archive again, by itself, no sooner than this. */
+const RETRY_MS = 60_000
 
 /** What `board nodes update` and the row's Update are answered. */
 export interface ShipAnswer {
@@ -39,7 +45,7 @@ export interface NodeUpdater {
   view(id: string): DeviceUpdate | null
   /** An update to the device is on its way (sent, or the node restarting on it). */
   updating(id: string): boolean
-  /** Ships this board's commit to the device now (asked): a session in a turn or not. */
+  /** Ships this board's commit to the device now (asked), sessions in a turn or not. */
   ship(id: string): Promise<ShipAnswer>
   close(): void
 }
@@ -70,6 +76,10 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
   /** The pair of commits last tried by itself per device: `<ours>><theirs>`. */
   const tried = new Map<string, string>()
   const backTimers = new Map<string, unknown>()
+  /** Since when a start has held a device's update. */
+  const heldSince = new Map<string, number>()
+  /** No sooner than this is a device that answered `starting` looked at again. */
+  const retryAt = new Map<string, number>()
   /** The last archive made, kept for the next node: one commit at a time. */
   let made: { commit: string; bytes: Uint8Array; sha256: string } | null = null
   let closed = false
@@ -96,6 +106,17 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     )
     set(id, { state: 'failed', commit, error, ...(detail && { detail }), at: clock.now() })
     return { ok: false, commit, error, ...(detail && { detail }) }
+  }
+
+  /**
+   * A start on the way holds the update: nothing is sent, and after HELD_MS the view says it.
+   * shortcut: said and retried at the link's next change (memory and load move it within minutes);
+   * a timer of its own if a node's figures ever stand still.
+   */
+  function hold(id: string, commit: string): void {
+    const since = heldSince.get(id) ?? clock.now()
+    heldSince.set(id, since)
+    if (clock.now() - since >= HELD_MS && states.get(id)?.error !== 'held') fail(id, commit, 'held')
   }
 
   async function archiveOf(commit: string): Promise<typeof made> {
@@ -145,6 +166,15 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
         signal: AbortSignal.timeout(UPDATE_MS),
       })
       const a = await answerOf(res)
+      if (a.error === 'starting') {
+        // Not a failed try: a start reached the node meanwhile.
+        o.log(`nodes: ${id} has a session start under way: the update to ${short(commit)} waits`)
+        tried.delete(id)
+        retryAt.set(id, clock.now() + RETRY_MS)
+        set(id, null)
+        hold(id, commit)
+        return { ok: false, commit, error: 'starting' }
+      }
       if (!res.ok || a.ok !== true)
         return fail(id, commit, words(a, res.status), typeof a.detail === 'string' ? a.detail : undefined)
       if (a.current === true) {
@@ -170,19 +200,18 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
 
   /**
    * What the device's link says now: the commit its status names (null before a status; '' for a
-   * node that knows none, which an update gives one), and whether any of its sessions is in a turn
-   * or a start is on its way there (a clone or a bundle the board's restart would cut).
+   * node that knows none, which an update gives one), and whether a start is on its way there (a
+   * clone or a bundle the board's restart would cut).
    */
-  function facts(id: string): { online: boolean; theirs: string | null; turn: boolean } {
+  function facts(id: string): { online: boolean; theirs: string | null; starting: boolean } {
     const link = o.links.link(id)
     const online = link?.state().state === 'online'
     const status = link?.view().status ?? null
-    const items = link?.payload()?.items ?? []
-    const turn = items.some(i => i.status === 'working') || (status?.launches ?? 0) > 0
-    return { online, theirs: status ? status.commit : null, turn }
+    const starting = (status?.launches ?? 0) > 0
+    return { online, theirs: status ? status.commit : null, starting }
   }
 
-  /** By itself: ships when the node is online on another commit, no session there in a turn, and this pair was not tried. */
+  /** By itself: ships when the node is online on another commit, no start is on its way there, and this pair was not tried. */
   async function look(id: string): Promise<void> {
     if (closed || !o.links.on()) return
     if (pending.has(id)) {
@@ -202,7 +231,8 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     if (revoked(id)) return
     const ours = await o.commit()
     if (!ours) return
-    const { online, theirs, turn } = facts(id)
+    const { online, theirs, starting } = facts(id)
+    if (theirs === ours || !starting) heldSince.delete(id)
     const now = states.get(id)
     if (theirs === ours) {
       if (now?.state === 'restarting') o.log(`nodes: ${id} runs ${short(ours)} now`)
@@ -212,7 +242,8 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     if (!online || theirs === null || now?.state === 'updating' || now?.state === 'restarting') return
     const pair = `${ours}>${theirs}`
     if (tried.get(id) === pair) return
-    if (turn) return
+    if (starting) return hold(id, ours)
+    if ((retryAt.get(id) ?? 0) > clock.now()) return
     tried.set(id, pair)
     if (!(await o.canShip())) {
       fail(id, ours, 'no-checkout')
