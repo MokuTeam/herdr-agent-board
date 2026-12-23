@@ -12,6 +12,7 @@ import {
   nsGivenTake,
   nsSaveBorrow,
   nsSaveReturn,
+  nsWantErase,
   readNsState,
 } from '../adapters/ns-share-store.ts'
 import { appendNsTransfers, type NsTransfer } from '../adapters/ns-transfers.ts'
@@ -27,10 +28,12 @@ import {
   type NsTakeOkMsg,
   nsAcceptTakeOk,
   nsApplyRevoke,
+  nsDoneWait,
   nsNewOffer,
   nsStartTake,
   nsTakeNo,
 } from '../core/ns-share.ts'
+import { b64u } from '../core/team.ts'
 import type { BoxKeyPair } from '../core/team-box.ts'
 import type { NsJobs } from './ns-jobs.ts'
 import type { NsPeer } from './ns-owner.ts'
@@ -115,8 +118,11 @@ export function createNsTaker(d: NsTakerDeps) {
   }
 
   async function sendReturn(to: string, msg: NsReturnMsg): Promise<void> {
+    const before = readNsState().returns?.[msg.take_id]?.msg
     nsSaveReturn(to, msg, d.now())
-    journal('return', msg.grant_id, to, { take_id: msg.take_id, erased: msg.erased, reason: msg.reason })
+    // MokuTab repeats until it is answered: what says nothing new is not written down again.
+    if (before?.erased !== msg.erased || before.reason !== msg.reason)
+      journal('return', msg.grant_id, to, { take_id: msg.take_id, erased: msg.erased, reason: msg.reason })
     const peer = peerOf(to)
     if (peer) await d.send(peer, msg, NS_TTL_S.return)
   }
@@ -145,10 +151,14 @@ export function createNsTaker(d: NsTakerDeps) {
     await sendReturn(h.from, { t: 'return', grant_id: h.grantId, take_id: h.takeId, gen, reason, erased })
   }
 
-  /** Whether this account+user is still borrowed under another grant: one borrow is kept, not two. */
-  function heldElsewhere(account: string, user: string, grantId: string): boolean {
+  /**
+   * Whether this account+user is still borrowed under another grant or in another profile: one borrow
+   * is kept, not two, and an erase would be asked of the last profile only.
+   */
+  function heldElsewhere(account: string, user: string, grantId: string, where: NsWhere): boolean {
     const b = nsBorrowOf(readNsState(), account, user)
-    return !!b && b.clearedAt === null && b.grantId !== grantId
+    if (!b || b.clearedAt !== null) return false
+    return b.grantId !== grantId || b.machine !== where.machine || b.profile !== where.profile
   }
 
   async function take(grantId: string, where: NsWhere): Promise<NsTakeStart> {
@@ -156,7 +166,7 @@ export function createNsTaker(d: NsTakerDeps) {
     if (!o) return { ok: false, why: 'offer' }
     const to = peerOf(o.from)
     if (!to || !d.me()) return { ok: false, why: 'offline' }
-    if (heldElsewhere(o.account, o.user, grantId)) return { ok: false, why: 'borrowed' }
+    if (heldElsewhere(o.account, o.user, grantId, where)) return { ok: false, why: 'borrowed' }
     if (!NEEDED.every(c => d.capsOf(where).includes(c))) return { ok: false, why: 'profile' }
     const takeId = d.randomId()
     const started = nsStartTake(o, takeId, d.now())
@@ -219,7 +229,7 @@ export function createNsTaker(d: NsTakerDeps) {
     const plain = blob && (await openPlain(blob, msg.hash, about))
     if (!plain || !held.has(h.takeId)) return void (await giveUp(h, 'not_written'))
     // Another offer of the same session may have got there first.
-    if (heldElsewhere(o.account, o.user, msg.grant_id)) return void (await giveUp(h, 'not_written'))
+    if (heldElsewhere(o.account, o.user, msg.grant_id, h.where)) return void (await giveUp(h, 'not_written'))
     h.blob = blob as Uint8Array
     h.hash = msg.hash
     nsSaveBorrow(
@@ -292,9 +302,10 @@ export function createNsTaker(d: NsTakerDeps) {
   }
 
   /** The person compared the codes and passed the passkey; only then is the take ready for MokuTab. */
-  function confirm(takeId: string): boolean {
+  function confirm(takeId: string, pub: string): boolean {
     const h = held.get(takeId)
-    if (!h?.pub || h.given) return false
+    // `pub` is the key whose code the person was shown: a key that came after it confirms nothing.
+    if (!h?.pub || !h.blob || h.given || b64u(h.pub) !== pub) return false
     h.confirmed = true
     return true
   }
@@ -358,7 +369,7 @@ export function createNsTaker(d: NsTakerDeps) {
    */
   function openTakes(grantId: string, listed: readonly unknown[]): string[] {
     return openBorrows(grantId).flatMap(b =>
-      b.takeIds.filter(t => !listed.includes(t) && !waitingOf(b).some(h => h.takeId === t)),
+      b.takeIds.filter(t => !listed.includes(t) && !waitingOf(grantId).some(h => h.takeId === t)),
     )
   }
 
@@ -374,6 +385,7 @@ export function createNsTaker(d: NsTakerDeps) {
     if (!b) return false
     if (msg.erased !== 'yes' && msg.gen !== b.gen && msg.gen !== b.gens?.[msg.take_id]) return false
     await dropWaiting(b, msg.take_id)
+    await dropLost(b)
     b = nsBorrowOf(readNsState(), b.account, b.user) ?? b
     const h = held.get(msg.take_id)
     if (h) drop(h)
@@ -393,28 +405,46 @@ export function createNsTaker(d: NsTakerDeps) {
     return true
   }
 
-  const waitingOf = (b: NsBorrow, keep?: string): Held[] =>
-    [...held.values()].filter(x => x.takeId !== keep && !x.given && b.takeIds.includes(x.takeId))
+  /** The takes of the grant under way, those whose `take_ok` has not come among them. */
+  const waitingOf = (grantId: string, keep?: string): Held[] =>
+    [...held.values()].filter(x => x.takeId !== keep && !x.given && x.grantId === grantId)
 
-  /** A retake not yet given never reaches the profile once the borrow is being ended: said first. */
+  /** A take not yet given never reaches the profile once the borrow is being ended: said first. */
   async function dropWaiting(b: NsBorrow, keep?: string): Promise<void> {
-    for (const h of waitingOf(b, keep)) await giveUp(h, 'not_written')
+    for (const h of waitingOf(b.grantId, keep)) await giveUp(h, 'not_written')
   }
 
-  /** When each borrow was last asked to be erased; Infinity while the job waits for its answer. */
+  /** Waiting on disk and not held in memory: a restart came between `take_ok` and the entry. */
+  async function dropLost(b: NsBorrow): Promise<void> {
+    for (const takeId of b.waiting ?? []) {
+      if (held.has(takeId) || !nsBorrowOf(readNsState(), b.account, b.user)?.takeIds.includes(takeId)) continue
+      nsDropBorrowTake(b.account, b.user, takeId, d.now())
+      await neverHad(b.from, b.grantId, takeId, b.gens?.[takeId] ?? b.gen)
+    }
+  }
+
+  /**
+   * When each borrow was last asked to be erased; Infinity while the job waits for its answer. By
+   * grant and profile too: a job a closed Chrome never takes does not stop a later borrow's.
+   */
   const asked = new Map<string, number>()
+  const askedKey = (b: NsBorrow): string => [b.account, b.user, b.grantId, b.machine, b.profile].join('\0')
 
   /** Asks MokuTab to erase what a borrow put in its profile, and reports what it found. One job at a time. */
   async function erase(b: NsBorrow, reason: NsReturnReason): Promise<void> {
-    const key = `${b.account}\0${b.user}`
+    // On disk first: a Return pressed with Chrome closed is still asked after a restart.
+    nsWantErase(b.account, b.user, reason)
+    const key = askedKey(b)
     if (asked.get(key) === Number.POSITIVE_INFINITY) return
     asked.set(key, Number.POSITIVE_INFINITY)
     // Awaited only when there is something to say: the erase job goes out at once otherwise.
-    if (waitingOf(b).length) await dropWaiting(b)
+    if (waitingOf(b.grantId).length) await dropWaiting(b)
     const r = await d.jobs.erase({ machine: b.machine, profile: b.profile }, b.account, b.grantId)
+    if (!r) return
     asked.set(key, d.now())
     const now = nsBorrowOf(readNsState(), b.account, b.user)
-    if (!now || now.clearedAt !== null) return
+    // An answer of an earlier borrow says nothing of the one there is now.
+    if (!now || now.clearedAt !== null || askedKey(now) !== key) return
     // With `yes`, the take in force is the last MokuTab knows of; its list must hold the one named.
     const takeId = r.takeIds.findLast(t => now.takeIds.includes(t)) ?? (now.takeIds.at(-1) as string)
     const msg = { grant_id: b.grantId, take_id: takeId, gen: now.gens?.[takeId] ?? now.gen, reason }
@@ -461,7 +491,8 @@ export function createNsTaker(d: NsTakerDeps) {
     const named = msg.take_id
     if (named && msg.gen !== undefined && !waiting.some(h => h.takeId === named) && !borrowed(named))
       await neverHad(from, msg.grant_id, named, msg.gen)
-    journal('revoke', msg.grant_id, from, { reason: msg.reason })
+    // A says a revoke again until it is answered for: written down when it closes the offer.
+    if (o.status === 'open') journal('revoke', msg.grant_id, from, { reason: msg.reason })
     const reason: NsReturnReason = msg.reason === 'expired' ? 'expired' : 'revoked'
     for (const b of openBorrows(msg.grant_id)) void erase(b, reason)
   }
@@ -474,24 +505,27 @@ export function createNsTaker(d: NsTakerDeps) {
   }
 
   /**
-   * The clock: what ran out, or was revoked, and is not shown gone is erased, again after a while if
-   * the answer was not `yes` (a revoke may find an import still under way).
+   * The clock: what a restart left unsaid is said, and what ran out, was revoked or was asked to be
+   * erased and is not shown gone is erased, again after a while if the answer was not `yes` (a revoke
+   * may find an import still under way).
    */
   function tick(): void {
     const s = readNsState()
+    // A take asked for and not held: a restart came before its `take_ok`, which will not be taken.
+    for (const o of Object.values(s.offers)) {
+      const takeId = o.awaiting
+      if (!takeId || held.has(takeId) || borrowed(takeId)) continue
+      nsChangeOffer(o.grantId, c => (c ? nsDoneWait(c, takeId) : null))
+      void neverHad(o.from, o.grantId, takeId, 1)
+    }
     for (const b of Object.values(s.borrows)) {
       if (b.clearedAt !== null) continue
-      // Waiting on disk and not held in memory: a restart came between `take_ok` and the entry.
-      for (const takeId of b.waiting ?? []) {
-        if (held.has(takeId) || !b.takeIds.includes(takeId)) continue
-        nsDropBorrowTake(b.account, b.user, takeId, d.now())
-        void neverHad(b.from, b.grantId, takeId, b.gens?.[takeId] ?? b.gen)
-      }
+      void dropLost(b)
       if (nsBorrowOf(readNsState(), b.account, b.user)?.clearedAt !== null) continue
       const over = d.now() >= b.endsAt
-      if (!over && s.offers[b.grantId]?.status !== 'closed') continue
-      if (d.now() - (asked.get(`${b.account}\0${b.user}`) ?? 0) >= NS_ERASE_AGAIN_MS)
-        void erase(b, over ? 'expired' : 'revoked')
+      const closed = s.offers[b.grantId]?.status === 'closed'
+      const why = b.erase ?? (over ? 'expired' : closed ? 'revoked' : null)
+      if (why && d.now() - (asked.get(askedKey(b)) ?? 0) >= NS_ERASE_AGAIN_MS) void erase(b, why)
     }
   }
 

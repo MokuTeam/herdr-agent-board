@@ -89,8 +89,9 @@ export function createNsJobs(d: NsJobsDeps) {
     /**
      * Erase the account's cookies in a profile (2.5). It waits, as a logout does, until the profile
      * answers. `yes` only with the take ids MokuTab's note lists: without them nothing is closed.
+     * Null when the board stops first: nothing was asked of anyone, so nothing is reported.
      */
-    erase(where: NsWhere, account: string, grantId: string): Promise<NsErased> {
+    erase(where: NsWhere, account: string, grantId: string): Promise<NsErased | null> {
       return new Promise(resolve => {
         const job: NsJob = {
           id: d.randomId(),
@@ -100,6 +101,7 @@ export function createNsJobs(d: NsJobsDeps) {
           deadline_ms: NS_LOGOUT_MS,
         }
         add(where, job, 0, body => {
+          if (!body) return resolve(null)
           // An answer about another grant's session says nothing of this one.
           if (typeof body?.grant_id === 'string' && body.grant_id !== grantId)
             return resolve({ erased: 'unknown', takeIds: [] })

@@ -12,6 +12,7 @@ import {
   nsIssueTake,
   nsLogRefusal,
   nsPrune,
+  nsRateLimited,
   nsRequestExitIn,
   nsReturnIn,
   nsRevokeIn,
@@ -19,15 +20,13 @@ import {
   nsVoidTake,
   readNsState,
 } from '../adapters/ns-share-store.ts'
-import { readNsTransfers, trimNsTransfers } from '../adapters/ns-transfers.ts'
+import { trimNsTransfers } from '../adapters/ns-transfers.ts'
 import type { NsBlobAbout } from '../core/ns-seal.ts'
 import { NS_TTL_S, sealNsBlob } from '../core/ns-seal.ts'
 import { type NsStore, nsAccount, nsUser } from '../core/ns-sessions.ts'
 import {
   NS_GRANT_DEFAULT_S,
   NS_GRANT_MAX_S,
-  NS_TAKES_PER_GRANT,
-  NS_TAKES_PER_HOUR,
   type NsLease,
   type NsMsg,
   type NsTakeMsg,
@@ -60,6 +59,8 @@ export interface NsOwnerDeps {
   /** Puts a sealed blob on the hub for one peer; its id, or null. */
   putBlob(to: NsPeer, blob: Uint8Array, hash: string, ttlS: number): Promise<string | null>
   settings?: () => NsShareSettings | null
+  /** Whether sharing takes new takes now; off, what is lent still ends as usual. */
+  open?: () => boolean
   now(): number
   randomId(): string
   log(line: string): void
@@ -158,13 +159,6 @@ export function createNsOwner(d: NsOwnerDeps) {
     await d.send(to, { t: 'take_no', grant_id: take.grant_id, take_id: take.take_id, code }, NS_TTL_S.take_no)
   }
 
-  /** Takes issued per recipient in the last hour, and per grant in all (2.3, #29). */
-  function rateLimited(grantId: string, from: string): boolean {
-    const takes = readNsTransfers().filter(l => l.event === 'take_ok')
-    const hour = takes.filter(l => l.taker?.peer === from && l.at > d.now() - 3_600_000).length
-    return hour >= NS_TAKES_PER_HOUR || takes.filter(l => l.grant_id === grantId).length >= NS_TAKES_PER_GRANT
-  }
-
   async function take(from: string, msg: NsTakeMsg): Promise<void> {
     const to = peerOf(from)
     // A peer that is not trusted any more gets no answer: there is no box to seal it to.
@@ -180,9 +174,11 @@ export function createNsOwner(d: NsOwnerDeps) {
       if (early.code !== 'replay') await refuse(to, msg, early.code)
       return
     }
+    if (d.open && !d.open()) return refuse(to, msg, 'policy')
     if (!sameBox(g, to)) return refuse(to, msg, 'untrusted')
     if (!nsShareAllowed(settings(), g.account, g.user)) return refuse(to, msg, 'policy')
-    if (rateLimited(g.id, from)) return refuse(to, msg, 'rate')
+    // Looked at again under the lock, where the take is issued.
+    if (nsRateLimited(g.id, from, d.now())) return refuse(to, msg, 'rate')
 
     // The entry of exactly this user: the store's "only one alive" fallback is never used here.
     const meta = d.store.list(g.account).find(m => m.user === g.user)
@@ -200,7 +196,9 @@ export function createNsOwner(d: NsOwnerDeps) {
     if (!taken.ok || taken.generation !== first.generation || taken.fp !== first.fp) return refuse(to, msg, 'none')
     const leftS = Math.floor((g.expiresAt - d.now()) / 1000)
     const sessionLeft = Math.floor((meta.abs_expiry - d.now()) / 1000)
-    const leaseS = nsLeaseSeconds(leftS, sessionLeft)
+    // A retake ends when the first take does: B is told what is left of that, not a new term.
+    const kept = early.retake && lease ? Math.floor((lease.endsAt - d.now()) / 1000) : Number.POSITIVE_INFINITY
+    const leaseS = Math.min(nsLeaseSeconds(leftS, sessionLeft), kept)
     if (leaseS < 60) return refuse(to, msg, 'expired')
 
     const parties = who(from)
@@ -280,23 +278,25 @@ export function createNsOwner(d: NsOwnerDeps) {
   }
 
   /**
+   * 'revoked' for a revoke that could sign nothing out, so the person is told; false for no such grant.
+   *
    * 'Revoke and sign out': the revoke, then A's MokuTab signs out and shows the old copy refused. The
    * hold goes only on a confirmed answer for the same `gen`; with no `fp` kept (a restart) or another
    * session, it stays. Whether that confirmation proves B's copy dead is live check 7.1 n 1.
    */
-  async function revokeAndSignOut(grantId: string): Promise<boolean> {
+  async function revokeAndSignOut(grantId: string): Promise<'signout' | 'revoked' | false> {
     if (!(await revoke(grantId))) return false
     const g = readNsState().grants[grantId] as NsGrantRecord
     const lease = Object.values(readNsState().leases).find(l => l.grantId === grantId)
-    if (!lease) return true
+    if (!lease || nsReleased(lease)) return 'signout'
     const meta = d.store.list(g.account).find(m => m.user === g.user)
     const fp = fps.get(lease.current)
-    if (!meta || !fp || meta.generation !== lease.gen || meta.fp !== fp) return true
+    if (!meta || !fp || meta.generation !== lease.gen || meta.fp !== fp) return 'revoked'
     nsRequestExitIn(g.account, g.user)
     void d.jobs.logout(meta.last_where, { account: g.account, user: g.user, fp, gen: lease.gen }).then(r => {
       nsExitResultIn(g.account, g.user, r.logout, lease.gen, who(lease.holder), d.now())
     })
-    return true
+    return 'signout'
   }
 
   /** The clock and the store: terms that ran out, sessions that died or changed, what is over. */
@@ -311,7 +311,9 @@ export function createNsOwner(d: NsOwnerDeps) {
       if (l.ended) continue
       const meta = d.store.list(l.account).find(m => m.user === l.user)
       // Only what the store says now: a board restart empties it, and that is no death (2.8).
-      if (!meta || (meta.state !== 'dead' && meta.generation === l.gen)) continue
+      // The store counts `gen` from 1 again after a restart: compared only for a take sent since then.
+      const changed = fps.has(l.current) && meta?.generation !== l.gen
+      if (!meta || (meta.state !== 'dead' && !changed)) continue
       const ended = nsEndLeaseIn(l.account, l.user, 'dead', who(l.holder), now)
       const to = peerOf(l.holder)
       if (ended && to)

@@ -215,3 +215,26 @@ describe('a retake that was not sent (review of #1380)', () => {
     expect(Object.values(readNsState().leases).map(l => nsReleased(l))).toEqual([true])
   })
 })
+
+describe('review of the stack', () => {
+  const limit = (n: number) => {
+    nsSaveGrant(nsNewGrant(G, '1234567', 'a@b.co', [B], NOW, 3600), who, NOW)
+    for (let i = 0; i < n; i++) nsIssueTake(G, B, `take-9000${i}`, 1, 600, who, NOW + i)
+  }
+
+  test('the take limit is held under the lock, and a refused id stays used', () => {
+    limit(5)
+    expect(nsIssueTake(G, B, 'take-90009', 1, 600, who, NOW + 9)).toEqual({ ok: false, code: 'rate' })
+    // An hour later the limit is over, and the refused id is still no take.
+    expect(nsIssueTake(G, B, 'take-90009', 1, 600, who, NOW + 3_700_000).ok).toBe(false)
+    expect(readNsState().grants[G]?.usedTakes).toContain('take-90009')
+  })
+
+  test('a return said again is written to the journal once', () => {
+    limit(0)
+    nsIssueTake(G, B, 'take-00001', 1, 600, who, NOW)
+    nsReturnIn(B, yes(), who, NOW + 1)
+    nsReturnIn(B, yes(), who, NOW + 2)
+    expect(readNsTransfers().filter(l => l.event === 'return')).toHaveLength(1)
+  })
+})
