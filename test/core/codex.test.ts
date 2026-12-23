@@ -1,12 +1,15 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import {
+  codexInputReady,
   codexOpenElsewhere,
+  codexRunOf,
   isCodexItem,
   isCodexSession,
   parseCodexConversation,
   parseCodexTail,
   resumedCodexSession,
+  sameCodexRun,
 } from '../../src/core/codex.ts'
 
 const row = (type: string, payload: Record<string, unknown>) =>
@@ -278,4 +281,37 @@ test('codexOpenElsewhere detects the Codex lock screen without false-matching Re
   expect(codexOpenElsewhere(partialLockOnly)).toBe(false)
   expect(codexOpenElsewhere(readyWithHistory)).toBe(false)
   expect(codexOpenElsewhere('› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts')).toBe(false)
+})
+
+test('codexInputReady: the update question is no input box, though its hint reads like the status line (#1342)', () => {
+  const asks = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+  expect(codexInputReady(asks)).toBe(false)
+  expect(codexInputReady(asks.replace('› 1.', '  1.').replace('  2. Skip\n', '› 2. Skip\n'))).toBe(false)
+  expect(codexInputReady('› Ask Codex to do anything\n\n  GPT-6.1-Sol low · /work/Acme · Helper')).toBe(true)
+})
+
+test('which Codex runs in a pane: its processes and terminal, however it was started (#1342)', () => {
+  const run = (...args: string[][]) =>
+    codexRunOf(
+      'term_1',
+      args.map((a, i) => ({ pid: 11 + i, args: a })),
+    )
+  expect(run(['codex', '-c', 'check_for_update_on_startup=false'])).toBe('11@term_1')
+  expect(run(['node', '/usr/lib/node_modules/@openai/codex/bin/codex.js'], ['/opt/codex/codex'])).toBe('11,12@term_1')
+  expect(run(['C:\\Windows\\System32\\cmd.exe', '/d', '/c', 'codex', '--yolo'])).toBe('11@term_1')
+  // A herdr that gives a command line, not its arguments.
+  expect(run(['"C:\\Program Files\\Codex\\codex.exe" --yolo'])).toBe('11@term_1')
+  expect(run(['bash'], ['codex'])).toBe('12@term_1')
+  expect(run(['bash'])).toBeUndefined()
+  expect(run()).toBeUndefined()
+  expect(codexRunOf(undefined, [{ pid: 11, args: ['codex'] }])).toBeUndefined()
+
+  expect(sameCodexRun('11,12@term_1', '12,11@term_1')).toBe(true)
+  expect(sameCodexRun('11,12@term_1', '12@term_1')).toBe(true)
+  // Started again in the same shell; the same number in another terminal; nothing to go by.
+  expect(sameCodexRun('11,12@term_1', '21,22@term_1')).toBe(false)
+  expect(sameCodexRun('11@term_1', '11@term_2')).toBe(false)
+  expect(sameCodexRun('1@term_1', '11@term_1')).toBe(false)
+  expect(sameCodexRun('', '')).toBe(false)
+  expect(sameCodexRun('@term_1', '@term_1')).toBe(false)
 })

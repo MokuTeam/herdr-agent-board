@@ -9,6 +9,9 @@ const OPTION = /^\d+\.\s/
 const HOW_TO_ANSWER =
   /\b(?:enter to (?:confirm|select|continue|submit)|esc(?:ape)? to (?:cancel|close|start without it))\b/i
 const CODEX_CHOICE = /^\s*›\s*\S/
+// What stands under a picker of Codex 0.178 and later, with no "to" in it: "enter continue · esc skip" (the
+// update question, the folder trust), "enter/esc confirm · ⌃c quit" (a model that goes away).
+const PICKER_KEYS = /\benter(?:\/esc)? (?:continue|confirm)\b/i
 const COMPOSER_FOOTER = /\b(?:esc(?:ape)? to interrupt|\? for shortcuts|context left)\b/i
 
 /**
@@ -53,7 +56,25 @@ export function codexKeyedDialog(ansiScreen: unknown): boolean {
   // A short pane cuts the hint off (#1370): the screen ends with an option then, a draft with the status line.
   if (OPTION.test(marked) && OPTION.test((lines.at(-1) ?? '').replace(/^›\s*/, ''))) return true
   // Joined: a narrow pane wraps the hint.
-  return ANSWER_KEYS.test(lines.slice(Math.max(choice + 1, lines.length - 3)).join(' '))
+  const how = lines.slice(Math.max(choice + 1, lines.length - 3)).join(' ')
+  return ANSWER_KEYS.test(how) || PICKER_KEYS.test(how)
+}
+
+/** Codex's question whether to update (#1342), as a card names it. */
+export const CODEX_UPDATE_DIALOG = 'Codex update question (Esc skips it)'
+
+/**
+ * Whether a Codex pane stops at that question: "Update available · 0.178.0 → 0.179.0" over "Update now",
+ * "Skip" and "Skip until next version" (codex-rs/tui/src/update_prompt.rs), one of them highlighted. Enter
+ * takes "Update now" unless the user moved the mark, so nothing may be typed there.
+ */
+export function codexUpdateDialog(screen: unknown): boolean {
+  const lines = stripAnsi(String(screen ?? '')).split(/\r?\n/)
+  const choice = lines.findLastIndex(l => CODEX_CHOICE.test(l))
+  return (
+    /^\s*›\s*\d\.\s+(?:Update now\b|Skip\b)/.test(lines[choice] ?? '') &&
+    lines.slice(0, choice).some(l => /^\s*Update available\b/.test(l))
+  )
 }
 
 /** Whether a Codex pane is past its startup dialogs: it shows the composer, empty or with a draft. */
@@ -104,6 +125,7 @@ export function startupDialogTitle(
     if (/Resuming the full session uses a lot/i.test(plain)) return 'Claude resume session dialog'
     return 'Claude startup dialog'
   }
+  if (codexUpdateDialog(ansiScreen)) return CODEX_UPDATE_DIALOG
   if (/retires on|Switch to |Select a model|Choose a model/i.test(plain)) return 'Codex model selection dialog'
   if (/trust this (?:folder|directory|workspace)|Yes, proceed/i.test(plain)) return 'Codex folder trust dialog'
   return 'Codex startup dialog'

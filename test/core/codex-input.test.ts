@@ -1,6 +1,14 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { codexChoiceDialog, codexComposerUp, codexDraft, codexKeyedDialog } from '../../src/core/dialogs/codex-input.ts'
+import {
+  CODEX_UPDATE_DIALOG,
+  codexChoiceDialog,
+  codexComposerUp,
+  codexDraft,
+  codexKeyedDialog,
+  codexUpdateDialog,
+  startupDialogTitle,
+} from '../../src/core/dialogs/codex-input.ts'
 
 // Codex 0.169's composer in an `herdr agent read --ansi` capture: a bold "›", the placeholder dim.
 const footer = '\x1b[22m \x1b[2mGPT-6.1-Sol default · ~/work\x1b[0m\n \x1b[2m? for shortcuts\x1b[0m'
@@ -77,5 +85,46 @@ test('codexKeyedDialog: a dialog says which key answers it, a draft that reads l
   for (const blank of ['', null, '$ codex resume 01a15a8a-bd97-7701-a7f7-401e4bec3149\n']) {
     expect(codexKeyedDialog(blank)).toBe(false)
     expect(codexComposerUp(blank)).toBe(false)
+  }
+})
+
+// The pickers as Codex 0.178 draws them (its own snapshots in codex-rs/tui/src/snapshots): no "to" in the hint.
+const UPDATE = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+const UPDATE_NARROW =
+  '  Update available · 0.0.0\n  → 9.9.9\n  Release notes:\n  https://github.com/opena\n  i/codex/releases/latest\n↑\n› 3. Skip until next version\n\n  enter continue · esc\n  skip\n'
+
+test('the update question is a dialog with a name of its own, whichever answer is highlighted (#1342)', () => {
+  for (const shown of [
+    UPDATE,
+    UPDATE.replaceAll('\n', '\r\n'),
+    UPDATE.replace('› 1.', '  1.').replace('  2. Skip\n', '\x1b[36m› 2. Skip\x1b[0m\n'),
+    UPDATE_NARROW,
+  ]) {
+    expect(codexUpdateDialog(shown)).toBe(true)
+    expect(codexKeyedDialog(shown)).toBe(true)
+    expect(codexComposerUp(shown)).toBe(false)
+    expect(codexDraft(shown)).toBeNull()
+    expect(startupDialogTitle(shown, 'codex')).toBe(CODEX_UPDATE_DIALOG)
+  }
+})
+
+test('the other pickers with that hint are dialogs, and not the update question (#1342)', () => {
+  for (const shown of [
+    '› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit',
+    '› 1. Try new model\n  2. Use existing model\n\n  enter/esc confirm · ⌃c quit',
+    '› 1. Use session directory (/work/Acme)\n  2. Use current directory (/work)\n\n  enter continue · esc use session · ⌃c quit',
+  ]) {
+    expect(codexKeyedDialog(shown)).toBe(true)
+    expect(codexUpdateDialog(shown)).toBe(false)
+  }
+  // Codex's notice of a new version stays in the conversation once the question is skipped.
+  const after =
+    '  Update available · 0.178.0 → 0.179.0\n\n› 1. Update now the docs\n\n  GPT-6.1-Sol low · /work/Acme · Helper'
+  for (const composer of [
+    after.replace('1. Update now the docs', 'Skip the tests'),
+    after.replace('  Update', '• Update'),
+  ]) {
+    expect(codexUpdateDialog(composer)).toBe(false)
+    expect(codexKeyedDialog(composer)).toBe(false)
   }
 })

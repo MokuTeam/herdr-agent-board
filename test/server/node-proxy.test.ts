@@ -326,6 +326,15 @@ describe('a node card through the master', () => {
     expect(prompts(node.box).some(c => c[3]?.includes('from the master'))).toBe(false)
     expect(prompts(master.box)).toEqual([])
     await post(at('/api/schedule'), { id: 'd1d2d3', op: 'cancel' })
+    // One queued for one Codex tells the node which: the node's fake herdr knows none, so nothing is typed (#1342).
+    const bound = entry(master.box, { id: 'd1d2d4', key: K, text: 'for one', codexRun: '7@t', next: Date.now() - 1000 })
+    await until(
+      () => node.proxy.received.some(r => r.request.endsWith('/message') && JSON.parse(r.body).codexRun === '7@t'),
+      10_000,
+    )
+    await until(() => !['', 'delivery-unknown'].includes(JSON.parse(readFileSync(bound, 'utf8')).why ?? ''), 10_000)
+    expect(prompts(node.box).some(c => c[3]?.includes('for one'))).toBe(false)
+    await post(at('/api/schedule'), { id: 'd1d2d4', op: 'cancel' })
 
     // The tunnel: its refusals first, the node never asked; what it lets through reaches the node.
     const caddy = viaCaddy(`http://127.0.0.1:${tunnelPort}`, `${LOGIN_COOKIE}=${LOGIN}`)
