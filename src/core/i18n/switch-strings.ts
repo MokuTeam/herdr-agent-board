@@ -120,6 +120,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Refused: this board is a node of {master}, so its sessions are moved from there (board switch on that board, or its page)',
     'switch.err.webDown': 'the web board does not answer, and board switch goes through it (board doctor)',
     'switch.ok': 'ok · moved “{name}” to {target} in pane {pane} ({session})',
+    'switch.startsOn': 'Model: {model}',
     'switch.left': 'Not carried over as it was: {list}',
     'switch.undone': 'Also: {list}',
     'switch.undone.tabLeft': 'pane {pane}, opened for the move, was left open: it shows no shell prompt',
@@ -160,6 +161,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.profileAuto': 'Its last one in Claude Code, else the default',
     'switch.model': 'Model',
     'switch.modelDefault': 'the default of {target}',
+    'switch.modelBack': 'as before in {target}',
     'switch.trust': 'Trust the folder',
     'switch.trustNote': 'Answers Yes if {target} asks whether to trust the session’s own folder or its repository',
     'switch.travel':
@@ -308,6 +310,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Отказ: эта доска узел {master}, и её сессии переносятся оттуда (board switch на той доске или её страница)',
     'switch.err.webDown': 'веб-доска не отвечает, а board switch идёт через неё (board doctor)',
     'switch.ok': 'ok · «{name}» перенесена в {target} в панели {pane} ({session})',
+    'switch.startsOn': 'Модель: {model}',
     'switch.left': 'Перенесено не как было: {list}',
     'switch.undone': 'Ещё: {list}',
     'switch.undone.tabLeft': 'панель {pane}, открытая для переноса, оставлена: в ней нет приглашения оболочки',
@@ -348,6 +351,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.profileAuto': 'Последний в Claude Code, иначе по умолчанию',
     'switch.model': 'Модель',
     'switch.modelDefault': 'как по умолчанию в {target}',
+    'switch.modelBack': 'как раньше в {target}',
     'switch.trust': 'Доверять папке',
     'switch.trustNote': 'Ответит «да», если {target} спросит, доверять ли собственной папке сессии или её репозиторию',
     'switch.travel':

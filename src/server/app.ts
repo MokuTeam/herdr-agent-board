@@ -1983,6 +1983,7 @@ export async function startServer({
       },
       changed: refresh,
       ended: switchEnds.note,
+      asked: switchEnds.drop,
     }),
     // Updated once `nodes` starts so MokuPilot link calls can recognize registered node viewers.
     ...sessionRoutes({

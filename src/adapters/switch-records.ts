@@ -41,7 +41,13 @@ export interface MoveRecord {
   log: string
   source: MoveSide
   /** The target's session id is chosen before anything is written, so a write cut short can be found. */
-  target: MoveSide & { model?: string; ids?: StepIds }
+  target: MoveSide & {
+    /** What its line names: the model asked for, or the one a session goes back to in Claude Code (#1178). */
+    model?: string
+    /** What its card keeps as asked for (modelWant): `model` as asked, or what the card's last Claude Code session was started with. */
+    want?: string
+    ids?: StepIds
+  }
   /** When the target's line was about to be typed (phase starting). */
   typedAt?: number
   /** How far the log has read the source, once it stopped. */

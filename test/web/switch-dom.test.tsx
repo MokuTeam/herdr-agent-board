@@ -327,6 +327,34 @@ test('to Claude Code from an agy card: the profile picked goes as claude:<id>, t
   expect(asked[1]).toEqual(['/api/session/a1/switch', { to: 'claude', trust: true }])
 })
 
+test('a card of another device (#1171): no profile of this computer’s to pick, its own service picks; a card that was in Claude Code before goes back to its model there', async () => {
+  const key = '@server-1:a1'
+  const chain = [
+    { provider: 'claude', session: 's0', to: 5 },
+    { provider: 'agy', session: 'a1', from: 5 },
+  ]
+  const agy = { name: NAME, agent: 'agy', pane: 'w1:p2', cwd: '/w' }
+  const s = await mount(
+    [item({ ...agy, key, session: 'a1', device: 'server-1', chain }), item({ ...agy, key: 'a2', session: 'a2' })],
+    { profiles: PROFILES },
+  )
+  answers = [reply(200, { ok: true, text: 'Moved' })]
+  await s.show(key)
+  expect([s.field('profile'), document.activeElement === s.field('model')]).toEqual([null, true])
+  expect(s.field('model')?.getAttribute('placeholder')).toBe(t('switch.modelBack', { target: 'Claude Code' }))
+  await s.press('Switch to Claude Code')
+  expect(asked).toEqual([[`/api/session/${encodeURIComponent(key)}/switch`, { to: 'claude', trust: true }]])
+  await s.pressEscape()
+  // This computer's card: its profiles as before, and never in Claude Code, the default's.
+  await s.show('a2')
+  expect([...(s.field('profile')?.querySelectorAll('option') ?? [])].map(o => o.getAttribute('value'))).toEqual([
+    '',
+    'default',
+    'work',
+  ])
+  expect(s.field('model')?.getAttribute('placeholder')).toBe(t('switch.modelDefault', { target: 'Claude Code' }))
+})
+
 test('Give up by the card’s key: the card counts as given up until the board drops its move; refused, it does not', async () => {
   const kept = item({
     key: 'k1',

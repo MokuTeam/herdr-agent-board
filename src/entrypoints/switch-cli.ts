@@ -19,6 +19,7 @@ import { findMoveRecords, moveRecordUnreadable, readMoveRecord } from '../adapte
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { t } from '../core/lang.ts'
 import { agyCommand, CLAUDE_AGENT } from '../core/launch/agents.ts'
+import { claudeCommand } from '../core/launch/spawn-args.ts'
 import { nodeConfig, nodeErrorLine, parseNodeKey } from '../core/nodes.ts'
 import { parseSwitchArgs, type SwitchTarget } from '../core/session-switch.ts'
 import type { Config, Item } from '../core/types.ts'
@@ -246,6 +247,7 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
     readCard,
     claudeHome: dir => createClaudeHome(dir),
     profiles: () => c.deps.profiles().list,
+    claudeProgram: () => claudeCommand(c.cfg.launch?.claude, c.cfg.launch?.args),
     ready: async () => {
       const r = await readyToSleep(c.deps, item)
       return r.ok ? { ok: true } : { ok: false, why: r.why }

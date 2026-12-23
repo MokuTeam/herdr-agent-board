@@ -1403,6 +1403,15 @@ dialog for the session's own folder, and leaves one for another folder to you), 
 not travel as it was (an image Claude does not take, an agy step that had not settled) is listed in
 the outcome by kind and count.
 
+The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
+comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
+full name its start asked for, else the model family of its last Claude Code turn, as the profile sets
+it (`opus[1m]` stays) or, when the profile starts another family, by its alias (`haiku`), which
+names the current model of that family. A session with no such turn starts on the profile's default,
+and one that moves to agy on agy's default. A `[1m]` that is not the profile's own setting is not
+carried, and neither is the effort. The card keeps what was asked for (`modelWant`), and shows it, or
+no model, until the target's first turn: the turns before it are the source's.
+
 It refuses, with nothing changed, when the session is mid-turn, in a dialog, has text in its input
 box or helpers running, is in another agent than Claude Code or agy, has a turn-resume, restart or
 sleep waiting in the schedule, when the separate herdr-wake plugin runs (turn it off, or use
@@ -1518,7 +1527,8 @@ session works, waits in a dialog or has helpers running, or while an entry of th
 it (a restart, a sleep, a turn's resume). A sleeping card is offered the move, as it moves without
 being woken (its window says so, and where the target starts); what only the move can find out
 (wake off, the sleeper woken meanwhile, its folder gone) is its refusal when asked. Its window takes the profile (a
-move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
+move to Claude Code with two profiles or more shown; none picked, the service picks; a node's card
+offers none, as the page's list is this computer's, and the node picks), the model, a
 box that trusts the session's folder (on), and says what will not travel. A refusal shows as the
 move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
 start of the conversation. The outcome shows line by line. The move goes on when the window closes
@@ -1528,7 +1538,9 @@ master says so too) is said so, with no second try: the move may still run. The 
 move's phase while it runs and, for ten minutes after, how a move that began ended (the payload's
 `switchEnd`, kept in the web board's memory, which a node passes on to its master, never later than
 the master's clock): a failed move's lines say what failed and that the source was started again; a
-refusal that changed nothing leaves the card as it was. While a move holds the card, its menu, its
+refusal that changed nothing leaves the card as it was. The board that serves the page counts the ten
+minutes, not the browser, and a new move of the card asked on the page drops how the last one ended,
+also when it is refused. While a move holds the card, its menu, its
 Stop, Sleep and Write and the sheet's Wake, Sleep, Restart, Archive and send box (its Enter too)
 gray what types into the pane, ends or moves the session (the service's own list, `MOVING_REFUSED`
 in `src/core/switch-block.ts`), with the service's words said once under the menu. A kept move

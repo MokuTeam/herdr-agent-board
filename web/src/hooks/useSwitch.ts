@@ -28,9 +28,12 @@ export interface SwitchView {
   asleep?: boolean
   /**
    * The Claude profiles a move to Claude Code can start in, when two or more are shown; none: the
-   * service picks (the profile of the card's last Claude Code session, else the default).
+   * service picks (the profile of the card's last Claude Code session, else the default). None for
+   * another device's card (#1171): the move runs there, and the payload's profiles are this computer's.
    */
   profiles: { id: string; title: string }[]
+  /** The session ran in Claude Code before: with no model named it goes back to the one it had there (#1178). */
+  back?: boolean
 }
 
 export interface SwitchFields {
@@ -122,7 +125,7 @@ export function useSwitch(): Switcher {
       const to = item ? switchTargetOf(item) : null
       if (!item || !to) return
       anchor.current = from
-      const shown = to === 'claude' ? shownProfiles(now.data?.profiles ?? []) : []
+      const shown = to === 'claude' && !item.device ? shownProfiles(now.data?.profiles ?? []) : []
       setView({
         id: (now.view?.id ?? 0) + 1,
         key,
@@ -130,6 +133,7 @@ export function useSwitch(): Switcher {
         to,
         asleep: !!item.sleeping,
         profiles: shown.length >= 2 ? shown.map(({ id, title }) => ({ id, title })) : [],
+        back: to === 'claude' && !!item.chain?.some(l => l.provider === 'claude'),
       })
       setOutcome(null)
       setOpen(true)

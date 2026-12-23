@@ -3,7 +3,7 @@
 // the model asked for. Only a plain model can be typed. Claude's inferred model (#1353) goes
 // straight into argv, so the shell never interprets the brackets in opus[1m].
 import { describe, expect, test } from 'bun:test'
-import { parseResume, plainModel, resumePlan } from '../../src/core/resume.ts'
+import { modelBack, parseResume, plainModel, resumePlan } from '../../src/core/resume.ts'
 import {
   agyFallbackArgv,
   agyResumeArgv,
@@ -96,6 +96,44 @@ describe('the model Claude resumes on (#1353)', () => {
       expect(plan(unknown, 'opus', 'sonnet').argv).toEqual(['claude', '--resume', SID])
     }
     expect(plan(null, 'opus', 'other/claude-opus-5-5').argv).toEqual(['claude', '--resume', SID])
+  })
+})
+
+describe('the model a move back to Claude Code starts on (#1178)', () => {
+  const back = (ran: string | undefined, profileModel?: unknown, want?: string, args: string[] = []) =>
+    modelBack({ program: ['claude', ...args], profileModel, want, ran })
+
+  test('as a wake would: the profile’s setting for its own family, else the alias of the family that ran', () => {
+    expect(back('claude-opus-5-5', 'opus[1m]')).toEqual({ setting: 'opus[1m]' })
+    expect(back('claude-haiku-5-5', 'opus[1m]')).toEqual({ model: 'haiku' })
+    expect(back('claude-haiku-5-5')).toEqual({ model: 'haiku' })
+    expect(back('claude-sonnet-5-5', 'opusplan')).toEqual({ setting: 'opusplan' })
+    expect(back('claude-haiku-5-5', 'opus', undefined, ['--model', 'haiku'])).toEqual({ setting: 'haiku' })
+    expect(back('us.anthropic.claude-haiku-5-5-v1:0', 'opus')).toEqual({ model: 'haiku' })
+  })
+
+  test('nothing known of it: the profile’s default, named when it is a model name', () => {
+    for (const ran of [undefined, '', 'unknown', 'gpt-5', 'gemini-4-neon-high']) {
+      expect(back(ran, 'opus')).toEqual({ setting: 'opus' })
+      expect(back(ran, 'opus;rm -rf /')).toEqual({})
+      expect(back(ran)).toEqual({})
+    }
+  })
+
+  test('a full name its start asked for wins; what a line cannot carry goes as its family; an alias is no pin', () => {
+    expect(back('claude-haiku-5-5', 'opus', 'claude-opus-5-5')).toEqual({ model: 'claude-opus-5-5' })
+    expect(back('claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5')).toEqual({ setting: 'claude-opus-5-5' })
+    expect(back('claude-opus-5-5', 'sonnet', 'claude-opus-5-5[1m]')).toEqual({ model: 'opus' })
+    expect(back('claude-opus-5-5', 'opus[1m]', 'claude-opus-5-5[1m]')).toEqual({ setting: 'opus[1m]' })
+    expect(back('claude-opus-5-5', 'opus', 'haiku')).toEqual({ setting: 'opus' })
+  })
+
+  test('a model it names always goes on the line', () => {
+    for (const ran of ['claude-opus-5-5', 'claude-haiku-5-5', 'Sonnet 5 (1M context)'])
+      for (const want of [undefined, 'claude-opus-5-5[1m]', 'us.anthropic.claude-haiku-5-5-v1:0']) {
+        const { model } = back(ran, 'fable', want)
+        expect(model && wakeLine(SID, 'work', model)).toBe(`board resume ${SID} --profile work --model ${model}`)
+      }
   })
 })
 
