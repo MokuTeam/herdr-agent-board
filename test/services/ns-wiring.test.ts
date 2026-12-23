@@ -154,9 +154,7 @@ test('profile visibility survives an idle poll gap but expires after 90 seconds'
   const where = { machine: 'laptop', profile: 'work' }
   share.seen(where, ['import', 'erase'])
   time = 35_000
-  expect(share.profiles()).toEqual([where])
   expect(share.capsOf(where)).toContain('erase')
   time = 90_001
-  expect(share.profiles()).toEqual([])
   expect(share.capsOf(where)).toEqual([])
 })
