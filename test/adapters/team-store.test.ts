@@ -182,10 +182,12 @@ test('the log is rotated at 1 MiB, keeping one previous file (#231)', () => {
   writeFileSync(file, `${'y'.repeat(AUDIT_MAX_BYTES)}\n`)
   audit('again', A)
   expect(readFileSync(`${file}.1`, 'utf8').startsWith('y')).toBe(true)
-  expect(readdirSync(stateDir()).filter(f => f.startsWith('team-audit'))).toEqual([
-    'team-audit.jsonl',
-    'team-audit.jsonl.1',
-  ])
+  // Sorted: a folder is not listed in name order on every file system.
+  expect(
+    readdirSync(stateDir())
+      .filter(f => f.startsWith('team-audit'))
+      .sort(),
+  ).toEqual(['team-audit.jsonl', 'team-audit.jsonl.1'])
   for (let i = 0; i < 20; i++) audit('small', A)
   expect(existsSync(`${file}.2`)).toBe(false)
   expect(statSync(file).size).toBeLessThan(AUDIT_MAX_BYTES)

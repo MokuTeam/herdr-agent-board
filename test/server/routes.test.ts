@@ -116,6 +116,7 @@ describe('routes', () => {
       'styles/questions.css',
       'styles/secrets.css',
       'styles/terminal.css',
+      'styles/browser.css',
       'styles/card-window.css',
       'styles/helpers.css',
       'styles/profiles.css',
@@ -155,6 +156,7 @@ describe('routes', () => {
       'styles/rail.css',
       'styles/toolbar.css',
       'styles/settings-panel.css',
+      'styles/snow.css',
       'styles/look-terminal.css',
       'app.js',
     ])
