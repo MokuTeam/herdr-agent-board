@@ -532,6 +532,8 @@ interface Options {
    */
   ns?: {
     enabled(): boolean
+    /** New offers accepted. Transport may stay live to finish existing loans. */
+    accepting?(): boolean
     onMessage(from: string, msg: NsMsg): void
     onOnline(from: string): void
   }
@@ -2106,9 +2108,12 @@ export function createTeam({
     }
   }
 
-  /** What a change of reconnects for: the hub, the name, and (#394) whether the hello says `work`. */
-  const signatureOf = (c: TeamConfig | null): string =>
-    c ? `${c.hub}\n${c.name ?? ''}${workOn() ? '\nwork' : ''}${ns?.enabled() ? '\nns' : ''}` : ''
+  /** Reconnect on opt-in even while a loan kept ns in hello: peers resend their offers. */
+  const signatureOf = (c: TeamConfig | null): string => {
+    if (!c) return ''
+    const sharing = ns?.enabled() ? (ns.accepting?.() ? '\nns-open' : '\nns') : ''
+    return `${c.hub}\n${c.name ?? ''}${workOn() ? '\nwork' : ''}${sharing}`
+  }
 
   function begin(): void {
     const c = config()

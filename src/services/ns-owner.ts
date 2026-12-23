@@ -119,7 +119,7 @@ export function createNsOwner(d: NsOwnerDeps) {
   /** The grant message of a grant still open, with the rest of its life (2.1: the envelope lives 1 h). */
   async function sendGrant(g: Omit<NsGrantRecord, 'usedTakes'>, to: NsPeer): Promise<boolean> {
     const left = Math.floor((g.expiresAt - d.now()) / 1000)
-    if (left < 60 || nsGrantAt(g, d.now()) !== 'open' || !sameBox(g, to)) return false
+    if ((d.open && !d.open()) || left < 60 || nsGrantAt(g, d.now()) !== 'open' || !sameBox(g, to)) return false
     return d.send(
       to,
       { t: 'grant', grant_id: g.id, account: g.account, user: g.user, ttl_s: left, mode: 'shared_account' },

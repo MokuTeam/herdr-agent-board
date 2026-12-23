@@ -137,7 +137,7 @@ export function createNsShare(d: NsShareDeps) {
     /** A message of a trusted peer: each side takes what is its own. */
     onMessage(from: string, msg: NsMsg): void {
       // A grant is new business; the rest ends what there is.
-      if (!usable() || (msg.t === 'grant' && !on())) return
+      if (!usable() || (!on() && (msg.t === 'grant' || !existsSync(nsShareFile())))) return
       void owner.onMessage(from, msg).catch(failed)
       void taker.onMessage(from, msg).catch(failed)
     },
