@@ -5,11 +5,14 @@
 // is an error, not an empty state: an empty state would free an account that a hold keeps.
 import { existsSync, mkdirSync } from 'node:fs'
 import {
+  NS_TAKES_PER_GRANT,
+  NS_TAKES_PER_HOUR,
   type NsEndWhy,
   type NsGrant,
   type NsLease,
   type NsOffer,
   type NsReturnMsg,
+  type NsTakeNoCode,
   type NsTakeRefusal,
   nsApplyReturn,
   nsCheckTake,
@@ -23,7 +26,7 @@ import {
   nsRevokeGrant,
 } from '../core/ns-share.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
-import { appendNsTransfers, type NsParty, type NsTransfer } from './ns-transfers.ts'
+import { appendNsTransfers, type NsParty, type NsTransfer, readNsTransfers } from './ns-transfers.ts'
 import { nsShareFile, stateDir } from './paths.ts'
 
 /** A grant, and every take id seen under it: a replay is refused after the lease it was for is gone. */
@@ -194,6 +197,19 @@ export function nsSaveGrant(grant: NsGrant, who: NsWho, at: number): void {
   })
 }
 
+/** `s` with `takeId` remembered under its grant. */
+const used = (s: NsState, g: NsGrantRecord, takeId: string): NsState => ({
+  ...s,
+  grants: { ...s.grants, [g.id]: { ...g, usedTakes: [...g.usedTakes, takeId] } },
+})
+
+/** Takes issued per recipient in the last hour, and per grant in all (2.3, #29). */
+export function nsRateLimited(grantId: string, from: string, now: number): boolean {
+  const takes = readNsTransfers().filter(l => l.event === 'take_ok')
+  const hour = takes.filter(l => l.taker?.peer === from && l.at > now - 3_600_000).length
+  return hour >= NS_TAKES_PER_HOUR || takes.filter(l => l.grant_id === grantId).length >= NS_TAKES_PER_GRANT
+}
+
 export type NsIssued = { ok: true; lease: NsLease } | { ok: false; code: NsTakeRefusal | 'none' }
 
 /**
@@ -219,11 +235,15 @@ export function nsIssueTake(
       ? ({ ok: false, code: 'replay' } as const)
       : nsCheckTake(g, lease, from, takeId, now)
     const subject = { grant_id: g.id, account: g.account, user: g.user }
-    if (!check.ok) {
-      if (check.code !== 'replay')
-        appendNsTransfers([line('take_no', now, who, subject, { take_id: takeId, code: check.code })])
-      return { out: { ok: false, code: check.code } }
+    // A refused id is used up too: the same envelope delivered again, when the reason is gone, issues
+    // no lease that nobody waits for.
+    const refused = (code: NsTakeNoCode) => {
+      appendNsTransfers([line('take_no', now, who, subject, { take_id: takeId, code })])
+      return { state: used(s, g, takeId), out: { ok: false as const, code } }
     }
+    if (!check.ok) return check.code === 'replay' ? { out: { ok: false, code: check.code } } : refused(check.code)
+    // Counted here, under the lock: takes sent at once do not all pass.
+    if (nsRateLimited(grantId, from, now)) return refused('rate')
     const next = nsIssue(g, lease, from, takeId, gen, leaseS, now)
     appendNsTransfers([
       line('take_ok', now, who, subject, {
@@ -252,6 +272,8 @@ export function nsReturnIn(from: string, msg: NsReturnMsg, who: NsWho, now: numb
     const [key, lease] = found
     const r = nsApplyReturn(lease, from, msg, now)
     if (!r.ok) return { out: { ok: false, why: r.why } }
+    // Said again (B repeats until it is pruned): nothing changes, and it is not written down again.
+    if (JSON.stringify(r.lease) === JSON.stringify(lease)) return { out: { ok: true } }
     appendNsTransfers([
       line('return', now, who, about(lease), { take_id: msg.take_id, erased: msg.erased, reason: msg.reason }),
       ...holdLines(lease, r.lease, now, who),
@@ -385,13 +407,16 @@ export function nsPrune(now: number): void {
   })
 }
 
-/** A take_no that never reached the check under the lock: its line in the journal. */
+/** A take_no that never reached the check under the lock: its line in the journal, and the id used up. */
 export function nsLogRefusal(grantId: string, takeId: string, code: string, who: NsWho, now: number): void {
-  const g = own(readNsState().grants, grantId)
-  if (!g) return
-  appendNsTransfers([
-    line('take_no', now, who, { grant_id: g.id, account: g.account, user: g.user }, { take_id: takeId, code }),
-  ])
+  change(s => {
+    const g = own(s.grants, grantId)
+    if (!g) return { out: undefined }
+    appendNsTransfers([
+      line('take_no', now, who, { grant_id: g.id, account: g.account, user: g.user }, { take_id: takeId, code }),
+    ])
+    return g.usedTakes.includes(takeId) ? { out: undefined } : { state: used(s, g, takeId), out: undefined }
+  })
 }
 
 /**
