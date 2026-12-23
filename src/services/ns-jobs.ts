@@ -3,10 +3,15 @@
 // A profile polls its jobs every 5 s and posts each result once. In memory only: a restart loses the
 // jobs, and a lost job counts as no answer. MokuTab takes `deadline_ms` as the time from receipt.
 import { isNsFp, type NsWhere, nsAccount, nsUser } from '../core/ns-sessions.ts'
+import { isNsId } from '../core/ns-share.ts'
 
 export interface NsWhoami {
   user: string
   fp: string
+}
+export interface NsErased {
+  erased: 'yes' | 'no' | 'unknown' | 'not_written'
+  takeIds: string[]
 }
 export interface NsLogout {
   logout: 'confirmed' | 'failed' | 'unknown'
@@ -14,6 +19,7 @@ export interface NsLogout {
 
 export type NsJob =
   | { id: string; type: 'whoami'; account: string; deadline_ms: number }
+  | { id: string; type: 'erase'; account: string; grant_id: string; deadline_ms: number }
   | { id: string; type: 'logout'; account: string; user: string; fp: string; gen: number; deadline_ms: number }
 
 /** How long MokuTab has for a `whoami` before the take is refused. */
@@ -21,7 +27,7 @@ export const NS_WHOAMI_MS = 10_000
 /** A sign-out waits for a closed Chrome: the job is offered until answered, this is what MokuTab is told. */
 export const NS_LOGOUT_MS = 60_000
 /** The words of `X-NS-Store-Caps` a job needs. */
-const CAP: Record<NsJob['type'], string> = { whoami: 'whoami', logout: 'logout-confirm' }
+const CAP: Record<NsJob['type'], string> = { whoami: 'whoami', logout: 'logout-confirm', erase: 'erase' }
 
 export interface NsJobsDeps {
   now(): number
@@ -76,6 +82,34 @@ export function createNsJobs(d: NsJobsDeps) {
         add(where, job, 0, body => {
           const r = body?.logout
           resolve({ logout: r === 'confirmed' || r === 'failed' ? r : 'unknown' })
+        })
+      })
+    },
+
+    /**
+     * Erase the account's cookies in a profile (2.5). It waits, as a logout does, until the profile
+     * answers. `yes` only with the take ids MokuTab's note lists: without them nothing is closed.
+     * Null when the board stops first: nothing was asked of anyone, so nothing is reported.
+     */
+    erase(where: NsWhere, account: string, grantId: string): Promise<NsErased | null> {
+      return new Promise(resolve => {
+        const job: NsJob = {
+          id: d.randomId(),
+          type: 'erase',
+          account,
+          grant_id: grantId,
+          deadline_ms: NS_LOGOUT_MS,
+        }
+        add(where, job, 0, body => {
+          if (!body) return resolve(null)
+          // An answer about another grant's session says nothing of this one.
+          if (typeof body?.grant_id === 'string' && body.grant_id !== grantId)
+            return resolve({ erased: 'unknown', takeIds: [] })
+          const e = body?.erased
+          if (e === 'not_written') return resolve({ erased: e, takeIds: [] })
+          const ids = body?.take_ids
+          const takeIds = Array.isArray(ids) && ids.every(isNsId) ? (ids as string[]) : []
+          resolve({ erased: e === 'yes' && takeIds.length ? 'yes' : e === 'no' ? 'no' : 'unknown', takeIds })
         })
       })
     },

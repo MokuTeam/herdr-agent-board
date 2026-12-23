@@ -39,10 +39,45 @@ export interface NsState {
   /** One lease per account and user, whatever grant it came from: `account\0user`. */
   leases: Record<string, NsLease>
   offers: Record<string, NsOffer>
+  /** B's: what it borrowed and may still hold in a profile, by account and user. */
+  borrows: Record<string, NsBorrow>
+  /** B's returns, by take id, said again when A is back: ids and words, never a value. */
+  returns?: Record<string, { to: string; msg: NsReturnMsg; at: number }>
+}
+
+/** B's note of one borrowed session: ids, the profile and times, never a value. */
+export interface NsBorrow {
+  grantId: string
+  /** A, the peer the returns go to. */
+  from: string
+  account: string
+  user: string
+  gen: number
+  /** Every take id of this lease, the current one last. */
+  takeIds: string[]
+  /** Only takes bound to this profile. Old versions could mix two profiles in one borrow. */
+  profileTakeIds?: string[]
+  /** The `gen` each of them came with. */
+  gens?: Record<string, number>
+  /** The takes whose session was not given to MokuTab yet: after a restart they never will be. */
+  waiting?: string[]
+  /** Why it is being erased, kept until it is shown gone: a restart asks MokuTab again. */
+  erase?: NsReturnMsg['reason']
+  machine: string
+  profile: string
+  /** B's clock: the end of the lease as told. */
+  endsAt: number
+  /** Set when B said it is gone (`yes`, or nothing was written): the publish ban holds 15 min more. */
+  clearedAt: number | null
 }
 
 /** Grants, offers and released leases are forgotten this long after their end. */
 export const NS_KEEP_MS = 12 * 3_600_000
+/**
+ * B's returns stay longer: A holds the account until it hears one, has no way to say it did, and may be
+ * away for days. shortcut: an A away longer than this stays held; an acknowledgement would end that.
+ */
+export const NS_RETURN_KEEP_MS = 30 * 24 * 3_600_000
 
 export class NsStateError extends Error {
   constructor() {
@@ -81,17 +116,29 @@ function isState(v: unknown): v is NsState {
     entries(
       v.offers,
       o => typeof o.grantId === 'string' && typeof o.expiresAt === 'number' && typeof o.status === 'string',
-    )
+    ) &&
+    (v.borrows === undefined ||
+      entries(
+        v.borrows,
+        b =>
+          typeof b.grantId === 'string' &&
+          typeof b.account === 'string' &&
+          isStrings(b.takeIds) &&
+          (b.profileTakeIds === undefined || isStrings(b.profileTakeIds)),
+      ))
   )
 }
 
-const empty = (): NsState => ({ v: 1, grants: {}, leases: {}, offers: {} })
+const empty = (): NsState => ({ v: 1, grants: {}, leases: {}, offers: {}, borrows: {} })
 const own = <T>(r: Record<string, T>, k: string): T | null => (Object.hasOwn(r, k) ? (r[k] as T) : null)
+
+/** A state written before B's side has no borrows. */
+const withBorrows = (s: NsState): NsState => ({ ...s, borrows: s.borrows ?? {} })
 
 /** The state as it is, empty while there is no file. Throws NsStateError for one that does not read. */
 export function readNsState(): NsState {
   const s = readJson(nsShareFile(), isState)
-  if (s) return s
+  if (s) return withBorrows(s)
   if (existsSync(nsShareFile())) throw new NsStateError()
   return empty()
 }
@@ -104,7 +151,7 @@ function change<T>(fn: (s: NsState) => { state?: NsState; out: T }): T {
     nsShareFile(),
     cur => {
       if (!cur && existsSync(nsShareFile())) throw new NsStateError()
-      const r = fn(cur ?? empty())
+      const r = fn(cur ? withBorrows(cur) : empty())
       out = r.out
       return r.state
     },
@@ -352,11 +399,22 @@ export function nsPrune(now: number): void {
       Object.entries(s.grants).filter(([id, g]) => holding.has(id) || now < g.expiresAt + NS_KEEP_MS),
     )
     const offers = Object.fromEntries(Object.entries(s.offers).filter(([, o]) => now < o.expiresAt + NS_KEEP_MS))
+    // A borrow not cleared is kept: B may still hold the session in a profile.
+    const borrows = Object.fromEntries(
+      Object.entries(s.borrows).filter(([, b]) => b.clearedAt === null || now < b.clearedAt + NS_KEEP_MS),
+    )
+    const returns = Object.fromEntries(
+      Object.entries(s.returns ?? {}).filter(([, r]) => now < r.at + NS_RETURN_KEEP_MS),
+    )
     const same =
       Object.keys(leases).length === Object.keys(s.leases).length &&
       Object.keys(grants).length === Object.keys(s.grants).length &&
-      Object.keys(offers).length === Object.keys(s.offers).length
-    return same ? { out: undefined } : { state: { ...s, leases, grants, offers }, out: undefined }
+      Object.keys(offers).length === Object.keys(s.offers).length &&
+      Object.keys(borrows).length === Object.keys(s.borrows).length &&
+      Object.keys(returns).length === Object.keys(s.returns ?? {}).length
+    return same
+      ? { out: undefined }
+      : { state: { ...s, leases, grants, offers, borrows, ...(s.returns && { returns }) }, out: undefined }
   })
 }
 
@@ -405,4 +463,107 @@ export function nsEndLeaseIn(account: string, user: string, why: NsEndWhy, who: 
     ])
     return { state: { ...s, leases: { ...s.leases, [key]: ended } }, out: ended }
   })
+}
+
+/** The publish ban outlasts the clearing by this (4.4). */
+export const NS_BORROW_BAN_MS = 15 * 60_000
+
+/** B's borrow of (account, user), or null. */
+export const nsBorrowOf = (s: NsState, account: string, user: string): NsBorrow | null =>
+  own(s.borrows, leaseKey(account, user))
+
+/** Records a take B accepted, before anything of it can reach a profile: the ban starts here. */
+export function nsSaveBorrow(b: Omit<NsBorrow, 'takeIds' | 'clearedAt'>, takeId: string): void {
+  change(s => {
+    const key = leaseKey(b.account, b.user)
+    const cur = own(s.borrows, key)
+    const before = cur && cur.grantId === b.grantId && cur.clearedAt === null ? cur.takeIds : []
+    const gens = { ...(before.length ? cur?.gens : undefined), [takeId]: b.gen }
+    const waiting = [...(before.length ? (cur?.waiting ?? []) : []), takeId]
+    const takeIds = [...before.filter(t => t !== takeId), takeId]
+    const same = cur && cur.machine === b.machine && cur.profile === b.profile
+    const known = same ? cur.profileTakeIds : undefined
+    const profileTakeIds = takeIds.filter(t => t === takeId || known?.includes(t))
+    const next: NsBorrow = { ...b, takeIds, profileTakeIds, gens, waiting, clearedAt: null }
+    return { state: { ...s, borrows: { ...s.borrows, [key]: next } }, out: undefined }
+  })
+}
+
+/**
+ * A take that never reached the profile leaves the borrow, and the take before it is the one in
+ * force again; with no other, the borrow is cleared.
+ */
+export function nsDropBorrowTake(account: string, user: string, takeId: string, now: number): void {
+  change(s => {
+    const key = leaseKey(account, user)
+    const b = own(s.borrows, key)
+    if (!b || b.clearedAt !== null || !b.takeIds.includes(takeId)) return { out: undefined }
+    const takeIds = b.takeIds.filter(t => t !== takeId)
+    const last = takeIds.at(-1)
+    // In a pre-upgrade borrow only the last take is known to belong to the stored
+    // profile. Dropping it must never move that assumption back to an older take.
+    const profileTakeIds = (b.profileTakeIds ?? b.takeIds.slice(-1)).filter(t => t !== takeId)
+    const next: NsBorrow = last
+      ? { ...b, takeIds, profileTakeIds, gen: b.gens?.[last] ?? b.gen }
+      : { ...b, clearedAt: now }
+    return { state: { ...s, borrows: { ...s.borrows, [key]: next } }, out: undefined }
+  })
+}
+
+/** The borrow is to be erased for `reason`: written before MokuTab is asked. The first reason stays. */
+export function nsWantErase(account: string, user: string, reason: NsReturnMsg['reason']): void {
+  change(s => {
+    const key = leaseKey(account, user)
+    const b = own(s.borrows, key)
+    if (!b || b.clearedAt !== null || b.erase) return { out: undefined }
+    return { state: { ...s, borrows: { ...s.borrows, [key]: { ...b, erase: reason } } }, out: undefined }
+  })
+}
+
+/** The session of a take goes to MokuTab now: written first, so that a restart does not call it unwritten. */
+export function nsGivenTake(account: string, user: string, takeId: string): void {
+  change(s => {
+    const key = leaseKey(account, user)
+    const b = own(s.borrows, key)
+    if (!b?.waiting?.includes(takeId)) return { out: undefined }
+    const next = { ...b, waiting: b.waiting.filter(t => t !== takeId) }
+    return { state: { ...s, borrows: { ...s.borrows, [key]: next } }, out: undefined }
+  })
+}
+
+/** B's word that the session is gone from its profile (`yes`) or never got there: the ban ends 15 min later. */
+export function nsClearBorrow(account: string, user: string, now: number): void {
+  change(s => {
+    const key = leaseKey(account, user)
+    const b = own(s.borrows, key)
+    if (!b || b.clearedAt !== null) return { out: undefined }
+    return { state: { ...s, borrows: { ...s.borrows, [key]: { ...b, clearedAt: now } } }, out: undefined }
+  })
+}
+
+/**
+ * Whether B's own store must not take a publish of (account, user): it is borrowed and not yet shown
+ * gone, or within 15 minutes of that. A new JSESSIONID does not lift it (4.4). A state that does not
+ * read bans every publish: the board cannot tell what it borrowed.
+ */
+export function nsBorrowBans(account: string, user: string | null, now: number): boolean {
+  let borrows: NsBorrow[]
+  try {
+    const s = readNsState()
+    // A publish that names no user may be the borrowed one: any borrow of the account bans it.
+    borrows = user
+      ? [nsBorrowOf(s, account, user)].filter(b => b !== null)
+      : Object.values(s.borrows).filter(b => b.account === account)
+  } catch {
+    return true
+  }
+  return borrows.some(b => b.clearedAt === null || now < b.clearedAt + NS_BORROW_BAN_MS)
+}
+
+/** Records a return B sends, so that a restart does not lose it while A is away. */
+export function nsSaveReturn(to: string, msg: NsReturnMsg, at: number): void {
+  change(s => ({
+    state: { ...s, returns: { ...s.returns, [msg.take_id]: { to, msg, at } } },
+    out: undefined,
+  }))
 }
