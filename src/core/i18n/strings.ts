@@ -817,7 +817,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Your {n} messages to {name} wait: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours go in by themselves',
     ],
     'sched.codexGone.told':
-      'Your message to {name} was not delivered: the board no longer finds the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
+      'Your message to {name} was not delivered: the board could not reach the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
@@ -1676,7 +1676,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Твои {n} сообщений для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
     ],
     'sched.codexGone.told':
-      'Твоё сообщение для {name} не доставлено: доска больше не находит Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
+      'Твоё сообщение для {name} не доставлено: доска не смогла достучаться до Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',

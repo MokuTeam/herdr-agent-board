@@ -3,7 +3,7 @@
 // the node comes back, and end immediately as missed on revoke, forget, or gone session. A board
 // without `nodes` and local sessions behave as before.
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createNodeProxy } from '../../src/server/routes/node-proxy.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
@@ -321,6 +321,39 @@ describe('offline node hold (#695)', () => {
     await until(() => readRuns(pair.master.box).length === 1, 15_000)
     expect(readEntry(pair.master.box, 'e00001')).toBeNull()
     expect(readRuns(pair.master.box)[0]).toMatchObject({ id: 'e00001', result: 'missed', why: 'gone' })
+  }, 60_000)
+
+  test('a held message for one Codex whose card is gone when the node returns is missed, and its sender told (#1342)', async () => {
+    const pair = await nodePair({
+      masterPanes: () => [],
+      masterCfg: { scheduleTickSec: 0.2, scheduleWaitMin: 60 },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    await waitOnline(pair)
+
+    await node.proxy.cut('drop')
+    await pair.waitDevice('server-1', d => d.link?.state === 'offline', DEAD_MS * 6)
+
+    const next = Date.now() - 1000
+    const from = { key: 'pane-m', name: 'atlas' }
+    const fresh = { key: '@server-1:pane-p7', name: 'Fresh', next, from }
+    putEntry(pair.master.box, { ...fresh, id: 'e00002', text: 'for one Codex', codexRun: '11@term_1' })
+    await until(() => readEntry(pair.master.box, 'e00002')?.why === 'node-offline', 10_000)
+
+    node.proxy.restore()
+    await until(() => readRuns(pair.master.box).length === 1, 15_000)
+    expect(readEntry(pair.master.box, 'e00002')).toBeNull()
+    expect(readRuns(pair.master.box)[0]).toMatchObject({ id: 'e00002', result: 'missed', why: 'gone' })
+    // The line for the sender waits for it as an entry of its own.
+    const told = () =>
+      readdirSync(join(stateFolder(pair.master.box), 'schedule'))
+        .filter(n => /^[0-9a-f]{6}\.json$/.test(n))
+        .map(n => readEntry(pair.master.box, n.slice(0, 6)))
+    await until(() => told().length === 1)
+    expect(told()[0]).toMatchObject({ key: 'pane-m', idle: true, noWake: true })
+    expect(told()[0]?.text).toStartWith('Your message to Fresh was not delivered')
+    expect(told()[0]?.text).toEndWith('for one Codex')
   }, 60_000)
 
   test('forgotten device ends held entries immediately as missed with node-forgotten', async () => {

@@ -65,10 +65,15 @@ function herdrWith(
   })
 }
 
-async function scheduler(box: Sandbox, heldMs = 700, env: Record<string, string> = {}) {
+async function scheduler(
+  box: Sandbox,
+  heldMs = 700,
+  env: Record<string, string> = {},
+  cfg: Record<string, unknown> = {},
+) {
   const proc = box.run(
     'scheduler',
-    { categories: [{ id: 'other', title: 'Other', color: 'gray' }], wakeUrl: null, scheduleTickSec: 0.2 },
+    { categories: [{ id: 'other', title: 'Other', color: 'gray' }], wakeUrl: null, scheduleTickSec: 0.2, ...cfg },
     { BOARD_HELD_PROMPT_MS: String(heldMs), ...env },
   )
   await until(() => proc.messages.some(m => (m as { ready?: boolean }).ready))
@@ -250,12 +255,12 @@ test('a Codex that asks whether to update holds its messages: the sender is told
 
 const NAMED = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5c'
 /** A Codex in pane p1, idle at its empty input box, as process 11 of terminal term_1; the sender s2 in pane p2. */
-function freshCodex(box: Sandbox, session?: string): void {
+function freshCodex(box: Sandbox, session?: string, agent_status = 'idle', over: Record<string, unknown> = {}): void {
   const codex = {
     pane_id: 'p1',
     terminal_id: 'term_1',
     agent: 'codex',
-    agent_status: 'idle',
+    agent_status,
     cwd: box.dir,
     ...(session && { agent_session: { value: session } }),
   }
@@ -271,6 +276,7 @@ function freshCodex(box: Sandbox, session?: string): void {
     'agent read p1': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol low · /work/Acme · Helper' },
     'agent read p2': { text: screen() },
     'agent prompt': { result: {} },
+    ...over,
   })
 }
 const logged = (box: Sandbox): Record<string, unknown>[] =>
@@ -298,6 +304,25 @@ for (const [name, codexRun, session] of [
     expect(logged(box).find(l => l.id === 'e5e5e5')).toMatchObject({ result: 'missed', why: 'gone' })
     await Bun.sleep(600)
     expect(prompts(box, 'p2')).toHaveLength(1)
+    expect(typedInto(box, 'p1')).toEqual([])
+  })
+}
+
+for (const [name, over, why, told] of [
+  ['herdr never says which one runs there', { 'pane process-info --pane p1': { result: {} } }, 'journal', 1],
+  ['it is at work all that time', {}, 'busy', 0],
+] as const) {
+  test(`a message for one Codex runs out of time, and the sender hears it when the board could not reach it: ${name} (#1342)`, async () => {
+    const box = await sandbox()
+    freshCodex(box, undefined, told ? 'idle' : 'working', over)
+    put(box, message('b8b8b8', { key: 'pane-p1', name: 'p1', pane: 'p1', cwd: box.dir, codexRun: '11@term_1' }))
+    await scheduler(box, 60_000, {}, { scheduleWaitMin: 0.01 })
+    await until(() => logged(box).some(l => l.id === 'b8b8b8'))
+    expect(logged(box).find(l => l.id === 'b8b8b8')).toMatchObject({ result: 'missed' })
+    expect(logged(box).find(l => l.id === 'b8b8b8')?.why).toContain(why)
+    if (told) await until(() => prompts(box, 'p2').length === told)
+    await Bun.sleep(600)
+    expect(prompts(box, 'p2').filter(p => p.includes('Your message to p1 was not delivered'))).toHaveLength(told)
     expect(typedInto(box, 'p1')).toEqual([])
   })
 }

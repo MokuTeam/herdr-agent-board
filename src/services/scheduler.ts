@@ -1025,7 +1025,8 @@ export function startScheduler({
       return true
     }
     if (r.gone && entry.why === NODE_OFFLINE_WHY) {
-      endRemote(entry, now, 'gone')
+      if (entry.codexRun) lost(entry, now)
+      else endRemote(entry, now, 'gone')
       return true
     }
     if (r.asleep) {
@@ -1309,7 +1310,8 @@ export function startScheduler({
       ...record(entry, now, entry.cron && drop ? 'dropped' : 'missed', why),
       ...(entry.cron && drop && { n: goneRuns }),
     })
-    if (drop && gone && entry.codexRun) tellLost(entry, now)
+    // The Codex it was for never answered to it (#1342); one at work or in a dialog all that time is there.
+    if (drop && entry.codexRun && !['busy', 'dialog', 'draft'].includes(why)) tellLost(entry, now)
     if (drop && Array.isArray(entry.ownerPosts) && entry.ownerPosts.length && threadsConfig(cfg.threads)) {
       if (recordOwnerPostFailure(entry, why, now, log)) onChange()
     }
@@ -1378,7 +1380,7 @@ export function startScheduler({
     return ended
   }
 
-  /** The Codex a message was queued for is gone, and another one has its pane (#1342): missed at once, its sender told. */
+  /** The Codex a message was queued for is gone, or another one has its pane (#1342): missed at once, its sender told. */
   function lost(entry: ScheduleEntry, now: number): void {
     if (endRemote(entry, now, 'gone')) tellLost(entry, now)
   }
@@ -1388,7 +1390,7 @@ export function startScheduler({
     try {
       const start = text.length > 200 ? `${text.slice(0, 200)}…` : text
       tell(from, t('sched.codexGone.told', { name: name || key, text: start }), now)
-      log(`schedule: ${from.name || from.key} told: the Codex its message was for (${name || key}) is gone`)
+      log(`schedule: ${from.name || from.key} told: its message did not reach the Codex it was for (${name || key})`)
     } catch (err) {
       log(`schedule: telling ${from.name || from.key}: ${messageOf(err)}`)
     }
