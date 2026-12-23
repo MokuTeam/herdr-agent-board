@@ -22,17 +22,30 @@ const rules = (css: string): string[] =>
 
 const ours = (sheet: string) => rules(readFileSync(join(ROOT, 'web', 'styles', sheet), 'utf8'))
 
+/** The device picker's rules in launch.css (#948), the board's own, and the upstream rule they come after. */
+const DEVICE_RULES = [
+  '.launch-devices button:disabled { opacity: 0.45; cursor: not-allowed; }',
+  '.launch-devices .device-off { margin-left: 5px; font-size: 11px; color: var(--label-3); }',
+]
+const DEVICES_AFTER = '.launch-body .row input, .launch-body .row select { font-size: 13.5px; }'
+
 const isSetupRule = (line: string) => /^\.(setup-|sr-only)/.test(line)
 
 describe(`the stylesheets are upstream’s at ${STYLES_REF}`, () => {
   for (const sheet of SHEETS)
     test(sheet, () => {
       const theirs = rules(oldSource(`web/${sheet}`, STYLES_REF))
+      if (sheet === 'launch.css')
+        return void expect(ours(sheet)).toEqual(
+          theirs.flatMap(line => (line === DEVICES_AFTER ? [line, ...DEVICE_RULES] : [line])),
+        )
       if (sheet !== 'app.css') return void expect(ours(sheet)).toEqual(theirs)
       // The setup note's rules went to setup.css, its own sheet; the rest is upstream's app.css.
       const rest = theirs
         .filter(line => !isSetupRule(line) && line !== '  .setup-pop { transition: opacity 160ms ease; }')
         .map(line => line.replace(', .setup-pop {', ' {'))
+        // A lane with sub-lanes has their grids in it too: a drop on the lane tints its own (#1308).
+        .map(line => (line === '.lane.drop .lane-grid {' ? '.lane.drop > .lane-grid {' : line))
       // The card's status, its question links and the session meter are the board's own rules.
       const own = (line: string) =>
         line.startsWith('.card-status') ||

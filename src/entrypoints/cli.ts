@@ -186,10 +186,11 @@ import {
 } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
 import { asSnapshot, type HerdrPane, herdr, snapshot } from '../adapters/herdr.ts'
-import { isRecord } from '../adapters/json-store.ts'
+import { isRecord, readJson } from '../adapters/json-store.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
 import { runningCodexDay } from '../adapters/mokupilot-day.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
+import { contextDir } from '../adapters/paths.ts'
 import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
 import { execHere } from '../adapters/process.ts'
@@ -230,7 +231,7 @@ import {
 import { switchedOff } from '../core/feature-switch.ts'
 import { translator } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
-import { agyCommand, codexCommand } from '../core/launch/agents.ts'
+import { agyCommand, CLAUDE_AGENT, codexCommand } from '../core/launch/agents.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
 import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
@@ -250,7 +251,15 @@ import { isPiSessionFile, piSessionId } from '../core/pi.ts'
 import { isPresenceState, type PresenceState, presenceConfig, presenceLine } from '../core/presence.ts'
 import { type ProfileSet, profileSet, resolveProfileDir, sessionProfile } from '../core/profiles.ts'
 import { deskSteps, type RemoteView, remoteConfig } from '../core/remote.ts'
-import { parseResume, projectFolderName, resumeDir, resumePlan, resumeProfileId, withNodeEnv } from '../core/resume.ts'
+import {
+  parseResume,
+  projectFolderName,
+  resumeDir,
+  resumePlan,
+  resumeProfileId,
+  resumeProfileOf,
+  withNodeEnv,
+} from '../core/resume.ts'
 import {
   clip,
   formatEveryOk,
@@ -301,7 +310,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d> | --month <YYYY-MM> | --from <d> [--to <d>]] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -803,7 +812,17 @@ async function decisionsOnNode(args: readonly string[]): Promise<void> {
   const localOn = decisionsConfig(cfg.decisions) !== null
   const [cliMod, svcMod] = await Promise.all([import('./decisions-cli.ts'), import('../services/decisions.ts')])
   type Row = import('../adapters/decision-store.ts').DecisionRow
-  const localOpen: DecisionView[] = svcMod.decisionsFromCards(allCards())
+  const cards = allCards()
+  // A plain ask stays on this node. Its display name may be known only to the running board (#1344).
+  const itemNames = new Map<string, string>()
+  if (!wantDone && cfg.web !== false && [...cards.values()].some(c => c.ask && !c.name && !c.decision)) {
+    const { boardItemsOf } = await import('./node-remote-cli.ts')
+    for (const item of boardItemsOf((await boardAnswer())?.items)) {
+      const name = cleanName(item.name) || cleanName(item.autoName)
+      if (!item.device && name) itemNames.set(item.key, name)
+    }
+  }
+  const localOpen: DecisionView[] = svcMod.decisionsFromCards(cards, now, itemNames)
   const localDone: Row[] = svcMod.decisionsDone({ limit: 20 })
 
   if (answer?.state !== 'answered') {
@@ -2629,9 +2648,19 @@ async function resume(): Promise<void> {
     env: process.env,
     home: homedir(),
   }
-  const plan = resumePlan(input)
+  const dir = resumeProfileOf(input).dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, input.home)
+  const home = createClaudeHome(dir)
+  // As on the card, the status line knows about a model change even before the next reply.
+  const context = o.model ? null : readJson(join(contextDir(), `${o.session}.json`), isRecord)
+  let runningModel = typeof context?.model === 'string' && context.model ? context.model : null
+  let transcript: string | null = null
+  try {
+    transcript = home.transcriptPath(o.session, process.cwd())
+    if (!o.model && !runningModel) runningModel = home.transcriptInfo(transcript)?.model ?? null
+  } catch {} // No readable transcript: Claude can still resume in this folder.
+  const profileModel = runningModel ? readJson(join(dir, 'settings.json'), isRecord)?.model : undefined
+  const plan = resumePlan({ ...input, runningModel, profileModel })
   const [file = 'claude', ...argv] = plan.argv
-  const dir = plan.dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, homedir())
   let env = plan.env
   // The profile's env file (#507), on a node or the master alike (#824); no file, env as it was.
   const { readNodeEnv } = await import('../adapters/node-env.ts')
@@ -2639,7 +2668,7 @@ async function resume(): Promise<void> {
     env,
     readNodeEnv(resumeProfileId(input), msg => console.error(`board resume: ${msg}`)),
   )
-  const ran = await runResume(file, argv, env, await resumeFolder(o.session, dir))
+  const ran = await runResume(file, argv, env, await resumeFolder(o.session, dir, transcript))
   if (ran.error) throw new Error(`${file} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2749,18 +2778,16 @@ async function tgKey(): Promise<void> {
  * is one. Found nowhere, not to be read, or a profile folder that would be another one there:
  * null, as before.
  */
-async function resumeFolder(session: string, dir: string): Promise<string | null> {
+async function resumeFolder(session: string, dir: string, file: string | null): Promise<string | null> {
   try {
     const cwd = process.cwd()
     const here = join(dir, 'projects', projectFolderName(cwd), `${session}.jsonl`)
-    const transcriptHere = !!statSync(here, { throwIfNoEntry: false })?.isFile()
-    // Else the first projects/*/<id>.jsonl.
-    const file = transcriptHere ? null : createClaudeHome(dir).transcriptPath(session, cwd)
+    const transcriptHere = file === here
     if (nodeConfig(cfg.node)?.folders === 'strict') {
-      const known = await transcriptCwd(transcriptHere ? here : file)
+      const known = await transcriptCwd(file)
       return known && resolve(known, dir) === resolve(cwd, dir) ? known : null
     }
-    const recorded = file ? await cwdOf(file) : null
+    const recorded = file && !transcriptHere ? await cwdOf(file) : null
     const to = resumeDir({
       cwd,
       transcriptHere,
@@ -4931,9 +4958,9 @@ async function spendCommand(): Promise<void> {
   const fetchBoard =
     cfg.web === false
       ? async () => null
-      : async (path: string) => {
+      : async (path: string, ms: number) => {
           const { boardCall } = await import('./node-remote-cli.ts')
-          return boardCall(cfg.port, path, { ms: 35_000 })
+          return boardCall(cfg.port, path, { ms })
         }
   process.exitCode = await spendCmd(rest, { cfg, deps, role, fetchBoard, subLanes: subLanesOn(gate) })
 }
@@ -5213,7 +5240,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       const item = Array.isArray(body?.items)
         ? body.items.find(i => isRecord(i) && i.key === key && i.session === paired.key)
         : null
-      return item?.agent === CODEX_AGENT ? CODEX_AGENT : null
+      return item?.agent === CODEX_AGENT || item?.agent === CLAUDE_AGENT ? item.agent : null
     },
     sessionLane: async key => {
       if (foundLanes.has(key)) return foundLanes.get(key) ?? null

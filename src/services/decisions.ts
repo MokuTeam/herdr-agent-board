@@ -743,8 +743,12 @@ export function decisionsPayload(
   return { items: items_, defaulted, defaults: o.defaults }
 }
 
-/** `board decisions`: the same from the cards alone (no herdr), for a day assistant. */
-export function decisionsFromCards(cards: ReadonlyMap<string, Card>, now = Date.now()): DecisionView[] {
+/** `board decisions`: the same from the cards, with display names when the node has them. */
+export function decisionsFromCards(
+  cards: ReadonlyMap<string, Card>,
+  now = Date.now(),
+  itemNames?: ReadonlyMap<string, string>,
+): DecisionView[] {
   // A session's name as its open question's row has it (the card keeps only a name the owner gave).
   const { names, settledIds } = readDecisionsDb(
     db => {
@@ -760,7 +764,11 @@ export function decisionsFromCards(cards: ReadonlyMap<string, Card>, now = Date.
     if (typeof card.ask !== 'string' || !card.ask.trim()) continue
     const cd = cardDecisionOf(card.decision)
     if (cd && settledIds.has(cd.id)) continue
-    const who = (typeof card.name === 'string' && card.name) || names.get(key) || key.slice(0, 8)
+    const who =
+      (typeof card.name === 'string' && card.name) ||
+      names.get(key) ||
+      itemNames?.get(key) ||
+      (parseNodeKey(key)?.key ?? key).slice(0, 8)
     list.push(viewOf(key, who, card, card.ask.trim()))
   }
   return orderQueue(list)

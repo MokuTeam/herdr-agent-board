@@ -8,7 +8,7 @@ const ESCAPES = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x
 const RULE = /^\s*─{8,}/
 // The rule over the box carries the session's name at its right end ("──── anna ─"). A name
 // longer than the rule takes its whole start, cut with "…" and no run of dashes left (#484).
-const NAMED_RULE = /^\s*─*\s+\S.*\s─\s*$/
+export const NAMED_RULE = /^\s*─*\s+\S.*\s─\s*$/
 const width = (s: string): number => [...s.trimEnd()].length
 
 /**
@@ -79,7 +79,7 @@ export function inputDraft(ansiScreen: unknown): string | null {
 
 // The line under a dialog that says how to answer it: "Enter to confirm · Esc to cancel", "Esc to
 // start without it", "Enter to select · ↑/↓ to navigate". Not a working Claude's "esc to interrupt".
-const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
+export const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
 const CHOICE = /^\s*❯\s*\S/
 
 /**

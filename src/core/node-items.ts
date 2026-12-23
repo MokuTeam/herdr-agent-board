@@ -16,6 +16,7 @@ import { type BgTaskSummary, MAX_BG_TASK_DETAIL } from './bg-task.ts'
 import { checklistActive, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT } from './checklist.ts'
 import { decisionAnswerOf } from './decisions.ts'
 import { type MokupilotStatus, mokupilotStatusOf } from './mokupilot.ts'
+import { MAX_DAY_FROM } from './mokupilot-day.ts'
 import { linkDecisionOf } from './node-uplink.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
 import { type DeviceLane, type SwitchTargets, switchTargets } from './payload.ts'
@@ -317,6 +318,7 @@ const LAUNCH: Record<string, Check> = {
   workspace: str(LEN.name),
   workspaceId: orNull(str(LEN.id)),
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
+  trustTarget: shape({ scope: oneOf('folder', 'repository'), folder: nonEmpty(LEN.path) }, ['scope', 'folder']),
   step: oneOf(
     'prepare',
     'queue',
@@ -443,6 +445,7 @@ const ITEM: Record<string, Check> = {
   effortLive: yes,
   tool: orNull(tool),
   question: str(LEN.text),
+  nodeAsk: str(LEN.text),
   askSince: orNull(num),
   activity: num,
   pin: oneOf('', 'me', 'ext', 'done', 'idle'),
@@ -455,6 +458,8 @@ const ITEM: Record<string, Check> = {
   fork: orNull(shape({ of: ref, at: num }, ['of', 'at'])),
   call: orNull(call),
   day: yes,
+  // Oldest first: a list too long loses the oldest.
+  dayFrom: (v, k) => list(ref, MAX_DAY_FROM)(Array.isArray(v) ? v.slice(-MAX_DAY_FROM) : v, k),
   profile: orNull(str(LEN.id)),
   profileFolder: str(LEN.path),
   profileWanted: str(LEN.id),
@@ -468,6 +473,8 @@ const ITEM: Record<string, Check> = {
   lostAccess: shape(
     {
       kind: oneOf('limit', 'logged_out', 'expired'),
+      source: oneOf('agy-quota'),
+      agyPicker: yes,
       resetsAt: orNull(num),
       resetText: str(100),
       at: num,
@@ -532,6 +539,9 @@ function itemOf(
       kept: { why: more.switching.kept.why, ...(device && isMoveKey(key) && { how: giveUpHow({ key: item.key }) }) },
     }
   Object.assign(item, more)
+  if (item.lostAccess?.source && (item.agent !== 'agy' || item.lostAccess.kind !== 'limit'))
+    delete item.lostAccess.source
+  if (item.lostAccess?.agyPicker && !item.lostAccess.source) delete item.lostAccess.agyPicker
   if (item.projectMasterOffline) {
     item.status = 'no-pane'
     item.sleeping = false
@@ -565,6 +575,8 @@ const ENTRY: Record<string, Check> = {
   replyTo: str(LEN.name),
   noWake: bool,
   idle: bool,
+  // Waiting behind unsent text in the session's input box for long (#1327): the master's card says so.
+  held: bool,
   runs: num,
   missed: num,
   lastRun: num,

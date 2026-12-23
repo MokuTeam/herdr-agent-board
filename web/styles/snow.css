@@ -112,10 +112,6 @@
   opacity: 0;
 }
 
-:root[data-snow="1"][data-look="terminal"] .card::before {
-  border-radius: var(--radius);
-}
-
 /* Working and Done stay clean on the body once settled. */
 :root[data-snow="1"] .card[data-col="work"]::before,
 :root[data-snow="1"] .card[data-col="done"]::before {

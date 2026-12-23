@@ -6,7 +6,8 @@ import { stripAnsi } from './input-box.ts'
 
 const WARNING = 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.'
 const OPTIONS = ['Resume from summary (instant, recommended)', 'Resume full session as-is', "Don't ask again"]
-const FOOTER = 'Enter to confirm · Esc to cancel'
+// In lower case since Claude Code 2.1.354 (#1385).
+const FOOTER = /^enter to confirm · esc to cancel$/i
 const OPTION = /^(❯\s*)?([123])\.\s+(.+)$/
 // The spinner's line while the summary is made.
 const COMPACTING = /^\s*[^\p{L}\p{N}\s]\s+Compacting conversation…/mu
@@ -17,7 +18,7 @@ export function resumeQuestion(screen: unknown): number | null {
     .split('\n')
     .map(l => l.trim())
     .filter(Boolean)
-  if (lines.pop() !== FOOTER) return null
+  if (!FOOTER.test(lines.pop() ?? '')) return null
   const options = lines.splice(OPTION.exec(lines.at(-1) ?? '')?.[2] === '3' ? -3 : -2)
   let cursor = 0
   for (const [i, line] of options.entries()) {

@@ -94,7 +94,7 @@ async function refresh(): Promise<void> {
   }
   refreshing = true
   try {
-    state.items = await collect(deps)
+    state.items = await collect(deps, { startupDialogs: true })
     state.profiles = deps.profiles().list
     const entries = listEntries()
     state.alarms = new Map()

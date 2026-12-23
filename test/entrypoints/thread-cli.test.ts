@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import { configDir, stateDir } from '../../src/adapters/paths.ts'
-import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { addEntry, askSleep, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { appendEntry, findThread, threadsRev } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { MAX_PER_SESSION, promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
@@ -115,8 +115,11 @@ test("the worked example (3.7): the master hears one line of the worker's result
     (await run(master, ['new', '--parent', 'atlas-1', '--to', 'atlas-mapper', 'Map the 2019 price columns'])).out,
     'ok · atlas-2 · doing · atlas-mapper',
   )
-  // Nothing for anyone yet: the master's own changes are not news to it, the assignee hears answers only.
-  assert.deepEqual(listEntries(), [])
+  // The master's own changes are not news to it; the assignee hears it is its work (#1314), and has read that.
+  const [handed, ...others] = listEntries()
+  assert.deepEqual(others, [])
+  assert.equal(handed?.key, mapper.kind === 'session' ? mapper.key : '')
+  deliver('pane-wP:p2')
   const report = join(dir, 'out', 'mapping-report.md')
   mkdirSync(join(dir, 'out'))
   writeFileSync(report, `# Mapping\n${'row ok\n'.repeat(1200)}`)
@@ -394,6 +397,7 @@ test('watch --idle on a lane holds the line for a free session, also over the cr
   const cleo: Party = { kind: 'session', key: 'cleo-1', name: 'cleo' }
   await run(cleo, ['watch', '--mine'])
   await run(master, ['new', '--to', 'cleo', 'Check the totals'], { findSession: async () => cleo })
+  deliver('cleo-1')
   await run(mapper, ['post', 'atlas-2', '--status', 'waiting', '--waiting', 'the ERP export'])
   assert.equal(events('cleo-1')[0]?.text, 'atlas-2 waiting: the ERP export. More: board thread changes')
 })
@@ -584,6 +588,7 @@ test('#693 owner post schedules immediate wake delivery to assignee (or creator 
   // Status-only owner post (no text, files or links) does NOT wake a sleeper or bypass gapSec.
   const dan: Party = { kind: 'session', key: 'dan-1', name: 'dan' }
   await run(master, ['new', '--to', 'dan', 'Status only task'], { findSession: async () => dan })
+  deliver('dan-1')
   await run(dan, ['unwatch', 'atlas-6'])
   await run(owner, ['post', 'atlas-6', '--status', 'dropped'])
   expect(events('dan-1')).toEqual([])
@@ -725,6 +730,7 @@ test.each([
   ['card ask', [], false],
   ['reminder', [], false],
   ['turn-resume reminder', [], false],
+  ['queued sleep', [], true],
   ['self assignment', [], false],
   ['active verify', [], false],
   ['held verify', [], false],
@@ -822,6 +828,8 @@ test.each([
           next: Date.now() + 60_000,
         })
       : null
+  // `board sleep --self` as the last step of a turn queues it before Stop runs.
+  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent' })
   if (scenario === 'active verify' || scenario === 'held verify') {
     const db = openDb({ create: false })
     assert.ok(db)
@@ -932,6 +940,7 @@ test.each([
   ['wait', undefined],
   ['ask', undefined],
   ['pending reminder', undefined],
+  ['queued sleep', 'queued'],
   ['new native turn supersedes a pending checkpoint', undefined],
 ] as const)('local continuation · %s', async (scenario, expected) => {
   const { run } = setUp({ threads: { cases: true } })
@@ -963,6 +972,7 @@ test.each([
   if (scenario === 'wait') writeCard(worker.key, { wait: 'CI' })
   if (scenario === 'ask') writeCard(worker.key, { ask: 'Approve?' })
   if (scenario === 'pending reminder') addEntry({ key: worker.key, text: 'backup', next: Date.now() + 60_000 })
+  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent' })
   const target = scenario === 'wrong assignee' ? master : worker
   stopThreadTurn(target.key, Date.now(), true)
   stopThreadTurn(target.key, Date.now(), true)
@@ -1553,3 +1563,126 @@ test('--lane lane/sub is its lane while sub-lanes are on (#1251): threads stay p
   // A title's slash stays.
   expect(parseArgs('new', ['--lane', 'atlas', 'a/b'], false, { subLanes: true }).words).toEqual(['a/b'])
 })
+
+/** A local Claude Code assignee with --continue on, its turns run through the real hook. */
+async function claudeThread() {
+  const { dir, run, json } = setUp({ threads: { cases: true } })
+  mkdirSync(configDir(), { recursive: true })
+  writeFileSync(join(configDir(), 'config.json'), JSON.stringify({ threads: { cases: true } }))
+  const claude = { findSession: async () => worker, sessionAgent: async () => 'claude' }
+  expect((await run(master, ['new', '--to', 'worker', '--continue', 'Send 100'], claude)).code).toBe(0)
+  const hook = async (event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan') => {
+    const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/hook.ts')], {
+      env: { ...process.env, HERDR_PANE_ID: 'w1:p2', PI_CODING_AGENT: '' },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({ hook_event_name: event, session_id: worker.key, cwd: dir, prompt }),
+      ),
+      stdout: 'ignore',
+      stderr: 'inherit',
+    })
+    expect(await proc.exited).toBe(0)
+  }
+  const checkpoint = async (text: string) =>
+    expect((await run(worker, ['post', 'atlas-1', '--state', text])).code).toBe(0)
+  const row = () => {
+    const db = openDb({ create: false })
+    assert.ok(db)
+    try {
+      return db.db.query('SELECT phase, depth, agent FROM thread_continuations').get() as {
+        phase: string
+        depth: number
+        agent: string
+      } | null
+    } finally {
+      db.close()
+    }
+  }
+  const deps = defaultDeps(DEFAULT_CONFIG)
+  const queued = () => {
+    recoverContinuations(deps, listEntries(), Date.now())
+    return listEntries().filter(e => e.kind === CONTINUATION_KIND)
+  }
+  /** What the scheduler does with the queued one: the prompt it types, its entry removed once sent. */
+  const deliver = () => {
+    const [entry, ...more] = queued()
+    assert.ok(entry)
+    expect(more).toHaveLength(0)
+    const prompt = continuationPrompt(entry)
+    expect(continuationReady(entry, listEntries(), prompt)).toBe(true)
+    removeEntry(entry.id)
+    return prompt
+  }
+  return { run, json, hook, checkpoint, row, queued, deliver }
+}
+
+test('Claude Code continuation: one per checkpoint, its prompt is the receipt, the chain counts on', async () => {
+  const { run, json, hook, checkpoint, row, queued, deliver } = await claudeThread()
+  expect((await json(master, ['show', 'atlas-1'])).thread.continueLocal).toBe('claude')
+
+  await hook('UserPromptSubmit')
+  await checkpoint('9 checked, 0 sent')
+  await hook('Stop')
+  await hook('Stop')
+  expect(queued()).toHaveLength(1)
+  expect(row()).toEqual({ phase: 'queued', depth: 1, agent: 'claude' })
+
+  await hook('UserPromptSubmit', deliver())
+  expect(row()).toEqual({ phase: 'started', depth: 1, agent: 'claude' })
+  // A turn that saves nothing new gets no next one.
+  await hook('Stop')
+  expect(queued()).toHaveLength(0)
+
+  // A background task reports back in a turn of its own: the count goes on.
+  await hook('UserPromptSubmit', '<task-notification>\n<status>completed</status>\n</task-notification>')
+  await checkpoint('18 checked, 2 sent')
+  await hook('Stop')
+  expect(row()).toEqual({ phase: 'pending', depth: 2, agent: 'claude' })
+  // Input before it goes out disarms it.
+  await hook('UserPromptSubmit', 'stop for a moment')
+  expect(row()?.phase).toBe('cancelled')
+  expect(queued()).toHaveLength(0)
+
+  // The creator writes in the thread: the count starts over.
+  expect((await run(master, ['post', 'atlas-1', '--summary', 'Looked, go on'])).code).toBe(0)
+  await checkpoint('27 checked, 3 sent')
+  await hook('Stop')
+  expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
+})
+
+test('Claude Code continuation stops at 20 in a row, with one line in the thread', async () => {
+  const { json, hook, checkpoint, row, queued, deliver } = await claudeThread()
+  await hook('UserPromptSubmit')
+  for (let pass = 1; pass <= 20; pass++) {
+    await checkpoint(`pass ${pass}`)
+    await hook('Stop')
+    await hook('UserPromptSubmit', deliver())
+  }
+  expect(row()).toEqual({ phase: 'started', depth: 20, agent: 'claude' })
+  await checkpoint('pass 21')
+  await hook('Stop')
+  expect(row()).toEqual({ phase: 'cancelled', depth: 20, agent: 'claude' })
+  expect(queued()).toHaveLength(0)
+  const shown = await json(master, ['show', 'atlas-1'])
+  expect(shown.entries.filter((e: { text: string }) => e.text.includes('20 consecutive continuations'))).toHaveLength(1)
+}, 60_000)
+
+test.each(['owner stop', 'ask', 'off', 'off after reserving', 'codex turn'] as const)(
+  'Claude Code continuation is not typed: %s',
+  async scenario => {
+    const { run, hook, checkpoint, queued } = await claudeThread()
+    if (scenario === 'off') expect((await run(master, ['set', 'atlas-1', '--continue', 'off'])).code).toBe(0)
+    await hook('UserPromptSubmit')
+    await checkpoint(scenario === 'owner stop' ? 'OWNER_STOP\n9 checked' : '9 checked')
+    if (scenario === 'ask') writeCard(worker.key, { ask: 'Approve?' })
+    if (scenario === 'codex turn') stopThreadTurn(worker.key, Date.now(), true)
+    else await hook('Stop')
+    if (scenario === 'off after reserving') {
+      const [entry] = queued()
+      assert.ok(entry)
+      expect((await run({ kind: 'owner' }, ['set', 'atlas-1', '--continue', 'off'])).code).toBe(0)
+      expect(continuationReady(entry, listEntries(), continuationPrompt(entry))).toBe(false)
+      removeEntry(entry.id)
+    }
+    expect(queued()).toHaveLength(0)
+  },
+)

@@ -1515,10 +1515,10 @@ export async function startServer({
       return item ? { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) } : null
     },
   })
-  // A MokuPilot day's watches carried to its new conversation (#403, services/day-watches.ts), then
-  // `board thread watch --owner` (#434, services/owner-watch.ts): after each refresh, what waits on
-  // the owner told to the sessions that watch it. Threads off: nothing; no day card and no such
-  // watch: one query.
+  // A MokuPilot day's watches and open threads carried to its new conversation (#403, #1358,
+  // services/day-watches.ts), then `board thread watch --owner` (#434, services/owner-watch.ts):
+  // after each refresh, what waits on the owner told to the sessions that watch it. Threads off:
+  // nothing; no day card and no such watch: one query.
   const dayWatches = dayWatchTick()
   const ownerTick = (): void => {
     const c = threadsConfig(cfg.threads)
@@ -1527,8 +1527,16 @@ export async function startServer({
       const items = board.stale() ? null : board.items()
       withThreadsDb(false, db => {
         if (!db) return
-        dayWatches({ db, cfg: c, items, now: Date.now(), log })
-        tellOwnerWatchers({ db, cfg: c, items, now: Date.now(), log, resolveKey: resolveSessionKey })
+        dayWatches({ db, cfg: c, items: items && allItems(), now: Date.now(), log })
+        tellOwnerWatchers({
+          db,
+          cfg: c,
+          items,
+          ...(nodeAggregate && { nodes: { part: nodeAggregate.part, payload: id => nodeLinks?.link(id)?.payload() } }),
+          now: Date.now(),
+          log,
+          resolveKey: resolveSessionKey,
+        })
       })
     } catch (err) {
       log(`owner watch: ${err instanceof Error ? err.message : String(err)}`)
@@ -1754,7 +1762,7 @@ export async function startServer({
           return tellAfterMove(to, text, async () => {
             if (parseNodeKey(to) && nodeProxy) {
               const r = await nodeProxy.send(to, text, { requestId: randomUUID(), idle: false, noWake: false })
-              return r.ok ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+              return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
             }
             const { t } = await import('../core/lang.ts')
             const { collect } = await import('../services/board.ts')
@@ -1762,7 +1770,7 @@ export async function startServer({
             const item = (await collect(deps)).find(i => i.key === to)
             if (!item) return { ok: false, error: t('err.gone') }
             const r = await send(deps, item, text)
-            return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+            return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
           })
         },
         async clearAsk(key, question, answer) {
@@ -1840,14 +1848,14 @@ export async function startServer({
           if (parseNodeKey(key)) {
             if (!nodeProxy) return { ok: false, error: t('err.gone') }
             const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-            return r.ok ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+            return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
           }
           const { collect } = await import('../services/board.ts')
           const { send } = await import('../services/actions.ts')
           const item = (await collect(deps)).find(i => i.key === key)
           if (!item) return { ok: false, error: t('err.gone') }
           const r = await send(deps, item, text)
-          return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+          return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
         })
       },
     }),

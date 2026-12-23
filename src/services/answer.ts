@@ -297,10 +297,30 @@ export async function driveQuestions({
       throw tall(err)
     })
   const leaveText = async (d: Dialog | null, i: number, step: Step): Promise<Dialog | null> => {
+    const q = questions[i] as FormQuestion
+    // Claude Code 2.1.354 takes no digit on "Next" either: up from there is the own-answer row.
+    if (d?.kind === 'question' && d.ask && d.cursor === 'next') {
+      await io.keys('up')
+      d = await wait(x => onQuestion(x, q) && x.editing, step)
+    }
     // On the own-answer row keys are text: up puts the cursor back on the options.
     if (d?.kind !== 'question' || !d.editing) return d
     await io.keys('up')
-    return wait(x => onQuestion(x, questions[i] as FormQuestion) && !x.editing, step)
+    return wait(x => onQuestion(x, q) && !x.editing, step)
+  }
+  /** Puts the cursor on the own-answer row and clears its field; ctrl+u may take one line of a wrapped text at a time. */
+  const clearOther = async (d: Dialog | null, q: FormQuestion, step: Step): Promise<Dialog | null> => {
+    const row = q.options.length + 1
+    const keys = arrows(cursorRow(questionOf(d)) ?? 0, row)
+    if (keys.length) await io.keys(...keys)
+    let now = await wait(x => onQuestion(x, q) && x.cursor === row && x.editing, step)
+    let held: string
+    do {
+      held = typedOther(now)
+      await io.keys('ctrl+u')
+      now = await wait(x => onQuestion(x, q) && x.cursor === row && (!typedOther(x) || typedOther(x) !== held), step)
+    } while (typedOther(now))
+    return now
   }
   const ours = (x: Dialog | null): boolean => screenIndex(x, questions) >= 0
   try {
@@ -311,6 +331,10 @@ export async function driveQuestions({
       throw tall(err instanceof Stop ? new Stop('changed', start, err.screen) : err)
     })
     let at = screenIndex(d, questions)
+    const ask = d?.kind === 'review' ? d.listed !== undefined : questionOf(d).ask
+    // A lone question is submitted by its answer, a multiSelect one only from Claude Code 2.1.354;
+    // the others end on the review.
+    const lone = questions.length === 1 && (!questions[0]?.multiSelect || !!ask)
     // Begun in the terminal: back to the first question (left moves one tab back).
     while (at > 0) {
       if (d?.kind === 'question') d = await leaveText(d, at, { what: 'back' })
@@ -323,19 +347,13 @@ export async function driveQuestions({
       const pick = picks[i] as AnswerPick
       d = await wait(x => onQuestion(x, q), { q: i + 1, what: 'question' })
       d = await leaveText(d, i, { q: i + 1, what: 'question' })
-      // A lone single-choice question is submitted by its answer: settled() below waits for that,
-      // the transcript included, rather than for the screen to move on.
-      const lone = questions.length === 1 && !q.multiSelect
+      // Of a lone one settled() below waits for the end, the transcript included, rather than for
+      // the screen to move on.
       const moved = (x: Dialog | null): boolean => lone || !onQuestion(x, q)
       if (!q.multiSelect) {
         if (pick.other) {
-          const row = q.options.length + 1
           const step = { q: i + 1, what: 'other' }
-          const keys = arrows(cursorRow(questionOf(d)) ?? 0, row)
-          if (keys.length) await io.keys(...keys)
-          await wait(x => onQuestion(x, q) && x.cursor === row && x.editing, step)
-          await io.keys('ctrl+u')
-          await wait(x => onQuestion(x, q) && x.cursor === row && typedOther(x) === '', step)
+          await clearOther(d, q, step)
           await typeOther(io, wait, q, pick.other, step)
           await io.keys('enter')
           await wait(moved, step)
@@ -347,6 +365,12 @@ export async function driveQuestions({
           await wait(moved, { q: i + 1, what: 'option', n })
         } else {
           const n = pick.choose[0] as number
+          const own = questionOf(d).options.at(-1)
+          // Text left in the own answer would go along as a note (2.1.354).
+          if (ask && (own?.hidden || typedOther(d))) {
+            const step = { q: i + 1, what: 'other' }
+            await leaveText(await clearOther(d, q, step), i, step)
+          }
           await io.keys(String(n))
           await wait(moved, { q: i + 1, what: 'option', n })
         }
@@ -356,26 +380,34 @@ export async function driveQuestions({
       for (const [j] of q.options.entries()) {
         const n = j + 1
         const want = pick.choose.includes(n)
+        const step = { q: i + 1, what: 'option', n }
+        // Folded away in a short pane: the row the cursor is on always shows.
+        if (questionOf(d).options[j]?.hidden) {
+          await io.keys(...arrows(cursorRow(questionOf(d)) ?? 0, n))
+          d = await wait(x => onQuestion(x, q) && x.cursor === n, step)
+        }
         if (questionOf(d).options[j]?.checked === want) continue
         await io.keys(String(n))
-        d = await wait(x => onQuestion(x, q) && x.options[j]?.checked === want, { q: i + 1, what: 'option', n })
+        d = await wait(x => onQuestion(x, q) && x.options[j]?.checked === want, step)
       }
       const row = q.options.length + 1
       const step = { q: i + 1, what: 'other' }
       if (pick.other) {
-        const keys = arrows(cursorRow(questionOf(d)) ?? 0, row)
-        if (keys.length) await io.keys(...keys)
-        await wait(x => onQuestion(x, q) && x.cursor === row && x.editing, step)
-        await io.keys('ctrl+u')
-        await wait(x => onQuestion(x, q) && typedOther(x) === '', step)
+        await clearOther(d, q, step)
         await typeOther(io, wait, q, pick.other, step)
         d = await wait(
           x => onQuestion(x, q) && sameText(typedOther(x), pick.other) && !!x.options[row - 1]?.checked,
           step,
         )
-      } else if (questionOf(d).options[row - 1]?.checked) {
-        await io.keys(String(row))
-        d = await wait(x => onQuestion(x, q) && !x.options[row - 1]?.checked, step)
+      } else {
+        // Text left there is not wanted, ticked or not: a lone question has no review that would show
+        // it (2.1.354). Its tick goes with the text; an empty field may hold one too.
+        if (ask && (questionOf(d).options[row - 1]?.hidden || typedOther(d))) d = await clearOther(d, q, step)
+        if (questionOf(d).options[row - 1]?.checked) {
+          await leaveText(d, i, step)
+          await io.keys(String(row))
+          d = await wait(x => onQuestion(x, q) && !x.options[row - 1]?.checked, step)
+        }
       }
       // On to the next tab by the row under the options.
       const keys = arrows(cursorRow(questionOf(d)) ?? 0, row + 1)
@@ -384,11 +416,10 @@ export async function driveQuestions({
       await io.keys('enter')
       await wait(moved, { q: i + 1, what: 'next' })
     }
-    // A lone single-choice question is submitted by its answer; the others end on the review.
-    if (questions.length > 1 || questions[0]?.multiSelect) {
+    if (!lone) {
       d = await wait(x => x?.kind === 'review', { what: 'review' })
       if (d?.kind !== 'review' || !reviewMatches(d, questions, picks) || d.options[0]?.text !== 'Submit answers')
-        throw new Stop('review', { what: 'review' }, seen.screen)
+        throw new Stop(d?.kind === 'review' && d.cut ? 'cut' : 'review', { what: 'review' }, seen.screen)
       await io.keys('1')
     }
     await settled(io, ours, { what: 'submit' }, timing)

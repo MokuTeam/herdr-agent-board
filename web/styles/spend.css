@@ -8,6 +8,20 @@
   line-height: 1.35;
 }
 
+.spend-body .time-nav:has(.spend-dates) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-end;
+}
+.spend-dates {
+  display: flex;
+  flex: 1 1 300px;
+  gap: 8px;
+}
+.spend-dates .time-field { flex: 1; }
+.spend-body .time-step:disabled { opacity: 0.45; }
+.spend-body .time-views button { padding-inline: 6px; }
+
 .spend-section { margin: 0 0 18px; }
 .spend-heading {
   margin: 0 2px 8px;
@@ -242,6 +256,7 @@
 .spend-comparison thead .num { width: 16%; }
 .spend-comparison thead .spend-price { width: 21%; }
 .spend-comparison thead .spend-history { width: 22%; }
+.spend-comparison[data-dense] thead .spend-history { width: 32%; }
 .spend-comparison tbody tr { font-weight: 600; }
 .spend-comparison .spend-model th { padding-left: 26px; }
 .spend-comparison .spend-model,
@@ -276,6 +291,7 @@
 }
 .spend-mark[data-empty="missing"] { background: none; border: 1px solid var(--label-3); }
 .spend-mark[data-empty="idle"] { width: 4px; height: 2px; background: var(--label-3); }
+.spend-comparison[data-dense] .spend-mark[data-empty="idle"] { max-width: 62%; }
 .spend-mark[data-unpriced] {
   height: 9px;
   border: 1px solid var(--lane);

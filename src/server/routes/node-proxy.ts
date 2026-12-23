@@ -32,6 +32,7 @@ import { busyForIdle } from '../../core/board.ts'
 import { browserViewOn } from '../../core/browser-view.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { AGY_CONTINUATION_RECEIPT } from '../../core/node-door.ts'
 import {
   type Asked,
@@ -757,15 +758,15 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       const item = app.find(key)
       if (!item) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
       const agy = o.continuationAgent === AGY_AGENT
-      if (
-        o.continuationBudgetMs !== undefined &&
-        (item.session !== at.key ||
-          !(agy ? isAgyItem(item) && isAgySession(at.key) : isCodexItem(item) && isCodexSession(at.key)))
-      )
+      const claude = o.continuationAgent === CLAUDE_AGENT
+      const same = agy
+        ? isAgyItem(item) && isAgySession(at.key)
+        : (claude ? item.agent === CLAUDE_AGENT : isCodexItem(item)) && isCodexSession(at.key)
+      if (o.continuationBudgetMs !== undefined && (item.session !== at.key || !same))
         return {
           ok: false,
           gone: true,
-          error: agy ? 'Antigravity continuation session changed' : 'Codex continuation session changed',
+          error: `${agy ? 'Antigravity' : claude ? 'Claude Code' : 'Codex'} continuation session changed`,
         }
       // As the scheduler holds a session of its own: one that sleeps waits for a noWake entry, one that works for an idle one.
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
@@ -787,7 +788,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
           ...(o.continuationBudgetMs !== undefined && {
             continuationBudgetMs: o.continuationBudgetMs,
-            ...(agy && { continuationAgent: AGY_AGENT }),
+            ...((agy || claude) && { continuationAgent: o.continuationAgent }),
             // Older nodes enforce the original deadline. Updated nodes use their own clock.
             continuationDeadline: Date.now() + o.continuationBudgetMs,
           }),
@@ -820,6 +821,9 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.busy === true && { busy: true }),
         ...(a.dialog === true && { dialog: true }),
         ...(a.draft === true && { draft: true }),
+        ...(a.draft === true && typeof a.draftId === 'string' && { draftId: a.draftId }),
+        // Typed into its input box there, its Enter not confirmed (#1327): not typed again.
+        ...(a.unsent === true && { unsent: true }),
         // Being moved to the other agent there (#1117): it waits as for a session at work.
         ...(a.code === 'moving' && { busy: true, moving: true }),
       }

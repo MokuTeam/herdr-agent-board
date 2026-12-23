@@ -357,6 +357,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'The message is typed into {name}, but its screen did not show it in the input box, so it was not sent. Check it in herdr',
     'err.working': '{name} is working',
     'err.draft': '{name} has unsent text in its input box',
+    'err.enterLost':
+      'The message is typed into {name}, but Enter did not send it: it stays in the input box, press Enter there',
     'err.sessionChanged': '{name}: another session is in that pane now, refresh the board',
     'err.qa.notWaiting': '{name} no longer waits in a dialog',
     'err.qa.answered': 'This question is no longer open in {name}: it was answered or closed',
@@ -382,6 +384,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.codexAllow': 'Allow once',
     'qa.codexDeny': 'Deny',
     'qa.perm.more': ['{n} more line: see the terminal screen', '{n} more lines: see the terminal screen'],
+    'qa.perm.cut':
+      'Its start is above the terminal screen, so here it can only be refused: Yes needs the terminal, where all of it can be read',
     'qa.step.start': 'the start',
     'qa.step.back': 'going back to the first question',
     'qa.step.question': 'opening it',
@@ -660,6 +664,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'why.access': 'LOST ACCESS',
     'why.default': 'WAITS FOR YOU',
     'access.agyQuota': 'Antigravity individual quota reached',
+    'access.agyPicker':
+      'Refused: the agy quota menu is blocking this session. Press Esc there. Once the turn stops, run board sleep <session> and try again.',
     'access.agyQuotaUntil': 'Antigravity individual quota reached. Reset {when}',
     'access.agyQuotaPassed': 'Antigravity individual quota reached. Reset time passed ({when})',
     'access.limitUntil': 'limit until {when}',
@@ -795,6 +801,15 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.cancelled': 'Cancelled: {text}',
     'sched.pending': 'Waits until the session is free',
     'sched.draft': 'Waits: unsent text in the session’s input box',
+    'card.promptHeld': [
+      'Input box holds unsent text · {n} message waits',
+      'Input box holds unsent text · {n} messages wait',
+    ],
+    'card.promptHeldHint': 'The board never clears or sends that text: send or clear it in the terminal',
+    'sched.held.told': [
+      'Your {n} message to {name} waits: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours goes in by itself',
+      'Your {n} messages to {name} wait: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours go in by themselves',
+    ],
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
@@ -1191,6 +1206,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Сообщение напечатано в {name}, но на экране его не видно в поле ввода, поэтому оно не отправлено. Проверь в herdr',
     'err.working': '{name} сейчас работает',
     'err.draft': '{name}: в поле ввода недописанный текст',
+    'err.enterLost':
+      'Сообщение напечатано в {name}, но Enter его не отправил: оно осталось в поле ввода, нажми там Enter',
     'err.sessionChanged': '{name}: в панели теперь другая сессия, обнови доску',
     'err.qa.notWaiting': '{name} больше не ждёт в диалоге',
     'err.qa.answered': 'Этот вопрос в {name} уже не открыт: на него ответили или его закрыли',
@@ -1221,6 +1238,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Ещё {n} строки: смотри экран терминала',
       'Ещё {n} строк: смотри экран терминала',
     ],
+    'qa.perm.cut':
+      'Начало выше экрана терминала, поэтому здесь можно только отказать: разрешить можно в терминале, где запрос виден целиком',
     'qa.step.start': 'начало',
     'qa.step.back': 'возврат к первому вопросу',
     'qa.step.question': 'открытие вопроса',
@@ -1493,6 +1512,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'why.access': 'НЕТ ДОСТУПА',
     'why.default': 'ЖДЁТ ТЕБЯ',
     'access.agyQuota': 'Достигнута персональная квота Antigravity',
+    'access.agyPicker':
+      'Отказ: сессию блокирует меню квоты agy. Нажми в нём Esc. Когда ход завершится, выполни board sleep <сессия> и попробуй снова.',
     'access.agyQuotaUntil': 'Достигнута персональная квота Antigravity. Сброс {when}',
     'access.agyQuotaPassed': 'Достигнута персональная квота Antigravity. Время сброса прошло ({when})',
     'access.limitUntil': 'лимит до {when}',
@@ -1628,6 +1649,17 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.cancelled': 'Отменено: {text}',
     'sched.pending': 'Ждёт, пока сессия освободится',
     'sched.draft': 'Ждёт: в поле ввода сессии недописанный текст',
+    'card.promptHeld': [
+      'В поле ввода недописанный текст · ждёт {n} сообщение',
+      'В поле ввода недописанный текст · ждут {n} сообщения',
+      'В поле ввода недописанный текст · ждут {n} сообщений',
+    ],
+    'card.promptHeldHint': 'Доска этот текст не стирает и не отправляет: отправь или очисти его в терминале',
+    'sched.held.told': [
+      'Твоё {n} сообщение для {name} ждёт: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твоё уйдёт само',
+      'Твои {n} сообщения для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
+      'Твои {n} сообщений для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
+    ],
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',

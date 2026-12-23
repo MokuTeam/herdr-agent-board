@@ -1,0 +1,20 @@
+● Here is what I need to know first.
+
+──────────────────────────────
+  Ask  Test message ✔
+   Calendars
+   Test message ✔   Submit
+
+  Test message:
+  Yes, send a test message
+  to anna and wait for the
+  answer (Recommended)
+  Calendars:
+  Not answered
+  Test message:
+  Yes: 1. Stop
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  esc to cancel

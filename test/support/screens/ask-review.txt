@@ -1,0 +1,13 @@
+● Here is what I need to know first.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Size ✔   Toppings ✔   When ✔   Submit
+
+  Size:      Large
+  Toppings:  Basil, Cheese, -1 egg
+  When:      Tomorrow at noon
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

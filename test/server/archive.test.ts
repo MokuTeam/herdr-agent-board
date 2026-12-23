@@ -177,6 +177,8 @@ function resumable(box: Sandbox, dir: string): void {
     'tab create': { result: { tab: { tab_id: 'wP:t9' }, root_pane: { pane_id: 'wP:p9', terminal_id: 'term-9' } } },
     'pane run': { result: null },
     'pane get': { seq: [{ result: { pane: { ...fresh, agent: null } } }, { result: { pane: fresh } }] },
+    // spawn-agent --resume waits for Claude's input box to be drawn (#1293, #1295).
+    'pane read': { text: screen() },
     'agent list': { result: { agents: [] } },
     'agent rename': { result: null },
   })

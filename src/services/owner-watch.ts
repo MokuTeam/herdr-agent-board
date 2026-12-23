@@ -20,6 +20,7 @@ import { entriesOf, listThreads, watchesOf } from '../adapters/work-thread-store
 import {
   ASKS_FROM,
   cardsWaiting,
+  keepNodeAsks,
   OWNER,
   ownerLine,
   sameTold,
@@ -31,6 +32,7 @@ import {
 import type { Card, Item } from '../core/types.ts'
 import type { Party, ThreadEntry, ThreadHead, ThreadsConfig } from '../core/work-threads.ts'
 import { cardMoving } from './card-moving.ts'
+import type { RemotePart } from './nodes/aggregate.ts'
 import { type EventSchedule, fileSchedule, openAsk } from './work-threads.ts'
 
 /**
@@ -83,6 +85,11 @@ export interface OwnerWatchCtx {
   cfg: Pick<ThreadsConfig, 'gapSec'>
   /** The board's items as the last refresh collected them; null when it failed (nothing is compared). */
   items: readonly Item[] | null
+  /** Checked node items (including offline copies) and the freshness of each link's live payload. */
+  nodes?: {
+    part(): Pick<RemotePart, 'items' | 'devices'> | null
+    payload(id: string): { stale: boolean } | null | undefined
+  }
   now: number
   /** The cards by key: read from their folder when not given. */
   cards?: () => ReadonlyMap<string, Card>
@@ -136,8 +143,17 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
   }
   if (owners.length && ctx.items) {
     const heads = listThreads(ctx.db, { status: 'owner' })
+    const part = ctx.nodes?.part()
+    const fresh = new Map<string, boolean>()
+    for (const d of part?.devices ?? []) {
+      fresh.set(d.id, d.link?.state === 'online' && ctx.nodes?.payload(d.id)?.stale === false)
+    }
+    const remote = part?.items.filter(i => i.device && fresh.get(i.device)) ?? []
+    // shortcut: until the node sends nodeAsk, only working is covered. A decision or question can hide an ask too.
+    const hidden = new Set(remote.filter(i => i.status === 'working' && i.nodeAsk === undefined).map(i => i.key))
     const waiting = [
       ...cardsWaiting(ctx.items, (ctx.cards ?? allCards)()),
+      ...cardsWaiting(remote, 'node'),
       ...threadsWaiting(heads.map(head => ({ head, ...putBy(head, entriesOf(ctx.db, head.id)) }))),
     ]
     for (const w of owners) {
@@ -149,6 +165,9 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
           state[w.session] = { told: now, at: 0 }
           continue
         }
+        keepNodeAsks(now, had.told, fresh, hidden)
+        // A thread it was told of that still waits is not settled, though it is its own by now (#1358).
+        for (const { id } of waiting) if (had.told[id]) now[id] ??= had.told[id]
         if (sameTold(had.told, now)) {
           state[w.session] = had
           continue

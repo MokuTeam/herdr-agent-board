@@ -34,12 +34,13 @@ describe('the Terminal style styles nothing on a Classic page', () => {
     expect(rules.some(r => r.selector.includes('.toast.with-action'))).toBe(true) // in @media
     const loose = rules.map(r => r.selector).filter(s => !firstCompound(s).startsWith(':root[data-look="terminal"]'))
     expect(loose).toEqual([])
-    // The first compound only narrows <html> further (a theme, a doubled test for weight).
+    // The first compound only narrows <html> further (a theme, the snow, a doubled test for weight).
     const heads = new Set(rules.map(r => firstCompound(r.selector)))
     expect([...heads].sort()).toEqual([
       ':root[data-look="terminal"]',
       ':root[data-look="terminal"]:not([data-theme="light"])',
       ':root[data-look="terminal"][data-look="terminal"]',
+      ':root[data-look="terminal"][data-snow="1"]',
       ':root[data-look="terminal"][data-theme="dark"]',
     ])
   })

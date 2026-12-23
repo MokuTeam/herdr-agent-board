@@ -33,6 +33,16 @@ setDefaultTimeout(40_000)
 useLanguage('en')
 
 const CHANGED = 'Report: another session is in that pane now, refresh the board'
+const IN_DIALOG = 'Report waits for a decision in the terminal'
+/** Claude's Code Mode question, up before its SessionStart hook runs. */
+const CODE_MODE = [
+  '  Code Mode (experimental)',
+  '',
+  '  ❯ No, start without it',
+  '    Yes, turn on Code Mode',
+  '',
+  '  Enter to confirm · Esc to start without it',
+].join('\n')
 
 /** A pane in workspace w1 as herdr's snapshot has it: a shell, or Claude idle on `session` (none: herdr does not name it yet). */
 function pane(id: string, cwd: string, session?: string | null): Record<string, unknown> {
@@ -122,7 +132,7 @@ async function board(box: Sandbox, wake: FakeWake | null, list: unknown[], fits:
   return { message }
 }
 
-type Shown = { key: string; sleeping?: boolean; pane?: string | null }
+type Shown = { key: string; sleeping?: boolean; pane?: string | null; status?: string }
 const asleepIn =
   (pane: string | null) =>
   (i: Shown): boolean =>
@@ -210,6 +220,71 @@ test('shown asleep, woken meanwhile in its pane that herdr does not name it in y
     box.calls().filter(c => c[0] === 'pane' && c[1] === 'run'),
     [],
   )
+})
+
+test('its card awake again before herdr names it in its pane (#1360): the message waits for the name and goes once', async () => {
+  const box = await sandbox()
+  const { cwd, list } = workSleeper(box)
+  upIn(box, cwd, 'p1', { late: 3, named: false })
+  const { message } = await board(box, null, list, i => !i.sleeping && i.pane === 'p1')
+  assert.equal(reads(box), 0)
+  const r = await message('check the build')
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  assert.deepEqual(prompts(box), [['agent', 'prompt', 'p1', 'check the build']])
+  // Three times without the session, then with it; once more after the screen read.
+  assert.equal(reads(box), 5)
+})
+
+test('another session comes up in the pane of an unnamed one: refused, nothing typed', async () => {
+  const box = await sandbox()
+  const { cwd, list } = workSleeper(box)
+  upIn(box, cwd, 'p1', { late: 1, named: false, session: SID2 })
+  const { message } = await board(box, null, list, i => !i.sleeping && i.pane === 'p1')
+  const r = await message('check the build')
+  assert.equal(r.status, 409)
+  assert.equal(r.body.error, CHANGED)
+  assert.deepEqual(prompts(box), [])
+  assert.equal(reads(box), 2)
+})
+
+test('a startup dialog in its pane before herdr names it (#1252): refused at once as a dialog, sent once it is answered (#1367)', async () => {
+  const box = await sandbox()
+  const { cwd, list } = workSleeper(box)
+  const up = {
+    'api snapshot': snapshot({ ...pane('p1', cwd, null), terminal_id: 'term1' }),
+    'agent prompt': { result: {} },
+  }
+  box.state({ ...up, 'agent get': agent(null), 'agent read': { text: CODE_MODE } })
+  const { message } = await board(box, null, list, i => !i.sleeping && i.status === 'blocked')
+  const r = await message('check the build')
+  assert.equal(r.status, 409)
+  assert.equal(r.body.error, IN_DIALOG)
+  assert.equal(r.body.dialog, true)
+  assert.deepEqual(prompts(box), [])
+  assert.equal(reads(box), 1)
+  // Answered just now: the card still says blocked (the dialog's title is cached), herdr names it a little later.
+  box.state({ ...up, 'agent get': { seq: [agent(null), agent(SID)] }, 'agent read': { text: SCREEN } })
+  const next = await message('check the build')
+  assert.equal(next.status, 200, JSON.stringify(next.body))
+  assert.deepEqual(prompts(box), [['agent', 'prompt', 'p1', 'check the build']])
+})
+
+test('a startup dialog its card does not show yet (#1367): refused as a dialog, no wait for the name', async () => {
+  const box = await sandbox()
+  const { cwd, list } = workSleeper(box)
+  // No terminal id: the board does not look for a startup dialog there.
+  box.state({
+    'api snapshot': snapshot(pane('p1', cwd, null)),
+    'agent get': agent(null),
+    'agent read': { text: CODE_MODE },
+    'agent prompt': { result: {} },
+  })
+  const { message } = await board(box, null, list, i => !i.sleeping && i.status === 'idle')
+  const r = await message('check the build')
+  assert.equal(r.status, 409)
+  assert.equal(r.body.error, IN_DIALOG)
+  assert.deepEqual(prompts(box), [])
+  assert.equal(reads(box), 1)
 })
 
 test('woken into a pane that holds another session: refused at once, as before, nothing typed', async () => {

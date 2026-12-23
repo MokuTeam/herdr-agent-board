@@ -55,6 +55,14 @@ function masterBoard() {
   let hang: Promise<void> | null = null
   let failNext = 0
   const routes: Route[] = [
+    {
+      method: 'GET',
+      path: '/api/spend',
+      async handle() {
+        if (hang) await hang
+        return json(200, { ok: true })
+      },
+    },
     { method: 'GET', path: '/api/threads', handle: () => json(200, { ok: true, threads: [{ key: 'atlas-1' }] }) },
     { method: 'POST', path: '/api/decisions', handle: () => json(200, { ok: true }) },
     {
@@ -386,6 +394,23 @@ describe('the master away, or slow', () => {
     expect(res.status).toBe(504)
     expect(((await res.json()) as { error: string }).error).toBe('master-relay-timeout')
     release()
+  })
+
+  test('only spend ranges longer than a week need extra time to hear back from the master', async () => {
+    const previous = process.env.BOARD_RELAY_HEAD_MS
+    process.env.BOARD_RELAY_HEAD_MS = '50'
+    onTestFinished(() => {
+      if (previous === undefined) delete process.env.BOARD_RELAY_HEAD_MS
+      else process.env.BOARD_RELAY_HEAD_MS = previous
+    })
+    const r = await rig({ headMs: 120 })
+    let release = (): void => {}
+    r.master.setHang(new Promise<void>(resolve => (release = resolve)))
+    const longer = r.ask('/api/spend?from=2026-01-01&to=2026-01-08')
+    const week = await r.ask('/api/spend?from=2026-01-01&to=2026-01-07')
+    release()
+    expect(week.status).toBe(504)
+    expect((await longer).status).toBe(200)
   })
 
   test('a device move waits past the default head timeout while other routes keep it (#990)', async () => {

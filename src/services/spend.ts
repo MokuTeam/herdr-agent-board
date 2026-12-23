@@ -16,6 +16,7 @@ import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { type ChainLink, type ChainLinkView, chainOf, earlierLinks } from '../core/card-chain.ts'
 import { categoryFor } from '../core/categories.ts'
 import { isCodexItem, isCodexSession } from '../core/codex.ts'
+import { SPEND_STRINGS } from '../core/i18n/spend-strings.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { normDir } from '../core/launch/names.ts'
 import { LOCAL, type NodesConfig } from '../core/nodes.ts'
@@ -32,8 +33,11 @@ import {
   localZone,
   mergeSpendReports,
   type SessionSpend,
+  SPEND_LONG_MS,
+  SPEND_SHORT_MS,
   type SpendAgent,
   type SpendReport,
+  spanLength,
   sumSpends,
 } from '../core/spend.ts'
 import { secondsOf, timeConfig, zoneOf } from '../core/time.ts'
@@ -189,6 +193,7 @@ function claudeFile(
 export interface CollectSpendOptions {
   cfg: Config
   deps: SpendDeps
+  signal?: AbortSignal
   /** Active and sleeping board items when called from the server; optional for CLI. */
   items?: readonly Item[]
   from: string
@@ -265,14 +270,6 @@ function defaultPiRoots(): string[] {
   return [...new Set(roots)]
 }
 
-async function safeDir(dir: string) {
-  try {
-    return await readdir(dir, { withFileTypes: true })
-  } catch {
-    return []
-  }
-}
-
 async function mapConcurrent<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length)
   let next = 0
@@ -291,7 +288,12 @@ async function mapConcurrent<T, R>(items: readonly T[], limit: number, fn: (item
  * their token spend by session, lane, and local day.
  */
 export async function collectSpend(opts: CollectSpendOptions): Promise<SpendReport> {
-  const { cfg, deps, items = [], from, to, lane = null } = opts
+  const { cfg, deps, items = [], from, to, lane = null, signal } = opts
+  signal?.throwIfAborted()
+  async function safeDir(dir: string) {
+    signal?.throwIfAborted()
+    return readdir(dir, { withFileTypes: true }).catch(() => [])
+  }
   const zone = opts.zone ?? spendZone(cfg)
   // Pad the mtime cutoff back by 1 day in UTC so no timezone offset skips a transcript written on `from`.
   const cutoffMs = Date.parse(`${addDays(from, -1)}T00:00:00Z`) - DAY_MS
@@ -377,6 +379,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
   if (deps.agy && (cards.size || archived.length)) {
     const root = join(deps.agy.root, 'conversations')
     for (const file of await safeDir(root)) {
+      signal?.throwIfAborted()
       if (!file.isFile() || !file.name.endsWith('.db')) continue
       const key = file.name.slice(0, -3)
       if (seenIds.has(key)) continue
@@ -416,6 +419,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
       if (!proj.isDirectory()) continue
       const projDir = join(projectsDir, proj.name)
       for (const file of await safeDir(projDir)) {
+        signal?.throwIfAborted()
         if (!file.isFile() || !file.name.endsWith('.jsonl')) continue
         const sessionId = file.name.slice(0, -6)
         if (!sessionId || seenIds.has(sessionId)) continue
@@ -469,6 +473,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
           if (!dy.isDirectory() || !/^\d{2}$/.test(dy.name)) continue
           const dyDir = join(moDir, dy.name)
           for (const file of await safeDir(dyDir)) {
+            signal?.throwIfAborted()
             if (!file.isFile() || !file.name.startsWith('rollout-') || !file.name.endsWith('.jsonl')) continue
             const id = file.name.slice(-42, -6).toLowerCase()
             if (!isCodexSession(id) || seenIds.has(id)) continue
@@ -494,6 +499,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
   // pi sessions: <root>/*.jsonl or <root>/<proj>/*.jsonl
   const piRoots = opts.piRoots ?? defaultPiRoots()
   const inspectPiFile = async (full: string): Promise<void> => {
+    signal?.throwIfAborted()
     seen.add('pi')
     const resolved = resolve(full)
     const normRes = normDir(resolved)
@@ -533,6 +539,8 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     candidates,
     READ_CONCURRENCY,
     async (c): Promise<AggregateSessionInput | null> => {
+      // Finish the current file so its cached parser stays usable.
+      signal?.throwIfAborted()
       const read = await readTranscriptSpend(c.path, c.agent, {
         zone,
         ...(c.minAt !== undefined && { minAt: c.minAt }),
@@ -554,6 +562,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     },
   )
 
+  signal?.throwIfAborted()
   const report = aggregateSpend({
     from,
     to,
@@ -611,17 +620,19 @@ export interface SpendNodesSource {
 
 export interface CollectBoardSpendOptions extends CollectSpendOptions {
   nodes?: SpendNodesSource | null
-  signal?: AbortSignal
   nodeTimeoutMs?: number
 }
 
-const DEFAULT_NODE_SPEND_MS = 15_000
+export function nodeSpendTimeoutMs(days: number): number {
+  return days > 7 ? SPEND_LONG_MS.node : SPEND_SHORT_MS.node
+}
 
 async function fetchNodeSpend(
   id: string,
   title: string,
   nodes: SpendNodesSource,
   nodePath: string,
+  days: number,
   timeoutMs: number,
   callerSignal?: AbortSignal,
 ): Promise<DeviceSpendPart> {
@@ -651,11 +662,33 @@ async function fetchNodeSpend(
       await res.body?.cancel().catch(() => {})
       return { id, title, status: 'offline' }
     }
+    if (res.status === 400) {
+      const body: unknown = await res.json().catch(() => null)
+      ac.signal.throwIfAborted()
+      const message = isRecord(body) ? (body.message ?? body.error) : null
+      // Older versions have no advertised limit and return the generic query error over six weeks.
+      const { status, sameCommit } = link.view()
+      const legacy = status && status.spendMaxDays === undefined && sameCommit === false
+      const usage = Object.values(SPEND_STRINGS).some(strings => strings['spend.err.usage'] === message)
+      if (days > 42 && (status?.spendMaxDays === 42 || (legacy && usage))) {
+        return { id, title, status: 'old', detail: 'range' }
+      }
+      // The CLI prints the remote message on a single line.
+      const detail =
+        typeof message === 'string'
+          ? message
+              .replace(/\p{Cc}+/gu, ' ')
+              .trim()
+              .slice(0, 256)
+          : ''
+      return { id, title, status: 'error', detail: detail || 'HTTP 400' }
+    }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {})
       return { id, title, status: 'error', detail: `HTTP ${res.status}` }
     }
     const body: unknown = await res.json().catch(() => null)
+    ac.signal.throwIfAborted()
     if (!isSpendReport(body)) return { id, title, status: 'error', detail: 'invalid response' }
     return { id, title, status: 'ok', report: body }
   } catch {
@@ -685,13 +718,16 @@ export async function collectBoardSpend(opts: CollectBoardSpendOptions): Promise
   const params = new URLSearchParams({ from: opts.from, to: opts.to, zone, local: '1', moved: '1' })
   if (lane) params.set('lane', lane)
   const nodePath = `/api/spend?${params.toString()}`
-  const timeoutMs = opts.nodeTimeoutMs ?? knobMs('BOARD_NODE_SPEND_MS', DEFAULT_NODE_SPEND_MS)
+  const days = spanLength(opts.from, opts.to)
+  const timeoutMs = opts.nodeTimeoutMs ?? knobMs('BOARD_NODE_SPEND_MS', nodeSpendTimeoutMs(days))
   const nodes = opts.nodes
 
   const [localReport, remoteParts] = await Promise.all([
     collectSpend({ ...opts, zone, lane, includeMoved: true }),
     Promise.all(
-      remoteIds.map(id => fetchNodeSpend(id, conf.devices[id]?.title || id, nodes, nodePath, timeoutMs, opts.signal)),
+      remoteIds.map(id =>
+        fetchNodeSpend(id, conf.devices[id]?.title || id, nodes, nodePath, days, timeoutMs, opts.signal),
+      ),
     ),
   ])
 

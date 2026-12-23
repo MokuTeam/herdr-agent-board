@@ -16,6 +16,8 @@ import type { ToolCall, TranscriptInfo } from './types.ts'
 
 export const CODEX_AGENT = 'codex'
 export const CONTINUATION_HEADER = '[board reminder; thread continuation]'
+/** A node's thread-turn marker for a Claude Code turn started by a continuation: its prompt's digest. */
+export const CLAUDE_THREAD_TURN = /^claude:[a-f0-9]{64}$/
 export const CODEX_THREAD_TURN = /^codex(?::[a-f0-9]{64})?$/
 export const isCodexItem = (item: { agent?: string | undefined }): boolean => item.agent === CODEX_AGENT
 export const isCodexSession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)

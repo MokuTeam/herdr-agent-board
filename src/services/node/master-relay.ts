@@ -36,6 +36,7 @@ import {
   SESSION_HEADER,
 } from '../../core/master-relay.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
+import { longSpendQuery, SPEND_LONG_MS, SPEND_SHORT_MS } from '../../core/spend.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { Answer } from './bundle.ts'
 
@@ -104,7 +105,7 @@ interface Sink {
   abort(): void
 }
 
-const DEFAULT_HEAD_MS = 30_000
+const DEFAULT_HEAD_MS = SPEND_SHORT_MS.relay
 const DEFAULT_STREAM_QUEUE_BYTES = 1024 * 1024
 const PING_MS = 20_000
 
@@ -364,8 +365,16 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         ...(large && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
       }
       const entryHeadMs = match.kind === 'table' ? match.entry.headMs : undefined
-      const waitMs =
+      let waitMs =
         entryHeadMs !== undefined ? (deps.moveHeadMs ?? knobMs('BOARD_RELAY_MOVE_HEAD_MS', entryHeadMs)) : headMs
+      // Allow the master to finish waiting for long reports from other devices.
+      if (
+        match.kind === 'table' &&
+        match.entry.group === 'spend' &&
+        longSpendQuery(new URLSearchParams(caller.search))
+      ) {
+        waitMs = Math.max(headMs, SPEND_LONG_MS.relay)
+      }
       return new Promise<Response>(resolve => {
         const onAbort = (): void => {
           const w = waiting.get(id)

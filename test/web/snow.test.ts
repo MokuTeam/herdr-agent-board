@@ -1673,8 +1673,9 @@ describe('frost by state and the layers (#1053, #1058, #1067)', () => {
     expect(beforeBase).not.toContain('border-radius: inherit')
     expect(beforeBase).toContain('border-radius: var(--r-md, var(--radius));')
     expect(beforeBase).not.toContain('content:')
-    expect(selectorRule(':root[data-snow="1"][data-look="terminal"] .card::before')).toContain(
-      'border-radius: var(--radius);',
+    // The Terminal style's corner is in its own sheet, the only one that reads data-look (look-style.test.ts).
+    expect(readFileSync(join(import.meta.dir, '../../web/styles/look-terminal.css'), 'utf8')).toContain(
+      '\n:root[data-look="terminal"][data-snow="1"] .card::before { border-radius: var(--radius); }\n',
     )
     for (const kind of ['me', 'ext', 'idle']) expect(rule(kind)).toContain('content: ""')
     // The melt and the freeze still fade the whole frost.

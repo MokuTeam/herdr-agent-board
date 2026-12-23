@@ -1,6 +1,7 @@
 // The small pictures are built once, including the glow and veins. No filter, gradient, path
 // construction or DOM element per falling leaf or firefly on the animation path.
 import type { SeasonParticles, Sky } from '../models/season-particles.ts'
+import type { WinterContext } from './season-engine.ts'
 
 const TAU = 2 * Math.PI
 const palette = ['#e89331', '#c44b36', '#efbe4b', '#d86c2a', '#c99749', '#b35c37']
@@ -18,7 +19,7 @@ const LEAF_STRIP_H = 56
 
 type PainterSprite = HTMLCanvasElement | ImageBitmap
 
-function releasePainterSprite(s: PainterSprite | null | undefined): void {
+function releasePainterSprite(s: PainterSprite | OffscreenCanvas | null | undefined): void {
   if (!s) return
   if (typeof ImageBitmap !== 'undefined' && s instanceof ImageBitmap) {
     s.close()
@@ -104,7 +105,7 @@ function pools(width: number) {
 
 export interface SeasonPaintFn {
   (
-    ctx: CanvasRenderingContext2D,
+    ctx: WinterContext,
     world: SeasonParticles,
     dpr: number,
     alpha: number,
@@ -118,7 +119,7 @@ export interface SeasonPaintFn {
 export function seasonPainter(sky: Sky): SeasonPaintFn {
   let disposed = false
   let puddles: ReturnType<typeof pools> | undefined
-  let poolCanvas: HTMLCanvasElement | null = null
+  let poolCanvas: HTMLCanvasElement | OffscreenCanvas | null = null
   let poolW = -1
   let poolDark: boolean | null = null
   let poolDpr = -1
@@ -159,7 +160,7 @@ export function seasonPainter(sky: Sky): SeasonPaintFn {
   promoteList(lights, false)
 
   const paint = (
-    ctx: CanvasRenderingContext2D,
+    ctx: WinterContext,
     world: SeasonParticles,
     dpr: number,
     alpha: number,
@@ -191,7 +192,8 @@ export function seasonPainter(sky: Sky): SeasonPaintFn {
       if (floorY <= height + 12 && width > 0) {
         if (poolW !== width || poolDark !== dark || poolDpr !== dpr) {
           if (puddles?.width !== width) puddles = pools(width)
-          if (!poolCanvas) poolCanvas = document.createElement('canvas')
+          if (!poolCanvas)
+            poolCanvas = typeof document === 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')
           poolCanvas.width = Math.max(1, Math.ceil(width * dpr))
           poolCanvas.height = Math.max(1, Math.ceil(POOL_STRIP_H * dpr))
           const pctx = poolCanvas.getContext('2d')

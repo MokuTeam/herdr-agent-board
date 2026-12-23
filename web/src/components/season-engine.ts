@@ -1,8 +1,9 @@
 // The same clock, power budget and visibility/input lifecycle for every season. A renderer
 // returns false when even its last particles have settled. No React render per frame.
 import { SeasonClock } from '../models/season-clock.ts'
-import { MAX_DT, shouldAnimateSnow } from '../models/snow.ts'
+import { IDLE_TIMEOUT_MS, MAX_DT, PHONE_QUERY, shouldAnimateSnow } from '../models/snow.ts'
 import { Store } from '../state/store.ts'
+import { seasonTier } from './season-tier.ts'
 
 // These dimensions are part of the renderer. If a phone misses snow.css, an in-flow
 // canvas as tall as the page would increase its own next measurement indefinitely (#1262).
@@ -10,7 +11,8 @@ export const seasonAnchor = { position: 'relative', height: 0, pointerEvents: 'n
 export const seasonSheet = { position: 'absolute', top: 0, left: 0, overflow: 'hidden' } as const
 export const seasonViewport = { position: 'fixed', inset: 0, width: '100%', height: '100%' } as const
 
-const touchScreen = () => window.matchMedia?.('(any-pointer: coarse)')?.matches
+const coarsePointer = () => window.matchMedia?.('(any-pointer: coarse)')
+export const touchScreen = () => coarsePointer()?.matches
 
 /** The low-latency path can bypass normal compositing on Android. Even full-quality
  * effects over a touch screen need the browser to blend the cards and the transparent pixels. */
@@ -23,6 +25,10 @@ export type WinterContext = CanvasRenderingContext2D | OffscreenCanvasRenderingC
 // Let the compositor scroll the ice and heaps independently of falling flakes on touch
 // screens. A reduced-motion change can reuse a node, but it can only be transferred once.
 const surfaces = new WeakMap<HTMLCanvasElement, OffscreenCanvas>()
+
+export function backingSurface(element: HTMLCanvasElement) {
+  return surfaces.get(element) ?? element
+}
 
 export function winterSurface(element: HTMLCanvasElement) {
   let canvas = surfaces.get(element)
@@ -70,22 +76,36 @@ export function placeOf(
 }
 
 interface Renderer {
+  wind?: boolean
+  snow?: boolean
   enabled(): boolean
   light(): boolean
   auto(): boolean
   /** A dry winter wakes only for the brush, flying ice and snowblower. */
   needsFrame?(): boolean
   reduced: boolean
-  frame(now: number, dt: number, awake: boolean, scrollX: number, scrollY: number): boolean
+  frame(now: number, dt: number, awake: boolean, scrollX: number, scrollY: number): boolean | 'worker'
   show?(): void
   hide?(): void
   unlock?(): void
 }
 
 export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
-  const clock = new SeasonClock()
+  const touch = coarsePointer()
+  const phone = window.matchMedia?.(PHONE_QUERY)
+  // useFlip keeps the class until the springs settle. The live collection
+  // follows newly mounted cards without measuring the board on each tick.
+  const moving = renderer.snow ? document.getElementsByClassName('card moving') : null
+  const clock = new SeasonClock(
+    !renderer.reduced && seasonTier().software,
+    () =>
+      !!(touch?.matches || phone?.matches || (moving && (moving[0] || document.body.classList.contains('dragging')))),
+    renderer.snow ? 'snow' : renderer.wind ? 'wind' : undefined,
+    () => !!(touch?.matches || phone?.matches),
+  )
   const root = document.documentElement
   let request = 0
+  let idleTimer = 0
   let lastInput = performance.now()
   let disposed = false
 
@@ -114,8 +134,19 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
     }
     if (choice === 'rest') root.dataset.snowRest = '1'
     const dt = clock.gap ? Math.min(clock.gap / 1000, MAX_DT) : 1 / 60
-    if (renderer.frame(now, dt, awake(now), x, y) && !disposed) request = requestAnimationFrame(tick)
-    else canvas.hidden = true
+    const next = renderer.frame(now, dt, awake(now), x, y)
+    if (!next || disposed) canvas.hidden = true
+    else if (next === 'worker') {
+      // The worker draws independently. Wake the page for the idle fade or on input.
+      idleTimer = window.setTimeout(
+        () => {
+          idleTimer = 0
+          clock.resume()
+          request = requestAnimationFrame(tick)
+        },
+        lastInput + IDLE_TIMEOUT_MS - performance.now(),
+      )
+    } else request = requestAnimationFrame(tick)
   }
 
   function start() {
@@ -125,6 +156,10 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
     if (renderer.enabled() && renderer.needsFrame?.() === false) {
       if (!canvas.hidden) canvas.hidden = true
       return
+    }
+    if (idleTimer) {
+      window.clearTimeout(idleTimer)
+      idleTimer = 0
     }
     delete root.dataset.snowRest
     canvas.hidden = false
@@ -136,13 +171,15 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
     const now = performance.now()
     const scroll = e?.type === 'wheel' || e?.type === 'touchmove'
     if (scroll && request) clock.gesture(now)
-    if ((e?.type === 'pointermove' || scroll) && request && now - lastInput < 1000) return
+    if ((e?.type === 'pointermove' || scroll) && (request || idleTimer) && now - lastInput < 1000) return
     lastInput = now
     if (e?.type === 'pointerdown' || e?.type === 'keydown') renderer.unlock?.()
     start()
   }
 
   function stop() {
+    if (idleTimer) window.clearTimeout(idleTimer)
+    idleTimer = 0
     if (request) cancelAnimationFrame(request)
     request = 0
     clock.resume()

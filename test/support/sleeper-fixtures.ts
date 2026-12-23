@@ -144,6 +144,8 @@ export function herdrAsleep(
       { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } } } },
     ),
     'agent read': { text: SCREEN },
+    // A wake reads it for Claude's large-session question and its input box (#1293, #1295).
+    'pane read': { text: SCREEN },
     'agent prompt': { result: {} },
     'pane process-info': woken(
       { result: { process_info: { shell_pid: SHELL_PID, foreground_processes: [{ pid: SHELL_PID, name: shell }] } } },

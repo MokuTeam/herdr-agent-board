@@ -31,6 +31,7 @@ import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
 import { publicHelper } from '../../core/helpers.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { checkName } from '../../core/launch/names.ts'
 import type { MessageGate } from '../../core/message-gate.ts'
 import { modelFamily } from '../../core/model-check.ts'
@@ -91,6 +92,20 @@ import { helperRoute, withSessions } from './helpers.ts'
 
 type Result = { ok: boolean; error?: string; [extra: string]: unknown }
 
+/**
+ * How a send went, as a fixed word for the log (#1327). Never the error text: a failed herdr command
+ * names its arguments, which are the message's own words.
+ */
+function howSent(sent: Awaited<ReturnType<typeof send>>): string {
+  if (sent.ok) return 'typed in'
+  if (sent.unsent) return 'typed, Enter not confirmed'
+  if (sent.deliveryUnknown) return 'not known to have been typed'
+  if (sent.dialog) return 'not typed, a dialog is up'
+  if (sent.draft) return 'not typed, unsent text in the input box'
+  if (sent.busy) return 'not typed, the session is busy'
+  return sent.code === 'stale' ? 'not typed, the screen is not what it was' : 'not typed'
+}
+
 export interface SessionApp {
   deps: Deps
   /** The board's launches, for a fork or handoff of a session (services/launch/fork.ts, services/handoff.ts). */
@@ -146,7 +161,17 @@ function tailLimit(params?: URLSearchParams): number | undefined {
 
 async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const { deps } = app
-  const { transcript: savedTranscript, claudeRoot, alive, since, paneStartedAt: _p, pipe, apiError, ...shown } = item
+  const {
+    transcript: savedTranscript,
+    claudeRoot,
+    alive,
+    since,
+    paneStartedAt: _p,
+    unnamed: _u,
+    pipe,
+    apiError,
+    ...shown
+  } = item
   const transcript =
     savedTranscript ??
     (nodeConfig(deps.cfg.node)
@@ -240,6 +265,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const legacyDeadline = body.continuationDeadline
   const continued = budget !== undefined || legacyDeadline !== undefined
   const agy = continued && body.continuationAgent === AGY_AGENT
+  const claude = continued && body.continuationAgent === CLAUDE_AGENT
   const deadline =
     typeof budget === 'number' && Number.isSafeInteger(budget) && budget > 0 && budget <= CONTINUATION_TIMEOUT_MS
       ? Date.now() + budget
@@ -248,7 +274,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
         : null
   const canContinue = () => deadline !== null && Date.now() < deadline && !hasThreadWait(item.key)
   const exactAgy = (i: Item) => isAgyItem(i) && i.session === item.key && deps.agy.rootSession(i.session) === i.session
-  const exactAgent = (i: Item) => (agy ? exactAgy(i) : isCodexItem(i))
+  const exactAgent = (i: Item) => (agy ? exactAgy(i) : claude ? i.agent === CLAUDE_AGENT : isCodexItem(i))
   if (
     continued &&
     (!item.session ||
@@ -262,9 +288,9 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     return Promise.resolve(changed(item))
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
-  const draft = agy || body.draft === true
+  const draft = agy || claude || body.draft === true
   const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item) && !item.day
-  const free = agy || (verifyDelivery && (continued || body.idleOnly === true))
+  const free = agy || claude || (verifyDelivery && (continued || body.idleOnly === true))
   const payload = [
     body.session ?? null,
     body.text,
@@ -273,6 +299,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ...(verifyDelivery ? ['verify-delivery', free] : []),
     ...(continued ? [budget ?? legacyDeadline] : []),
     ...(agy ? [AGY_AGENT] : []),
+    ...(claude ? [CLAUDE_AGENT] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -285,10 +312,13 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       fresh.session !== item.session ||
       (fresh.pane !== item.pane && !moved) ||
       (continued && (fresh.key !== item.key || !exactAgent(fresh) || !canContinue()))
-    )
+    ) {
+      deps.log(`message ${item.name}: not typed, the session is not in that pane any more`)
       return changed(item)
+    }
     const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
-    return send(deps, fresh, text, {
+    // The send says how it went in the log, whichever way (#1327); only what it was, never the words.
+    const sent = await send(deps, fresh, text, {
       look: true,
       anyway,
       verifyDelivery,
@@ -315,9 +345,11 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
             },
           }
         : continued
-          ? { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }
+          ? { requireAgent: claude ? CLAUDE_AGENT : CODEX_AGENT, permitCodexDelivery: canContinue }
           : {}),
     })
+    deps.log(`message ${fresh.name}: ${howSent(sent)} (${text.length} characters, ${files.length} files)`)
+    return sent
   })
 }
 

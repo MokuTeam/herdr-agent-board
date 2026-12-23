@@ -8,6 +8,28 @@ const PAINT_MS = 1000 / 30
 const SCROLL_TAIL_MS = 110
 
 export class SeasonClock {
+  constructor(
+    private readonly software = false,
+    private readonly limitParticles?: () => boolean,
+    private readonly effect?: 'snow' | 'wind',
+    private readonly mobile?: () => boolean,
+  ) {}
+  get softwareDesktop() {
+    return this.software && !this.mobile?.()
+  }
+
+  skyDue(scene: string) {
+    if (!this.softwareDesktop) return this.due
+    if (scene === 'wind') return this.particleDue
+    if (scene !== 'storm' || !this.due) return this.due
+    // Spread cloud work across page ticks. Worker rain follows its own display clock.
+    this.skyDeferred = this.particleDue && !this.skyDeferred
+    return !this.skyDeferred
+  }
+
+  private skyDeferred = false
+  particleDue = false
+  private nextParticle = 0
   private readonly pace: SnowPace = { n: 0, avg: 0 }
   private readonly full: SnowPace = { n: 0, avg: 0 }
   private warmUntil = 0
@@ -26,7 +48,7 @@ export class SeasonClock {
 
   /** Start of a visible interval. Keep a pending retry, but forget the old frame samples. */
   resume(): void {
-    this.last = this.nextDraw = this.scrollingUntil = this.warmUntil = 0
+    this.last = this.nextParticle = this.nextDraw = this.scrollingUntil = this.warmUntil = 0
     this.pace.n = this.full.n = 0
     this.scrolling = this.deferred = false
   }
@@ -66,6 +88,18 @@ export class SeasonClock {
     this.deferred = this.due && !this.deferred && lagMs > PAINT_MS
     if (this.deferred) this.due = false
     if (this.due) this.nextDraw = (now - this.nextDraw >= PAINT_MS ? now : this.nextDraw) + PAINT_MS
+
+    if (this.effect === 'snow' && this.softwareDesktop) {
+      this.particleDue = this.due
+    } else if (this.software) {
+      // At 60 Hz preview wind advances about six CSS pixels in six frames.
+      const interval = this.softwareDesktop && this.effect === 'wind' ? ((light ? 7 : 6) * 1000) / 60 : 50
+      this.particleDue = !this.deferred && now + 1 >= this.nextParticle
+      if (this.particleDue)
+        this.nextParticle = (now - this.nextParticle >= interval ? now : this.nextParticle) + interval
+    } else {
+      this.particleDue = this.due || (!this.deferred && !light && !this.limitParticles?.())
+    }
 
     if (!auto) this.retryAt = 0
     if (this.retryAt && now >= this.retryAt && now >= this.restUntil) {

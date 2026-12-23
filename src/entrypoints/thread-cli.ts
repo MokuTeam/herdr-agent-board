@@ -125,8 +125,9 @@ board thread open <key>
 board thread import <task board file> [--lane <id>]
 board thread share <key> <name|team|channel> [--history]
   <key>: a key (atlas-12), the first 8 characters of an id, or a bare number in your lane. Every
-  command takes --json. A thread's creator hears of its status changes, its assignee of the owner's
-  answers: one line, "[board reminder from threads] atlas-13 done: <summary>", never its own changes.
+  command takes --json. A thread's creator hears of its status changes; its assignee that it was handed
+  over, then what the creator and the owner write in it: one line, "[board reminder from threads]
+  atlas-13 done: <summary>", never its own changes.
   --notify <session>: delivers the entry to that session at once, waking it if it sleeps (repeatable; name or key, as board send takes).
   watch --owner: whatever starts or stops waiting on the owner, any lane, a card's board ask too, as
   "[board reminder from asks] anna asks the owner: <question> · ben: settled"; not your own.
@@ -144,7 +145,7 @@ board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
 
 /** What the usage says more while case files are on (#488). */
 export const CASES_USAGE = `case files (#488):
-board thread new [--lane <id>] [--ref <ticket id or link>] [--to <Codex session> --continue] "<title>"
+board thread new [--lane <id>] [--ref <ticket id or link>] [--to <Claude Code or Codex session> --continue] "<title>"
 board thread set <key> --ref <r|none>
 board thread set <key> --continue on|off      Checkpoint continuation, creator or owner
 board thread list --ref <r>                    the threads with that reference, closed ones too

@@ -1,24 +1,29 @@
-// `board spend [--day <d>] [--lane <id>] [--json]` (#636, #1003): token spend per session and per lane,
+// `board spend` (#636, #1003, #1324): token spend per session and per lane,
 // by local day, read from Claude, agy, Codex and pi on demand; board-wide on master/nodes.
+import { translator } from '../core/i18n/translator.ts'
 import {
   addDays,
   dateIn,
   emptyCounts,
   formatTokens,
-  isDate,
   isSpendReport,
+  longSpendQuery,
   MAX_SPEND_DAYS,
+  resolveSpendRange,
+  SPEND_LONG_MS,
+  SPEND_SHORT_MS,
   type SpendCounts,
   type SpendDeviceRow,
   type SpendReport,
-  spanLength,
+  spendMonth,
 } from '../core/spend.ts'
 import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import type { Config, Item } from '../core/types.ts'
 import { collectSpend, type SpendDeps, spendZone } from '../services/spend.ts'
 
-export const SPEND_USAGE =
-  'usage: board spend [--day <YYYY-MM-DD|today|yesterday> | --from <YYYY-MM-DD> [--to <YYYY-MM-DD>]] [--lane <id>] [--json]'
+const en = translator('en')
+export const SPEND_USAGE = `usage: board spend [--day <YYYY-MM-DD|today|yesterday> | --month <YYYY-MM> | --from <YYYY-MM-DD> [--to <YYYY-MM-DD>]] [--lane <id>] [--json]
+Ranges include both dates (${MAX_SPEND_DAYS} days max). The start cannot be in the future. A missing or future end date means today.`
 
 export interface SpendCmdContext {
   cfg: Config
@@ -35,13 +40,14 @@ export interface SpendCmdContext {
   /** Sub-lanes are on (#1251), as the board's gates read them (a node: its master's); default: cfg's. */
   subLanes?: boolean
   /** HTTP getter against this computer's running board (`GET /api/spend?...`). */
-  fetchBoard?: (path: string) => Promise<{ status: number; body: Record<string, unknown> } | null>
+  fetchBoard?: (path: string, ms: number) => Promise<{ status: number; body: Record<string, unknown> } | null>
 }
 
-const VALUE_FLAGS = new Set(['--day', '--from', '--to', '--lane'])
+const VALUE_FLAGS = new Set(['--day', '--month', '--from', '--to', '--lane'])
 
 interface ParsedSpendArgs {
   day?: string
+  month?: string
   from?: string
   to?: string
   lane?: string
@@ -65,6 +71,7 @@ function parseSpendArgs(rest: readonly string[]): ParsedSpendArgs {
       const v = rest[i + 1]
       if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`)
       if (a === '--day') out.day = v
+      else if (a === '--month') out.month = v
       else if (a === '--from') out.from = v
       else if (a === '--to') out.to = v
       else if (a === '--lane') out.lane = v
@@ -99,6 +106,8 @@ function formatDeviceLine(d: SpendDeviceRow): string {
     return `  ${label} · ${formatTokens(c.total)} (${countsText(c)} · ${n} ${n === 1 ? 'session' : 'sessions'})`
   }
   if (d.status === 'offline') return `  ${label}: not counted, offline`
+  if (d.status === 'old' && d.detail === 'range') return `  ${label}: ${en('spend.device.range')}`
+  if (d.status === 'error' && d.detail === 'timeout') return `  ${label}: ${en('spend.device.counting')}`
   if (d.status === 'old') return `  ${label}: not counted, too old`
   return `  ${label}: not counted, ${d.detail || 'error'}`
 }
@@ -185,7 +194,11 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
     return 0
   }
 
-  if (parsed.day !== undefined && (parsed.from !== undefined || parsed.to !== undefined)) {
+  const range = parsed.from !== undefined || parsed.to !== undefined
+  if (parsed.month !== undefined && (parsed.day !== undefined || range)) {
+    return fail('usage', `cannot combine --month with --day, --from or --to\n${SPEND_USAGE}`)
+  }
+  if (parsed.day !== undefined && range) {
     return fail('usage', `cannot combine --day with --from or --to\n${SPEND_USAGE}`)
   }
 
@@ -193,41 +206,20 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
   const zone = ctx.zone ?? spendZone(ctx.cfg)
   const today = dateIn(now, zone)
 
-  let localFrom: string | null = null
-  let localTo: string | null = null
+  let localFrom = parsed.from ?? (range ? '' : today)
+  let localTo = parsed.to ?? today
   if (parsed.day !== undefined) {
-    if (parsed.day !== 'today' && parsed.day !== 'yesterday' && !isDate(parsed.day)) {
-      return fail('usage', `invalid date "${parsed.day}"\n${SPEND_USAGE}`)
-    }
-    const resolved = resolveDayToken(parsed.day, today)
-    localFrom = resolved
-    localTo = resolved
-  } else if (parsed.from !== undefined || parsed.to !== undefined) {
-    const rawFrom = parsed.from ?? ''
-    if (!isDate(rawFrom)) {
-      return fail('usage', `invalid date range (${MAX_SPEND_DAYS} days max)\n${SPEND_USAGE}`)
-    }
-    if (parsed.to !== undefined) {
-      const len = isDate(parsed.to) ? spanLength(rawFrom, parsed.to) : 0
-      if (len < 1 || len > MAX_SPEND_DAYS) {
-        return fail('usage', `invalid date range (${MAX_SPEND_DAYS} days max)\n${SPEND_USAGE}`)
-      }
-      localFrom = rawFrom
-      localTo = parsed.to
-    } else if (role !== 'node') {
-      const len = spanLength(rawFrom, today)
-      if (len < 1 || len > MAX_SPEND_DAYS) {
-        return fail('usage', `invalid date range (${MAX_SPEND_DAYS} days max)\n${SPEND_USAGE}`)
-      }
-      localFrom = rawFrom
-      localTo = today
-    } else {
-      localFrom = rawFrom
-    }
-  } else {
-    localFrom = today
-    localTo = today
+    localFrom = resolveDayToken(parsed.day, today)
+    localTo = localFrom
+  } else if (parsed.month !== undefined) {
+    const month = spendMonth(parsed.month, today)
+    if (!month) return fail('usage', `invalid month "${parsed.month}"\n${SPEND_USAGE}`)
+    localFrom = month.from
+    localTo = month.to
   }
+  const local = resolveSpendRange(localFrom, localTo, today)
+  if (local === 'spend.err.dates') return fail('usage', `invalid date, use YYYY-MM-DD\n${SPEND_USAGE}`)
+  const invalidRange = (key: string) => fail('usage', en(key, { n: MAX_SPEND_DAYS }))
 
   // Spend stays per lane (#1251): while sub-lanes are on, --lane lane/sub is its lane.
   const typed = parsed.lane?.trim() || null
@@ -238,23 +230,31 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
   if ((role === 'master' || role === 'node') && ctx.fetchBoard) {
     const params = new URLSearchParams()
     if (role === 'node') {
+      // The master may be on a different day. Only apply the node's bounds on local fallback.
       if (parsed.day !== undefined) params.set('day', parsed.day)
+      else if (parsed.month !== undefined) params.set('month', parsed.month)
       else if (parsed.from !== undefined) {
         params.set('from', parsed.from)
         if (parsed.to !== undefined) params.set('to', parsed.to)
       }
       if (ctx.zone) params.set('zone', ctx.zone)
     } else {
-      params.set('from', localFrom)
-      params.set('to', localTo ?? today)
+      if (typeof local === 'string') return invalidRange(local)
+      params.set('from', local.from)
+      params.set('to', local.to)
       params.set('zone', zone)
     }
     if (lane) params.set('lane', lane)
     const qs = params.toString()
     const path = qs ? `/api/spend?${qs}` : '/api/spend'
-    const res = await ctx.fetchBoard(path)
+    const res = await ctx.fetchBoard(path, longSpendQuery(params) ? SPEND_LONG_MS.cli : SPEND_SHORT_MS.cli)
     if (res?.status === 200 && isSpendReport(res.body)) {
-      report = res.body
+      // Older masters ignore the month parameter and return just today.
+      if (parsed.month !== undefined && res.body.from !== localFrom) {
+        fallbackNote = 'local only: master does not support monthly spend'
+      } else {
+        report = res.body
+      }
     } else if (res?.status === 400) {
       return fail('usage', typeof res.body.error === 'string' ? res.body.error : SPEND_USAGE)
     } else {
@@ -263,18 +263,12 @@ export async function spendCmd(rest: readonly string[], ctx: SpendCmdContext): P
   }
 
   if (!report) {
-    const from = localFrom
-    const to = localTo ?? today
-    const len = spanLength(from, to)
-    if (len < 1 || len > MAX_SPEND_DAYS) {
-      return fail('usage', `invalid date range (${MAX_SPEND_DAYS} days max)\n${SPEND_USAGE}`)
-    }
+    if (typeof local === 'string') return invalidRange(local)
     const localReport = await collectSpend({
       cfg: ctx.cfg,
       deps: ctx.deps,
       ...(ctx.items && { items: ctx.items }),
-      from,
-      to,
+      ...local,
       lane,
       zone,
       ...(ctx.codexRoots && { codexRoots: ctx.codexRoots }),

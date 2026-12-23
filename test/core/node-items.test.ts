@@ -3,6 +3,7 @@
 // types, strings cut to the board's own lengths, and nothing of the node's payload but its items,
 // launches and schedule entries.
 import { describe, expect, test } from 'bun:test'
+import { MAX_DAY_FROM } from '../../src/core/mokupilot-day.ts'
 import { nodePart } from '../../src/core/node-items.ts'
 
 const SID = '1f0e3c1a-5b7d-4c2e-9a10-3c4b5d6e7f80'
@@ -50,6 +51,29 @@ const launch = (fields: Record<string, unknown> = {}): Record<string, unknown> =
 })
 
 describe('nodePart', () => {
+  test('only an agy limit carries the quota source to the scheduler', () => {
+    const lostAccess = { kind: 'limit', source: 'agy-quota', agyPicker: true, at: 1, resetsAt: 2 } as const
+    const items = [
+      item({ agent: 'agy', lostAccess }),
+      item({ agent: 'claude', key: OTHER, lostAccess }),
+      item({ agent: 'agy', key: 'pane-1', lostAccess: { ...lostAccess, kind: 'expired' } }),
+      item({ agent: 'agy', key: 'pane-2', lostAccess: { ...lostAccess, source: 'unknown' } }),
+    ]
+    const got = nodePart({ items }, 'server-2')
+    expect(got?.items[0]?.lostAccess).toEqual(lostAccess)
+    expect(got?.items.map(i => i.lostAccess?.source)).toEqual(['agy-quota', undefined, undefined, undefined])
+    expect(got?.items.map(i => i.lostAccess?.agyPicker)).toEqual([true, undefined, undefined, undefined])
+  })
+
+  test('a day card names the conversations before it, prefixed; of too many the oldest go, the card stays (#1358)', () => {
+    const ids = Array.from({ length: MAX_DAY_FROM + 50 }, (_, i) => `day-${i}`)
+    const from = (dayFrom: unknown) => nodePart({ items: [item({ day: true, dayFrom })] }, 'server-1')?.items
+    expect(from(['a', 5, 'b'])?.[0]?.dayFrom).toEqual(['@server-1:a', '@server-1:b'])
+    expect(from(ids)?.[0]?.dayFrom).toEqual(ids.slice(50).map(s => `@server-1:${s}`))
+    expect(from('a')).toHaveLength(1)
+    expect(from('a')?.[0]).not.toHaveProperty('dayFrom')
+  })
+
   test('keys prefixed, each item a device; pane-1 of two devices stays two keys', () => {
     const payload = { items: [item(), item({ key: 'pane-1', session: null, name: 'shell' })] }
     const one = nodePart(payload, 'server-1')
@@ -123,6 +147,24 @@ describe('nodePart', () => {
         next: 6,
         device: 'server-1',
       },
+    ])
+  })
+
+  test("a node's wait behind unsent text keeps its held flag for the master's card (#1327)", () => {
+    const got = nodePart(
+      {
+        items: [item()],
+        launches: [],
+        schedules: [
+          { id: 'a1b2c3', key: SID, text: 'check', next: 5, why: 'draft', held: true },
+          { id: 'd4e5f6', key: SID, text: 'check', next: 5, why: 'draft', held: 'yes' },
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.schedules.map(e => [e.id, e.why, e.held])).toEqual([
+      ['@server-1:a1b2c3', 'draft', true],
+      ['@server-1:d4e5f6', 'draft', undefined],
     ])
   })
 

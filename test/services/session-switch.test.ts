@@ -33,9 +33,11 @@ import {
   switchesDir,
 } from '../../src/adapters/switch-records.ts'
 import { saveAgySleepers, saveWakeSessions, wakeSessionsFile } from '../../src/adapters/wake-files.ts'
+import { decodeStep, encodeStep, STEP, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
 import { profileSet } from '../../src/core/profiles.ts'
+import { messageField, messageOf, stringField, varintField } from '../../src/core/protobuf.ts'
 import { markKey, type SessionEvent } from '../../src/core/session-log.ts'
 import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
 import { importClaude } from '../../src/core/session-log-claude.ts'
@@ -64,7 +66,7 @@ import { exitBookkeeping, resumeBookkeeping } from '../support/claude-bookkeepin
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { pngHeader } from '../support/image-headers.ts'
-import { trustScreen } from '../support/trust-screen.ts'
+import { claudeTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
 const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
 const AGY = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
@@ -624,6 +626,47 @@ describe('a move that goes through', () => {
     expect(cutSaid(out.text)).toBe(false)
   })
 
+  test('agy 1.6.0 to Claude keeps the user input across fields 14:19.19 and 17:24.6', async () => {
+    const w = world('agy', AGY)
+    w.ports.agyVersion = () => '1.6.0'
+    const ids = { ...newAgyIds(), cascade: AGY }
+    const render = renderAgy(agyEvents(AGY), { ...ids, blob: () => undefined })
+    const user = userInputStep(2, Date.now(), ids, 'Continue the fixture')
+    const body = messageOf(user.payload ?? [], 19) ?? []
+    user.payload?.splice(-1, 1, messageField(19, [...body, stringField(19, OTHER_SID)]))
+    const error = {
+      ...user,
+      idx: 3,
+      type: STEP.ERROR_MESSAGE,
+      payload: [
+        varintField(1, STEP.ERROR_MESSAGE),
+        varintField(4, STEP_STATUS.DONE),
+        messageField(24, [stringField(3, 'Synthetic error'), varintField(5, 1), varintField(6, 1)]),
+      ],
+    }
+    render.rows.push(encodeStep(user), encodeStep(error))
+    const written = writeAgyConversation(w.agyRoot, ids, render, { cwd: PROJECT })
+    if (!written.ok) throw new Error(written.error)
+    for (const row of readAgyStepRows(written.dbPath, 2)) expect(encodeStep(decodeStep(row))).toEqual(row)
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    const target = readFileSync(claudeSessionFile(w.claudeDir, PROJECT, out.session), 'utf8')
+    expect(target).toContain('Continue the fixture')
+    expect(target).not.toContain('Synthetic error')
+  })
+
+  test('agy quota menu in the live pane explains how to retry the switch', async () => {
+    const w = world('agy', AGY)
+    w.ports.ready = async () => ({ ok: false, why: 'dialog' })
+    const item: SwitchItem = {
+      ...w.item(),
+      lostAccess: { kind: 'limit', source: 'agy-quota', agyPicker: true, at: 1, resetsAt: 2 },
+    }
+    const out = await switchSession(w.ports, { item, to: { agent: 'claude' }, trust: false, caller: {} })
+    expect(out).toMatchObject({ ok: false, error: expect.stringMatching(/Esc.*board sleep/) })
+    expect(runs(w)).toEqual([])
+  })
+
   test("agy to Claude: a conversation of agy's own, its log started from it", async () => {
     const w = world('agy', AGY)
     agySource(w)
@@ -638,6 +681,23 @@ describe('a move that goes through', () => {
     expect(readCard(out.session)?.sessionLog).toBe(`agy-${AGY}`)
     expect(readSessionHead(`agy-${AGY}`)?.head).toEqual({ provider: 'claude', session: out.session })
     expect(existsSync(claudeSessionFile(w.claudeDir, PROJECT, out.session))).toBe(true)
+  })
+
+  test('agy to Claude pins only a full --model on the new card for the next wake', async () => {
+    for (const model of ['claude-opus-5-5', 'opus']) {
+      const w = world('agy', AGY)
+      agySource(w)
+      const out = await switchSession(w.ports, {
+        item: w.item(),
+        to: { agent: 'claude' },
+        model,
+        trust: false,
+        caller: {},
+      })
+      if (!out.ok) throw new Error(out.error)
+      expect(runs(w)).toEqual([`board resume ${out.session} --profile default --model ${model}`])
+      expect(readCard(out.session)?.modelWant).toBe(model === 'opus' ? undefined : model)
+    }
   })
 
   test("agy to Claude: the card's name goes along as Claude Code's own records of it, at the file's end; a card without a name gets none", async () => {
@@ -811,8 +871,10 @@ describe("what #1117's Done when asks", () => {
 })
 
 describe('--trust', () => {
-  /** agy to Claude with --trust; Claude stops at a trust dialog of `folder`, which the keys answer. */
-  async function trusted(folder: string) {
+  /** agy to Claude, stopped at a trust dialog that follows the keys sent. */
+  async function trusted(folder: string, scope?: 'repository' | 'folder', trust = true, openedFrom?: string) {
+    const screen = (selected: 'no' | 'yes') =>
+      scope ? claudeTrustScreen(scope, folder, selected, openedFrom) : trustScreen(folder, { selected })
     const w = world('agy', AGY)
     agySource(w)
     w.starts = false
@@ -824,13 +886,13 @@ describe('--trust', () => {
         if (!m) return
         id = m[1] as string
         Object.assign(w.pane, { agent: 'claude', agent_status: 'blocked', agent_session: { value: id } })
-        w.io.screens['w1:p1'] = trustScreen(folder)
+        w.io.screens['w1:p1'] = screen('no')
       },
     )
     w.io.on(
       a => a[1] === 'send-keys' && a[3] === 'down',
       () => {
-        w.io.screens['w1:p1'] = trustScreen(folder, { selected: 'yes' })
+        w.io.screens['w1:p1'] = screen('yes')
       },
     )
     w.io.on(
@@ -842,10 +904,29 @@ describe('--trust', () => {
         w.io.busy.add('w1:p1')
       },
     )
-    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: true, caller: {} })
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust, caller: {} })
     const pressed = w.io.calls.filter(c => c[1] === 'send-keys' && (c[3] === 'down' || c[3] === 'enter'))
     return { out, pressed, id }
   }
+
+  test('only --trust answers a repository above the switch folder (#1352)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '400'
+    try {
+      const root = join(PROJECT, '..')
+      const repo = await trusted(root, 'repository')
+      expect(repo.out).toMatchObject({ ok: true, session: repo.id })
+      expect(repo.pressed.map(c => c[3])).toEqual(['down', 'enter'])
+      const worktree = await trusted(join(root, 'main'), 'repository', true, PROJECT)
+      expect(worktree.out).toMatchObject({ ok: true, session: worktree.id })
+      expect(worktree.pressed.map(c => c[3])).toEqual(['down', 'enter'])
+      expect((await trusted(root, 'repository', true, join(root, 'other'))).pressed).toEqual([])
+      expect((await trusted(root, 'repository', false)).pressed).toEqual([])
+      expect((await trusted(root, 'folder')).pressed).toEqual([])
+      expect((await trusted(join(root, 'other'), 'repository')).pressed).toEqual([])
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
 
   test("answers the trust dialog of the move's own folder, and leaves one of another folder alone", async () => {
     process.env.BOARD_SWITCH_READY_MS = '400'

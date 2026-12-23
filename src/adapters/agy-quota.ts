@@ -38,11 +38,29 @@ async function screen(pane: string, sid: string, first: HerdrPane, read = readSc
   return ansi && stripAnsi(ansi).trim() ? agyQuotaScreen(ansi) : undefined
 }
 
-/** Publish a pending start before doing I/O, so a failed read or late result cannot leave the old turn active. */
-export async function beginAgyQuota(pane: string, sid: string, step: number): Promise<void> {
+/** The last event stays on the card into the next turn of the same terminal. */
+function carried(prior: AgyQuotaTurn | undefined, pane: string, terminal: string) {
+  if (!prior?.event || prior.pane !== pane || prior.terminal !== terminal) return
+  return { event: prior.event, eventStep: prior.eventStep ?? prior.step }
+}
+
+/**
+ * Publish a pending start before doing I/O, so a failed read or late result cannot leave the old turn active.
+ * `terminal` is the one the caller saw `sid` in: it arms the picker probe, which never needs the screen.
+ */
+export async function beginAgyQuota(
+  pane: string,
+  sid: string,
+  step: number,
+  terminal: string | null | undefined,
+): Promise<void> {
   const started = updateCard(sid, card => {
     if (step <= (card?.agyQuotaStep ?? -1)) return
-    return { ...(card ?? { key: sid }), agyQuotaStep: step }
+    return {
+      ...(card ?? { key: sid }),
+      agyQuotaStep: step,
+      ...(terminal && { agyQuotaTurn: { step, pane, terminal, ...carried(card?.agyQuotaTurn, pane, terminal) } }),
+    }
   })
   if (!started) return
   const agent = await readAgent(pane).catch(() => null)
@@ -54,22 +72,20 @@ export async function beginAgyQuota(pane: string, sid: string, step: number): Pr
   )
     return
   const sequence = agent.state_change_seq
-  const terminal = agent.terminal_id
+  const seen = agent.terminal_id
   const boundary = await screen(pane, sid, agent)
   if (!boundary) return
   updateCard(sid, card => {
     if (card?.agyQuotaStep !== step) return
-    const prior = card.agyQuotaTurn
-    const event = prior?.pane === pane && prior.terminal === terminal && prior.event
     return {
       ...card,
       agyQuotaTurn: {
         step,
         pane,
-        terminal,
+        terminal: seen,
         sequence,
         before: boundary.ids.map(digest),
-        ...(event && { event, eventStep: prior.eventStep ?? prior.step }),
+        ...carried(card.agyQuotaTurn, pane, seen),
       },
     }
   })
@@ -86,8 +102,8 @@ export function quotaOnPane(turn: AgyQuotaTurn | undefined, pane: HerdrPane, sid
   return turn && pane.pane_id === turn.pane && exact(pane, turn.pane, sid, turn.terminal) ? turn.event : undefined
 }
 
-function ownEvent(turn: AgyQuotaTurn): boolean {
-  return !!turn.event && (turn.eventStep ?? turn.step) === turn.step
+function ownEvent(turn: AgyQuotaTurn, step = turn.step): boolean {
+  return !!turn.event && (turn.eventStep ?? turn.step) === step
 }
 
 function completion(pane: HerdrPane, turn: AgyQuotaTurn): number | undefined {
@@ -96,6 +112,7 @@ function completion(pane: HerdrPane, turn: AgyQuotaTurn): number | undefined {
     (pane.agent_status === 'done' || pane.agent_status === 'idle') &&
     typeof seq === 'number' &&
     Number.isSafeInteger(seq) &&
+    turn.sequence !== undefined &&
     seq > turn.sequence
   )
     return seq
@@ -152,7 +169,7 @@ export function createAgyQuotaObserver(
       const current = card?.agyQuotaTurn
       if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || current.checked !== seq || ownEvent(current))
         return
-      if (!error || current.before.includes(error) || card.agyQuotaSeen?.includes(error)) {
+      if (!error || current.before?.includes(error) || card.agyQuotaSeen?.includes(error)) {
         if (result?.kind !== 'success' || !current.event) return
         const { event: _event, eventStep: _step, ...rest } = current
         return { ...card, agyQuotaTurn: rest }
@@ -175,9 +192,39 @@ export function createAgyQuotaObserver(
     })
     if (saved) onChange?.()
   }
-  return (turn: AgyQuotaTurn, pane: HerdrPane, sid: string, onChange?: () => void): void => {
-    if (ownEvent(turn) || !exact(pane, turn.pane, sid, turn.terminal)) return
-    const seq = completion(pane, turn)
+  /** `step` is the card's agyQuotaStep: `turn` can lag it, and then gives only the terminal to check. */
+  return (
+    turn: AgyQuotaTurn,
+    step: number,
+    pane: HerdrPane,
+    sid: string,
+    onChange?: () => void,
+  ): LostAccess | undefined => {
+    if (ownEvent(turn, step) || !exact(pane, turn.pane, sid, turn.terminal)) return
+    // 1.6.0 writes the provider error before opening the picker. It need not emit a completion
+    // or show an empty composer. Use its timestamp and countdown, never the picker's local clock.
+    const native = turnOutcome(sid, step, 'picker')
+    if (native?.kind === 'quota') {
+      const event: LostAccess = {
+        kind: 'limit',
+        source: 'agy-quota',
+        agyPicker: true,
+        at: native.at ?? clock(),
+        resetsAt: native.at !== null && native.resetMs !== null ? native.at + native.resetMs : null,
+      }
+      try {
+        const saved = updateCard(sid, card => {
+          const current = card?.agyQuotaTurn
+          if (card?.agyQuotaStep !== step || !sameTurn(current, turn) || ownEvent(current, step)) return
+          return { ...card, agyQuotaTurn: { ...current, eventStep: step, event } }
+        })
+        return saved?.agyQuotaTurn?.event
+      } catch {
+        // A locked card can be retried on the next snapshot without losing the other sessions.
+        return
+      }
+    }
+    const seq = turn.step === step ? completion(pane, turn) : undefined
     if (seq !== undefined && (turn.checked === undefined || (turn.checked === seq && turn.retryScreen)))
       void Promise.resolve()
         .then(() => check(turn, sid, seq, onChange))

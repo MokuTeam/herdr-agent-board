@@ -711,3 +711,17 @@
 .quota-detail { margin-top: 7px; border-radius: 8px; background: var(--fill); padding: 7px 8px; color: var(--label-2); font-size: 12px; overflow-wrap: anywhere; }
 .quota-detail dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 4px 8px; margin: 4px 0; }
 .quota-detail dd { margin: 0; color: var(--label); }
+
+/* ?perf=1&glass=0 uses the reduced-transparency surfaces from app.css and disables
+   blur even on transient overlays and viewer controls. */
+:where(html.perf-no-glass) .toolbar { background: var(--bg); }
+:where(html.perf-no-glass) :is(.sheet, .toast, .ql-win, .layout-menu, .drop-archive) { background: var(--surface); }
+:where(html.perf-no-glass) .dock-preview { background: color-mix(in srgb, var(--accent) 22%, var(--bg)); }
+html.perf-no-glass,
+html.perf-no-glass *,
+html.perf-no-glass *::before,
+html.perf-no-glass *::after,
+html.perf-no-glass *::backdrop {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

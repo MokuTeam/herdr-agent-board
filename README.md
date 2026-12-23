@@ -1520,7 +1520,7 @@ it (a restart, a sleep, a turn's resume). A sleeping card is offered the move, a
 being woken (its window says so, and where the target starts); what only the move can find out
 (wake off, the sleeper woken meanwhile, its folder gone) is its refusal when asked. Its window takes the profile (a
 move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
-box that trusts the session's folder (off), and says what will not travel. A refusal shows as the
+box that trusts the session's folder (on), and says what will not travel. A refusal shows as the
 move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
 start of the conversation. The outcome shows line by line. The move goes on when the window closes
 or the page reloads: its answer then comes as a toast. An answer lost on the way (a dropped
@@ -1587,7 +1587,11 @@ marks that change the direction of text.
 A permission prompt ("Do you want to proceed?") shows its title, what the tool will do and the
 terminal's own choices (Yes, Yes and don't ask again, No...), read from the screen as drawn; one
 click or digit picks one. A very long prompt is cut on the board with a mark ("12 more lines: see
-the terminal screen"), never silently.
+the terminal screen"), never silently. From Claude Code 2.1.354 a prompt taller than its pane
+says how much of it is above the screen. The command may be up there, so such a prompt can only be
+refused from the board: the sheet offers "No" alone and says that "Yes" needs the terminal, and the
+board presses no other digit for it. A warning under the command still shows when the command does
+not; with nothing left above the question but the countdown, the prompt is not shown at all.
 
 In a pane herdr says runs [pi](https://pi.dev), the board reads pi's dialogs instead
 (`src/core/dialogs/pi-dialogs.ts`, pi 1.3): the menu an extension asks with `ctx.ui.select` or
@@ -1620,6 +1624,21 @@ as found on a live session (Claude Code 2.1, `src/core/dialogs/questions.ts`):
 - Several questions, or one multi-choice question, end on a "Review your answers" screen that
   lists every answer above "1. Submit answers". Left and right arrows move between the questions.
 
+Claude Code 2.1.354 draws the form anew ("Ask · Color" over the question, "Type something else",
+the footer in lower case), and the board reads both looks. Its keys differ in a few places:
+
+- A lone multi-choice question is submitted by its "Submit" row, with no review.
+- On "Next" and "Submit" digits do nothing, so the board goes up to the options first.
+- Text left in the own answer goes along with a picked option as a note, so the board clears it
+  before it picks one. In a multi-choice question it clears the text too, ticked or not, when no
+  own answer is wanted. Ctrl+U clears one line of a wrapped text at a time.
+- The review lists the answers under the questions' headers, a multi-choice question's in the
+  order they were ticked. It must still hold exactly the board's answers.
+- In a short pane the options fold ("+2 more options"): the board moves the cursor to a folded one
+  to see whether it is ticked.
+- Its terminal shows no previews: the tool refuses a question that has them, and Claude asks again
+  without.
+
 What keeps it from pressing keys in the wrong place:
 
 - The answer needs fresh herdr data, like a message, and comes only from the board's own page
@@ -1641,7 +1660,8 @@ What keeps it from pressing keys in the wrong place:
   fingerprint of its title, text, question and choices exactly as drawn, every character and
   space (`rm -rf build_*` is not `rm -rf build`); where the cursor stands does not count. The
   same for pi's menu and text input, before every key; neither does what pi's field holds, nor a
-  timed dialog's countdown ("(12s)").
+  timed dialog's countdown ("(12s)"), nor the notice that Claude Code will block an unattended
+  session's request in so many minutes.
 - On the page, a click or a digit in the first half second after another dialog took the place
   of the one on show is not taken (permission prompts can come back to back), nor is a held key.
   A form that went through stays as "Answered" until herdr sees the session move on (at most 10
@@ -3129,14 +3149,22 @@ file into threads on each refresh, marked as pi's, and refuses an edit of them o
 changes in pi; you can still close one). Once that day is over they are ordinary threads. Without
 MokuPilot, or with `"mokupilot": false`, nothing of it is read.
 
-The session that creates a thread hears of its status changes; a session hears no line about its own
-change, and several changes before a line goes out are one line. A sleeping session is not woken for
-a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A MokuPilot day
-session gets it through its inbox. Its watches follow the day (#403): when the day goes on in a new
-conversation (MokuPilot rotated a long one, or a new day started after a day MokuPilot ran as its
-agent), the web board moves the earlier conversation's watches to the new one, with a line still
-pending for it, so the new one hears the same threads without watching them again. The owner watch
-is MokuPilot's to move.
+The session that creates a thread hears of its status changes. The session a thread is given to
+(`new --to`, `set --assignee`) hears that once, `atlas-13 (handed to you) doing: <title>`, and from
+then on what the creator and you write in it: notes, files, a status (#1314). A session hears no line
+about its own change, and several changes before a line goes out are one line. A sleeping session is
+not woken for a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A
+MokuPilot day session gets it through its inbox, past midnight too, until the day ends. Its watches
+and its open threads follow the day (#403, #1358): when the day goes on in a new conversation
+(MokuPilot rotated a long one, or a new day started), the web board moves the watches of the earlier
+ones to it, with a line still pending for them, and makes it the creator or the assignee of the open threads they made or hold. The earlier
+ones are that day's own and those of every day before it that MokuPilot ran as its agent, so a day
+the board missed is made up for later; a day in your own terminal takes nothing over and leaves it
+all for the next agent day. So the new one hears the same threads
+without watching them again, and whoever works on a thread the day handed out hears what it writes
+there. Each entry keeps the conversation that wrote it; a closed thread stays as it ended. A day on
+another device is followed too, once that device's board is of this version. The owner watch is
+MokuPilot's to move.
 
 With the key absent nothing changes: no brief line, nothing in the payload, nothing in the hook that
 runs on every prompt, the tables in `board.db` stay empty, and no task board is read. Not yet:

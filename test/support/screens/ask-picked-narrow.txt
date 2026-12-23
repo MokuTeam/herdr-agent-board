@@ -1,0 +1,23 @@
+● Here is what I need to know first.
+
+────────────────────────────────────────────
+  Ask  Test message ✔   Calendars
+   Test message ✔   Submit
+
+  │ The reminder bot for the book club
+  │ runs (both calendars look fine,
+  │ nothing is overdue right now), but its
+  │ message step has never fired yet.
+  │ Check it with a test message?
+  ❯ 1. Yes, send a test message to anna  ✔
+       and wait for the answer
+       (Recommended)
+       One message to anna in a direct
+       chat, then I say what arrived and
+       when.
+    2. Not needed
+       It stays untested until the first
+       real reminder.
+    3. Type something else
+
+  enter to select · esc to cancel

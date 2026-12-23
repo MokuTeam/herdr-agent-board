@@ -12,6 +12,13 @@ export const resumeScreen = (cursor: 1 | 2 | 3 = 1): string => {
   ].join('\n')
 }
 
+/** The same question as 2.1.354 draws it (#1385): blank lines between its parts, the footer in lower case. */
+export const resumeScreen354 = (cursor: 1 | 2 | 3 = 1): string =>
+  resumeScreen(cursor)
+    .replace('tokens.\n', 'tokens.\n\n')
+    .replace('uses less.\n', 'uses less.\n\n')
+    .replace('  Enter to confirm · Esc to cancel', '\n  enter to confirm · esc to cancel')
+
 export const COMPACTING_SCREEN = [
   '● Resumed.',
   '',

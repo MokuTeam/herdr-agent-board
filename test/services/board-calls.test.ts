@@ -151,7 +151,9 @@ test('a call agent: its own card right after its parent, in its lane, on a call,
     { id: 'b3', text: 'Book the follow-up', status: 'next' },
     { id: 'b4', text: 'Read the contract', status: 'done' },
   ])
-  const { url, items } = await board(box)
+  // `ask`: the board reads no idle pane's screen on its own (services/resume-dialog.ts), so what herdr
+  // is asked below is the refused actions' doing.
+  const { url, items } = await board(box, { wake: { resumeLarge: 'ask' } })
   const call = items.find(i => i.key === CALL)
   assert.ok(call, 'the call agent has a card')
   expect({

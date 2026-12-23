@@ -67,3 +67,10 @@ test('a card is told by its name with its ask; its own card never', () => {
   const all = cardsWaiting(items, new Map())
   expect(waitingFor(all, 'day-1', [watch({})]).map(w => [w.who, w.text])).toEqual([['anna', 'Ship it?']])
 })
+
+test('a nameless node card falls back to the bare key without the device prefix (#1344)', () => {
+  const card = { key: '@laptop:aaaaaaaa-0000-4000-8000-00000000000a', name: '', autoName: '', nodeAsk: 'Ship?' }
+  const now = toldOf(cardsWaiting([card as Item], 'node'))
+  expect(ownerLine({}, now)).toBe('aaaaaaaa asks the owner: Ship?')
+  expect(ownerLine(now, {})).toBe('aaaaaaaa: settled')
+})

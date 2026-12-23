@@ -5,7 +5,8 @@
 // ~/.meeting-copilot/day), the contract on issue #331:
 //   state.json  { provider, fork_session, ended_at, herdr_pane, ... }: the day runs while
 //               fork_session is set and ended_at is null; fork_session is its Claude session id;
-//               herdr_pane the pane MokuPilot runs in, when it runs in one
+//               herdr_pane the pane MokuPilot runs in, when it runs in one; alive_at (unix seconds) a
+//               heartbeat about every 30 s, not written by every version
 //   inbox/      one file per message, <16-digit microseconds>-<8 hex>.json, { from, text, at }
 //               (unix seconds), written whole (a temporary file renamed): MokuPilot types each into
 //               the day session as "[report] <from>: <text>" (`meet day --report` writes the same)
@@ -61,6 +62,12 @@ export function parseDayState(raw: unknown): DaySession | null {
 const ids = (v: unknown): string[] =>
   Array.isArray(v) ? [...new Set(v.filter((s): s is string => typeof s === 'string' && SAFE_NAME.test(s)))] : []
 
+/** A day in the owner's own terminal: its session is theirs, and goes on from none of MokuPilot's (#1358). */
+export const isTerminalDay = (raw: unknown): boolean => rec(raw)?.mode === 'terminal'
+
+/** The most earlier conversations a node's day card names, the newest ones (#1358): months of days. */
+export const MAX_DAY_FROM = 200
+
 /**
  * The conversations a running day had before the one it runs now (#403): `rotated_from`,
  * which MokuPilot extends each time it rotates the day into a new conversation, oldest first. []
@@ -68,24 +75,19 @@ const ids = (v: unknown): string[] =>
  */
 export function rotatedFrom(raw: unknown): string[] {
   const day = parseDayState(raw)
-  if (!day || rec(raw)?.mode === 'terminal') return []
+  if (!day || isTerminalDay(raw)) return []
   return ids(rec(raw)?.rotated_from).filter(s => s !== day.session)
 }
 
 /**
- * The conversations of an earlier day that the next day follows on from (#403): a day that
- * MokuPilot ran as its own agent (`mode: agent`; a terminal day's session is the owner's own) and
- * that has ended, its rotated ones first, then its last. [] for any other.
+ * The conversations of an earlier day that a later day follows on from (#403): a day that
+ * MokuPilot ran as its own agent (`mode: agent`; a terminal day's session is the owner's own), its
+ * rotated ones first, then its last. [] for any other. One without `ended_at` counts too: MokuPilot
+ * was restarted or crashed in it, and it is over once a later day runs (#1373).
  */
-export function endedAgentDay(raw: unknown): string[] {
+export function earlierAgentDay(raw: unknown): string[] {
   const d = rec(raw)
-  if (
-    (d?.provider !== 'claude' && d?.provider !== CODEX_AGENT) ||
-    d.mode !== 'agent' ||
-    d.ended_at === undefined ||
-    d.ended_at === null
-  )
-    return []
+  if ((d?.provider !== 'claude' && d?.provider !== CODEX_AGENT) || d.mode !== 'agent') return []
   return ids([...(Array.isArray(d.rotated_from) ? d.rotated_from : []), d.fork_session])
 }
 
@@ -107,6 +109,43 @@ export function parsePiDay(raw: unknown): PiDay | null {
   if (!SAFE_NAME.test(session)) return null
   if (d.ended_at !== undefined && d.ended_at !== null) return null
   return { session, cwd: text(d.cwd, 1000), name: text(d.name, 60) }
+}
+
+/** Whether a state.json had a day at all, running or over: one with a session, or that had one before. */
+export const hadDay = (raw: unknown): boolean => {
+  const d = rec(raw)
+  return !!text(d?.fork_session, 1) || ids(d?.rotated_from).length > 0
+}
+
+/** Whether a state.json says its day is over. */
+export const dayEnded = (raw: unknown): boolean => (rec(raw)?.ended_at ?? null) !== null
+
+/** Whether a state.json says a day runs, of any provider. */
+export const dayRuns = (raw: unknown): boolean => !!(parseDayState(raw) ?? parsePiDay(raw))
+
+/** How old a running day's heartbeat may be. */
+const ALIVE_MS = 120_000
+
+/**
+ * Whether the unfinished day of an earlier date's folder still runs (#1373): its heartbeat is fresh,
+ * or, from a MokuPilot that writes none, its app (`started`: when, unix seconds; null for none that
+ * runs) was there before that date ended, as one started later does not resume the day.
+ * shortcut: a pid the system gave to another process counts as the app, until MokuPilot writes alive_at.
+ */
+export function dayAlive(
+  raw: unknown,
+  { date, now, started }: { date: string; now: number; started: () => number | null },
+): boolean {
+  const beat = rec(raw)?.alive_at
+  if (typeof beat === 'number') return Math.abs(now - beat * 1000) <= ALIVE_MS
+  const at = started()
+  return at !== null && at * 1000 < dayEnd(date)
+}
+
+/** When a day folder's local date ends. */
+export function dayEnd(name: string): number {
+  const [y = 0, m = 1, d = 1] = name.split('-').map(Number)
+  return new Date(y, m - 1, d + 1).getTime()
 }
 
 /** The day folder's name for a time: its local date, as MokuPilot names it. */

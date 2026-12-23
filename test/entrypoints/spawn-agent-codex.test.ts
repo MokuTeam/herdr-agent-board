@@ -189,8 +189,11 @@ test('spawn-agent --agent codex: codex in a new tab, named with /rename, briefed
     'pane read wA:p9 --source visible',
     'agent list',
     'agent rename wA:p9 acme-invoices-2',
+    // No startup dialog on its screen, before the name and again before the brief (#1252).
+    'agent read wA:p9 --source visible --ansi',
     'agent prompt wA:p9 /rename Acme invoices',
     'pane read wA:p9 --source visible',
+    'agent read wA:p9 --source visible --ansi',
     'agent prompt wA:p9  -Check the invoices.',
     'pane get',
     'pane read wA:p9 --source visible',

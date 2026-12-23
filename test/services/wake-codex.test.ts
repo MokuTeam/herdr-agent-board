@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
+import { cliWakeHerdr } from '../../src/adapters/wake-herdr.ts'
 import { resumedCodexSession } from '../../src/core/codex.ts'
 import { codexDraft } from '../../src/core/dialogs/codex-input.ts'
 import { profileSet } from '../../src/core/profiles.ts'
@@ -10,6 +11,7 @@ import { wakeAgy } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { enterSandbox, sandbox } from '../support/sandbox.ts'
 
 const ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
 const LINE = `board resume --codex ${ID}`
@@ -107,6 +109,39 @@ test('sleeps Codex, persists its card, and wakes the same conversation after the
   expect(w.tabs).toEqual([['w5', cwd, label]])
   expect(w.io.calls).toContainEqual(['pane', 'run', 'w5:p10', LINE])
   expect(JSON.parse(readFileSync(w.file, 'utf8'))).toEqual({})
+})
+
+test('the reaper logs each Codex refusal once per session and reason, even for identical names', async () => {
+  const w = world()
+  const other = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+  w.io.panes.push({ ...w.pane, pane_id: 'w5:p10', agent_session: { value: other } })
+  w.deps.codex.hasConversation = () => true
+  w.io.inputBoxes[PANE] = '› unfinished draft'
+  w.io.inputBoxes['w5:p10'] = '› unfinished draft'
+  const engine = createWakeEngine(w.deps)
+  await engine.reapRound()
+  w.clock.now += 120_000
+  await engine.reapRound()
+  await engine.reapRound()
+  const draft = `reaper: ${label} did not go to sleep (busy, or text in its input box)`
+  expect(w.log).toEqual([draft, draft])
+
+  w.deps.boardOnPath = () => false
+  await engine.reapRound()
+  await engine.reapRound()
+  w.deps.boardOnPath = () => true
+  await engine.reapRound()
+  const missing = expect.stringContaining(`reaper: ${label} cannot be put to sleep`)
+  expect(w.log).toEqual([draft, draft, missing, missing])
+
+  // Only the session that left the snapshot should log the same reason again.
+  w.io.panes.shift()
+  await engine.reapRound()
+  w.io.panes.push(w.pane)
+  await engine.reapRound()
+  w.clock.now += 120_000
+  await engine.reapRound()
+  expect(w.log).toEqual([draft, draft, missing, missing, draft])
 })
 
 test('reaper times only idle Codex and preserves a draft, focus and recent activity', async () => {
@@ -356,6 +391,63 @@ test('#1296 wakeAgy second-tab guard reuses a running Codex pane and skips unrel
   expect(w.io.calls).not.toContainEqual(['pane', 'get', 'w5:pOther'])
   expect(w.log).toContain(`reusing existing pane w5:p1V for ${label} (codex)`)
 })
+
+// The real snapshot() and its 10 s cache over the fake herdr binary: herdr names no session of either pane, and
+// the one that counts runs Codex as Windows starts it, through cmd.exe.
+test.each([
+  ['no session', []],
+  ['another one', ['codex', 'resume', '01a15a8a-bd97-7701-a7f7-401e4bec3150']],
+] as const)(
+  '#1303 a Codex resumed in a pane the snapshot has just cached with %s is found: no second tab',
+  async (_, before) => {
+    const w = world()
+    expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+    const sleeper = JSON.parse(readFileSync(w.file, 'utf8'))[ID]
+    const box = await sandbox()
+    enterSandbox(box)
+    const pane = (pane_id: string) => ({
+      pane_id,
+      tab_id: `t-${pane_id}`,
+      workspace_id: 'w5',
+      terminal_id: `term-${box.dir}-${pane_id}`,
+      agent: 'codex',
+      agent_status: 'idle',
+      cwd,
+    })
+    const argv = (args: readonly string[]) => ({
+      result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: args }] } },
+    })
+    const state = (args: readonly string[]) =>
+      box.state({
+        'api snapshot': {
+          result: {
+            snapshot: { workspaces: [{ workspace_id: 'w5' }], tabs: [], panes: [pane('w5:p1'), pane('w5:p2')] },
+          },
+        },
+        'pane get w5:p1': { result: { pane: pane('w5:p1') } },
+        'pane get w5:p2': { result: { pane: pane('w5:p2') } },
+        'pane process-info --pane w5:p1': argv(['codex']),
+        'pane process-info --pane w5:p2': argv(args),
+        'pane read': { text: '› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts' },
+      })
+    state(before)
+    const seen = await cliWakeHerdr.snapshot()
+    expect(seen.panes.map(p => p.agent_session?.value)).toEqual([undefined, before[2]])
+
+    state(['C:\\WINDOWS\\system32\\cmd.exe', '/c', 'codex', '--no-daemon', 'resume', ID])
+    const outcome = await wakeAgy({ ...w.deps.codex, herdr: cliWakeHerdr }, sleeper, seen, {
+      timeoutMs: 200,
+      now: () => w.clock.now,
+      sleep: async ms => {
+        w.clock.now += ms
+      },
+      log: text => w.log.push(text),
+    })
+    expect(outcome).toEqual({ ok: true, pane: 'w5:p2', already: true })
+    expect(w.tabs).toEqual([])
+    expect(box.calls().filter(c => ['run', 'send-keys', 'send-text', 'prompt'].includes(c[1] ?? ''))).toEqual([])
+  },
+)
 
 test.each(['idle', 'blocked'] as const)(
   '#1296 treats Codex lock screen (%s) in new tab as a failed wake, closes opened tab, keeps sleeper and logs',

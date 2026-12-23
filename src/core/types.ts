@@ -217,6 +217,11 @@ export type LaunchStep =
 /** What kind of failure a launch had, for the hint on its card; 'message': only its first message did not go. */
 export type LaunchFailure = FailureKind | 'message'
 
+export interface TrustTarget {
+  folder: string
+  scope: 'folder' | 'repository'
+}
+
 /** A launch as the board payload shows it. */
 export interface LaunchView {
   by?: string
@@ -234,6 +239,8 @@ export interface LaunchView {
   workspaceId: string | null
   state: LaunchState
   step: LaunchStep
+  /** What accepting the dialog will trust. Older nodes only sent cwd. */
+  trustTarget?: TrustTarget
   error: string
   kind: LaunchFailure | ''
   pane: string | null
@@ -419,6 +426,8 @@ export interface Item {
   column: ColumnId
   attention: Attention
   sleeping?: boolean
+  /** Asleep in its pane until just now: its agent is up there, but herdr does not name the session yet (server only, #1360). */
+  unnamed?: true
   /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */
   queued?: StartWait
   /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */
@@ -479,6 +488,8 @@ export interface Item {
   effortLive?: true
   tool?: ToolCall | null
   question?: string
+  /** A node's own ask when hidden by the column (#1344). While working, '' means cleared. */
+  nodeAsk?: string
   askSince?: number | null
   activity?: number
   pin?: Pin | ''
@@ -495,6 +506,8 @@ export interface Item {
   call?: CallView | null
   /** A MokuPilot day session (#331, core/mokupilot-day.ts): it has no pane, messages go to its day's inbox. */
   day?: true
+  /** On a node's day card (#1358): the conversations that day had before this one, oldest first; its master follows them (services/day-watches.ts). */
+  dayFrom?: string[]
   /**
    * The owner's service agent (#819, core/team-services.ts): a program with no pane that writes in
    * Team through the board's MCP as this card. Never woken, put to sleep or archived; absent for the others.

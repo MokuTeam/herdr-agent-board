@@ -177,12 +177,18 @@ test('the worked example (3.7) end to end: the master gets one line, typed in by
 
   // typed into the master by the board, once, when it is next free
   await scheduler(box)
-  await until(() => prompts(box).length === 1, 20_000)
+  await until(() => prompts(box).length === 2, 20_000)
   await new Promise(resolve => setTimeout(resolve, 1500))
-  assert.deepEqual(prompts(box), [
+  assert.deepEqual(prompts(box, 'p1'), [
     '[board reminder from threads] atlas-13 done: 217 rows mapped, 3 flagged in the report. More: board thread changes',
   ])
-  assert.deepEqual(prompts(box, 'p2'), [], 'the worker hears nothing of its own change')
+  assert.deepEqual(
+    prompts(box, 'p2'),
+    [
+      '[board reminder from threads] atlas-13 (handed to you) doing: Map the 2019 price columns. More: board thread changes',
+    ],
+    'the worker hears the thread is its work (#1314), and nothing of its own change',
+  )
   assert.deepEqual(entries(box), [])
 })
 

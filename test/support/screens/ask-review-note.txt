@@ -1,0 +1,15 @@
+● Here is what I need to know first.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Size ✔   Toppings ✔   When ✔   Submit
+
+  Size:      Large
+  Toppings:  Basil, Cheese, Olives, -1 egg
+  When:      Later
+             Note: Tomorrow at noon, or in the evening if the courier is late again, but please never on a Sunday
+             because nobody is at home then and the box would stay outside
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

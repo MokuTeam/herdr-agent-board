@@ -4,6 +4,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { inputDraft } from '../../../src/core/dialogs/input-box.ts'
 import { isChannelsWarning, isExitTasksDialog, isLineNotFound, isTrustDialog } from '../../../src/core/wake/screens.ts'
+import { claudeTrustScreen } from '../../support/trust-screen.ts'
 
 const E = '\x1b'
 const rule = `${E}[0m${E}[38;2;136;136;136m${'─'.repeat(60)} Billing-master ─${E}[0m`
@@ -52,6 +53,8 @@ test('the folder trust question is recognised and is not the channels warning', 
   const s =
     ' Accessing workspace:\n\n C:/Projects/herdr-wake\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel'
   assert.equal(isTrustDialog(s), true)
+  assert.equal(isTrustDialog(claudeTrustScreen('folder')), true)
+  assert.equal(isTrustDialog(claudeTrustScreen('repository')), true)
   assert.equal(isChannelsWarning(s), false)
 })
 

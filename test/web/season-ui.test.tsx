@@ -2,14 +2,18 @@
 // when the viewer, Team, a board card and Calendar all show the same place.
 import { afterAll, afterEach, beforeAll, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
-import { act, type ReactNode } from 'react'
+import { act, type ReactNode, StrictMode } from 'react'
 import type { Root } from 'react-dom/client'
 import { WEATHER_MS } from '../../src/core/seasons.ts'
 import { Agenda, MonthGrid, TimeGrid } from '../../web/src/components/calendar/CalendarViews.tsx'
+import { besideApp } from '../../web/src/components/files/viewers.ts'
 import { CardConditions, LocalConditions, PeerConditions } from '../../web/src/components/LocalConditions.tsx'
 import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
+import { SkyCanvas } from '../../web/src/components/SkyCanvas.tsx'
+import { SKY_HEIGHT } from '../../web/src/components/SkyPainter.ts'
 import { setSnowFull } from '../../web/src/components/SnowCanvas.tsx'
 import { slowFrames } from '../../web/src/components/season-engine.ts'
+import { seasonTier } from '../../web/src/components/season-tier.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TeamPlaceEditor } from '../../web/src/components/team/TeamPlaceEditor.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
@@ -78,7 +82,7 @@ afterAll(() => {
   win.close()
 })
 
-async function show(content: ReactNode, team = true, calendar = false) {
+async function show(content: ReactNode, team = true, calendar = false, strict = false) {
   const { createRoot } = await import('react-dom/client')
   root ??= createRoot(rootEl)
   const data = payload({
@@ -87,13 +91,14 @@ async function show(content: ReactNode, team = true, calendar = false) {
     ...(calendar && { calendar: { rev: 'r', busy: false, failing: 0, next: null } }),
   })
   await act(async () => {
-    root?.render(
+    const page = (
       <I18nProvider lang="en">
         <BoardContext.Provider value={board({ data, now })}>
           <SeasonProvider>{content}</SeasonProvider>
         </BoardContext.Provider>
-      </I18nProvider>,
+      </I18nProvider>
     )
+    root?.render(strict ? <StrictMode>{page}</StrictMode> : page)
   })
 }
 
@@ -114,14 +119,20 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   const calls = answers()
   const canvases = new Set<HTMLCanvasElement>()
   const sprites = new Set<HTMLCanvasElement>()
+  const banks: ImageData[] = []
+  const moons: ImageData[] = []
+  let stars = 0
   let next: FrameRequestCallback | undefined
   let reduced = false
   let phone = false
   let contexts = 0
   let paints = 0
+  let rainPaints = 0
   let skyPaints = 0
   let skyImages = 0
   let firstBankX = 0
+  let firstBankWidth = 0
+  let bankBottom = 0
   let strokes = 0
   class Path {
     moveTo() {}
@@ -133,25 +144,41 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
   }
   const gradient = () => ({ addColorStop() {} })
   class Context extends Path {
-    constructor(readonly sky: boolean) {
+    constructor(
+      readonly sky: boolean,
+      readonly rain: boolean,
+    ) {
       super()
     }
     clearRect() {
       paints++
+      if (this.rain) rainPaints++
       if (this.sky) {
         skyPaints++
         skyImages = 0
       }
     }
-    drawImage(image: HTMLCanvasElement, x: number) {
+    drawImage(image: HTMLCanvasElement, x: number, y: number, width = image.width, height = image.height) {
       if (!this.sky) return
       sprites.add(image)
-      // The first bank follows the sky gradient in both cloudy scenes.
       skyImages++
-      if (skyImages === 2) firstBankX = x
+      if (!banks.length || image.width <= 192) return
+      expect(Number.isInteger(x)).toBe(true)
+      bankBottom = Math.max(bankBottom, y + height)
+      if (skyImages === 2) {
+        firstBankX = x
+        firstBankWidth = width
+      }
     }
     stroke() {
       strokes++
+    }
+    createImageData(width: number, height: number) {
+      return { width, height, data: new Uint8ClampedArray(width * height * 4) }
+    }
+    putImageData(image: ImageData) {
+      if (image.width === image.height) moons.push(image)
+      else banks.push(image)
     }
     createLinearGradient = gradient
     createRadialGradient = gradient
@@ -161,17 +188,21 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
     rotate() {}
     scale() {}
     setTransform() {}
-    fillRect() {}
+    fillRect() {
+      if (this.sky) stars++
+    }
     arc() {}
     fill() {}
     beginPath() {}
   }
   const proto = win.HTMLCanvasElement.prototype
   const get = proto.getContext
-  proto.getContext = function (this: HTMLCanvasElement) {
+  proto.getContext = function (this: HTMLCanvasElement, type: string) {
+    // Desktop GPU with no WAAPI in jsdom exercises the single-canvas fallback.
+    if (type === 'webgl') return { getExtension: () => null, getParameter: () => 'ANGLE NVIDIA' }
     canvases.add(this)
     contexts++
-    return new Context(!!this.dataset.season)
+    return new Context(!!this.dataset.season, this.classList.contains('snow-canvas'))
   } as unknown as typeof get
   const globals = {
     Path2D: Path,
@@ -193,9 +224,9 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
     }),
   })
   let clock = performance.now()
-  const frames = (n: number) => {
+  const frames = (n: number, hz = 60) => {
     for (let i = 0; i < n; i++) {
-      clock += 1000 / 60
+      clock += 1000 / hz
       const run = next
       next = undefined
       run?.(clock)
@@ -206,7 +237,10 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       dom.reconfigure({ url: `http://localhost/?weather=${kind}` })
       phone = reduced = false
       canvases.clear()
-      paints = skyPaints = strokes = 0
+      banks.length = 0
+      moons.length = 0
+      firstBankWidth = bankBottom = 0
+      paints = skyPaints = rainPaints = strokes = 0
       await show(<SeasonLayer key={kind} />)
       const canvas = rootEl.querySelector('canvas')
       if (!canvas) throw new Error(kind)
@@ -216,18 +250,40 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       const full = skyImages
       const count = canvases.size
       const bytes = [...canvases].reduce((sum, c) => sum + c.width * c.height * 4, 0)
+      // Only the two depths bake pixels, once each across all 120 frames.
+      const cloudy = ['partly', 'overcast', 'storm', 'fog'].includes(kind)
+      expect(banks.length).toBe(cloudy ? 2 : 0)
+      expect(moons.length).toBe(kind === 'night' ? 1 : 0)
+      if (cloudy) {
+        expect(canvas.style.maskImage).toBe('')
+        expect(bankBottom).toBeGreaterThan(0)
+        expect(bankBottom).toBeLessThanOrEqual(SKY_HEIGHT)
+        // The two distant banks overlap even after allowing for their tapered ends.
+        if (kind === 'overcast') expect(firstBankWidth).toBeGreaterThan(win.innerWidth * 0.7)
+      }
       if (kind !== 'rain') {
         expect(canvas.dataset.season).toBe(kind)
         expect(canvas.style.zIndex).toBe('-1')
-        expect(skyPaints).toBeGreaterThanOrEqual(6)
-        expect(skyPaints).toBeLessThanOrEqual(9)
+        if (kind === 'wind') expect(skyPaints).toBe(60)
+        else if (kind === 'day' || kind === 'night' || kind === 'partly') {
+          expect(skyPaints).toBeGreaterThanOrEqual(12)
+          expect(skyPaints).toBeLessThanOrEqual(19)
+        } else {
+          expect(skyPaints).toBeGreaterThanOrEqual(4)
+          expect(skyPaints).toBeLessThanOrEqual(6)
+        }
         expect(canvas.height).toBeLessThan(win.innerHeight)
         if (kind !== 'storm') expect(bytes).toBeLessThan(win.innerHeight * win.innerWidth * 4)
       }
       if (kind === 'storm' || kind === 'rain') {
         expect(strokes).toBeGreaterThan(0)
-        expect(rootEl.querySelector('.snow-layer[data-season=spring] canvas')).not.toBeNull()
-        expect(paints - skyPaints).toBeGreaterThan(skyPaints)
+        // Without worker support the page still draws every desktop frame.
+        expect(rainPaints).toBe(120)
+        frames(120, 120)
+        expect(rainPaints).toBe(240)
+        const rain = rootEl.querySelector<HTMLCanvasElement>('.snow-layer[data-season=spring] canvas')
+        expect(rain?.width).toBe(win.innerWidth)
+        expect(rain?.height).toBe(win.innerHeight)
       }
       if (process.env.BOARD_WEATHER_COST) {
         const samples = []
@@ -247,8 +303,17 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       expect(next).toBeDefined()
       await show(null)
       expect(next).toBeUndefined()
-      if (kind === 'rain') continue
       phone = true
+      if (kind === 'rain' || kind === 'storm') {
+        rainPaints = 0
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(120)
+        expect(rainPaints).toBe(60)
+        expect(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas')?.width).toBe(win.innerWidth)
+        await show(null)
+        if (kind === 'rain') continue
+      }
       if (kind === 'overcast') {
         skyPaints = 0
         await show(<SeasonLayer />)
@@ -261,10 +326,25 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       }
       reduced = true
       paints = strokes = 0
+      banks.length = 0
       win.document.documentElement.dataset.theme = 'dark'
       await show(<SeasonLayer />)
       expect(rootEl.querySelector('canvas')?.dataset.season).toBe(kind)
       expect(paints).toBe(1)
+      expect(banks.length).toBe(cloudy ? 2 : 0)
+      for (const { width, height, data } of banks) {
+        // A lit crest above a shaded belly, with transparent margins for wrapping.
+        const red = (row: number) => data[(Math.floor(row * height) * width + width / 2) * 4] ?? 0
+        expect(red(0.32)).toBeGreaterThan(red(0.65))
+        for (let x = 0; x < width; x++) {
+          expect(data[x * 4 + 3]).toBe(0)
+          expect(data[((height - 1) * width + x) * 4 + 3]).toBe(0)
+        }
+        for (let y = 0; y < height; y++) {
+          expect(data[y * width * 4 + 3]).toBe(0)
+          expect(data[(y + 1) * width * 4 - 1]).toBe(0)
+        }
+      }
       expect(strokes > 0).toBe(kind === 'storm')
       expect(next).toBeUndefined()
       if (kind === 'fog') {
@@ -275,6 +355,252 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       }
       await show(null)
       delete win.document.documentElement.dataset.theme
+    }
+    // Sample the cached disc on a still night. The preview never writes settings.
+    const night = async (date: string) => {
+      dom.reconfigure({ url: `http://localhost/?weather=night&moon=${date}` })
+      stars = moons.length = 0
+      await show(<SeasonLayer key={date} />)
+      expect(stars).toBeGreaterThan(0)
+      expect(win.localStorage.getItem(SEASONS_KEY)).toBeNull()
+    }
+    const channel = (x: number, y: number, component: number) => {
+      const image = moons.at(-1)
+      if (!image) throw new Error('Missing Moon')
+      const r = image.width / 2
+      return image.data[((r + y) * image.width + r + x) * 4 + component] ?? 0
+    }
+    const alpha = (x: number, y = 0) => channel(x, y, 3)
+    await night('2026-12-09T00:52Z')
+    expect(moons).toHaveLength(0)
+    expect(skyImages).toBe(1) // Air only, no halo.
+    await night('2026-12-11T18:00Z')
+    expect(alpha(0)).toBeGreaterThan(0)
+    expect(alpha(0)).toBeLessThan(6)
+    expect(alpha(35)).toBeGreaterThan(200)
+    await night('2026-12-18T18:30Z')
+    expect(alpha(-15)).toBe(0)
+    expect(alpha(-10)).toBeGreaterThan(200)
+    expect(alpha(-10, 32)).toBeLessThan(50)
+    await night('2026-12-24T01:28Z')
+    expect(alpha(-24)).toBe(255)
+    expect(alpha(24)).toBe(255)
+    // Pewter in light mode, with a darker rim and a soft, low-contrast surface.
+    expect(channel(0, 0, 2) - channel(0, 0, 0)).toBeLessThan(25)
+    expect(channel(0, 0, 0)).toBeGreaterThan(channel(35, 0, 0))
+    for (let x = -24; x < 24; x++) expect(Math.abs(channel(x, -10, 0) - channel(x + 1, -10, 0))).toBeLessThan(6)
+    await night('2026-12-17T05:42Z')
+    expect(alpha(-10)).toBe(0)
+    expect(alpha(10)).toBe(255)
+    expect(alpha(-2)).toBeGreaterThan(0)
+    expect(alpha(-1)).toBeLessThan(alpha(0))
+    expect(alpha(1)).toBeLessThan(255)
+    await act(async () => changeSeasons({ home: { ...place, point: { lat: -34, lon: 18 } } }))
+    expect(moons).toHaveLength(2)
+    expect(alpha(-10)).toBe(255)
+    expect(alpha(10)).toBe(0)
+    await act(async () => changeSeasons({ home: { ...place, point: { lat: -35, lon: 18 } } }))
+    expect(moons).toHaveLength(2)
+    await show(null)
+    win.localStorage.removeItem(SEASONS_KEY)
+
+    // A Retina display keeps its own small canvas even when the sky is downsampled.
+    const clear = { ...weather, sky: 'clear' } as const
+    const dpr = win.devicePixelRatio
+    const width = win.innerWidth
+    const overlayDisc = () => rootEl.querySelector<HTMLCanvasElement>('[data-sky] > div canvas:last-of-type')
+    reduced = phone = false
+    moons.length = 0
+    try {
+      Reflect.set(win, 'devicePixelRatio', 2)
+      await show(<SkyCanvas scene="night" weather={clear} moon={50} />)
+      clock = performance.now()
+      frames(20)
+      const disc = overlayDisc()
+      expect(disc?.style.width).toBe('40px')
+      expect(disc?.width).toBe(80)
+      Reflect.set(win, 'innerWidth', 1000)
+      win.dispatchEvent(new win.Event('resize'))
+      expect(overlayDisc()).toBe(disc) // Still there before the next paint.
+      frames(20)
+      expect(disc?.style.left).toBe('800px')
+      Reflect.set(win, 'devicePixelRatio', 3)
+      win.dispatchEvent(new win.Event('resize'))
+      frames(20)
+      expect(disc?.width).toBe(0)
+      expect(overlayDisc()?.width).toBe(120)
+      Reflect.set(win, 'devicePixelRatio', 1)
+      frames(20) // No resize event when switching displays.
+      expect(overlayDisc()).toBeNull()
+      expect(skyImages).toBe(3)
+      expect(moons).toHaveLength(2)
+    } finally {
+      await show(null)
+      Reflect.set(win, 'devicePixelRatio', dpr)
+      Reflect.set(win, 'innerWidth', width)
+    }
+
+    // On the GPU the outgoing Moon owns a running transform animation.
+    const animated = new Set<Element>()
+    const elements = win.HTMLElement.prototype
+    Object.assign(elements, {
+      animate(this: Element) {
+        animated.add(this)
+      },
+      getAnimations(this: Element) {
+        return animated.has(this) ? [{ cancel: () => animated.delete(this) }] : []
+      },
+    })
+    try {
+      expect(seasonTier().software).toBe(false)
+      await show(<SkyCanvas scene="night" weather={clear} moon={50} />)
+      clock = performance.now()
+      frames(20)
+      const disc = overlayDisc()
+      if (!disc) throw new Error('Missing GPU Moon')
+      expect(disc.style.width).toBe('40px')
+      expect(animated.has(disc)).toBe(true)
+      await show(<SkyCanvas scene="night" weather={clear} moon={0} />)
+      expect(animated.has(disc)).toBe(false)
+      expect(disc.width).toBe(0)
+      expect(disc.height).toBe(0)
+      frames(20)
+      expect(overlayDisc()).toBeNull()
+      expect(rootEl.querySelector('[data-sky] span')).not.toBeNull()
+    } finally {
+      await show(null)
+      Reflect.deleteProperty(elements, 'animate')
+      Reflect.deleteProperty(elements, 'getAnimations')
+    }
+
+    // A phase change under broken cloud leaves both cloud sprites in place.
+    reduced = true
+    const partly = { ...weather, sky: 'partly' } as const
+    moons.length = banks.length = 0
+    await show(<SkyCanvas scene="partly" weather={partly} moon={50} />)
+    await show(<SkyCanvas scene="partly" weather={partly} moon={51} />)
+    expect(moons).toHaveLength(2)
+    expect(banks).toHaveLength(2)
+    await show(null)
+
+    // The worker keeps painting after the fade. A stationary page needs only the idle timer.
+    dom.reconfigure({ url: 'http://localhost/?weather=rain' })
+    reduced = phone = false
+    const messages: unknown[] = []
+    const workers: RainWorker[] = []
+    const transfers: HTMLCanvasElement[] = []
+    let refuseTransfer = false
+    class RainWorker {
+      onerror: (() => void) | null = null
+      terminated = false
+      constructor(readonly url: string) {
+        workers.push(this)
+      }
+      postMessage(data: unknown) {
+        messages.push(data)
+      }
+      terminate() {
+        this.terminated = true
+      }
+    }
+    const timers = spyOn(win, 'setTimeout')
+    Object.assign(win, { Worker: RainWorker, OffscreenCanvasRenderingContext2D: Context })
+    Object.assign(proto, {
+      transferControlToOffscreen(this: HTMLCanvasElement) {
+        const reused = transfers.includes(this)
+        transfers.push(this)
+        if (refuseTransfer || reused) throw new Error('Canvas cannot be transferred')
+        return {}
+      },
+    })
+    try {
+      await show(<SeasonLayer />, true, false, true)
+      clock = performance.now()
+      frames(120)
+      expect(workers).toHaveLength(1)
+      expect(workers[0]?.url).toBe(besideApp('rain-worker.js'))
+      expect(transfers).toHaveLength(1)
+      expect(transfers[0] ?? null).toBe(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas'))
+      expect(messages[1]).toMatchObject({ scale: 1, width: win.innerWidth, intensity: 0.72 })
+      expect(messages.at(-1)).toMatchObject({ alpha: 1 })
+      expect(next).toBeUndefined()
+      win.dispatchEvent(new win.Event('scroll'))
+      expect(next).toBeDefined()
+      frames(2)
+      expect(next).toBeUndefined()
+      const idle = timers.mock.calls.findLast(([, delay]) => delay && delay > IDLE_TIMEOUT_MS - 1000)?.[0]
+      if (typeof idle !== 'function') throw new Error('Missing rain idle timer')
+      clock += IDLE_TIMEOUT_MS
+      idle()
+      frames(60)
+      expect(messages.at(-1)).toBeNull()
+      expect(next).toBeUndefined()
+      clock = performance.now()
+      win.dispatchEvent(new win.Event('pointerdown'))
+      frames(60)
+      expect(messages.at(-1)).toMatchObject({ alpha: 1 })
+      await show(null)
+      expect(workers[0]?.terminated).toBe(true)
+      for (const failure of ['onerror', 'transfer']) {
+        refuseTransfer = failure === 'transfer'
+        await show(<SeasonLayer />)
+        const worker = workers.at(-1)
+        if (failure === 'onerror') await act(async () => worker?.onerror?.())
+        expect(worker?.terminated).toBe(true)
+        const fresh = rootEl.querySelector('.snow-canvas')
+        expect(fresh).not.toBeNull()
+        expect(fresh).not.toBe(transfers.at(-1))
+        rainPaints = 0
+        clock = performance.now()
+        frames(60)
+        expect(rainPaints).toBe(60)
+        await show(null)
+      }
+      refuseTransfer = false
+      const tier = seasonTier()
+      // jsdom has no Web Animations API. Software layers have no animations to cancel.
+      Object.assign(proto, { getAnimations: () => [] })
+      tier.software = true
+      try {
+        for (const kind of ['rain', 'storm']) {
+          dom.reconfigure({ url: `http://localhost/?weather=${kind}` })
+          messages.length = rainPaints = 0
+          await show(<SeasonLayer />)
+          clock = performance.now()
+          frames(120)
+          expect(transfers.at(-1) ?? null).toBe(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas'))
+          expect(messages[1]).toMatchObject({ software: true, scale: 1 })
+          expect(rainPaints).toBe(0)
+          expect(!!next).toBe(kind === 'storm')
+          await show(null)
+        }
+        dom.reconfigure({ url: 'http://localhost/?weather=wind' })
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(60)
+        expect(rootEl.querySelectorAll('[data-sky="wind"] canvas')).toHaveLength(1)
+        expect(skyImages).toBe(6)
+        await show(null)
+
+        dom.reconfigure({ url: 'http://localhost/?weather=rain' })
+        refuseTransfer = true
+        rainPaints = 0
+        await show(<SeasonLayer />)
+        clock = performance.now()
+        frames(60)
+        expect(rainPaints).toBe(60)
+        expect(rootEl.querySelector<HTMLCanvasElement>('.snow-canvas')?.width).toBe(win.innerWidth)
+        await show(null)
+      } finally {
+        Reflect.deleteProperty(proto, 'getAnimations')
+        tier.software = false
+        dom.reconfigure({ url: 'http://localhost/?weather=rain' })
+      }
+    } finally {
+      timers.mockRestore()
+      Reflect.deleteProperty(win, 'Worker')
+      Reflect.deleteProperty(win, 'OffscreenCanvasRenderingContext2D')
+      Reflect.deleteProperty(proto, 'transferControlToOffscreen')
     }
     savedPrefs({ choice: 'off' })
     await show(<SeasonLayer />)
@@ -310,13 +636,13 @@ test('weather previews share one clock, sleep, survive refresh and respect motio
       expect(firstBankX).toBeLessThan(beforeTurn)
       expect(firstBankX).toBeGreaterThan(beforeTurn - 6)
       if (sky === 'storm') expect(skyPaints).toBeGreaterThan(14)
-      else expect(skyPaints).toBeLessThanOrEqual(9)
+      else expect(skyPaints).toBeLessThanOrEqual(11)
       expect(sprites.size).toBe(ordinary + (sky === 'storm' ? 1 : 0))
       frames(120)
       sprites.clear()
       skyPaints = 0
       frames(60)
-      expect(skyPaints).toBeLessThanOrEqual(5)
+      expect(skyPaints).toBeLessThanOrEqual(6)
       expect(sprites.size).toBe(ordinary)
       await show(null)
     }

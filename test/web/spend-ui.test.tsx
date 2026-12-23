@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -345,6 +345,9 @@ describe('Spend UI and detail', () => {
       await Promise.resolve()
     })
     expect(fetched).toEqual(['/api/spend?from=2026-11-17&to=2026-11-23'])
+    const tabs = Array.from(host.querySelectorAll('.time-views [role="tab"]'))
+    expect(tabs.map(tab => tab.textContent)).toEqual(['Day', '7 days', 'Month', 'Range'])
+    expect(tabs.map(tab => tab.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false', 'false'])
     const text = host.textContent ?? ''
     expect(text).toContain('Token spend')
     expect(text).toContain('5.5k')
@@ -384,16 +387,186 @@ describe('Spend UI and detail', () => {
     expect(text).toContain('work')
     expect(text).toContain('Subscriptions have a fixed fee.')
     expect(text).toContain('$4.00/h')
-    sampleReport.from = '2026-10-13'
-    const weeks = host.querySelector<HTMLButtonElement>('[data-id="weeks"]')
-    await act(async () => {
-      weeks?.click()
+    const click = async (selector: string) => {
+      const button = host.querySelector<HTMLButtonElement>(selector)
+      if (!button) throw new Error(`missing ${selector}`)
+      await act(async () => button.click())
+    }
+    const edit = async (field: number, date: string) => {
+      const input = host.querySelectorAll<HTMLInputElement>('input[type=date]')[field]
+      if (!input) throw new Error('missing date field')
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')?.set?.call(input, date)
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      })
+    }
+    sampleReport.from = '2026-11-01'
+    await click('[data-id="month"]')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-01&to=2026-11-23')
+    expect(host.querySelector('.time-date')?.textContent).toBe('November 2026')
+    expect(rowBars('claude-opus-5-5')).toHaveLength(23)
+    expect(height('Claude Code', 22)).toBe('9px')
+    expect(height('Antigravity', 21)).toBe('18px')
+    await click('.spend-model button:last-child')
+    expect(fetched.at(-1)).toBe('/api/spend?day=2026-11-23')
+    expect(host.querySelector('[data-id="day"]')?.getAttribute('aria-selected')).toBe('true')
+    const dates = () => Array.from(host.querySelectorAll<HTMLInputElement>('input[type=date]'), input => input.value)
+    await click('[data-id="custom"]')
+    expect(dates()).toEqual(['2026-11-23', '2026-11-23'])
+    await click('[data-id="month"]')
+    await click('[aria-label="Previous month"]')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-01&to=2026-10-31')
+    await click('[aria-label="Next month"]')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-01&to=2026-11-23')
+    await click('.time-prev')
+    await click('.time-today')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-01&to=2026-11-23')
+    await click('.time-chips button:nth-child(2)')
+    expect(host.querySelector('.time-total')?.textContent).toBe('$2.00')
+    expect(host.textContent).toContain('$4.00/h')
+
+    await click('[data-id="custom"]')
+    expect(dates()).toEqual(['2026-11-01', '2026-11-23'])
+    const beforeFuture = fetched.length
+    await edit(1, '2026-12-01')
+    expect(dates()).toEqual(['2026-11-01', '2026-11-23'])
+    await edit(0, '2026-11-24')
+    expect(host.textContent).toContain('start date cannot be in the future')
+    expect(fetched).toHaveLength(beforeFuture)
+    sampleReport.from = '2026-10-24'
+    await edit(0, sampleReport.from)
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-24&to=2026-11-23')
+    expect(rowBars('Claude Code')).toHaveLength(31)
+    expect(host.querySelector('.time-total')?.textContent).toBe('$2.00')
+    await click('.time-chips button')
+    sampleReport.from = '2026-10-23'
+    await edit(0, sampleReport.from)
+    expect(rowBars('Claude Code')).toHaveLength(5)
+    expect(height('Claude Code', 4)).toBe('9px')
+    expect(height('Antigravity', 4)).toBe('18px')
+    expect(rowBars('Claude Code')[0]?.getAttribute('aria-label')).toContain('Fri, Oct 23 - Mon, Oct 26')
+    await click('.spend-model button:first-child')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-23&to=2026-10-26')
+    await click('.time-prev')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-19&to=2026-10-22')
+    await click('.time-today')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-20&to=2026-11-23')
+    const count = fetched.length
+    await edit(1, '2026-11-19')
+    expect(host.textContent).toContain('on or after')
+    await edit(1, '')
+    expect(host.textContent).toContain('Choose a start and end date')
+    await edit(0, '2026-08-23')
+    await edit(1, '2026-11-23')
+    expect(host.textContent).toContain('92 days')
+    expect(fetched).toHaveLength(count)
+    sampleReport.from = '2026-08-24'
+    await edit(0, sampleReport.from)
+    expect(rowBars('Claude Code')).toHaveLength(14)
+    await click('.spend-model button:last-child')
+    expect(fetched.at(-1)).toBe('/api/spend?from=2026-11-17&to=2026-11-23')
+    expect(host.querySelector('[data-id="week"]')?.getAttribute('aria-selected')).toBe('true')
+  })
+
+  for (const [zone, at, month] of [
+    ['America/Los_Angeles', '2027-01-01T04:00:00Z', 'from=2026-12-01&to=2026-12-31'],
+    ['Asia/Tokyo', '2026-12-31T18:00:00Z', 'from=2027-01-01&to=2027-01-01'],
+  ] as const) {
+    test(`Month follows the first report's day without Time in ${zone}`, async () => {
+      const fetched: string[] = []
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        fetched.push(String(input))
+        const params = new URL(String(input), 'http://localhost').searchParams
+        return Response.json({
+          from: params.get('from'),
+          to: params.get('to'),
+          zone,
+          lane: null,
+          total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, responses: 0 },
+          lanes: [],
+          days: [],
+          sessions: [],
+        })
+      }) as typeof fetch
+      const host = dom.window.document.getElementById('root') as HTMLElement
+      root = createRoot(host)
+      setSystemTime(Date.parse(at))
+      try {
+        await act(async () => {
+          root?.render(
+            <I18nProvider lang="en">
+              <BoardContext.Provider value={board()}>
+                <PanelProvider>
+                  <SpendPanel open={true} onClose={() => {}} />
+                </PanelProvider>
+              </BoardContext.Provider>
+            </I18nProvider>,
+          )
+        })
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-id="month"]')?.click())
+        expect(fetched.at(-1)).toBe(`/api/spend?${month}`)
+      } finally {
+        setSystemTime()
+      }
     })
-    expect(fetched.at(-1)).toBe('/api/spend?from=2026-10-13&to=2026-11-23')
-    expect(rowBars('claude-opus-5-5')).toHaveLength(6)
-    expect(height('Claude Code', 5)).toBe('9px')
-    expect(height('Antigravity', 5)).toBe('18px')
-    expect(host.querySelector('.spend-model button:last-child')?.getAttribute('aria-label')).toContain('$2.00')
+  }
+
+  test('SpendPanel cancels superseded requests, including a pending local fallback', async () => {
+    const calls: { url: string; signal: AbortSignal; reply(res: Response): void }[] = []
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal
+      if (!signal) throw new Error('missing signal')
+      return new Promise<Response>(reply => {
+        calls.push({ url: String(input), signal, reply })
+      })
+    }) as typeof fetch
+
+    const host = dom.window.document.getElementById('root') as HTMLElement
+    const ctx = board({ data: payload({ time: { seq: 1, date: '2026-11-23', today: {} } }) })
+    root = createRoot(host)
+    const render = (open: boolean) =>
+      act(async () => {
+        root?.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={ctx}>
+              <PanelProvider>
+                <SpendPanel open={open} onClose={() => {}} />
+              </PanelProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+    const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click())
+    const offline = () => Response.json({ error: 'node-master-offline' }, { status: 503 })
+    await render(true)
+    await click('[data-id="month"]')
+    expect(calls[0]?.signal.aborted).toBe(true)
+    await act(async () => calls[1]?.reply(offline()))
+    expect(calls[2]?.url).toBe('/api/spend?from=2026-11-01&to=2026-11-23&local=1')
+    expect(calls[2]?.signal.aborted).toBe(false)
+    await click('.time-prev')
+    expect(calls[2]?.signal.aborted).toBe(true)
+    expect(calls[3]?.signal.aborted).toBe(false)
+
+    await click('[data-id="custom"]')
+    const input = host.querySelector<HTMLInputElement>('input[type=date]')
+    if (!input) throw new Error('missing date field')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')?.set?.call(input, '')
+      input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    })
+    expect(calls[3]?.signal.aborted).toBe(true)
+    // A delayed response must not start a local read while the dates are invalid.
+    await act(async () => calls[3]?.reply(offline()))
+    expect(calls).toHaveLength(4)
+
+    await click('[data-id="week"]')
+    await render(false)
+    expect(calls[4]?.signal.aborted).toBe(true)
+    await render(true)
+    act(() => root?.unmount())
+    root = null
+    expect(calls[5]?.signal.aborted).toBe(true)
   })
 
   test('SpendPanel clears prior error immediately when reloading starts', async () => {
@@ -556,6 +729,8 @@ describe('Spend UI and detail', () => {
         },
         { id: 'server-2', title: 'Server 2', status: 'offline' },
         { id: 'server-3', title: 'Server 3', status: 'old' },
+        { id: 'server-4', title: 'Server 4', status: 'old', detail: 'range' },
+        { id: 'server-5', title: 'Server 5', status: 'error', detail: 'timeout' },
       ],
     }
 
@@ -629,6 +804,9 @@ describe('Spend UI and detail', () => {
     expect(text).toContain('not counted, offline')
     expect(text).toContain('Server 3')
     expect(text).toContain('not counted, too old')
+    expect(text).toContain("This computer's board is too old for ranges over 6 weeks.")
+    expect(text).toContain('Still counting, try again in a minute.')
+    expect(text).not.toContain('not counted, error')
     expect(text).toContain('1.5k')
 
     const accounts = () =>

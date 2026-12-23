@@ -539,8 +539,8 @@ test('#251 left to Claude Code: a running session herdr does not run, a message 
 const SID_DAY = '9b0c1d2e-3f4a-4b5c-8d6e-7f8a9b0c1d2e'
 
 /** MokuPilot's day running today in the world's home, its Claude session `session` (#331). */
-function mokupilotDay(w: World, session: string, over: Record<string, unknown> = {}): void {
-  const folder = join(w.home, '.meeting-copilot', 'day', dayName(new Date()))
+function mokupilotDay(w: World, session: string, over: Record<string, unknown> = {}, date = dayName(new Date())): void {
+  const folder = join(w.home, '.meeting-copilot', 'day', date)
   mkdirSync(folder, { recursive: true })
   writeFileSync(
     join(folder, 'state.json'),
@@ -572,6 +572,23 @@ test("#331 to MokuPilot's day session from another profile: queued through the b
     replyTo: 'Centium Ops [2d3e4f5a]',
   })
   expect(entry).not.toHaveProperty('pane')
+})
+
+test('#1373 to a day session that runs past midnight: queued through the board; one MokuPilot left behind is not', async () => {
+  const w = await world()
+  const fake = await fakeWake(runningIn(w, [[w.work, 'work', SID_O, 'Centium Ops']]))
+  writeBoardConfig(w.box, wakeOnConfig(fake.port, { config: profilesConfig(w) }))
+  liveIn(w.dflt, SID_DAY, 'work-a7', 'C:\\Work')
+  mokupilotDay(w, SID_DAY, {}, '2026-11-05')
+  const app = join(w.home, '.meeting-copilot', 'app.json')
+  const work = { CLAUDE_CONFIG_DIR: w.work }
+
+  writeFileSync(app, JSON.stringify({ pid: process.pid, started: new Date(2026, 10, 6).getTime() / 1000 }))
+  passed(await runHook(w, 'pre-send', sendFrom('work-a7', 'hi', SID_O), work))
+  writeFileSync(app, JSON.stringify({ pid: process.pid, started: new Date(2026, 10, 5, 12).getTime() / 1000 }))
+  const r = denied(await runHook(w, 'pre-send', sendFrom('work-a7', 'done: case 42', SID_O), work))
+  expect(r).toStartWith('Queued for work-a7 in profile Default through the board')
+  expect(scheduled(w)).toMatchObject([{ key: SID_DAY, text: 'done: case 42' }])
 })
 
 test('#331 left to Claude Code: a session outside herdr that is not the running day, an ended day, "mokupilot": false', async () => {

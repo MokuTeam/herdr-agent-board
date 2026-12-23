@@ -125,12 +125,28 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
           if (!access) continue
           active.set(item.key, lostAccessSignature(access))
           dirty = true
-          if (item.sleeping || access.source === 'agy-quota') continue
+          if (item.sleeping || (access.source === 'agy-quota' && !access.agyPicker)) continue
 
           const label = item.name || item.autoName || item.key.slice(0, 8)
           const line = item.question || lostAccessLine(access, null, t, now)
           const msg = `${label} lost access: ${line}`
           const from = { key: item.key, name: label }
+
+          // A picker can hold a worker indefinitely. Tell its project master once, falling back
+          // to the session that started it. Keep desktop, day and failed-turn retries out of this.
+          if (access.source === 'agy-quota') {
+            const masters = items.filter(i => i.projectMaster && i.category === item.category && i.key !== item.key)
+            const owner = masters.length === 1 ? masters[0] : findParent(item, items, getCards())
+            if (owner && !owner.lostAccess && !owner.projectMasterOffline) {
+              try {
+                deliverToSession(owner, msg, now, from, { noWake: true })
+                scheduled = true
+              } catch (err) {
+                opts.log(`lost access master notice: ${err instanceof Error ? err.message : String(err)}`)
+              }
+            }
+            continue
+          }
 
           try {
             await sendNotice(t('access.notifyTitle', { name: label }), line)
