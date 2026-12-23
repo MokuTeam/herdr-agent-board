@@ -2,7 +2,7 @@
 // <dir>/skills/herdr-agents/SKILL.md, and the board's copy put there by the install action; the
 // Team skill (agent-board-team, #369) the same way, by its name. Only that file is read or
 // written; someone else's skill of that name is left alone.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { SKILL, type SkillAction, type SkillFacts, skillAction, skillFile } from '../core/setup.ts'
 
@@ -30,4 +30,15 @@ export function installSkill(dir: string, source: string, name: string = SKILL):
     writeFileSync(file, source)
   }
   return { file, action }
+}
+
+/** The board's copy of the skill `name` taken out of the folder `dir`; someone else's of that name stays. */
+export function removeSkill(dir: string, name: string): void {
+  const file = skillFile(dir, name)
+  const installed = read(file)
+  if (installed === null || skillAction(installed, null) === 'foreign') return
+  rmSync(file, { force: true })
+  try {
+    rmdirSync(dirname(file))
+  } catch {} // Something else is in its folder: that stays.
 }

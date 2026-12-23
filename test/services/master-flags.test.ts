@@ -7,7 +7,12 @@ import { describe, expect, onTestFinished, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { configFile, editFeatures, editThreads, editTodos } from '../../src/adapters/config-file.ts'
-import { masterFlagsFile, nodeMasterFlags, readMasterFlags } from '../../src/adapters/master-flags-store.ts'
+import {
+  masterFlagsFile,
+  nodeMasterFlags,
+  readMasterFlags,
+  threadsOnHere,
+} from '../../src/adapters/master-flags-store.ts'
 import { readPresence } from '../../src/adapters/presence-store.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import type { MasterFlagsWire } from '../../src/core/master-flags.ts'
@@ -139,6 +144,55 @@ describe("the node's copy", () => {
     expect(readPresence()).toEqual({ state: 'here', since: 2000, by: 'auto' })
     expect(readMasterFlags()?.presence?.state).toBe('here')
     expect(changed).toBe(1)
+  })
+
+  test("the master's threads (#711): told once when they come on, taken back when that master leaves, its flags gone", () => {
+    isolatedHome()
+    const cfg = { node: NODE } as unknown as Config
+    const told: boolean[] = []
+    let changed = 0
+    const make = () =>
+      createNodeMasterFlags({ cfg, log: () => {}, changed: () => changed++, threads: on => void told.push(on) })
+    const holder = make()
+    holder.take({ master: 'laptop', on: ['watches'] })
+    expect(told).toEqual([])
+    expect(threadsOnHere(cfg)).toBe(false)
+    holder.take(FLAGS)
+    holder.take(FLAGS)
+    expect(told).toEqual([true])
+    expect(threadsOnHere(cfg)).toBe(true)
+    // After a restart they are on already.
+    for (const k of ['watches', 'todos'] as const) delete cfg[k]
+    const again = make()
+    again.take(FLAGS)
+    expect(told).toEqual([true])
+    changed = 0
+    again.forget()
+    expect(told).toEqual([true, false])
+    expect(changed).toBe(1)
+    expect(again.current()).toBeNull()
+    expect(existsSync(masterFlagsFile())).toBe(false)
+    expect(cfg.watches).toBeUndefined()
+    expect(threadsOnHere(cfg)).toBe(false)
+    expect(threadsOnHere({ node: NODE, threads: true })).toBe(true)
+    again.forget()
+    expect(told).toEqual([true, false])
+  })
+
+  test('a skill that cannot be written is logged; the flags are kept all the same', () => {
+    isolatedHome()
+    const lines: string[] = []
+    const holder = createNodeMasterFlags({
+      cfg: { node: NODE } as unknown as Config,
+      log: line => void lines.push(line),
+      changed: () => {},
+      threads: () => {
+        throw new Error('read-only')
+      },
+    })
+    expect(holder.take(FLAGS).status).toBe(200)
+    expect(readMasterFlags()?.on).toEqual(FLAGS.on)
+    expect(lines).toEqual(['master flags: the threads skill was not changed: read-only'])
   })
 
   test('a board without node reads nothing and adds nothing', () => {

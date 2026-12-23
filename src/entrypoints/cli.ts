@@ -308,6 +308,7 @@ import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf 
 import { type SleepOutcome, sessionsFor, sleepMany } from '../services/sleep.ts'
 import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
+import type { NodeUpdateFound } from './node-remote-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
 const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d> | --month <YYYY-MM> | --from <d> [--to <d>]] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
@@ -1778,9 +1779,19 @@ async function main(): Promise<void> {
 
   if (cmd === 'doctor') {
     const { gatherFacts } = await import('../adapters/setup-facts.ts')
-    const { checkSetup, report } = await import('../core/setup.ts')
+    const { agentSkillChecks, checkSetup, report } = await import('../core/setup.ts')
     const facts = await gatherFacts(cfg)
     const checks = checkSetup(facts, t)
+    // Which board skills each installed agent has (#711): asked here only, like the panes.
+    const { agentSkills } = await import('../adapters/skill-facts.ts')
+    const { dedicatedCodexHome } = await import('../adapters/codex-home.ts')
+    const { threadsOnHere } = await import('../adapters/master-flags-store.ts')
+    checks.push(
+      ...agentSkillChecks(
+        agentSkills({ profiles: facts.profiles ?? [], threads: threadsOnHere(cfg), codexHome: dedicatedCodexHome() }),
+        t,
+      ),
+    )
     // What herdr's panes hold (#243): asked here only, not in the web board's setup note.
     const { paneFacts } = await import('../adapters/pane-facts.ts')
     const { paneChecks, wakeKeepsSleepers } = await import('../core/pane-report.ts')
@@ -4592,6 +4603,12 @@ async function nodesOnNode(op: string, id: string): Promise<void> {
 }
 
 async function nodesUpdate(webPort: number, id: string): Promise<void> {
+  // On a node, its own update restarts the board the answer comes back through (#1400): an answer
+  // lost with it is looked for after. Loaded before the update puts other files in place.
+  const own =
+    nodeConfig(cfg.node)?.id === id
+      ? { ...(await import('./node-remote-cli.ts')), ...(await import('./node-call.ts')) }
+      : null
   let res: Response
   try {
     res = await fetch(`http://127.0.0.1:${webPort}/api/nodes`, {
@@ -4601,18 +4618,42 @@ async function nodesUpdate(webPort: number, id: string): Promise<void> {
       // The board's own limits for the upload and the node's install, and a minute over.
       signal: AbortSignal.timeout(18 * 60_000),
     })
-  } catch {
-    throw new Error(NO_BOARD)
+  } catch (err) {
+    if (!own || own.refusedConnection(err)) throw new Error(NO_BOARD)
+    return nodeUpdateFound(id, await own.verifyUpdateOnNode({ port: webPort }))
   }
   const body: unknown = await res.json().catch(() => null)
   const a = isRecord(body) ? body : {}
+  if (own && (body === null || a.error === RELAY_ERRORS.unknown))
+    return nodeUpdateFound(id, await own.verifyUpdateOnNode({ port: webPort }))
   const commit = typeof a.commit === 'string' ? a.commit.slice(0, 12) : ''
   if (a.ok === true && a.current === true) return console.log(`ok · ${id} runs this board's commit ${commit} already`)
   if (a.ok === true)
     return console.log(`ok · ${id} took ${commit}: its board restarts on it, its sessions keep running`)
-  const error = typeof a.error === 'string' ? a.error : String(res.status)
-  const detail = typeof a.detail === 'string' ? ` (${a.detail.split('\n').slice(-3).join(' ').slice(0, 300)})` : ''
+  notUpdated(id, typeof a.error === 'string' ? a.error : String(res.status), a.detail)
+}
+
+function notUpdated(id: string, error: string, said: unknown): void {
+  const detail = typeof said === 'string' ? ` (${said.split('\n').slice(-3).join(' ').slice(0, 300)})` : ''
   console.log(`not updated · ${id}: ${UPDATE_WHY[error] ?? error}${detail}`)
+  process.exitCode = 1
+}
+
+/** What became of this node's own update whose answer was lost (#1400). */
+function nodeUpdateFound(id: string, r: NodeUpdateFound): void {
+  if (r.state === 'failed') {
+    notUpdated(id, r.error, r.detail)
+    return
+  }
+  if (r.state === 'updated') {
+    console.log(`ok · ${id} runs ${r.commit} now: its board restarted on it, its sessions keep running`)
+    return
+  }
+  console.log(
+    r.state === 'other'
+      ? `not updated yet · ${id}: its board runs ${r.commit || 'an unknown commit'}, not the master's; board nodes says when that changes`
+      : `not known · ${id}: the answer was lost, and the master could not be asked since whether the update went in: see board nodes`,
+  )
   process.exitCode = 1
 }
 

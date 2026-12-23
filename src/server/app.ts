@@ -11,7 +11,7 @@ import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { homedir, hostname, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { defaultAgyRoot } from '../adapters/agy-home.ts'
-import { repairAgyStatusLine } from '../adapters/agy-hooks.ts'
+import { agyConfigDir, repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { agyProcessIn } from '../adapters/agy-processes.ts'
 import { listArchive } from '../adapters/archive-store.ts'
@@ -277,7 +277,13 @@ import { createUplinkRunner, type UplinkRunner } from '../services/nodes/uplink.
 import { createNsSessionsNotify } from '../services/ns-sessions-notify.ts'
 import { tellOwnerWatchers } from '../services/owner-watch.ts'
 import { createPresence } from '../services/presence.ts'
-import { editProfile, installProfile, installThreadsSkill, wakeHooksInPlace } from '../services/profiles.ts'
+import {
+  editProfile,
+  installProfile,
+  installThreadsSkill,
+  nodeThreadsSkill,
+  wakeHooksInPlace,
+} from '../services/profiles.ts'
 import { createRemote } from '../services/remote.ts'
 import { createRemoteAccess } from '../services/remote-access.ts'
 import { startScheduler } from '../services/scheduler.ts'
@@ -1822,7 +1828,7 @@ export async function startServer({
           return !parseNodeKey(key) ? itemLane({ category: readCard(key)?.category, categorySet: true }) : null
         },
         // Settings turned them on (#410): the skill where the install action puts it.
-        skill: () => installThreadsSkill(deps.profiles().list),
+        skill: () => installThreadsSkill(deps.profiles().list, agyConfigDir()),
         resolveSessionKey,
       },
       threadRevs,
@@ -2586,7 +2592,15 @@ export async function startServer({
                 ? launches.list().some(l => l.id === raw.split('/')[3])
                 : false,
     })
-    const upFlags = createNodeMasterFlags({ cfg, log, changed: () => void runRefresh() })
+    const upFlags = createNodeMasterFlags({
+      cfg,
+      log,
+      changed: () => void runRefresh(),
+      // The master's threads are these sessions' too (#711): their skill comes with them.
+      threads: on => {
+        if (on || !threadsConfig(cfg.threads)) nodeThreadsSkill(on, deps.profiles().list, agyConfigDir())
+      },
+    })
     nodeFlags = upFlags
     upFlags.apply()
     // The master's time, calendar, journal and presence for this node's page (#780).
@@ -2723,6 +2737,7 @@ export async function startServer({
             nodePilotBridge?.close()
             upRelay.drop()
             nodeStore.forget(master)
+            if (!nodeStore.list().length) upFlags.forget()
           }
         },
         update,

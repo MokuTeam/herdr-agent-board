@@ -153,6 +153,40 @@ describe('revoke from the master', () => {
     expect(listed.stdout).toContain('server-1 · revoked · the node was told\n')
   }, 60_000)
 
+  test("the master's threads bring the node their skill for Claude and agy; leaving takes the board's copy out (#711)", async () => {
+    const wake = await fakeWake()
+    const agyOf = (box: Sandbox): string => join(box.env.HOME as string, '.gemini', 'config')
+    const pair = await nodePair({
+      count: 2,
+      masterCfg: { threads: true },
+      nodeCfg: id => ({ wakeUrl: wake.url, ...(id === 'server-2' && { threads: true }) }),
+      masterSetup: box => masterOnDisk(box, 2),
+      nodeSetup: (_, box) => {
+        mkdirSync(agyOf(box), { recursive: true })
+        writeFileSync(join(agyOf(box), 'hooks.json'), JSON.stringify({ 'agent-board': {} }))
+        const claude = join(box.env.HOME as string, '.claude')
+        mkdirSync(claude, { recursive: true })
+        const hook = { type: 'command', command: '"bun" "/x/agent-board/src/entrypoints/hook.ts"' }
+        writeFileSync(join(claude, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [hook] }] } }))
+      },
+    })
+    const skills = (node: PairNode): boolean[] =>
+      [join(node.box.env.HOME as string, '.claude'), agyOf(node.box)].map(dir =>
+        existsSync(join(dir, 'skills', 'agent-board-threads', 'SKILL.md')),
+      )
+    const [one, two] = pair.nodes as [PairNode, PairNode]
+    for (const node of pair.nodes)
+      await waitFor(() => skills(node).every(Boolean), 15_000, `the skill comes with the flags to ${node.id}`)
+    for (const node of pair.nodes) {
+      const res = await post(pair.master.url, { op: 'revoke', id: node.id, sleep: false })
+      expect(await res.json()).toMatchObject({ ok: true, told: true })
+    }
+    expect(skills(one)).toEqual([false, false])
+    expect(existsSync(join(stateFolder(one.box), 'node', 'master-flags.json'))).toBe(false)
+    // Its own config.json has threads on: the skill is its own.
+    expect(skills(two)).toEqual([true, true])
+  }, 60_000)
+
   test('a node that does not take leave keeps its credentials and is not called again while its link stays up', async () => {
     const pair = await nodePair({ masterSetup: box => masterOnDisk(box) })
     const node = pair.nodes[0] as PairNode

@@ -8,11 +8,19 @@
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { installSkill } from '../adapters/agents-skill.ts'
+import { installSkill, removeSkill } from '../adapters/agents-skill.ts'
+import { agyHasBoardHooks } from '../adapters/agy-hooks.ts'
 import { configFile, type EditResult, editProfiles, loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { claudeIntegrationInstall } from '../adapters/herdr.ts'
-import { herdrHookInstalled, hooksInstalled, installInto, wakeHooksIn } from '../adapters/hook-settings.ts'
+import {
+  hasBoardHooks,
+  herdrHookInstalled,
+  hooksInstalled,
+  installInto,
+  wakeHooksIn,
+} from '../adapters/hook-settings.ts'
 import { isRecord } from '../adapters/json-store.ts'
+import { threadsOnHere } from '../adapters/master-flags-store.ts'
 import { registerBoardMcp } from '../adapters/mcp-register.ts'
 import { ROOT } from '../adapters/paths.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
@@ -23,7 +31,6 @@ import { boardMcpOff } from '../core/mcp-register.ts'
 import { DEFAULT_PROFILE, type Profile } from '../core/profiles.ts'
 import { boardFiles, SKILL, TEAM_SKILL, THREADS_SKILL } from '../core/setup.ts'
 import { wakeSwitch } from '../core/wake/config.ts'
-import { threadsConfig } from '../core/work-threads.ts'
 import type { Deps } from './deps.ts'
 
 // The files of this copy of the board: a profile's settings.json has its hooks when they run these.
@@ -94,8 +101,8 @@ async function installShown(profile: Profile): Promise<InstallResult> {
     for (const [name, from] of [
       [SKILL, FILES.skill],
       [TEAM_SKILL, FILES.teamSkill],
-      // threads' (#379), only while config.json turns them on, as the install action does
-      ...(threadsConfig(loadConfig().threads) ? ([[THREADS_SKILL, FILES.threadsSkill]] as const) : []),
+      // threads' (#379), only while they are on here, as the install action does
+      ...(threadsOnHere(loadConfig()) ? ([[THREADS_SKILL, FILES.threadsSkill]] as const) : []),
     ] as const) {
       const skill = readText(from)
       if (skill !== null) installSkill(profile.dir, skill, name)
@@ -112,19 +119,36 @@ async function installShown(profile: Profile): Promise<InstallResult> {
 }
 
 /**
- * Threads turned on from Settings (#410): their skill into the shown `profiles` as the install
- * action puts it while config.json turns threads on: the default profile's folder made when it is
- * not there, another profile's skipped then. Someone else's skill of that name stays, and a copy
- * that is current is not written again. Turning threads off takes nothing out, as the install
- * action does not. Throws what the file system said.
+ * Threads turned on from Settings (#410; on a node, nodeThreadsSkill): their skill into the shown
+ * `profiles` as the install action puts it while threads are on: the default profile's folder
+ * made when it is not there, another profile's skipped then; and into agy's config folder (`agy`)
+ * where the board's hooks are. Someone else's skill of that name stays, and a copy that is current is
+ * not written again. Turning threads off takes nothing out, as the install action does not. Throws
+ * what the file system said.
  */
-export function installThreadsSkill(profiles: readonly Profile[]): void {
+export function installThreadsSkill(profiles: readonly Profile[], agy?: string): void {
   const skill = readText(FILES.threadsSkill)
   if (skill === null) throw new Error(`${FILES.threadsSkill} is missing from this copy of the board`)
   for (const profile of profiles) {
     if (profile.hidden || (profile.id !== DEFAULT_PROFILE && !isFolder(profile.dir))) continue
     installSkill(profile.dir, skill, THREADS_SKILL)
   }
+  if (agy && agyHasBoardHooks(agy)) installSkill(agy, skill, THREADS_SKILL)
+}
+
+/**
+ * On a node (#711): its master has threads `on`, so their skill goes where the board is installed
+ * already, a shown profile or agy with the board's hooks; or that master left, and the board's copy
+ * goes out of them.
+ */
+export function nodeThreadsSkill(on: boolean, profiles: readonly Profile[], agy: string): void {
+  if (on) {
+    const installed = profiles.filter(p => hasBoardHooks(p.dir))
+    installThreadsSkill(installed, agy)
+    return
+  }
+  for (const profile of profiles) if (!profile.hidden) removeSkill(profile.dir, THREADS_SKILL)
+  removeSkill(agy, THREADS_SKILL)
 }
 
 /**

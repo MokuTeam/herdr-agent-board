@@ -4,7 +4,7 @@ import { expect, onTestFinished, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { installSkill, skillIn } from '../../src/adapters/agents-skill.ts'
+import { installSkill, removeSkill, skillIn } from '../../src/adapters/agents-skill.ts'
 
 const SOURCE =
   '---\nname: herdr-agents\n---\n<!-- agent-board: installed by the install action -->\nHow to work in herdr.\n'
@@ -62,4 +62,20 @@ test('skillIn: the file, the text there (a BOM taken off) or null, and the board
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, `\uFEFF${THEIRS}`)
   expect(skillIn(dir, null)).toEqual({ file, installed: THEIRS, source: null })
+})
+
+test('removeSkill (#711): the board’s copy goes, older or not; someone else’s, and what lies beside it, stays', () => {
+  const dir = tempDir()
+  const file = join(dir, 'skills', 'herdr-agents', 'SKILL.md')
+  removeSkill(dir, 'herdr-agents')
+  installSkill(dir, `${SOURCE}older\n`)
+  removeSkill(dir, 'herdr-agents')
+  expect(readdirSync(join(dir, 'skills'))).toEqual([])
+  installSkill(dir, SOURCE)
+  writeFileSync(join(dirname(file), 'notes.md'), 'mine')
+  removeSkill(dir, 'herdr-agents')
+  expect(readdirSync(dirname(file))).toEqual(['notes.md'])
+  writeFileSync(file, THEIRS)
+  removeSkill(dir, 'herdr-agents')
+  expect(readFileSync(file, 'utf8')).toBe(THEIRS)
 })

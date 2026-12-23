@@ -8,7 +8,7 @@
 // config, in memory only, where the node's own config.json has them off: the scheduler, the routes
 // and the cards of this board read them as on via the master. `apply` puts them back after each
 // reload of config.json and takes out what it put there before.
-import { readMasterFlags, writeMasterFlags } from '../../adapters/master-flags-store.ts'
+import { dropMasterFlags, readMasterFlags, writeMasterFlags } from '../../adapters/master-flags-store.ts'
 import { keepPresence } from '../../adapters/presence-store.ts'
 import {
   type MasterFlags,
@@ -28,6 +28,8 @@ export interface NodeMasterFlags {
   take(raw: unknown): Answer
   /** The live config with the master's card-level features (after each reload of config.json). */
   apply(): void
+  /** The last master left this node (#711): its flags go, and what they turned on with them. */
+  forget(): void
 }
 
 export interface NodeMasterFlagsDeps {
@@ -35,6 +37,8 @@ export interface NodeMasterFlagsDeps {
   cfg: Config
   /** The flags said something new: the board shows it again. */
   changed(): void
+  /** The master turned threads on (#711): their skill for the sessions here; false: the master that did left. */
+  threads?(on: boolean): void
   log(text: string): void
   now?: () => number
 }
@@ -55,6 +59,14 @@ export function createNodeMasterFlags(deps: NodeMasterFlagsDeps): NodeMasterFlag
       if (next[key] === live[key]) continue
       live[key] = next[key]
       put.set(key, next[key])
+    }
+  }
+
+  function threads(on: boolean): void {
+    try {
+      deps.threads?.(on)
+    } catch (err) {
+      deps.log(`master flags: the threads skill was not changed: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
@@ -79,6 +91,7 @@ export function createNodeMasterFlags(deps: NodeMasterFlagsDeps): NodeMasterFlag
           deps.log(`master flags: presence not kept: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
+      if (current.on.includes('threads') && !was?.on.includes('threads')) threads(true)
       if (!sameFlags(was, current, { presence: false, pageOpen: false })) {
         apply()
         deps.changed()
@@ -86,5 +99,13 @@ export function createNodeMasterFlags(deps: NodeMasterFlagsDeps): NodeMasterFlag
       return { status: 200, body: { ok: true } }
     },
     apply,
+    forget() {
+      const was = current
+      current = null
+      dropMasterFlags()
+      apply()
+      if (was?.on.includes('threads')) threads(false)
+      if (was) deps.changed()
+    },
   }
 }

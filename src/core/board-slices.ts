@@ -224,7 +224,9 @@ export function nodeSlicesView(
  * Devices' answer (GET or POST /api/nodes) as node `device`'s page and terminal read it (#786), in
  * the same terms as its payload: the rows by devicesForNode, the settings' per-device keys (`defaults`,
  * `hosts`, `secrets`, `noToken`, `next`) renamed the same way (`device` is `local`, the master's
- * `local` its id `selfId`), and `master`: that id. Anything that is no such answer as it came.
+ * `local` its id `selfId`), and `master`: that id. `ownUpdate` (#1400): how the master's update of this
+ * node stands, which its own row does not show; none while nothing runs or failed. Anything that is no
+ * such answer as it came.
  */
 export function nodesAnswerForNode(raw: unknown, device: string, selfId: string): unknown {
   if (!isObject(raw) || !device || !selfId) return raw
@@ -235,6 +237,8 @@ export function nodesAnswerForNode(raw: unknown, device: string, selfId: string)
   if (Array.isArray(raw.devices)) {
     const rows = devicesForNode(raw.devices as DeviceRow[], device, true)
     if (rows) out.devices = rows
+    const mine = (raw.devices as DeviceRow[]).find(d => d.id === device)
+    if (rows && mine?.update) out.ownUpdate = mine.update
   }
   if (isObject(raw.settings)) {
     const s = raw.settings
