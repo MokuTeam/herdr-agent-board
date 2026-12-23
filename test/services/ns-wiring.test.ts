@@ -4,10 +4,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
 import { openNsMsg, sealNsMsg } from '../../src/core/ns-seal.ts'
+import { createNsStore } from '../../src/core/ns-sessions.ts'
 import type { NsMsg } from '../../src/core/ns-share.ts'
 import { b64u, boxBytes, type Envelope, generateKey, type Message, sealEnvelope, sign } from '../../src/core/team.ts'
 import { generateBoxKey } from '../../src/core/team-box.ts'
 import { createNsBlobs } from '../../src/services/ns-blobs.ts'
+import { createNsShare } from '../../src/services/ns-share.ts'
 import { type Harness, startHarness } from '../hub/harness.ts'
 import { handshake, settle, setup, stopAll, until } from '../support/team-service.ts'
 
@@ -143,4 +145,18 @@ describe('a session blob through a real hub', () => {
     clearInterval(from.pump)
     clearInterval(to.pump)
   })
+})
+
+test('profile visibility survives an idle poll gap but expires after 90 seconds', () => {
+  let time = 0
+  const now = () => time
+  const share = createNsShare({ store: createNsStore({ now }), team: () => null, enabled: () => true, now, log() {} })
+  const where = { machine: 'laptop', profile: 'work' }
+  share.seen(where, ['import', 'erase'])
+  time = 35_000
+  expect(share.profiles()).toEqual([where])
+  expect(share.capsOf(where)).toContain('erase')
+  time = 90_001
+  expect(share.profiles()).toEqual([])
+  expect(share.capsOf(where)).toEqual([])
 })

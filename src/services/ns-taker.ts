@@ -158,7 +158,7 @@ export function createNsTaker(d: NsTakerDeps) {
   function heldElsewhere(account: string, user: string, grantId: string, where: NsWhere): boolean {
     const b = nsBorrowOf(readNsState(), account, user)
     if (!b || b.clearedAt !== null) return false
-    return b.grantId !== grantId || b.machine !== where.machine || b.profile !== where.profile
+    return !!b.erase || b.grantId !== grantId || b.machine !== where.machine || b.profile !== where.profile
   }
 
   async function take(grantId: string, where: NsWhere): Promise<NsTakeStart> {
@@ -475,6 +475,22 @@ export function createNsTaker(d: NsTakerDeps) {
     const now = nsBorrowOf(readNsState(), b.account, b.user)
     // An answer of an earlier borrow says nothing of the one there is now.
     if (!now || now.clearedAt !== null || askedKey(now) !== key) return
+    // A restart after entry but before the marker leaves no id at the bridge. Its answer
+    // covers only takes already given to the profile when this job was issued.
+    if (r.erased === 'not_written') {
+      const scoped = b.profileTakeIds ?? b.takeIds.slice(-1)
+      for (const id of b.takeIds) {
+        if (!scoped.includes(id) || b.waiting?.includes(id) || !now.takeIds.includes(id)) continue
+        await returned({
+          grant_id: b.grantId,
+          take_id: id,
+          gen: b.gens?.[id] ?? b.gen,
+          reason,
+          erased: 'not_written',
+        })
+      }
+      return
+    }
     // With `yes`, the take in force is the last MokuTab knows of; its list must hold the one named.
     const takeId = r.takeIds.findLast(t => now.takeIds.includes(t)) ?? (now.takeIds.at(-1) as string)
     const msg = { grant_id: b.grantId, take_id: takeId, gen: now.gens?.[takeId] ?? now.gen, reason }

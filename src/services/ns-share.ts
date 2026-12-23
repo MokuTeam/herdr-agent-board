@@ -14,8 +14,8 @@ import { createNsOwner } from './ns-owner.ts'
 import { createNsTaker } from './ns-taker.ts'
 import type { TeamService } from './team-hub.ts'
 
-/** What a profile's MokuTab said it can do is believed this long after its last poll (it polls every 5 s). */
-export const NS_CAPS_MS = 30_000
+/** What a profile's MokuTab said it can do is believed this long after its last poll, including idle profiles. */
+export const NS_CAPS_MS = 90_000
 /** How often terms, dead sessions and what is over are looked at. */
 export const NS_TICK_MS = 60_000
 
