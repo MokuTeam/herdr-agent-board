@@ -615,6 +615,30 @@ describe('review of the stack', () => {
   const lease = () => Object.values(readNsState().leases)[0]
   const borrow = () => Object.values(readNsState().borrows)[0]
 
+  test('a bridge restart between entry and import ends only this profile’s unwritten takes', async () => {
+    const first = await given()
+    const second = await given()
+    toOwner.length = 0
+    taker.giveBack(G)
+    const job = jobs.pending(BENS, ['erase'])[0]
+    const reply = { id: job?.id, type: 'erase', erased: 'not_written' }
+    expect(jobs.result(OTHER, reply)).toBe(false)
+    expect(jobs.result(BENS, reply)).toBe(true)
+    await settle()
+    expect(toOwner).toMatchObject([
+      { t: 'return', take_id: first, erased: 'not_written' },
+      { t: 'return', take_id: second, erased: 'not_written' },
+    ])
+    expect(borrow()?.clearedAt).not.toBeNull()
+    expect(lease() && nsReleased(lease() as NsLease)).toBe(true)
+  })
+
+  test('a pending erase cannot be overtaken by another entry', async () => {
+    await given()
+    taker.giveBack(G)
+    expect(await taker.take(G, BENS)).toEqual({ ok: false, why: 'borrowed' })
+  })
+
   test('a session borrowed in one profile is not taken into another', async () => {
     await given()
     expect(await taker.take(G, OTHER)).toEqual({ ok: false, why: 'borrowed' })

@@ -55,6 +55,8 @@ export interface NsBorrow {
   gen: number
   /** Every take id of this lease, the current one last. */
   takeIds: string[]
+  /** Only takes bound to this profile. Old versions could mix two profiles in one borrow. */
+  profileTakeIds?: string[]
   /** The `gen` each of them came with. */
   gens?: Record<string, number>
   /** The takes whose session was not given to MokuTab yet: after a restart they never will be. */
@@ -472,7 +474,10 @@ export function nsSaveBorrow(b: Omit<NsBorrow, 'takeIds' | 'clearedAt'>, takeId:
     const gens = { ...(before.length ? cur?.gens : undefined), [takeId]: b.gen }
     const waiting = [...(before.length ? (cur?.waiting ?? []) : []), takeId]
     const takeIds = [...before.filter(t => t !== takeId), takeId]
-    const next: NsBorrow = { ...b, takeIds, gens, waiting, clearedAt: null }
+    const same = cur && cur.machine === b.machine && cur.profile === b.profile
+    const known = same ? cur.profileTakeIds : undefined
+    const profileTakeIds = takeIds.filter(t => t === takeId || known?.includes(t))
+    const next: NsBorrow = { ...b, takeIds, profileTakeIds, gens, waiting, clearedAt: null }
     return { state: { ...s, borrows: { ...s.borrows, [key]: next } }, out: undefined }
   })
 }

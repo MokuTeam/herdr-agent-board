@@ -10,7 +10,7 @@ export interface NsWhoami {
   fp: string
 }
 export interface NsErased {
-  erased: 'yes' | 'no' | 'unknown'
+  erased: 'yes' | 'no' | 'unknown' | 'not_written'
   takeIds: string[]
 }
 export interface NsLogout {
@@ -106,6 +106,7 @@ export function createNsJobs(d: NsJobsDeps) {
           if (typeof body?.grant_id === 'string' && body.grant_id !== grantId)
             return resolve({ erased: 'unknown', takeIds: [] })
           const e = body?.erased
+          if (e === 'not_written') return resolve({ erased: e, takeIds: [] })
           const ids = body?.take_ids
           const takeIds = Array.isArray(ids) && ids.every(isNsId) ? (ids as string[]) : []
           resolve({ erased: e === 'yes' && takeIds.length ? 'yes' : e === 'no' ? 'no' : 'unknown', takeIds })
