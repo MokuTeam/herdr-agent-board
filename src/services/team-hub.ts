@@ -50,6 +50,7 @@ import {
   readAllInbox,
   readAllOutbox,
   readBlobs,
+  readBoxKey,
   readChannelNotices,
   readDirectoryState,
   readDrafts,
@@ -73,6 +74,8 @@ import {
   takeDraft,
 } from '../adapters/team-store.ts'
 import { parseNodeKey } from '../core/nodes.ts'
+import { NS_TTL_S, openNsMsg, sealNsMsg } from '../core/ns-seal.ts'
+import type { NsMsg } from '../core/ns-share.ts'
 import {
   ackBytes,
   authBytes,
@@ -111,7 +114,6 @@ import {
   MAX_TEXT,
   MAX_TTL_S,
   type Message,
-  type NsSealed,
   type OutState,
   openEnvelope,
   ourCaps,
@@ -135,7 +137,7 @@ import {
   type WorkPost,
 } from '../core/team.ts'
 import { inboundKey, legacyText, splitKey, TEAM, threadKey } from '../core/team-agents.ts'
-import { NONCE_BYTES, TAG_BYTES, usableBox, wrapSecret } from '../core/team-box.ts'
+import { type BoxKeyPair, NONCE_BYTES, TAG_BYTES, usableBox, wrapSecret } from '../core/team-box.ts'
 import {
   directoryAliases,
   directoryBody,
@@ -149,6 +151,7 @@ import { MAX_REACTIONS_PER_MSG, validEmoji } from '../core/team-reactions.ts'
 import type { DirectoryEntry } from '../core/team-wire.ts'
 import { backoffMs } from '../core/tunnel.ts'
 import type { Config } from '../core/types.ts'
+import { createNsBlobs } from './ns-blobs.ts'
 import { createFileTransfer, saveIncoming } from './team-files.ts'
 import { type Clock, realClock } from './tunnel.ts'
 
@@ -499,6 +502,14 @@ export interface TeamService {
    * took, or that one never got there; false when nothing went (the same, offline, not on the roster).
    */
   offerDirectory(peer: string, list: DirectoryEntry[]): Promise<boolean>
+  /** NetSuite session sharing (#1343): the peers a sealed message can go to now. */
+  nsPeers(): { peer: string; name: string; box: string }[]
+  /** Sends a `ns` message sealed to the peer's box; false when it cannot go now. */
+  sendNs(peer: string, msg: NsMsg): Promise<boolean>
+  /** This board's peer, name and box key, once it is connected. */
+  nsMe(): { peer: string; name: string; box: BoxKeyPair } | null
+  putNsBlob(bytes: Uint8Array, hash: string, to: string, ttlS: number): Promise<string | null>
+  getNsBlob(id: string, hash: string): Promise<Uint8Array | null>
   /** config.json changed: connect, reconnect or let go. */
   refresh(): void
   start(): void
@@ -515,8 +526,17 @@ interface Options {
   onInbound?: (e: InboundEvent) => void
   /** A reaction came in and flipped a visible reaction (#687): quiet desktop notice only. */
   onReaction?: (e: InboundReactionEvent) => void
-  /** A sealed NetSuite session sharing message from a trusted peer (#1343). Without it, dropped. */
-  onNs?: (from: string, sealed: NsSealed) => void
+  /**
+   * NetSuite session sharing (#1343): while `enabled`, the hello says `ns`; `onMessage` gets each
+   * opened message of a trusted peer that is fresh, `onOnline` a peer that came online.
+   */
+  ns?: {
+    enabled(): boolean
+    /** New offers accepted. Transport may stay live to finish existing loans. */
+    accepting?(): boolean
+    onMessage(from: string, msg: NsMsg): void
+    onOnline(from: string): void
+  }
   socket?: (url: string) => WsLike
   clock?: Clock
   random?: () => number
@@ -560,7 +580,7 @@ export function createTeam({
   onChange,
   onInbound,
   onReaction,
-  onNs,
+  ns,
   socket = url => new WebSocket(url) as unknown as WsLike,
   clock = realClock,
   random = Math.random,
@@ -613,6 +633,13 @@ export function createTeam({
     },
   })
 
+  const nsBlobs = createNsBlobs({
+    frame: f => frame(f),
+    authed: () => authed,
+    setTimeout: (fn, ms) => clock.setTimeout(fn, ms),
+    clearTimeout: h => clock.clearTimeout(h),
+  })
+
   const config = (): TeamConfig | null => teamConfig(cfg.team)
   const changed = (): void => {
     revCount++
@@ -638,6 +665,7 @@ export function createTeam({
     clearTimers()
     authed = false
     files.stop()
+    nsBlobs.reset()
     const w = ws
     ws = null
     if (w) {
@@ -695,6 +723,7 @@ export function createTeam({
           client: `agent-board/${version}`,
           caps: ourCaps({ files: !!claim, work: workOn() }),
           ...(claim && { box: claim }),
+          ...(ns?.enabled() && { ns: 1 as const }),
         })
       }
       w.onmessage = e => {
@@ -774,10 +803,13 @@ export function createTeam({
         directoryTries.clear()
         resend()
         files.welcome()
+        nsBlobs.reset()
         return
       case 'roster':
         takeRoster(f.peers)
         await takeBoxes()
+        // What a reconnect or a restart of this board missed: a peer already online sends no presence.
+        for (const p of roster) if (p.online) ns?.onOnline(p.peer)
         return
       case 'presence':
         // Coming online says what the board understands now (an upgrade, #216); going offline says nothing of it.
@@ -795,7 +827,10 @@ export function createTeam({
           return next
         })
         changed()
-        if (f.online) await takeBoxes()
+        if (f.online) {
+          await takeBoxes()
+          ns?.onOnline(f.peer)
+        }
         return
       case 'state':
         await takeState(f)
@@ -806,13 +841,13 @@ export function createTeam({
       case 'blob_have':
       case 'blob_ready':
       case 'blob_data':
-        if (authed) files.frame(f)
+        if (authed && !nsBlobs.frame(f)) files.frame(f)
         return
       case 'error':
         log(`team: the hub says ${f.code}${f.id ? ` for ${f.id}` : ''}`)
         audit('hub-error', null, { code: f.code })
         // A blob of ours, or one being fetched (#371), is settled there.
-        if (f.id && files.error(f.id, f.code)) return
+        if (f.id && (nsBlobs.error(f.id) || files.error(f.id, f.code))) return
         // A directory of ours (#832) the hub refused is not sent again until it changes.
         if (f.id && settleDirectory(f.id, 'error')) return
         // An error naming a message of ours settles it: it is not sent again on the next connect.
@@ -854,6 +889,55 @@ export function createTeam({
    * held to the box pinned for that peer. A trusted pin without a box takes the first that verifies;
    * a different one later makes the pin `changed`, as a new key under a pinned name does, until Trust.
    */
+  /** The peers a sealed NetSuite message can go to (#1343): they say `ns` and their box is the trusted one. */
+  function nsPeers(): { peer: string; name: string; box: string }[] {
+    const pins = readPins()
+    return roster.flatMap(p => {
+      const pin = pins[p.peer]
+      const box = boxes.get(p.peer)
+      return p.ns === 1 && box && pin?.status === 'trusted' && pin.box === box
+        ? [{ peer: p.peer, name: p.name, box }]
+        : []
+    })
+  }
+
+  /** Opens a `ns` message: sealed to this board, fresh, and living no longer than its kind may. */
+  async function takeNs(msg: Message): Promise<void> {
+    const box = readBoxKey()
+    if (!ns || !me || !box || !msg.body.ns) return
+    const inner = await openNsMsg(msg.body.ns, msg.from, { peer: me.peer, box })
+    const age = clock.now() - Date.parse(msg.ts)
+    // A minute of clock difference between the two boards is let pass.
+    if (!inner || msg.ttl_s > NS_TTL_S[inner.t] || age > (NS_TTL_S[inner.t] + 60) * 1000) {
+      audit('drop', msg.from, { why: 'ns', id: msg.id })
+      return
+    }
+    ns.onMessage(msg.from, inner)
+  }
+
+  /** Sends a `ns` message sealed to the peer's box; false when it cannot go now. */
+  async function sendNs(peer: string, message: NsMsg): Promise<boolean> {
+    const to = nsPeers().find(p => p.peer === peer)
+    if (!to || !authed) return false
+    const key = await ensureKey()
+    const sealed = await sealNsMsg(message, key.pub, { peer: to.peer, box: to.box })
+    const msg: Message = {
+      v: TEAM_PROTOCOL,
+      id: crypto.randomUUID(),
+      from: key.pub,
+      to: peer,
+      kind: 'question',
+      reply_to: null,
+      ts: new Date(clock.now()).toISOString(),
+      ttl_s: NS_TTL_S[message.t],
+      body: { text: 'NetSuite session sharing', ns: sealed },
+    }
+    const env = await sealEnvelope(key, msg)
+    if (!authed || !checkEnvelope(env).ok || !checkMessage(env.payload, env.from).ok) return false
+    frame({ t: 'send', env })
+    return true
+  }
+
   async function takeBoxes(): Promise<void> {
     const claims = roster.map(p => [p.peer, p.box] as const)
     for (const [peer, claim] of claims) {
@@ -1007,7 +1091,7 @@ export function createTeam({
       // NetSuite session sharing (#1343): never in the inbox, a thread or a notice, and nothing of it
       // is read here. From a peer whose key changed it is dropped; no handler is wired yet (PR 5, 6).
       if (held) audit('drop', msg.from, { why: 'ns_untrusted', id: msg.id })
-      else onNs?.(msg.from, msg.body.ns)
+      else await takeNs(msg)
     } else if (msg.body.react) {
       keepReaction(msg, thread, held)
     } else if (msg.body.agents) {
@@ -1020,7 +1104,8 @@ export function createTeam({
     const ts = new Date(clock.now()).toISOString()
     const sig = await sign(me.pkcs8, ackBytes({ by: me.peer, id: msg.id, to: msg.from, ts }))
     frame({ t: 'ack', id: msg.id, ts, sig })
-    if (!msg.body.react && !msg.body.agents && !msg.body.channel && !msg.body.ns) markAcked(msg.from, msg.id, clock.now())
+    if (!msg.body.react && !msg.body.agents && !msg.body.channel && !msg.body.ns)
+      markAcked(msg.from, msg.id, clock.now())
   }
 
   /**
@@ -2023,9 +2108,12 @@ export function createTeam({
     }
   }
 
-  /** What a change of reconnects for: the hub, the name, and (#394) whether the hello says `work`. */
-  const signatureOf = (c: TeamConfig | null): string =>
-    c ? `${c.hub}\n${c.name ?? ''}${workOn() ? '\nwork' : ''}` : ''
+  /** Reconnect on opt-in even while a loan kept ns in hello: peers resend their offers. */
+  const signatureOf = (c: TeamConfig | null): string => {
+    if (!c) return ''
+    const sharing = ns?.enabled() ? (ns.accepting?.() ? '\nns-open' : '\nns') : ''
+    return `${c.hub}\n${c.name ?? ''}${workOn() ? '\nwork' : ''}${sharing}`
+  }
 
   function begin(): void {
     const c = config()
@@ -2036,6 +2124,16 @@ export function createTeam({
   }
 
   return {
+    nsPeers: () => nsPeers(),
+    sendNs,
+    nsMe() {
+      const box = readBoxKey()
+      return me && box ? { peer: me.peer, name: myName ?? config()?.name ?? '', box } : null
+    },
+    putNsBlob(bytes, hash, to, ttlS) {
+      return nsBlobs.put(crypto.randomUUID(), bytes, hash, to, ttlS)
+    },
+    getNsBlob: (id, hash) => nsBlobs.get(id, hash),
     view() {
       const c = config()
       if (!c) return null

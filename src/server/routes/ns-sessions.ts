@@ -38,7 +38,8 @@ import {
   nsWhereOf,
 } from '../../core/ns-sessions.ts'
 import { NO_NS_NOTIFY_PREFS, type NsNotifyPrefs, setAccountNotify } from '../../core/ns-sessions-notify.ts'
-import type { NsJobs } from '../../services/ns-jobs.ts'
+import { type NsReturnMsg, readNs } from '../../core/ns-share.ts'
+import type { NsShare } from '../../services/ns-share.ts'
 import { json, type Route, type RouteContext } from '../http.ts'
 import { namedEvent } from '../sse.ts'
 
@@ -55,6 +56,9 @@ export type NsCode =
   | 'store_full'
   | 'store_unavailable'
   | 'borrowed'
+  | 'key_invalid'
+  | 'share_off'
+  | 'open_takes'
 
 const MESSAGES: Record<NsCode, string> = {
   bad_request: 'the request is not one the store takes',
@@ -66,6 +70,9 @@ const MESSAGES: Record<NsCode, string> = {
   store_full: 'the store holds as many live sessions as it takes',
   store_unavailable: 'the store is not reachable now: behave as without one',
   borrowed: 'this session is borrowed from another board and is not published back',
+  key_invalid: 'no take for this key',
+  share_off: 'session sharing is not on here now: ask again later',
+  open_takes: 'takes of this borrow are not named: keep the marker, erase again and report them too',
 }
 
 const STATUS: Record<NsCode, number> = {
@@ -78,6 +85,9 @@ const STATUS: Record<NsCode, number> = {
   store_full: 409,
   store_unavailable: 503,
   borrowed: 409,
+  key_invalid: 409,
+  share_off: 409,
+  open_takes: 409,
 }
 
 /** A failure as the contract has it. `message` never holds a value. */
@@ -94,8 +104,8 @@ export interface NsPrefsDeps {
 export interface NsRoutesDeps {
   /** Whether (account, user) is borrowed here, so its publish is refused (#1343). */
   borrowed?: (account: string, user: string | null) => boolean
-  /** What the board asks MokuTab for shared sessions (#1343); absent, nothing is asked. */
-  jobs?: NsJobs
+  /** NetSuite session sharing (#1343): the jobs, B's takes and the caps MokuTab says; absent or off, nothing. */
+  share?: NsShare
   /** The store, or null on a pure node (its master holds the store): 503 store_unavailable. */
   store(): NsStore | null
   /** Whether the header's value is one of this computer's bridge tokens. */
@@ -225,9 +235,14 @@ export const nsCapsOf = (req: Request): string[] =>
 
 /** The profile that asks about a shared session: the machine of the client line, the profile of `?profile=`. */
 function sharedWhere(req: Request, url: URL): NsWhere | null {
-  const client = whereFromRequest(req, new URL(url.pathname, url))
-  const profile = url.searchParams.get('profile') ?? client?.profile
-  return nsWhereOf({ machine: client?.machine, profile })
+  // `<client> <machine>/<profile>`, and both names may hold spaces: a browser profile is often
+  // "Work Profile", which the store's own reader of this line does not take.
+  const line = nsLabel(req.headers.get(NS_CLIENT_HEADER), 120)?.trim() ?? ''
+  const where = line.slice(line.indexOf(' ') + 1)
+  const slash = line.includes(' ') ? where.indexOf('/') : -1
+  const machine = slash > 0 ? where.slice(0, slash).trim() : undefined
+  const profile = url.searchParams.get('profile') ?? (slash > 0 ? where.slice(slash + 1).trim() : undefined)
+  return nsWhereOf({ machine, profile })
 }
 
 export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
@@ -313,7 +328,10 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
         if (g instanceof Response) return g
         const where = sharedWhere(req, ctx.url)
         if (!where) return bad('profile')
-        return ok({ actions: deps.jobs?.pending(where, nsCapsOf(req)) ?? [] })
+        const share = deps.share
+        if (!share?.enabled()) return ok({ actions: [] })
+        share.seen(where, nsCapsOf(req))
+        return ok({ actions: share.jobs.pending(where, nsCapsOf(req)) })
       },
     },
     {
@@ -326,7 +344,85 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
         if (!where) return bad('profile')
         const b = await bodyOf(req)
         if (!b) return bad('body')
-        return deps.jobs?.result(where, b) ? ok({}) : nsFail('none')
+        const share = deps.share
+        const grant = share?.jobs.grantOf(b.id)
+        if (!share?.jobs.result(where, b)) return nsFail('none')
+        const open =
+          grant && b.erased === 'yes' && Array.isArray(b.take_ids) ? share.taker.openTakes(grant, b.take_ids) : []
+        return open.length ? nsFail('open_takes', { open_take_ids: open }) : ok({})
+      },
+    },
+    {
+      method: 'GET',
+      path: `${NS_PREFIX}/shared/pending`,
+      handle(req, ctx) {
+        const g = sharedGate(req, ctx)
+        if (g instanceof Response) return g
+        const where = sharedWhere(req, ctx.url)
+        if (!where) return bad('profile')
+        const share = deps.share
+        if (!share?.enabled()) return ok({ pending: [] })
+        share.seen(where, nsCapsOf(req))
+        return ok({ pending: share.taker.pending(where) })
+      },
+    },
+    {
+      method: 'POST',
+      path: `${NS_PREFIX}/shared/key`,
+      async handle(req, ctx) {
+        const g = sharedGate(req, ctx)
+        if (g instanceof Response) return g
+        const where = sharedWhere(req, ctx.url)
+        if (!where) return bad('profile')
+        const b = await bodyOf(req)
+        if (!b) return bad('body')
+        if (!deps.share?.enabled() || typeof b.take_id !== 'string') return nsFail('key_invalid')
+        return (await deps.share.taker.postKey(where, b.take_id, b.pub)) === 'ok' ? ok({}) : nsFail('key_invalid')
+      },
+    },
+    {
+      method: 'POST',
+      path: `${NS_PREFIX}/shared/entry`,
+      async handle(req, ctx) {
+        const g = sharedGate(req, ctx)
+        if (g instanceof Response) return g
+        const where = sharedWhere(req, ctx.url)
+        if (!where) return bad('profile')
+        const b = await bodyOf(req)
+        if (!b) return bad('body')
+        if (!deps.share?.enabled() || typeof b.take_id !== 'string') return nsFail('none')
+        const r = await deps.share.taker.entry(where, b.take_id)
+        return r.ok ? ok({ cipher: r.cipher, gen: r.gen }) : nsFail(r.code)
+      },
+    },
+    {
+      method: 'POST',
+      path: `${NS_PREFIX}/shared/return`,
+      async handle(req, ctx) {
+        // `none` here is final, there is no such lease; what may change later is `share_off`, never 503.
+        const g = gate(req, ctx)
+        if (g instanceof Response) return g.status === 503 ? nsFail('share_off') : g
+        const b = await bodyOf(req)
+        if (!b) return bad('body')
+        // A lease-wide return lists its take ids and names none: the last is the one in force.
+        const ids = Array.isArray(b.take_ids) ? (b.take_ids as unknown[]) : undefined
+        // MokuTab lists them whatever it found; the list counts only with `yes` (6.3).
+        const { take_ids: _listed, ...rest } = b
+        // With `yes` the take named is one the list holds: MokuTab may name a retake it never imported.
+        const named = b.erased === 'yes' && ids && !ids.includes(b.take_id) ? ids.at(-1) : (b.take_id ?? ids?.at(-1))
+        // MokuTab has no `gen` for an entry it never got (`gen: null`): B knows what it was given.
+        const known =
+          typeof b.grant_id === 'string' && typeof named === 'string'
+            ? deps.share?.taker.genOf(b.grant_id, named)
+            : null
+        const gen = b.gen ?? known ?? 1
+        const msg = readNs({ t: 'return', ...(b.erased === 'yes' ? b : rest), take_id: named, gen })
+        if (msg?.t !== 'return') return bad('return')
+        if (!deps.share?.enabled()) return nsFail('share_off')
+        const { t: _, ...what } = msg as NsReturnMsg
+        if (!(await deps.share.taker.returned(what))) return nsFail('none')
+        const open = what.erased === 'yes' ? deps.share.taker.openTakes(what.grant_id, ids ?? what.take_ids ?? []) : []
+        return open.length ? nsFail('open_takes', { open_take_ids: open }) : ok({})
       },
     },
   ]
@@ -348,7 +444,7 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
           return bad(err instanceof NsBodyError ? err.field : 'body')
         }
         // An account+user borrowed from another board is not published back (#1343, 4.4).
-        if (deps.borrowed?.(p.account, p.user)) return nsFail('borrowed')
+        if (deps.borrowed?.(p.account, p.user) ?? deps.share?.borrowed(p.account, p.user)) return nsFail('borrowed')
         const r = g.store.publish(p)
         if (!r.ok) return nsFail(r.code)
         if (r.stored)

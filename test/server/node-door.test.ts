@@ -200,6 +200,13 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET /api/ns-sessions/list': [['GET', '/api/ns-sessions/list', 'refused']],
   'GET /api/ns-sessions/events': [['GET', '/api/ns-sessions/events', 'refused']],
   'POST /api/ns-sessions/forget': [['POST', '/api/ns-sessions/forget', 'refused']],
+  // Session sharing (#1343): for a bridge on this computer, never the door's.
+  'GET /api/ns-sessions/shared/actions': [['GET', '/api/ns-sessions/shared/actions', 'refused']],
+  'POST /api/ns-sessions/shared/actions/result': [['POST', '/api/ns-sessions/shared/actions/result', 'refused']],
+  'GET /api/ns-sessions/shared/pending': [['GET', '/api/ns-sessions/shared/pending', 'refused']],
+  'POST /api/ns-sessions/shared/key': [['POST', '/api/ns-sessions/shared/key', 'refused']],
+  'POST /api/ns-sessions/shared/entry': [['POST', '/api/ns-sessions/shared/entry', 'refused']],
+  'POST /api/ns-sessions/shared/return': [['POST', '/api/ns-sessions/shared/return', 'refused']],
   'POST /api/ns-sessions/notify': [['POST', '/api/ns-sessions/notify', 'refused']],
   'GET /api/setup': [['GET', '/api/setup', 'refused']],
   'GET /api/process': [['GET', '/api/process', 'refused']],

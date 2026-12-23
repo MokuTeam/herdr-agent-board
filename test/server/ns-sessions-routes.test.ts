@@ -1,3 +1,5 @@
+import { writeNsShareSettings } from '../../src/adapters/ns-share-settings.ts'
+import { nsGivenTake, nsSaveBorrow } from '../../src/adapters/ns-share-store.ts'
 // The NetSuite session store's routes (#860, server/routes/ns-sessions.ts, contract
 // ns-store-contract-v1.md) and its bridge token files (adapters/ns-store-tokens.ts), dispatched as
 // the board does: X-Board and the token on every call (the list may go without the token), the
@@ -21,7 +23,7 @@ import { createNsStore, type NsStore, nsFingerprint } from '../../src/core/ns-se
 import { NO_NS_NOTIFY_PREFS, type NsNotifyPrefs, setAccountNotify } from '../../src/core/ns-sessions-notify.ts'
 import { dispatch, type GuardState, type Route } from '../../src/server/http.ts'
 import { type NsRelay, nsNodeRoute, nsSessionRoutes } from '../../src/server/routes/ns-sessions.ts'
-import { createNsJobs, type NsJobs } from '../../src/services/ns-jobs.ts'
+import { createNsShare, type NsShare } from '../../src/services/ns-share.ts'
 
 const SECRET = 'fake-route-jsessionid-7f3a'
 const SECOND = 'fake-route-jsessionid-9b21'
@@ -71,7 +73,7 @@ function harness(
   o: {
     store?: NsStore | null
     borrowed?: (a: string, u: string | null) => boolean
-    jobs?: NsJobs
+    share?: NsShare
     routes?: (r: Route[]) => Route[]
   } = {},
 ) {
@@ -89,7 +91,7 @@ function harness(
       },
     },
     log: l => logs.push(l),
-    ...(o.jobs && { jobs: o.jobs }),
+    ...(o.share && { share: o.share }),
     ...(o.borrowed && { borrowed: o.borrowed }),
   })
   const routes = o.routes ? o.routes(base) : base
@@ -619,26 +621,32 @@ describe('bridge token files', () => {
   })
 })
 
+/** The feature's own switch, turned on: without it `enabled` alone starts nothing new. */
+const switchOn = () =>
+  writeNsShareSettings({ v: 1, enabled: true, deny_accounts: [], shared_accounts: [], personal: false })
+
 describe('shared actions (#1343)', () => {
   const client = 'mokutab/3.0.0 laptop/work'
-  const jobsOf = () =>
-    createNsJobs({ now: () => 0, setTimeout: () => 0, clearTimeout: () => {}, randomId: () => 'job-0001-xxxxxxxx' })
+  const shareOf = (on = true) => {
+    switchOn()
+    return createNsShare({ store: createNsStore(), team: () => null, enabled: () => on, log: () => {} })
+  }
 
   test('a profile sees its own jobs with its caps, answers once; token and X-Board as the rest', async () => {
-    const jobs = jobsOf()
-    const h = harness({ jobs })
+    const share = shareOf()
+    const jobs = share.jobs
+    const h = harness({ share })
     const done = jobs.whoami({ machine: 'laptop', profile: 'work' }, A)
     const get = (c: Call, profile = 'work') => h.call('GET', `shared/actions?profile=${profile}`, c)
-    expect((await get({ client, caps: 'share-policy,whoami' })).json.actions).toMatchObject([
-      { type: 'whoami', account: A },
-    ])
+    const first = (await get({ client, caps: 'share-policy,whoami' })).json.actions as { id: string }[]
+    expect(first).toMatchObject([{ type: 'whoami', account: A }])
     // Another profile, another machine, a MokuTab that does not say it can: nothing.
     expect((await get({ client, caps: 'whoami' }, 'other')).json.actions).toEqual([])
     expect((await get({ client: 'mokutab/3.0.0 server/work', caps: 'whoami' })).json.actions).toEqual([])
     expect((await get({ client })).json.actions).toEqual([])
     expect((await get({ client, token: null })).status).toBe(401)
     expect((await get({ client, board: false })).status).toBe(401)
-    const result = { id: 'job-0001-xxxxxxxx', type: 'whoami', account: A, user: U, fp: 'abcdef01' }
+    const result = { id: first[0]?.id, type: 'whoami', account: A, user: U, fp: 'abcdef01' }
     const other = await h.call('POST', 'shared/actions/result?profile=other', { client, body: result })
     expect(other.status).toBe(404)
     expect((await h.call('POST', 'shared/actions/result?profile=work', { client, body: result })).json.ok).toBe(true)
@@ -666,6 +674,57 @@ describe('a borrowed session (#1343, 4.4)', () => {
   })
 })
 
+describe('the taker routes for MokuTab (#1343)', () => {
+  const client = 'mokutab/3.0.0 laptop/work'
+  const share = (enabled: boolean) => {
+    switchOn()
+    return createNsShare({ store: createNsStore(), team: () => null, enabled: () => enabled, log: () => {} })
+  }
+
+  test('off: nothing to do, no key, no entry, no return; the jobs of a job already made stay hidden', async () => {
+    const off = share(false)
+    void off.jobs.whoami({ machine: 'laptop', profile: 'work' }, A)
+    const h = harness({ share: off })
+    const actions = await h.call('GET', 'shared/actions?profile=work', { client })
+    expect(actions.json.actions).toEqual([])
+    const pending = await h.call('GET', 'shared/pending?profile=work', { client })
+    expect(pending.json.pending).toEqual([])
+    const key = await h.call('POST', 'shared/key?profile=work', {
+      client,
+      body: { take_id: 'take-0001-xxxx', pub: 'x' },
+    })
+    expect([key.status, key.json.code]).toEqual([409, 'key_invalid'])
+    const got = await h.call('POST', 'shared/entry?profile=work', { client, body: { take_id: 'take-0001-xxxx' } })
+    expect([got.status, got.json.code]).toEqual([404, 'none'])
+    off.stop()
+  })
+
+  test('a return: final is none; off or a node without the store is share_off, never none or 503', async () => {
+    const client = 'mokutab/3.0.0 laptop/work'
+    const ret = { grant_id: 'grant-0001', take_ids: ['take-0001-xxxx'], gen: 1, reason: 'expired', erased: 'yes' }
+    for (const [h, status, code] of [
+      [harness({ share: share(true) }), 404, 'none'],
+      [harness({ share: share(false) }), 409, 'share_off'],
+      [harness({ store: null }), 409, 'share_off'],
+    ] as const) {
+      const r = await h.call('POST', 'shared/return', { client, body: ret })
+      expect([r.status, r.json.code]).toEqual([status, code])
+    }
+  })
+
+  test('on: an unknown take is refused; a return must be a return; all need the token', async () => {
+    const h = harness({ share: share(true) })
+    const got = await h.call('POST', 'shared/entry?profile=work', { client, body: { take_id: 'take-0001-xxxx' } })
+    expect(got.json.code).toBe('none')
+    expect((await h.call('POST', 'shared/return', { body: { erased: 'yes' } })).status).toBe(400)
+    const ret = { grant_id: 'grant-0001', take_ids: ['take-0001-xxxx'], gen: 1, reason: 'expired', erased: 'yes' }
+    expect((await h.call('POST', 'shared/return', { body: ret })).json.code).toBe('none')
+    // As MokuTab sends a lease it could not erase: the list, and no take id. It is a return, not a bad one.
+    const left = { ...ret, erased: 'no' }
+    expect((await h.call('POST', 'shared/return', { body: left })).json.code).toBe('none')
+  })
+})
+
 describe('shared routes on a node (review of #1380)', () => {
   test('no store here is none, not 503, and the token is still asked', async () => {
     const h = harness({ store: null })
@@ -674,5 +733,79 @@ describe('shared routes on a node (review of #1380)', () => {
     expect([r.status, r.json.code]).toEqual([404, 'none'])
     expect((await h.call('GET', 'shared/actions?profile=work', { client, token: null })).status).toBe(401)
     expect((await h.call('GET', 'entry?account=1234567', {})).status).toBe(503)
+  })
+})
+
+describe('a return without a gen (review of the stack)', () => {
+  test('gen null or a retake named is a return, not a bad request', async () => {
+    const h = harness({
+      share:
+        (switchOn(), createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })),
+    })
+    const client = 'mokutab/3.0.0 laptop/work'
+    const base = { grant_id: 'grant-0001', reason: 'not_imported', erased: 'not_written' }
+    for (const body of [
+      { ...base, take_id: 'take-0001-xxxx', gen: null },
+      { ...base, reason: 'returned', erased: 'yes', take_id: 'take-0002-xxxx', take_ids: ['take-0001-xxxx'], gen: 1 },
+    ]) {
+      const r = await h.call('POST', 'shared/return', { client, body })
+      expect([r.status, r.json.code]).toEqual([404, 'none'])
+    }
+  })
+})
+
+describe('a profile with a space (review of the stack)', () => {
+  test('is a profile on every shared route', async () => {
+    switchOn()
+    const share = createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })
+    const h = harness({ share })
+    const client = 'mokutab/3.0.0 laptop/Work Profile'
+    const done = share.jobs.whoami({ machine: 'laptop', profile: 'Work Profile' }, A)
+    const got = await h.call('GET', 'shared/actions?profile=Work%20Profile', { client, caps: 'whoami' })
+    const [job] = got.json.actions as { id: string }[]
+    const body = { id: job?.id, type: 'whoami', account: A, user: U, fp: 'abcdef01' }
+    expect((await h.call('POST', 'shared/actions/result', { client, body })).status).toBe(200)
+    expect(await done).toEqual({ user: U, fp: 'abcdef01' })
+    const entryRes = await h.call('POST', 'shared/entry', { client, body: { take_id: 'take-0001-xxxx' } })
+    expect(entryRes.json.code).toBe('none')
+    share.stop()
+  })
+})
+
+describe('a yes that does not name every take of the borrow (review of the pair, point 1)', () => {
+  const client = 'mokutab/3.0.0 laptop/work'
+  const where = { machine: 'laptop', profile: 'work' }
+  const seeded = () => {
+    switchOn()
+    const share = createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })
+    const b = { grantId: 'grant-0001', from: 'a'.repeat(43), account: A, user: U, gen: 1, ...where }
+    for (const takeId of ['take-0001-xxxx', 'take-0002-xxxx']) {
+      nsSaveBorrow({ ...b, endsAt: Date.now() + 3_600_000 }, takeId)
+      // Both given to MokuTab: a take never given is closed by B itself.
+      nsGivenTake(A, U, takeId)
+    }
+    return { share, h: harness({ share }) }
+  }
+  const yes = { erased: 'yes', take_ids: ['take-0001-xxxx'] }
+  const openBody = { code: 'open_takes', open_take_ids: ['take-0002-xxxx'] }
+
+  test('shared/return answers the open ids, and 200 once they are named', async () => {
+    const { share, h } = seeded()
+    const body = { grant_id: 'grant-0001', take_id: 'take-0001-xxxx', gen: 1, reason: 'returned', ...yes }
+    const r = await h.call('POST', 'shared/return', { client, body })
+    expect([r.status, r.json]).toMatchObject([409, openBody])
+    const all = { ...body, take_ids: ['take-0001-xxxx', 'take-0002-xxxx'] }
+    expect((await h.call('POST', 'shared/return', { client, body: all })).status).toBe(200)
+    share.stop()
+  })
+
+  test('the erase job result answers them too', async () => {
+    const { share, h } = seeded()
+    void share.jobs.erase(where, A, 'grant-0001')
+    const got = await h.call('GET', 'shared/actions', { client, caps: 'erase' })
+    const [job] = got.json.actions as { id: string }[]
+    const r = await h.call('POST', 'shared/actions/result', { client, body: { id: job?.id, type: 'erase', ...yes } })
+    expect([r.status, r.json]).toMatchObject([409, openBody])
+    share.stop()
   })
 })

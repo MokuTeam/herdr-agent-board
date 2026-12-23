@@ -119,6 +119,12 @@ export function createNsJobs(d: NsJobsDeps) {
       return [...waiting.values()].filter(w => same(w.where, where) && caps.includes(CAP[w.job.type])).map(w => w.job)
     },
 
+    /** The grant of an erase job still waited for. */
+    grantOf(id: unknown): string | null {
+      const job = typeof id === 'string' ? waiting.get(id)?.job : undefined
+      return job?.type === 'erase' ? job.grant_id : null
+    },
+
     /** A result for a job of this profile; false when there is none such (answered, expired, another's). */
     result(where: NsWhere, body: Record<string, unknown>): boolean {
       const id = typeof body.id === 'string' ? body.id : ''
