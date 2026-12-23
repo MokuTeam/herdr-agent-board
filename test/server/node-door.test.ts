@@ -207,6 +207,10 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/ns-sessions/shared/key': [['POST', '/api/ns-sessions/shared/key', 'refused']],
   'POST /api/ns-sessions/shared/entry': [['POST', '/api/ns-sessions/shared/entry', 'refused']],
   'POST /api/ns-sessions/shared/return': [['POST', '/api/ns-sessions/shared/return', 'refused']],
+  'GET /api/ns-sessions/caps': [['GET', '/api/ns-sessions/caps', 'refused']],
+  // The page's view and buttons of session sharing (#1343): the owner's, on this computer.
+  'GET /api/ns-share': [['GET', '/api/ns-share', 'refused']],
+  'POST /api/ns-share': [['POST', '/api/ns-share', 'refused']],
   'POST /api/ns-sessions/notify': [['POST', '/api/ns-sessions/notify', 'refused']],
   'GET /api/setup': [['GET', '/api/setup', 'refused']],
   'GET /api/process': [['GET', '/api/process', 'refused']],

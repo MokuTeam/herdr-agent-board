@@ -3887,6 +3887,27 @@ one tailnet):
 6. On the hub's machine: `bun hub/src/cli.ts revoke <B's name>`. B's line goes to "removed from
    the team"; A's roster loses B within a second, and B cannot reconnect.
 
+## NetSuite session sharing
+
+The owner of a client's NetSuite account lets trusted Team peers borrow its signed-in session for at
+most 10 hours (Settings, Devices). It has a switch of its own, off by default, and needs Team and
+"Confirm with a passkey", on each side.
+
+- **Off stops new grants and takes only.** What is already lent or borrowed ends as usual: by its
+  term, a revoke or a return. With Team itself off, a borrowed session is still erased at its term or
+  by Return, and the owner hears of it once Team is back.
+
+- **On the master only.** A node does not announce sharing and relays none of
+  `/api/ns-sessions/shared/*` to its master: a browser profile on a node can neither give a session
+  nor take one. Return all borrowed sessions and wait for confirmation before moving the master.
+  The old computer becomes a node and its Chrome profiles can no longer receive erase jobs or
+  report the return, leaving the owner’s account on hold.
+- **The borrower's board and its bridge are trusted.** The owner's board holds the account until the
+  borrower reports the session erased, and it cannot check that report. Anyone who has the bridge
+  token of the borrower's board can read the ids of a take under way and report it `erased` while the
+  cookies are still in the profile, which lifts the owner's hold. Share only with a peer whose
+  computer you would trust with the session itself.
+
 ## Time
 
 Time tracking of the board's own (#233), off unless `time` is in config.json: entries per client

@@ -302,6 +302,13 @@ describe('revoke, expiry, death and sign-out', () => {
     expect(sent.map(s => s.msg.t)).toEqual(['revoke'])
   })
 
+  test('revoke pressed again: the holder is still named the take to erase', async () => {
+    await owner.revoke('grant-0001')
+    sent.length = 0
+    await owner.revoke('grant-0001')
+    expect(sent.find(s => s.to === B)?.msg).toMatchObject({ t: 'revoke', take_id: 'take-00001', gen: 1 })
+  })
+
   test('the term runs out: the holder is told, and the next is held until a yes', async () => {
     advance(36_000_000 + 1)
     publish()

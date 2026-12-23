@@ -3,8 +3,8 @@
 import { afterEach, beforeEach, describe, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { sealNsMsg } from '../../src/core/ns-seal.ts'
-import { generateBoxKey } from '../../src/core/team-box.ts'
 import { ackBytes, checkMessage, envelopeBytes, type KeyPair, sign, verify } from '../../src/core/team.ts'
+import { generateBoxKey } from '../../src/core/team-box.ts'
 import { ackOf, type Harness, idOf, keys, msgOf, question, signPayload, startHarness } from './harness.ts'
 
 let h: Harness

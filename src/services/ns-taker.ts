@@ -331,6 +331,36 @@ export function createNsTaker(d: NsTakerDeps) {
       })
   }
 
+  /** The takes under way, for the page: `pub` is what the page computes the code from. */
+  function takes(): {
+    take_id: string
+    account: string
+    user: string
+    machine: string
+    profile: string
+    confirmed: boolean
+    pub?: string
+  }[] {
+    const s = readNsState()
+    return [...held.values()].flatMap(h => {
+      const o = s.offers[h.grantId]
+      if (!o || h.given) return []
+      const { machine, profile } = h.where
+      const pub = h.pub && h.blob ? b64u(h.pub) : undefined
+      return [
+        {
+          take_id: h.takeId,
+          account: o.account,
+          user: o.user,
+          machine,
+          profile,
+          confirmed: h.confirmed,
+          ...(pub && { pub }),
+        },
+      ]
+    })
+  }
+
   /** The session, once, sealed to the popup's key: only for a confirmed take of this profile. */
   async function entry(where: NsWhere, takeId: string): Promise<NsEntryResult> {
     const h = held.get(takeId)
@@ -558,6 +588,7 @@ export function createNsTaker(d: NsTakerDeps) {
     openTakes,
     genOf,
     take,
+    takes,
     onMessage,
     postKey,
     code,

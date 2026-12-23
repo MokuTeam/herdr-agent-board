@@ -354,6 +354,16 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
     },
     {
       method: 'GET',
+      path: `${NS_PREFIX}/caps`,
+      handle(req, ctx) {
+        const g = sharedGate(req, ctx)
+        if (g instanceof Response) return g
+        // 404 reads to MokuTab as contract 1: no sharing here.
+        return deps.share?.enabled() ? ok({ contract: 2, features: ['share-source', 'share-import'] }) : nsFail('none')
+      },
+    },
+    {
+      method: 'GET',
       path: `${NS_PREFIX}/shared/pending`,
       handle(req, ctx) {
         const g = sharedGate(req, ctx)
@@ -399,6 +409,8 @@ export function nsSessionRoutes(deps: NsRoutesDeps): Route[] {
       method: 'POST',
       path: `${NS_PREFIX}/shared/return`,
       async handle(req, ctx) {
+        // What MokuTab reports is believed: the bridge token is the whole proof that cookies are gone, and
+        // whoever holds it can lift the owner's hold (README, "NetSuite session sharing").
         // `none` here is final, there is no such lease; what may change later is `share_off`, never 503.
         const g = gate(req, ctx)
         if (g instanceof Response) return g.status === 503 ? nsFail('share_off') : g

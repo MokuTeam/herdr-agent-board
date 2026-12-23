@@ -11,6 +11,7 @@ import { isReply, postJson, type Reply, replyOf } from '../../api/client.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { assertionJson, attestationJson, creationOptions, requestOptions } from '../../models/passkey.ts'
 import { confirmed, confirmPath } from '../../models/team-confirm.ts'
+import { Code } from '../devices/NsShareSection.tsx'
 
 /** Where passkeys are made and used (navigator.credentials). */
 export type PasskeyCredentials = Pick<CredentialsContainer, 'get' | 'create'>
@@ -23,6 +24,8 @@ export interface ConfirmLines {
   /** The text that goes out, shown as it will go. */
   text?: string
   note?: string
+  /** A borrowed session's popup key: its code is computed here and shown (#1343). */
+  code?: { takeId: string; pub: string }
 }
 
 /** A shared thread as the confirmation names it (#394): its key and title, as the board said them. */
@@ -173,6 +176,20 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
         : t(un ? 'team.confirm.unreactTeam' : 'team.confirm.reactTeam', { emoji })
       return { title, note: unlocks }
     }
+    case 'ns-share': {
+      const account = [a.account, a.user].filter(x => typeof x === 'string').join(' · ')
+      const items: string[] = account ? [account] : []
+      if (Array.isArray(a.names)) items.push(t('ns.share.confirmTo', { names: a.names.map(String).join(', ') }))
+      if (typeof a.profile === 'string') items.push(t('ns.share.confirmProfile', { profile: a.profile }))
+      if (a.shared === true) items.push(t('ns.share.client'))
+      if (a.shared === false) items.push(t('ns.share.notClient'))
+      if (a.deny === true) items.push(t('ns.share.never'))
+      if (a.lifts === true) items.push(t('ns.share.neverOff'))
+      const op = a.op === 'grant' || a.op === 'take' || a.op === 'confirm' || a.op === 'switch' ? a.op : 'settings'
+      const code =
+        typeof a.take_id === 'string' && typeof a.pub === 'string' ? { takeId: a.take_id, pub: a.pub } : undefined
+      return { title: t(`ns.share.ask.${op}`, { who: who ?? '' }), items, ...(code && { code }) }
+    }
     case 'passkey-add':
       return { title: t('team.confirm.add') }
     case 'passkey-remove':
@@ -303,6 +320,7 @@ export function ConfirmScreen({
         </ul>
       )}
       {lines.text !== undefined && <pre className="team-confirm-text">{lines.text}</pre>}
+      {lines.code && <Code takeId={lines.code.takeId} pub={lines.code.pub} />}
       {lines.note && <p className="team-confirm-note">{lines.note}</p>}
       {/* Before the browser's own dialog: what can sign here (#367). A Mac without Touch ID or
           iCloud Keychain offers only a phone, which cannot sign for localhost. */}

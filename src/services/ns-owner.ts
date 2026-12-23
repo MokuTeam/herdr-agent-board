@@ -268,7 +268,11 @@ export function createNsOwner(d: NsOwnerDeps) {
   async function revoke(grantId: string): Promise<boolean> {
     const g = readNsState().grants[grantId]
     if (!g) return false
-    const lease = nsRevokeIn(grantId, who(), d.now())
+    // Pressed again, on a grant already revoked: the holder is still named the take to erase.
+    const lease =
+      nsRevokeIn(grantId, who(), d.now()) ??
+      Object.values(readNsState().leases).find(l => l.grantId === grantId && !nsReleased(l)) ??
+      null
     for (const id of g.recipients) {
       const to = peerOf(id)
       if (!to) continue
