@@ -3,9 +3,10 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { readCard } from '../adapters/cards.ts'
 import type { BoardDb, Tx } from '../adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../adapters/schedule-store.ts'
-import { appendEntry, getThread, pairedContinuationThreads } from '../adapters/work-thread-store.ts'
+import { appendEntry, entriesOf, getThread, pairedContinuationThreads } from '../adapters/work-thread-store.ts'
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { CODEX_AGENT, CONTINUATION_HEADER, codexUserEcho, isCodexSession } from '../core/codex.ts'
+import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import { isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
@@ -21,7 +22,7 @@ export const CONTINUATION_TIMEOUT_MS = 30_000
 const MAX_RECEIPT_BYTES = 2 << 20
 
 type Phase = 'pending' | 'queued' | 'dispatching' | 'started' | 'missed' | 'cancelled'
-export type ContinuationAgent = typeof CODEX_AGENT | typeof AGY_AGENT
+export type ContinuationAgent = typeof CODEX_AGENT | typeof AGY_AGENT | typeof CLAUDE_AGENT
 type Run = {
   agent: ContinuationAgent
   input_claimed: number
@@ -58,16 +59,30 @@ export type ContinuationTurn = Ref
 
 export function continuationForPrompt(db: BoardDb, sid: string, prompt: string): ContinuationTurn | undefined {
   if (!prompt.startsWith(CONTINUATION_HEADER) || db.newer) return
-  const row = db.db
-    .query('SELECT thread, rev FROM thread_continuations WHERE device IS NULL AND sid = ? AND prompt = ?')
-    .get(sid, prompt) as ContinuationTurn | null
-  return row ?? undefined
+  const run = db.db
+    .query('SELECT * FROM thread_continuations WHERE device IS NULL AND sid = ? AND prompt = ?')
+    .get(sid, prompt) as Run | null
+  if (!run) return
+  // Claude Code has no transcript receipt to recover from: its UserPromptSubmit is the receipt.
+  if (
+    run.agent === CLAUDE_AGENT &&
+    run.phase === 'dispatching' &&
+    Date.now() - (run.reserved_at ?? run.created_at) < CONTINUATION_TIMEOUT_MS
+  )
+    phase(db, run, 'started')
+  return { thread: run.thread, rev: run.rev }
 }
 
 /** A paired node reports the exact native prompt occurrence via its authenticated start uplink. */
 export function pairedContinuationStart(db: BoardDb, key: string, marker: string): ContinuationTurn | undefined {
   const { sid, device } = identity(key)
-  const agent = marker.startsWith('agy:') ? AGY_AGENT : marker.startsWith('codex:') ? CODEX_AGENT : null
+  const agent = marker.startsWith('agy:')
+    ? AGY_AGENT
+    : marker.startsWith('codex:')
+      ? CODEX_AGENT
+      : marker.startsWith('claude:')
+        ? CLAUDE_AGENT
+        : null
   if (!device || !agent || db.newer) return
   const runs = db.db
     .query('SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND agent = ? AND prompt IS NOT NULL')
@@ -115,11 +130,17 @@ export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'thr
  */
 export const isNoWait = (entry: ScheduleEntry): boolean => isThreadNews(entry) || entry.kind === 'sleep'
 
+/** What a thread's --continue holds for each agent: Codex's is the plain one. */
+const optInOf = (agent: ContinuationAgent) => (agent === CODEX_AGENT ? true : agent)
+
+export const continuationAgentOf = (head: ThreadHead): ContinuationAgent =>
+  head.continueLocal === AGY_AGENT ? AGY_AGENT : head.continueLocal === CLAUDE_AGENT ? CLAUDE_AGENT : CODEX_AGENT
+
 function allowed(head: ThreadHead | null, sid: string, agent: ContinuationAgent): head is ThreadHead {
   return (
     !!head &&
     head.scope === 'local' &&
-    head.continueLocal === (agent === AGY_AGENT ? AGY_AGENT : true) &&
+    head.continueLocal === optInOf(agent) &&
     head.status === 'doing' &&
     (head.createdBy.kind === 'owner' ||
       (head.createdBy.kind === 'session' && (!!parseNodeKey(sid) || !parseNodeKey(head.createdBy.key)))) &&
@@ -145,7 +166,14 @@ export function supersedeContinuations(db: BoardDb, sid: string, at: number, agy
   })
 }
 
-function nextDepth(db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: string, from?: ContinuationTurn): number {
+function nextDepth(
+  db: Pick<BoardDb, 'db'>,
+  thread: string,
+  rev: number,
+  sid: string,
+  agent: ContinuationAgent,
+  from?: ContinuationTurn,
+): number {
   const run = db.db.query('SELECT * FROM thread_continuations WHERE thread = ?').get(thread) as Run | null
   if (
     from &&
@@ -161,6 +189,12 @@ function nextDepth(db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: st
     (rev <= run.rev || run.notice !== null || (!from && !['started', 'missed', 'cancelled'].includes(run.phase)))
   )
     return 0
+  // Claude Code starts turns by itself (a background task reporting back), which would count the
+  // chain from 1 again. Its count goes on until someone else writes in the thread.
+  if (agent === CLAUDE_AGENT && run?.agent === agent && keyOf(run) === sid)
+    return entriesOf(db, thread, { since: run.rev }).some(e => e.type !== 'system' && !isSession(e.author, sid))
+      ? 1
+      : run.depth + 1
   return from && run ? run.depth + 1 : 1
 }
 
@@ -181,7 +215,7 @@ export function reserveContinuation(
     !allowed(head, sid, agent) ||
     !checkpoint ||
     !isSession(written.author, sid) ||
-    !nextDepth(db, head.id, written.n, sid, from)
+    !nextDepth(db, head.id, written.n, sid, agent, from)
   )
     return false
   return db.write('thread-continuation', tx => {
@@ -193,7 +227,7 @@ export function reserveContinuation(
       )
       .get(head.id, written.n)
     if (newerState) return false
-    const depth = nextDepth(tx, head.id, written.n, sid, from)
+    const depth = nextDepth(tx, head.id, written.n, sid, agent, from)
     if (!depth) return false
     const capped = depth > MAX_CHAIN
     const now = Date.now()
@@ -357,7 +391,7 @@ export function recoverContinuations(
     if (pairedIdentityChanged) {
       for (const head of pairedContinuationThreads(db)) {
         const key = head.assignee?.kind === 'session' ? head.assignee.key : ''
-        const agent = head.continueLocal === AGY_AGENT ? AGY_AGENT : CODEX_AGENT
+        const agent = continuationAgentOf(head)
         if (!parseNodeKey(key) || !pairedIdentityChanged(key, agent)) continue
         db.write('thread-continuation', tx => {
           const live = getThread(db, head.id)
@@ -367,7 +401,7 @@ export function recoverContinuations(
             author: OWNER_PARTY,
             type: 'system',
             private: true,
-            text: `Continuation disabled because the paired ${agent === AGY_AGENT ? 'Antigravity' : 'Codex'} identity changed.`,
+            text: `Continuation disabled because the paired ${agent === AGY_AGENT ? 'Antigravity' : agent === CLAUDE_AGENT ? 'Claude Code' : 'Codex'} identity changed.`,
             set: { continueLocal: false },
           })
         })

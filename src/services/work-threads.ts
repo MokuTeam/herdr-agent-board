@@ -54,6 +54,7 @@ import {
 import { canSendNowAgent, resolveTarget, targetsOf } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
+import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import { OWNER } from '../core/owner-watch.ts'
 import type { ThreadsPayload } from '../core/payload.ts'
@@ -367,6 +368,7 @@ interface NewThreadInput {
   parent?: ThreadHead | null
   to?: Party | null
   doing?: boolean
+  /** --continue asked for; what the thread then holds follows the assignee's agent. */
   continueLocal?: true
   continuationAgent?: string | null
   ref?: string
@@ -798,19 +800,23 @@ export function pairedCheckpointWriter(head: ThreadHead, actor: Party): boolean 
   )
 }
 
-function enableContinuation(ctx: ThreadsCtx, assignee: Party | null | undefined, agent?: string | null): true | 'agy' {
+function enableContinuation(
+  ctx: ThreadsCtx,
+  assignee: Party | null | undefined,
+  agent?: string | null,
+): true | 'agy' | 'claude' {
   const key = assignee?.kind === 'session' ? assignee.key : ''
   const paired = parseNodeKey(key)
   if (!paired) casesOn(ctx)
   if (paired && agent === AGY_AGENT && isAgySession(paired.key)) return AGY_AGENT
-  if (!isCodexSession(paired?.key ?? key) || agent !== CODEX_AGENT)
+  if (!isCodexSession(paired?.key ?? key) || (agent !== CODEX_AGENT && agent !== CLAUDE_AGENT))
     throw new ThreadError(
       'unsupported_assignee',
       paired
-        ? '--continue requires a verified paired Codex or Antigravity session'
-        : '--continue requires an assigned local Codex session',
+        ? '--continue requires a verified paired Codex, Claude Code or Antigravity session'
+        : '--continue requires an assigned local Codex or Claude Code session',
     )
-  return true
+  return agent === CLAUDE_AGENT ? CLAUDE_AGENT : true
 }
 
 /** `board thread set`: the head's own fields, as an entry with no text. */

@@ -135,7 +135,8 @@ async function main(): Promise<void> {
     if (cfg && threadTurnsEnabled(cfg)) {
       const bridgeKey = await boardKeyOf(pane, sid)
       const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
-      await threadTurn(cfg, key, 'stop', pane, now, undefined, bridgeKey ?? sid).catch(() => {})
+      const claude = !bridgeKey && !process.env.PI_CODING_AGENT && !input.agent_id ? {} : undefined
+      await threadTurn(cfg, key, 'stop', pane, now, undefined, bridgeKey ?? sid, undefined, claude).catch(() => {})
     }
     return
   }
@@ -176,7 +177,11 @@ async function main(): Promise<void> {
     if (cfg && threadTurnsEnabled(cfg)) {
       const bridgeKey = boardKey
       const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
-      await threadTurn(cfg, key, 'start', pane, Date.now(), undefined, bridgeKey ?? sid).catch(() => {})
+      const claude =
+        !bridgeKey && !process.env.PI_CODING_AGENT && !input.agent_id ? { prompt: text(input.prompt) ?? '' } : undefined
+      await threadTurn(cfg, key, 'start', pane, Date.now(), undefined, bridgeKey ?? sid, undefined, claude).catch(
+        () => {},
+      )
     }
   }
   const boardCard = boardKey ? readCard(boardKey) : card

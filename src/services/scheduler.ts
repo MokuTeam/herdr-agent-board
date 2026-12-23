@@ -69,7 +69,7 @@ import {
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
-import { isCodexItem } from '../core/codex.ts'
+import { CODEX_AGENT, isCodexItem } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { matchNodeKey, nodeConfig, parseNodeKey } from '../core/nodes.ts'
@@ -543,9 +543,10 @@ export function startScheduler({
           dispatchRemote(entry, via, at.device)
           continue
         }
+        const agent = continuation ? continuationAgent(entry) : undefined
         const { item, other } = continuation
           ? {
-              item: items.find(i => i.key === entry.key && i.session === entry.key && isCodexItem(i)),
+              item: items.find(i => i.key === entry.key && i.session === entry.key && i.agent === agent),
               other: '' as const,
             }
           : targetOf(entry, items, profileIdOf)
@@ -930,7 +931,7 @@ export function startScheduler({
       noWake: false,
       verifyDelivery: true,
       continuationBudgetMs: CONTINUATION_TIMEOUT_MS,
-      ...(agent === AGY_AGENT && { continuationAgent: agent }),
+      ...(agent !== CODEX_AGENT && { continuationAgent: agent }),
     })
     // A pre-link refusal or explicit busy response proves the native input was never inserted.
     if (result.ok || result.deliveryUnknown) return

@@ -1124,6 +1124,9 @@ export async function send(
       // Claim after the final prompt and identity checks. Any prompt error after this is ambiguous.
       if (!(await permitAgyDelivery()) || !canContinueAgy?.()) return changed()
     }
+    // A thread's continuation typed into Claude Code (Codex's asks inside submitCodexReminder): its
+    // consent is read again after the screen reads above.
+    if (permitCodexDelivery && !permitCodexDelivery()) return changed()
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true
