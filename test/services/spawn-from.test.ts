@@ -375,3 +375,16 @@ test('spawnFrom lane precedence: req.lane > folder category > caller lane (#903)
   expect((await spawnFrom('laptop', who, explicitWins.call, explicitWins.d)).code).toBe(0)
   expect(explicitWins.started[0]?.body.category).toBe('agent-board')
 })
+
+describe('a node’s start with --advisor on its master (#1110)', () => {
+  test('the advisor goes into the board’s start with the model; a start without one has no advisor key', async () => {
+    const advised = deps({ payload: onNode('server-1') })
+    expect((await spawnFrom('laptop', who, ask({ model: 'sonnet', advisor: 'opus' }), advised.d)).code).toBe(0)
+    expect(advised.started[0]?.body).toMatchObject({ model: 'sonnet', advisor: 'opus' })
+    const plain = deps({ payload: onNode('server-1') })
+    expect((await spawnFrom('laptop', who, ask({ model: 'sonnet' }), plain.d)).code).toBe(0)
+    expect('advisor' in (plain.started[0]?.body ?? {})).toBe(false)
+    const { advisor: _, ...rest } = advised.started[0]?.body ?? {}
+    expect(rest).toEqual(plain.started[0]?.body ?? {})
+  })
+})

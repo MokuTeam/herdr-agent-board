@@ -429,6 +429,23 @@ test('a start with trust is sent to the node’s door with trust: true; one with
   await settled(pair.master.url)
 }, 60_000)
 
+test('a start with an advisor is sent to the node’s door with it; one without it sends no advisor key (#1110)', async () => {
+  const pair = await placing({ count: 1, nodes: { order: ['server-1', 'local'] } })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  await startAt(pair.master.url, pair.checkout, 'atlas plain', { model: 'sonnet' })
+  await until(() => launchBodies(node).length === 1, 20_000)
+  await startAt(pair.master.url, pair.checkout, 'atlas advised', { model: 'sonnet', advisor: 'opus' })
+  await until(() => launchBodies(node).length === 2, 20_000)
+  const [plain, advised] = launchBodies(node) as [Record<string, unknown>, Record<string, unknown>]
+  assert.deepEqual([advised.model, advised.advisor], ['sonnet', 'opus'])
+  assert.equal('advisor' in plain, false, JSON.stringify(plain))
+  assert.deepEqual(
+    { ...advised, id: '', name: '', advisor: undefined },
+    { ...plain, id: '', name: '', advisor: undefined },
+  )
+  await settled(pair.master.url)
+}, 60_000)
+
 test('a node that answers full sends the start to the next device; its card says who turned it away', async () => {
   const pair = await placing({ nodes: { order: ['server-1', 'server-2', 'local'], whenFull: 'wait' } })
   const [one, two] = pair.nodes as [Pair['nodes'][0], Pair['nodes'][0]]

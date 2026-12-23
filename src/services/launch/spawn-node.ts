@@ -152,6 +152,7 @@ export async function askMaster(o: SpawnOptions, node: NodeConfig, d: AskMasterD
     facts,
     ...(o.label !== undefined && { label: o.label }),
     ...(o.model !== undefined && { model: o.model }),
+    ...(o.advisor !== undefined && { advisor: o.advisor }),
     ...(o.agent !== undefined && { agent: o.agent }),
     ...(target.profile && { profile: target.profile.id }),
     ...(o.device !== undefined && { device: o.device }),

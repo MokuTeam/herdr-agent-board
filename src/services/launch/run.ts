@@ -263,6 +263,7 @@ export function launchRunner({
         ...(launchName && !readCard(id)?.spawnName && { spawnName: launchName }),
         ...(l.codexFork ? { name: l.name } : l.agyFork ? {} : { profileWant: l.profile }),
         ...(l.model && { modelWant: l.model }),
+        ...(l.advisor && { advisorWant: l.advisor }),
         ...(l.fork && forkCard(l.fork)),
         ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
         ...(l.by && { serviceStartBy: l.by }),
@@ -324,7 +325,11 @@ export function launchRunner({
     if (l.resume) {
       l.sessionId = l.resume
       // The model it comes back on, when one was asked for; else Claude goes on with its last one.
-      writeCard(l.resume, { profileWant: l.profile, ...(l.model && { modelWant: l.model }) })
+      writeCard(l.resume, {
+        profileWant: l.profile,
+        ...(l.model && { modelWant: l.model }),
+        ...(l.advisor && { advisorWant: l.advisor }),
+      })
       l.carded = l.resume
     }
     const linked = deps.cfg.launch?.linkedWorkspaces === true
