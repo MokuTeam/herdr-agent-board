@@ -413,7 +413,10 @@ describe('review of the stack', () => {
     publish()
     await grantIt([B], 12 * 3600)
     await take(B, 'take-00001')
-    advance(5 * 3_600_000)
+    for (let h = 0; h < 5; h++) {
+      advance(3_600_000)
+      store.touch(ACCT, nsFingerprint(JSID), LAPTOP)
+    }
     publish()
     await take(B, 'take-00002')
     expect(codes()).toEqual([])
