@@ -335,6 +335,9 @@ export function createBridge(o: BridgeOptions): Bridge {
 
   async function onMessage(msg: Message): Promise<void> {
     if (store.hasMessage(msg.id)) return
+    // Board-to-board frames: a directory (#832), a reaction (#687), a channel notice (#854). Their
+    // text is only for the hub's relay; hub-link.ts acks them, so the hub does not send them again.
+    if (msg.body.agents || msg.body.react || msg.body.channel) return
     const now = clock.now()
     const ref = msg.body.thread
     const key = inboundKey(msg.from, ref)

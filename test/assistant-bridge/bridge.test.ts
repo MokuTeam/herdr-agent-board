@@ -227,6 +227,29 @@ describe('from the board to the assistant', () => {
     await until(() => w.store.openJobs().length === 0)
   })
 
+  test('what boards tell each other (a directory, a reaction, a channel notice) is acked and reaches nothing', async () => {
+    const w = await setup()
+    const service: [string, Partial<Message['body']>][] = [
+      ['agent directory', { agents: [{ code: 'planner', about: 'plans' }] }],
+      ['agent directory aliases/1 ["p"]', { agents: [{ code: 'planner' }] }],
+      ['reacted', { react: { to: id(), emoji: '\u{1F44D}', op: 'add' } }],
+      ['channel notice', { channel: { id: id(), op: 'leave' } }],
+    ]
+    for (const [text, body] of service) {
+      const msgId = await say(w, 'anna', text, body)
+      const words: string[] = []
+      while (words.at(-1) !== 'acked') {
+        const st = await w.anna.take('state')
+        expect(st.id).toBe(msgId)
+        words.push(st.state)
+      }
+      expect(w.store.message(msgId)).toBeNull()
+    }
+    expect(w.store.threads()).toEqual([])
+    expect(await w.mod.none('deliver')).toEqual([])
+    expect(await w.mod.none('notice')).toEqual([])
+  })
+
   test('the status reports a delivery done once the module confirms it, even with no event after it', async () => {
     const w = await setup()
     await say(w, 'anna', 'Is the train on time?')
