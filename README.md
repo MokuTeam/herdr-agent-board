@@ -1519,7 +1519,7 @@ it (a restart, a sleep, a turn's resume). A sleeping card is offered the move, a
 being woken (its window says so, and where the target starts); what only the move can find out
 (wake off, the sleeper woken meanwhile, its folder gone) is its refusal when asked. Its window takes the profile (a
 move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
-box that trusts the session's folder (off), and says what will not travel. A refusal shows as the
+box that trusts the session's folder (on), and says what will not travel. A refusal shows as the
 move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
 start of the conversation. The outcome shows line by line. The move goes on when the window closes
 or the page reloads: its answer then comes as a toast. An answer lost on the way (a dropped

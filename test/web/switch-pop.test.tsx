@@ -63,7 +63,7 @@ test('a dialog named by its title and told by what the move does: the model, tru
   expect([trust?.attrs.get('type'), trust?.attrs.has('checked')]).toEqual(['checkbox', true])
   expect(trust?.attrs.get('aria-describedby')).toBe('switch-trust-note')
   expect(text(nodes)).toContain(translator('en')('switch.travel'))
-  expect(text(nodes)).toContain('Answers Yes if agy asks whether to trust the session’s own folder')
+  expect(text(nodes)).toContain('Answers Yes if agy asks whether to trust the session’s own folder or its repository')
   expect(buttons(nodes)).toEqual(['Cancel', 'Switch to agy'])
   // In Russian too.
   const ru = renderInBoard(<SwitchPop switcher={switcher()} />, value, 'ru')
