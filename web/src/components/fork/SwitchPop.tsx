@@ -117,7 +117,7 @@ function SwitchForm({ view, switcher }: { view: SwitchView; switcher: Switcher }
         <label className="row">
           <span className="row-label" />
           <span className="row-value">
-            <input type="checkbox" name="trust" defaultChecked={false} aria-describedby="switch-trust-note" />{' '}
+            <input type="checkbox" name="trust" defaultChecked aria-describedby="switch-trust-note" />{' '}
             {t('switch.trust')}
           </span>
         </label>

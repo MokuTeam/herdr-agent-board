@@ -161,7 +161,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.model': 'Model',
     'switch.modelDefault': 'the default of {target}',
     'switch.trust': 'Trust the folder',
-    'switch.trustNote': 'Answers Yes if {target} asks whether to trust the session’s own folder',
+    'switch.trustNote': 'Answers Yes if {target} asks whether to trust the session’s own folder or its repository',
     'switch.travel':
       'What does not travel as it was (an image the other agent does not take, an agy step that had not settled) is listed by kind and count when the move ends. There is no undo: the same item on the moved card moves it back.',
     'switch.start': 'Switch to {target}',
@@ -349,7 +349,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.model': 'Модель',
     'switch.modelDefault': 'как по умолчанию в {target}',
     'switch.trust': 'Доверять папке',
-    'switch.trustNote': 'Ответит «да», если {target} спросит, доверять ли собственной папке сессии',
+    'switch.trustNote': 'Ответит «да», если {target} спросит, доверять ли собственной папке сессии или её репозиторию',
     'switch.travel':
       'Что не перенеслось как было (картинка, которую другой агент не берёт, шаг agy, который не закончился), перечисляется по видам и числу в конце переноса. Отмены нет: тот же пункт на перенесённой карточке переносит её обратно.',
     'switch.start': 'Перенести в {target}',

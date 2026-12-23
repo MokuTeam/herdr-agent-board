@@ -257,13 +257,16 @@ test('a refusal for agy’s view in the window; Move anyway is the same move wit
   const model = s.field<HTMLInputElement>('model')
   if (model) model.value = 'gemini-3-pro'
   await s.press('Switch to agy')
-  expect(asked).toEqual([['/api/session/k1/switch', { to: 'agy', model: 'gemini-3-pro' }]])
+  expect(asked).toEqual([['/api/session/k1/switch', { to: 'agy', model: 'gemini-3-pro', trust: true }]])
   expect(s.lines('alert')).toEqual(['Refused: too big for agy'])
   expect(s.buttons()).toEqual(['Cancel', 'Move anyway', 'Switch to agy'])
   // The focus is not lost with the button that waited: on what comes next.
   expect(s.focused()).toBe('Move anyway')
   await s.press('Move anyway')
-  expect(asked[1]).toEqual(['/api/session/k1/switch', { to: 'agy', model: 'gemini-3-pro', allowCut: true }])
+  expect(asked[1]).toEqual([
+    '/api/session/k1/switch',
+    { to: 'agy', model: 'gemini-3-pro', trust: true, allowCut: true },
+  ])
   expect(s.lines('status')).toEqual(['Moved to agy', 'Not carried: 1 image'])
   expect(s.buttons()).toEqual(['Close'])
   expect(document.activeElement?.textContent?.trim()).toBe('Close')
@@ -302,7 +305,7 @@ test('closed while the move runs: its answer comes as a toast, refused as an err
   expect(asked.length).toBe(2)
 })
 
-test('to Claude Code from an agy card: the profile picked goes as claude:<id>, trust when ticked; none picked, the service picks', async () => {
+test('to Claude Code from an agy card: the profile picked goes as claude:<id>, trust unless unticked; none picked, the service picks', async () => {
   const agy = item({ key: 'a1', name: NAME, agent: 'agy', session: 'a1', pane: 'w1:p2', cwd: '/w' })
   const s = await mount([agy], { profiles: PROFILES })
   answers = [reply(200, { ok: true, text: 'Moved' }), reply(200, { ok: true, text: 'Moved' })]
@@ -314,14 +317,14 @@ test('to Claude Code from an agy card: the profile picked goes as claude:<id>, t
     pick?.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
   })
   const trust = s.field<HTMLInputElement>('trust')
-  expect(trust?.checked).toBe(false)
+  expect(trust?.checked).toBe(true)
   trust?.click()
   await s.press('Switch to Claude Code')
-  expect(asked[0]).toEqual(['/api/session/a1/switch', { to: 'claude:work', trust: true }])
+  expect(asked[0]).toEqual(['/api/session/a1/switch', { to: 'claude:work' }])
   await s.pressEscape()
   await s.show('a1')
   await s.press('Switch to Claude Code')
-  expect(asked[1]).toEqual(['/api/session/a1/switch', { to: 'claude' }])
+  expect(asked[1]).toEqual(['/api/session/a1/switch', { to: 'claude', trust: true }])
 })
 
 test('Give up by the card’s key: the card counts as given up until the board drops its move; refused, it does not', async () => {
