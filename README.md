@@ -665,9 +665,9 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
 - **Live weather** shows the local temperature and follows the sky by day and night.
   Clouds, fog and distant lightning follow the forecast. Wind tilts rain and snow
   and gets its own scene in clear weather from 25 km/h. Rain and drizzle show as snow when the
-  wet-bulb temperature is at or below -0.2 °C, the same rule in every country. Frost stays at or
-  below freezing, and snow on the ground can last into a thaw. The reported snow depth sets the
-  size of the drifts. The still scene needs no animation loop. Offline the selected season returns. You can
+  wet-bulb temperature is at or below -0.2 °C, the same rule in every country; freezing rain
+  and thunderstorms stay as they are. Frost stays at or below freezing, and snow on the ground can
+  last into a thaw. The reported snow depth sets the size of the drifts. The still scene needs no animation loop. Offline the selected season returns. You can
   leave weather and **Public holidays** on with seasonal effects off.
 - In **Team → People and agents**, open **Local time and location** for a teammate.
   Pick a time zone (including a saved Calendar zone) for a clock and time of day. Choose a
