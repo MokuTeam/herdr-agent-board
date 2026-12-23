@@ -383,11 +383,12 @@ export type NsReturnResult =
  * a take id and a `gen` of this lease; otherwise it is dropped (the caller logs it).
  * - `not_written` closes its own take id, any issued one: it is B's word on that id, and a replaced id
  *   that never reached B's profile could be closed in no other way;
- * - every other answer is about the take in force: the id and `gen` of a replaced take are `stale`;
+ * - `no` and `unknown` are about the take in force: the id of a replaced take is `stale`;
  * - `yes` closes the take ids it lists, and each must be an issued one (`unknown_take` otherwise).
  *   A take id issued and not listed stays open, so the hold stays;
  * - `no` and `unknown` close nothing; the lease is over, the hold stays.
- * - after `not_written` closed the take in force, a `yes` for an earlier one is taken.
+ * - a `yes` for an earlier take closes what it lists; the take in force stays open, and the lease
+ *   goes on, unless it is closed already.
  * Every answer but `not_written` over a live lease ends it as returned; `not_written` ends it only
  * when it closes the last open take.
  */
@@ -403,10 +404,13 @@ export function nsApplyReturn(l: NsLease, from: string, msg: NsReturnMsg, now: n
   }
   // A retake that never reached B leaves B with the take before it: its `yes` counts, with the `gen`
   // B was given then. That one may be higher than the retake's: the store's count starts again with A.
-  const before = msg.erased === 'yes' && l.closed.includes(l.current)
-  if (msg.take_id !== l.current && !before) return { ok: false, why: 'stale' }
-  if (msg.gen !== l.gen && !(before && msg.take_id !== l.current)) return { ok: false, why: 'gen' }
-  const ended = nsEndLease(l, returnEnd(msg.reason), now)
+  // A `yes` for an earlier take removed what was in the profile then: it closes what it lists. While
+  // the take in force is open the lease goes on, until B says of that one too, in either order.
+  const earlier = msg.take_id !== l.current
+  if (earlier && msg.erased !== 'yes') return { ok: false, why: 'stale' }
+  if (!earlier && msg.gen !== l.gen) return { ok: false, why: 'gen' }
+  const open = earlier && !l.closed.includes(l.current)
+  const ended = open ? l : nsEndLease(l, returnEnd(msg.reason), now)
   if (msg.erased !== 'yes') return { ok: true, lease: ended }
   const listed = msg.take_ids ?? []
   if (!listed.every(t => l.issued.includes(t))) return { ok: false, why: 'unknown_take' }
