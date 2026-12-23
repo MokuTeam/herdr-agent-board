@@ -607,6 +607,8 @@ describe('createPinnedFetch keep-alive and strict pinning', () => {
 
   test('streams ReadableStream request bodies chunk by chunk over reused keep-alive connection', async () => {
     const a = generateDoorCert('node-stream')
+    /** Called at the first chunk of a body the server reads. */
+    let begun = () => {}
     const srv = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
@@ -616,6 +618,7 @@ describe('createPinnedFetch keep-alive and strict pinning', () => {
         let bytes = 0
         if (req.body) {
           for await (const chunk of req.body) {
+            begun()
             bytes += chunk.byteLength
             hash.update(chunk)
           }
@@ -644,15 +647,21 @@ describe('createPinnedFetch keep-alive and strict pinning', () => {
     for (let i = 0; i < chunksPerPut; i++) expectedHash.update(chunk)
     const expectedSha = expectedHash.digest('hex')
 
-    const makeStream = () => {
+    // Its last chunk waits until the server has read the first ones: a body gathered whole before it
+    // is sent never gets there (#1015).
+    const makeStream = (onHeld: (reached: boolean) => void) => {
       let sent = 0
+      const reached = new Promise<boolean>(resolve => {
+        begun = () => resolve(true)
+      })
       return new ReadableStream<Uint8Array>({
-        pull(controller) {
+        async pull(controller) {
           if (sent >= chunksPerPut) {
             controller.close()
             return
           }
           sent += 1
+          if (sent === chunksPerPut) onHeld(await Promise.race([reached, Bun.sleep(3000).then(() => false)]))
           controller.enqueue(chunk)
         },
       })
@@ -660,13 +669,17 @@ describe('createPinnedFetch keep-alive and strict pinning', () => {
 
     try {
       for (let round = 0; round < 2; round++) {
+        let streamed: boolean | undefined
         const res = await client.fetch(`https://127.0.0.1:${pPort}/blob`, {
           method: 'PUT',
           headers: { 'content-type': 'application/octet-stream' },
-          body: makeStream(),
+          body: makeStream(reached => {
+            streamed = reached
+          }),
           duplex: 'half',
         } as RequestInit)
         expect(res.status).toBe(200)
+        expect(streamed).toBe(true)
         const out = (await res.json()) as { bytes: number; sha: string }
         expect(out.bytes).toBe(chunksPerPut * chunk.byteLength)
         expect(out.sha).toBe(expectedSha)

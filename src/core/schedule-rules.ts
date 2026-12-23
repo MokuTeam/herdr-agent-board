@@ -96,6 +96,11 @@ export type ScheduleEntry = {
   replyBy?: 'board'
   fromDevice?: string
   /**
+   * For a Codex that had no session id when it was queued: which one it was (core/codex.ts codexRunOf, #1342).
+   * It goes into that one only; its key alone, the pane's, would fit whichever Codex is there later.
+   */
+  codexRun?: string
+  /**
    * A sleeping session is not woken for it: it waits until the session is awake (a thread's event,
    * services/work-threads.ts; services/scheduler.ts).
    */
@@ -245,7 +250,9 @@ const folder = (p: unknown): string =>
  * be reminded in the wrong account): it comes back as `other`, so the entry waits saying why.
  * Neither when there is none (as before the port). A retry-safe call report (`receipt`), a
  * turn-resume continue (`turn-resume`), a restart or a sleep never follows: the session after
- * /clear, or another one started in that pane, is not the one it was asked for.
+ * /clear, or another one started in that pane, is not the one it was asked for. An entry bound to one Codex
+ * (`codexRun`) follows it to the session id its first prompt gave it: whether the Codex now in that pane is
+ * the same one is the scheduler's to ask before anything is typed (#1342).
  */
 export function targetOf(
   entry: ScheduleEntry,
@@ -254,6 +261,10 @@ export function targetOf(
 ): { item?: Item; other?: Item } {
   const own = items.find(i => i.key === entry.key)
   if (own) return { item: own }
+  if (entry.codexRun) {
+    const named = items.find(i => i.pane === entry.pane && i.agent === 'codex' && i.session && !i.sleeping)
+    return named ? { item: named } : {}
+  }
   if (
     entry.receipt ||
     parseNodeKey(entry.key) ||
