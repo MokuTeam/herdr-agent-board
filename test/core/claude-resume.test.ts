@@ -2,7 +2,7 @@
 // its exact lines at the bottom of a captured screen, and nothing that only looks like it.
 import { expect, test } from 'bun:test'
 import { compacting, resumeQuestion } from '../../src/core/dialogs/claude-resume.ts'
-import { COMPACTING_SCREEN, resumeScreen } from '../support/resume-screen.ts'
+import { COMPACTING_SCREEN, resumeScreen, resumeScreen354 } from '../support/resume-screen.ts'
 
 const QUESTION = resumeScreen()
 
@@ -13,6 +13,11 @@ test('the captured question, with the cursor on each option, with and without es
   // A narrow pane wraps the warning; the third option may be missing.
   expect(resumeQuestion(QUESTION.replace('. Resuming from a summary', '.\n  Resuming from a summary'))).toBe(1)
   expect(resumeQuestion(QUESTION.replace(/\n +3\. [^\n]+/, ''))).toBe(1)
+})
+
+test('the question as Claude Code 2.1.354 draws it', () => {
+  expect(resumeScreen354()).toContain("Don't ask again\n\n  enter to confirm · esc to cancel")
+  for (const cursor of [1, 2, 3] as const) expect(resumeQuestion(resumeScreen354(cursor))).toBe(cursor)
 })
 
 test('lookalikes are not the question', () => {

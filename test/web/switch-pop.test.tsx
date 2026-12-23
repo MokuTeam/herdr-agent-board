@@ -1,6 +1,6 @@
 // The window that moves a session to the other agent (#1119, components/fork/SwitchPop.tsx) as it
 // draws: a dialog named by its title and told by what a move does; the profile only for a Claude Code
-// target with two profiles or more; the model; the trust box off; what will not travel; the move's
+// target with two profiles or more; the model; the trust box on; what will not travel; the move's
 // answer line by line, a refusal as an alert, with "Move anyway" only for agy's view.
 import { expect, test } from 'bun:test'
 import { createRef } from 'react'
@@ -45,7 +45,7 @@ const outcome = (fields: Partial<NonNullable<Switcher['outcome']>>) => ({
 })
 const submitOf = (nodes: Node[]) => all(nodes, el => el.attrs.get('type') === 'submit')[0]
 
-test('a dialog named by its title and told by what the move does: the model, trust off, what will not travel', () => {
+test('a dialog named by its title and told by what the move does: the model, trust on, what will not travel', () => {
   const nodes = renderInBoard(<SwitchPop switcher={switcher()} />, value)
   const pop = byId(nodes, 'switch-pop')
   expect([pop.attrs.get('role'), pop.attrs.get('aria-labelledby'), pop.attrs.get('aria-describedby')]).toEqual([
@@ -60,7 +60,7 @@ test('a dialog named by its title and told by what the move does: the model, tru
   expect(named(nodes, 'profile')).toBeUndefined()
   expect(named(nodes, 'model')?.attrs.get('value')).toBe('')
   const trust = named(nodes, 'trust')
-  expect([trust?.attrs.get('type'), trust?.attrs.has('checked')]).toEqual(['checkbox', false])
+  expect([trust?.attrs.get('type'), trust?.attrs.has('checked')]).toEqual(['checkbox', true])
   expect(trust?.attrs.get('aria-describedby')).toBe('switch-trust-note')
   expect(text(nodes)).toContain(translator('en')('switch.travel'))
   expect(text(nodes)).toContain('Answers Yes if agy asks whether to trust the session’s own folder')
