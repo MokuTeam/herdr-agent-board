@@ -448,6 +448,26 @@ test('a node that answers full sends the start to the next device; its card says
   void id
 }, 60_000)
 
+test('a node closed for an update is asked again: the start is not failed, and goes there once (#1398)', async () => {
+  const pair = await placing({ count: 1, nodes: { order: ['server-1', 'local'], whenFull: 'wait' } })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  let refused = 0
+  node.proxy.intercept = async (method, path) => {
+    if (method !== 'POST' || path !== '/api/node/launch' || refused) return null
+    refused++
+    return new Response(JSON.stringify({ ok: false, busy: true, code: 'restarting', error: 'restarts' }), {
+      status: 409,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  await startAt(pair.master.url, pair.checkout, 'atlas 1')
+  await until(() => started(node.box).length === 1, 20_000)
+  await settled(pair.master.url)
+  assert.equal(refused, 1)
+  assert.equal(started(node.box).length, 1)
+  assert.equal(started(pair.master.box).length, 0)
+}, 60_000)
+
 test('a node that drops before it answers puts the start back in the queue; it goes there once the node is back', async () => {
   const pair = await placing({
     count: 1,

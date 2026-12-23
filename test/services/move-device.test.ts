@@ -150,12 +150,33 @@ test('the node gone while a file goes: called off at the source, which wakes it 
   expect(w.asked).toEqual(['pack', 'abort'])
 })
 
-test('its start failed there: called off, nothing settled', async () => {
+test('called off after a file went: the target is told it arrives no more (#1398)', async () => {
+  const bodies: unknown[] = []
+  const w = world(async (path, init) => {
+    if (path === '/api/node/move/in/commit') return ok({ ok: false, error: 'launch', why: 'no room' })
+    if (path === '/api/node/move/in/settle') bodies.push(JSON.parse(String(init.body)))
+    return doorWith()(path, init)
+  })
+  const [r] = await w.run()
+  expect(r?.why).toBe('no room')
+  expect(w.asked).toEqual(['pack', 'abort'])
+  expect(bodies).toMatchObject([{ pack: { session: S, entries: [], files: [] } }])
+})
+
+test('a target closed for an update says so, not only that it failed (#1398)', async () => {
+  const closed = { ok: false, busy: true, code: 'restarting', error: 'the board restarts for an update' }
+  const w = world(path => (path === '/api/node/move/in/check' ? Response.json(closed, { status: 409 }) : ok({})))
+  const [r] = await w.run()
+  expect(r?.why).toBe('the board restarts for an update')
+  expect(w.asked).toEqual(['pack', 'abort'])
+  expect(w.seen.some(s => s.endsWith('/settle'))).toBe(false)
+})
+
+test('its start failed there: called off at the source, the source not finished', async () => {
   const w = world(doorWith(path => (path.startsWith('/api/node/move/in/launch/') ? ok({ state: 'failed' }) : null)))
   const [r] = await w.run()
   expect(r?.result).toBe('refused')
   expect(w.asked).toEqual(['pack', 'abort'])
-  expect(w.seen.some(s => s.endsWith('/settle'))).toBe(false)
 })
 
 test('a poll the door does not answer is waited on, not taken for a start that is gone', async () => {

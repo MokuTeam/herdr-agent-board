@@ -166,7 +166,9 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>): MoveSide {
     const got: unknown = await res.json().catch(() => null)
     return isRecord(got) ? got : { ok: false, why: `${id} answered ${res.status}` }
   }
-  const why = (r: Record<string, unknown>): string => (typeof r.why === 'string' && r.why) || 'it failed there'
+  // A node closed before it restarts for an update says so in `error`.
+  const why = (r: Record<string, unknown>): string =>
+    (typeof r.why === 'string' && r.why) || (r.code === 'restarting' && String(r.error)) || 'it failed there'
   const enc = encodeURIComponent
   return {
     id,
@@ -409,8 +411,12 @@ async function carry(
     ...packed.pack,
     profile: profileOn(cfg.devices, source.id, target.id, packed.pack.profile),
   }
+  let sent = false
   const callOff = async (why: string): Promise<DeviceMoveOutcome> => {
     await source.abort(session).catch(() => {})
+    // The target counts a move as arriving from its first file (it holds its update, #1398): a
+    // settle of nothing ends that.
+    if (sent) await target.settle({ ...pack, entries: [], files: [] }).catch(() => {})
     o.log(`move: ${pack.name || session} stays on ${source.id}: ${why}`)
     return fail(why)
   }
@@ -421,6 +427,7 @@ async function carry(
     if (n < 0) continue
     const got = await source.file(session, n)
     if (!got.ok) return callOff(`a file did not come from ${source.id}: ${got.why}`)
+    sent = true
     const put = await target.put(sha, got.body)
     if (!put.ok) return callOff(`a file did not go to ${target.id}: ${put.why}`)
   }

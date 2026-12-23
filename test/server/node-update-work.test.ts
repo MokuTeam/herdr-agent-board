@@ -158,6 +158,20 @@ describe('what a restart would cut on a node holds its update (#1398)', () => {
       return ((await r.json()) as { code?: string }).code === 'restarting'
     }, 30_000)
     later(1, 'aaaaa2', 'second-words')
+    // A Telegram message for a session there, sent while the node is closed: held, not lost.
+    const telegram = await post(`${h.pair.master.url}/api/nodes/telegram`, {
+      items: [
+        {
+          id: 1,
+          key: h.panes()[0]?.cwd,
+          text: 'telegram-words',
+          meta: { message_id: '1' },
+          queued_at: new Date().toISOString(),
+        },
+      ],
+    })
+    expect(await telegram.json()).toMatchObject({ matched: true, result: { ok: true } })
+    expect(typed('telegram-words')).toBe(0)
     expect(await h.ended(2000)).toBeNull()
     expect(typed('second-words')).toBe(0)
     writeFileSync(gate, '')
@@ -167,9 +181,9 @@ describe('what a restart would cut on a node holds its update (#1398)', () => {
       { language: 'en', node: { id: h.node.id, port: h.node.doorPort, workRoot: h.node.box.dir } },
       { ...PAIR_ENV, BOARD_TEST_PLUGIN_ROOT: join(dirname(gate), 'none'), BOARD_TEST_PLATFORM: 'linux' },
     )
-    await until(() => typed('second-words') === 1, 30_000)
+    await until(() => typed('second-words') === 1 && typed('telegram-words') === 1, 30_000)
     await Bun.sleep(2000)
-    expect([typed('first-words'), typed('second-words')]).toEqual([1, 1])
+    expect([typed('first-words'), typed('second-words'), typed('telegram-words')]).toEqual([1, 1, 1])
   }, 180_000)
 
   test('a session move to the node holds it until it is settled', async () => {

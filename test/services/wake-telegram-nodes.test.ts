@@ -344,6 +344,37 @@ describe('createTelegram remote delegation', () => {
 })
 
 describe('createNodesTelegram', () => {
+  test('a node closed for an update keeps the message, as an offline one does (#1398)', async () => {
+    const held: unknown[] = []
+    const svc = createNodesTelegram({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          order: ['server-1'],
+          devices: { 'server-1': { title: 'Mac', link: { kind: 'direct', url: 'http://127.0.0.1:1' } } },
+        },
+      } as unknown as Config,
+      links: {
+        link: () =>
+          ({
+            fetch: async () => Response.json({ ok: false, busy: true, code: 'restarting' }, { status: 409 }),
+          }) as unknown as Link,
+      },
+      aggregate: { devicePart: () => ({ items: [nodeItem({})], launches: [], schedules: [], machine: 'MAC' }) },
+      deviceState: () => 'online',
+      holdEntry: entry => {
+        held.push(entry)
+        return { id: 'aa', ...entry }
+      },
+      log: () => {},
+    })
+    const res = await svc.route({
+      items: [{ id: 1, key: PROJECT, text: 'hello', meta: { message_id: '1' }, queued_at: new Date().toISOString() }],
+    })
+    expect(res.body).toMatchObject({ matched: true, result: { ok: true } })
+    expect(held).toHaveLength(1)
+  })
+
   test('prefers live session across multiple nodes, skips revoked, and holds offline node messages', async () => {
     const cfg = {
       nodes: {
