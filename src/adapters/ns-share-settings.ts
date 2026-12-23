@@ -15,6 +15,8 @@ export interface NsSharedAccount {
 
 export interface NsShareSettings {
   v: 1
+  /** The feature itself: off until the owner turns it on, with the passkey. */
+  enabled?: boolean
   /** Accounts that are never shared, whatever else says (2.0 p 2). */
   deny_accounts: string[]
   /** The shared client accounts a grant may be made for (2.0 p 5). */
@@ -30,7 +32,8 @@ const isSettings = (v: unknown): v is NsShareSettings =>
   v.deny_accounts.every(a => nsAccount(a) === a) &&
   Array.isArray(v.shared_accounts) &&
   v.shared_accounts.every(s => isRecord(s) && nsAccount(s.account) === s.account && nsUser(s.user) === s.user) &&
-  typeof v.personal === 'boolean'
+  typeof v.personal === 'boolean' &&
+  (v.enabled === undefined || typeof v.enabled === 'boolean')
 
 const none = (): NsShareSettings => ({ v: 1, deny_accounts: [], shared_accounts: [], personal: false })
 

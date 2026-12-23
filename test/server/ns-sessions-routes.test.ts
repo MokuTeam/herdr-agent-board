@@ -1,4 +1,5 @@
-import { nsSaveBorrow } from '../../src/adapters/ns-share-store.ts'
+import { writeNsShareSettings } from '../../src/adapters/ns-share-settings.ts'
+import { nsGivenTake, nsSaveBorrow } from '../../src/adapters/ns-share-store.ts'
 // The NetSuite session store's routes (#860, server/routes/ns-sessions.ts, contract
 // ns-store-contract-v1.md) and its bridge token files (adapters/ns-store-tokens.ts), dispatched as
 // the board does: X-Board and the token on every call (the list may go without the token), the
@@ -620,10 +621,16 @@ describe('bridge token files', () => {
   })
 })
 
+/** The feature's own switch, turned on: without it `enabled` alone starts nothing new. */
+const switchOn = () =>
+  writeNsShareSettings({ v: 1, enabled: true, deny_accounts: [], shared_accounts: [], personal: false })
+
 describe('shared actions (#1343)', () => {
   const client = 'mokutab/3.0.0 laptop/work'
-  const shareOf = (on = true) =>
-    createNsShare({ store: createNsStore(), team: () => null, enabled: () => on, log: () => {} })
+  const shareOf = (on = true) => {
+    switchOn()
+    return createNsShare({ store: createNsStore(), team: () => null, enabled: () => on, log: () => {} })
+  }
 
   test('a profile sees its own jobs with its caps, answers once; token and X-Board as the rest', async () => {
     const share = shareOf()
@@ -669,8 +676,10 @@ describe('a borrowed session (#1343, 4.4)', () => {
 
 describe('the taker routes for MokuTab (#1343)', () => {
   const client = 'mokutab/3.0.0 laptop/work'
-  const share = (enabled: boolean) =>
-    createNsShare({ store: createNsStore(), team: () => null, enabled: () => enabled, log: () => {} })
+  const share = (enabled: boolean) => {
+    switchOn()
+    return createNsShare({ store: createNsStore(), team: () => null, enabled: () => enabled, log: () => {} })
+  }
 
   test('off: nothing to do, no key, no entry, no return; the jobs of a job already made stay hidden', async () => {
     const off = share(false)
@@ -730,7 +739,8 @@ describe('shared routes on a node (review of #1380)', () => {
 describe('a return without a gen (review of the stack)', () => {
   test('gen null or a retake named is a return, not a bad request', async () => {
     const h = harness({
-      share: createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} }),
+      share:
+        (switchOn(), createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })),
     })
     const client = 'mokutab/3.0.0 laptop/work'
     const base = { grant_id: 'grant-0001', reason: 'not_imported', erased: 'not_written' }
@@ -746,6 +756,7 @@ describe('a return without a gen (review of the stack)', () => {
 
 describe('a profile with a space (review of the stack)', () => {
   test('is a profile on every shared route', async () => {
+    switchOn()
     const share = createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })
     const h = harness({ share })
     const client = 'mokutab/3.0.0 laptop/Work Profile'
@@ -765,10 +776,14 @@ describe('a yes that does not name every take of the borrow (review of the pair,
   const client = 'mokutab/3.0.0 laptop/work'
   const where = { machine: 'laptop', profile: 'work' }
   const seeded = () => {
+    switchOn()
     const share = createNsShare({ store: createNsStore(), team: () => null, enabled: () => true, log: () => {} })
     const b = { grantId: 'grant-0001', from: 'a'.repeat(43), account: A, user: U, gen: 1, ...where }
-    for (const takeId of ['take-0001-xxxx', 'take-0002-xxxx'])
+    for (const takeId of ['take-0001-xxxx', 'take-0002-xxxx']) {
       nsSaveBorrow({ ...b, endsAt: Date.now() + 3_600_000 }, takeId)
+      // Both given to MokuTab: a take never given is closed by B itself.
+      nsGivenTake(A, U, takeId)
+    }
     return { share, h: harness({ share }) }
   }
   const yes = { erased: 'yes', take_ids: ['take-0001-xxxx'] }

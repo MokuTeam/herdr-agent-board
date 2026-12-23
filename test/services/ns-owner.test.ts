@@ -12,7 +12,7 @@ import { createNsStore, type NsStore, nsFingerprint, nsPublishOf } from '../../s
 import type { NsMsg, NsTakeOkMsg } from '../../src/core/ns-share.ts'
 import { type BoxKeyPair, generateBoxKey } from '../../src/core/team-box.ts'
 import { createNsJobs, type NsJobs } from '../../src/services/ns-jobs.ts'
-import { createNsOwner, type NsOwner, type NsPeer } from '../../src/services/ns-owner.ts'
+import { createNsOwner, type NsOwner, type NsOwnerDeps, type NsPeer } from '../../src/services/ns-owner.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const ACCT = '1234567_SB1'
@@ -29,6 +29,7 @@ let timers: Array<{ at: number; fn: () => void; done?: boolean }>
 let store: NsStore
 let jobs: NsJobs
 let owner: NsOwner
+let deps: NsOwnerDeps
 let sent: Array<{ to: string; msg: NsMsg }>
 let blobs: Array<{ blob: Uint8Array; hash: string }>
 let boxes: Record<string, BoxKeyPair>
@@ -108,7 +109,7 @@ beforeEach(async () => {
     },
     randomId: () => `job-${++ids}-xxxxxxxx`,
   })
-  owner = createNsOwner({
+  deps = {
     store,
     jobs,
     me: () => ({ peer: A, name: 'anna' }),
@@ -126,7 +127,8 @@ beforeEach(async () => {
     now: () => now,
     randomId: () => 'grant-0001',
     log: () => {},
-  })
+  }
+  owner = createNsOwner(deps)
   publish()
 })
 
@@ -402,5 +404,68 @@ describe('a new key after Grant (review of #1380)', () => {
     sent.length = 0
     await owner.peerOnline(B)
     expect(sent).toEqual([])
+  })
+})
+
+describe('review of the stack', () => {
+  const lent = async () => {
+    share()
+    publish()
+    await grantIt([B])
+    await take(B, 'take-00001')
+  }
+
+  test('a retake is told what is left of the first take, not a new term', async () => {
+    share()
+    publish()
+    await grantIt([B], 12 * 3600)
+    await take(B, 'take-00001')
+    for (let h = 0; h < 5; h++) {
+      advance(3_600_000)
+      store.touch(ACCT, nsFingerprint(JSID), LAPTOP)
+    }
+    publish()
+    await take(B, 'take-00002')
+    expect(codes()).toEqual([])
+    expect(last('take_ok')?.lease_s).toBe(5 * 3600)
+  })
+
+  test('a sign-out that cannot sign out says so', async () => {
+    await lent()
+    owner = createNsOwner({ ...deps, jobs })
+    expect(await owner.revokeAndSignOut('grant-0001')).toBe('revoked')
+  })
+
+  test('a board that restarted does not take its own count from 1 for a new session', async () => {
+    share()
+    publish('first')
+    publish()
+    await grantIt([B])
+    await take(B, 'take-00001')
+    store = createNsStore({ now: () => now })
+    publish()
+    owner = createNsOwner({ ...deps, store, jobs })
+    sent.length = 0
+    await owner.tick()
+    expect(sent.filter(s => s.msg.t === 'dead')).toEqual([])
+  })
+
+  test('a refused take id is no take when it comes again', async () => {
+    share()
+    await grantIt([B])
+    writeNsShareSettings({ v: 1, deny_accounts: [ACCT], shared_accounts: [], personal: false })
+    await take(B, 'take-00001')
+    expect(codes()).toEqual(['policy'])
+    share()
+    await take(B, 'take-00001')
+    expect(last('take_ok')).toBeUndefined()
+  })
+
+  test('with sharing off no new take is issued', async () => {
+    share()
+    await grantIt([B])
+    owner = createNsOwner({ ...deps, open: () => false })
+    await take(B, 'take-00001')
+    expect(codes()).toEqual(['policy'])
   })
 })
