@@ -35,6 +35,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.noSession':
       'Refused: herdr has not given the session id of “{name}” yet, so its conversation cannot be found. Try again in a moment',
     'switch.err.moving': 'Refused: “{name}” is being moved already',
+    'switch.err.leaving':
+      'Refused: “{name}” is on its way to another device. If that move was cut off, try again in an hour',
     'switch.moving':
       '“{name}” is being moved to the other agent: nothing is typed into its pane until the move ends. Try again in a minute',
     'switch.err.unfinished':
@@ -229,6 +231,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Отказ: id профиля {profile} не простое слово (буквы, цифры, . _ -), панели его не передать',
     'switch.err.noSession': 'Отказ: herdr ещё не дал id сессии «{name}», её разговор не найти. Попробуй чуть позже',
     'switch.err.moving': 'Отказ: «{name}» уже переносится',
+    'switch.err.leaving':
+      'Отказ: «{name}» переносится на другое устройство. Если тот перенос оборвался, попробуй снова через час',
     'switch.moving':
       '«{name}» сейчас переносится в другой агент: пока перенос не закончится, в его панель ничего не вводится. Попробуй через минуту',
     'switch.err.unfinished':

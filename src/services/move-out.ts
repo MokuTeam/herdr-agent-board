@@ -39,6 +39,8 @@ export interface MoveOut {
    * it. `dryRun`: only checked and listed, nothing put to sleep or kept (the list shown before a move).
    */
   pack(key: string, from: string, dryRun?: boolean): Promise<PackResult>
+  /** Whether a move of the card `key` is on its way: from before its session is put to sleep until it is finished or called off. */
+  holds(key: string): boolean
   /** The file `n` of the pack of `session` on this computer, while its move is on its way; null when none. */
   file(session: string, n: number): string | null
   /** The move called off: the session woken again when it was awake before. */
@@ -91,6 +93,8 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   const git = o.git ?? { checkout: checkoutFacts, info: gitInfo, identity: checkoutIdentity }
   const changes = git.changes ?? checkoutChangeList
   const packs = new Map<string, Packed>()
+  /** The cards being packed, by key: a move of theirs is on its way already, with no pack to show yet. */
+  const packing = new Set<string>()
   const drop = (): void => {
     const now = Date.now()
     for (const [s, p] of packs) if (now - p.at > PACK_KEPT_MS) packs.delete(s)
@@ -141,7 +145,9 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
     return out
   }
 
-  return {
+  const busy = { ok: false, why: 'a move of it is on its way already', kind: 'busy' } as const
+
+  const out: Omit<MoveOut, 'holds'> = {
     async pack(key, from, dryRun = false) {
       drop()
       const items = o.items()
@@ -150,7 +156,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       if (item.agent !== 'claude' || !item.session || !SESSION_ID.test(item.session)) return no({ kind: 'not-claude' })
       const session = item.session
       // One move of a session at a time: a second would take the first's pack, and its call-off.
-      if (packs.has(session)) return { ok: false, why: 'a move of it is on its way already', kind: 'busy' }
+      if (packs.has(session)) return busy
       // Nor while a move to the other agent holds it (#1169): that one reads and writes the same files.
       const held = await movingRefusal(item)
       if (held) return { ok: false, why: held, kind: 'busy' }
@@ -185,6 +191,12 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       }
       const wakeBack = async (): Promise<void> => {
         if (wasAwake) await wake(deps, { ...item, pane: null, sleeping: true }).catch(() => {})
+      }
+      // A move to the other agent begun since the first look (while the session went to sleep, say).
+      const heldNow = dryRun ? null : await movingRefusal(item)
+      if (heldNow) {
+        await wakeBack()
+        return { ok: false, why: heldNow, kind: 'busy' }
       }
       // Its last turn may have written in the folder: what travels is checked again once it is asleep.
       const again = wasAwake ? await folderOf(cwd) : first
@@ -335,6 +347,27 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       }
       deps.wake.forget()
       return { ok: true, notes }
+    },
+  }
+  return {
+    ...out,
+    /**
+     * Marked before it looks for a move to the other agent: board switch writes its record first and
+     * then asks for the mark (services/session-switch.ts), so of two begun at once one sees the other.
+     */
+    async pack(key, from, dryRun = false) {
+      if (packing.has(key)) return busy
+      if (dryRun) return out.pack(key, from, true)
+      packing.add(key)
+      try {
+        return await out.pack(key, from)
+      } finally {
+        packing.delete(key)
+      }
+    },
+    holds(key) {
+      drop()
+      return packing.has(key) || [...packs.values()].some(p => p.item.key === key)
     },
   }
 }

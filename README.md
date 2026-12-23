@@ -1429,7 +1429,10 @@ the session's thread question or decision. Every other write of the board into t
 tell, the terminal board, a worker's reminder) meets one guard in the herdr adapter, which leaves
 the pane alone until the move ends (`src/adapters/pane-guard.ts`). A move of the card to another
 Claude profile (`board move`, the card's and lane's menus) or to another device is refused with the
-same line before anything is copied or put to sleep.
+same line before anything is copied or put to sleep, and one that a switch overtook while it put the
+session to sleep stops before the copy (a move to another device wakes the session again). The other
+way round, a session on its way to another device is not switched until that move ended or was
+called off (one whose master went away halfway lets go after an hour).
 
 A session asleep moves too, without being woken: the move finds it where wake would wake it, from
 wake's own records, and has wake hold it meanwhile (by its pane, or by its session id where wake

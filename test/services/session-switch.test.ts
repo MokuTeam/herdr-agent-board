@@ -296,6 +296,7 @@ function world(from: 'claude' | 'agy', session: string): World {
     profiles: () => [{ id: 'default', title: 'Default', dir: claudeDir, color: '', hidden: false }],
     ready: async () => ({ ok: true }),
     schedule: () => listEntries(),
+    leaving: async () => false,
     program: () => true,
     boardOnPath: () => true,
     agyVersion: () => '1.5.24',
@@ -2327,6 +2328,43 @@ describe('a sleeper moved without waking it (#1129)', () => {
     })
     expect(woke.wakeCalls).toEqual([`hold w1:p1 ${SID}`, `release w1:p1 ${SID}`])
     nothing(woke)
+  })
+
+  test('on its way to another device (#1169): asked once the record is there, refused with nothing changed; gone there since the board was read, and a web board that does not answer, too', async () => {
+    const item = sleeper('claude', SID, 'w1:p1')
+    const ways: [string, string, (w: World) => boolean | null][] = [
+      ['on its way', 'switch.err.leaving', () => true],
+      ['no answer', 'switch.err.webDown', () => null],
+      [
+        'just finished',
+        'switch.err.leaving',
+        () => {
+          writeCard(SID, { moved: { to: 'server-1', cwd: PROJECT, at: Date.now() } })
+          return false
+        },
+      ],
+    ]
+    for (const [what, error, answer] of ways) {
+      const w = world('claude', SID)
+      claudeSource(w)
+      sleepsIn(w, 'claude', SID)
+      const recorded: (string | undefined)[] = []
+      w.ports.leaving = async key => {
+        recorded.push(readMoveRecord(key)?.phase)
+        return answer(w)
+      }
+      const out = await switchSession(w.ports, { item, to: { agent: 'agy' }, trust: false, caller: {} })
+      expect([what, out]).toEqual([what, { ok: false, error: t(error, { name: NAME }) }])
+      expect(recorded).toEqual(['checked'])
+      expect([w.wakeCalls, typedIn(w, 'w1:p1'), listMoveRecords(), w.pane.label]).toEqual([[], [], [], DOZE])
+    }
+    // A session that runs here again after a move there and back by hand: its old mark holds nothing.
+    const w = world('claude', SID)
+    claudeSource(w)
+    writeCard(SID, { moved: { to: 'server-1', cwd: PROJECT, at: 1 } })
+    expect((await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })).ok).toBe(
+      true,
+    )
   })
 
   test('its own pane runs something else now: refused once held, wake let go of, nothing typed', async () => {

@@ -176,6 +176,8 @@ export interface SwitchPorts extends SwitchBase {
   /** readyToSleep (services/actions.ts): the session idle in its pane, nothing in its input box. Not asked of a sleeper. */
   ready(item: SwitchItem): Promise<{ ok: true } | { ok: false; why: string }>
   schedule(): readonly ScheduleEntry[]
+  /** Whether the web board is moving the card to another device now (services/move-out.ts holds); null when it does not answer. */
+  leaving(key: string): Promise<boolean | null>
   /** The program that starts the target is on PATH. */
   program(agent: SwitchAgent): boolean
   boardOnPath(): boolean
@@ -521,6 +523,14 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
   const left: Record<string, number> = {}
   let held = false
   try {
+    // A move of the card to another device: asked once the record is there, which that move looks for
+    // after its own mark, so of two begun at once one sees the other (#1169). One that ended since the
+    // board was read left its mark on the card, and the session asleep here is no longer the card's.
+    const leaving = await p.leaving(it.key)
+    if (leaving !== false || (asleep && p.readCard(it.key)?.moved)) {
+      dropMoveRecord(it.key)
+      return no(leaving === null ? 'switch.err.webDown' : 'switch.err.leaving')
+    }
     // Read the source while it still runs, idle: what refuses a move refuses it before it is touched.
     const first = readSource(src, after, p)
     if ('refuse' in first) {

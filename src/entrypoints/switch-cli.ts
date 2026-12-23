@@ -251,6 +251,11 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
       return r.ok ? { ok: true } : { ok: false, why: r.why }
     },
     schedule: () => listEntries(),
+    // The same question as before the move: a move whose process runs, this one, it leaves alone.
+    leaving: async key => {
+      const r = await post(port, '/api/switch/recover', { key }, 120_000)
+      return r && r.leaving === true
+    },
     program: agent =>
       agent === CLAUDE_AGENT
         ? (() => {

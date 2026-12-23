@@ -19,6 +19,8 @@ export interface SwitchApp {
   commit(from: string, to: string): CommitAnswer
   /** Moves cut short finished or undone; `key`: that card's alone. */
   recover(key?: string): Promise<{ lines: string[] }>
+  /** Whether the card is on its way to another device (services/move-out.ts holds): board switch waits for its end. */
+  leaving?(key: string): boolean
   /** The card's move kept as it is given up (board switch --give-up). */
   giveUp(key: string): Promise<{ ok: boolean; lines: string[] }>
   /** `board switch` with these words, as a child of this process; `fromMaster`: asked through the master's door. */
@@ -150,7 +152,7 @@ export function switchRoutes(app: SwitchApp): Route[] {
         }
         const r = await app.recover(key || undefined)
         if (r.lines.length) app.changed()
-        return json(200, { ok: true, lines: r.lines })
+        return json(200, { ok: true, lines: r.lines, ...(app.leaving?.(key) && { leaving: true }) })
       },
     },
     {
