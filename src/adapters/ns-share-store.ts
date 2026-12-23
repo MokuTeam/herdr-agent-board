@@ -59,6 +59,8 @@ export interface NsBorrow {
   gens?: Record<string, number>
   /** The takes whose session was not given to MokuTab yet: after a restart they never will be. */
   waiting?: string[]
+  /** Why it is being erased, kept until it is shown gone: a restart asks MokuTab again. */
+  erase?: NsReturnMsg['reason']
   machine: string
   profile: string
   /** B's clock: the end of the lease as told. */
@@ -488,6 +490,16 @@ export function nsDropBorrowTake(account: string, user: string, takeId: string, 
     const last = takeIds.at(-1)
     const next: NsBorrow = last ? { ...b, takeIds, gen: b.gens?.[last] ?? b.gen } : { ...b, clearedAt: now }
     return { state: { ...s, borrows: { ...s.borrows, [key]: next } }, out: undefined }
+  })
+}
+
+/** The borrow is to be erased for `reason`: written before MokuTab is asked. The first reason stays. */
+export function nsWantErase(account: string, user: string, reason: NsReturnMsg['reason']): void {
+  change(s => {
+    const key = leaseKey(account, user)
+    const b = own(s.borrows, key)
+    if (!b || b.clearedAt !== null || b.erase) return { out: undefined }
+    return { state: { ...s, borrows: { ...s.borrows, [key]: { ...b, erase: reason } } }, out: undefined }
   })
 }
 

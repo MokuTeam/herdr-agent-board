@@ -8,7 +8,7 @@ import { NS_RETURN_KEEP_MS, nsBorrowBans, nsPrune, readNsState } from '../../src
 import { nsShareFile, nsTransfersFile } from '../../src/adapters/paths.ts'
 import { nsCode, nsOpenEntry } from '../../src/core/ns-entry.ts'
 import { createNsStore, type NsStore, nsFingerprint, nsPublishOf } from '../../src/core/ns-sessions.ts'
-import type { NsMsg } from '../../src/core/ns-share.ts'
+import { type NsLease, type NsMsg, nsReleased } from '../../src/core/ns-share.ts'
 import { b64u } from '../../src/core/team.ts'
 import { type BoxKeyPair, generateBoxKey } from '../../src/core/team-box.ts'
 import { createNsJobs, type NsJobs } from '../../src/services/ns-jobs.ts'
@@ -152,14 +152,21 @@ beforeEach(async () => {
   await settle()
 })
 
+/** The key of the popup made last, whose code the page shows. */
+let shown = ''
+
 /** A popup's one-time key, as the extension makes it. */
 async function popupKey(): Promise<{ pub: string; raw: Uint8Array; priv: CryptoKey }> {
   const k = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, [
     'deriveBits',
   ])) as CryptoKeyPair
   const raw = new Uint8Array(await crypto.subtle.exportKey('raw', k.publicKey))
-  return { pub: b64u(raw), raw, priv: k.privateKey }
+  shown = b64u(raw)
+  return { pub: shown, raw, priv: k.privateKey }
 }
+
+/** The person's confirm, of the code the page shows now. */
+const confirm = (takeId: string): boolean => taker.confirm(takeId, shown)
 
 /** Grant, take and the answer from A, up to a take that waits for the popup. */
 async function started(): Promise<string> {
@@ -180,7 +187,7 @@ describe('a take to an import', () => {
     expect(await taker.postKey(BENS, takeId, k.pub)).toBe('ok')
     expect(await taker.code(takeId)).toBe(await nsCode(takeId, k.raw))
     expect(taker.pending(BENS)[0]?.ready).toBe(false)
-    expect(taker.confirm(takeId)).toBe(true)
+    expect(confirm(takeId)).toBe(true)
     expect(taker.pending(BENS)[0]?.ready).toBe(true)
     const e = await taker.entry(BENS, takeId)
     expect(e.ok).toBe(true)
@@ -240,7 +247,7 @@ describe('the publish ban, erase and return', () => {
     const takeId = await started()
     const k = await popupKey()
     await taker.postKey(BENS, takeId, k.pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     await taker.entry(BENS, takeId)
     erased = { erased: 'yes', take_ids: [takeId] }
     return takeId
@@ -294,7 +301,7 @@ describe('review of #1381', () => {
   async function given(): Promise<string> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     return takeId
   }
@@ -312,7 +319,7 @@ describe('a retake that did not import (review of #1381)', () => {
   test('it leaves the borrow, and a yes for the take before it lifts the ban', async () => {
     const first = await started()
     await taker.postKey(BENS, first, (await popupKey()).pub)
-    taker.confirm(first)
+    confirm(first)
     await taker.entry(BENS, first)
     const again = await started()
     expect(again).not.toBe(first)
@@ -352,7 +359,7 @@ describe('erase jobs (review of #1381)', () => {
   async function imported(): Promise<void> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     await taker.entry(BENS, takeId)
   }
 
@@ -394,7 +401,7 @@ describe('a second owner of the same session (review of the stack)', () => {
   async function given(): Promise<string> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     return takeId
   }
@@ -412,7 +419,7 @@ describe('Return while a retake waits (review of the stack)', () => {
   async function given(): Promise<string> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     return takeId
   }
@@ -436,7 +443,7 @@ describe('a return and a restart (review of the stack)', () => {
   async function given(): Promise<string> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     return takeId
   }
@@ -457,7 +464,7 @@ describe('an owner away for days (final review)', () => {
   async function given(): Promise<string> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     return takeId
   }
@@ -483,7 +490,7 @@ describe('an id left in the erased marker (final review)', () => {
   async function given(): Promise<string> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     return takeId
   }
@@ -502,7 +509,7 @@ describe('a yes that does not name every take (review of the pair, point 1)', ()
   async function given(): Promise<string> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     return takeId
   }
@@ -530,7 +537,7 @@ describe('a yes after a retake was dropped, or with another gen (final pass)', (
   async function given(): Promise<string> {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     return takeId
   }
@@ -562,7 +569,7 @@ describe("a restart of B's board while a take waits (final pass)", () => {
   test('a take given stays borrowed', async () => {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     expect((await taker.entry(BENS, takeId)).ok).toBe(true)
     toOwner.length = 0
     restart().tick()
@@ -576,7 +583,7 @@ describe('the two minutes run out while the entry is sealed (final pass)', () =>
   test('nothing is given, and the take ends not_written', async () => {
     const takeId = await started()
     await taker.postKey(BENS, takeId, (await popupKey()).pub)
-    taker.confirm(takeId)
+    confirm(takeId)
     const asked = taker.entry(BENS, takeId)
     now += NS_HOLD_MS
     for (const t of timers.filter(x => !x.done && x.at <= now)) {
@@ -590,5 +597,67 @@ describe('the two minutes run out while the entry is sealed (final pass)', () =>
     await bridges()
     expect(Object.values(readNsState().borrows).filter(b => b.clearedAt === null)).toEqual([])
     expect(toOwner.filter(m => m.t === 'return').at(-1)).toMatchObject({ take_id: takeId, erased: 'not_written' })
+  })
+})
+
+describe('review of the stack', () => {
+  const OTHER = { machine: 'ben-pc', profile: 'second' }
+
+  async function given(): Promise<string> {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    confirm(takeId)
+    await taker.entry(BENS, takeId)
+    await settle()
+    erased = { erased: 'yes', take_ids: [takeId] }
+    return takeId
+  }
+  const lease = () => Object.values(readNsState().leases)[0]
+  const borrow = () => Object.values(readNsState().borrows)[0]
+
+  test('a session borrowed in one profile is not taken into another', async () => {
+    await given()
+    expect(await taker.take(G, OTHER)).toEqual({ ok: false, why: 'borrowed' })
+  })
+
+  test('Return pressed while a retake waits for its take_ok still frees the account', async () => {
+    await given()
+    expect((await taker.take(G, BENS)).ok).toBe(true)
+    taker.giveBack(G)
+    await bridges()
+    await bridges()
+    expect(borrow()?.clearedAt).not.toBeNull()
+    expect(lease() && nsReleased(lease() as NsLease)).toBe(true)
+  })
+
+  test('a Return with Chrome closed is asked again after a restart, and nothing is made up meanwhile', async () => {
+    await given()
+    taker.giveBack(G)
+    await settle()
+    const said = toOwner.length
+    jobs.stop()
+    await settle()
+    expect(toOwner.length).toBe(said)
+    restart().tick()
+    await settle()
+    expect(jobs.pending(BENS, ['erase'])).toHaveLength(1)
+  })
+
+  test('a restart while B waits for take_ok says not_written and ends the wait', async () => {
+    const t = await taker.take(G, BENS)
+    restart().tick()
+    await settle()
+    expect(toOwner.at(-1)).toMatchObject({
+      t: 'return',
+      take_id: (t as { take_id: string }).take_id,
+      erased: 'not_written',
+    })
+    expect(readNsState().offers[G]?.awaiting).toBeNull()
+  })
+
+  test('a confirm of another key than the one there confirms nothing', async () => {
+    const takeId = await started()
+    await taker.postKey(BENS, takeId, (await popupKey()).pub)
+    expect(taker.confirm(takeId, (await popupKey()).pub)).toBe(false)
   })
 })
