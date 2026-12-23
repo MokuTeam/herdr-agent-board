@@ -1,5 +1,9 @@
+import { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
-import { openStore } from '../../assistant-bridge/src/store.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openStore, type StoredMessage } from '../../assistant-bridge/src/store.ts'
 
 // Rows made in the same millisecond (held messages released in one loop, a new topic's notice and its
 // delivery) come out in the order they were made, not by their random ids (#406). The ids below sort
@@ -47,5 +51,73 @@ describe('rows of the same millisecond keep the order they were made in', () => 
     for (const id of IDS) store.addOut({ id, to: 'peer', env: '{}', state: 'queued', at: AT })
     expect(store.unsettled().map(o => o.id)).toEqual(IDS)
     store.close()
+  })
+})
+
+const message = (id: string, over: Partial<StoredMessage> = {}): StoredMessage => ({
+  id,
+  thread: 'peer/t1',
+  dir: 'in',
+  peer: 'peer',
+  name: 'anna',
+  via: null,
+  agent: null,
+  text: id,
+  replyTo: null,
+  ts: new Date(AT).toISOString(),
+  at: AT,
+  state: 'batched',
+  location: 'host:inbox',
+  ...over,
+})
+const thread = {
+  key: 'peer/t1',
+  scope: 'peer',
+  id: 't1',
+  title: 'Flights',
+  members: null,
+  by: 'peer',
+  createdAt: AT,
+  location: null,
+}
+
+describe('moving a thread (phase 2, #387)', () => {
+  test('takes along every incoming message that can still be read, a held one too, and no other thread', () => {
+    const store = openStore(':memory:')
+    store.addThread(thread)
+    for (const state of ['held', 'batched', 'delivered', 'read'] as const) store.addMessage(message(state, { state }))
+    store.addMessage(message('out', { dir: 'out', state: 'sent', location: 'host:chat' }))
+    store.addMessage(message('other', { thread: 'peer/t2' }))
+    store.bind('peer/t1', 'host:travel')
+    expect(store.thread('peer/t1')?.location).toBe('host:travel')
+    const at = (id: string) => store.message(id)?.location
+    expect(['held', 'batched', 'delivered', 'read'].map(at)).toEqual(Array(4).fill('host:travel'))
+    expect([at('out'), at('other')]).toEqual(['host:chat', 'host:inbox'])
+    store.bind('peer/t1', 'host:inbox')
+    expect(store.thread('peer/t1')?.location).toBeNull()
+    store.close()
+  })
+
+  test('a store made before phase 2 opens with its threads and messages as they were', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-store-'))
+    const path = join(dir, 'bridge.db')
+    try {
+      const before = openStore(path)
+      before.addThread({ ...thread, location: 'group:research' })
+      before.addMessage(message('m1'))
+      before.close()
+      const raw = new Database(path)
+      raw.exec('DROP TABLE directories')
+      raw.close()
+      const store = openStore(path)
+      expect(store.thread('peer/t1')?.location).toBe('group:research')
+      expect(store.message('m1')?.text).toBe('m1')
+      expect(store.directory('peer')).toBeNull()
+      store.setDirectory({ peer: 'peer', mark: 'x', id: 'd1', state: 'sent', at: AT, misses: 0 })
+      expect(store.directoryById('d1')?.peer).toBe('peer')
+      store.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

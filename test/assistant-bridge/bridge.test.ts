@@ -15,8 +15,8 @@ import {
   takeLines,
 } from '../../assistant-bridge/src/protocol.ts'
 import { openStore, type Store } from '../../assistant-bridge/src/store.ts'
-import type { KeyPair, Message } from '../../src/core/team.ts'
-import { type Client, fakeClock, type Harness, keys, msgOf, question, startHarness } from '../hub/harness.ts'
+import type { Envelope, KeyPair, Message } from '../../src/core/team.ts'
+import { ackOf, type Client, fakeClock, type Harness, keys, msgOf, question, startHarness } from '../hub/harness.ts'
 
 const INBOX_ID = 'telegram:100:7'
 const TRAVEL_ID = 'telegram:100:9'
@@ -78,7 +78,7 @@ class FakeModule {
   }
   async call(
     from: string,
-    op: 'send' | 'inbox',
+    op: 'send' | 'inbox' | 'bind' | 'threads',
     args: Record<string, unknown>,
   ): Promise<{ ok: boolean; text: string }> {
     const req = crypto.randomUUID()
@@ -100,6 +100,7 @@ interface World {
   annaKey: KeyPair
   benKey: KeyPair
   bridgeKey: KeyPair
+  cfg: BridgeConfig
   bridge: Bridge
   store: Store
   clock: ReturnType<typeof fakeClock>
@@ -168,7 +169,7 @@ async function setup(over: Record<string, unknown> = {}): Promise<World> {
   await until(() => bridge.status().link === 'online' && store.pins().length > 0)
   const mod = new FakeModule(socketPath)
   await mod.hello()
-  world = { h, anna, ben, annaKey, benKey, bridgeKey, bridge, store, clock, mod, socketPath, logs, statuses }
+  world = { h, anna, ben, annaKey, benKey, bridgeKey, cfg, bridge, store, clock, mod, socketPath, logs, statuses }
   return world
 }
 
@@ -184,6 +185,28 @@ async function say(w: World, who: 'anna' | 'ben', text: string, body: Partial<Me
   ;(who === 'anna' ? w.anna : w.ben).send({ t: 'send', env })
   return msgId
 }
+
+/** A board's next message from the bridge; the directory the bridge sends every board is not one. */
+async function posted(c: Client): Promise<Message> {
+  for (;;) {
+    const m = msgOf((await c.take('deliver')).env)
+    if (!m.body.agents) return m
+  }
+}
+/** What a board has got from the bridge and nobody took yet, directories left out. */
+const posts = (c: Client): Message[] =>
+  c.frames.flatMap(f => (f.t === 'deliver' ? [msgOf(f.env)] : [])).filter(m => !m.body.agents)
+/** A board's next directory from the bridge, with its envelope for the ack. */
+async function directory(c: Client): Promise<{ env: Envelope; codes: string[]; text: string }> {
+  for (;;) {
+    const { env } = await c.take('deliver')
+    const m = msgOf(env)
+    if (m.body.agents) return { env, codes: m.body.agents.map(a => a.code), text: m.body.text }
+  }
+}
+/** The directories a board has got and nobody took yet. */
+const directories = (c: Client): Message[] =>
+  c.frames.flatMap(f => (f.t === 'deliver' ? [msgOf(f.env)] : [])).filter(m => m.body.agents)
 
 describe('an inbox topic that is not there yet', () => {
   test('what is for the inbox waits until the module lists the topic, then goes there', async () => {
@@ -313,7 +336,7 @@ describe('from the board to the assistant', () => {
     expect(await w.mod.none('deliver')).toEqual([])
     expect(await w.mod.none('notice')).toEqual([])
     await new Promise(r => setTimeout(r, 100))
-    expect(w.ben.frames.filter(f => f.t === 'deliver')).toEqual([])
+    expect(posts(w.ben)).toEqual([])
   })
 
   test('an allowed name pinned to another key in the config does not let that name in', async () => {
@@ -403,7 +426,7 @@ describe('from the assistant back to the board', () => {
       text: 'Three options, details inside.',
     })
     expect(r.ok).toBe(true)
-    const got = msgOf((await w.anna.take('deliver')).env)
+    const got = await posted(w.anna)
     expect(got.body.text).toBe('Three options, details inside.')
     expect(got.body.via).toBe('agent')
     expect(got.body.agent).toBe('travel')
@@ -424,7 +447,7 @@ describe('from the assistant back to the board', () => {
     await w.mod.take('deliver')
     const r = await w.mod.call(`host:${INBOX_ID}`, 'send', { text: 'answer' })
     expect(r).toEqual({ ok: true, text: 'ok · sent to anna in thread aaaaaaaa' })
-    const got = msgOf((await w.anna.take('deliver')).env)
+    const got = await posted(w.anna)
     expect(got.body.thread?.id).toBe(TOPIC)
     expect(got.body.agent).toBe('host')
   })
@@ -442,7 +465,7 @@ describe('from the assistant back to the board', () => {
     expect((await w.mod.call(from, 'send', { text: 'to whom?' })).ok).toBe(false)
     expect((await w.mod.call(from, 'send', { to: 'anna', title: '', text: 'x' })).ok).toBe(false)
     await new Promise(r => setTimeout(r, 100))
-    expect(w.anna.frames.filter(f => f.t === 'deliver')).toEqual([])
+    expect(posts(w.anna)).toEqual([])
   })
 
   test('the same text twice in a thread within minutes is refused', async () => {
@@ -486,7 +509,7 @@ describe('another agent group (phase 3, design 6.2)', () => {
     // The group answers it without naming the thread, under its alias; the next word comes back to it.
     const r = await w.mod.call(GROUP, 'send', { text: 'looking now' })
     expect(r).toEqual({ ok: true, text: 'ok · sent to anna in thread aaaaaaaa' })
-    const got = msgOf((await w.anna.take('deliver')).env)
+    const got = await posted(w.anna)
     expect(got.body.agent).toBe('dead-internet')
     expect(got.body.thread?.id).toBe(TOPIC)
     await say(w, 'anna', 'thanks, and the changelog?', { thread: { id: TOPIC, title: '[dead-internet] Release' } })
@@ -532,8 +555,8 @@ describe('another agent group (phase 3, design 6.2)', () => {
       'not sent: a group opens new hub topics only with anna',
     )
     await new Promise(r => setTimeout(r, 100))
-    expect(w.anna.frames.filter(f => f.t === 'deliver')).toEqual([])
-    expect(w.ben.frames.filter(f => f.t === 'deliver')).toEqual([])
+    expect(posts(w.anna)).toEqual([])
+    expect(posts(w.ben)).toEqual([])
     // The host assistant still reaches everything.
     expect((await w.mod.call(`host:${INBOX_ID}`, 'send', { thread: 'aaaaaaaa', text: 'on it' })).ok).toBe(true)
   })
@@ -542,7 +565,7 @@ describe('another agent group (phase 3, design 6.2)', () => {
     const w = await setup(groupPublish())
     const r = await w.mod.call(GROUP_TOPIC, 'send', { to: 'anna', title: 'Weekly', text: 'Notes from the chat' })
     expect(r.ok).toBe(true)
-    const got = msgOf((await w.anna.take('deliver')).env)
+    const got = await posted(w.anna)
     expect(got.body.agent).toBe('dead-internet')
     expect(got.body.thread?.title).toBe('Weekly')
     const topic = got.body.thread?.id ?? ''
@@ -569,5 +592,273 @@ describe('another agent group (phase 3, design 6.2)', () => {
     expect(r.ok).toBe(true)
     expect(r.text).toContain('two')
     expect(r.text).not.toContain('for the host')
+  })
+})
+
+describe('threads move between topics (phase 2, design 4.8)', () => {
+  const OTHER = 'bbbbbbbb-1111-4111-8111-111111111111'
+  const GROUP = 'group:ag-1'
+  const both = {
+    allow: [
+      { name: 'anna', role: 'owner' },
+      { name: 'ben', role: 'member' },
+    ],
+  }
+  const places = {
+    publish: [
+      { alias: 'travel', at: 'host:travel', about: 'trips' },
+      { alias: 'chat', at: GROUP, about: 'the work chat', members: true },
+    ],
+  }
+
+  test('the worked example: a titled topic lands in travel, is answered there, and one in the inbox moves there', async () => {
+    const w = await setup()
+    const title = '[travel] Hotel options for May'
+    const msgId = await say(w, 'anna', 'Three options with prices, by Friday?', {
+      via: 'agent',
+      agent: 'planner',
+      thread: { id: TOPIC, title },
+    })
+    const d = await w.mod.take('deliver')
+    expect(d.at).toBe(`host:${TRAVEL_ID}`)
+    expect(d.trigger).toBe(1)
+    expect(d.text).toBe(
+      `[hub · anna (owner) · agent planner · thread aaaaaaaa "${title}" · msg ${msgId.slice(0, 8)}]\nThree options with prices, by Friday?`,
+    )
+    const sent = await w.mod.call(`host:${TRAVEL_ID}`, 'send', { text: 'Three, attached below.' })
+    expect(sent).toEqual({ ok: true, text: 'ok · sent to anna in thread aaaaaaaa' })
+    const back = await posted(w.anna)
+    expect(back.body.agent).toBe('travel')
+    expect(back.body.thread?.id).toBe(TOPIC)
+
+    // A topic with no alias lands in the inbox topic; the assistant moves it.
+    await say(w, 'anna', 'which airport?', { thread: { id: OTHER, title: 'Flights' } })
+    expect((await w.mod.take('deliver')).at).toBe(`host:${INBOX_ID}`)
+    const moved = await w.mod.call(`host:${INBOX_ID}`, 'bind', { thread: 'bbbbbbbb', to: 'travel' })
+    expect(moved).toEqual({ ok: true, text: 'ok · hub thread bbbbbbbb is now in travel' })
+    const row = await w.mod.take('deliver')
+    expect(row.at).toBe(`host:${TRAVEL_ID}`)
+    expect(row.trigger).toBe(0)
+    expect(row.text).toBe(
+      '[hub] hub thread bbbbbbbb "Flights" with anna is now here; read it with hub_inbox thread=bbbbbbbb',
+    )
+    expect(await w.mod.none('deliver')).toEqual([])
+    // What was said before the move can still be read there, and what comes later goes straight there.
+    const read = await w.mod.call(`host:${TRAVEL_ID}`, 'inbox', { thread: 'bbbbbbbb' })
+    expect(read.text).toContain('which airport?')
+    await say(w, 'anna', 'the small one', { thread: { id: OTHER, title: 'Flights' } })
+    const later = await w.mod.take('deliver')
+    expect(later.at).toBe(`host:${TRAVEL_ID}`)
+    expect(later.text).toEndWith('the small one')
+  })
+
+  test('hub_bind now:true wakes the new topic; back to the inbox works; the same place again is no row', async () => {
+    const w = await setup()
+    await say(w, 'anna', 'first', { thread: { id: TOPIC, title: 'Flights' } })
+    await w.mod.take('deliver')
+    await w.mod.call(`host:${INBOX_ID}`, 'bind', { thread: 'aaaaaaaa', to: 'travel', now: true })
+    const row = await w.mod.take('deliver')
+    expect([row.at, row.trigger]).toEqual([`host:${TRAVEL_ID}`, 1])
+    expect((await w.mod.call(`host:${TRAVEL_ID}`, 'bind', { thread: 'aaaaaaaa', to: 'travel' })).text).toBe(
+      'ok · hub thread aaaaaaaa is already in travel',
+    )
+    expect(await w.mod.none('deliver')).toEqual([])
+    const home = await w.mod.call(`host:${TRAVEL_ID}`, 'bind', { thread: 'aaaaaaaa', to: 'inbox' })
+    expect(home).toEqual({ ok: true, text: 'ok · hub thread aaaaaaaa is now in the inbox' })
+    expect((await w.mod.take('deliver')).at).toBe(`host:${INBOX_ID}`)
+    await say(w, 'anna', 'second', { thread: { id: TOPIC, title: 'Flights' } })
+    expect((await w.mod.take('deliver')).at).toBe(`host:${INBOX_ID}`)
+  })
+
+  test('neither a title nor an address moves a thread that is bound, not even back in the inbox', async () => {
+    const w = await setup(places)
+    const travel = { thread: { id: TOPIC, title: '[travel] Hotels' } }
+    await say(w, 'anna', 'one', travel)
+    expect((await w.mod.take('deliver')).at).toBe(`host:${TRAVEL_ID}`)
+    for (const body of [
+      { thread: { id: TOPIC, title: '[chat] Hotels' } },
+      { ...travel, at: 'chat' },
+      { thread: { id: TOPIC, title: '[inbox] Hotels' } },
+    ]) {
+      await say(w, 'anna', 'again', body)
+      expect((await w.mod.take('deliver')).at).toBe(`host:${TRAVEL_ID}`)
+    }
+    // The assistant put it in the inbox: the title it still has does not take it back.
+    await w.mod.call(`host:${TRAVEL_ID}`, 'bind', { thread: 'aaaaaaaa', to: 'inbox' })
+    await w.mod.take('deliver')
+    await say(w, 'anna', 'once more', { ...travel, at: 'travel' })
+    expect((await w.mod.take('deliver')).at).toBe(`host:${INBOX_ID}`)
+  })
+
+  test('a new topic addressed to an agent of the directory (#832) goes to its place; the address wins over the title', async () => {
+    const w = await setup(places)
+    await say(w, 'anna', 'hi', { at: 'travel', thread: { id: TOPIC, title: '[chat] Hotels' } })
+    expect((await w.mod.take('deliver')).at).toBe(`host:${TRAVEL_ID}`)
+    // In the pair's general the address is for that one message.
+    await say(w, 'anna', 'a quick one', { at: 'travel' })
+    expect((await w.mod.take('deliver')).at).toBe(`host:${TRAVEL_ID}`)
+    await say(w, 'anna', 'and in general')
+    expect((await w.mod.take('deliver')).at).toBe(`host:${INBOX_ID}`)
+  })
+
+  test("a peer's words pick no place outside the aliases published to it", async () => {
+    const w = await setup({ ...both, ...places })
+    const tries: Partial<Message['body']>[] = [
+      { at: 'hub', thread: { id: crypto.randomUUID(), title: 'x' } },
+      { thread: { id: crypto.randomUUID(), title: `[${TRAVEL_ID}] x` } },
+      { thread: { id: crypto.randomUUID(), title: '[group:ag-2] x' } },
+      { thread: { id: crypto.randomUUID(), title: 'x [travel]' } },
+    ]
+    for (const body of tries) {
+      await say(w, 'anna', 'try', body)
+      expect((await w.mod.take('deliver')).at).toBe(`host:${INBOX_ID}`)
+    }
+    // `travel` is published to the owner only.
+    for (const body of [
+      { at: 'travel', thread: { id: crypto.randomUUID(), title: 'y' } },
+      { thread: { id: crypto.randomUUID(), title: '[travel] y' } },
+      { at: 'travel' },
+    ]) {
+      await say(w, 'ben', 'try', body)
+      expect((await w.mod.take('deliver')).at).toBe(`host:${INBOX_ID}`)
+    }
+  })
+
+  test('hub_threads lists what is bound to the calling topic, the last active first', async () => {
+    const w = await setup(places)
+    const here = `host:${TRAVEL_ID}`
+    expect(await w.mod.call(here, 'threads', {})).toEqual({ ok: true, text: 'no hub thread is bound here' })
+    await say(w, 'anna', 'one', { thread: { id: TOPIC, title: '[travel] Hotels' } })
+    await w.mod.take('deliver')
+    w.clock.tick(60_000)
+    await say(w, 'anna', 'two', { thread: { id: OTHER, title: '[travel] Flights' } })
+    await w.mod.take('deliver')
+    await say(w, 'anna', 'elsewhere', { thread: { id: crypto.randomUUID(), title: '[chat] Release' } })
+    await w.mod.take('deliver')
+    expect((await w.mod.call(here, 'threads', {})).text.split('\n')).toEqual([
+      'bbbbbbbb "[travel] Flights" with anna · last 2026-11-12 10:01 UTC',
+      'aaaaaaaa "[travel] Hotels" with anna · last 2026-11-12 10:00 UTC',
+    ])
+    const group = (await w.mod.call(`${GROUP}/telegram:5:1`, 'threads', {})).text
+    expect(group).toContain('"[chat] Release"')
+    expect(group).not.toContain('Hotels')
+  })
+
+  test('hub_bind refuses a thread and a place it does not know, and a group may only hand its thread back', async () => {
+    const w = await setup(places)
+    await say(w, 'anna', 'for the chat', { thread: { id: TOPIC, title: '[chat] Release' } })
+    expect((await w.mod.take('deliver')).at).toBe(GROUP)
+    await say(w, 'anna', 'for the host', { thread: { id: OTHER, title: 'Budget' } })
+    await w.mod.take('deliver')
+    const inbox = `host:${INBOX_ID}`
+    expect((await w.mod.call(inbox, 'bind', { thread: 'cccccccc', to: 'travel' })).text).toStartWith(
+      'not moved: there is no hub thread cccccccc',
+    )
+    const nowhere = await w.mod.call(inbox, 'bind', { thread: 'bbbbbbbb', to: 'group:ag-9' })
+    expect(nowhere).toEqual({
+      ok: false,
+      text: 'not moved: there is no place "group:ag-9" here; the places: inbox, travel, chat, hub',
+    })
+    expect((await w.mod.call(GROUP, 'bind', { thread: 'bbbbbbbb', to: 'inbox' })).text).toBe(
+      "not moved: hub thread bbbbbbbb is not this group's",
+    )
+    // Refused with no topic names in the answer: a group chat may have other readers.
+    expect((await w.mod.call(GROUP, 'bind', { thread: 'aaaaaaaa', to: 'travel' })).text).toBe(
+      'not moved: a group may only hand its hub thread back (to: "inbox")',
+    )
+    expect((await w.mod.call(GROUP, 'bind', { thread: 'aaaaaaaa', to: 'nowhere' })).text).toBe(
+      'not moved: a group may only hand its hub thread back (to: "inbox")',
+    )
+    expect((await w.mod.call(GROUP, 'bind', { thread: 'aaaaaaaa', to: 'inbox' })).ok).toBe(true)
+    expect((await w.mod.take('deliver')).at).toBe(inbox)
+    // And it is the group's no more.
+    expect((await w.mod.call(GROUP, 'send', { thread: 'aaaaaaaa', text: 'still here' })).ok).toBe(false)
+  })
+})
+
+describe('the directory (phase 2, design 4.5)', () => {
+  const DAY = 24 * 3600_000
+  const publish = [
+    { alias: 'travel', at: 'host:travel', about: 'trips' },
+    { alias: 'chat', at: 'group:ag-1', about: 'the work chat', members: true },
+  ]
+  const allow = [
+    { name: 'anna', role: 'owner' },
+    { name: 'ben', role: 'member' },
+  ]
+
+  test('each allowed peer gets the entries published to it, as an agent directory', async () => {
+    const w = await setup({ publish, allow })
+    const m = (await directory(w.anna)).env
+    expect(msgOf(m).body.agents).toEqual([
+      { code: 'travel', about: 'trips' },
+      { code: 'chat', about: 'the work chat' },
+    ])
+    expect((await directory(w.ben)).codes).toEqual(['chat'])
+  })
+
+  test('a description longer than a board takes is cut, not dropped, where the cut ends on a space too', async () => {
+    const w = await setup({ publish: [{ alias: 'travel', at: 'host:travel', about: `${'x'.repeat(79)} and more` }] })
+    expect(msgOf((await directory(w.anna)).env).body.agents).toEqual([{ code: 'travel', about: 'x'.repeat(79) }])
+  })
+
+  test('a peer off the allow list gets none', async () => {
+    const w = await setup({ publish })
+    await directory(w.anna)
+    await new Promise(r => setTimeout(r, 100))
+    expect(directories(w.ben)).toEqual([])
+  })
+
+  test('it is sent again only when the list changes', async () => {
+    const w = await setup({ publish, allow })
+    const first = await directory(w.anna)
+    w.anna.send(await ackOf(w.annaKey, first.env))
+    await until(() => w.store.directory(w.annaKey.pub)?.state === 'acked')
+    const cfg = w.cfg
+    w.bridge.reload({ ...cfg, wake: { ...cfg.wake, maxPerHour: 3 } })
+    w.clock.tick(2 * DAY)
+    // The jump cut the link; back online, the bridge has every reason to look at the list again.
+    await until(() => {
+      w.clock.tick(1000)
+      return w.bridge.status().link === 'online'
+    })
+    await new Promise(r => setTimeout(r, 100))
+    expect(directories(w.anna)).toEqual([])
+    w.bridge.reload({ ...cfg, publish: cfg.publish.map(p => ({ ...p, about: `${p.about}!` })) })
+    expect(msgOf((await directory(w.anna)).env).body.agents?.[0]).toEqual({ code: 'travel', about: 'trips!' })
+  })
+
+  test('a list emptied is sent once, and a bridge that publishes nothing sends none', async () => {
+    const w = await setup({ publish })
+    const first = await directory(w.anna)
+    w.anna.send(await ackOf(w.annaKey, first.env))
+    await until(() => w.store.directory(w.annaKey.pub)?.state === 'acked')
+    w.bridge.reload({ ...w.cfg, publish: [] })
+    expect((await directory(w.anna)).codes).toEqual([])
+  })
+
+  test('a board that lets it expire (it has no agent directories) is asked again a day later, then after two', async () => {
+    const w = await setup({ publish })
+    const sent = () => directories(w.anna).length
+    const lapse = async (misses: number) => {
+      const d = w.store.directory(w.annaKey.pub)
+      if (!d) throw new Error('none sent')
+      // The hub's word that nobody acked it in time.
+      w.h.clock.tick(DAY + 60_000)
+      w.h.hub.sweep()
+      await until(() => w.store.directory(w.annaKey.pub)?.misses === misses)
+    }
+    await until(() => sent() === 1)
+    await lapse(1)
+    w.clock.tick(DAY - 3600_000)
+    expect(sent()).toBe(1)
+    w.clock.tick(2 * 3600_000)
+    await until(() => sent() === 2)
+    await lapse(2)
+    w.clock.tick(DAY + 3600_000)
+    await new Promise(r => setTimeout(r, 50))
+    expect(sent()).toBe(2)
+    w.clock.tick(DAY)
+    await until(() => sent() === 3)
   })
 })

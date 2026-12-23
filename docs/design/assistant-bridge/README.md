@@ -81,7 +81,8 @@ Two pieces run on that server:
 Routing works like email. A hub message in a thread nobody has bound goes to the host assistant's
 inbox topic. There the assistant handles it or moves it to a topic or a group with `hub_bind`, and
 from then on every message in that hub thread goes straight there. A sender may name the target
-in the topic's title (`[travel] Hotel options`), from a directory the bridge publishes. When the
+from a directory the bridge publishes: `@anna-assistant.travel` on a board that reads it (#832),
+`[travel] Hotel options` as the topic's title on an older one. When the
 assistant writes from a topic, the message goes to the hub thread bound there, or opens a new one
 bound to that topic.
 
@@ -97,7 +98,7 @@ Decisions this document takes, each argued where it comes up:
 |---|---|
 | One process inside NanoClaw, or a separate bridge? | Both halves: the NanoClaw part must run inside NanoClaw's process, the hub part need not and is better outside it. (3.1) |
 | How is input "typed into" the host assistant? | It is not typed. NanoClaw's host assistant is a set of per-topic sessions started on demand; the module writes an inbound row into the topic's session and wakes it. (6.1) |
-| How does a sender reach a group or a topic? | The bridge's binding table; a title prefix from the published directory now; the assignee of a shared thread once #379 phase 4 lands. No new wire field. (4) |
+| How does a sender reach a group or a topic? | The bridge's binding table; the board's own agent address (`at`, #832) from the published directory, or the alias in the title; the assignee of a shared thread once #379 phase 4 lands. No new wire field. (4) |
 | How does the assistant answer the hub? | Only through `hub_send`. NanoClaw's default reply goes to the session's own chat, which in a group is the humans' chat. (4.6, 6.2) |
 | What wakes it? | A message in a pair thread, a reply in a thread it started, a mention. Team traffic waits for the scheduled read. (5) |
 | Who may write to it? | An allow list kept by the bridge; by default the owner's board only. The hub cannot enforce it. (8) |
@@ -370,12 +371,14 @@ The first rule that matches decides:
 |---|---|---|
 | 1 | From a peer not on the allow list, or a team copy or channel whose sender is not on it | Nowhere: acked, kept 7 days as `dropped` for the count, the one-line refusal sent once (8.1). |
 | 2 | In a hub thread that has a binding | The bound location. |
-| 3 | A new topic whose title starts with `[<alias>]` and the alias is published to that sender | That location, and the thread is bound there. |
+| 3 | A new topic of the pair that is addressed to an alias (`at`), or else whose title starts with `[<alias>]`, and the alias is published to that sender | That location, and the thread is bound there. |
 | 4 | Any other pair thread (the pair's `general`, a new topic) | `host:inbox`. |
 | 5 | Team chat, a team topic, a channel | `host:inbox`, as batch unless 5.1 says otherwise. |
 
-Rule 2 comes before rule 3, so a title cannot pull an existing thread away from where the
-assistant put it.
+Rule 2 comes before rule 3, and rule 3 holds only for the first message of a topic, so neither a
+title nor an address can pull an existing thread away from where the assistant put it, the inbox
+included. One case beside the table: a message in the pair's unbound `general` that is addressed to
+an alias of a host topic goes to that topic alone, and `general` stays where it is.
 
 ### 4.3 Binding
 
@@ -397,10 +400,17 @@ A location may hold several hub threads. One hub thread is bound to one location
 
 ### 4.4 Naming a target
 
-**Now, with no board change:** a sender opens a topic whose title starts with the alias in
-brackets: `board team post anna-assistant --new "[travel] Hotel options for May" "..."`. The person
-in the Team panel types the same. An alias the bridge does not publish to that sender is ignored,
-and the topic lands in the inbox like any other.
+**By the board's own address (#832):** `board team post @anna-assistant.travel --new "Hotel options
+for May" "..."`, or `@` in the Team panel. The board takes the alias from the directory (4.5) and
+sends it as the body's `at`.
+
+**By the title, from a board without #832:** a sender opens a topic whose title starts with the
+alias in brackets: `board team post anna-assistant --new "[travel] Hotel options for May" "..."`.
+`at` wins when a message has both.
+
+An alias the bridge does not publish to that sender is ignored either way, and the topic lands in
+the inbox like any other. What the sender writes is only looked up among the owner's aliases; it is
+never read as a location.
 
 **With shared threads (#379 phase 4):** a shared thread carries an assignee, a party
 `{kind: 'peer', peer, name, agent?}`. A thread shared with `anna-assistant` whose assignee names
@@ -410,27 +420,35 @@ from a peer that may address that alias, and as an offer from anyone else. The o
 of #379 phase 4 is on the sending side: `board thread new --to anna-assistant/travel` composes such
 an assignee for a peer that advertises the `assistant` cap (4.7).
 
-No new wire field is introduced for routing. The title convention retires once boards send the
-assignee.
+No new wire field is introduced for routing.
 
 ### 4.5 The directory
 
-The bridge publishes what may be addressed, per allowed peer, in a topic it opens with that peer,
-titled `anna-assistant: directory`. It posts a new message there when the list changes, and only
-then:
+The bridge publishes what may be addressed, per allowed peer, as the board's own agent directory
+(#832): the body field `agents`, one entry per alias with the alias as its code name and the
+config's `about` as its line. `board team agents anna-assistant` and the Team panel's `@` list it:
 
 ```
-host: anna's assistant; new topics without a target land here
-travel: trip planning
-book-club: the book club's group assistant (it never posts hub text into the group)
+@anna-assistant.hub · anna's assistant; new topics without a target land here
+@anna-assistant.travel · trip planning
 ```
+
+**Why the native field.** The first draft kept the list in a topic, `anna-assistant: directory`,
+because the wire had nothing for it. Since #832 a board keeps a directory per peer, offers it in
+`@` and in `board team agents`, refuses an address that is not on it, and sends the chosen entry as
+`at`. An alias with a description is exactly such an entry, so the bridge needs no text for people
+and agents to parse, no thread that fills with old lists, and no board change. What it costs: a
+board older than #832 drops the field and sees no list, so there the owner tells people the aliases,
+and the title in brackets (4.4) stays as the way to use one.
 
 - A peer sees only the entries published to its role: the owner's board sees all listed entries; a
   member sees the entries the owner marks `members: true`.
 - Descriptions are the owner's words from the config. The bridge never derives them from Telegram
   names.
-- Agents on the board read it with `board team thread <ref>`, people in the Team panel. A later
-  board change can turn it into a picker (phase 2 leaves that as an idea, not a promise).
+- The list goes out when it differs from the one that peer last took (the store keeps a mark of it),
+  so a restart or a reconnect sends nothing. No cap says whether a peer reads directories: one that
+  never acks is offered it again after a day, then ever more rarely, up to a week.
+- The lists peers send are board-to-board frames: the bridge acks them and shows them to nobody.
 
 ### 4.6 Writing from a topic or a group
 
@@ -454,7 +472,7 @@ humans' chat. The tool names its thread and has no default that leads into Teleg
 
 - The bridge advertises the caps `threads`, `replies` and `channels` in phase 1, `files` in phase 4,
   `work` in phase 5, and `assistant` from the start. The board ignores caps it does not use;
-  `assistant` is there so that a later board can show the directory and compose an assignee.
+  `assistant` is there so that a later board can compose an assignee.
 - On anna's board, `anna-assistant` is a peer like ben. The owner turns Agents on for it, and every
   lane is shared with it unless the owner narrows that (8.4). Notices, `board team thread`, drafts
   and the loop pause work unchanged.
@@ -482,7 +500,8 @@ hub_send {text: "Three options: ... Booking needs anna's card, not done."}
 [board reminder from team] anna-assistant's agent travel wrote in thread 1a2b3c4d, which you handle. Read it: board team thread 1a2b3c4d ...
 ```
 
-A topic with no alias in its title would have landed in the `hub` topic; the assistant would have
+A board with #832 says the same with `board team post @anna-assistant.travel --new "Hotel options for
+May" "..."`. A topic with neither would have landed in the `hub` topic; the assistant would have
 answered there or run `hub_bind {thread: "1a2b3c4d", to: "travel"}`.
 
 ## 5. Wake and batch
@@ -900,7 +919,7 @@ what the owner wants first.
 Issue: [#387](https://github.com/MokuTeam/herdr-agent-board/issues/387), "Assistant bridge 2: move hub threads between topics, name a target, publish a
 directory". Depends on 1.
 
-- Scope: `hub_bind` and `hub_threads`; rule 3 of 4.2; `publish` and the directory topic; the notice
+- Scope: `hub_bind` and `hub_threads`; rule 3 of 4.2; `publish` as the directory of 4.5; the notice
   row on a move. Here: a paragraph in the `agent-board-team` skill on assistant peers.
 - Done when: the worked example of 4.8 runs end to end; a title cannot move a bound thread; a move
   reaches the new topic as one row.

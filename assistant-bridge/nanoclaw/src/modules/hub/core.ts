@@ -16,12 +16,10 @@ import {
   BRIDGE_PROTOCOL,
   type BridgeFrame,
   encodeFrame,
-  type InboxArgs,
   type Location,
   type ModuleFrame,
   parseBridgeFrame,
   parseModuleFrame,
-  type SendArgs,
   takeLines,
   type Topic,
 } from './protocol.js';
@@ -73,8 +71,16 @@ export interface CallAnswer {
   text: string;
 }
 
+/** What a tool asks the bridge for. */
+export type HubOp = CallFrame['op'];
+export type HubArgs = CallFrame['args'];
+type CallFrame = Extract<ModuleFrame, { t: 'call' }>;
+
+/** The ops every bridge of this protocol answers; the later ones it names in its welcome's `features`. */
+const FIRST_OPS: readonly HubOp[] = ['send', 'inbox'];
+
 export interface HubCore {
-  call(from: Location, op: 'send' | 'inbox', args: SendArgs | InboxArgs): Promise<CallAnswer>;
+  call(from: Location, op: HubOp, args: HubArgs): Promise<CallAnswer>;
   /** Whether the bridge has said welcome on the current connection. */
   connected(): boolean;
   stop(): void;
@@ -106,6 +112,7 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
 
   let socket: Socket | null = null;
   let ready = false;
+  let features: string[] = [];
   let stopped = false;
   let attempt = 0;
   let buffer = '';
@@ -209,6 +216,7 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
           return;
         }
         ready = true;
+        features = f.features ?? [];
         attempt = 0;
         for (const w of readyWaiters) w(true);
         readyWaiters.clear();
@@ -263,7 +271,7 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
     });
   }
 
-  async function call(from: Location, op: 'send' | 'inbox', args: SendArgs | InboxArgs): Promise<CallAnswer> {
+  async function call(from: Location, op: HubOp, args: HubArgs): Promise<CallAnswer> {
     if (stopped) return { ok: false, text: 'not sent: the hub module is stopped' };
     const req = `r${Date.now().toString(36)}-${++seq}`;
     // Held to the protocol's shape here, so a bad argument is answered at once and never reaches the bridge.
@@ -271,6 +279,9 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
     if (!frame || frame.t !== 'call')
       return { ok: false, text: 'not sent: those are not arguments the hub tools take' };
     if (!(await waitReady(callMs))) return { ok: false, text: 'not sent: the hub bridge is not connected' };
+    // An older bridge drops the frame unread, and the tool would wait out the whole timeout.
+    if (!FIRST_OPS.includes(op) && !features.includes(op))
+      return { ok: false, text: 'not done: the hub bridge is older than this tool; it has to be updated first' };
     return new Promise((resolve) => {
       const timer = timers.setTimeout(() => {
         pending.delete(req);

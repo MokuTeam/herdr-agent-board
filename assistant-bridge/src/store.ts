@@ -4,6 +4,9 @@
 import { Database } from 'bun:sqlite'
 import type { Location } from './protocol.ts'
 
+/** The host assistant's hub topic, whichever topic that is: a thread bound nowhere else is read there. */
+export const INBOX: Location = 'host:inbox'
+
 export const KEEP_DAYS = 7
 export const KEEP_PER_THREAD = 200
 const DAY = 24 * 3600_000
@@ -65,6 +68,18 @@ export interface OutItem {
   at: number
 }
 
+/** What a peer was last told about this assistant's places, and how that message fared. */
+export interface Directory {
+  peer: string
+  /** `directoryMark` of the list in message `id`. */
+  mark: string
+  id: string
+  state: 'sent' | 'queued' | 'acked' | 'expired'
+  at: number
+  /** How many times in a row the peer let one expire (a board without agent directories does). */
+  misses: number
+}
+
 export type JobKind = 'deliver' | 'schedule' | 'notice'
 /** Something for the module, sent until it confirms. */
 export interface Job {
@@ -95,6 +110,8 @@ CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, locati
 CREATE INDEX IF NOT EXISTS jobs_open ON jobs (confirmed_at, due);
 CREATE TABLE IF NOT EXISTS refusals (peer TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS told (what TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS directories (peer TEXT PRIMARY KEY, mark TEXT NOT NULL, id TEXT NOT NULL,
+  state TEXT NOT NULL, at INTEGER NOT NULL, misses INTEGER NOT NULL DEFAULT 0);
 `
 
 type Row = Record<string, string | number | null>
@@ -138,6 +155,15 @@ const toJob = (r: Row): Job => ({
   due: Number(r.due),
   createdAt: Number(r.created_at),
   confirmedAt: r.confirmed_at === null ? null : Number(r.confirmed_at),
+})
+
+const toDirectory = (r: Row): Directory => ({
+  peer: String(r.peer),
+  mark: String(r.mark),
+  id: String(r.id),
+  state: String(r.state) as Directory['state'],
+  at: Number(r.at),
+  misses: Number(r.misses),
 })
 
 export type Store = ReturnType<typeof openStore>
@@ -207,8 +233,19 @@ export function openStore(path: string) {
       void run('UPDATE threads SET run = ?, pause_told = ? WHERE key = ?', n, pauseTold ? 1 : 0, key),
     touchThread: (key: string, at: number): void =>
       void run('UPDATE threads SET last_at = MAX(last_at, ?) WHERE key = ?', at, key),
-    bind: (key: string, location: Location | null): void =>
-      void run('UPDATE threads SET location = ? WHERE key = ?', location, key),
+    /** Moves a thread and what is kept of it, so its unread messages are read at the new place. */
+    bind: (key: string, location: Location): void =>
+      db.transaction(() => {
+        run('UPDATE threads SET location = ? WHERE key = ?', location === INBOX ? null : location, key)
+        run(
+          `UPDATE messages SET location = ? WHERE thread = ? AND dir = 'in' AND state IN ('held', 'batched', 'delivered', 'read')`,
+          location,
+          key,
+        )
+      })(),
+    /** How many messages of a thread wait for a read. */
+    waiting: (key: string): number =>
+      Number(one(`SELECT COUNT(*) AS n FROM messages WHERE thread = ? AND state = 'batched'`, key)?.n ?? 0),
 
     // ---- messages
     hasMessage: (id: string): boolean => one('SELECT 1 AS x FROM messages WHERE id = ?', id) !== null,
@@ -263,6 +300,15 @@ export function openStore(path: string) {
       )
       return r ? toMessage(r) : null
     },
+    /** A thread's last inbound messages, oldest first. */
+    lastIn: (key: string, n: number): StoredMessage[] =>
+      all(
+        `SELECT * FROM messages WHERE thread = ? AND dir = 'in' AND state IN ('delivered', 'read') ORDER BY at DESC, rowid DESC LIMIT ?`,
+        key,
+        n,
+      )
+        .map(toMessage)
+        .reverse(),
     /** Outbound posts of the last `ms` (for the limits), optionally to one peer or from one location. */
     sentSince: (since: number, filter: { peer?: string; location?: Location; thread?: string } = {}): StoredMessage[] =>
       all(
@@ -357,6 +403,28 @@ export function openStore(path: string) {
       )
       return r ? toJob(r) : null
     },
+
+    // ---- the directory each peer was sent
+    directory: (peer: string): Directory | null => {
+      const r = one('SELECT * FROM directories WHERE peer = ?', peer)
+      return r ? toDirectory(r) : null
+    },
+    directoryById: (id: string): Directory | null => {
+      const r = one('SELECT * FROM directories WHERE id = ?', id)
+      return r ? toDirectory(r) : null
+    },
+    setDirectory: (d: Directory): void =>
+      void run(
+        `INSERT INTO directories (peer, mark, id, state, at, misses) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(peer) DO UPDATE SET mark = excluded.mark, id = excluded.id, state = excluded.state,
+           at = excluded.at, misses = excluded.misses`,
+        d.peer,
+        d.mark,
+        d.id,
+        d.state,
+        d.at,
+        d.misses,
+      ),
 
     // ---- refusals and one-off lines
     refusedAt: (peer: string): number | null => {

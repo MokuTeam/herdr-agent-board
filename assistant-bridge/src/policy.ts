@@ -133,6 +133,39 @@ export const delivered = (p: HeaderParts, text: string): string => `${header(p)}
 /** The row of a scheduled read (design 5.3): no peer's words. */
 export const batchRow = (): string => '[hub] messages wait in your hub inbox. Read them: hub_inbox'
 
+/** Who a thread is with; null for the team. */
+export interface ThreadPeer {
+  name: string
+  key: string
+}
+const withPeer = (p: ThreadPeer | null): string => (p ? `with ${safeName(p.name, p.key)}` : 'with the team')
+
+/** The one row a place gets when `hub_bind` brings it a thread (design 4.3). */
+export const boundRow = (ref: string, title: string | null, peer: ThreadPeer | null, unread: number): string =>
+  `[hub] hub thread ${ref}${title ? ` "${oneLine(title, 80)}"` : ''} ${withPeer(peer)} is now here` +
+  `${unread > 0 ? `, ${unread} unread` : ''}; read it with hub_inbox thread=${ref}`
+
+export interface ThreadLine {
+  ref: string
+  title: string | null
+  peer: ThreadPeer | null
+  lastAt: number
+  unread: number
+}
+const THREADS_SHOWN = 30
+
+/** `hub_threads`: a line per thread, the last active first. */
+export function threadsText(lines: ThreadLine[]): string {
+  if (lines.length === 0) return 'no hub thread is bound here'
+  const shown = lines.slice(0, THREADS_SHOWN).map(l => {
+    const title = l.title ? ` "${oneLine(l.title, 80)}"` : ''
+    const last = l.lastAt > 0 ? `last ${new Date(l.lastAt).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'empty'
+    return `${l.ref}${title} ${withPeer(l.peer)} · ${last}${l.unread > 0 ? ` · ${l.unread} unread` : ''}`
+  })
+  const more = lines.length - shown.length
+  return [...shown, ...(more > 0 ? [`(${more} older ones)`] : [])].join('\n')
+}
+
 /** The owner's line for a new hub topic (design 4, decision 4). */
 export function newTopicNotice(scope: Scope, name: string, peer: string, title: string): string {
   const where = scope === 'pair' ? '' : scope === 'team' ? 'team ' : 'channel '
