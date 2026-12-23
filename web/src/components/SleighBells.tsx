@@ -4,7 +4,7 @@
 // silent until then, so a ring never waits on a resume that might come later and pile up), this
 // tab is in view, and no tab rang lately (the last time is in localStorage, shared by the tabs,
 // and is claimed before the sound starts, in the same task as it is read).
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import {
   BELLS_KEY,
   BELLS_LAST_KEY,
@@ -125,7 +125,7 @@ export function SleighBells() {
     for (const e of events) window.addEventListener(e, unlock, { passive: true })
     const ring = () => {
       timer = setTimeout(ring, nextWaitMs(Math.random()))
-      if (!ctx || ctx.state !== 'running' || document.visibilityState !== 'visible') return
+      if (ctx?.state !== 'running' || document.visibilityState !== 'visible') return
       const raw = storage.read(BELLS_LAST_KEY)
       if (!mayRing(raw === null ? null : Number(raw), Date.now())) return
       // Claimed before the sound, in this task: a second window's timer finds the key set.
