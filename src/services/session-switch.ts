@@ -22,6 +22,7 @@ import {
   removeAgyWriteLeftovers,
   writeAgyConversation,
 } from '../adapters/agy-conversation.ts'
+import { agyImageReader } from '../adapters/agy-images.ts'
 import { readCard, updateCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { type FileLinesOptions, fileLines } from '../adapters/file-lines.ts'
@@ -88,6 +89,7 @@ import {
   type ImportResult,
   type LogHead,
   markKey,
+  modelView,
   RewoundError,
   type SessionEvent,
 } from '../core/session-log.ts'
@@ -278,6 +280,25 @@ const leftText = (left: Readonly<Record<string, number>>): string =>
   Object.entries(left)
     .map(([k, n]) => `${k} ${n}`)
     .join(', ')
+/** How many images that were not carried the answer names; each has its note in the conversation. */
+const LOST_SHOWN = 10
+/**
+ * The images of the source session that the target shows a note for, in words (Part.lost). Taken from the
+ * log, not from the reads: a move tried again reads only what is new, and the images are lost all the same.
+ */
+function lostText(events: readonly SessionEvent[], source: string): string | null {
+  const lost = modelView(events).flatMap(e =>
+    e.origin.session === source && (e.kind === 'user' || e.kind === 'tool_result')
+      ? e.parts.flatMap(p => (p.type === 'text' && p.lost ? [{ ...p.lost, step: e.origin.ref }] : []))
+      : [],
+  )
+  if (!lost.length) return null
+  const list = lost
+    .slice(0, LOST_SHOWN)
+    .map(({ name, why, step }) => t('switch.imageLost', { name, step, why: t(`switch.image.${why}`) }))
+  if (lost.length > LOST_SHOWN) list.push(t('switch.imagesMore', { n: lost.length - LOST_SHOWN }))
+  return t('switch.imagesLost', { count: lost.length, list: list.join('; ') })
+}
 const sameId = (a: string | null | undefined, b: string): boolean => !!a && a.toLowerCase() === b.toLowerCase()
 /** A log id the store takes: the card's, or one made from the session the log starts with. */
 const logIdOf = (card: Card | null, side: MoveSide): string =>
@@ -296,7 +317,11 @@ type Read = ImportResult | { refuse: string; params?: Record<string, unknown> }
  * the command's process (SwitchPorts.reading); never in the web board's. A Claude Code file is read
  * twice, not held.
  */
-function readSource(src: Source, after: string | null, p: Pick<SwitchPorts, 'agyVersion' | 'reading'>): Read {
+function readSource(
+  src: Source,
+  after: string | null,
+  p: Pick<SwitchPorts, 'agyRoot' | 'agyVersion' | 'reading'>,
+): Read {
   try {
     if (src.side.agent === CLAUDE_AGENT)
       return importClaude(() => fileLines(src.file, p.reading), { session: src.side.session, after })
@@ -306,7 +331,7 @@ function readSource(src: Source, after: string | null, p: Pick<SwitchPorts, 'agy
     // A step still running (a background task, a subagent): what it does would not travel.
     const running = rows.find(r => r.status === STEP_STATUS.RUNNING)
     if (running) return { refuse: 'switch.err.agyRunning', params: { step: running.idx, type: running.step_type } }
-    const got = importAgy(src.side.session, rows, after)
+    const got = importAgy(src.side.session, rows, after, agyImageReader(p.agyRoot))
     const gate = agyGate({ version: p.agyVersion(), fingerprint: readAgyFingerprint(src.file), left: got.left })
     if (!gate.ok) return { refuse: 'switch.err.agyGate', params: { reasons: gate.reasons.join('; ') } }
     return got
@@ -742,6 +767,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       ...(done.unforgotten !== undefined
         ? [t(UNFORGOTTEN, { name, target: targetName(target), why: done.unforgotten })]
         : []),
+      ...(written.lost ? [written.lost] : []),
       ...(Object.keys(left).length ? [t('switch.left', { list: leftText(left) })] : []),
       ...(cut ? [t('switch.cut', cut)] : []),
       ...(toolsCut ? [t('switch.toolsCut', { count: toolsCut })] : []),
@@ -908,7 +934,7 @@ function writeTarget(
   p: SwitchPorts,
   rec: MoveRecord,
   left: Record<string, number>,
-): { ok: true; back?: ReturnType<typeof modelBack> } | { ok: false; error: string } {
+): { ok: true; back?: ReturnType<typeof modelBack>; lost: string | null } | { ok: false; error: string } {
   const { events } = readSessionLog(rec.log)
   const blob = (sha: string) => readSessionBlob(rec.log, sha)
   const target = rec.target
@@ -961,7 +987,7 @@ function writeTarget(
     rec.written = { agy: w, upTo: render.upTo }
   }
   step(rec, 'written')
-  return { ok: true, ...(back && { back }) }
+  return { ok: true, ...(back && { back }), lost: lostText(events, rec.source.session) }
 }
 
 /** Whether a model wrote `e`: agy's, or one Claude Code names. A line Claude Code made up ("No response requested.") names none. */

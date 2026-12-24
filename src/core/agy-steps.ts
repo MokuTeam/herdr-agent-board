@@ -123,10 +123,22 @@ export interface AgyCall {
   args: string
 }
 
-/** An image (or other media) inline in a tool result or a user's message. */
+/** An image (or other media) of a tool result or a user's message: its bytes, or none and the file agy keeps it in. */
 export interface AgyMedia {
   mime: string
   bytes: Uint8Array
+  /** Only without bytes. */
+  file?: AgyMediaFile
+}
+
+/** What a step says of media it holds no bytes of (#1475). It is a stored conversation's word: data, not to be trusted. */
+export interface AgyMediaFile {
+  /** The file agy keeps it in, a path or a file URL; '' when the step names none. */
+  uri: string
+  /** What to call it, on one short line. */
+  name: string
+  /** The file's length in bytes, when the step says it. */
+  size: number | null
 }
 
 /** What a step says. Thinking and thought signatures are only counted. */
@@ -162,7 +174,8 @@ const BODY: Readonly<Record<number, readonly [number, Known]>> = {
       2: 'b',
       3: 'b',
       4: 'b',
-      9: { 1: 'b', 2: 'b', 5: 'b', 23: { 2: 'v', 3: 'v', 4: 'v' } },
+      // The same message as a tool result's 140.2.4, below.
+      9: { 1: 'b', 2: 'b', 5: 'b', 9: 'b', 16: 'v', 23: { 2: 'v', 3: 'v', 4: 'v' }, 25: 'b' },
       12: 'b',
       13: 'b',
       18: 'b',
@@ -178,12 +191,15 @@ const BODY: Readonly<Record<number, readonly [number, Known]>> = {
   ],
   [STEP.SYSTEM_MESSAGE]: [114, { 1: 'b', 2: 'b', 3: 'b', 4: 'b' }],
   // An image a tool read from a file (140.2.4) says which: display_name (9), the file's name, and source_uri
-  // (25), its file URL, as agy 1.6.4's own schema calls them. The image is in 2 and the path in the call's
-  // arguments, so a move loses nothing with them. Not known on purpose: uri (5) and media_resolution (16). agy
-  // writes them when 2 is empty and the image is only in the file 5 names, which the board does not read.
+  // (25), its file URL, as agy 1.6.4's own schema calls them. The path is in the call's arguments too, so a
+  // move loses nothing with them. The image is in 2, or 2 is empty and it is in the file uri (5) names, a
+  // copy of agy's own (#1475, mediaOf). media_resolution (16) is how closely agy's model was to look at it.
   [STEP.GENERIC]: [
     140,
-    { 1: { 1: 'b', 2: 'b' }, 2: { 1: 'b', 3: 'b', 4: { 1: 'b', 2: 'b', 9: 'b', 23: 'b', 25: 'b' }, 6: 'b', 7: 'b' } },
+    {
+      1: { 1: 'b', 2: 'b' },
+      2: { 1: 'b', 3: 'b', 4: { 1: 'b', 2: 'b', 5: 'b', 9: 'b', 16: 'v', 23: 'b', 25: 'b' }, 6: 'b', 7: 'b' },
+    },
   ],
 }
 /** Payload fields besides type, status, metadata and the body: an error (31), background task details (147, 148), a response's labels (158). */
@@ -219,10 +235,26 @@ function msOf(ts: readonly Field[] | undefined): number | null {
   return s === undefined ? null : s * 1000 + Math.floor((int64Of(ts ?? [], 2) ?? 0) / 1e6)
 }
 
-/** Media inline: {1: mime, 2: bytes}. */
+/** Media: {1: mime, 2: bytes}, or without bytes {5: the file agy keeps it in, 9 and 25: what it was read from, 23.2: its length}. */
 function mediaOf(f: Field): AgyMedia {
   const m = decodeFields(f.value as Uint8Array)
-  return { mime: stringOf(m, 1), bytes: bytesOf(m, 2) ?? new Uint8Array() }
+  const mime = stringOf(m, 1)
+  const bytes = bytesOf(m, 2) ?? new Uint8Array()
+  if (bytes.length) return { mime, bytes }
+  const uri = stringOf(m, 5)
+  const name = fileName(stringOf(m, 9) || stringOf(m, 25) || uri)
+  return { mime, bytes, file: { uri, name, size: int64Of(subOf(m, 23) ?? [], 2) ?? null } }
+}
+
+/** The last part of a path or a file URL as one short line, without control or invisible characters. */
+function fileName(from: string): string {
+  let name = from.split(/[\\/]/).pop() ?? ''
+  if (from.startsWith('file:'))
+    try {
+      name = decodeURIComponent(name)
+    } catch {}
+  const line = name.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ').trim()
+  return [...line].slice(0, 80).join('') || 'image'
 }
 
 const callOf = (fields: readonly Field[]): AgyCall => ({

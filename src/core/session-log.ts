@@ -5,8 +5,17 @@
 // agy codec). Pure: the files live with adapters/session-log-store.ts.
 import { createHash } from 'node:crypto'
 
-/** A piece of a message: text, or an image whose bytes are the blob named by their sha256 (hex). */
-export type Part = { type: 'text'; text: string } | { type: 'image'; mime: string; blob: string }
+/**
+ * A piece of a message: text, or an image whose bytes are the blob named by their sha256 (hex). A text
+ * with `lost` stands where an image was that could not be carried, and says so.
+ */
+export type Part = { type: 'text'; text: string; lost?: LostImage } | { type: 'image'; mime: string; blob: string }
+
+/** An image that could not be carried: what to call it and why, a key of switch.image.* (#1475). */
+export interface LostImage {
+  name: string
+  why: string
+}
 
 /** Where an event came from: the provider, its native session, and the record (a Claude record uuid, an agy step index). */
 export interface Origin {
@@ -48,7 +57,8 @@ export type EventBody = SessionEvent extends infer E ? (E extends SessionEvent ?
  * name, by sha256, and no others (the blobs of the events before the watermark went into the log
  * with them); the native watermark it reached (a Claude record uuid, what the agy codec
  * writes for a step), null when the source had nothing; and how many of each kind of native
- * record or block it left out. Nothing is dropped without being counted in `left`.
+ * record or block it left out. Nothing is dropped without being counted in `left`, or, an image kept in a
+ * file that cannot be carried, named in its place (Part.lost).
  */
 export interface ImportResult {
   events: SessionEvent[]
@@ -124,7 +134,9 @@ const BLOB = /^[0-9a-f]{64}$/
 
 const isPart = (v: unknown): v is Part =>
   isRec(v) &&
-  ((v.type === 'text' && isStr(v.text)) ||
+  ((v.type === 'text' &&
+    isStr(v.text) &&
+    (v.lost === undefined || (isRec(v.lost) && isStr(v.lost.name) && isStr(v.lost.why)))) ||
     (v.type === 'image' && isText(v.mime, 1) && isStr(v.blob) && BLOB.test(v.blob)))
 const isParts = (v: unknown): v is Part[] => Array.isArray(v) && v.every(isPart)
 // An input of undefined is not written to a line at all: such a call would not read back.
