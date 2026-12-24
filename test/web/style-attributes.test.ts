@@ -46,15 +46,6 @@ const UPSTREAM_ONLY_SET_ELSEWHERE: Record<string, string> = {
     'the sleepers toggle was the last pressed pill, gone with #43; app.js sets aria-pressed on the sheet’s chips only',
 }
 
-/**
- * Rules that match upstream's static page only before its scripts first run: `selector ::
- * attribute` → why. React draws nothing before its code runs.
- */
-const BEFORE_SCRIPTS: Record<string, string> = {
-  '.limits[hidden] :: hidden':
-    'index.html hides the usage pill until renderLimits() first runs (`pill.hidden = false`, at the first connection report); React draws the pill shown',
-}
-
 interface Side {
   carriers: Carrier[]
   settings: Setting[]
@@ -141,7 +132,7 @@ describe(`stylesheet attributes are where upstream’s page (${UPSTREAM_REF}) ha
   const upstream = upstreamPage()
   const react = reactPage()
   const reads = pageReads()
-  const known = { ...UPSTREAM_ONLY_SET_ELSEWHERE, ...BEFORE_SCRIPTS }
+  const known = UPSTREAM_ONLY_SET_ELSEWHERE
 
   test('the sheets are read: their rules select by attributes, which both pages carry', () => {
     // A broken reader would find nothing and pass everything.

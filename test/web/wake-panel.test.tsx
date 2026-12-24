@@ -2,7 +2,7 @@
 // wake's state line: the switch, the state line and the buttons its state offers, the hooks a
 // shown profile lacks, the reaper and Telegram as GET /api/wake has them; on a phone the state line
 // only, read only. What its controls do goes to POST /api/wake (hooks/useWake.ts wakeActions); the
-// toolbar's quiet "Wake stopped" note opens it; the Profiles panel's Install says when it left
+// Status popover's "Wake stopped" opens it (a press on it: status-popover.test.tsx); the Profiles panel's Install says when it left
 // wake's hooks out beside the old plugin's.
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import type { ReactElement } from 'react'
@@ -13,7 +13,6 @@ import { timeOf } from '../../src/core/when-format.ts'
 import { LimitsPop } from '../../web/src/components/LimitsPop.tsx'
 import { ProfilesPanel } from '../../web/src/components/profiles/ProfilesPanel.tsx'
 import { Toolbar } from '../../web/src/components/Toolbar.tsx'
-import { WakeNote } from '../../web/src/components/wake/WakeNote.tsx'
 import { WakeBody, WakePanel } from '../../web/src/components/wake/WakePanel.tsx'
 import { type WakeActions, wakeActions } from '../../web/src/hooks/useWake.ts'
 import { alertChoices, isWakeReply, isWakeView } from '../../web/src/models/wake.ts'
@@ -643,30 +642,6 @@ describe('the toolbar’s quiet note', () => {
       expect([wake.state, canonical(toolbarOf(payload({ wake }), () => {}))]).toEqual([wake.state, without])
     // A page that opens no panel: no note either.
     expect(notesIn(toolbarOf(payload({ wake: CRASHED })))).toEqual([])
-  })
-
-  test('the note opens the panel', async () => {
-    let opened = 0
-    const side = live(<WakeNote onOpen={() => opened++} />, board({ data: payload({ wake: CRASHED }), now: NOW }))
-    expect(side.el.getAttribute('id')).toBe('wake-note')
-    await side.world.fire(side.el, 'click')
-    expect(opened).toBe(1)
-  })
-
-  test('on a phone: no note', () => {
-    const doc = Object.getOwnPropertyDescriptor(globalThis, 'document')
-    Object.defineProperty(globalThis, 'document', {
-      configurable: true,
-      value: { documentElement: { hasAttribute: (name: string) => name === 'data-remote' } },
-    })
-    try {
-      expect(
-        renderInBoard(<WakeNote onOpen={() => {}} />, board({ data: payload({ wake: CRASHED }), now: NOW })),
-      ).toEqual([])
-    } finally {
-      if (doc) Object.defineProperty(globalThis, 'document', doc)
-      else Reflect.deleteProperty(globalThis, 'document')
-    }
   })
 })
 

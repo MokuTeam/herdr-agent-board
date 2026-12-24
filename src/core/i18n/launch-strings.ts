@@ -6,7 +6,6 @@ import type { Lang } from '../types.ts'
 export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
   en: {
     // entry points
-    'launch.toolbar': 'New session',
     'launch.toolbarHint': 'Start a new session in herdr (Shift+N)',
     'launch.inLane': 'New session in this lane',
     'launch.here': 'New session here',
@@ -218,7 +217,6 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
   },
 
   ru: {
-    'launch.toolbar': 'Новая сессия',
     'launch.toolbarHint': 'Запустить новую сессию в herdr (Shift+N)',
     'launch.inLane': 'Новая сессия в этой дорожке',
     'launch.here': 'Новая сессия здесь',

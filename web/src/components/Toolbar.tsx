@@ -17,7 +17,6 @@ import type { SegmentPicks } from '../hooks/useSegmentPicks.ts'
 import type { SettingsMenu } from '../hooks/useSettingsMenu.ts'
 import type { SetupNoteState } from '../hooks/useSetupNote.ts'
 import { useToolbarCollapse } from '../hooks/useToolbarCollapse.ts'
-import type { ToolbarMenu } from '../hooks/useToolbarMore.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { narrowIdle } from '../models/board-view.ts'
 import { deviceOptions, pickedDevice } from '../models/devices.ts'
@@ -55,7 +54,6 @@ export interface ToolbarProps {
   onWake?: () => void
   settings?: SettingsMenu
   picks?: SegmentPicks
-  more?: ToolbarMenu
   onTodos?: () => void
   onTime?: () => void
   onTeam?: () => void

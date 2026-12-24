@@ -19,8 +19,6 @@ import { Toolbar } from '../../web/src/components/Toolbar.tsx'
 import { type DecisionsUi, decisionsActions } from '../../web/src/hooks/useDecisions.ts'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { askedText, closedBy, defaultText, seenUpTo, spanText } from '../../web/src/models/decisions.ts'
-import { TOOLBAR_PRIORITY } from '../../web/src/models/toolbar-fit.ts'
-import { toolbarEntries } from '../../web/src/models/toolbar-menu.ts'
 import { type Board, BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
@@ -124,7 +122,7 @@ test('the rail: a Decisions item only while the payload carries them; its count,
   expect(quiet).toContain('id="decisions-open" class="rail-item"')
 })
 
-test('with the away journal on too (#489): Decisions in the rail, Since in the top bar, and both in the priority model', () => {
+test('with the away journal on too (#489): Decisions in the rail, Since in the top bar', () => {
   const noop = () => {}
   const railHtml = render(
     <NavRail
@@ -151,32 +149,6 @@ test('with the away journal on too (#489): Decisions in the rail, Since in the t
   )
   expect(railHtml).toContain('id="decisions-open"')
   expect(barHtml).toContain('id="journal-open"')
-  const base = { canMutate: true, schedule: { count: 0, due: false }, tasks: null, next: 0, usage: '', presence: null }
-  const ids = toolbarEntries({ ...base, decisions: { waiting: 1, defaulted: 0 }, journal: 'Since 23:56' }, t).map(
-    e => e.id,
-  )
-  expect(ids).toContain('decisions-open')
-  expect(ids).toContain('journal-open')
-  const at = (id: string) => TOOLBAR_PRIORITY.indexOf(id as (typeof TOOLBAR_PRIORITY)[number])
-  expect([at('decisions-open'), at('journal-open')]).toEqual([at('threads-open') + 1, at('threads-open') + 2])
-  // Every entry has a place in the priority list, and none is listed twice.
-  expect(ids.every(id => at(id) >= 0)).toBe(true)
-  expect(new Set(TOOLBAR_PRIORITY).size).toBe(TOOLBAR_PRIORITY.length)
-})
-
-test('More lists the pill: its count, a dot for what waits or went by default', () => {
-  const base = { canMutate: true, schedule: { count: 0, due: false }, tasks: null, next: 0, usage: '', presence: null }
-  const entry = (decisions: { waiting: number; defaulted: number } | null) =>
-    toolbarEntries({ ...base, decisions }, t).find(e => e.id === 'decisions-open')
-  expect(entry(null)).toEqual({ id: 'decisions-open', label: 'Decisions' })
-  expect(entry({ waiting: 2, defaulted: 0 })).toEqual({
-    id: 'decisions-open',
-    label: 'Decisions',
-    count: 2,
-    alert: true,
-  })
-  expect(entry({ waiting: 0, defaulted: 1 })?.hint).toBe('Something went by default since you last looked')
-  expect(TOOLBAR_PRIORITY.indexOf('decisions-open')).toBe(TOOLBAR_PRIORITY.indexOf('threads-open') + 1)
 })
 
 test('a card: the options under its ask, the recommended one marked, the default with Hold; none without a decision', () => {

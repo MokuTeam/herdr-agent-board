@@ -1,4 +1,4 @@
-// The texts of the user's presence (#172): the toolbar's switch and its offer, Settings → Presence,
+// The texts of the user's presence (#172): the Status button's words, its popover's offer, Settings → Presence,
 // the refusals and `board presence`, in English and Russian; strings.ts merges them into the
 // dictionaries.
 import type { Lang } from '../types.ts'
@@ -8,11 +8,6 @@ export const PRESENCE_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'presence.here': 'At the computer',
     'presence.away': 'Away',
     'presence.call': 'On a call',
-    'presence.hereHint': 'Agents keep to the board and the terminal. Press when you leave the computer',
-    'presence.awayHint': 'Agents also send what you need to see to Telegram. Press when you are back',
-    'presence.callHint':
-      'Agents know you answer late, notifications go quietly to the notification center. Press when the call is over',
-    'presence.setCall': 'On a call: agents know you answer late, notifications stay quiet',
     'presence.suggestAway': 'Looks like you are away: switch?',
     'presence.suggestHere': 'Looks like you are back: switch?',
     'set.presence': 'Presence',
@@ -30,11 +25,6 @@ export const PRESENCE_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'presence.here': 'За компьютером',
     'presence.away': 'Отошёл',
     'presence.call': 'На звонке',
-    'presence.hereHint': 'Агенты пишут только в доску и терминал. Нажмите, когда отойдёте',
-    'presence.awayHint': 'Агенты дублируют важное в Telegram. Нажмите, когда вернётесь',
-    'presence.callHint':
-      'Агенты знают, что вы ответите не сразу, уведомления тихо копятся. Нажмите, когда звонок кончится',
-    'presence.setCall': 'На звонке: агенты знают, что вы ответите не сразу, уведомления не всплывают',
     'presence.suggestAway': 'Похоже, вы отошли: переключить?',
     'presence.suggestHere': 'Похоже, вы вернулись: переключить?',
     'set.presence': 'Присутствие',
