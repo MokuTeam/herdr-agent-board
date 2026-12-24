@@ -2,12 +2,41 @@
 // the card: why it is kept as it is, and the refusal of what would act on the card meanwhile (its
 // actions, a move to another profile or device, #1169). Apart from the move itself, so `board move`
 // loads none of the move's readers and writers.
+import { readCard, writeCard } from '../adapters/cards.ts'
+import { isRecord } from '../adapters/json-store.ts'
 import { paneHolder } from '../adapters/pane-guard.ts'
 import { type MoveRecord, type MoveSide, readMoveRecord } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { t } from '../core/lang.ts'
+import { heldMove } from '../core/move-device.ts'
 import { giveUpHow } from '../core/session-switch.ts'
 import type { Item } from '../core/types.ts'
+
+/**
+ * Why a sleeping session is not woken here: a move to another device holds it, and that device may run it
+ * by now (#1529). Asked by every way to wake one, the board's (actions.ts) and wake's own (wake/engine.ts).
+ * Null: it may be woken.
+ */
+export function awayRefusal(item: Pick<Item, 'key' | 'name'>): string | null {
+  const held = heldMove(readCard(item.key))
+  return held && t('node.move.held', { name: item.name, to: held.to })
+}
+
+/**
+ * Nothing holds the card's session here any more; `move`: only when that one did. That a move put it to
+ * sleep, and when, stays on the card: a finish that comes later goes by it (move-out.ts upSince).
+ */
+export function letGo(key: string, move?: string): void {
+  const left = readCard(key)?.leaving
+  if (!isRecord(left) || left.to === undefined || (move !== undefined && left.move !== move)) return
+  const { to: _to, unsure: _unsure, ...mark } = left
+  writeCard(key, { leaving: mark })
+}
+
+/** Its owner wakes it here, having read on its card that the other device has not answered: not held any more. */
+export function ownerWakes(key: string): void {
+  if (heldMove(readCard(key))?.unsure) letGo(key)
+}
 
 export const targetName = (s: MoveSide): string =>
   s.agent === AGY_AGENT ? 'agy' : `Claude Code${s.profile ? ` (${s.profile})` : ''}`

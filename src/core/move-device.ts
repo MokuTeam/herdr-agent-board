@@ -22,6 +22,7 @@ import { SESSION_ID } from './resume.ts'
 import { CODEX_DELIVERY_UNKNOWN, type ScheduleEntry } from './schedule-rules.ts'
 import { withoutStretch } from './stuck.ts'
 import { SUB_ID } from './sub-lanes.ts'
+import type { Card } from './types.ts'
 import type { WatchEntry } from './watches.ts'
 
 export { LOCAL }
@@ -309,6 +310,30 @@ const line = (v: unknown, max: number): string | null =>
 export function packPathOk(kind: PackFileKind, path: string): boolean {
   if (kind === 'change') return changePathOk(path)
   return kind === 'transcript' ? path === '' : path !== '' && subdirTravels(path)
+}
+
+/**
+ * When the card of a move's session says by itself that nothing is heard, as its master may be gone for good:
+ * past the longest move there is (half an hour to pack, an hour to fetch the files, two more for a last big
+ * one on a slow line, half an hour to commit). Said earlier, its owner would wake it here while it is still
+ * on its way there.
+ */
+const HELD_QUIET_MS = 5 * 3600_000
+
+/**
+ * A card whose session sleeps for a move to another device that may run it by now (#1529,
+ * services/move-out.ts pack): which device, since when, and whether the card is to say so (`unsure`: the
+ * device did not answer). Nothing but its owner wakes it meanwhile (switch-held.ts awayRefusal). Null
+ * for any other card.
+ */
+export function heldMove(
+  card: Card | null | undefined,
+  now = Date.now(),
+): { to: string; at: number; unsure: boolean } | null {
+  const l = card?.leaving
+  return isObject(l) && typeof l.to === 'string' && l.to && typeof l.at === 'number'
+    ? { to: l.to, at: l.at, unsure: l.unsure === true || now - l.at > HELD_QUIET_MS }
+    : null
 }
 
 /** A pack as it came over a link, checked field by field; or the field at fault. Never trusted as a path. */

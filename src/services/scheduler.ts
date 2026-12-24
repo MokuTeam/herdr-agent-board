@@ -137,6 +137,7 @@ import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
 import type { Link } from './nodes/link.ts'
 import { endStretch, type Picked, sentBy, tellGivenUp, tellStuck } from './stuck-sessions.ts'
+import { awayRefusal } from './switch-held.ts'
 import {
   CONTINUATION_KIND,
   CONTINUATION_NOTICE,
@@ -696,8 +697,9 @@ export function startScheduler({
         // An entry that does not wake (`noWake`, a thread's event, services/work-threads.ts): a
         // sleeping session gets it once it is awake again, however long that takes. It waits
         // without taking the session's turn, so another entry of it (a reminder that wakes it)
-        // goes as it would.
-        if (entry.noWake === true && item?.sleeping) {
+        // goes as it would. So does any of a session asleep for a move to another device, which may run it
+        // by now (#1529).
+        if (item?.sleeping && (entry.noWake === true || awayRefusal(item))) {
           untilAwake(entry, now)
           continue
         }

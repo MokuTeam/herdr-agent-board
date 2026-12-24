@@ -60,6 +60,7 @@ import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
+import { awayRefusal } from './switch-held.ts'
 import { cancelTeachDialog } from './teach-dialog.ts'
 import { defaultAgyOps, wakeAgy } from './wake/agy.ts'
 import { defaultCodexOps } from './wake/codex.ts'
@@ -94,6 +95,8 @@ export type ActionResult =
       wakeBusy?: boolean
       herdrDown?: boolean
       wakeFailed?: true
+      /** Held asleep for a move to another device (#1529): a reminder waits, uncounted, until that is over. */
+      asleep?: true
       unsupported?: boolean
       deliveryUnknown?: true
       /** Another Codex is in the pane of the one it was for (`codexRun`, #1342): nothing typed, now or later. */
@@ -478,6 +481,8 @@ export async function checkWake(
  */
 export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): Promise<ActionResult> {
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
+  const away = awayRefusal(item)
+  if (away) return { ok: false, error: away, busy: true, asleep: true }
   // Address-bound reminders use the board's local SID-based resume. The HTTP router also
   // accepts pane and name aliases, which must not resolve an exact SID to another sleeper.
   if (exactSid && item.agent === 'claude') {

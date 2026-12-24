@@ -51,6 +51,7 @@ import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
 import { MAX_DAY_FROM } from '../core/mokupilot-day.ts'
+import { heldMove } from '../core/move-device.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
@@ -80,6 +81,7 @@ import { archivedFiles, getArchived, hides, isArchived, settleReturned } from '.
 import { expireCallWaitsOnCard } from './call-start.ts'
 import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
+import { letGo } from './switch-held.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
 const paneTime = (value: unknown): number | null => {
@@ -785,12 +787,15 @@ export async function collect(
     // One that stays awake carries the mark in `movedTo` (#642) so the master drops it by the mark.
     let moved = movedOf(saved)
     if (base.sleeping && moved) return
+    // Asleep for a move whose target has not said whether it runs there (#1529): the card says so.
+    const held = heldMove(saved)
     const pin = pinOf(base.key, base.status, saved)
     const hit = base.session ? live.get(base.session) : undefined
     // A MokuPilot day session (#331) has no hook to report its profile either: the folder whose
     // registry runs it.
     const card: Card = {
       ...saved,
+      ...(held?.unsure && base.sleeping && { wait: t('node.move.unsure', { to: held.to }), waitSince: held.at }),
       pin,
       ...(call && !saved.profileDir && { profileDir: call.configDir || join(homedir(), '.claude') }),
       ...(base.day && !saved.profileDir && hit && { profileDir: hit.home.root }),
@@ -917,6 +922,12 @@ export async function collect(
       try {
         // Moved again since the cards were read: that mark stays.
         if (movedOf(readCard(base.key) ?? {})?.at === at) writeCard(base.key, { moved: '' })
+      } catch {} // its record is locked: the next refresh clears it
+    }
+    // Its owner woke it here: nothing holds it any more.
+    if (held && !base.sleeping && Math.max(base.since ?? 0, itemActivity) > held.at) {
+      try {
+        if (heldMove(readCard(base.key))?.at === held.at) letGo(base.key)
       } catch {} // its record is locked: the next refresh clears it
     }
     const agyParent =
