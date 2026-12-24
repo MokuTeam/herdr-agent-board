@@ -2,7 +2,9 @@
 // (entrypoints/mcp-http.ts), for a service holding the grant (adapters/owner-services.ts). A question
 // is named exactly: a card's session and decision id, or a thread and its open ask's entry id. The
 // check of that id and the record are one step under the database's write lock and the card's lock;
-// the session is told after, and a line it did not get waits in the schedule.
+// the session is told after, and a line it did not get waits in the schedule. Only a question its
+// author marked for services (--service-ok) can be answered, and the line names it: a hook clears
+// that question and no other.
 import { readCard, updateCard } from '../adapters/cards.ts'
 import type { BoardDb } from '../adapters/db.ts'
 import {
@@ -14,12 +16,17 @@ import {
 } from '../adapters/decision-store.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { addEntry, removeEntry } from '../adapters/schedule-store.ts'
-import { answerHash, askedForServices, noteAnswer, serviceAnswer } from '../adapters/service-answers.ts'
+import {
+  answerHash,
+  askedForServices,
+  noteAnswer,
+  type ServiceAnswer,
+  serviceAnswer,
+} from '../adapters/service-answers.ts'
 import { audit } from '../adapters/team-store.ts'
 import { entriesOf, getThread, listThreads, threadByKey } from '../adapters/work-thread-store.ts'
-import { type CardDecision, cardDecisionOf, DECISIONS_FROM, decisionsConfig } from '../core/decisions.ts'
+import { answerLine, type CardDecision, cardDecisionOf, DECISIONS_FROM, decisionsConfig } from '../core/decisions.ts'
 import { t } from '../core/lang.ts'
-import { parseNodeKey } from '../core/nodes.ts'
 import { isOwnerServiceKey, type OwnerService, ownerServiceBy } from '../core/owner-services.ts'
 import type { Config } from '../core/types.ts'
 import {
@@ -37,6 +44,8 @@ const ANSWER_MAX = 2000
 
 export interface ServiceAnswersApp {
   cfg: Pick<Config, 'decisions' | 'threads'>
+  /** Whether the session's board takes a named answer: this one does, a node of an older one not. */
+  takes(session: string): boolean
   /** Types `line` into the session, waking it (the board's send). */
   tell(session: string, line: string): Promise<{ ok: true } | { ok: false; error: string }>
   /** The board's payload goes out again. */
@@ -56,8 +65,8 @@ export interface ServiceQuestion {
   askedAt: number
   defaultAt: number | null
   answerable: boolean
-  /** Why not: `board_only` (marked so, or asked before the grant) or `shared` (a shared thread's). */
-  why?: 'board_only' | 'shared'
+  /** Why not: `board_only` (not marked for services), `shared` (a shared thread's) or `old_node`. */
+  why?: Why
 }
 
 export interface AnswerRequest {
@@ -67,6 +76,8 @@ export interface AnswerRequest {
   option?: unknown
   text?: unknown
 }
+
+type Why = 'board_only' | 'shared' | 'old_node'
 
 export type AnswerResult =
   | { ok: true; repeated?: true; told?: boolean; queued?: boolean }
@@ -78,6 +89,7 @@ const ERRORS = {
   gone: 'that question is not open any more (answered, withdrawn or replaced): read the list again',
   answered: 'that question already has another answer',
   busy: 'another answer to that question is on its way',
+  old_node: 'that session runs on a node with an older board: answer on the board',
   board_only: 'that question is answered on the board only',
   shared: 'a shared thread is answered on the board only',
   closed: 'the thread waits for Confirm or Keep open on the board',
@@ -108,8 +120,12 @@ const grantOf = (key: string): Granted | null => {
   return s?.answersSince === undefined ? null : { ...s, answersSince: s.answersSince }
 }
 
-/** Asked without --board-only, after this service got its grant. */
+/** Marked for services when asked, after this service got its grant. */
 const answerable = (id: string, since: number): boolean => (askedForServices(id) ?? -1) >= since
+
+/** Why a service may not answer that session's question; null when it may. */
+const whyNot = (app: ServiceAnswersApp, session: string, id: string, since: number): Why | null =>
+  !answerable(id, since) ? 'board_only' : app.takes(session) ? null : 'old_node'
 
 /** The open question of a thread, when a session asked it (never a service: none answers its own). */
 function threadAsk(db: BoardDb, head: ThreadHead): ThreadEntry | null {
@@ -156,7 +172,7 @@ export function serviceQuestions(app: ServiceAnswersApp, key: string): ServiceQu
         const ask = threadAsk(db, head)
         if (ask?.author.kind !== 'session') continue
         const row = decisionOfAsk(db, head, ask)
-        const why = sharedOf(head) ? 'shared' : answerable(ask.id, since) ? null : 'board_only'
+        const why = sharedOf(head) ? 'shared' : whyNot(app, ask.author.key, ask.id, since)
         list.push({
           id: ask.id,
           session: ask.author.key,
@@ -174,7 +190,7 @@ export function serviceQuestions(app: ServiceAnswersApp, key: string): ServiceQu
     if (decisionsConfig(app.cfg.decisions))
       for (const row of openDecisions(db)) {
         if (row.thread || cardOpen(row.session)?.id !== row.id) continue
-        const ok = answerable(row.id, since)
+        const why = whyNot(app, row.session, row.id, since)
         list.push({
           id: row.id,
           session: row.session,
@@ -184,8 +200,8 @@ export function serviceQuestions(app: ServiceAnswersApp, key: string): ServiceQu
           recommend: row.recommend,
           askedAt: row.askedAt,
           defaultAt: row.defaultAt,
-          answerable: ok,
-          ...(!ok && { why: 'board_only' as const }),
+          answerable: !why,
+          ...(why && { why }),
         })
       }
     return list.sort((a, b) => a.askedAt - b.askedAt)
@@ -223,12 +239,20 @@ function words(req: AnswerRequest, options: readonly string[]): string {
   return text
 }
 
-/** A repeat of an answer this service already gave writes and types nothing. */
-function repeated(service: OwnerService, req: AnswerRequest, id: string, options: readonly string[]): boolean {
+/**
+ * A repeat of an answer this service already gave writes nothing; while its session has not had the
+ * line, it is delivered. Null for a question no service answered.
+ */
+function repeated(service: OwnerService, req: AnswerRequest, id: string, options: readonly string[]): Repeat | null {
   const done = serviceAnswer(id)
-  if (!done) return false
-  if (done.service === service.key && done.hash === answerHash(words(req, options))) return true
-  throw new Refusal('answered')
+  if (!done) return null
+  if (done.service !== service.key || done.hash !== answerHash(words(req, options))) throw new Refusal('answered')
+  return { repeat: id, pending: done.pending }
+}
+
+interface Repeat {
+  repeat: string
+  pending: ServiceAnswer['pending']
 }
 
 interface Claimed {
@@ -236,6 +260,8 @@ interface Claimed {
   name: string
   /** What the session is told, and what waits in the schedule when it was not. */
   line: string
+  /** The questions it answers. */
+  ids: string[]
   /** Defaults that waited in the schedule for the closed decisions. */
   defaults: (string | null)[]
 }
@@ -250,14 +276,22 @@ function claim(
   service: Granted,
   req: AnswerRequest,
   now: number,
-): Claimed | 'repeated' {
+): Claimed | Repeat {
   const id = typeof req.id === 'string' ? req.id : ''
   const session = typeof req.session === 'string' ? req.session : ''
   const thread = typeof req.thread === 'string' ? req.thread : ''
   if (!id || !session === !thread) throw new Refusal('bad')
   const signed = (text: string): string => t('svc.through', { name: service.name, text })
-  const done = (ids: readonly string[], text: string): void => {
-    for (const one of ids) noteAnswer(one, { service: service.key, hash: answerHash(text), at: now })
+  // The line is kept with the answer until its session has it.
+  const done = (to: { session: string; name: string }, ids: string[], text: string, said: string) => {
+    const line = answerLine(ids, said)
+    const pending = { session: to.session, name: to.name, line }
+    for (const one of ids) noteAnswer(one, { service: service.key, hash: answerHash(text), at: now, pending })
+    return { session: to.session, name: to.name, line, ids }
+  }
+  const mayTake = (key: string, id: string): void => {
+    const why = whyNot(app, key, id, service.answersSince)
+    if (why) throw new Refusal(why)
   }
 
   return db.write('owner', () => {
@@ -269,15 +303,15 @@ function claim(
     // A card's own question, with no thread.
     if (!head) {
       if (!row || row.thread) throw new Refusal('gone')
-      if (repeated(service, req, row.id, row.options)) return 'repeated'
+      const again = repeated(service, req, row.id, row.options)
+      if (again) return again
       if (!decisionsConfig(app.cfg.decisions) || row.answeredAt !== null) throw new Refusal('gone')
       if (cardOpen(row.session)?.id !== row.id) throw new Refusal('gone')
-      if (!answerable(row.id, service.answersSince)) throw new Refusal('board_only')
+      mayTake(row.session, row.id)
       const text = words(req, row.options)
       if (!takeOff(db, row, signed(text), now)) throw new Refusal('gone')
-      done([row.id], text)
       const about = serviceWords(oneLine(row.question, 80))
-      return { session: row.session, name: row.name, line: `«${about}» — ${signed(text)}`, defaults: [row.entry] }
+      return { ...done(row, [row.id], text, `«${about}» — ${signed(text)}`), defaults: [row.entry] }
     }
 
     const threads = threadsConfig(app.cfg.threads)
@@ -288,11 +322,12 @@ function claim(
     const ask = threadAsk(db, head)
     const open = ask && ask.id === askId ? ask : null
     const options = (open ? decisionOfAsk(db, head, open) : row)?.options ?? []
-    if (repeated(service, req, askId ?? id, options)) return 'repeated'
+    const again = repeated(service, req, askId ?? id, options)
+    if (again) return again
     if (head.status === 'owner' && head.proposed) throw new Refusal('closed')
     if (open?.author.kind !== 'session') throw new Refusal('gone')
     if (sharedOf(head)) throw new Refusal('shared')
-    if (!answerable(open.id, service.answersSince)) throw new Refusal('board_only')
+    mayTake(open.author.key, open.id)
     const text = words(req, options)
     const decisions = linked(db, head.id, open.id)
     for (const r of decisions) if (answeringOf(readCard(r.session), now)) throw new Refusal('busy')
@@ -305,13 +340,9 @@ function claim(
       const { ask: _, askSince, ...rest } = c
       return rest
     })
-    done([open.id, ...decisions.map(r => r.id)], text)
-    return {
-      session: open.author.key,
-      name: open.author.name,
-      line: `thread ${head.key}: ${written.text}`,
-      defaults: decisions.map(r => r.entry),
-    }
+    const to = { session: open.author.key, name: open.author.name }
+    const ids = [open.id, ...decisions.map(r => r.id)]
+    return { ...done(to, ids, text, `thread ${head.key}: ${written.text}`), defaults: decisions.map(r => r.entry) }
   })
 }
 
@@ -333,6 +364,45 @@ export function auditAnswer(
   })
 }
 
+// The questions whose line is on its way right now: a repeat meanwhile types nothing.
+const sending = new Set<string>()
+
+/**
+ * Types the answer's line into its session, or leaves it in the schedule; until one of the two worked
+ * the line stays with the answer, for a repeat to deliver.
+ * shortcut: a board stopped between the typing and the note of it types the line once more on a
+ * repeat; a send with a request id of its own would be needed to close that.
+ */
+async function deliver(
+  app: ServiceAnswersApp,
+  ids: readonly string[],
+  { session, name, line }: { session: string; name: string; line: string },
+  now: number,
+): Promise<AnswerResult> {
+  for (const id of ids) sending.add(id)
+  try {
+    const typed = `[board reminder from ${DECISIONS_FROM.name}] ${line}`
+    const told = await app.tell(session, typed).catch(err => ({ ok: false as const, error: String(err) }))
+    app.changed()
+    if (!told.ok)
+      try {
+        const entry = { key: session, name, text: line, at: now, next: now, from: { ...DECISIONS_FROM } }
+        addEntry({ ...entry, by: 'decisions' }, { overCap: true })
+      } catch {
+        return { ok: true, told: false }
+      }
+    for (const id of ids) {
+      const done = serviceAnswer(id)
+      if (!done) continue
+      const { pending, ...rest } = done
+      noteAnswer(id, rest)
+    }
+    return told.ok ? { ok: true, told: true } : { ok: true, told: false, queued: true }
+  } finally {
+    for (const id of ids) sending.delete(id)
+  }
+}
+
 export async function answerForOwner(
   app: ServiceAnswersApp,
   service: OwnerService,
@@ -345,7 +415,7 @@ export async function answerForOwner(
   }
   const granted = grantOf(service.key)
   if (!granted) return refuse('no_grant')
-  let claimed: Claimed | 'repeated'
+  let claimed: Claimed | Repeat
   try {
     claimed = withThreadsDb(false, db => {
       if (!db) throw new Refusal('gone')
@@ -356,29 +426,16 @@ export async function answerForOwner(
     auditAnswer(service, req, { refused: 'error' })
     throw err
   }
-  if (claimed === 'repeated') {
+  if ('repeat' in claimed) {
+    const { repeat, pending } = claimed
+    if (pending && sending.has(repeat)) return refuse('busy')
     auditAnswer(service, req, { repeated: true })
-    return { ok: true, repeated: true }
+    if (!pending) return { ok: true, repeated: true }
+    const ids = /^answer to question ([\w,-]+):/.exec(pending.line)?.[1]?.split(',') ?? [repeat]
+    return { ...(await deliver(app, ids, pending, now)), repeated: true } as AnswerResult
   }
   auditAnswer(service, req, null)
-  const { session, name, line, defaults } = claimed
-  for (const entry of defaults) if (entry) removeEntry(entry, 'cancelled')
+  for (const entry of claimed.defaults) if (entry) removeEntry(entry, 'cancelled')
   app.changed()
-  // A node's card is cleared by its own hook, which leaves a board reminder's question open: there
-  // the line goes as the owner page's thread answer does.
-  const typed = parseNodeKey(session)
-    ? `[board answer] ${line}`
-    : `[board reminder from ${DECISIONS_FROM.name}] ${line}`
-  const told = await app.tell(session, typed).catch(err => ({ ok: false as const, error: String(err) }))
-  app.changed()
-  if (told.ok) return { ok: true, told: true }
-  try {
-    addEntry(
-      { key: session, name, text: line, at: now, next: now, by: 'decisions', from: { ...DECISIONS_FROM } },
-      { overCap: true },
-    )
-    return { ok: true, told: false, queued: true }
-  } catch {
-    return { ok: true, told: false }
-  }
+  return deliver(app, claimed.ids, claimed, now)
 }

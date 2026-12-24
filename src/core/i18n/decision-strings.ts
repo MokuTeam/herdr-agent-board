@@ -33,7 +33,7 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.byService': 'you, through a service',
     'svc.through': 'The owner through service {name}: {text}',
     'svc.marked':
-      'an owner service may bring the answer: for a permission, money, deletion or a release ask with --board-only',
+      'an owner service can answer only a question asked with --service-ok; never mark money, logins and access, deletion, releases or messages to other people',
     'dec.byDefault': 'by default',
     'dec.withdrawn': 'withdrawn',
     'dec.noAnswer': 'no answer',
@@ -75,7 +75,7 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.byService': 'вы, через сервис',
     'svc.through': 'Владелец через сервис {name}: {text}',
     'svc.marked':
-      'ответ может принести сервис владельца: разрешения, деньги, удаление и выпуск спрашивайте с --board-only',
+      'сервис владельца ответит только на вопрос с --service-ok; не помечайте деньги, входы и доступы, удаление, выпуск и сообщения другим людям',
     'dec.byDefault': 'по умолчанию',
     'dec.withdrawn': 'снят',
     'dec.noAnswer': 'без ответа',

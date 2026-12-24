@@ -47,7 +47,7 @@ export function askCommand(
     askDecision(db, { key: s.key, name: s.name ?? '', lane: s.lane, spec, ask: spec.question, now }),
   )
   const when = r.defaultAt !== null && spec.defaultMs ? ` · default in ${durationWords(spec.defaultMs)}` : ''
-  return ` · decision ${r.id}${when}${r.forServices ? ` · note: ${t('svc.marked')}` : ''}`
+  return ` · decision ${r.id}${when}${r.hint ? ` · note: ${t('svc.marked')}` : ''}`
 }
 
 /** `board thread ask` with decisions on: the question's id and default, taken before the thread's question is written. */

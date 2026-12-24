@@ -1,7 +1,8 @@
-// What a service may answer (#1402, services/service-answers.ts). `asks`: the questions asked while
-// some service held the answer grant and not marked --board-only, by their decision or thread entry
-// id, with when. An id not here is answered on the board only: every question from before the grant,
-// and every one this file lost. `done`: what services answered, so a repeat writes nothing again.
+// What a service may answer (#1402, services/service-answers.ts). `asks`: the questions their author
+// marked --service-ok while some service held the answer grant, by their decision or thread entry id,
+// with when. An id not here is answered on the board only: an unmarked question, and every one this
+// file lost. `done`: what services answered, so a repeat writes nothing again, with the line the
+// session has not had yet.
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -13,6 +14,8 @@ export interface ServiceAnswer {
   service: string
   hash: string
   at: number
+  /** The line its session has not had yet: a repeat of the answer delivers it. */
+  pending?: { session: string; name: string; line: string }
 }
 
 interface Stored {
@@ -43,12 +46,12 @@ function change(fn: (s: Stored) => void): void {
 }
 
 /**
- * A question just asked, without --board-only: services may answer it. Nothing is written while no
- * service holds the grant. Returns whether one does, so the asker can be told.
+ * A question just asked: marked --service-ok, services may answer it. Nothing is written while no
+ * service holds the grant. Returns whether one does, so an asker who did not mark it can be told.
  */
-export function noteAsk(ids: readonly (string | undefined)[], boardOnly: boolean, now: number): boolean {
+export function noteAsk(ids: readonly (string | undefined)[], serviceOk: boolean, now: number): boolean {
   if (!anyAnswerGrant()) return false
-  if (!boardOnly)
+  if (serviceOk)
     change(s => {
       for (const id of ids) if (id) s.asks[id] = now
     })

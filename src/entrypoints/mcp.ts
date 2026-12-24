@@ -95,7 +95,11 @@ export const TOOLS = [
         key: { type: 'string', description: 'The thread key (all but new)' },
         title: { type: 'string', description: 'new, set: one line, 80 characters at most' },
         text: { type: 'string', description: 'post: a note; ask: the question' },
-        board_only: { type: 'boolean', description: 'ask: no owner service may answer it' },
+        service_ok: {
+          type: 'boolean',
+          description:
+            'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
+        },
         status: { type: 'string', enum: STATUSES },
         summary: { type: 'string', description: 'post: where it stands, one line' },
         to: { type: 'string', description: 'new, set: the session it goes to (none to clear, set)' },
@@ -213,7 +217,7 @@ export function writeArgv(a: Record<string, unknown>): string[] {
     ]
   if (op === 'ask') {
     if (!text?.trim()) throw new Bad('ask needs text: the question')
-    return ['ask', need(key, 'key', 'ask'), ...(a.board_only === true ? ['--board-only'] : []), '--', text]
+    return ['ask', need(key, 'key', 'ask'), ...(a.service_ok === true ? ['--service-ok'] : []), '--', text]
   }
   if (op === 'set')
     return [

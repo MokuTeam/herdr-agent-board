@@ -240,24 +240,31 @@ the service removes it. The board trusts the service to check that the person an
 
 A granted service sees one more tool on `/mcp`, `owner_questions`; its token is checked on every call.
 
-- `op: "list"`: the open questions of `board ask` with options and of `board thread ask` (also one
-  its card no longer shows), each with `id`, `session`, `thread`, the full `question`, `options`,
+- `op: "list"`: the open questions of `board ask` and `board thread ask` (also a thread's question its
+  card no longer shows), each with `id`, `session`, `thread`, the full `question`, `options`,
   `recommend`, `askedAt`, `defaultAt`, `answerable` and, when not, `why`.
 - `op: "answer"`: `id` with `thread`, or with `session` for a question with no thread, and `option`
   (its number) or `text`. Only the question named is answered: one answered, withdrawn or replaced
-  is refused. The same answer again says `repeated` and writes nothing. `told: false, queued: true`
-  means the session did not take the line yet; the schedule types it later.
+  is refused. The same answer again says `repeated` and writes nothing; while the session has not had
+  the line, the repeat delivers it. `told: false, queued: true` means the session did not take the
+  line yet; the schedule types it later.
 
 The record, the thread and the session say "The owner through service <name>: …". The text goes on
-one line, and nothing in it reads as a line of the board's.
+one line, and nothing in it reads as a line of the board's. The session gets it as a board reminder,
+`answer to question <ids>: …`, so its hook does not take it for your own words and clears only the
+question named.
 
-**Answered on the board only** (`why: "board_only"`): a question asked with `--board-only`
-(`board ask … --board-only`, `board thread ask … --board-only`, `board_only: true` on the MCP
-tools), and every question asked before the service got the grant. While a grant is on, an ask
-without the flag says so, for permissions, money, deletion and releases. A question on a shared
-thread is answered on the board too (`why: "shared"`). A `board ask` without options has no id and
-is not listed; secret forms never are. Your page, phone, nodes, Hold and defaults work as before.
-Each answer and refusal is in the Team audit log with its reason, without the token or the words.
+**Only what its author marked.** A service answers a question only when it was asked with
+`--service-ok` (`board ask … --service-ok`, `board thread ask … --service-ok`, `service_ok: true` on the
+MCP tools) while the service had the grant. Every other question is listed with `why: "board_only"`
+and answered on the board: unmarked, asked before the grant, asked again without the flag, or marked
+with a value of another type. Agents are told never to mark money, logins and access, deletion,
+releases or messages to other people. A question on a shared thread is answered on the board
+(`why: "shared"`), and so is one from a node whose board is older than this
+(`why: "old_node"`): update the node. A question without options is answered with `text`; with
+decisions off a `board ask` has no id and is not listed. Secret forms never are. Your page, phone,
+nodes, Hold and defaults work as before. Each answer and refusal is in the Team audit log with its
+reason, without the token or the words.
 
 #### Read an incoming Team MP3
 

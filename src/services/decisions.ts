@@ -147,7 +147,7 @@ export const releaseDecision = (r: ReservedDecision, schedule: DecisionSchedule 
  * card's id with no row yet, which it leaves alone). A node's session (#781) asks through its
  * node's uplink: the card written here is the master's copy for the prefixed key.
  */
-export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: number | null; forServices?: boolean } {
+export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: number | null; hint?: boolean } {
   const schedule = a.schedule ?? fileSchedule
   const by = a.by ?? 'agent'
   const { id, entry, defaultAt } = a.reserved ?? reserveDecision(a)
@@ -199,11 +199,11 @@ export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: 
     throw err
   }
   // Which of them an owner service may answer (#1402). A mark not written leaves it board-only.
-  let forServices = false
+  let granted = false
   try {
-    forServices = noteAsk([id, a.thread?.ask], !!spec.boardOnly, a.now)
+    granted = noteAsk([id, a.thread?.ask], !!spec.serviceOk, a.now)
   } catch {}
-  return { id, defaultAt, ...(forServices && !spec.boardOnly && { forServices }) }
+  return { id, defaultAt, ...(granted && !spec.serviceOk && { hint: true }) }
 }
 
 /** Closes a row and takes its default back; whether this call closed it. */

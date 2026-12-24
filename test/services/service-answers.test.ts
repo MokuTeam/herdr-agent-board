@@ -45,6 +45,7 @@ function board(tell: ServiceAnswersApp['tell'] | null = null) {
         told.push(line)
         return { ok: true }
       }),
+    takes: () => true,
     changed: () => {},
   }
   return { app, told }
@@ -63,7 +64,7 @@ const spec = (over: Partial<AskSpec> = {}): AskSpec => ({
   options: ['Merge now', 'After review'],
   recommend: 1,
   defaultMs: null,
-  boardOnly: false,
+  serviceOk: true,
   ...over,
 })
 const ask = (s = spec(), now = Date.now()) =>
@@ -77,12 +78,12 @@ const ctx = (db: Parameters<Parameters<typeof withDecisionsDb>[0]>[0], actor: Pa
   now: Date.now(),
 })
 
-/** A thread of anna's asking the owner, as `board thread ask` writes it, with no options. */
-function threadAsk(question = 'Ship it?', boardOnly = false) {
+/** A thread of anna's asking the owner, as `board thread ask --service-ok` writes it, with no options. */
+function threadAsk(question = 'Ship it?', serviceOk = true) {
   return withDecisionsDb(db => {
     const made = newThread(ctx(db), { lane: 'atlas', title: 'Release' })
     const asked = askOwner(ctx(db), made.head, question)
-    noteAsk([asked.entry.id], boardOnly, Date.now())
+    noteAsk([asked.entry.id], serviceOk, Date.now())
     writeCard(ANNA, { ask: asked.head.waitingOn, askSince: Date.now(), by: 'agent' })
     return { thread: made.head.key, id: asked.entry.id, head: made.head.id }
   })
@@ -147,7 +148,9 @@ test("3, 6: a card question answered by number: the record is the owner's throug
   const words = 'The owner through service Trip: After review'
   expect(row(d.id)).toMatchObject({ answer: words, answeredBy: 'owner', via: 'service' })
   expect(readCard(ANNA)?.ask).toBeUndefined()
-  expect(told).toEqual([`[board reminder from decisions] «Merge now or after the review?» — ${words}`])
+  expect(told).toEqual([
+    `[board reminder from decisions] answer to question ${d.id}: «Merge now or after the review?» — ${words}`,
+  ])
 })
 
 test('6: a thread question: the thread and the session both say through which service', async () => {
@@ -161,7 +164,9 @@ test('6: a thread question: the thread and the session both say through which se
     replyTo: t.id,
     text: 'The owner through service Trip: yes',
   })
-  expect(told).toEqual([`[board reminder from decisions] thread ${t.thread}: The owner through service Trip: yes`])
+  expect(told).toEqual([
+    `[board reminder from decisions] answer to question ${t.id}: thread ${t.thread}: The owner through service Trip: yes`,
+  ])
   expect(readCard(ANNA)?.ask).toBeUndefined()
 })
 
@@ -209,27 +214,102 @@ test('4: a repeat writes and types nothing; of two answers at once one passes', 
   expect(told).toHaveLength(2)
 })
 
-test('5: board-only, asked before the grant, or with no grant at the time: read, never answered', async () => {
+test('5: unmarked, asked before the grant, or with no grant at the time: read, never answered', async () => {
   const { app, told } = board()
   const s = service('Trip', false)
   const before = threadAsk('Asked before any grant')
   setAnswerGrant(s.key, true)
-  const marked = threadAsk('Delete the data?', true)
-  const card = ask(spec({ boardOnly: true }))
+  const unmarked = threadAsk('Delete the data?', false)
+  const card = ask(spec({ serviceOk: false }))
   const list = serviceQuestions(app, s.key) ?? []
   expect(list.map(q => [q.id, q.answerable, q.why])).toEqual([
     [before.id, false, 'board_only'],
-    [marked.id, false, 'board_only'],
+    [unmarked.id, false, 'board_only'],
     [card.id, false, 'board_only'],
   ])
   for (const req of [
     { thread: before.thread, id: before.id, text: 'yes' },
-    { thread: marked.thread, id: marked.id, text: 'yes' },
+    { thread: unmarked.thread, id: unmarked.id, text: 'yes' },
     { session: ANNA, id: card.id, option: 1 },
   ])
     expect(await answerForOwner(app, s, req)).toMatchObject({ ok: false, code: 'board_only' })
-  expect(card.forServices).toBeUndefined()
+  expect(card.hint).toBe(true)
   expect(told).toEqual([])
+})
+
+test('5: a question asked again does not inherit the mark', async () => {
+  const { app } = board()
+  const s = service()
+  const marked = ask()
+  const again = ask(spec({ serviceOk: false }))
+  expect(serviceQuestions(app, s.key)).toMatchObject([{ id: again.id, answerable: false, why: 'board_only' }])
+  expect(await answerForOwner(app, s, { session: ANNA, id: again.id, option: 1 })).toMatchObject({
+    code: 'board_only',
+  })
+  expect(row(marked.id)?.answeredBy).toBe('withdrawn')
+})
+
+test("1: a session on a node with an older board: 'answer on the board', nothing written or typed", async () => {
+  const { app, told } = board()
+  const s = service()
+  const d = ask()
+  const old = { ...app, takes: () => false }
+  expect(serviceQuestions(old, s.key)).toMatchObject([{ id: d.id, answerable: false, why: 'old_node' }])
+  const got = await answerForOwner(old, s, { session: ANNA, id: d.id, option: 1 })
+  expect(got).toMatchObject({ ok: false, code: 'old_node' })
+  expect(got.ok ? '' : got.error).toContain('answer on the board')
+  expect(row(d.id)?.answeredAt).toBeNull()
+  expect(readCard(ANNA)?.ask).toBeString()
+  expect(told).toEqual([])
+})
+
+test('4: a card question with no options is answered in words, when marked', async () => {
+  const { app, told } = board()
+  const s = service()
+  const d = ask(spec({ options: [], recommend: null }))
+  expect(await answerForOwner(app, s, { session: ANNA, id: d.id, text: 'Tuesday' })).toMatchObject({ ok: true })
+  expect(told).toHaveLength(1)
+})
+
+test('4: an answer recorded but never typed is delivered by the repeat, once', async () => {
+  const { app, told } = board()
+  const s = service()
+  const d = ask()
+  const req = { session: ANNA, id: d.id, option: 1 }
+  // The board stops between the record and the typing.
+  const stops = {
+    ...app,
+    changed: () => {
+      throw new Error('stopped')
+    },
+  }
+  await expect(answerForOwner(stops, s, req)).rejects.toThrow('stopped')
+  expect(told).toEqual([])
+  expect(await answerForOwner(app, s, { ...req, option: 2 })).toMatchObject({ code: 'answered' })
+  expect(await answerForOwner(app, s, req)).toEqual({ ok: true, told: true, repeated: true })
+  expect(await answerForOwner(app, s, req)).toEqual({ ok: true, repeated: true })
+  expect(told).toHaveLength(1)
+  expect(told[0]).toContain(`answer to question ${d.id}: `)
+})
+
+test('4: a repeat while the line is still being typed types nothing', async () => {
+  let release = () => {}
+  let calls = 0
+  const { app } = board(async () => {
+    calls++
+    await new Promise<void>(r => {
+      release = r
+    })
+    return { ok: true }
+  })
+  const s = service()
+  const d = ask()
+  const req = { session: ANNA, id: d.id, option: 1 }
+  const first = answerForOwner(app, s, req)
+  expect(await answerForOwner(app, s, req)).toMatchObject({ ok: false, code: 'busy' })
+  release()
+  expect(await first).toEqual({ ok: true, told: true })
+  expect(calls).toBe(1)
 })
 
 test('5: a shared thread is answered on the board; a service never answers its own question', async () => {
@@ -249,7 +329,7 @@ test('5: a shared thread is answered on the board; a service never answers its o
     const actor: Party = { kind: 'session', key: s.key, name: 'Trip' }
     const made = newThread(ctx(db, actor), { lane: 'atlas', title: 'Mine' })
     const asked = askOwner(ctx(db, actor), made.head, 'May I?')
-    noteAsk([asked.entry.id], false, Date.now())
+    noteAsk([asked.entry.id], true, Date.now())
     return { thread: made.head.key, id: asked.entry.id }
   })
   expect(await answerForOwner(app, s, { ...own, text: 'yes' })).toMatchObject({ code: 'gone' })
@@ -310,23 +390,23 @@ test('2, 7: every answer and refusal is logged with its reason, never its words'
   expect(readFileSync(teamAuditFile(), 'utf8')).not.toContain('private thing')
 })
 
-test('5: --board-only is a flag of both asks, never words of the question', () => {
-  expect(parseAsk(['Delete', 'it?', '--board-only'], [], { defaults: true })).toMatchObject({
-    question: 'Delete it?',
-    boardOnly: true,
+test('2: --service-ok is a flag of both asks, never words of the question', () => {
+  expect(parseAsk(['Merge', 'now?', '--service-ok'], [], { defaults: true })).toMatchObject({
+    question: 'Merge now?',
+    serviceOk: true,
   })
-  expect(parseAsk(['Merge?'], ['--board-only'], { defaults: true })).toMatchObject({
-    question: 'Merge? --board-only',
-  })
+  // Inside the question's own words it is not the flag.
+  expect(parseAsk(['Delete it? --service-ok'], [], { defaults: true })).not.toHaveProperty('serviceOk')
+  expect(parseAsk(['Merge?'], ['--service-ok'], { defaults: true })).not.toHaveProperty('serviceOk')
   for (const decisions of [true, false]) {
-    const a = parseArgs('ask', ['atlas-1', '--board-only', 'Delete it?'], false, { decisions })
-    expect([a.words, a.has('--board-only')]).toEqual([['atlas-1', 'Delete it?'], true])
+    const a = parseArgs('ask', ['atlas-1', '--service-ok', 'Merge it?'], false, { decisions })
+    expect([a.words, a.has('--service-ok')]).toEqual([['atlas-1', 'Merge it?'], true])
   }
 })
 
 test('with no grant anywhere an ask writes nothing for services', () => {
   board()
   service('Trip', false)
-  expect(ask(spec({ boardOnly: false })).forServices).toBeUndefined()
-  expect(noteAsk(['x'], false, 1)).toBe(false)
+  expect(ask(spec({ serviceOk: false })).hint).toBeUndefined()
+  expect(noteAsk(['x'], true, 1)).toBe(false)
 })

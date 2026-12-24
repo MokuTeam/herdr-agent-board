@@ -12,13 +12,14 @@ import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { boardMcpRegistered } from '../adapters/mcp-register.ts'
+import { anyAnswerGrant } from '../adapters/owner-services.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { BRIEF_VERSION, brief, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
 import { CONTINUATION_HEADER } from '../core/codex.ts'
-import { decisionsConfig } from '../core/decisions.ts'
+import { answeredQuestions, cardDecisionOf, decisionsConfig } from '../core/decisions.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import { isNotice } from '../core/notices.ts'
@@ -148,7 +149,10 @@ async function main(): Promise<void> {
   }
   if (isNewTurn && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
-    if (!isNotice(input.lastUserInput)) Object.assign(patch, { ask: '', askSince: '' })
+    // An owner service's answer (#1402) is a board line that clears the question it names, on a node.
+    const named = answeredQuestions(input.lastUserInput).includes(cardDecisionOf(card?.decision)?.id ?? '')
+    if (!isNotice(input.lastUserInput) || named)
+      Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }
 
   const cfg = loadConfig()
@@ -192,6 +196,7 @@ async function main(): Promise<void> {
           mcp: true,
           team,
           session: sid,
+          services: anyAnswerGrant(),
         },
       )
     } else {
@@ -209,6 +214,7 @@ async function main(): Promise<void> {
           threads,
           watches,
           decisions,
+          { services: anyAnswerGrant() },
         ),
         `Use \`board --session ${sid} <command>\` for the commands above if a tool shell does not inherit the herdr pane environment.`,
       ].join('\n')

@@ -176,6 +176,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         ...(node.ownProfiles && { ownProfiles: true as const }),
         ...(functions && { functions }),
         spendMaxDays: MAX_SPEND_DAYS,
+        answers: true as const,
         at: (src.now ?? Date.now)(),
       }
     },

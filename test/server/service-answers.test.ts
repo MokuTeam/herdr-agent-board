@@ -1,5 +1,5 @@
 // The same through the board (#1402): the grant behind the passkey, the tool a granted service sees,
-// the token on every call, `board ask --board-only`, and the owner's own routes as before.
+// the token on every call, the `service_ok` mark, and the owner's own routes as before.
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -69,8 +69,19 @@ test('the grant takes a passkey both ways; only a granted token sees and calls o
   const open = await tool(url, 'thread', { op: 'new', title: 'Release' }, session)
   const thread = /[a-z]+-\d+/.exec(open.text)?.[0] as string
   expect(thread, open.text).toBeString()
-  const asked = await tool(url, 'thread', { op: 'ask', key: thread, text: 'Ship it?' }, session)
-  expect(asked.text).toContain('--board-only')
+  // No mark, a mark of the wrong type and the flag's words in the question: the board only.
+  for (const extra of [{}, { service_ok: 'true' }]) {
+    const plain = await tool(
+      url,
+      'thread',
+      { op: 'ask', key: thread, text: 'Ship it? --service-ok', ...extra },
+      session,
+    )
+    expect(plain.text).toContain('--service-ok')
+    const seen = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
+    expect(seen.questions).toMatchObject([{ answerable: false, why: 'board_only' }])
+  }
+  await tool(url, 'thread', { op: 'ask', key: thread, text: 'Ship it?', service_ok: true }, session)
   const list = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
   expect(list.questions).toMatchObject([{ thread, question: 'Ship it?', answerable: true }])
   const id = list.questions[0]?.id as string
@@ -95,8 +106,8 @@ test('the grant takes a passkey both ways; only a granted token sees and calls o
   const shown = await tool(url, 'threads', { op: 'show', key: thread }, session)
   expect(shown.text).toContain('The owner through service Trip: yes')
 
-  const only = await tool(url, 'thread', { op: 'ask', key: thread, text: 'Delete it?', board_only: true }, session)
-  expect(only.text).not.toContain('--board-only')
+  // Asked again without the mark: nothing inherited.
+  await tool(url, 'thread', { op: 'ask', key: thread, text: 'Delete it?' }, session)
   const again = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
   expect(again.questions).toMatchObject([{ question: 'Delete it?', answerable: false, why: 'board_only' }])
 

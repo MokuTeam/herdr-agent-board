@@ -3,7 +3,7 @@
 // `decisions` key: absent, nothing here runs. Pure: the config, the flags and their refusals, the
 // lines, the queue's order, whose prompt answers a question.
 import { switchedOff } from './feature-switch.ts'
-import { codeModeEvent, isNotice } from './notices.ts'
+import { codeModeEvent, isNotice, reminderNotice } from './notices.ts'
 import { oneLine } from './work-threads.ts'
 
 export interface DecisionsConfig {
@@ -63,12 +63,12 @@ export interface AskSpec {
   options: string[]
   recommend: number | null
   defaultMs: number | null
-  /** --board-only (#1402): no owner service may answer it. */
-  boardOnly?: boolean
+  /** --service-ok (#1402): an owner service may bring the answer; absent: the board only. */
+  serviceOk?: boolean
 }
 
-/** `board ask`'s flag without a value: the question is answered on the board only (#1402). */
-export const BOARD_ONLY = '--board-only'
+/** Both asks' flag without a value: an owner service may bring this question's answer (#1402). */
+export const SERVICE_OK = '--service-ok'
 
 /** "30m", "2h", "1h30m", "90 min": ms, or null for anything else. */
 export function parseDuration(raw: string): number | null {
@@ -101,11 +101,11 @@ export function parseAsk(before: readonly string[], after: readonly string[], cf
   let recommend: string | undefined
   let after_: string | undefined
   const rest: string[] = []
-  let boardOnly = false
+  let serviceOk = false
   for (let i = 0; i < before.length; i++) {
     const w = before[i] as string
-    if (w === BOARD_ONLY) {
-      boardOnly = true
+    if (w === SERVICE_OK) {
+      serviceOk = true
       continue
     }
     if (!(FLAGS as readonly string[]).includes(w)) {
@@ -120,7 +120,7 @@ export function parseAsk(before: readonly string[], after: readonly string[], cf
     else after_ = v
   }
   const spec = askSpec([...rest, ...after].join(' '), options, recommend, after_, cfg)
-  return boardOnly ? { ...spec, boardOnly } : spec
+  return serviceOk ? { ...spec, serviceOk } : spec
 }
 
 /** The same from words already parsed (`board thread ask`): the refusals of parseAsk. */
@@ -286,6 +286,19 @@ export function decisionAnswerOf(raw: unknown): DecisionAnswer | null {
   const { id, answer, at } = raw as Record<string, unknown>
   if (typeof id !== 'string' || !id || id.length > 64 || typeof answer !== 'string' || answer.length > 500) return null
   return typeof at === 'number' && Number.isFinite(at) ? { id, answer, at } : null
+}
+
+// An owner service's answer as the session gets it (#1402): a board reminder, so no hook takes it for
+// the owner's own words, that names the questions it answers.
+const ANSWERS = /^answer to question ([\w,-]+):/
+
+export const answerLine = (ids: readonly string[], words: string): string =>
+  `answer to question ${ids.join(',')}: ${words}`
+
+/** The questions such a line answers; none for any other prompt. */
+export function answeredQuestions(prompt: unknown): string[] {
+  const n = reminderNotice(prompt)
+  return n?.from === DECISIONS_FROM.name ? (ANSWERS.exec(n.name)?.[1]?.split(',') ?? []) : []
 }
 
 /** A card's decision as kept, when it reads as one. */

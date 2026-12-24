@@ -8,8 +8,10 @@
 import { expect, test } from 'bun:test'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { addOwnerService, setAnswerGrant } from '../../src/adapters/owner-services.ts'
 import { masterHeld } from '../../src/core/decisions.ts'
 import { callBoard } from '../../src/entrypoints/node-call.ts'
+import { tool } from '../support/mcp-client.ts'
 import { nodePair, type PairNode } from '../support/node-pair.ts'
 
 const S = '7a1f3c2e-5b6d-4e8f-9a0b-1c2d3e4f5a6c'
@@ -165,3 +167,59 @@ test("Hold from the node's page shows there at once, well before the next round 
   expect(held.row.defaultAt).toBeNull()
   expect(held.item?.decision?.held).toBeDefined()
 }, 60_000)
+
+test("an owner service answers a node session's marked question: the line names it and reaches the node (#1402)", async () => {
+  const { pair, node, master, asked } = await askedOnNode()
+  // The owner's grant, written into the master's state (the passkey is service-answers.test.ts's).
+  const saved = { APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA }
+  Object.assign(process.env, { APPDATA: pair.master.box.env.APPDATA, LOCALAPPDATA: pair.master.box.env.LOCALAPPDATA })
+  const added = addOwnerService('Trip')
+  if (!added.ok) throw new Error(added.error)
+  setAnswerGrant(added.service.key, true)
+  Object.assign(process.env, saved)
+  const headers = { 'x-board-owner-service': added.token }
+  const call = async (args: unknown) => JSON.parse((await tool(master, 'owner_questions', args, headers)).text)
+
+  // Asked before the grant and unmarked: listed, never answered.
+  expect((await call({ op: 'list' })).questions).toMatchObject([{ id: asked.id, answerable: false, why: 'board_only' }])
+
+  const port = Number(new URL(node.url).port)
+  const marked = await callBoard(port)({
+    cmd: 'ask',
+    argv: ['--option', 'yes', '--option', 'no', '--service-ok', '--', 'Rename the column?'],
+    session: S,
+    lane: null,
+    files: [],
+  })
+  const d = marked?.state === 'answered' ? marked.decision : undefined
+  expect(d).toBeDefined()
+  writeFileSync(
+    join(node.box.cards, `${S}.json`),
+    JSON.stringify({
+      key: S,
+      ask: 'Rename the column?',
+      askSince: Date.now(),
+      by: 'agent',
+      decision: masterHeld(d as NonNullable<typeof d>),
+    }),
+  )
+  // What the node's own send asks its herdr.
+  const pane = { pane_id: 'p1', agent: 'claude', agent_session: { value: S }, agent_status: 'idle', cwd: node.box.dir }
+  node.box.state({
+    'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
+    'pane get': { result: { pane } },
+    'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: S } } } },
+    'agent read': { text: ['─'.repeat(40), '❯ ', '─'.repeat(40), '  ? for shortcuts'].join('\n') },
+    'agent prompt': { result: {} },
+  })
+  const q = await until('the node is known to take a named answer', async () =>
+    (await call({ op: 'list' })).questions.find((r: { answerable: boolean }) => r.answerable),
+  )
+  expect(q).toMatchObject({ id: d?.id, question: 'Rename the column?' })
+  const got = await call({ op: 'answer', session: q.session, id: q.id, option: 1 })
+  expect(got).toMatchObject({ ok: true, told: true })
+  const line = `[board reminder from decisions] answer to question ${q.id}: `
+  await until('the line reaches the node session', async () =>
+    node.box.calls().some(c => c.join(' ').includes(line)) ? true : null,
+  )
+}, 90_000)

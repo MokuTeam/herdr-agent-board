@@ -185,3 +185,21 @@ test("a node's card (#784): a board reminder leaves the ask and its decision, no
   expect(cardOf(box)?.decision).toMatchObject({ id: 'd1', master: true })
   expect(cardOf(box)?.decisionAnswer).toBeUndefined()
 })
+
+// An owner service's answer (#1402) on a node's card: the line names the question it answers.
+for (const [what, named, cleared] of [
+  ['another question', 'deadbeef', false],
+  ['this question', '', true],
+] as const) {
+  test(`1: a service's answer to ${what} ${cleared ? 'closes it' : 'leaves it open'}, and is not the owner's words`, async () => {
+    const { box, id } = await setUp()
+    const card = cardOf(box) as { decision: Record<string, unknown> }
+    const held = { ...card, decision: { ...card.decision, master: true } }
+    writeFileSync(join(box.cards, `${SID}.json`), JSON.stringify(held))
+    await prompt(box, `[board reminder from decisions] answer to question ${named || id}: yes`)
+    expect(cardOf(box)?.ask).toBe(cleared ? undefined : 'Merge now?')
+    expect(cardOf(box)?.decision === undefined).toBe(cleared)
+    // Nothing for the master to read as typed by the owner.
+    expect(cardOf(box)?.decisionAnswer).toBeUndefined()
+  })
+}

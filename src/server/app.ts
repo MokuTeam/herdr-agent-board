@@ -2031,6 +2031,11 @@ export async function startServer({
         answers: {
           cfg,
           tell: (key, line) => tellSession(resolveSessionKey(key), line),
+          // A node's hook knows a named answer only from the board version that says so (#1402).
+          takes: key => {
+            const node = parseNodeKey(resolveSessionKey(key))
+            return !node || nodeLinks?.link(node.device)?.view().status?.answers === true
+          },
           changed: () => {
             board.publish()
             refresh()

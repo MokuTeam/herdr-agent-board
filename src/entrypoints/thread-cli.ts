@@ -44,10 +44,10 @@ import {
 import {
   type AskSpec,
   askSpec,
-  BOARD_ONLY,
   type CardDecision,
   type DecisionsConfig,
   type ReservedDecision,
+  SERVICE_OK,
 } from '../core/decisions.ts'
 import { t } from '../core/lang.ts'
 import { OWNER_THREAD_SUBS } from '../core/master-relay.ts'
@@ -115,7 +115,7 @@ export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--
 board thread post <key> [--status next|doing|waiting|owner|done|dropped] [--summary "<line>"] [--waiting "<on what>"]
                         [--file <path>]... [--link <url>]... [--reply <entry>] [--notify <session>]... [--private] [--settle] ["<text>"]
 board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]... [--notify <session>]...
-board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on) [--board-only]
+board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on) [--service-ok]
 board thread set <key> [--title "<t>"] [--assignee <session|none>] [--lane <id>] [--parent <key|none>]
 board thread show <key> [--last <n>] [--since <n>] [--full]
 board thread list [--mine | --lane <id> | --all] [--status <s>] [--done]
@@ -199,7 +199,7 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
       i++
       continue
     }
-    if ((cut < 0 || i < cut) && a === BOARD_ONLY) continue
+    if ((cut < 0 || i < cut) && a === SERVICE_OK) continue
     out.push(a)
   }
   return out
@@ -289,7 +289,7 @@ export function parseArgs(
       const v = o.subLanes && a === '--lane' ? splitLane(given).lane : given
       values.set(a, [...(values.get(a) ?? []), v])
       i++
-    } else if (known.bare.includes(a) || EVERY.includes(a) || (sub === 'ask' && a === BOARD_ONLY)) bare.add(a)
+    } else if (known.bare.includes(a) || EVERY.includes(a) || (sub === 'ask' && a === SERVICE_OK)) bare.add(a)
     else if (a.startsWith('--') && flags) throw unknownFlag(sub, a)
     else words.push(a)
   }
@@ -308,6 +308,8 @@ export interface ThreadAskSettled {
 }
 
 export interface ThreadCmdContext {
+  /** A node of an older board (#1402): its --service-ok does not count. */
+  noServiceOk?: boolean
   /** `node`: this board is a node, and every command goes to its master (#508). */
   cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes' | 'subLanes'>
   /** Who runs it: the session (its card key and name), or the owner outside one. */
@@ -886,8 +888,8 @@ class Run {
         const spec = decisions
           ? askSpec(question, a.all('--option'), a.one('--recommend'), a.one('--default-after'), decisions)
           : null
-        const boardOnly = a.has(BOARD_ONLY)
-        if (spec && boardOnly) spec.boardOnly = true
+        const serviceOk = a.has(SERVICE_OK) && !this.ctx.noServiceOk
+        if (spec) spec.serviceOk = serviceOk
         const head = this.thread(key)
         const session = this.ctx.actor.kind === 'session'
         // Options and a default only on the session's own question: its default would be typed in as
@@ -914,14 +916,14 @@ class Run {
               spec ? { spec, thread: { id: w.head.id, key: w.head.key, ask: w.entry.id }, reserved } : undefined,
             )
           : undefined
-        // A service may answer it unless marked (#1402); the decision, when there is one, is noted with it.
-        let marked = false
+        // A service may answer it only when marked (#1402); the decision, when there is one, is noted with it.
+        let hint = false
         try {
-          marked = session && noteAsk([w.entry.id], boardOnly, w.entry.at) && !boardOnly
+          hint = session && noteAsk([w.entry.id], serviceOk, w.entry.at) && !serviceOk
         } catch {}
         return this.wrote(w, [
           ...(typeof extra === 'string' && extra ? [extra] : []),
-          ...(marked ? [`note: ${t('svc.marked')}`] : []),
+          ...(hint ? [`note: ${t('svc.marked')}`] : []),
         ])
       }
       case 'set': {

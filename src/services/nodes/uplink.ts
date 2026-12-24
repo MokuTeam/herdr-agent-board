@@ -242,6 +242,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   let closed = false
 
   const online = (id: string): boolean => o.links.link(id)?.state().state === 'online'
+  const nodeAnswers = (id: string): boolean => o.links.link(id)?.view?.().status?.answers === true
 
   function changed(id: string): void {
     if (closed) return
@@ -704,6 +705,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         lane,
         idle: false,
         ...(decided?.ctx ?? {}),
+        ...(!nodeAnswers(id) && { noServiceOk: true }),
         ...settleCtx,
         findSession: async word => findSession(word),
         findNotify: async word => findNotify(word),
@@ -805,6 +807,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const { parseAsk } = await import('../../core/decisions.ts')
       const svc = await import('../decisions.ts')
       const spec = parseAsk(before, after, on)
+      // A node of an older board would not know the answer's line by its question (#1402).
+      if (!nodeAnswers(id)) spec.serviceOk = false
       const lane = who.lane || call.lane || null
       const r = svc.withDecisionsDb(db =>
         svc.askDecision(db, {
@@ -820,9 +824,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const decision = heldDecision(who.key, r.id)
       return {
         code: 0,
-        out: [
-          ` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.forServices ? ` · note: ${t('svc.marked')}` : ''}`,
-        ],
+        out: [` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.hint ? ` · note: ${t('svc.marked')}` : ''}`],
         err: [],
         ...(decision && { decision }),
       }

@@ -21,7 +21,7 @@ import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
-import { BOARD_ONLY } from '../core/decisions.ts'
+import { SERVICE_OK } from '../core/decisions.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
@@ -98,7 +98,11 @@ export const HTTP_TOOLS = [
         options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
         recommend: { type: 'integer', minimum: 1, maximum: 4, description: 'ask: the recommended option' },
         default_after: { type: 'string', description: 'ask: 30m, 2h; needs recommend' },
-        board_only: { type: 'boolean', description: 'ask: no owner service may answer it' },
+        service_ok: {
+          type: 'boolean',
+          description:
+            'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
+        },
         probe: { type: 'string', description: 'wait: the command' },
         every: { type: 'string', description: 'wait with probe: 10m' },
         timeout: { type: 'string', description: 'wait with probe: 20s' },
@@ -306,7 +310,7 @@ function cardArgv(a: Record<string, unknown>): string[] {
       ...labels.flatMap(l => ['--option', l]),
       ...(recommend !== undefined ? ['--recommend', String(recommend)] : []),
       ...(after ? ['--default-after', after] : []),
-      ...(a.board_only === true ? [BOARD_ONLY] : []),
+      ...(a.service_ok === true ? [SERVICE_OK] : []),
       '--',
       need(text, 'ask needs text: the question'),
     ]

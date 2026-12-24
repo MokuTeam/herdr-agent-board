@@ -29,12 +29,20 @@ import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { boardMcpRegistered } from '../adapters/mcp-register.ts'
+import { anyAnswerGrant } from '../adapters/owner-services.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
-import { type DecisionAnswer, decisionAnswerFor, decisionsConfig, heldByMaster } from '../core/decisions.ts'
+import {
+  answeredQuestions,
+  cardDecisionOf,
+  type DecisionAnswer,
+  decisionAnswerFor,
+  decisionsConfig,
+  heldByMaster,
+} from '../core/decisions.ts'
 import { heldQuestionOf } from '../core/held-question.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { nodeConfig } from '../core/nodes.ts'
@@ -158,11 +166,14 @@ async function main(): Promise<void> {
   // user dragged the card to has done its job either way: the session works again, which drops
   // the pin anyway (services/board.ts pinOf).
   const fromBoard = isNotice(input.prompt)
+  // An owner service's answer (#1402) clears the question it names, and no other: a node's card.
+  const named = answeredQuestions(input.prompt)
+  const clears = (c: typeof card): boolean => !fromBoard || named.includes(cardDecisionOf(c?.decision)?.id ?? '')
   // A card with an open decision (#487) loses it with its ask; only such a card has one.
   const answered = (c: typeof card): CardPatch | null =>
-    c?.pin || (c?.ask && !fromBoard)
+    c?.pin || (c?.ask && clears(c))
       ? {
-          ...(!fromBoard && { ask: '', askSince: '', ...(c?.decision !== undefined && { decision: '' }) }),
+          ...(clears(c) && { ask: '', askSince: '', ...(c?.decision !== undefined && { decision: '' }) }),
           pin: '',
           pinAt: '',
           pinBusy: '',
@@ -252,7 +263,7 @@ async function main(): Promise<void> {
       watchesConfig(gated.watches) !== null,
       // Decisions (#487), likewise.
       decisionsConfig(gated.decisions),
-      { mcp, team, workdeskSession: sid },
+      { mcp, team, workdeskSession: sid, services: anyAnswerGrant() },
     )
     // The presence a node's master last said, when it has not been heard from for a while: its age.
     const stale = presence && presence === via.presence ? staleFlagsLine(flags, Date.now()) : null
