@@ -124,6 +124,8 @@ export interface SessionApp {
   rekeyCardState?(from: string, to: string, name: string): { threads: number; time: number }
   /** Open thread keys assigned to `key`, included in the handoff brief (#634). */
   openThreads?(key: string): string[]
+  /** The handoffs under way (services/handoff.ts). */
+  handoffs?: HandoffApp['handoffs']
 }
 
 const changed = (item: Item): Result => ({ ok: false, error: t('err.sessionChanged', { name: item.name }) })
@@ -680,6 +682,7 @@ async function act(
               refresh: app.refresh,
               rekeyCardState: app.rekeyCardState,
               openThreads: app.openThreads,
+              handoffs: app.handoffs,
             },
             item,
             await body(),

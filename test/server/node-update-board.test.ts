@@ -335,6 +335,23 @@ describe('a node updates to its master’s commit', () => {
     expect((await check()).result).toMatchObject({ outcome: 'skipped', reason: 'move' })
     packed.resolve()
     await move
+    // the node hands its session off: its threads and time move here once it has answered (#1499)
+    const started = Promise.withResolvers<void>()
+    node.proxy.intercept = async (_method, path) => {
+      if (!path.endsWith('/handoff')) return null
+      await started.promise
+      return Response.json({ ok: false, error: 'at work' }, { status: 409 })
+    }
+    const handOff = () =>
+      postJson(`${pair.master.url}/api/session/${encodeURIComponent(`@server-1:${there}`)}/handoff`, page, {
+        to: 'agy',
+      })
+    const handoffs = () => node.proxy.requests.filter(q => q.endsWith('/handoff')).length
+    const handoff = handOff()
+    await until(() => handoffs() === 1, 10_000)
+    expect((await check()).result).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+    started.resolve()
+    expect(await handoff).toMatchObject({ error: 'at work' })
     const asked = await check()
     expect(asked.result).toMatchObject({ outcome: 'updated', restarting: true })
     expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.b)
@@ -366,6 +383,9 @@ describe('a node updates to its master’s commit', () => {
     expect(answer).toMatchObject({ state: 'answered', code: SPAWN_NOT_STARTED, err: [why] })
     const board = (await (await fetch(`${pair.master.url}/api/board`)).json()) as { launches: unknown[] }
     expect(board.launches).toEqual([])
+    // a handoff on the node too, which is not asked (#1499)
+    expect(await handOff()).toEqual({ ok: false, error: why } as never)
+    expect(handoffs()).toBe(1)
     const logs = pair.master.proc.messages.flatMap(m => (m as { log?: string }).log ?? [])
     expect(logs).toContain('self-update: skipped (call) (asked by the command line, this computer)')
     expect(

@@ -660,9 +660,11 @@ export async function startServer({
     frozen: () => handoverFrozen,
     restarts: () => selfUpdate.restarts(),
   })
+  /** The handoffs under way (services/handoff.ts), a node's that this board follows too: they go on once their launch is done (#1499). */
+  const handoffs = new Set<string>()
   // The board's update of itself from git (#617, services/self-update.ts): checked by the schedule
   // below while config.json's `autoUpdate` is on, or asked (Settings, `board update`). A restart
-  // would cut a session's start short: a launch in flight holds it.
+  // would cut a session's start short: a launch in flight holds it, a handoff's until the card has moved.
   const selfUpdate = createSelfUpdate({
     git: (args, ms) => gitIn(pluginRoot(), args, ms),
     isCheckout: () => existsSync(join(pluginRoot(), '.git')),
@@ -672,7 +674,8 @@ export async function startServer({
     config: () => cfg.autoUpdate,
     canRestart: typeof process.send === 'function',
     busy: () => {
-      const n = launches.list().filter(l => l.state !== 'done' && l.state !== 'failed').length
+      const live = launches.list().filter(l => l.state !== 'done' && l.state !== 'failed')
+      const n = new Set([...live.map(l => l.id), ...handoffs]).size
       return n ? `${n} session start${n === 1 ? '' : 's'} in flight` : null
     },
     inCall: () => !!nodePilotCall?.running().length || nodePilotCalls?.starting() === true,
@@ -2066,6 +2069,7 @@ export async function startServer({
       atNode: req => atNode(req),
       rekeyCardState,
       openThreads,
+      handoffs,
     }),
     // The board's MCP for sessions of any agent kind (#813): each call the board command as its caller.
     ...mcpRoutes({
@@ -2584,6 +2588,7 @@ export async function startServer({
       functions: () => ownFunctions().stamp(),
       items: board.items,
       launches: () => launches.list(),
+      handoffs: () => handoffs,
       calls: () => nodePilotCall?.running().length ?? 0,
       profiles: () => shownProfiles(deps.profiles().list),
       launch: () => cfg.launch,
@@ -3271,6 +3276,8 @@ export async function startServer({
         if (switchFollow.moved(from, to, name)) refresh()
       },
       openThreads,
+      handoffs,
+      restarts: () => selfUpdate.restarts(),
       cancelMasterSchedule(key) {
         const mine = listEntries().filter(e => e.key === key)
         for (const e of mine) removeEntry(e.id)

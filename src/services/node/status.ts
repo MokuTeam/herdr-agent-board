@@ -24,6 +24,8 @@ export interface StatusSources {
   node: () => NodeConfig | null
   items: () => Item[]
   launches: () => LaunchView[]
+  /** The launches of the handoffs under way (services/handoff.ts): each counts as a start to its end (#1499). */
+  handoffs?: () => Iterable<string>
   /** MokuPilot calls whose agent this board runs (#1454, services/node/pilot-call.ts); no `calls` without it. */
   calls?: () => number
   /** The profiles shown on this board. */
@@ -158,7 +160,13 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
           working: awake.filter(i => i.status === 'working').length,
           asleep: items.length - awake.length,
         },
-        launches: src.launches().filter(l => LIVE.has(l.state)).length,
+        launches: new Set([
+          ...src
+            .launches()
+            .filter(l => LIVE.has(l.state))
+            .map(l => l.id),
+          ...(src.handoffs?.() ?? []),
+        ]).size,
         ...(src.calls && { calls: src.calls() }),
         workRootFreeMb: (src.freeMb ?? freeMbUnder)(expandHome(node.workRoot, src.home ?? homedir())),
         profiles: src

@@ -5292,7 +5292,8 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   fast-forwards: it never switches branches, merges or resets. Changed tracked files, a detached
   HEAD, no upstream, a failed fetch or a branch with commits of its own are skipped, with the reason
   in the panel and in `board doctor`, and tried again at the next check; so is a session that is
-  being started (again in 5 minutes). A MokuPilot call whose agent runs on this board, which the
+  being started or a card that is being handed off, until its threads and time have moved (again in
+  5 minutes). A MokuPilot call whose agent runs on this board, which the
   restart would cut off, holds the update until it ends, `board update` too: it says so and goes in
   within a minute after the call, over a restart of the board too, and `board update --force` does not
   wait. A session's move to or from a device holds it the same way. When calls or moves one after

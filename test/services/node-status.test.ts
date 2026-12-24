@@ -58,6 +58,14 @@ function sources(over: Partial<StatusSources> = {}): StatusSources {
 }
 
 describe('the status', () => {
+  test('a handoff counts as a start to its end, and as one with its launch (#1499)', async () => {
+    const launches = async (...handoffs: string[]) =>
+      (await createNodeStatus(sources({ handoffs: () => handoffs })).answer())?.launches
+    expect(await launches()).toBe(2)
+    expect(await launches('1')).toBe(2)
+    expect(await launches('1', '3')).toBe(3)
+  })
+
   test("the answer of 6.3, field for field, from a Linux node's facts", async () => {
     let asked = ''
     const status = createNodeStatus(
