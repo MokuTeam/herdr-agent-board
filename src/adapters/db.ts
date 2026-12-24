@@ -407,30 +407,37 @@ export function integrityOf(path: string): { ok: true; version: number } | { ok:
 }
 
 /**
- * The file held for this process alone while the caller moves it (#1619): what lets go of it, or null
- * when another process has the database open. Each connection keeps a shared lock on the file for as
- * long as it is open (WAL), and SQLite's unix-excl asks for the whole of that range at its first read,
- * before it looks at what it read: a file too damaged to open is held as well. Files moved while held
- * stay as they were, the WAL beside them too (SQLite writes none back into a file that moved).
- * Windows itself refuses to move a file somebody has open, and has no such lock to ask for.
- * shortcut: a process that opens the file in the moments it is being moved waits for the lock and then
- * has the moved file; have every write look where its file is if a restore is ever run unattended.
+ * The file held for this process alone while the caller moves it (#1619), or null when another process
+ * has the database open. Each connection keeps a shared lock on the file for as long as it is open
+ * (WAL), and SQLite's unix-excl asks for the whole of that range at its first read, before it looks at
+ * what it read: a file whose header is gone is held as well. Files moved while held stay as they were,
+ * the WAL beside them too (SQLite writes none back into a file that moved). `checked` false: it could
+ * not be told whether somebody has the file, and only a file somebody is seen to have stays where it
+ * is, since the ones SQLite cannot open are what a restore replaces. An empty file is never opened:
+ * SQLite would delete the WAL beside it, which may hold all the rows there are. A read-only file gives
+ * no such lock, so nobody is noticed there. Windows itself refuses to move a file somebody has open.
+ * shortcut: a connection that opens the old file just before the move and waits for the lock
+ * (busy_timeout set, no second try) has the moved file after it. The board has none such: openDb is
+ * told busy, opens by path again and finds the new file.
  */
-export function holdAlone(path: string): (() => void) | null {
-  if (process.platform === 'win32' || !existsSync(path)) return () => {}
-  const url = `${pathToFileURL(path).href}?vfs=unix-excl`
-  const db = new Database(url, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_URI)
+export function holdAlone(path: string): { checked: boolean; letGo(): void } | null {
+  const nothing = (checked: boolean) => ({ checked, letGo: () => {} })
+  if (process.platform === 'win32' || !existsSync(path)) return nothing(true)
+  let db: Database | null = null
   try {
+    if (statSync(path).size === 0) return nothing(false)
+    const url = `${pathToFileURL(path).href}?vfs=unix-excl`
+    db = new Database(url, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_URI)
     db.exec('PRAGMA schema_version')
+    return { checked: true, letGo: () => db?.close(false) }
   } catch (err) {
-    // not a database any more: read, so held
-    if (!corrupt(err)) {
-      db.close(false)
-      if (busy(err)) return null
-      throw err
+    if (busy(err)) {
+      db?.close(false)
+      return null
     }
+    // not a database any more: read, so held
+    return { checked: corrupt(err), letGo: () => db?.close(false) }
   }
-  return () => db.close(false)
 }
 
 /**

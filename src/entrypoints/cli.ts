@@ -5736,7 +5736,11 @@ async function dbCmd(): Promise<void> {
       throw err
     })
   passedOver(r.skipped)
-  if (!r.inPlace) return console.log(t('backup.cli.restoredFile', { from: r.from, aside: r.aside ?? '' }))
+  if (!r.inPlace) {
+    console.log(t('backup.cli.restoredFile', { from: r.from, aside: r.aside ?? '' }))
+    if (r.unchecked) console.log(t('backup.cli.unchecked', { aside: r.aside ?? '' }))
+    return
+  }
   console.log(t('backup.cli.restored', { from: r.from, before: r.before ?? '-' }))
 }
 

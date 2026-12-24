@@ -528,6 +528,8 @@ export interface RestoreReport {
   inPlace: boolean
   /** Where the damaged file went when the file was replaced. */
   aside?: string
+  /** The file was replaced although it could not be told whether another process had it open. */
+  unchecked?: true
   /** Newer snapshots passed over (the newest that opens is taken when none is named): each, and why (a text key). */
   skipped: { name: string; why: string }[]
 }
@@ -561,7 +563,7 @@ function keepFewest(path: string, prefix: string): void {
  * (board.db.before-restore-<time>), so a restore can be undone by another; then its rows are
  * replaced in place (db.ts replaceContents) while the board runs. A database too damaged for that
  * is replaced as a file with `replaceFile`, only while the web board is stopped (`boardRunning`
- * says) and no other process has it open, its files moved aside to damaged-<time>/.
+ * says) and no other process is seen to have it open, its files moved aside to damaged-<time>/.
  */
 export async function restore(o: {
   from: RestoreFrom
@@ -657,8 +659,8 @@ export async function restore(o: {
       if (await (o.boardRunning ?? (async () => false))()) throw new BackupError('backup.err.boardRunning')
       const aside = join(dirname(live), `damaged-${stamp(now())}`)
       const { renameSync, copyFileSync } = await import('node:fs')
-      const letGo = holdAlone(live)
-      if (!letGo) throw new BackupError('backup.err.fileBusy')
+      const held = holdAlone(live)
+      if (!held) throw new BackupError('backup.err.fileBusy')
       const moved: string[] = []
       try {
         for (const end of ['', '-wal', '-shm', '.damaged.json']) {
@@ -678,12 +680,19 @@ export async function restore(o: {
         if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') throw new BackupError('backup.err.fileBusy')
         throw err
       } finally {
-        letGo()
+        held.letGo()
       }
       copyFileSync(path, live)
       // the targets' seq was the old file's: the next backup takes this one
       for (const target of TARGETS) if (readStatus().targets[target]) updateTarget(target, s => ({ ...s, seq: -1 }))
-      return { from, before: null, inPlace: false, ...(moved.length && { aside }), skipped }
+      return {
+        from,
+        before: null,
+        inPlace: false,
+        ...(moved.length && { aside }),
+        ...(!held.checked && { unchecked: true as const }),
+        skipped,
+      }
     }
     const db = openDb({ create: true })
     if (!db) throw new BackupError('backup.err.noDb')

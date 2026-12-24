@@ -4648,8 +4648,9 @@ with `--passphrase-stdin`. The database as it was is copied first, inside the re
 transaction (`board.db.before-restore-<time>`, the last three kept), so a restore can be undone
 by another; the rows are put back while the board runs, and the file is checked after. A file too
 damaged for that: stop the web board (and any `board` command) and add `--replace-file`; the
-damaged file goes to `damaged-<time>/` in the state folder. While another process has the file
-open, nothing moves.
+damaged file goes to `damaged-<time>/` in the state folder. While another process is seen to have
+the file open, nothing moves. On Linux and macOS an empty file, or one that cannot be read, is moved
+without that check, and the command says so; of a read-only file it cannot tell.
 
 **A laptop lost or stolen.** Whoever has it has the database itself and the board's key to it,
 and with the drop key can add files to the server's folder and read the sealed ones, but not
