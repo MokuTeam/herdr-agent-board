@@ -174,7 +174,7 @@ import {
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, cwdOf, transcriptCwd } from '../adapters/claude-home.ts'
-import { noDaemonArgs } from '../adapters/codex-flags.ts'
+import { codexStartArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
   configFile,
@@ -2749,7 +2749,7 @@ async function resumeCodex(): Promise<void> {
   const cwd = rawCwd && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory() ? rawCwd : undefined
   const command = codexCommand(cfg.launch?.codex)
   const [program = CODEX_AGENT, ...options] = command
-  const argv = [...options, ...(await noDaemonArgs(command)), 'resume', id.toLowerCase()]
+  const argv = [...options, ...(await codexStartArgs(command)), 'resume', id.toLowerCase()]
   const ran = await runResume(program, argv, { ...process.env, CODEX_HOME: codexHomeOf(transcript) }, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)

@@ -4,7 +4,7 @@
 // actions a node card does not offer, and the device in the session sheet's head. Rendered fixtures
 // with and without `device`; a board without `devices` draws none of it (the parity tests in
 // card, toolbar and sheet show it draws as before).
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRef } from 'react'
@@ -60,6 +60,10 @@ function device(id: string, title: string, fields: Partial<BoardDevice> = {}): B
     ...fields,
   }
 }
+
+// The titles knowDevices keeps last as long as the process: the files after this one get server-1 by its
+// id again, not as "Hetzner box" (#1176).
+afterAll(() => knowDevices([device('server-1', '')]))
 
 /** server-1 offline: its link dropped, its last payload 8 minutes old (and a half, not to straddle a minute). */
 const offline = (fields: Partial<BoardDevice> = {}) =>
@@ -704,6 +708,8 @@ describe('nodes.css (#502, #758)', () => {
     '.devices-',
     // Node local board banner (#744).
     '.node-master-banner',
+    // Settings, Devices, the NetSuite sessions (#897).
+    '.ns-',
   ]
   const body = (selector: string) => {
     const at = css.indexOf(`\n${selector} {`)

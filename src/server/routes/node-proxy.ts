@@ -786,6 +786,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
+          ...(verifyDelivery && o.codexRun && { codexRun: o.codexRun }),
           ...(o.continuationBudgetMs !== undefined && {
             continuationBudgetMs: o.continuationBudgetMs,
             ...((agy || claude) && { continuationAgent: o.continuationAgent }),
@@ -824,6 +825,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.draft === true && typeof a.draftId === 'string' && { draftId: a.draftId }),
         // Typed into its input box there, its Enter not confirmed (#1327): not typed again.
         ...(a.unsent === true && { unsent: true }),
+        ...(a.replaced === true && { replaced: true }),
         // Being moved to the other agent there (#1117): it waits as for a session at work.
         ...(a.code === 'moving' && { busy: true, moving: true }),
         // Its board closed for an update (#1398): nothing was typed, it waits and goes again.

@@ -13,6 +13,7 @@ let createRoot: typeof import('react-dom/client').createRoot
 let Reminders: typeof import('../../web/src/components/calendar/Reminders.tsx').Reminders
 let I18nProvider: typeof import('../../web/src/i18n/I18nProvider.tsx').I18nProvider
 let BoardContext: typeof import('../../web/src/state/BoardProvider.tsx').BoardContext
+let stopAllSprings: typeof import('../../web/src/models/spring.ts').stopAllSprings
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
   url: 'http://localhost/',
@@ -80,6 +81,7 @@ beforeAll(async () => {
   ;({ Reminders } = await import('../../web/src/components/calendar/Reminders.tsx'))
   ;({ I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx'))
   ;({ BoardContext } = await import('../../web/src/state/BoardProvider.tsx'))
+  ;({ stopAllSprings } = await import('../../web/src/models/spring.ts'))
 })
 
 afterAll(() => {
@@ -94,6 +96,9 @@ let root: Root | null = null
 afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
+  // The springs' one loop is shared by the files after this one too: a frame it still waits for, dropped
+  // here, would keep every later spring from starting (#1176).
+  stopAllSprings()
   frames.clear()
   asked.length = 0
   toasts.length = 0

@@ -86,7 +86,7 @@ const R = -99
  * traditional carol; Deck the Halls, a Welsh air of the 16th century): written down here, in C or
  * G, and played by the synthesiser below. No recording is used, so there is no licence to carry.
  */
-export const TUNES: readonly Tune[] = [
+export const TUNES: readonly [Tune, ...Tune[]] = [
   {
     name: 'jingle-bells',
     bpm: 190,
@@ -225,7 +225,7 @@ export function planJingle(
   tuneIndex: number = Math.floor(rand() * TUNES.length),
   voice: Voice = VOICE_NAMES[Math.floor(rand() * VOICE_NAMES.length)] ?? 'glock',
 ): Jingle {
-  const tune = TUNES[tuneIndex % TUNES.length] ?? TUNES[0]!
+  const tune = TUNES[tuneIndex % TUNES.length] ?? TUNES[0]
   const v = VOICES[voice]
   const beat = 60 / tune.bpm
   const strikes: Strike[] = []

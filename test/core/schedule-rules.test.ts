@@ -152,6 +152,18 @@ test('target: a retry-safe call report stays with its own session, never the one
   )
 })
 
+test('target: a message for one Codex follows it to the session its first prompt gave it, and no other agent in its pane (#1342)', () => {
+  const bound = entry({ key: 'pane-p1', pane: 'p1', cwd: 'C:\\Proj', codexRun: '11@term_1' })
+  const at = (more: Partial<Item>) => item({ key: 's1', session: 's1', pane: 'p1', cwd: 'C:\\Other', ...more })
+  const same = (): string => 'default'
+  const named = at({ agent: 'codex' })
+  assert.deepEqual(targetOf(bound, [named], same), { item: named })
+  const fresh = at({ agent: 'codex', key: 'pane-p1', session: null })
+  assert.deepEqual(targetOf(bound, [named, fresh], same), { item: fresh })
+  for (const more of [{ agent: 'claude' }, { agent: 'codex', sleeping: true }, { agent: 'codex', pane: 'p2' }])
+    assert.deepEqual(targetOf(bound, [at(more)], same), {})
+})
+
 test('entries from before kinds existed are reminders as ever', () => {
   const at = Date.now()
   assert.equal(promptOf({ id: 'eeee01', key: 's1', text: 'old one', next: at }, at), '[board reminder] old one')
