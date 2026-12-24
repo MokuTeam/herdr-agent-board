@@ -51,6 +51,7 @@ import { UPDATE_STRINGS } from './update-strings.ts'
 import { VERIFY_STRINGS } from './verify-strings.ts'
 import { WAKE_STRINGS } from './wake-strings.ts'
 import { WATCH_STRINGS } from './watch-strings.ts'
+import { WINTER_STRINGS } from './winter-strings.ts'
 
 export type Entry = string | string[]
 export type Dictionary = Record<string, Entry>
@@ -1909,6 +1910,7 @@ for (const code of Object.keys(COMPACT_STRINGS) as Lang[]) Object.assign(STRINGS
 // And the redesigned header, rail, settings panel and provider marks (#651).
 for (const code of Object.keys(DESIGN_STRINGS) as Lang[]) Object.assign(STRINGS[code], DESIGN_STRINGS[code])
 for (const code of Object.keys(SEASON_STRINGS) as Lang[]) Object.assign(STRINGS[code], SEASON_STRINGS[code])
+for (const code of Object.keys(WINTER_STRINGS) as Lang[]) Object.assign(STRINGS[code], WINTER_STRINGS[code])
 // And continue after restart (#633).
 for (const code of Object.keys(TURN_RESUME_STRINGS) as Lang[]) Object.assign(STRINGS[code], TURN_RESUME_STRINGS[code])
 // And token spend (#636).

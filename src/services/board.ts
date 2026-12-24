@@ -42,6 +42,7 @@ import {
   codexKeyedDialog,
   startupDialogTitle,
 } from '../core/dialogs/codex-input.ts'
+import { trustFor } from '../core/dialogs/trust.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
@@ -60,7 +61,17 @@ import { subId, subLanesOn } from '../core/sub-lanes.ts'
 import { teamConfig } from '../core/team.ts'
 import { serviceAgents } from '../core/team-services.ts'
 import { numberTodos, type Todo, todosOf } from '../core/todos.ts'
-import type { AgentStatus, Attention, Card, Config, Item, Pin, ToolCall, TranscriptInfo } from '../core/types.ts'
+import type {
+  AgentStatus,
+  Attention,
+  Card,
+  Config,
+  Item,
+  Pin,
+  ToolCall,
+  TranscriptInfo,
+  TrustTarget,
+} from '../core/types.ts'
 import { agySleeperPane } from '../core/wake/agy.ts'
 import { piSleeperPane } from '../core/wake/pi.ts'
 import { asciiKey, keyFor } from '../core/wake/topics.ts'
@@ -229,6 +240,8 @@ const startupDialogCache = new Map<
     at: number
     title: string | null
     resume: number | null | undefined
+    /** The folder or repository its trust dialog is about, read only on a node (#805). */
+    trust?: TrustTarget | null
     /** A Codex pane resumed by its id: how many reads in a row showed no dialog. */
     blank?: number
     /** The same: how many in a row showed the composer. */
@@ -250,17 +263,21 @@ async function cachedStartupDialog(
   terminal: string,
   session: string | null,
   now: number,
-): Promise<{ title: string | null; resume: number | null | undefined }> {
+  /** Its folder, for what its trust dialog would trust (#805); '' reads no such thing. */
+  trustCwd: string,
+): Promise<{ title: string | null; resume: number | null | undefined; trust?: TrustTarget | null | undefined }> {
   const hit = startupDialogCache.get(pane)
   if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < startupDialogCacheMs())
-    return { title: hit.title, resume: hit.resume }
+    return { title: hit.title, resume: hit.resume, trust: hit.trust }
   // Do not start a duplicate read while a background probe for this pane is still in-flight.
   if (wakingDialogInFlight.has(pane)) return { title: hit?.title ?? null, resume: hit?.resume }
   const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => null)
   const title = screen ? startupDialogTitle(screen, agent) : null
   const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
-  startupDialogCache.set(pane, { terminal, session, at: now, title, resume })
-  return { title, resume }
+  const asks = title && trustCwd ? trustFor(screen, agent, trustCwd) : null
+  const trust = asks && { folder: asks.folder, scope: asks.scope ?? 'folder' }
+  startupDialogCache.set(pane, { terminal, session, at: now, title, resume, trust })
+  return { title, resume, trust }
 }
 
 /**
@@ -587,6 +604,7 @@ type Base = Pick<
   | 'sleeping'
   | 'unnamed'
   | 'codexRun'
+  | 'trustAsk'
   | 'focused'
   | 'activity'
   | 'alive'
@@ -992,7 +1010,14 @@ export async function collect(
   // (probeWakingDialogBg) so collect never waits.
   const dialogTitles = new Map<string, string>()
   const startupResume = new Map<string, number | null>()
-  const probeList: Array<{ pane: string; agent: 'claude' | 'codex'; terminal: string; session: string | null }> = []
+  const trustAsks = new Map<string, TrustTarget & { terminal: string }>()
+  const probeList: Array<{
+    pane: string
+    agent: 'claude' | 'codex'
+    terminal: string
+    session: string | null
+    trustCwd: string
+  }> = []
   for (const p of snap.panes) {
     if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
     const st: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
@@ -1009,7 +1034,7 @@ export async function collect(
     const s = asleepByPane.get(p.pane_id)
     const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
     // MokuPilot's own console holds no dialog of Claude's: no look at it, here or by `observed` (#1364).
-    if (dayActive && !waking && !!day?.pane && p.pane_id === day.pane) {
+    if (dayActive && !waking && day?.pane && p.pane_id === day.pane) {
       startupResume.set(p.pane_id, null)
       continue
     }
@@ -1019,6 +1044,7 @@ export async function collect(
         agent: p.agent,
         terminal: p.terminal_id ?? '',
         session: waking?.session ?? null,
+        trustCwd: isNode && !waking && p.agent === 'claude' ? (p.cwd ?? '') : '',
       })
     } else if (waking?.session) {
       const terminal = p.terminal_id ?? ''
@@ -1033,12 +1059,13 @@ export async function collect(
   }
   if (probeList.length) {
     const results = await Promise.all(
-      probeList.map(x => cachedStartupDialog(x.pane, x.agent, x.terminal, x.session, now)),
+      probeList.map(x => cachedStartupDialog(x.pane, x.agent, x.terminal, x.session, now, x.trustCwd)),
     )
     for (let i = 0; i < probeList.length; i++) {
       const item = probeList[i]
       const res = results[i]
       if (item && res?.title) dialogTitles.set(item.pane, res.title)
+      if (item && res?.trust) trustAsks.set(item.pane, { ...res.trust, terminal: item.terminal })
       if (item && res && item.agent === 'claude' && res.resume !== undefined) startupResume.set(item.pane, res.resume)
     }
   }
@@ -1087,6 +1114,7 @@ export async function collect(
       ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
       : reg?.name || p.terminal_title_stripped || p.label || waking?.name || p.pane_id
     const tgKey = isNode && p.agent === 'claude' ? keyFor(snap, p.pane_id, p.cwd ?? reg?.cwd ?? '') : ''
+    const trustAsk = trustAsks.get(p.pane_id)
     add(
       {
         key,
@@ -1112,6 +1140,7 @@ export async function collect(
         ...(bgTasks && { bgTasks }),
         ...(tgKey && { tgKey }),
         ...(startupDialog && { startupDialog }),
+        ...(trustAsk && { trustAsk }),
       },
       undefined,
       undefined,

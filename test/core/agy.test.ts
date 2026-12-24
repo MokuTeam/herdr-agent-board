@@ -129,6 +129,22 @@ describe('Antigravity CLI transcript parsing (core/agy.ts)', () => {
     ])
   })
 
+  test("Claude Code's paste tags a moved session brought along are not shown (#1410); a tag its user wrote stays", () => {
+    const paste = (text: string) => `<pasted_content id="aefc">\n${text}\n</pasted_content id="aefc">`
+    const said = (content: string) =>
+      parseAgyConversation([step({ step_index: 0, type: 'USER_INPUT', content })]).map(t => [
+        t.role,
+        'text' in t && t.text,
+      ])
+    const request = (text: string) => `<USER_REQUEST>\n${text}\n</USER_REQUEST>`
+    expect(said(request(paste('Посчитай 50% от счёта')))).toEqual([['user', 'Посчитай 50% от счёта']])
+    expect(said(paste('Count 50%'))).toEqual([['user', 'Count 50%']])
+    expect(said(request(`Look:\n\n${paste('First\nSecond')}\n\nand fix it`))).toEqual([
+      ['user', 'Look:\n\nFirst\nSecond\n\nand fix it'],
+    ])
+    expect(said(request('write <pasted_content> as a tag'))).toEqual([['user', 'write <pasted_content> as a tag']])
+  })
+
   test('pending tool call stays pending until a finished result step arrives, and board reminders stay notices', () => {
     const lines = [
       step({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\ncheck status\n</USER_REQUEST>' }),

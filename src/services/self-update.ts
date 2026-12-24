@@ -17,6 +17,7 @@ import {
   type FailReason,
   firstLines,
   lockChanges,
+  notDone,
   type PendingUpdate,
   parseCounts,
   parseTitles,
@@ -165,8 +166,7 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
     }
     const r = await d.installer()
     if (!r.ok) return firstLines(r.detail) || 'the installer failed'
-    for (const line of r.detail.split(/\r?\n/))
-      if (line.includes(': not changed:')) d.log(`self-update: ${line.trim()}`)
+    for (const line of notDone(r.detail)) d.log(`self-update: ${line}`)
     d.log(`self-update: the installer ran; settings.json copied to ${copies.join(', ') || 'nothing (none there)'}`)
     return null
   }

@@ -518,7 +518,7 @@ export function defaultAgyOps(herdr: WakeHerdr = cliWakeHerdr, agy: AgyHome = cr
     herdr,
     agyProcess: pane => agyProcessIn(pane),
     hasConversation: session => agy.hasConversation(session),
-    hasRunningHelpers: session => agy.hasRunningSubagent(session) || agy.hasRunningBgTask(session),
+    hasRunningHelpers: session => agy.hasRunningSubagent(session, true) || agy.hasRunningBgTask(session),
     reportSession: (pane, session) => reportAgySession(pane, session, agy.transcriptPath(session)),
     sessionTitle: session => agy.sessionTitle(session),
     sessionNativeTitle: session => agy.sessionNativeTitle(session),

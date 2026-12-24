@@ -81,9 +81,9 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: '/api/schedule' },
   // The owner's answer to a secret form of a node session.
   { method: 'POST', path: /^\/api\/secret\/[0-9a-f]{12}$/ },
-  // A launch's card: trust, dismiss.
+  // A launch's card: trust, close its tab (only while it waits for a dialog, #805), dismiss.
   { method: 'GET', path: '/api/launch/options' },
-  { method: 'POST', path: /^\/api\/launch\/[\w-]+\/(trust|dismiss)$/ },
+  { method: 'POST', path: /^\/api\/launch\/[\w-]+\/(trust|close|dismiss)$/ },
   // The node's facts (6.3) and a start from the master (6.4), on this door only.
   { method: 'GET', path: '/api/node/status', door: true },
   { method: 'POST', path: AGY_CONTINUATION_RECEIPT, door: true },

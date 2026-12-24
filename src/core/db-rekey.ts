@@ -421,10 +421,17 @@ export function mapColumnValue(
   }
 
   if (kind === 'json-verify') {
-    if (!isObj(val.run) || typeof val.run.key !== 'string' || !val.run.key) return { value: raw, changed: false }
-    const next = map(val.run.key)
-    if (next === val.run.key) return { value: raw, changed: false }
-    return { value: JSON.stringify({ ...val, run: { ...val.run, key: next } }), changed: true }
+    const run = isObj(val.run) && typeof val.run.key === 'string' && val.run.key ? val.run : null
+    const next = run ? map(run.key as string) : ''
+    const asked = mapParty(val.asked, map)
+    const moved = !!run && next !== run.key
+    if (!moved && !asked.changed) return { value: raw, changed: false }
+    const mapped = {
+      ...val,
+      ...(moved && { run: { ...run, key: next } }),
+      ...(asked.changed && { asked: asked.value }),
+    }
+    return { value: JSON.stringify(mapped), changed: true }
   }
 
   if (kind === 'json-entry-set') {

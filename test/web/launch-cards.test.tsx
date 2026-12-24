@@ -16,6 +16,7 @@ import {
   launchMenus,
   launchSlots,
   type Pressed,
+  stillPressed,
   takeoversOf,
 } from '../../web/src/hooks/useLaunch.ts'
 import * as launchModel from '../../web/src/models/launch.ts'
@@ -105,6 +106,16 @@ const oldMarkup = (html: unknown): string => {
   addButtonTypes(nodes)
   return canonical(nodes)
 }
+
+test('a pressed Trust stays off while the launch is as it was, and is on again when the dialog comes back (#805)', () => {
+  const asks = launch({ state: 'trust', step: 'trust' })
+  const pressed: Pressed = new Map([['trust:L1', JSON.stringify(asks)]])
+  const other = launch({ id: 'L2' })
+  expect(stillPressed(pressed, [other, { ...asks }])).toBe(pressed)
+  expect(isPressed(pressed, 'trust', asks)).toBe(true)
+  const after = stillPressed(pressed, [other, { ...asks, step: 'trusting' }])
+  expect(isPressed(stillPressed(after, [asks]), 'trust', asks)).toBe(false)
+})
 
 describe('the markup of a launch on the board', () => {
   test('waiting and failed dialogs name the session agent in both languages (#1309)', () => {

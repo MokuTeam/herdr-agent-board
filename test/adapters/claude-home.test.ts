@@ -360,6 +360,32 @@ describe('recentFolders', () => {
     mk('e', parked, 1) // exists, but under the given temp boundary: never offered
     assert.deepEqual(await createClaudeHome(root, temp).recentFolders(), [newer, older])
   })
+
+  test('a session moved here from another computer: its folder here, not the one it began in (#689)', async () => {
+    const root = newRoot()
+    const temp = mkdtempSync(join(tmpdir(), 'board-claude-home-temp-'))
+    made.push(temp)
+    const source = join(import.meta.dir, '..', '..')
+    const here = join(source, 'src')
+    const put = (folder: string, cwds: string[], age: number) => {
+      const dir = join(root, 'projects', folder)
+      mkdirSync(dir)
+      const file = join(dir, 's.jsonl')
+      writeFileSync(file, cwds.map(cwd => `${JSON.stringify({ type: 'user', cwd })}\n`).join(''))
+      const at = new Date(Date.now() - age * 1000)
+      utimesSync(file, at, at)
+      utimesSync(dir, at, at)
+    }
+    // The other computer's folder is there on this one too: the case that offered the wrong one.
+    put(projectFolderName(here), [source, here], 5)
+    assert.deepEqual(await createClaudeHome(root, temp).recentFolders(), [here])
+    // One with no turn here yet: its folder here is not known from the name alone, so none is offered.
+    const other = newRoot()
+    const dir = join(other, 'projects', projectFolderName(here))
+    mkdirSync(dir)
+    writeFileSync(join(dir, 's.jsonl'), `${JSON.stringify({ type: 'user', cwd: 'C:\\Work\\atlas' })}\n`)
+    assert.deepEqual(await createClaudeHome(other, temp).recentFolders(), [])
+  })
 })
 
 describe('lastCwdOf and sessionCwd (#657)', () => {

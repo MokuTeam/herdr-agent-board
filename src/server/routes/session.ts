@@ -165,6 +165,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
     since,
     paneStartedAt: _p,
     unnamed: _u,
+    trustAsk: _t,
     pipe,
     apiError,
     ...shown
@@ -270,7 +271,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
         ? legacyDeadline
         : null
   const canContinue = () => deadline !== null && Date.now() < deadline && !hasThreadWait(item.key)
-  const exactAgy = (i: Item) => isAgyItem(i) && i.session === item.key && deps.agy.rootSession(i.session) === i.session
+  const exactAgy = (i: Item) =>
+    isAgyItem(i) && i.session === item.key && deps.agy.rootSession(i.session, true) === i.session
   const exactAgent = (i: Item) => (agy ? exactAgy(i) : claude ? i.agent === CLAUDE_AGENT : isCodexItem(i))
   if (
     continued &&

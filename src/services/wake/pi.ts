@@ -6,8 +6,9 @@
 // typed at its prompt. To wake, that line is run in the sleeper's own pane while it is a shell as
 // it was left, else in a new tab of its workspace (a new workspace when that is gone too), until
 // herdr shows pi back on that session, free.
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { readTail } from '../../adapters/claude-home.ts'
+import { fileLines } from '../../adapters/file-lines.ts'
 import {
   claudeConfigDirOf,
   type PiProcess,
@@ -18,7 +19,7 @@ import {
 } from '../../adapters/pi-processes.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { piDraft } from '../../core/dialogs/pi-dialogs.ts'
-import { piProvider, piSessionId, piSessionName, piTurnOver } from '../../core/pi.ts'
+import { PI_NAME_ENTRY, piProvider, piSessionId, piSessionName, piTurnOver } from '../../core/pi.ts'
 import type { FreedPlace, FreeRules } from '../../core/wake/freed.ts'
 import {
   accountOf,
@@ -296,7 +297,7 @@ export function defaultPiOps(herdr: WakeHerdr = cliWakeHerdr): PiOps {
     tail: file => readPiTail(file),
     sessionName(file) {
       try {
-        return piSessionName(readFileSync(file, 'utf8'))
+        return piSessionName(fileLines(file, { having: PI_NAME_ENTRY }))
       } catch {
         return ''
       }

@@ -2,8 +2,9 @@
 //   - `<root>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`
 //   - `<root>/conversation_summaries.db` (titles, workspace paths, subagent children, history)
 // Reads are bounded and cached by mtime and size; a missing or unreadable file or database
-// degrades gracefully so the card and live terminal remain available.
-import { Database } from 'bun:sqlite'
+// degrades gracefully so the card and live terminal remain available. The databases are read through
+// agy-db.ts, which leaves nothing in agy's folder.
+import type { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -27,6 +28,7 @@ import { type Helper, type HelperDetail, type Helpers, publicHelper } from '../c
 import { sameDir } from '../core/launch/names.ts'
 import { type ConversationTurn, withoutPasteTags } from '../core/transcript.ts'
 import type { TranscriptInfo } from '../core/types.ts'
+import { readAgyDb } from './agy-db.ts'
 import { type HistoryHit, type HistoryResult, readTail, type SessionThread } from './claude-home.ts'
 import { herdrText } from './herdr.ts'
 
@@ -46,11 +48,15 @@ export interface AgyHome {
   sessionCwd(session: string | null): string
   /** Source conversation UUID from `parent_references` when this conversation is a fork, else null. */
   forkParent(session: string | null): string | null
-  /** Walk `parent_conversation_id` to the root conversation (handles herdr reporting a subagent UUID, #650). */
-  rootSession(session: string | null): string | null
+  /**
+   * Walk `parent_conversation_id` to the root conversation (handles herdr reporting a subagent UUID, #650).
+   * `fresh`, here and below: as the database is now, for an action. Without it the answer can be up to
+   * COPY_EVERY_MS old, which will do for a card.
+   */
+  rootSession(session: string | null, fresh?: boolean): string | null
   /** Whether any descendant subagent of `session` is currently running (not killed). */
-  hasRunningSubagent(session: string | null): boolean
-  /** Whether any non-daemon background task of `session` is still running. */
+  hasRunningSubagent(session: string | null, fresh?: boolean): boolean
+  /** Whether any non-daemon background task of `session` is still running, as its database is now. */
   hasRunningBgTask(session: string | null): boolean
   sessionHelpers(session: string | null): Helpers
   helperDetail(session: string | null, helperId: string): HelperDetail<ConversationTurn> | null
@@ -71,6 +77,52 @@ interface SummaryRow {
   parent_conversation_id: string
   killed: number
 }
+
+/** What a card takes of a conversation's database, all of it in one read. */
+interface CardFacts {
+  /** The conversation the database is of. */
+  cascade: string
+  /** The data of its last parent reference: a fork has one. */
+  parentRef: unknown
+  /** The indices of the steps at work: `status === 2`, verified on live `step_type = 132` background steps. */
+  running: Set<number>
+  /** The last step when it is an error. */
+  error: AgyStepRow | null
+  /** The index of the last prompt; -1 without one. */
+  input: number
+}
+
+function cardFactsOf(db: Database): CardFacts {
+  /** The rows; none when the database has no such table or column, as one of an agy the board does not know. */
+  const all = <T>(sql: string, ...args: number[]): T[] => {
+    try {
+      return db.query(sql).all(...args) as T[]
+    } catch (err) {
+      if ((err as { code?: unknown }).code !== 'SQLITE_ERROR') throw err
+      return []
+    }
+  }
+  return {
+    cascade: all<{ cascade_id: string }>('SELECT cascade_id FROM trajectory_meta LIMIT 1')[0]?.cascade_id ?? '',
+    parentRef: all<{ data: unknown }>('SELECT data FROM parent_references ORDER BY idx DESC LIMIT 1')[0]?.data,
+    running: new Set(
+      all<{ idx: number }>('SELECT idx FROM steps WHERE status = ?', STEP_STATUS.RUNNING).map(row => row.idx),
+    ),
+    error:
+      all<AgyStepRow>(
+        `SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE step_type = ? AND idx = (SELECT MAX(idx) FROM steps)`,
+        STEP.ERROR_MESSAGE,
+      )[0] ?? null,
+    input:
+      all<{ n: number | null }>('SELECT MAX(idx) AS n FROM steps WHERE step_type = ?', STEP.USER_INPUT)[0]?.n ?? -1,
+  }
+}
+
+// shortcut: a database agy is writing is copied whole for each read (agy-db.ts), on the server's event loop.
+// For a card, which asks every 2 s, one bigger than BIG_DB with its log is copied once in COPY_EVERY_MS (47 MB:
+// 6 copies a minute, 35 ms each); copy off the loop when databases grow far past that.
+const BIG_DB = 4 << 20
+const COPY_EVERY_MS = 10_000
 
 /** A conversation's title, else its preview, without the tags of a paste a move carried from Claude Code (#1179). */
 const titleOf = (row: SummaryRow | undefined): string =>
@@ -118,12 +170,11 @@ export function defaultAgyRoot(env: Record<string, string | undefined> = process
   return env.ANTIGRAVITY_APP_DATA_DIR || join(home, '.gemini', 'antigravity-cli')
 }
 
-export function createAgyHome(root = defaultAgyRoot()): AgyHome {
+export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHome {
   const tailCache = new Map<string, { mtimeMs: number; size: number; info: TranscriptInfo }>()
-  const stepStatusCache = new Map<string, { stamp: string; statuses: Map<number, number>; queried: Set<number> }>()
-  const forkParentCache = new Map<string, { stamp: string; parent: string | null }>()
-  const noPicker = new Map<string, string>()
-  let dbStamp = ''
+  /** Each database as it was when it was last read, and when that was; no stamp: the read failed. */
+  const lastRead = new Map<string, { stamp: string; at: number }>()
+  const factsByDb = new Map<string, CardFacts>()
   const summaries = new Map<string, SummaryRow>()
   const childrenByParent = new Map<string, SummaryRow[]>()
 
@@ -143,17 +194,48 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return convDbPath(session)
   }
 
+  /**
+   * What `read` gives of the database at `path`, or undefined when it is as at the last read, or big, at
+   * work and read less than COPY_EVERY_MS ago (`fresh`: read all the same). Throws as readAgyDb does; a
+   * later call then tries again.
+   */
+  function readAgain<T extends object>(path: string, fresh: boolean, read: (db: Database) => T): T | undefined {
+    const main = statOf(path)
+    const wal = statOf(`${path}-wal`)
+    const stamp = `${main?.mtimeMs}:${main?.size}|${wal?.mtimeMs}:${wal?.size}`
+    const last = lastRead.get(path)
+    if (last?.stamp === stamp) return
+    const now = clock()
+    const big = !!wal?.size && (main?.size ?? 0) + wal.size > BIG_DB
+    if (last && big && !fresh && Math.abs(now - last.at) < COPY_EVERY_MS) return
+    const entry = { stamp: '', at: now }
+    lastRead.set(path, entry)
+    const got = readAgyDb(path, read)
+    entry.stamp = stamp
+    return got
+  }
+
+  /** The card's facts of the conversation at `path`; those of the last read when this one fails. */
+  function cardFacts(path: string, fresh = false): CardFacts | undefined {
+    try {
+      const facts = readAgain(path, fresh, cardFactsOf)
+      if (facts) factsByDb.set(path, facts)
+    } catch {}
+    return factsByDb.get(path)
+  }
+
   function userInputAt(session: string, digest: string, since = 0): number | undefined {
     const path = conversationDbPath(session)
-    if (!path || rootSession(session) !== session) return
+    if (!path || rootSession(session, true) !== session) return
     try {
-      using db = new Database(path, { readonly: true })
-      const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
-      if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return
-      // shortcut: scan the last 32 user inputs; index by digest if a recovery window can contain more.
-      const rows = db
-        .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT 32`)
-        .all(STEP.USER_INPUT) as AgyStepRow[]
+      const rows = readAgyDb(path, db => {
+        const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
+        if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return []
+        // shortcut: scan the last 32 user inputs; index by digest if a recovery window can contain more.
+        return db
+          .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT 32`)
+          .all(STEP.USER_INPUT) as AgyStepRow[]
+      })
       for (const row of rows) {
         const { at, content } = readStep(decodeStep(row))
         if (
@@ -169,33 +251,35 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     }
   }
 
-  function turnOutcome(session: string, startStep: number, mode?: 'picker'): AgyTurnOutcome | undefined {
-    const path = conversationDbPath(session)
-    if (!path) return
-    // The picker can stay open without a completion. Probe only a changed database, including WAL
-    // appends, and only fetch a payload if the very last step is an error.
-    let stamp = ''
+  /**
+   * The last step of the turn from `startStep` on that is an answer or an error; for the picker, which can
+   * stay open without a completion, the conversation's last step when it is an error.
+   */
+  function outcomeStep(path: string, session: string, startStep: number, mode?: 'picker'): AgyStepRow | null {
+    const own = (cascade: string | undefined) => cascade?.toLowerCase() === session.toLowerCase()
     if (mode === 'picker') {
-      const main = statOf(path)
-      const wal = statOf(`${path}-wal`)
-      stamp = `${startStep}:${main?.mtimeMs}:${main?.size}:${wal?.mtimeMs}:${wal?.size}`
-      if (noPicker.get(path) === stamp) return
+      const facts = cardFacts(path)
+      return own(facts?.cascade) && facts?.error && facts.error.idx >= startStep && facts.input < startStep
+        ? facts.error
+        : null
     }
-    try {
-      using db = new Database(path, { readonly: true })
+    return readAgyDb(path, db => {
       const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
-      if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return
-      const filter =
-        mode === 'picker'
-          ? `step_type = ${STEP.ERROR_MESSAGE} AND idx = (SELECT MAX(idx) FROM steps)`
-          : `step_type IN (${STEP.PLANNER_RESPONSE}, ${STEP.ERROR_MESSAGE})`
-      const row = db
+      if (!own(meta?.cascade_id)) return null
+      return db
         .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps
-          WHERE idx >= ? AND ${filter}
+          WHERE idx >= ? AND step_type IN (${STEP.PLANNER_RESPONSE}, ${STEP.ERROR_MESSAGE})
             AND NOT EXISTS (SELECT 1 FROM steps WHERE idx >= ? AND step_type = ?)
           ORDER BY idx DESC LIMIT 1`)
         .get(startStep, startStep, STEP.USER_INPUT) as AgyStepRow | null
-      if (mode === 'picker') noPicker.set(path, stamp)
+    })
+  }
+
+  function turnOutcome(session: string, startStep: number, mode?: 'picker'): AgyTurnOutcome | undefined {
+    const path = conversationDbPath(session)
+    if (!path) return
+    try {
+      const row = outcomeStep(path, session, startStep, mode)
       if (!row || row.status !== STEP_STATUS.DONE) return
       const step = decodeStep(row)
       const view = readStep(step)
@@ -209,10 +293,8 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
       if (
         /ResourceExhausted|RESOURCE_EXHAUSTED/i.test(error) &&
         error.includes('Individual quota reached. Please upgrade your subscription to increase your limits.')
-      ) {
-        noPicker.delete(path)
+      )
         return { kind: 'quota', at: view.at, resetMs: agyQuotaReset(error) }
-      }
     } catch {
       return
     }
@@ -222,83 +304,29 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     if (!session || !isAgySession(session)) return null
     const dbPath = convDbPath(session)
     if (!dbPath) return null
-    const mainSt = statOf(dbPath)
-    if (!mainSt?.isFile()) return null
-    const walSt = statOf(`${dbPath}-wal`)
-    const stamp = `${mainSt.mtimeMs}:${mainSt.size}|${walSt?.mtimeMs ?? 0}:${walSt?.size ?? 0}`
-    const cached = forkParentCache.get(dbPath)
-    if (cached && cached.stamp === stamp) return cached.parent
-    let parent: string | null = null
-    let db: Database | null = null
+    // The row is there from the start of a fork, so a parent once read stays, and a conversation without
+    // one is not copied just to ask again: a read for the rest of the card tells, or agy closing it.
+    const known = factsByDb.get(dbPath)
+    const facts = known && (known.parentRef || statOf(`${dbPath}-wal`)?.size) ? known : cardFacts(dbPath)
+    if (!(facts?.parentRef instanceof Uint8Array)) return null
     try {
-      db = new Database(dbPath, { readonly: true })
-      const row = db.query('SELECT data FROM parent_references ORDER BY idx DESC LIMIT 1').get() as {
-        data?: unknown
-      } | null
-      if (row?.data instanceof Uint8Array) {
-        const parsed = decodeParentReferenceCascadeId(row.data)
-        if (parsed && parsed.toLowerCase() !== session.toLowerCase()) parent = parsed
-      }
+      const parent = decodeParentReferenceCascadeId(facts.parentRef)
+      return parent && parent.toLowerCase() !== session.toLowerCase() ? parent : null
     } catch {
-      return cached?.parent ?? null
-    } finally {
-      try {
-        db?.close(false)
-      } catch {}
+      return null
     }
-    forkParentCache.set(dbPath, { stamp, parent })
-    return parent
   }
 
   /**
-   * Cross-check running transcript background tasks against `conversations/<id>.db`'s `steps`
-   * table (`status === 2`, verified on live `step_type = 132` background steps; `3` = DONE,
-   * `6` = CANCELED). Fails closed: drops tasks whose step is missing, lacks a valid `stepIndex`,
-   * cannot be read, or has any status other than `2`.
+   * Cross-check running transcript background tasks against the steps at work in
+   * `conversations/<id>.db`. Fails closed: drops tasks whose step is missing, lacks a valid
+   * `stepIndex` or has any other status, and all of them when the database was never read.
    */
-  function filterLiveBgTasks(session: string, tasks: readonly RunningBgTask[]): RunningBgTask[] {
-    if (tasks.length === 0) return []
-    const stepIndices = [
-      ...new Set(
-        tasks.map(t => t.stepIndex).filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0),
-      ),
-    ]
-    if (stepIndices.length === 0) return []
+  function filterLiveBgTasks(session: string, tasks: readonly RunningBgTask[], fresh: boolean): RunningBgTask[] {
+    if (!tasks.some(t => typeof t.stepIndex === 'number')) return []
     const dbPath = convDbPath(session)
-    if (!dbPath) return []
-    const mainSt = statOf(dbPath)
-    if (!mainSt?.isFile()) return []
-    const walSt = statOf(`${dbPath}-wal`)
-    const stamp = `${mainSt.mtimeMs}:${mainSt.size}|${walSt?.mtimeMs ?? 0}:${walSt?.size ?? 0}`
-    let entry = stepStatusCache.get(dbPath)
-    if (!entry || entry.stamp !== stamp) {
-      entry = { stamp, statuses: new Map<number, number>(), queried: new Set<number>() }
-      stepStatusCache.set(dbPath, entry)
-    }
-    const missing = stepIndices.filter(idx => !entry.queried.has(idx))
-    if (missing.length > 0) {
-      let db: Database | null = null
-      try {
-        db = new Database(dbPath, { readonly: true })
-        const placeholders = missing.map(() => '?').join(',')
-        const rows = db.query(`SELECT idx, status FROM steps WHERE idx IN (${placeholders})`).all(...missing) as {
-          idx: number
-          status: number
-        }[]
-        for (const idx of missing) entry.queried.add(idx)
-        for (const r of rows) entry.statuses.set(r.idx, r.status)
-      } catch {
-        return []
-      } finally {
-        try {
-          db?.close(false)
-        } catch {}
-      }
-    }
-    return tasks.filter(t => {
-      if (typeof t.stepIndex !== 'number' || !Number.isInteger(t.stepIndex) || t.stepIndex < 0) return false
-      return entry.statuses.get(t.stepIndex) === 2
-    })
+    const running = dbPath && cardFacts(dbPath, fresh)?.running
+    return running ? tasks.filter(t => typeof t.stepIndex === 'number' && running.has(t.stepIndex)) : []
   }
 
   function transcriptFile(session: string): string {
@@ -325,31 +353,29 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return lower !== session && statOf(join(root, 'conversations', `${lower}.db`))?.isFile() === true
   }
 
-  /** Reload `conversation_summaries.db` into memory only when the DB or its WAL file changes. */
-  function refreshSummaries(): void {
+  /** Reload `conversation_summaries.db` into memory only when the DB or its WAL file changes (readAgain). */
+  function refreshSummaries(fresh = false): void {
     const dbPath = join(root, 'conversation_summaries.db')
-    const mainSt = statOf(dbPath)
-    if (!mainSt?.isFile()) {
-      if (dbStamp) {
-        dbStamp = ''
-        summaries.clear()
-        childrenByParent.clear()
-      }
+    if (!statOf(dbPath)?.isFile()) {
+      lastRead.delete(dbPath)
+      summaries.clear()
+      childrenByParent.clear()
       return
     }
-    const walSt = statOf(`${dbPath}-wal`)
-    const stamp = `${mainSt.mtimeMs}:${mainSt.size}|${walSt?.mtimeMs ?? 0}:${walSt?.size ?? 0}`
-    if (stamp === dbStamp) return
-    let db: Database | null = null
     try {
-      db = new Database(dbPath, { readonly: true })
-      const rows = db
-        .query(
-          `SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
+      const rows = readAgain(
+        dbPath,
+        fresh,
+        db =>
+          db
+            .query(
+              `SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
                   status, agent_name, parent_conversation_id, killed
              FROM conversation_summaries`,
-        )
-        .all() as SummaryRow[]
+            )
+            .all() as SummaryRow[],
+      )
+      if (!rows) return
       summaries.clear()
       childrenByParent.clear()
       for (const row of rows) {
@@ -362,13 +388,8 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
           childrenByParent.set(parent, list)
         }
       }
-      dbStamp = stamp
     } catch {
-      // Locked, migrating, or unexpected schema: keep the previous cache or empty map.
-    } finally {
-      try {
-        db?.close(false)
-      } catch {}
+      // Written all the while, migrating, or unexpected schema: keep the previous cache or empty map.
     }
   }
 
@@ -391,9 +412,9 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return row ? firstWorkspacePath(row.workspace_uris) : ''
   }
 
-  function rootSession(session: string | null): string | null {
+  function rootSession(session: string | null, fresh = false): string | null {
     if (!session || !isAgySession(session)) return null
-    refreshSummaries()
+    refreshSummaries(fresh)
     let cur = summaries.get(session.toLowerCase())
     if (!cur) return session
     const seen = new Set<string>([cur.conversation_id.toLowerCase()])
@@ -410,9 +431,9 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return cur.conversation_id
   }
 
-  function hasRunningSubagent(session: string | null): boolean {
+  function hasRunningSubagent(session: string | null, fresh = false): boolean {
     if (!session || !isAgySession(session)) return false
-    refreshSummaries()
+    refreshSummaries(fresh)
     const rootId = session.toLowerCase()
     const seen = new Set<string>([rootId])
     const queue = [...(childrenByParent.get(rootId) ?? [])]
@@ -443,7 +464,9 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return info
   }
 
-  function transcriptInfo(session: string | null): TranscriptInfo | null {
+  const transcriptInfo = (session: string | null): TranscriptInfo | null => infoOf(session, false)
+
+  function infoOf(session: string | null, fresh: boolean): TranscriptInfo | null {
     if (!session || !isAgySession(session)) return null
     const file = transcriptFile(session)
     const st = statOf(file)
@@ -466,8 +489,8 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
       const info = readTailInfo(file, st)
       let next = info
       if (info.bgTasks?.length || info.daemonBgTasks?.length) {
-        const liveBg = info.bgTasks?.length ? filterLiveBgTasks(session, info.bgTasks) : []
-        const liveDaemon = info.daemonBgTasks?.length ? filterLiveBgTasks(session, info.daemonBgTasks) : []
+        const liveBg = info.bgTasks?.length ? filterLiveBgTasks(session, info.bgTasks, fresh) : []
+        const liveDaemon = info.daemonBgTasks?.length ? filterLiveBgTasks(session, info.daemonBgTasks, fresh) : []
         const { bgTasks: _droppedBg, daemonBgTasks: _droppedDaemon, ...rest } = info
         next = {
           ...rest,
@@ -482,7 +505,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
   }
 
   function hasRunningBgTask(session: string | null): boolean {
-    return (transcriptInfo(session)?.bgTasks?.length ?? 0) > 0
+    return (infoOf(session, true)?.bgTasks?.length ?? 0) > 0
   }
 
   function sessionThread(session: string, limit = 40, opts?: { textOnly?: boolean }): SessionThread {

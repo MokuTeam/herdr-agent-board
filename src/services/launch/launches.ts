@@ -6,7 +6,7 @@
 import { hostname } from 'node:os'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { cachedCodexModels } from '../../adapters/codex-home.ts'
-import { herdr, paneTab, paneTabTerminal, workspaceList } from '../../adapters/herdr.ts'
+import { herdr, paneTab, paneTabTerminal, snapshot, workspaceList } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { findCommand } from '../../adapters/setup-facts.ts'
 import { isAgyItem } from '../../core/agy.ts'
@@ -26,14 +26,15 @@ import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { forkCard } from '../../core/links.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { isPiItem, piSessionId } from '../../core/pi.ts'
-import { shownProfiles } from '../../core/profiles.ts'
+import { DEFAULT_PROFILE, shownProfiles } from '../../core/profiles.ts'
 import { subLanePatch, subLanesOn } from '../../core/sub-lanes.ts'
 import type { Item, LaunchView } from '../../core/types.ts'
 import { raiseTerminal } from '../../integrations/terminal-window.ts'
 import type { Deps } from '../deps.ts'
+import { closeOfPane } from '../wake/start.ts'
 import { herdrCannotResume, LaunchError, type LauncherInfo, launcherFor, removeLeftoverMessages } from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
-import { checkRequest, type ParentFacts } from './request.ts'
+import { checkRequest, type LaunchRequest, type ParentFacts } from './request.ts'
 import { type Launch, launchRunner, newLaunch } from './run.ts'
 
 export interface LaunchOptions {
@@ -127,8 +128,11 @@ export interface LaunchPlacer {
 export interface Launches {
   /** `items`: the board now, for the lanes it has and the panes that are not this launch's. */
   start(body: unknown, items?: Item[], options?: StartOptions): Promise<StartResult>
-  /** After each refresh: links launches to the sessions they started and gives those their lane. */
-  observe(items: Item[]): void
+  /**
+   * After each refresh: links launches to the sessions they started and gives those their lane. `panes`:
+   * herdr's panes with the terminal each holds.
+   */
+  observe(items: Item[], panes?: ReadonlyMap<string, string | null>): void
   /** An item a launch started: in the chosen lane until its card says so too, and how the launch goes. */
   decorate(item: Item): Item
   dismiss(id: string): LaunchActionResult
@@ -138,6 +142,8 @@ export interface Launches {
   closeTab(id: string): Promise<LaunchActionResult>
   options(): Promise<LaunchOptions>
   list(): LaunchView[]
+  /** For the payload: the list, and the panes of a node that ask to trust their folder (#805). */
+  shown(): LaunchView[]
   /** The placer's (#504): a start it took or read back from its queue, run here as any other. */
   runLocal(l: Launch): void
   /** The placer's (#504): a queued start read back from the queue's file after a restart, shown again. */
@@ -164,6 +170,7 @@ const LANE_ONLY = [
   'serviceStartBy',
   'key',
   'spawnName',
+  'spawnTerminal',
   'category',
   'subLane',
   'updatedAt',
@@ -248,6 +255,14 @@ export function createLaunches({
   frozen?: () => boolean
 }): Launches {
   const launches = new Map<string, Launch>()
+  /**
+   * By pane: a node's sessions at Claude's folder-trust dialog that no launch of this board started
+   * (spawn-agent in a session there, #805). Each is shown as a launch held at that dialog, so its card
+   * on the master has a launch's buttons, answered here by the same code. None of them is a start in
+   * flight: `list` leaves them out.
+   */
+  const asking = new Map<string, Launch>()
+  const byId = (id: string): Launch | undefined => launches.get(id) ?? [...asking.values()].find(l => l.id === id)
   const closedTabs = new WeakSet<Launch>()
   removeLeftoverMessages()
   const changed = (): void => onChange()
@@ -422,7 +437,7 @@ export function createLaunches({
 
   /** "Trust and continue" on a launch's card (run.ts moves the cursor). */
   async function trust(id: string): Promise<LaunchActionResult> {
-    const l = launches.get(id)
+    const l = byId(id)
     if (l?.state !== 'trust') return { ok: false, error: t('launch.err.gone') }
     return runner.answerTrust(l)
   }
@@ -436,8 +451,14 @@ export function createLaunches({
     const { tab, terminal } = await paneTabTerminal(pane)
     const expected = pane === l.pane ? l.terminal : l.rootTerminal
     const reused = !!expected && !!terminal && terminal !== expected
-    if (tab && !reused) await herdr(['tab', 'close', tab])
+    if (tab && !reused) await herdr(asking.get(pane) === l ? await closeOfAsking(pane, tab) : ['tab', 'close', tab])
     closedTabs.add(l)
+  }
+
+  /** The board did not open that tab: with anything of the user's beside the pane, only the pane goes. */
+  async function closeOfAsking(pane: string, tab: string): Promise<string[]> {
+    const snap = await snapshot()
+    return closeOfPane(snap, snap.panes.find(p => p.pane_id === pane) ?? { pane_id: pane, tab_id: tab })
   }
 
   /**
@@ -445,7 +466,7 @@ export function createLaunches({
    * was written to: the board's own fields, and the profile the hooks reported).
    */
   async function closeTab(id: string): Promise<LaunchActionResult> {
-    const l = launches.get(id)
+    const l = byId(id)
     if (!l?.pane || (l.state !== 'trust' && l.state !== 'waiting')) return { ok: false, error: t('launch.err.gone') }
     try {
       await closeLaunchTab(l)
@@ -456,6 +477,7 @@ export function createLaunches({
     // A resumed session's card is its own from before: it stays.
     if (l.sessionId && !l.resume && laneOnly(l.sessionId)) removeCard(l.sessionId)
     launches.delete(id)
+    if (asking.get(l.pane) === l) l.state = 'done'
     changed()
     return { ok: true }
   }
@@ -489,7 +511,75 @@ export function createLaunches({
     return { ok: true }
   }
 
-  function observe(items: Item[]): void {
+  /** The panes that ask to trust their folder now (`asking`), from the items' `trustAsk`, which only a node's have. */
+  function observeAsking(items: Item[]): void {
+    const own = (i: Item): boolean =>
+      [...launches.values()].some(
+        l => l.key === i.key || (l.pane ? l.pane === i.pane : l.state === 'starting' && sameDir(l.cwd, i.cwd)),
+      )
+    const asks = new Map(items.flatMap(i => (i.trustAsk && i.pane && !own(i) ? [[i.pane, i] as const] : [])))
+    for (const [pane, l] of asking) {
+      const i = asks.get(pane)
+      const ask = i?.trustAsk
+      if (ask && ask.terminal === (l.terminal ?? '') && ask.folder === l.trustTarget?.folder && l.state === 'trust') {
+        l.name = i.name // spawn-agent writes the name a moment after the board first sees the dialog.
+        continue
+      }
+      l.state = 'done'
+      asking.delete(pane)
+    }
+    for (const [pane, i] of asks) {
+      if (asking.has(pane) || !i.trustAsk) continue
+      const { terminal, ...trustTarget } = i.trustAsk
+      const request: LaunchRequest = {
+        name: i.name,
+        label: i.name,
+        cwd: i.cwd,
+        category: i.category,
+        workspaceId: '',
+        workspaceLabel: i.workspace ?? '',
+        newWorkspace: false,
+        message: '',
+        worktree: null,
+        profile: i.profile ?? DEFAULT_PROFILE,
+        profileDir: '',
+        configDir: null,
+        parent: null,
+        profileArgs: [],
+        profileCommand: null,
+        agent: CLAUDE_AGENT,
+        model: null,
+      }
+      const held = { state: 'trust', step: 'trust', pane, terminal: terminal || null, key: i.key, trustTarget } as const
+      asking.set(pane, { ...newLaunch(request, []), ...held })
+    }
+  }
+
+  /**
+   * On a node: a name spawn-agent left on its pane's card at that dialog (#805) goes to the session's own
+   * card once it has an id, unless that one has a name. It goes nowhere when the pane holds another
+   * terminal by now, or no Claude: the session it was for ended at the dialog.
+   */
+  function moveAskedNames(items: Item[], panes: ReadonlyMap<string, string | null>): void {
+    for (const pane of new Set([...panes.keys(), ...asking.keys()])) {
+      const key = `pane-${pane}`
+      const card = readCard(key)
+      if (!card?.spawnTerminal) continue
+      const same = panes.get(pane) === card.spawnTerminal
+      const it = same ? items.find(i => i.pane === pane && i.agent === CLAUDE_AGENT && !i.sleeping) : undefined
+      if (it && !it.session) continue // Still at the dialog, or on its way up.
+      try {
+        const own = it && readCard(it.key)
+        if (it && card.spawnName && !own?.name && !own?.spawnName) writeCard(it.key, { spawnName: card.spawnName })
+        if (laneOnly(key)) removeCard(key)
+        else writeCard(key, { spawnName: '', spawnTerminal: '' })
+      } catch {} // A locked card: the next refresh tries again.
+    }
+  }
+
+  function observe(items: Item[], panes?: ReadonlyMap<string, string | null>): void {
+    if (panes && nodeConfig(deps.cfg.node)) moveAskedNames(items, panes)
+    observeAsking(items)
     const claimed = new Set<string>()
     // A pi session started with the board's id is keyed by its file, whose name holds that id.
     const started = (i: Item, id: string): boolean => i.session === id || (isPiItem(i) && piSessionId(i.session) === id)
@@ -578,7 +668,10 @@ export function createLaunches({
 
   function decorate(item: Item): Item {
     const l = [...launches.values()].find(x => x.key === item.key)
-    if (!l) return item
+    if (!l) {
+      const ask = item.pane ? asking.get(item.pane) : undefined
+      return ask?.state === 'trust' && ask.key === item.key ? { ...item, launch: view(ask) } : item
+    }
     const starting = l.state !== 'done' && !l.dismissed
     // Until /rename went through, herdr knows it by its terminal's title ("claude"): the card shows the name it was started with.
     const name = starting && item.name === item.autoName ? l.name : item.name
@@ -610,7 +703,7 @@ export function createLaunches({
 
   /** Go to a launch's tab in herdr (it may be no agent yet: a shell, or one waiting for a dialog). */
   async function focusLaunch(id: string): Promise<LaunchActionResult> {
-    const l = launches.get(id)
+    const l = byId(id)
     if (!l?.pane) return { ok: false, error: t('launch.err.gone') }
     try {
       const tab = await paneTab(l.pane)
@@ -659,6 +752,10 @@ export function createLaunches({
     }
   }
 
+  // A start a master sent to a node shows as the node's own launch once the node has it: one card, not two.
+  const list = (): LaunchView[] =>
+    [...launches.values()].filter(l => !l.dismissed && !(l.place?.device && placer()?.shown(l))).map(view)
+
   return {
     start,
     observe,
@@ -669,8 +766,8 @@ export function createLaunches({
     trust,
     closeTab,
     options,
-    // A start a master sent to a node shows as the node's own launch once the node has it: one card, not two.
-    list: () => [...launches.values()].filter(l => !l.dismissed && !(l.place?.device && placer()?.shown(l))).map(view),
+    list,
+    shown: () => [...list(), ...[...asking.values()].filter(l => l.state === 'trust').map(view)],
     runLocal,
     adopt(l) {
       launches.set(l.id, l)

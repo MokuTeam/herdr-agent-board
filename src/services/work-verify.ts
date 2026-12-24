@@ -2,9 +2,9 @@
 // sweep() on every tick while threads.verify is set: a held done with no verifier gets one (while
 // fewer than verify.max run), started as a fork is (services/launch), with a Claude session id the
 // board chose, so the thread knows its verifier before the session exists; a launch that failed
-// sends the thread to the owner. The time limit is a schedule entry of kind `verify` under the
-// verifier's key, which the scheduler hands to due(): past the limit with no verdict, the thread
-// goes to the owner; after the verdict (board thread verdict moves the entry to now) the verifier
+// sends the thread to the owner, as does a verdict left to a creator that is gone since (#1189). The
+// time limit is a schedule entry of kind `verify` under the verifier's key, which the scheduler
+// hands to due(): past the limit with no verdict, the thread goes to the owner; after the verdict (board thread verdict moves the entry to now) the verifier
 // is archived once it is free. Everything the thread says is an entry, so a board that restarts in
 // the middle finds it all again: a running verifier keeps its entry (the sweep puts back one that
 // went), a held done with none is started on the next tick.
@@ -17,7 +17,14 @@ import type { BoardDb } from '../adapters/db.ts'
 import { ROOT } from '../adapters/paths.ts'
 import { addEntry, listEntries, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
 import { readKey } from '../adapters/team-store.ts'
-import { entriesOf, getThread, heldThreads, ThreadError, verifyingThreads } from '../adapters/work-thread-store.ts'
+import {
+  askedThreads,
+  entriesOf,
+  getThread,
+  heldThreads,
+  ThreadError,
+  verifyingThreads,
+} from '../adapters/work-thread-store.ts'
 import { categoryInfo } from '../core/categories.ts'
 import { sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
 import { type NodeStatus, nodeKey, parseNodeKey } from '../core/nodes.ts'
@@ -30,6 +37,7 @@ import {
   OWNER,
   oneLine,
   type Party,
+  partyName,
   profileFor,
   SUMMARY_MAX,
   sharingOf,
@@ -39,12 +47,22 @@ import {
   type Verdict,
   type VerifyConfig,
   type VerifyRun,
+  WAITING_MAX,
 } from '../core/work-threads.ts'
 import { ownerLine, verifierName, verifyBrief } from '../core/work-verify.ts'
 import { dropHeld } from './archive.ts'
 import type { LaunchState, StartOptions, StartResult } from './launch/launches.ts'
 import type { ParentFacts } from './launch/request.ts'
-import { endVerifierRun, filePath, postEntry, type ThreadsCtx, type Written } from './work-threads.ts'
+import {
+  endVerifierRun,
+  filePath,
+  lastVerdict,
+  type NotifyTarget,
+  postEntry,
+  type ThreadsCtx,
+  type Written,
+  withThreadsDb,
+} from './work-threads.ts'
 
 /** The default checklist in the repository (docs/agents/verify-checklist-code.md is the one for code a lane may name). */
 export const CHECKLIST = join(ROOT, 'docs', 'agents', 'verify-checklist.md')
@@ -54,7 +72,10 @@ export const VERIFY_KIND = 'verify'
 /** An archive the verifier is not free for yet is tried again after this long, this many times. */
 const ARCHIVE_RETRY_MS = 60_000
 const ARCHIVE_TRIES = 30
-/** A verifier that has not shown up on the board this long after its start, and was not started by this process, is lost. */
+/**
+ * A verifier that has not shown up on the board this long after its start, and was not started by this
+ * process, is lost; so is a creator a verdict was left to (#1189), this long off the board.
+ */
 const LOST_GRACE_MS = 3 * 60_000
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -110,7 +131,8 @@ export interface Verifier {
   due(entry: ScheduleEntry, items: Item[]): Promise<void>
   /**
    * Verified done was turned off (Settings, config.json; #596): every held done goes to the owner,
-   * its verifier's run ended as a verdict ends it (the verifier archived once free). How many went.
+   * its verifier's run ended as a verdict ends it (the verifier archived once free), and so does every
+   * verdict left to a creator (#1189), which nothing looks after from here. How many went.
    */
   switchedOff(): number
 }
@@ -125,6 +147,8 @@ export function createVerifier(host: VerifyHost): Verifier {
   const started = new Map<string, { launch: string; key: string; at: number; handedAt?: number }>()
   // The same launches by the verifier's key, while due() may still need to know one is on its way.
   const launchOf = new Map<string, string>()
+  // Since when the creator a thread waits on (#1189) is not there, by thread id.
+  const away = new Map<string, number>()
 
   const ctxOf = (db: BoardDb, cfg: ThreadsConfig, actor: Party): ThreadsCtx => ({
     db,
@@ -166,6 +190,15 @@ export function createVerifier(host: VerifyHost): Verifier {
       set: { verdict: outcome, verifier: null },
       ...(sharingOf(head) && { private: true }),
     })
+  }
+
+  /** Whether the session that made a thread can still settle it: a card on the board, its device online. */
+  function there(creator: Party, board: Item[]): boolean {
+    if (creator.kind !== 'session') return false
+    const key = host.resolveKey?.(creator.key) ?? creator.key
+    const device = parseNodeKey(key)?.device
+    if (device && host.node?.(device)?.online === false) return false
+    return board.some(i => i.key === key && i.status !== 'no-pane' && !i.projectMasterOffline)
   }
 
   /** The checklist for a lane: the file verify.brief names (a relative path is the repository's), else the default. */
@@ -473,6 +506,24 @@ export function createVerifier(host: VerifyHost): Verifier {
           else toOwner(db, cfg, h, run.key, 'error', `the verifier ${run.name} is gone from the board`)
         }
       }
+      // Verdicts left to a creator (#1189) that is gone since, or on a device that is away: the owner's.
+      const asked = askedThreads(db)
+      for (const id of away.keys()) if (!asked.some(h => h.id === id)) away.delete(id)
+      if (asked.length) {
+        const board = await items()
+        for (const h of asked) {
+          if (there(h.createdBy, board)) {
+            away.delete(h.id)
+            continue
+          }
+          const since = away.get(h.id) ?? now()
+          away.set(h.id, since)
+          if (now() - since < LOST_GRACE_MS) continue
+          const fresh = getThread(db, h.id)
+          if (fresh && waitsOnCreator(fresh)) ownerInstead(ctxOf(db, cfg, OWNER), fresh)
+          away.delete(h.id)
+        }
+      }
       // Each running verifier keeps its time limit; a limit whose thread no longer waits on it goes now
       // to its archive phase. One in that phase already is due()'s: its retries are left as they are.
       const running = verifyingThreads(db)
@@ -531,7 +582,15 @@ export function createVerifier(host: VerifyHost): Verifier {
           else endVerifierRun(run.key, now())
         }
       }
-      if (n) host.log(`verify: switched off, ${n} held done${n === 1 ? '' : 's'} sent to the owner`)
+      for (const head of askedThreads(db)) {
+        try {
+          ownerInstead(ctxOf(db, cfg, OWNER), head, SWITCHED_OFF)
+          n++
+        } catch (err) {
+          host.log(`verify ${head.key}: ${messageOf(err)}`)
+        }
+      }
+      if (n) host.log(`verify: switched off, ${n} thread${n === 1 ? '' : 's'} sent to the owner`)
       return n
     })
   }
@@ -724,6 +783,8 @@ export interface VerdictInput {
   files?: readonly string[]
   /** The session that runs the command itself, as herdr confirmed it (paneSelf): it must be the verifier. */
   self: SelfAnswer | null
+  /** The session that made the thread as the board has it now; null when it is not there. */
+  creator?: NotifyTarget | null
 }
 
 /**
@@ -748,9 +809,10 @@ const notVerifier = (head: ThreadHead, why = ''): ThreadError =>
 /**
  * `board thread verdict`: only from the verifier the board started for the thread, itself. Pass
  * needs a report (--file) and closes it done, with the held done's words as its summary; fail sends
- * it back to the worker (`doing`), the second fail in a row to the owner; unsure goes to the owner
- * and is no fail. On a shared thread a fail and an unsure stay here; a pass goes out as a plain done.
- * Its time-limit entry moves to now: the scheduler archives the verifier once it is free.
+ * it back to the worker (`doing`); the second fail in a row and an unsure, which is no fail, are for
+ * whoever handed the work out (leftToCreator), else for the owner. On a shared thread a fail and an
+ * unsure stay here; a pass goes out as a plain done. Its time-limit entry moves to now: the scheduler
+ * archives the verifier once it is free.
  */
 export function giveVerdict(ctx: ThreadsCtx, head: ThreadHead, input: VerdictInput): Written {
   const run = verdictGate(ctx, head)
@@ -771,21 +833,92 @@ export function giveVerdict(ctx: ThreadsCtx, head: ThreadHead, input: VerdictInp
       'report',
       'a pass needs its report: --file <report.md> naming each acceptance line and checklist point with what you looked at',
     )
-  const twice = input.outcome === 'fail' && (head.verify?.fails ?? 0) + 1 >= 2
   const verdict: Verdict = input.outcome
   const shared = !!sharingOf(head)
-  const w = postEntry(ctx, head, {
+  const asks = asksOut(head, input.outcome)
+  const creator = asks ? leftToCreator(head, input.creator) : null
+  const why = ownerLine(input.outcome === 'unsure' ? 'unsure' : 'fail', line)
+  let w = postEntry(ctx, head, {
     type: 'note',
     text: line,
     files,
     set: { verdict },
     ...(input.outcome === 'pass'
       ? { status: 'done' as const, summary: oneLine(head.proposed?.why || line, SUMMARY_MAX) }
-      : input.outcome === 'unsure' || twice
-        ? { status: 'owner' as const, waitingOn: ownerLine(input.outcome === 'unsure' ? 'unsure' : 'fail', line) }
-        : { status: 'doing' as const }),
+      : creator
+        ? {
+            status: 'waiting' as const,
+            waitingOn: oneLine(`${creator.name}: ${why}`, WAITING_MAX),
+            notify: [creator],
+          }
+        : asks
+          ? { status: 'owner' as const, waitingOn: why }
+          : { status: 'doing' as const }),
     ...(shared && input.outcome !== 'pass' && { private: true }),
   })
+  // The schedule took no line for the creator: the owner is asked after all.
+  if (w.notifyFailed) w = ownerInstead(ctx, w.head)
   endVerifierRun(run.key, ctx.now)
   return w
+}
+
+/** Whether a verdict asks somebody to settle the thread: an unsure, or the second fail in a row. */
+export const asksOut = (head: ThreadHead, outcome: VerdictInput['outcome']): boolean =>
+  outcome === 'unsure' || (outcome === 'fail' && (head.verify?.fails ?? 0) + 1 >= 2)
+
+/**
+ * The session that settles a verdict in the owner's place (#1189): the one that made the thread, on
+ * the board now under that very key (asleep too: its notice wakes it) and not the worker itself. Null
+ * for the owner: a thread the owner made, a shared one, a creator that is archived, gone or cleared.
+ */
+function leftToCreator(head: ThreadHead, found: NotifyTarget | null | undefined): NotifyTarget | null {
+  if (!found || sharingOf(head) || !isSession(head.createdBy, found.key)) return null
+  return isSession(head.proposed?.by, found.key) ? null : found
+}
+
+/** Whether a verdict waits on the session that made the thread, and not on what that one asked the owner. */
+const waitsOnCreator = (head: ThreadHead): boolean => !!head.verify?.asked && head.status === 'waiting'
+
+/** A thread that waits on its creator, who cannot be asked: the owner is, with the same verdict. */
+function ownerInstead(
+  ctx: ThreadsCtx,
+  head: ThreadHead,
+  text = `${partyName(head.createdBy)} cannot be asked now`,
+): Written {
+  const e = lastVerdict(ctx.db, head.id)
+  const verdict = e?.set?.verdict === 'unsure' ? 'unsure' : 'fail'
+  return postEntry(ctx, head, {
+    type: 'note',
+    text,
+    status: 'owner',
+    waitingOn: ownerLine(verdict, e?.text ?? ''),
+    set: { verdict },
+    ...(sharingOf(head) && { private: true }),
+    noDirect: true,
+  })
+}
+
+/**
+ * The notice of a verdict left to a creator was missed (a dialog or unsent text for hours): the owner is
+ * asked instead. One whose session is gone is the sweep's. Whether anything was written.
+ */
+export function verdictMissed(
+  entry: Pick<ScheduleEntry, 'verdictOf'>,
+  cfg: ThreadsConfig | null,
+  now: number,
+  log?: (line: string) => void,
+): boolean {
+  const id = entry.verdictOf
+  if (!id || !cfg) return false
+  try {
+    return withThreadsDb(false, db => {
+      const head = db && getThread(db, id)
+      if (!db || !head || !waitsOnCreator(head)) return false
+      ownerInstead({ db, cfg, actor: OWNER, now }, head)
+      return true
+    })
+  } catch (err) {
+    log?.(`verify: the owner is not asked in the place of ${id}'s creator: ${messageOf(err)}`)
+    return false
+  }
 }

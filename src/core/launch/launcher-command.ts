@@ -88,9 +88,27 @@ export function parseLauncherOutput(stdout: unknown): {
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences start with ESC
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g
 
+/** The last line of Bun's report of an uncaught error: only its version. */
+const BUN_END = /^Bun v\d\S* \(.+\)$/
+
+/**
+ * The message of Bun's report of an uncaught error (spawn-agent runs on Bun): the line under the
+ * first `^`, which marks the place in the code (an error's cause has its own report below it), or
+ * with no code shown the last line that reads like an error, as progress lines come before it
+ * (#1421). A child's own report, printed earlier, is passed over. '' for any other text.
+ */
+function bunMessage(err: readonly string[]): string {
+  if (!BUN_END.test(err.at(-1) ?? '')) return ''
+  const report = err.slice(err.slice(0, -1).findLastIndex(l => BUN_END.test(l)) + 1)
+  const mark = report.indexOf('^')
+  const message = mark >= 0 ? report[mark + 1] : report.findLast(l => /^(error|\w*Error|E[A-Z]+):/.test(l))
+  return message ?? report[0] ?? ''
+}
+
 /**
  * Why a launcher failed, from what it printed: PowerShell's error view puts the message on the
- * last "| " line, other tools on their last line. The pane, when the text names one.
+ * last "| " line, Bun's above the stack, other tools on their last line. The pane, when the text
+ * names one.
  */
 export function launcherError(stdout: unknown, stderr: unknown): { message: string; pane: string | null } {
   const lines = `${stderr ?? ''}\n${stdout ?? ''}`
@@ -127,7 +145,7 @@ export function launcherError(stdout: unknown, stderr: unknown): { message: stri
           .trim()
       : ''
   const plain = err.filter(l => !/^(At |Line \||\+ |\| |CategoryInfo|FullyQualifiedErrorId|~)/.test(l)).at(-1)
-  const message = (barred || legacy || plain || lines.filter(Boolean).at(-1) || '')
+  const message = (barred || legacy || bunMessage(err) || plain || lines.filter(Boolean).at(-1) || '')
     .replace(/^\S+\.ps1\s*:\s*/i, '')
     .replace(/^(Exception|Error|Write-Error|spawn-agent):\s*/i, '')
     .trim()

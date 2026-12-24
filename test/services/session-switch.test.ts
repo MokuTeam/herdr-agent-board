@@ -847,6 +847,31 @@ describe('a move that goes through', () => {
       expect(await back(['claude-haiku-5-5'], { ...long, idle: true })).toEqual(haiku)
     })
 
+    test('a line Claude Code made up after the turns in agy is no answer of the model (#1430): the long conversation still does not go back to it', async () => {
+      const w = world('claude', SID)
+      claudeSource(w, [
+        user('u0', null, 'Вопрос 50% '.repeat(12_000)),
+        asst('a0', 'u0', 'm0', 'Ответ', 'claude-haiku-5-5'),
+      ])
+      writeFileSync(join(w.claudeDir, 'settings.json'), JSON.stringify({ model: 'opus[1m]' }))
+      const go = async (agent: 'agy' | 'claude') => {
+        const out = await switchSession(w.ports, { item: w.item(), to: { agent }, trust: false, caller: {} })
+        if (!out.ok) throw new Error(out.error)
+        return out
+      }
+      const kept = t('switch.notBack', { last: 'haiku' })
+      addStep(join(w.agyRoot, 'conversations', `${(await go('agy')).session}.db`))
+      const there = await go('claude')
+      expect(there.text).toContain(kept)
+      const file = claudeSessionFile(w.claudeDir, PROJECT, there.session)
+      const last = [...linesOf(file)].map(l => JSON.parse(l)).findLast(l => typeof l.uuid === 'string')?.uuid
+      appendFileSync(file, `${asst('made-up', last, 'm9', 'No response requested.', '<synthetic>')}\n`)
+      await go('agy')
+      const back = await go('claude')
+      expect(runs(w).at(-1)).toBe(`board resume ${back.session} --profile default`)
+      expect(back.text).toContain(kept)
+    })
+
     test("no Claude model known of it (another provider's): the profile's default, as before, and said; --model wins over all", async () => {
       expect(await back(['claude-haiku-5-5', 'glm-5'])).toEqual({ typed: '', said: byDefault(), want: undefined })
       expect(await back(['glm-5'], { settings: { model: 'glm-5' } })).toEqual({
