@@ -2,6 +2,9 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { mapSessionEntry } from '../../src/core/card-chain.ts'
+import { sessionKeyMap } from '../../src/core/db-rekey.ts'
+import type { WatchEntry } from '../../src/core/watches.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
@@ -94,8 +97,16 @@ test('nothing a route, the phone, the tunnel or Team reaches makes or edits a wa
     files.filter(f => new RegExp(`\\b${name}\\b`).test(readFileSync(join(root, f), 'utf8'))).sort()
   // addWatch: defined in the store, called by `board wait --probe` alone.
   assert.deepEqual(using('addWatch'), ['src/adapters/schedule-store.ts', 'src/entrypoints/watch-cli.ts'])
-  // updateWatch: the store and the scheduler's probe pass (its bookkeeping, never the command).
-  assert.deepEqual(using('updateWatch'), ['src/adapters/schedule-store.ts', 'src/services/watches.ts'])
+  // updateWatch: the store, the scheduler's probe pass (its bookkeeping, never the command), and a
+  // session that goes on under another id: its card's own move (card-rekey.ts, #1118) and, on a master,
+  // the move of a node's session (session-switch.ts scheduleFollows, #1117). Those two write what
+  // mapSessionEntry gives and nothing else: the session's key where the watch has it (the test below).
+  assert.deepEqual(using('updateWatch'), [
+    'src/adapters/schedule-store.ts',
+    'src/services/card-rekey.ts',
+    'src/services/session-switch.ts',
+    'src/services/watches.ts',
+  ])
   // rekeyWatch: the store, wired by app.ts into the device move alone. It can only change key,
   // from/movedFrom keys, name and cwd (updating cwd on a move into this computer changes where
   // the probe runs), never the probe command or its timing.
@@ -104,4 +115,32 @@ test('nothing a route, the phone, the tunnel or Team reaches makes or edits a wa
     'src/server/app.ts',
     'src/services/nodes/move-device.ts',
   ])
+})
+
+test('a session that goes on under another id takes its watch along: its key changes, never the command, its folder or its timing (#1607)', () => {
+  const [from, to] = ['5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d', '6a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0e']
+  const watch: WatchEntry = {
+    id: 'bbbbb1',
+    key: from,
+    name: 'anna',
+    kind: 'watch',
+    text: `CI of ${from}`,
+    next: 5,
+    created: 1,
+    pane: from,
+    cwd: `/srv/${from}`,
+    by: 'agent',
+    from: { key: from, name: 'anna' },
+    movedFrom: { key: from, name: 'anna' },
+    probe: { cmd: from, everyMs: 600_000, timeoutMs: 20_000, silenceMs: HOUR },
+    checks: 2,
+  }
+  assert.deepEqual(mapSessionEntry(watch, sessionKeyMap(from, to)).entry, {
+    ...watch,
+    key: to,
+    from: { key: to, name: 'anna' },
+    movedFrom: { key: to, name: 'anna' },
+  })
+  // Another session's move leaves it alone.
+  assert.equal(mapSessionEntry(watch, sessionKeyMap('s1', to)).changed, false)
 })
