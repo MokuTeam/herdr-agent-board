@@ -4,7 +4,10 @@
 // and what the takeover at wake's first start did; what an edit of the reaper's fields sends; and the switches shown as sent until the board says the
 // same (its config watcher reads config.json a moment later). The payload's `wake`, GET /api/wake's
 // answer and Switch over's are read through their guards.
-import type { Translator } from '../../../src/core/types.ts'
+import { parseNodeKey } from '../../../src/core/node-key.ts'
+import type { SessionRef } from '../../../src/core/schedule-rules.ts'
+import { pickedOn, sessionRefOf } from '../../../src/core/stuck.ts'
+import type { Item, Translator } from '../../../src/core/types.ts'
 import { RESUME_LARGE, type ReaperConfig, type ResumeLarge, type TelegramMode } from '../../../src/core/wake/config.ts'
 import type { WakeState } from '../../../src/core/wake/status.ts'
 import type { Switched, WakeSettingsView, WakeView } from '../../../src/core/wake/view.ts'
@@ -67,6 +70,7 @@ const isSettings = (v: unknown): v is WakeSettingsView =>
   v.reaper.exclude.every(s => typeof s === 'string') &&
   (v.telegram === 'auto' || v.telegram === 'off') &&
   RESUME_LARGE.some(m => m === v.resumeLarge) &&
+  (v.alertTo === undefined || sessionRefOf(v.alertTo) !== null) &&
   (v.found === null || (isRecord(v.found) && typeof v.found.host === 'string')) &&
   (v.lastError === null || typeof v.lastError === 'string') &&
   typeof v.log === 'string' &&
@@ -223,12 +227,40 @@ export function excludeEdited(board: string[], typed: string): string[] | null {
   return JSON.stringify(list) === JSON.stringify(board) ? null : list
 }
 
+/**
+ * The sessions "Tell of a stuck session" offers, by name: the board's own and its devices', two of one
+ * name told apart by their ids. `value`: the key of the picked one as it is on the board now ('' for
+ * none); one that is not there stays in the list, said so.
+ */
+export function alertChoices(
+  items: readonly Item[],
+  alertTo: SessionRef | undefined,
+  t: Translator,
+): { value: string; options: { ref: SessionRef; label: string }[] } {
+  const named = items.filter(i => !!i.name && !i.projectMasterOffline)
+  const options = named
+    .map(({ key, name }) => {
+      const twin = named.some(i => i.name === name && i.key !== key)
+      return { ref: { key, name }, label: twin ? `${name} [${(parseNodeKey(key)?.key ?? key).slice(0, 8)}]` : name }
+    })
+    .sort((a, b) => a.label.localeCompare(b.label, t.lang))
+  if (!alertTo) return { value: '', options }
+  const now = pickedOn(alertTo, named)
+  if (now) return { value: now.key, options }
+  return {
+    value: alertTo.key,
+    options: [{ ref: alertTo, label: t('wake.alertTo.gone', { name: alertTo.name || alertTo.key }) }, ...options],
+  }
+}
+
 /** What the panel sent and the board does not say yet: the main switch, the reaper's fields, Telegram's mode. */
 export interface WakePending {
   on?: boolean
   reaper?: Partial<Pick<ReaperConfig, 'enabled' | 'idleMinutes' | 'exclude'>>
   telegram?: TelegramMode
   resumeLarge?: ResumeLarge
+  /** null: nobody. */
+  alertTo?: SessionRef | null
 }
 
 /** The view and settings with what was sent over them. */
@@ -237,10 +269,13 @@ export function withPending(
   settings: WakeSettingsView | null,
   pending: WakePending,
 ): { view: WakeView | undefined; settings: WakeSettingsView | null } {
+  const { alertTo, ...kept } = settings ?? {}
+  const told = pending.alertTo === undefined ? alertTo : pending.alertTo
   return {
     view: view && pending.on !== undefined ? { ...view, on: pending.on } : view,
     settings: settings && {
-      ...settings,
+      ...(kept as WakeSettingsView),
+      ...(told && { alertTo: told }),
       reaper: { ...settings.reaper, ...pending.reaper },
       telegram: pending.telegram ?? settings.telegram,
       resumeLarge: pending.resumeLarge ?? settings.resumeLarge,
@@ -261,6 +296,8 @@ export function settledPending(
   if (pending.telegram !== undefined && settings?.telegram !== pending.telegram) left.telegram = pending.telegram
   if (pending.resumeLarge !== undefined && settings?.resumeLarge !== pending.resumeLarge)
     left.resumeLarge = pending.resumeLarge
+  if (pending.alertTo !== undefined && !(settings && same(settings.alertTo ?? null, pending.alertTo)))
+    left.alertTo = pending.alertTo
   const reaper = Object.fromEntries(
     Object.entries(pending.reaper ?? {}).filter(
       ([k, v]) => !settings || !same(settings.reaper[k as keyof ReaperConfig], v),

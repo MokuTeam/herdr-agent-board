@@ -347,7 +347,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
           : {}),
     })
     deps.log(`message ${fresh.name}: ${howSent(sent)} (${text.length} characters, ${files.length} files)`)
-    return sent
+    // Woken for it, and a dialog is all there is of it: the wake ended there, which a master is told (#1389).
+    return fresh.sleeping && !sent.ok && sent.dialog ? { ...sent, wakeFailed: true } : sent
   })
 }
 
