@@ -6,7 +6,7 @@ import { expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { unusedPort } from '../support/board-server.ts'
-import { root, type Sandbox } from '../support/sandbox.ts'
+import { root, type Sandbox, until } from '../support/sandbox.ts'
 import { endWithSandbox, wakeOnConfig, wakeSandbox, writeBoardConfig } from '../support/wake-process.ts'
 
 setDefaultTimeout(30_000)
@@ -677,6 +677,19 @@ test('a stale wake pane beside an expired Sidebar (no tokens, label Sidebar) clo
     expect(box.calls()).toContainEqual(['pane', 'close', 'wW:p1'])
     expect(box.calls().some(c => c[0] === 'tab' && c[1] === 'close')).toBe(false)
   }
+})
+
+test('herdr hangs after the pane opened and its wake is up: the deadline leaves the record of that wake as it is', async () => {
+  const box = await wakeSandbox()
+  await wakeOn(box)
+  // The new workspace's first tab is closed after the open: that hangs.
+  box.state({ ...noWakeYet, 'tab close': { waitFor: join(box.dir, 'never') } })
+  const start = runStart(box, [], 2500)
+  await until(() => box.calls().some(c => c[0] === 'tab'), 10_000)
+  const up = { state: 'running', at: Date.now(), pane: 'wN:p2', pid: process.pid, port: 40000 }
+  writeStatus(box, up)
+  expect((await start).code).toBe(0)
+  expect(statusOf(box)).toEqual(up)
 })
 
 test('herdr hangs: exits 0 at the deadline', async () => {

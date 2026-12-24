@@ -246,7 +246,8 @@ function wakeTarget(
   const entry = key ? peekWakeSessions()[key] : undefined
   if (!entry || entry.session !== item.session) return { dir: null, profile: null }
   const dir = entry.profileDir ?? defaultProfileDir(homedir())
-  return line(dir, entry.profile ?? profileForDir(set.list, dir)?.id ?? null)
+  // The id the profile has now, as the wake process takes it: the entry's may be from before a rename.
+  return line(dir, profileForDir(set.list, dir)?.id ?? null)
 }
 
 /**
@@ -372,10 +373,7 @@ async function wakeHereNow(
       log: text => deps.log(`wake: ${text}`),
       ...(freed && { fresh: true }),
     })
-    if (!outcome.ok && outcome.why === 'busy') {
-      const now = await cliWakeHerdr.pane(pane)
-      if (now?.agent === 'claude' && now.agent_session?.value === target.session) return { ok: true }
-    }
+    if (outcome.ok && outcome.already) return { ok: true }
   } catch (err) {
     return { ok: false, herdrDown: true, error: t('err.wake', { name: item.name, why: messageOf(err) }) }
   }

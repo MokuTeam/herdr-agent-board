@@ -36,7 +36,7 @@ import { asPiSleepers, type PiSleepers } from '../core/wake/pi.ts'
 import { asWakeSessions, type WakeSessions } from '../core/wake/sessions.ts'
 import { asWakeStatus, type WakeStatusFile } from '../core/wake/status.ts'
 import type { Switched, SwitchSummary } from '../core/wake/view.ts'
-import { isRecord, readJson, renameWithRetry, replaceFile, updateJson } from './json-store.ts'
+import { isRecord, lockBusy, readJson, renameWithRetry, replaceFile, updateJson, withLock } from './json-store.ts'
 import { boardFile, stateDir } from './paths.ts'
 
 export const wakeSessionsFile = (): string => join(stateDir(), 'wake-sessions.json')
@@ -125,11 +125,13 @@ function saveKept(file: string, value: unknown): void {
  */
 function noteSetAside(file: string, aside: string, copy: boolean): void {
   try {
-    const statusFile = join(dirname(file), 'wake-status.json')
-    const status = readWakeStatus(statusFile)
-    if (!status) return
-    const before = (status.setAside ?? []).filter(a => existsSync(a.file))
-    writeWakeStatus({ ...status, setAside: [...before, { file: aside, copy }] }, statusFile)
+    changeWakeStatus(
+      status => ({
+        ...status,
+        setAside: [...(status.setAside ?? []).filter(a => existsSync(a.file)), { file: aside, copy }],
+      }),
+      join(dirname(file), 'wake-status.json'),
+    )
   } catch {}
 }
 
@@ -367,17 +369,47 @@ export function readWakeStatus(file = wakeStatusFile()): WakeStatusFile | null {
 const STATUS_FIELDS = ['state', 'at', 'pane', 'pid', 'error', 'crashes', 'port']
 
 /**
+ * `fn` under the status file's lock: the supervisor, wake's start and the wake process each read the
+ * file and write it back whole, so without one Telegram's state could bring an older record back over
+ * `running`. A lock still held after its wait (its holder killed in it) holds no record back.
+ */
+function statusLocked(file: string, fn: () => void): void {
+  mkdirSync(dirname(file), { recursive: true })
+  try {
+    withLock(file, fn)
+  } catch (err) {
+    if (!lockBusy(err)) throw err
+    fn()
+  }
+}
+
+/**
  * Atomic (json-store.ts replaceFile): the status as given, with the fields of the file on disk this
  * code does not know kept (a newer board's). Throws when it cannot be written.
  */
 export function writeWakeStatus(status: WakeStatusFile, file = wakeStatusFile()): void {
+  statusLocked(file, () => putWakeStatus(status, file))
+}
+
+/** The status on disk made what `change` gives for it, nothing written between the two; no status there, or null: left as it is. */
+export function changeWakeStatus(
+  change: (now: WakeStatusFile) => WakeStatusFile | null,
+  file = wakeStatusFile(),
+): void {
+  statusLocked(file, () => {
+    const now = readWakeStatus(file)
+    const next = now && change(now)
+    if (next) putWakeStatus(next, file)
+  })
+}
+
+function putWakeStatus(status: WakeStatusFile, file: string): void {
   let kept: Record<string, unknown> = {}
   try {
     const raw = parsed(readText(file) ?? '')
     if (raw && typeof raw === 'object' && !Array.isArray(raw))
       kept = Object.fromEntries(Object.entries(raw).filter(([key]) => !STATUS_FIELDS.includes(key)))
   } catch {}
-  mkdirSync(dirname(file), { recursive: true })
   replaceFile(file, `${JSON.stringify({ ...kept, ...status }, null, 1)}\n`)
 }
 

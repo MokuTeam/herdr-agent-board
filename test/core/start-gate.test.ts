@@ -79,6 +79,23 @@ test('a turn: the slots all taken, memory under the warn level, others ahead, or
   expect(startTurn(queue, 'first', room)).toBeNull()
 })
 
+test('one turn per session at a time: its second wake waits for the first, and holds up no one behind it', () => {
+  const under = ticket('r1', NOW - 9, { since: NOW - 5, session: 'sid-a' })
+  const again = ticket('again', NOW - 4, { session: 'sid-a' })
+  const other = ticket('other', NOW - 3, { session: 'sid-b' })
+  const plain = ticket('plain', NOW - 2)
+  const all = [under, again, other, plain]
+  // A slot is free, and with no limit too: it waits all the same.
+  expect(startTurn(all, 'again', room)).toEqual({ kind: 'order', ahead: 1 })
+  expect(startTurn(all, 'again', { ...room, atOnce: 0 })).toEqual({ kind: 'order', ahead: 1 })
+  expect(startTurn(all, 'other', room)).toBeNull()
+  // One without a session is nobody's second; it waits behind the one of another session only.
+  expect(startTurn(all, 'plain', room)).toEqual({ kind: 'order', ahead: 1 })
+  expect(startTurn([ticket('r2', NOW - 9, { since: NOW - 5 }), plain], 'plain', room)).toBeNull()
+  // The first ended: its turn.
+  expect(startTurn([again, other, plain], 'again', room)).toBeNull()
+})
+
 test('why it waits, in a line and in the page’s words in both languages', () => {
   expect(waitWords({ kind: 'memory', freeMb: 812, needMb: 2048 })).toBe(
     'waiting for memory: 812 MB free, the memory guard warns below 2048 MB',

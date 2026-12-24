@@ -11,10 +11,10 @@
 // takes the separate herdr-wake plugin over (takeover.ts), then starts wake past its held record.
 // The payload's state line carries the Telegram router's state while wake runs.
 import { spawn } from 'node:child_process'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { type EditResult, editWake } from '../../adapters/config-file.ts'
+import { configFile, type EditResult, editWake, readConfigFile } from '../../adapters/config-file.ts'
 import { asSnapshot, herdr as herdrCli } from '../../adapters/herdr.ts'
 import { readAllNodeEnvFiles } from '../../adapters/node-env.ts'
 import { ROOT } from '../../adapters/paths.ts'
@@ -37,6 +37,7 @@ import {
   WAKE_SHIPPED,
   type WakeConfig,
   wakeConfig,
+  wakeSwitch,
 } from '../../core/wake/config.ts'
 import { STARTING_MS, type WakeState, wakeState } from '../../core/wake/status.ts'
 import type { SwitchResult, WakeHooksView, WakeSettingsView, WakeView } from '../../core/wake/view.ts'
@@ -372,6 +373,8 @@ export function createWakeControl(o: WakeControlOptions): WakeControl {
       const settings = settingsNow()
       void whenEnded(turn, async () => {
         offPending = false
+        // On again in config.json by hand meanwhile (read now: the live config may be a moment behind).
+        if (wakeSwitch({ exists: existsSync(configFile()), raw: readConfigFile() })) return launch()
         try {
           await closeWakeWorkspace(herdr, settings, {
             board: { label: o.cfg.workspace, pane: (o.boardPane ?? boardPaneNow)() },

@@ -904,8 +904,8 @@ describe('the wake line (#119)', () => {
       detail: 'did not end within 20 s',
       fix: `Settings → Sleep and wake… → Start. Its log: ${LOG}`,
     })
-    // Within its time it is starting: nothing to fix yet.
-    expect(wakeLine(wakeOn('starting'))).toMatchObject({ level: 'ok', title: 'Sleep and wake is starting' })
+    // Within its time it is starting: nothing to fix yet, and nothing said of a port it does not answer on.
+    expect(wakeLine(wakeOn('starting'))).toMatchObject({ level: 'ok', title: 'Sleep and wake is starting', detail: '' })
   })
 
   test('port taken', () => {

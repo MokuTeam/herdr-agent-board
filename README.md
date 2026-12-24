@@ -2779,7 +2779,7 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `telegram` | `"off"` | `"auto"`: the Telegram router, when tg-mcp's url and token are found |
 | `url`, `authorization` | from `~/.claude.json` | tg-mcp's base url (without `/mcp`) and its `Authorization` header |
 | `server` | `telegram` | the MCP server in `~/.claude.json` to take them from |
-| `port` | `12421` | the API on 127.0.0.1, and what keeps wake to one process |
+| `port` | `12421` | the API on 127.0.0.1, and what keeps wake to one process; changed while wake runs, wake starts again on the new one |
 | `workspace` | `Wake` | the herdr workspace of wake's pane |
 | `wakeTimeoutSec` | `120` | how long a wake waits for the session |
 | `pollTimeoutSec` | `25` | the Telegram long poll |

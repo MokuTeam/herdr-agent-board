@@ -104,6 +104,24 @@ test('at most two at once; the others wait their turn in the order they asked', 
   expect(tickets(dir)).toEqual([])
 })
 
+test('two processes that wake one session: the second begins once the first has ended', async () => {
+  const dir = folder()
+  // Each with a gate of its own, as the board and the wake process have.
+  const [board, wake] = [gateIn(dir, { atOnce: 5 }), gateIn(dir, { atOnce: 5 })]
+  const first = await board.take({ kind: 'wake', name: 'A', session: 'sid-a' })
+  const waits: StartWait[] = []
+  let began = false
+  const second = wake.take({ kind: 'wake', name: 'A', session: 'sid-a', onWait: w => waits.push(w) }).then(r => {
+    began = true
+    return r
+  })
+  await until(() => waits.length > 0)
+  const other = await wake.take({ kind: 'wake', name: 'B', session: 'sid-b' })
+  expect([other.ok, began, waits]).toEqual([true, false, [{ kind: 'order', ahead: 1 }]])
+  if (first.ok) first.release()
+  expect((await second).ok).toBe(true)
+})
+
 test('memory under the guard’s warn level holds it; once memory is back it goes', async () => {
   const dir = folder()
   let room: Room = { freeMb: 800, warnMb: 2048 }
