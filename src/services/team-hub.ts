@@ -29,7 +29,6 @@ import {
   changeDirectoryState,
   changePins,
   changeThreads,
-  channelDeleted,
   type Draft,
   type DraftFile,
   dropDraftFile,
@@ -39,11 +38,14 @@ import {
   dropThreadReactions,
   ensureBoxKey,
   ensureKey,
+  type GoneChannel,
+  goneChannel,
   type InboxItem,
   type InFile,
   keepDraftFile,
   keepSealed,
   markAcked,
+  noteLeaveTaken,
   type OutboxItem,
   type OutFile,
   type ReactionOutboxItem,
@@ -698,7 +700,12 @@ export function createTeam({
       w.onmessage = e => {
         if (mine !== gen || typeof e.data !== 'string') return
         lastRx = clock.now()
-        void onFrame(mine, e.data)
+        const text = e.data
+        // One after another, in the order they came, as the hub takes ours: checking a signature gives way to
+        // the next frame, and a channel's delete must not overtake the posts before it (#1422).
+        frames = frames
+          .then(() => (mine === gen ? onFrame(mine, text) : undefined))
+          .catch(err => log(`team: ${err instanceof Error ? err.message : String(err)}`))
       }
       w.onerror = () => {}
       w.onclose = e => {
@@ -724,6 +731,8 @@ export function createTeam({
       scheduleRetry(why)
     }
   }
+
+  let frames: Promise<void> = Promise.resolve()
 
   async function onFrame(mine: number, text: string): Promise<void> {
     const f = parseFrame(text)
@@ -770,6 +779,8 @@ export function createTeam({
         }, PING_MS)
         setState('online')
         directoryTries.clear()
+        answered.clear()
+        waiting.clear()
         resend()
         files.welcome()
         return
@@ -819,6 +830,7 @@ export function createTeam({
             refuseChannelNotice(f.id, f.code, clock.now()))
         )
           changed()
+        if (f.id) await takeWaiting(f.id)
         return
       case 'ping':
         frame({ t: 'pong' })
@@ -923,9 +935,13 @@ export function createTeam({
             if (!ok) {
               audit('drop', cn.to, { why: 'bad_ack', id: f.id })
               setChannelNoticeState(f.id, 'delivered', f.at)
-            } else setChannelNoticeState(f.id, 'acked', f.at)
+            } else {
+              noteLeaveTaken(f.id, Date.parse(a.ts))
+              setChannelNoticeState(f.id, 'acked', f.at)
+            }
           } else setChannelNoticeState(f.id, f.state, f.at)
           changed()
+          await takeWaiting(f.id)
           return
         }
         // A directory of ours (#832): acked counts only with the peer's own signature over it.
@@ -987,6 +1003,12 @@ export function createTeam({
     const ref = msg.body.thread
     // A shared thread's entry (#394) only while this board keeps them, and only where it fits (11.4).
     const share = msg.body.work?.share === true
+    // Whatever comes for a channel something waits for (its notices too) waits behind that, so all of it is
+    // taken in order. Not acked: the hub has it too, and brings it again on the next connect.
+    const line = waiting.get(msg.body.channel ? threadKey(TEAM, msg.body.channel.id) : thread)
+    if (line) return void line.push(raw)
+    const fits = channelFits(thread, msg, me.peer)
+    if (fits === 'wait') return void waiting.set(thread, [raw])
     const workMisfit =
       !!msg.body.work &&
       (!workOn() || !ref || !work?.mayTake({ from: msg.from, topic: thread, ref, ...(share && { share }) }))
@@ -995,7 +1017,7 @@ export function createTeam({
       log('team: dropped a message (a shared thread this board does not keep, or one it does not fit)')
     } else if (msg.body.channel) {
       keepChannelNotice(msg, held)
-    } else if (!channelFits(thread, msg.body.thread, msg.from, me.peer)) {
+    } else if (!fits) {
       // Acked all the same: the hub need not bring it again.
       audit('drop', msg.from, { why: 'channel', id: msg.id })
       log('team: dropped a message (a channel this board is not in, or a thread it does not fit)')
@@ -1246,17 +1268,58 @@ export function createTeam({
    * before that member can answer: the hub hands each board its copies in order). A new channel is
    * not taken while the team's threads are at their cap: channels are never dropped to make room,
    * so a full scope cannot be used to forget one. An archived channel (#854) takes no new messages,
-   * and one this board deleted (#856) is not started again by a member who missed the notice.
+   * and one gone from this board (#856, #1422) is started again only as mayReturn says.
    */
-  function channelFits(key: string, ref: ThreadRef | undefined, from: string, self: string): boolean {
+  function channelFits(key: string, msg: Message, self: string): boolean | 'wait' {
+    const { from } = msg
     const all = readThreads()
     const have = Object.hasOwn(all, key) ? all[key] : undefined
-    const members = ref?.members
+    const members = msg.body.thread?.members
     if (!members) return !have?.members
     if (!members.includes(self) || !members.includes(from)) return false
     if (have) return !!have.members && !have.archived && (have.members.includes(from) || have.by === from)
-    if (channelDeleted(key)) return false
+    const gone = goneChannel(key)
+    const back = gone === null || mayReturn(gone, msg)
+    if (back !== true) return back
     return Object.values(all).filter(t => t.scope === TEAM).length < MAX_THREADS_PER_SCOPE
+  }
+
+  /**
+   * Whether a copy starts a channel gone from this board again: never one this board deleted (#856).
+   * One it left (#1422) comes back with a copy that a member wrote after their board took the leave
+   * notice, by their own clock: that board had removed this one, so it was added again. One written
+   * before that is late. The hub brings what a member sent after what they took, but on a connect the
+   * copies come before it says how far the notices got: until it has, a copy cannot be judged (`wait`).
+   * A member who was sent no notice (a board too old for it, a removed archive), or whose notice ran
+   * out: only who started the channel, by when it was sent. A thread they share again (#569) is meant to come.
+   */
+  function mayReturn(gone: GoneChannel, msg: Message): boolean | 'wait' {
+    if (typeof gone === 'number') return false
+    const starter = gone.by === msg.from
+    if (starter && msg.body.work?.share) return true
+    const sent = Date.parse(msg.ts)
+    const told = gone.told?.[msg.from]
+    if (typeof told === 'number') return sent > told
+    const notice = told && readChannelNotices().find(n => n.id === told)
+    if (notice && (notice.state === 'queued' || notice.state === 'delivered'))
+      return answered.has(notice.id) ? false : 'wait'
+    return starter && sent > gone.at
+  }
+
+  /** The channel notices whose state the hub has said on this connection. */
+  const answered = new Set<string>()
+  /**
+   * What waits for that (mayReturn), by channel, in the order it came: this connection's. It never waits for a
+   * member to come online, only for the hub's answer to the notice, which goes to it again on every connect.
+   */
+  const waiting = new Map<string, Envelope[]>()
+
+  /** The hub said how far the notice `id` got: what waits is taken again, or waits on for another one. */
+  async function takeWaiting(id: string): Promise<void> {
+    answered.add(id)
+    const lines = [...waiting.values()]
+    waiting.clear()
+    for (const line of lines) for (const env of line) await takeDeliver(env)
   }
 
   /** A message that came in, kept: the inbox, its thread, the audit and the hearers. */
@@ -1320,7 +1383,7 @@ export function createTeam({
     const parts = splitKey(key)
     if (!parts) return false
     const now = clock.now()
-    return changeThreads(threads => {
+    return changeThreads((threads, gone) => {
       const have = Object.hasOwn(threads, key) ? threads[key] : undefined
       if (have) {
         have.lastAt = now
@@ -1342,6 +1405,7 @@ export function createTeam({
         lastAt: now,
         ...(ref?.members && { members: ref.members }),
       }
+      delete gone[key]
       // A peer cannot grow the file without end: past the cap, its quietest thread nobody handles
       // goes (its messages stay in the inbox, under the thread's key). Never a channel (#355): its
       // record is what keeps its words with its members.
@@ -1794,13 +1858,13 @@ export function createTeam({
 
   /**
    * Removes a channel and all its local messages, reactions, drafts, agent switches and read mark
-   * (#854); `gone`: this board deleted it for everyone, and remembers that (#856).
+   * (#854), and remembers it as `was` says, so a late copy does not start it again (#856, #1422).
    */
-  function purgeChannel(key: string, gone = false): void {
+  function purgeChannel(key: string, was: GoneChannel): void {
     dropAttachmentGrants(key)
-    changeThreads((threads, deleted) => {
+    changeThreads((threads, gone) => {
       delete threads[key]
-      if (gone) deleted[key] = clock.now()
+      gone[key] = was
     })
     dropThreadInbox(key)
     dropThreadOutbox(key)
@@ -2259,7 +2323,7 @@ export function createTeam({
       const { targets, skipped } = noticeTargets(rec.members.filter(m => m !== self.pub && isPeerId(m)))
       const built = await buildChannelNotices(rec.id, 'delete', targets)
       if (!built.ok) return built
-      purgeChannel(key, true)
+      purgeChannel(key, clock.now())
       if (built.copies.length) {
         addChannelNotices(built.copies)
         if (authed) for (const c of built.copies) frame({ t: 'send', env: c.env })
@@ -2279,7 +2343,8 @@ export function createTeam({
       )
       const built = await buildChannelNotices(rec.id, 'leave', targets)
       if (!built.ok) return built
-      purgeChannel(key)
+      const told = Object.fromEntries(built.copies.map(c => [c.to, c.id]))
+      purgeChannel(key, { at: clock.now(), by: rec.by, ...(built.copies.length && { told }) })
       if (built.copies.length) {
         addChannelNotices(built.copies)
         if (authed) for (const c of built.copies) frame({ t: 'send', env: c.env })

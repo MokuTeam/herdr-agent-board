@@ -143,7 +143,7 @@ export interface BoardPayload {
   ownLanes?: DeviceLane[]
   swatches: Swatch[]
   columns: { id: ColumnId; title: string }[]
-  /** Without the scheduler's bookkeeping (claim, tried, waited). */
+  /** Without the scheduler's bookkeeping (claim, tried, waited, stuckFor, stuckTold). */
   schedules: ScheduleEntry[]
   /** The newest runs, newest first: the scheduler's log lines as parsed, not checked. */
   scheduleLog: unknown[]

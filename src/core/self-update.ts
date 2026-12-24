@@ -175,6 +175,9 @@ export const INSTALLER_INPUTS = [
   'src/core/install-plan.ts',
   'src/core/agy-hooks.ts',
   'src/adapters/agy-hooks.ts',
+  'src/core/codex-hooks.ts',
+  'src/adapters/codex-hooks.ts',
+  'src/adapters/codex-dedicated.ts',
   'src/adapters/hook-settings.ts',
   'src/core/mcp-register.ts',
   'src/adapters/mcp-register.ts',
@@ -269,6 +272,15 @@ export function firstLines(text: string, n = 6): string {
     .join('\n')
     .slice(0, 800)
 }
+
+const NOT_DONE =
+  /\bnot (?:changed|installed|recorded|registered|refreshed):|hook not trusted|version unknown or untested/
+/** The installer's lines on what it could not do while the rest went through: they go to the log (#711). */
+export const notDone = (detail: string): string[] =>
+  detail
+    .split(/\r?\n/)
+    .filter(l => NOT_DONE.test(l))
+    .map(l => l.trim())
 
 /** A short commit for messages. */
 export const shortSha = (sha: string | undefined): string => (sha ?? '').slice(0, 8)

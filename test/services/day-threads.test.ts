@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type BoardDb, openDb } from '../../src/adapters/db.ts'
 import { dayPredecessors } from '../../src/adapters/mokupilot-day.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { listEntries, removeEntry, updateEntry } from '../../src/adapters/schedule-store.ts'
 import { appendEntry, entriesOf, getThread, mineIds, watchesOf } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { dayName } from '../../src/core/mokupilot-day.ts'
@@ -326,6 +326,76 @@ describe('a held done', () => {
     post(one, head, { status: 'done', summary: 'did it myself' })
     goOn(two, [one])
     expect(() => setFields(by(two), live(head), { verify: false })).toThrow('does not turn verification off')
+  })
+
+  /** The verdict on ben's done, left to the day's first conversation (#1189). */
+  const leftToDay = (): ThreadHead => {
+    const head = checked(one, ben)
+    post(ben, head, { status: 'done', summary: 'all of them' })
+    deliver(one, ben)
+    post(dan, head, {
+      text: 'no access to the orders',
+      status: 'waiting',
+      waitingOn: 'work-c0: no access to the orders',
+      set: { verdict: 'unsure' },
+      notify: [one],
+    })
+    return head
+  }
+
+  test('a verdict left to the day, read and not settled: each next conversation gets it once, until one settles it', () => {
+    const head = leftToDay()
+    const asked = lines(one)
+    deliver(one)
+    goOn(two, [one])
+    expect(lines(two)).toEqual(asked)
+    expect(pending(two)[0]).toMatchObject({ verdictOf: head.id, idle: true })
+    expect(pending(two)[0]?.noWake).toBeUndefined()
+    goOn(two, [one])
+    expect(lines(two)).toEqual(asked)
+    deliver(two)
+    goOn(two, [one])
+    expect(lines(two)).toEqual([])
+    goOn(three, [one, two])
+    expect([lines(two), lines(three)]).toEqual([[], asked])
+    post(three, head, { status: 'doing', text: 'take the export' })
+    expect(lines(three)).toEqual([])
+    goOn(session('dddddddd-0000-4000-8000-0000000000a4', 'work-c3'), [one, two, three])
+    expect(listEntries().filter(e => e.verdictOf)).toEqual([])
+  })
+
+  test('a verdict left to the day (#1189), not delivered when it goes on: the new conversation gets it and settles it', () => {
+    const head = leftToDay()
+    const [asked = ''] = lines(one)
+    expect(asked).toStartWith('atlas-1 waits on work-c0: no access to the orders. Yours to settle: ')
+    // The earlier conversation sat at a dialog (#1389): that is not the next one's.
+    updateEntry(pending(one)[0]?.id ?? '', e => ({ ...e, stuck: true, stuckSince: 1, stuckFor: 1, stuckWhy: 'dialog' }))
+    goOn(two, [one])
+    expect([lines(one), lines(two)]).toEqual([[], [asked]])
+    expect(pending(two)[0]).not.toHaveProperty('stuck')
+    expect(pending(two)[0]?.noWake).toBeUndefined()
+    expect(post(two, head, { status: 'done', summary: 'checked them' }).head).toMatchObject({
+      status: 'done',
+      proposed: null,
+    })
+  })
+
+  test('two days gone on before a line went out: it goes along both times, and none is left behind', () => {
+    const head = leftToDay()
+    const asked = lines(one)
+    goOn(two, [one])
+    // Another line that waits for the day: what a thread it made has come to.
+    const other = give(two, ben)
+    post(ben, other, { status: 'waiting', waitingOn: 'the export' })
+    goOn(three, [one, two])
+    const four = session('dddddddd-0000-4000-8000-0000000000a4', 'work-c3')
+    goOn(four, [one, two, three])
+    expect([lines(one), lines(two), lines(three)]).toEqual([[], [], []])
+    expect(lines(four)).toHaveLength(2)
+    expect(lines(four)).toContain(asked[0] as string)
+    expect(lines(four).join('\n')).toContain('waiting: the export')
+    post(four, head, { status: 'done', summary: 'checked them' })
+    expect(lines(four)).toHaveLength(1)
   })
 
   test('a proposed close confirmed after the move: done, with the words it was proposed with', () => {

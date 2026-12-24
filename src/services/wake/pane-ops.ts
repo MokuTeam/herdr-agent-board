@@ -65,6 +65,7 @@ const GONE_WAIT_MS = 500
 const ERRORS = {
   busy: 'its pane runs another program',
   timeout: 'it did not start in time',
+  unread: 'it did not get ready in time: herdr could not show its screen',
   trust: 'it asks whether to trust the folder: answer in its terminal',
   blocked: 'it waits for an answer in its terminal',
   line: 'command not found: its shell did not run board resume',
@@ -150,23 +151,30 @@ export const paneBusy = (pane: string): boolean => locks.has(pane)
  * Enter here, and the large-session resume question its answer by `resumeLarge` (resume-large.ts),
  * the wait then lasting while the summary is made. The folder trust question, and any other, is
  * left to the user. `typed`: the session whose wake line was just run in a POSIX shell; 'line' once
- * that shell answers it with "command not found".
+ * that shell answers it with "command not found". A pane or a screen herdr could not show says nothing
+ * and is read again on the next look; 'unread' when the time is up and the last look had none.
  */
 export async function waitReady(
   io: WakeHerdr,
   pane: string,
   timeoutMs: number,
   t?: Timing & ResumeAnswer & { typed?: string },
-): Promise<'ready' | 'trust' | 'blocked' | 'timeout' | 'line'> {
+): Promise<'ready' | 'trust' | 'blocked' | 'timeout' | 'unread' | 'line'> {
   const { sleep, now, log } = clock(t)
   const resume = largeResume(io, pane, { resumeLarge: t?.resumeLarge, name: t?.name, now })
   let confirms = 0
   let lastConfirm: number | null = null
   let idleUnconfirmed = false
+  let unread = false
   const since = now()
   for (let deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
     idleUnconfirmed = false
-    const p = await io.pane(pane)
+    unread = false
+    const p = await io.pane(pane).catch(() => 'unread' as const)
+    if (p === 'unread') {
+      unread = true
+      continue
+    }
     if (!p) return 'timeout'
     if (p.agent !== 'claude') {
       if (!t?.typed || now() - since < NOT_FOUND_AFTER_MS) continue
@@ -174,13 +182,21 @@ export async function waitReady(
       continue
     }
     const held = await resume.hold(p.agent_status)
+    if (held === 'unread') {
+      unread = true
+      continue
+    }
     if (held !== null) {
       deadline = Math.max(deadline, held)
       continue
     }
     if (p.agent_status === 'idle' || p.agent_status === 'done') {
       if (resume.answers) {
-        const screen = await io.screen(pane)
+        const screen = await io.screen(pane).catch(() => null)
+        if (screen === null) {
+          unread = true
+          continue
+        }
         const answered = await resume.answer(screen)
         if (answered !== null) {
           deadline = Math.max(deadline, answered)
@@ -195,7 +211,11 @@ export async function waitReady(
       return 'ready'
     }
     if (p.agent_status !== 'blocked' || (lastConfirm !== null && now() - lastConfirm < CONFIRM_GAP_MS)) continue
-    const screen = await io.screen(pane)
+    const screen = await io.screen(pane).catch(() => null)
+    if (screen === null) {
+      unread = true
+      continue
+    }
     if (isTrustDialog(screen)) return 'trust'
     const answered = await resume.answer(screen)
     if (answered !== null) {
@@ -208,7 +228,8 @@ export async function waitReady(
     confirms++
     lastConfirm = now()
   }
-  return idleUnconfirmed ? 'ready' : 'timeout'
+  if (unread) log(`herdr could not show the screen of ${pane}`)
+  return idleUnconfirmed ? 'ready' : unread ? 'unread' : 'timeout'
 }
 
 export function wakeProfileFor(
@@ -347,7 +368,8 @@ export async function wakeInPane(
       // Whatever left the modes on, the next try finds them reset.
       if (resettable) await io.run(target.pane, RESET_KEYS_LINE)
     }
-    return state === 'ready' ? { ok: true } : { ok: false, why: state, error: ERRORS[state] }
+    if (state === 'ready') return { ok: true }
+    return { ok: false, why: state === 'unread' ? 'timeout' : state, error: ERRORS[state] }
   })
 }
 

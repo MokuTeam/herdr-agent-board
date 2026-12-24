@@ -286,6 +286,47 @@ exit 0
     }
   }, 60_000)
 
+  test('puts the plugin at its commit, not the repository the shell names in GIT_DIR (#1421)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ab-oneshot-gitdir-'))
+    try {
+      const home = join(dir, 'home')
+      mkdirSync(home, { recursive: true })
+      const { repoUrl, commit } = makeBarePluginRepo(dir)
+      const { binDir } = makeFakeBin(dir, 'Linux')
+      // Somebody's checkout that has the commit too, on its branch.
+      const other = join(dir, 'repo-work')
+      const script = nodeOneshotScript({
+        relay: { host: 'relay.example.com', sshPort: 22, socket: 'ben-pc-112233', hostKey: HOST_KEY },
+        dialKey: DIAL_KEY,
+        code: 'JoinCode_0123456789abcdef',
+        expiresAt: 1800000000000,
+        commit,
+        repoUrl,
+        id: 'ben-pc',
+      })
+      // The second run fetches in the plugin's folder instead of cloning it.
+      for (const run of ['first', 'second']) {
+        const r = spawnSync('sh', ['-s'], {
+          input: script,
+          env: {
+            HOME: home,
+            PATH: `${binDir}:/usr/local/bin:/usr/bin:/bin`,
+            TERM: 'xterm-256color',
+            GIT_DIR: join(other, '.git'),
+            GIT_WORK_TREE: other,
+          },
+          encoding: 'utf8',
+          timeout: 30_000,
+        })
+        expect([run, r.status, r.stderr.includes('fatal:')]).toEqual([run, 0, false])
+        expect(readFileSync(join(home, 'agent-board', '.git', 'HEAD'), 'utf8')).toBe(`${commit}\n`)
+        expect(readFileSync(join(other, '.git', 'HEAD'), 'utf8')).toBe('ref: refs/heads/main\n')
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   test('refuses corrupt config.json without overwriting it, and falls back gracefully on unpublished commit', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ab-oneshot-badcfg-'))
     try {

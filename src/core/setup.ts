@@ -89,6 +89,37 @@ export function skillAction(installed: string | null | undefined, source: string
   return installed.replace(/\r\n/g, '\n') === String(source ?? '').replace(/\r\n/g, '\n') ? 'same' : 'write'
 }
 
+/** One installed agent's board skills, as `board doctor` tells them (#711, adapters/skill-facts.ts). */
+export interface AgentSkills {
+  id: string
+  /** The agent as the line names it: "Antigravity CLI". */
+  agent: string
+  /** `old`: a copy of ours that is not this code's; `foreign`: someone else's of that name. */
+  skills: { name: string; state: 'current' | 'old' | 'missing' | 'foreign' }[]
+  /** The install that puts them right, run in the plugin's folder. */
+  install: string
+}
+
+/** A line per installed agent: which board skills it has, and whether they are this copy's (#711). */
+export function agentSkillChecks(agents: readonly AgentSkills[], t: Translator = english): SetupCheck[] {
+  return agents.map(({ id, agent, skills, install }) => {
+    const parts = (['current', 'old', 'missing', 'foreign'] as const).flatMap(state => {
+      const names = skills.filter(s => s.state === state).map(s => s.name)
+      return names.length ? [t(`setup.skills.${state}`, { names: names.join(', ') })] : []
+    })
+    const ours = skills.some(s => s.state === 'old' || s.state === 'missing')
+    const foreign = skills.some(s => s.state === 'foreign')
+    return {
+      id: `skills:${id}`,
+      level: ours || foreign ? 'warn' : 'ok',
+      title: t('setup.skills.title', { agent }),
+      detail: parts.join('; ') || t('setup.skills.none'),
+      fix: ours ? t('setup.skills.fix') : foreign ? t('setup.skill.foreignFix') : '',
+      code: ours ? install : '',
+    }
+  })
+}
+
 // ------------------------------------------------------------------ herdr's config.toml
 
 /** The value of `key` in a [section] of a TOML text, as written (strings unquoted), or undefined. */
