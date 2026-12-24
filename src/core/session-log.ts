@@ -123,6 +123,22 @@ export const leave = (left: Record<string, number>, kind: string, n = 1): void =
 export const eventId = (origin: Origin, n = 0): string =>
   `${origin.provider}:${origin.session}:${origin.ref}${n ? `#${n}` : ''}`
 
+/** The images of an event that could not be carried, each a note in its place (Part.lost). */
+export const lostImages = (e: SessionEvent): LostImage[] =>
+  e.kind === 'user' || e.kind === 'tool_result'
+    ? e.parts.flatMap(p => (p.type === 'text' && p.lost ? [p.lost] : []))
+    : []
+
+/**
+ * `held` with what `again`, the same record read once more, has in place of each note of a lost image
+ * (#1491): the image, or a note with today's reason. What `held` carries already stays as it is.
+ */
+export function withImagesOf(held: SessionEvent, again: SessionEvent): SessionEvent {
+  if (!('parts' in held) || !('parts' in again) || held.parts.length !== again.parts.length) return held
+  const parts = held.parts.map((p, i) => (p.type === 'text' && p.lost ? (again.parts[i] ?? p) : p))
+  return { ...held, parts }
+}
+
 /** The name of a blob: the sha256 of its bytes, in hex. */
 export const blobName = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 

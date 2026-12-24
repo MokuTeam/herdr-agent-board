@@ -429,6 +429,30 @@ test('a start with trust is sent to the node’s door with trust: true; one with
   await settled(pair.master.url)
 }, 60_000)
 
+test("the workspace picked on a node goes there with a person's start; an agent's goes by the workspace's name (#1471)", async () => {
+  const pair = await placing({ count: 1, nodes: { order: ['server-1', 'local'] } })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  // A folder only the node could have, so each is a start in the node's own folder.
+  const cwd = join(node.box.dir, 'only there')
+  const there = { category: 'other', pin: { device: 'server-1' } }
+  const sent = async (name: string, more: Record<string, unknown>): Promise<Record<string, unknown> | undefined> => {
+    const before = launchBodies(node).length
+    await startAt(pair.master.url, cwd, name, { ...there, ...more })
+    await until(() => launchBodies(node).length > before, 20_000)
+    return launchBodies(node).at(-1)
+  }
+  const label = { workspace: { create: 'atlas' } }
+  const person = await sent('atlas 1', label)
+  assert.deepEqual([person?.workspace, person?.newWorkspace, person?.workspaceId], ['atlas', true, undefined])
+  const picked = await sent('atlas 2', {})
+  assert.deepEqual([picked?.workspace, picked?.newWorkspace, picked?.workspaceId], ['atlas', undefined, 'wA'])
+  const agent = await sent('atlas 3', { ...label, byHand: false })
+  assert.deepEqual([agent?.workspace, agent?.newWorkspace, agent?.workspaceId], ['atlas', undefined, undefined])
+  // This computer's own workspace id says nothing on the node.
+  const joined = await sent('atlas 4', { byHand: false })
+  assert.deepEqual([joined?.workspace, joined?.newWorkspace, joined?.workspaceId], ['atlas', undefined, undefined])
+}, 60_000)
+
 test('a node that answers full sends the start to the next device; its card says who turned it away', async () => {
   const pair = await placing({ nodes: { order: ['server-1', 'server-2', 'local'], whenFull: 'wait' } })
   const [one, two] = pair.nodes as [Pair['nodes'][0], Pair['nodes'][0]]

@@ -144,6 +144,7 @@ import {
   type NodeReveal,
   ownerCliOf,
   RELAY_ERRORS,
+  type RelayTerm,
   type RelayWho,
   relayDevicesPath,
   relayError,
@@ -657,6 +658,7 @@ export async function startServer({
     onChange: () => board.publish(),
     placer: () => (nodePlacer && nodesConfig(cfg.nodes) ? nodePlacer : null),
     frozen: () => handoverFrozen,
+    restarts: () => selfUpdate.restarts(),
   })
   // The board's update of itself from git (#617, services/self-update.ts): checked by the schedule
   // below while config.json's `autoUpdate` is on, or asked (Settings, `board update`). A restart
@@ -2257,7 +2259,10 @@ export async function startServer({
    * and the guards see a remote caller. This board's own relay route, when it is a node too, is
    * left out: what a node asks of it is answered here.
    */
-  async function replayRelayed(incoming: Request, from?: { device: string; who: RelayWho }): Promise<Response> {
+  async function replayRelayed(
+    incoming: Request,
+    from?: { device: string; who: RelayWho; term?: RelayTerm },
+  ): Promise<Response> {
     let req = incoming
     let url = new URL(req.url)
     const raw = url.pathname
@@ -2267,7 +2272,13 @@ export async function startServer({
       return json(503, { error: 'handover-frozen', message: 'master handover in progress; writes are frozen' })
     // The path these routes will read, held to the relay's list once more. A session of this board's
     // own, as a node's page names it beside its own (#904), came here by its bare key (masterPath).
-    if (from && !relayRuns(req.method, raw)) return json(404, relayError(RELAY_ERRORS.path))
+    if (from && !relayRuns(req.method, raw, from.term)) return json(404, relayError(RELAY_ERRORS.path))
+    // What the relay matched as a terminal's stream, for the owner on a node's page (#830): the node held
+    // its page to the node's own file token and kept it; the routes here, the node proxy too, read this board's.
+    if (from?.term === 'stream' && from.who.kind === 'owner') {
+      url.searchParams.set('t', FILE_TOKEN)
+      req = new Request(url, req)
+    }
     // Settings → The whole board on a node's page (#887): this board's own settings, Owner services
     // and the passkey's window, the owner's on that device only, the declared paths only.
     if (from && raw.startsWith(`${MASTER_SCOPE_PREFIX}/`)) {
@@ -3544,10 +3555,12 @@ export async function startServer({
       const n = nodesConfig(cfg.nodes)?.devices[device]
       if (!n?.link) return null
       const link = nodeLinks?.link(device)
+      const at = link?.state()
       const st = link?.view().status ?? null
       return {
         configured: true,
-        online: link?.state().state === 'online',
+        online: at?.state === 'online',
+        connecting: at?.state !== 'refused' && (at?.state === 'connecting' || !at?.heardAt || !st),
         status: st,
         profiles: n.profiles,
         paused: n.paused,

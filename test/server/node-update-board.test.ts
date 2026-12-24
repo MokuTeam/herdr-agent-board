@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { ROOT } from '../../src/adapters/paths.ts'
 import { besidePlugin, readPending, writeTree } from '../../src/adapters/plugin-update.ts'
+import { SPAWN_NOT_STARTED, spawnCallArgv } from '../../src/core/launch/spawn-node.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { readTar } from '../../src/core/tar.ts'
 import { serveBoard } from '../support/board-server.ts'
@@ -347,6 +348,24 @@ describe('a node updates to its master’s commit', () => {
       503,
       { ok: false, error: 'laptop is being updated, and a call would be cut off: try again in a minute' },
     ])
+    // and so is a session start: from the page, by an agent here, and one the node's session asks for (#1479)
+    const why = 'The board is being updated, and a start would be cut off: try again in a minute'
+    const start = {
+      name: 'Late',
+      cwd: pair.master.box.dir,
+      category: 'other',
+      workspace: { create: 'Late' },
+      message: '',
+    }
+    for (const body of [start, { ...start, byHand: false }])
+      expect(await postJson(`${pair.master.url}/api/launch`, page, body)).toMatchObject({ ok: false, error: why })
+    const facts = { checkout: null, identity: null, localPath: null }
+    const call = { name: 'Late', cwd: node.box.dir, message: '', timeoutSec: 5, workspace: 'Late', facts }
+    const spawn = { cmd: 'spawn', argv: spawnCallArgv(call), session: there, lane: null, files: [] }
+    const answer = await postJson(`${node.url}/api/node/call`, page, spawn)
+    expect(answer).toMatchObject({ state: 'answered', code: SPAWN_NOT_STARTED, err: [why] })
+    const board = (await (await fetch(`${pair.master.url}/api/board`)).json()) as { launches: unknown[] }
+    expect(board.launches).toEqual([])
     const logs = pair.master.proc.messages.flatMap(m => (m as { log?: string }).log ?? [])
     expect(logs).toContain('self-update: skipped (call) (asked by the command line, this computer)')
     expect(

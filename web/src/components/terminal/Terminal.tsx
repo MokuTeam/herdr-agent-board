@@ -6,6 +6,7 @@
 // motion, stream, rows and keys are hooks/useTerminal.ts's.
 import { type MouseEvent, type PointerEvent, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { parseNodeKey } from '../../../../src/core/node-key.ts'
 import type { Item } from '../../../../src/core/types.ts'
 import { useCardWindow } from '../../hooks/useCardWindow.ts'
 import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
@@ -157,6 +158,8 @@ export function TerminalView({
   const t = useT()
   const shell = view.target === 'shell'
   const live = view.status === 'live'
+  // Another computer's shells are not in this board's list (#830): the one on show is there.
+  const canClose = hasShell || (live && !!view.key && parseNodeKey(view.key) !== null)
   const canInput = canMutate && live && !!item && !(view.target === 'agent' && item.sleeping)
   const panel = statePanel(view, item, t)
   const foot = footStatus({ ...view, canMutate, coarse }, item, t)
@@ -309,7 +312,7 @@ export function TerminalView({
           <button
             type="button"
             className={classNames('button term-close', view.armed && 'armed')}
-            hidden={!shell || !hasShell}
+            hidden={!shell || !canClose}
             disabled={!canMutate}
             title={t('term.closeHint')}
             onClick={() => on.closeShell?.()}

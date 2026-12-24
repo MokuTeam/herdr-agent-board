@@ -4,7 +4,7 @@ import { seasonEngine } from '../../web/src/components/season-engine.ts'
 import { seasonHud } from '../../web/src/components/season-hud.ts'
 import { particleScale, softwareRenderer } from '../../web/src/components/season-tier.ts'
 import { SeasonClock } from '../../web/src/models/season-clock.ts'
-import { PHONE_QUERY } from '../../web/src/models/snow.ts'
+import { PHONE_QUERY } from '../../web/src/models/winter-choice.ts'
 
 test('full GPU particles follow the display, light and software bound viewport commits (#1331)', () => {
   for (const hz of [60, 120, 144]) {

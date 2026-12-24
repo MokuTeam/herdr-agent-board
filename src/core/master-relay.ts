@@ -6,8 +6,8 @@
 // The table names the master-owned paths, one group at a time (T1: threads; T4a, #780: time,
 // calendar, journal, presence, their settings and the categories; T4b, #786: Team, Devices and its
 // setup forms, starts, moves to a device, and bulk requests that name another machine's session). A node also passes up
-// a request that names another machine's session (`/api/session/@<device>:<key>/...`), which the
-// master hands to its own node proxy.
+// a request that names another machine's session (`/api/session/@<device>:<key>/...`) or its terminal
+// (`/api/term/@<device>:<key>/...`, #830), which the master hands to its own node proxy.
 //
 // Only the master dials (the door), so a request rides a stream the master holds open on the node's
 // door, as the MokuPilot bridge does (#700):
@@ -15,7 +15,8 @@
 //                   `event: close` { id }   the caller went away
 //   master -> node  POST /api/node/master-relay/res/<id>     { status, headers, body?, more? }
 //                   POST /api/node/master-relay/stream/<id>  { data?, done?, error? }   when `more`
-//                   GET  /api/node/master-relay/req/<id>/body                         a large body
+//                   GET  /api/node/master-relay/req/<id>/body                         a large body, or a
+//                   terminal's (#830): 404 once its caller gave up, so it is not typed late
 // Bodies and chunks are base64, so any bytes cross. Each side reads the other's messages field by
 // field.
 //
@@ -28,6 +29,7 @@
 // - a session: the caller named one of the node's own sessions (`X-Board-Session`), as the uplink's
 //   `board` calls do (#508). It reads (threads, any machine's session) but never writes: an HTTP
 //   write is recorded as the owner's, and a session writes with `board thread` and `board send`.
+//   Another machine's terminal is not for it at all, its screen too (#830).
 // - the owner: the node's own page or a sessionless terminal, held to what the owner may do from
 //   away (server/streams.ts remoteRefusal): nothing on the master's screen, and of the panels kept
 //   for the master's own computer (localOnly) only the settings of the features it runs for the
@@ -343,8 +345,17 @@ export const RELAY_OWNER_SETTINGS: ReadonlySet<string> = new Set([
 export const relayOwnerSetting = (method: string, rawPath: string, who: RelayWho | undefined): boolean =>
   who?.kind === 'owner' && RELAY_OWNER_SETTINGS.has(rawPath) && relayTablePath(method, rawPath)
 
-/** What a request is to the relay: a path of the table, or another machine's session. */
-export type RelayMatch = { kind: 'table'; entry: RelayEntry } | { kind: 'keyed'; device: string }
+/** What a request is to a terminal (#830): its screen as a stream, or one that opens, closes or types. */
+export type RelayTerm = 'stream' | 'write'
+
+/** What a request is to the relay: a path of the table, or another machine's session; `term`: its terminal. */
+export type RelayMatch = { kind: 'table'; entry: RelayEntry } | { kind: 'keyed'; device: string; term?: RelayTerm }
+
+/** What goes up of a terminal's requests, as a node's door takes them (core/node-door.ts): never `focus`. */
+function termRest(method: string, rest: string): RelayTerm | null {
+  if (method === 'GET') return /^\/(?:agent|shell)\/stream$/.test(rest) ? 'stream' : null
+  return method === 'POST' && /^\/(?:agent|shell)\/(?:open|close|input)$/.test(rest) ? 'write' : null
+}
 
 /**
  * The relay's reading of a request (its path as it came, no query), or null when it is not the
@@ -356,8 +367,10 @@ export function relayMatch(method: string, rawPath: string, skip: (device: strin
   const entry = RELAY_TABLE.find(e => e.method === method && e.path.test(rawPath))
   if (entry) return { kind: 'table', entry }
   const keyed = keyedPath(rawPath)
-  if (keyed?.area !== 'session' || skip(keyed.device)) return null
-  return { kind: 'keyed', device: keyed.device }
+  if (!keyed || skip(keyed.device)) return null
+  if (keyed.area === 'session') return { kind: 'keyed', device: keyed.device }
+  const term = keyed.area === 'term' ? termRest(method, keyed.rest) : null
+  return term && { kind: 'keyed', device: keyed.device, term }
 }
 
 /** The request headers that go up: what the master's routes read. Never a cookie, Origin or Authorization. */
@@ -369,6 +382,8 @@ export const RELAY_REQUEST_HEADERS: readonly string[] = [
   'x-filename',
   // The MokuTab bridge's client line for the store's log (#860); never its token.
   'x-ns-store-client',
+  // The order of a terminal's keys sent ahead of each other's answers (#830), said back in the answer.
+  'x-term-order',
 ]
 
 /** The answer headers that come back. */
@@ -379,6 +394,7 @@ export const RELAY_ANSWER_HEADERS: readonly string[] = [
   'cache-control',
   'x-content-type-options',
   'retry-after',
+  'x-term-order',
 ]
 
 /** The header a caller names the session it is with. */
@@ -405,6 +421,7 @@ export const RELAY_ERRORS = {
   owner: 'master-relay-owner',
   session: 'master-relay-session',
   sessionWrite: 'master-relay-session-write',
+  sessionTerm: 'master-relay-session-terminal',
   remote: 'master-relay-remote',
   path: 'master-relay-path',
   loop: 'master-relay-loop',
@@ -424,6 +441,7 @@ export const RELAY_MESSAGES: Readonly<Record<string, string>> = {
     "The master's owner turned off requests from this computer (nodes.devices.<id>.owner: false in the master's config.json).",
   [RELAY_ERRORS.session]: 'The session named in X-Board-Session is not a session of this computer.',
   [RELAY_ERRORS.sessionWrite]: 'A session reads through the relay but does not write: use board thread in the session.',
+  [RELAY_ERRORS.sessionTerm]: "Another machine's terminal opens from the board's page only, not for a session.",
   [RELAY_ERRORS.remote]: "This is served by the master board: open it on this computer's own page or on the master.",
   [RELAY_ERRORS.path]: 'The master does not take this path from a node.',
   [RELAY_ERRORS.loop]: "A node's own session is not asked through its master.",
@@ -623,12 +641,19 @@ export function masterPath(path: string, selfId: string): string {
   return `${nodePath(keyed)}${path.slice(raw.length)}`
 }
 
-/** A session of the master's own by its bare key, as masterPath leaves it. */
-const OWN_SESSION = /^\/api\/session\/[^/]+(?:\/.*)?$/
+/** A session or its terminal, the master's own by the bare key masterPath leaves too. */
+const ONE_SESSION = /^\/api\/(session|term)\/[^/]+(\/.*)?$/
 
-/** Whether the master runs a relayed request at this path (no query), masterPath's: the last look before its routes. */
-export const relayRuns = (method: string, rawPath: string): boolean =>
-  plainPath(rawPath) && (OWN_SESSION.test(rawPath) || relayMatch(method, rawPath, () => false) !== null)
+/**
+ * Whether the master runs a relayed request at this path (no query), masterPath's: the last look before
+ * its routes. `term`: what the relay matched it as; a terminal's path is for that alone.
+ */
+export function relayRuns(method: string, rawPath: string, term?: RelayTerm): boolean {
+  if (!plainPath(rawPath)) return false
+  const one = ONE_SESSION.exec(rawPath)
+  if (term || one?.[1] === 'term') return one?.[1] === 'term' && termRest(method, one[2] ?? '') === term
+  return one !== null || relayMatch(method, rawPath, () => false) !== null
+}
 
 // ---------------------------------------------------------------- T4b (#786)
 

@@ -12,7 +12,7 @@ export interface WebBundle {
   js(): string
   /** Which build of the entry that is: the page names it (app.js?v=<build>, core/pwa.ts), and so do its parts. */
   build(): string
-  /** What the page loads later in the board's language, by address (part-settings.js?v=…). */
+  /** What every page loads later in the board's language, by address (part-settings.js?v=…); a season's part is none of it. */
   later(): string[]
   /** The source map of that bundle: devtools load it, the page does not. */
   map(): string

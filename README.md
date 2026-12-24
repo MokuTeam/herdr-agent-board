@@ -1455,7 +1455,8 @@ agy keeps the images its tools read or made in files of its own and only their p
 conversation. A move reads them from there: plain files in agy's `brain` folder only, PNG, JPEG, GIF or
 WebP by their own bytes, up to 3.75 MB each and 12 MB together, the newest first. An image that cannot be
 carried (its file is gone or has another size than agy recorded, say) does not stop the move: the
-outcome names it, its step and why, and a note stands in its place in the conversation.
+outcome names it, its step and why, and a note stands in its place in the conversation. When the move
+is undone, the next one reads it again.
 
 The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
 comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
@@ -1927,6 +1928,16 @@ It runs commands on this computer, so:
   herdr call for a request older than 4 s. The first call that fails stops the rest of it.
 - `"terminal": false` in config.json turns it off: no button, and every terminal route answers
   404 (for a board opened from a phone through a tunnel, say).
+
+A session on another computer has the same two terminals: on the master's page for its nodes'
+sessions, and on a node's own page for the other nodes' and the master's (through the master, see
+"A node's board asks its master"). `"terminal": false` on any computer on the way turns them off.
+When the way there is down, slow or runs through an older master, the window says so and offers
+"Connect again"; a screen that got nothing for 45 seconds, not even the stream's ping, connects
+again by itself. A closed window stops the reading on the far computer. "Open in herdr" stays with
+the computer the shell is on. A program on a node that names no session counts as that node's page,
+as for everything the relay takes, so it can open a shell on the master and the other nodes too:
+`nodes.devices.<id>.owner: false` on the master turns it off for that node.
 
 `GET /api/term/<key>/<agent|shell>/stream?t=<fsToken>` (the screen, then line diffs),
 `POST /api/term/<key>/shell/open`, `/shell/close`, `/shell/focus`, and
@@ -5290,8 +5301,8 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   wait. A session's move to or from a device holds it the same way. When calls or moves one after
   another have held it for 3 hours, the panel and `board doctor` warn and the owner gets one herdr
   notification. A call whose agent runs on a node does not hold it: the node keeps the agent and what
-  it says while the board restarts. A call or a move that would begin in the seconds before the
-  restart is refused with "try again in a minute". When
+  it says while the board restarts. A session start, a call or a move that would begin in the seconds
+  before the restart is refused with "try again in a minute". When
   `package.json` or `bun.lock` changed, `bun install` runs before the merge, while the old code still
   runs; after it the board and wake restart as on any code change, and the new board runs the install
   again when hooks, skills or launchers changed (a dated copy of each `settings.json` first, in
@@ -5308,18 +5319,22 @@ memory with Bun; springs in `web/src/models/spring.ts`, the sheet's place in
 `web/src/components/panel/` with its geometry in `web/src/models/panel-layout.ts`), styles in
 `web/styles/`.
 
-app.js holds what every page needs at once: the board, its cards, a card's chat, the threads. What is
-opened rarely is a part of its own (`src/server/page-parts.ts`, `web/src/parts.ts`): Settings and its
-pages (`web/src/parts/settings.ts`), the other side panels (`web/src/parts/panels.ts`). The page
-fetches the parts once the board is drawn and it has nothing else to do, or when one of their panels
-is opened before that; a phone's service worker keeps them for when there is no connection. app.js
-carries the texts its own code asks for, in the board's language, and those the board names to it by
-key (`SENT` in page-parts.ts); the rest of them (`texts-rest-<lang>.json`) come with the first part,
-another language when it is picked. A part runs only with the app.js it was built with: every address
-names its build (`?v=`), a page of another build gets a 404 and says that it has to be reloaded. What
-did not come for want of a connection is asked for again at the next opening. A new panel goes into one
-of the two files under `web/src/parts/`; `test/server/page-parts.test.ts` holds the size of the first
-load.
+app.js holds what every page needs at once: the board, its cards, a card's chat, the threads. What
+is opened rarely is a part of its own (`src/server/page-parts.ts`, `web/src/parts.ts`): Settings and
+its pages (`web/src/parts/settings.ts`), the other side panels (`web/src/parts/panels.ts`). The page
+fetches these two once the board is drawn and it has nothing else to do, or when one of their panels
+is opened before that; a phone's service worker keeps them for when there is no connection. The
+scenes of the seasons are parts too, the winter (`web/src/parts/winter.ts`) and the others with the
+sky (`web/src/parts/seasons.ts`), and only a page with one of them on asks for it, once the board is
+drawn: app.js decides which one that is (`web/src/components/SeasonLayer.tsx`). A file two parts
+share has a name of its own. app.js carries the texts its own code asks for, in the board's
+language, and those the board names to it by key (`SENT` in page-parts.ts); the rest of them
+(`texts-rest-<lang>.json`) come with the first part, another language when it is picked. A part runs
+only with the app.js it was built with: every address names its build (`?v=`), a page of another
+build gets a 404 and says that it has to be reloaded. What did not come for want of a connection is
+asked for again at the next opening; a scene says nothing, and is asked for again when the
+connection is back or half a minute later. A new panel goes into `settings.ts` or `panels.ts` under
+`web/src/parts/`; `test/server/page-parts.test.ts` holds the size of the first load.
 
 The web API (`GET /api/board` and SSE `/api/events`) includes `stale` and
 `lastSuccessfulRefreshAt` (Unix milliseconds, or `null` before the first successful refresh).
@@ -5883,7 +5898,9 @@ What goes up is a declared list, one feature group at a time:
 - Moves, bulk requests and schedule cancellations (#786, #997): `POST /api/move` with a device other than `local` (or a profile move naming another machine's session), `POST /api/sleep` or `POST /api/archive` that name another machine's session, and `POST /api/schedule` (`cancel` or `cancel-all`) naming another machine's entry id or session. The node names its own sessions in bulk requests by `@<its id>:<key>` (and `local` by its id), so the master's node proxy hands them back; anything else stays with the node's own route.
 
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
-and the master hands it to its own node proxy. Everything else stays on the node as before. The
+and the master hands it to its own node proxy. So does one for its terminal
+(`/api/term/@<device>:<key>/...`, #830): the screen's stream, and opening, closing and typing, for a
+session of another node or of the master's own. Everything else stays on the node as before. The
 master checks the list again itself and never takes another path from a node.
 
 Three more paths are the master's answers for a node only, never routes of its own:
@@ -5934,7 +5951,8 @@ everything talks to everything. Who the request is only narrows that:
   reads (threads, and any machine's session) but does not write through the relay
   (`master-relay-session-write`): an HTTP write is recorded as the owner's, and a session writes
   with `board thread` and `board send`, which already go to the master as that session. A name
-  that is no session of the node is refused there (`master-relay-session`).
+  that is no session of the node is refused there (`master-relay-session`). Another machine's
+  terminal is not for a session at all, its screen included (`master-relay-session-terminal`).
 - **Never a Team peer**, and never a caller through the node's own remote listeners (its Tailscale
   or tunnel): 403 `master-relay-remote`.
 
@@ -5961,8 +5979,12 @@ session is and says whether it moved.
 A write carries an idempotency key: the caller's `Idempotency-Key` header, or one the node makes.
 The master remembers the answers per device by key (the last 500, small ones only), so a write
 retried with the same key runs once and gets the first answer again. Send your own key to retry
-safely after `master-relay-unknown`. A failure that may pass (5xx, 429) is not remembered, and the
-same key on another request is 422 `master-relay-idempotency-mismatch`.
+safely after `master-relay-unknown`. A failure that may pass (5xx, 429) is not remembered, nor are a
+terminal's requests, and the same key on another request is 422 `master-relay-idempotency-mismatch`.
+
+What types into a terminal, opens or closes it waits on the node until the master asks for it. A
+page that gave up while the link to the master stood still has taken it back, so its keys do not go
+up late.
 
 The master relay assumes one master per node: a node paired with two online masters serves the
 one whose stream came last.

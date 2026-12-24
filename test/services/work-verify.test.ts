@@ -21,7 +21,7 @@ import {
   type LaunchContext,
   spawnAgentLauncher,
 } from '../../src/services/launch/launcher.ts'
-import type { LaunchState, StartOptions } from '../../src/services/launch/launches.ts'
+import type { LaunchState, StartOptions, StartResult } from '../../src/services/launch/launches.ts'
 import { scheduleFollows } from '../../src/services/session-switch.ts'
 import { outgoing } from '../../src/services/work-share.ts'
 import { answerAsk, keepOpen } from '../../src/services/work-threads.ts'
@@ -82,7 +82,7 @@ function setUp(threads: unknown = VERIFY) {
   const started: { body: Record<string, unknown>; options: StartOptions }[] = []
   const archived: string[] = []
   const launches = new Map<string, LaunchState>()
-  let startResult: { ok: true; id: string } | { ok: false; field: string; error: string } | null = null
+  let startResult: StartResult | null = null
   let busy = false
   let shown = 1
   const host: VerifyHost = {
@@ -539,6 +539,24 @@ test('a launch refused or failed sends the thread to the owner with the reason',
   s.launches.set(id, { state: 'failed', error: 'claude did not come up', sessionId: null })
   await v.sweep(async () => s.items)
   expect(s.head('atlas-2')).toMatchObject({ status: 'owner', waitingOn: 'no verifier: claude did not come up' })
+})
+
+test('a verifier refused as the board restarts on its own update: not the owner’s, the next board starts one (#1479)', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await s.run(ben, ['done', 'atlas-1', 'all rows mapped'])
+  s.setStart({ ok: false, field: '', error: 'try again in a minute', again: true })
+  await s.verifier().sweep(async () => s.items)
+  expect(s.head('atlas-1')).toMatchObject({ status: 'doing', proposed: { verify: true }, verify: { run: null } })
+  assert.deepEqual(limits(), [])
+  s.setStart(null)
+  await s.verifier().sweep(async () => s.items)
+  const run = s.head('atlas-1').verify?.run
+  assert.equal(run?.key, s.started[1]?.options.sessionId)
+  assert.deepEqual(
+    limits().map(e => e.key),
+    [run?.key],
+  )
 })
 
 test('a board that restarts keeps what it was doing: a running verifier keeps its limit, a held done gets its verifier', async () => {

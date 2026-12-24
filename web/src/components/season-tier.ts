@@ -1,4 +1,4 @@
-import { LIGHT_MAX_FLAKES, targetFlakeCount, viewScale } from '../models/snow.ts'
+import { LIGHT_MAX_FLAKES, targetFlakeCount, viewScale } from '../models/season-pace.ts'
 
 export function softwareRenderer(renderer: string) {
   return /swiftshader|llvmpipe|softpipe|software|basic render|swrast|lavapipe|no webgl/i.test(renderer)

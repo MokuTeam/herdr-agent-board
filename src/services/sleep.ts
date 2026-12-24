@@ -11,6 +11,7 @@ import { isCodexItem } from '../core/codex.ts'
 import { isPiItem } from '../core/pi.ts'
 import type { SessionRef } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
+import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
 import { readyForExplicitSleep, readyToSleep, sleepSession, wakeSleepsAgy, wakeSleepsPi } from './actions.ts'
 import type { Deps } from './deps.ts'
 
@@ -71,8 +72,9 @@ export function sessionsFor(items: readonly Item[], target: string): Item[] {
 /**
  * Put the sessions `targets` name to sleep (`items`: the board's sessions), AT_ONCE at a time, a
  * session named twice once. `by` and `from` go into the entries `whenFree` makes, and `moveTo` (a
- * profile id, `board move --when-free`, #250): moved there once asleep. One outcome per target, in
- * their order; a target asked twice answers once.
+ * profile id, `board move --when-free`, #250): moved there once asleep. `explicit`: somebody asked for
+ * these very sessions, `self`: the session itself did (#1397). One outcome per target, in their order;
+ * a target asked twice answers once.
  */
 export async function sleepMany(
   deps: Deps,
@@ -84,7 +86,15 @@ export async function sleepMany(
     from,
     moveTo,
     explicit = false,
-  }: { whenFree?: boolean; by?: string; from?: SessionRef; moveTo?: string; explicit?: boolean } = {},
+    self = false,
+  }: {
+    whenFree?: boolean
+    by?: string
+    from?: SessionRef
+    moveTo?: string
+    explicit?: boolean
+    self?: boolean
+  } = {},
 ): Promise<SleepOutcome[]> {
   const asked = [...new Set(targets.map(s => s.trim()).filter(Boolean))].map(target => ({
     target,
@@ -95,11 +105,20 @@ export async function sleepMany(
   const done = new Map<string, Outcome>()
   const queue = [...unique.values()]
   const worker = async (): Promise<void> => {
-    for (let item = queue.shift(); item; item = queue.shift())
-      done.set(
-        item.key,
-        await sleepOne(deps, item, { whenFree, by, explicit, ...(from && { from }), ...(moveTo && { moveTo }) }),
-      )
+    for (let item = queue.shift(); item; item = queue.shift()) {
+      const own = self || from?.key === item.key
+      const outcome = await sleepOne(deps, item, {
+        whenFree,
+        by,
+        explicit,
+        ...(from && { from }),
+        ...(moveTo && { moveTo }),
+        ...(own && { self: true }),
+      })
+      if (explicit && !own && (outcome.result === 'asleep' || outcome.result === 'already'))
+        markPutToSleep(deps.cfg, item.key)
+      done.set(item.key, outcome)
+    }
   }
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, queue.length) }, worker))
   return asked.map(({ target, fits }): SleepOutcome => {
@@ -120,7 +139,7 @@ export async function sleepMany(
 async function sleepOne(
   deps: Deps,
   item: Item,
-  opts: { whenFree: boolean; by: string; from?: SessionRef; moveTo?: string; explicit?: boolean },
+  opts: { whenFree: boolean; by: string; from?: SessionRef; moveTo?: string; explicit?: boolean; self?: true },
 ): Promise<Outcome> {
   if (item.sleeping) return { result: 'already' }
   // pi and agy too, where the board's own wake puts sessions to sleep (#178, #631); the separate plugin does not.
@@ -152,7 +171,7 @@ async function sleepOne(
 function later(
   item: Item,
   why: SleepWhy,
-  opts: { by: string; from?: SessionRef; moveTo?: string; explicit?: boolean },
+  opts: { by: string; from?: SessionRef; moveTo?: string; explicit?: boolean; self?: true },
   detail?: string,
 ): Outcome {
   try {
@@ -164,6 +183,7 @@ function later(
       by: opts.by,
       ...(opts.from && { from: opts.from }),
       ...(opts.moveTo && { moveTo: opts.moveTo }),
+      ...(opts.self && { self: true }),
     })
     return { result: 'scheduled', why, id: entry.id, again, ...(detail && { detail }) }
   } catch (err) {

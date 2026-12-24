@@ -35,6 +35,7 @@ import { processStamp } from '../adapters/port-owner.ts'
 import { addEntry, listEntries, listWatches, updateEntry, updateWatch } from '../adapters/schedule-store.ts'
 import {
   appendSessionLog,
+  mendSessionLog,
   putSessionBlobs,
   readSessionBlob,
   readSessionHead,
@@ -88,6 +89,7 @@ import {
   type EventOf,
   type ImportResult,
   type LogHead,
+  lostImages,
   markKey,
   modelView,
   RewoundError,
@@ -284,13 +286,11 @@ const leftText = (left: Readonly<Record<string, number>>): string =>
 const LOST_SHOWN = 10
 /**
  * The images of the source session that the target shows a note for, in words (Part.lost). Taken from the
- * log, not from the reads: a move tried again reads only what is new, and the images are lost all the same.
+ * log, not from the reads: a move tried again reads only what is new and what was lost (readLostAgain).
  */
 function lostText(events: readonly SessionEvent[], source: string): string | null {
   const lost = modelView(events).flatMap(e =>
-    e.origin.session === source && (e.kind === 'user' || e.kind === 'tool_result')
-      ? e.parts.flatMap(p => (p.type === 'text' && p.lost ? [{ ...p.lost, step: e.origin.ref }] : []))
-      : [],
+    e.origin.session === source ? lostImages(e).map(l => ({ ...l, step: e.origin.ref })) : [],
   )
   if (!lost.length) return null
   const list = lost
@@ -353,6 +353,28 @@ function keepRead(log: string, side: MoveSide, got: ImportResult, after: string 
       marks: { ...cur?.marks, [markKey(side.agent, side.session)]: upTo },
     }))
   return upTo
+}
+
+/**
+ * The images an undone move of the source could not carry, read again (#1491): their steps are in the log,
+ * before the mark, so no later read gives them. The conversation is read whole, as a first move reads it, so
+ * the limit for all images takes the newest first here too; what was lost gets its place in the log.
+ * shortcut: an image the log carries stays when a newer one, readable only now, would have taken its room in
+ * that limit, so all together may pass it by the size of those read now; count what the log carries once
+ * conversations come near the limit (the largest seen holds 7.2 MB of its 12).
+ */
+function readLostAgain(log: string, src: Source, p: Pick<SwitchPorts, 'agyRoot'>): void {
+  if (src.side.agent !== AGY_AGENT) return
+  const { session } = src.side
+  const lost = readSessionLog(log).events.filter(e => e.origin.session === session && lostImages(e).length)
+  if (!lost.length) return
+  const again = importAgy(session, readAgyStepRows(src.file), null, agyImageReader(p.agyRoot))
+  putSessionBlobs(log, again.blobs)
+  const ids = new Set(lost.map(e => e.id))
+  mendSessionLog(
+    log,
+    again.events.filter(e => ids.has(e.id)),
+  )
 }
 
 const sideOf = (s: MoveSide): CardMove['source'] => ({
@@ -561,6 +583,14 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     return moveRecordUnreadable(it.key) ? no('switch.err.unreadable', { how: giveUpHow(rec) }) : no('switch.err.moving')
   const left: Record<string, number> = {}
   let held = false
+  /** The images the target shows a note for, in words, once its files are written. */
+  let lost: string | null = null
+  /** The answer of a move kept as it is: it may still end as done, and then nobody names them. */
+  const keptWith = (error: string): SwitchResult => ({
+    ok: false,
+    kept: true,
+    error: [error, ...(lost ? [lost] : [])].join('\n'),
+  })
   try {
     // A move of the card to another device: asked once the record is there, which that move looks for
     // after its own mark, so of two begun at once one sees the other (#1169). One that ended since the
@@ -611,6 +641,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       }
       if (size > limit) cut = { size, limit }
     }
+    readLostAgain(log, src, p)
     const mark = keepRead(log, source, first, after)
     addLeft(left, first.left)
 
@@ -678,6 +709,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
         no(slept ? 'switch.err.writeAsleep' : 'switch.err.write', { target: targetName(target), why: written.error }),
         rec,
       )
+    lost = written.lost
 
     if (slept) {
       // Woken after all by a wake under way as the move began: undone, with nothing typed.
@@ -726,7 +758,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
               : null
       if (keep) {
         p.log(`switch ${name}: ${target.agent} did not come up in ${pane} in time; the move stays open`)
-        return { ok: false, kept: true, error: t(keep, { name, target: targetName(target), pane }) }
+        return keptWith(t(keep, { name, target: targetName(target), pane }))
       }
       return fail(
         (await undo(p, held ? wake.wake : null, rec, true)).notes,
@@ -746,7 +778,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
         saveMoveRecord(rec)
       }
       const error = t(why, { ...paramsOf(rec), why: done.error })
-      return { ok: false, kept: true, error: done.forGood ? withWayOut(error, rec) : error }
+      return keptWith(done.forGood ? withWayOut(error, rec) : error)
     }
     if (done.unforgotten !== undefined) {
       // Said now, on the card too, as the looks say it from here on (keptFor: once, while it is the same).
@@ -767,7 +799,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       ...(done.unforgotten !== undefined
         ? [t(UNFORGOTTEN, { name, target: targetName(target), why: done.unforgotten })]
         : []),
-      ...(written.lost ? [written.lost] : []),
+      ...(lost ? [lost] : []),
       ...(Object.keys(left).length ? [t('switch.left', { list: leftText(left) })] : []),
       ...(cut ? [t('switch.cut', cut)] : []),
       ...(toolsCut ? [t('switch.toolsCut', { count: toolsCut })] : []),
@@ -782,11 +814,11 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       dropMoveRecord(it.key)
     } else if (rec.phase !== 'starting' && rec.phase !== 'committing')
       await undo(p, held ? wake.wake : null, rec, true).catch(e => p.log(`switch ${name}: undo: ${messageOf(e)}`))
-    const kept = rec.phase === 'starting' || rec.phase === 'committing'
+    if (rec.phase === 'starting' || rec.phase === 'committing') return keptWith(messageOf(err))
     return {
       ok: false,
       error: messageOf(err),
-      ...(kept ? { kept: true as const } : rec.phase !== 'checked' && began(rec) && { begun: true as const }),
+      ...(rec.phase !== 'checked' && began(rec) && { begun: true as const }),
     }
   }
 }

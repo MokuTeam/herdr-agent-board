@@ -1,21 +1,17 @@
 // The snow layers and the page (#1058): the heaps are laid out in the page and scroll with it, so a
 // normal scroll never measures or asks for a frame. A tall board moves its pixel buffers in strips.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { act, useRef } from 'react'
 import { applyWinter, type Snowman, type Winter, type WinterOp } from '../../src/core/winter.ts'
-import { coldLevel, ICICLES_KEY, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
-import {
-  FLAKE_VARIANTS,
-  IDLE_TIMEOUT_MS,
-  LIGHT_AFTER,
-  SLOW_AFTER,
-  SNOW_FULL_KEY,
-  SNOW_KEY,
-} from '../../web/src/models/snow.ts'
+import { coldLevel, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
+import { IDLE_TIMEOUT_MS, LIGHT_AFTER, SLOW_AFTER } from '../../web/src/models/season-pace.ts'
+import { defaults, SEASONS_KEY } from '../../web/src/models/seasons.ts'
+import { FLAKE_VARIANTS } from '../../web/src/models/snow.ts'
 import { figureOf } from '../../web/src/models/snowman.ts'
+import { ICICLES_KEY, SNOW_FULL_KEY, SNOW_KEY } from '../../web/src/models/winter-choice.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { resetWinter } from '../../web/src/state/winter.ts'
 import { board, item, payload } from './support/board.tsx'
@@ -431,6 +427,63 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(win.document.querySelectorAll('.snowman').length).toBe(0)
     } finally {
       await unmount()
+      kept.done()
+    }
+  })
+
+  test('a snowman the board keeps stands there when the snow comes late to the page, and after it was off and on (#1460)', async () => {
+    const { createRoot } = await import('react-dom/client')
+    const { SeasonLayer } = await import('../../web/src/components/SeasonLayer.tsx')
+    const { I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx')
+    const { winterPart } = await import('../../web/src/parts.ts')
+    const { SeasonProvider } = await import('../../web/src/state/SeasonProvider.tsx')
+    const { setSnowEnabled } = await import('../../web/src/state/snow.ts')
+    const scene = await import('../../web/src/parts/winter.ts')
+    const was = winterPart.module.get()
+    winterPart.module.set(null)
+    const load = spyOn(winterPart, 'load').mockImplementation(async () => null)
+    const kept = winterBoard([{ id: 'man-one', x: 0.5, r: [26, 20, 15], look: 'senior', n: 1, at: 1, melt: 0 }])
+    win.localStorage.setItem(SEASONS_KEY, JSON.stringify({ ...defaults, choice: 'winter' }))
+    win.localStorage.setItem(SNOW_KEY, '1')
+    clock = performance.now()
+    pending.clear()
+    const root = createRoot(win.document.getElementById('snow') as HTMLElement)
+    const settle = (ms = 5) => act(async () => new Promise<void>(r => setTimeout(r, ms)))
+    const men = () =>
+      Array.from(win.document.querySelectorAll<HTMLElement>('.snowman'), el => [el.dataset.man, el.dataset.fresh])
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board()}>
+              <SeasonProvider>
+                <SeasonLayer />
+              </SeasonProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        ),
+      )
+      // The cards come in first.
+      await settle(600)
+      expect([load.mock.calls.length, men()]).toEqual([1, []])
+      await act(async () => winterPart.module.set(scene))
+      await settle()
+      await frames(60)
+      expect(men()).toEqual([['man-one', undefined]])
+      await act(async () => setSnowEnabled(false))
+      await frames(120)
+      await settle()
+      expect(men()).toEqual([])
+      await act(async () => setSnowEnabled(true))
+      await settle()
+      expect(men()).toEqual([['man-one', undefined]])
+      expect(kept.ops).toEqual([])
+    } finally {
+      await act(async () => root.unmount())
+      load.mockRestore()
+      winterPart.module.set(was)
+      win.localStorage.removeItem(SEASONS_KEY)
+      win.localStorage.setItem(SNOW_KEY, '1')
       kept.done()
     }
   })
@@ -936,7 +989,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     })
     page.phone = true
     try {
-      const { setIciclesEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+      const { setIciclesEnabled } = await import('../../web/src/state/snow.ts')
       const { unmount, render, settle } = await mount(0, 16)
       try {
         await frames(80)
@@ -994,7 +1047,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     try {
       const { settle, unmount } = await mount()
       try {
-        const { setSnowFull } = await import('../../web/src/components/SnowCanvas.tsx')
+        const { setSnowFull } = await import('../../web/src/state/snow.ts')
         const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
         const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles > canvas')
         expect(root.getAttribute('data-snow-light')).toBe('1')
@@ -1405,7 +1458,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   })
 
   test('the frog-on-snowblower button mounts only with snow on, sits outside aria-hidden, and drives to clear on click (#1088)', async () => {
-    const { setSnowEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+    const { setSnowEnabled } = await import('../../web/src/state/snow.ts')
     const { settle, unmount } = await mount()
     try {
       const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
@@ -1953,7 +2006,8 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       win.localStorage.setItem(SNOW_KEY, '1')
       win.localStorage.setItem(ICICLES_KEY, '1')
       const { createRoot } = await import('react-dom/client')
-      const { SnowCanvas, setIciclesEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+      const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
+      const { setIciclesEnabled } = await import('../../web/src/state/snow.ts')
       const host = win.document.getElementById('snow')
       if (!host) throw new Error('missing #snow host')
       const root = createRoot(host)

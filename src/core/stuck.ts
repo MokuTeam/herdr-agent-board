@@ -18,8 +18,11 @@ import { span } from './when-format.ts'
 /** How long a session may leave what is due for it before somebody is told; a wake that failed is told at once. */
 export const STUCK_MS = 30 * 60_000
 
-/** Waits of a session that is fine: at work, or asleep with nothing that is to wake it. They end a stretch. */
-const FINE: ReadonlySet<string> = new Set(['busy', 'tasks', 'asleep'])
+/**
+ * Waits of a session that is fine: at work, asleep with nothing that is to wake it, about to be put to
+ * sleep, or with a question its card shows. They end a stretch.
+ */
+const FINE: ReadonlySet<string> = new Set(['busy', 'tasks', 'asleep', 'sleep', 'question'])
 export const endsStretch = (why: string): boolean => FINE.has(why)
 
 /** Waits with a line of their own (the device's, the entry's), which say nothing of the session. */
