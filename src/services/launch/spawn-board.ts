@@ -25,6 +25,7 @@ import {
   callerOf,
   type Followed,
   launchBody,
+  nodeLine,
   outcomeOf,
   pinnedDevice,
   placeable,
@@ -193,10 +194,18 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
       if (r.kind === 'failed') throw new Error(r.error)
       if (r.kind === 'here')
         return spawnLine({ pane: r.pane, name: o.name, agent: await herdrName(r.pane), kind: r.agent })
-      f = { ...f, device: r.device, seen: r.seen, ...(r.looks && { looks: r.looks }) }
+      f = {
+        ...f,
+        device: r.device,
+        seen: r.seen,
+        ...(r.looks && { looks: r.looks }),
+        ...(r.nameless && { nameless: r.nameless }),
+      }
     }
     await pause(1000)
   }
+  // It runs there, only its id did not come in the time the caller gave (#1560).
+  if (f.device && f.nameless) return nodeLine(f.device, f.nameless.pane, null, f.name)
   throw new Error(
     f.device
       ? `the start went to ${f.device} and did not show there within ${o.timeoutSec} s: see its card on the board`

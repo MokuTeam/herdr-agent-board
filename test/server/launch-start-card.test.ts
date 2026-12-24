@@ -22,8 +22,12 @@ const card = (box: Sandbox, name = `${SESSION}.json`) => readJson(join(box.cards
 const paneCards = (box: Sandbox): string[] =>
   existsSync(box.cards) ? readdirSync(box.cards).filter(n => n.startsWith('pane-')) : []
 
-/** What herdr shows: the parent's pane, and the started one once it is there (agent null: its shell alone). */
-function show(box: Sandbox, started?: { agent: string | null; session?: string; terminal?: string }): void {
+/** What herdr shows: the parent's pane, and the started one once it is there (agent null: its shell alone); `more` beside them. */
+function show(
+  box: Sandbox,
+  started?: { agent: string | null; session?: string; terminal?: string } | null,
+  more: Record<string, unknown>[] = [],
+): void {
   const pane = started && {
     pane_id: 'wA:p9',
     tab_id: 'wA:t9',
@@ -46,7 +50,9 @@ function show(box: Sandbox, started?: { agent: string | null; session?: string; 
   }
   const workspaces = [{ workspace_id: 'wA', label: 'Alpha' }]
   box.state({
-    'api snapshot': { result: { snapshot: { panes: [parent, ...(pane ? [pane] : [])], tabs: [], workspaces } } },
+    'api snapshot': {
+      result: { snapshot: { panes: [parent, ...more, ...(pane ? [pane] : [])], tabs: [], workspaces } },
+    },
     'workspace list': { result: { workspaces } },
     'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
     'agent list': { result: { agents: [] } },
@@ -78,6 +84,7 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
   return {
     refresh,
     step: async () => (await payload()).launches[0]?.step,
+    pane: async () => (await payload()).launches[0]?.pane,
     /** Refreshes once the start under way has its pane. */
     async refreshOnPane() {
       await until(async () => !!(await payload()).launches[0]?.pane)
@@ -85,7 +92,7 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
     },
     item: async (key: string) => (await payload()).items.find(i => i.key === key),
     /** Starts a session in the lane acme and waits until the start is done, `meanwhile` before that; no refresh after it. */
-    async start(more: Record<string, unknown>, meanwhile?: () => Promise<void>) {
+    async start(more: Record<string, unknown>, meanwhile?: () => Promise<void>, end: 'done' | 'failed' = 'done') {
       const res = await fetch(`${url}/api/launch`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-board': '1' },
@@ -94,7 +101,7 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
       expect([res.status, await res.json()]).toMatchObject([200, { ok: true }])
       await meanwhile?.()
       await until(async () => ['done', 'failed'].includes((await payload()).launches[0]?.state ?? ''), 20_000)
-      expect((await payload()).launches[0]).toMatchObject({ state: 'done', error: '' })
+      expect((await payload()).launches[0]).toMatchObject({ state: end, ...(end === 'done' && { error: '' }) })
     },
     /** Takes the start that is done off the board. */
     async dismiss() {
@@ -370,14 +377,100 @@ describe('a start whose session has no id yet (#1506)', () => {
   }, 40_000)
 })
 
+/** The limits' ledger of agent starts: the session each one became, and how deep it is. */
+const childrenIn = (box: Sandbox) =>
+  ((readJson(join(stateFolder(box), 'spawns.json'))?.entries ?? []) as { child: unknown; depth: number }[]).map(e => [
+    e.child,
+    e.depth,
+  ])
+const trail = { id: 'e1', depth: 2, root: `@laptop:${PARENT}` }
+
+describe("the limits' ledger while a launcher that says its pane only at the end runs, and after it (#1561)", () => {
+  /** A session the owner starts by hand in the same folder, which the board takes for the start's meanwhile. */
+  const byHand = (box: Sandbox) => ({
+    pane_id: 'wA:p7',
+    tab_id: 'wA:t7',
+    workspace_id: 'wA',
+    terminal_id: 'term-7',
+    agent: 'claude',
+    agent_session: { value: OTHER },
+    agent_status: 'idle',
+    cwd: box.dir,
+  })
+  /** The start until its launcher has ended with `last`; herdr shows `started` in the start's own pane by then. */
+  async function run(last: string, end: 'done' | 'failed', started: Parameters<typeof show>[1]) {
+    const box = await sandbox()
+    const go = join(box.dir, 'go')
+    const script = join(box.dir, 'launcher.ts')
+    const wait = `while (!(await Bun.file(${JSON.stringify(go)}).exists())) await Bun.sleep(20)`
+    writeFileSync(script, `${wait}\n${last}\n`)
+    show(box)
+    const only = await board(box, { command: [process.execPath, script, '{name}'] })
+    const request = { message: '', byHand: false, spawned: trail, workspace: { id: 'wA', label: 'Alpha' } }
+    await only.start(
+      request,
+      async () => {
+        await until(async () => (await only.step()) === 'command')
+        show(box, null, [byHand(box)])
+        // The first look takes its pane for the start's, the second finds it by that pane.
+        await only.refresh()
+        expect(await only.pane()).toBe('wA:p7')
+        await only.refresh()
+        expect(childrenIn(box)).toEqual([])
+        show(box, started, [byHand(box)])
+        writeFileSync(go, '')
+      },
+      end,
+    )
+    await only.refresh()
+    return { box, only }
+  }
+  const its = [[{ pane: 'wA:p9', session: SESSION }, 2]]
+  const up = { agent: 'claude', session: SESSION }
+
+  for (const [how, last, end] of [
+    ['ends', "console.log('pane=wA:p9')", 'done'],
+    ['says its pane and fails', "console.log('pane=wA:p9')\nprocess.exit(1)", 'failed'],
+    ['names its pane in its error', "console.error('no answer in pane wA:p9')\nprocess.exit(1)", 'failed'],
+  ] as const)
+    test(`it ${how}: the session in that pane, never the owner's`, async () => {
+      const { box, only } = await run(last, end, up)
+      expect(childrenIn(box)).toEqual(its)
+      await only.stop()
+    }, 40_000)
+
+  test('it never says a pane, whether it ends or fails: the guess stays out', async () => {
+    for (const [last, end] of [
+      ['', 'done'],
+      ['process.exit(1)', 'failed'],
+    ] as const) {
+      const { box, only } = await run(last, end, up)
+      await only.refresh()
+      expect(childrenIn(box)).toEqual([])
+      await only.stop()
+    }
+  }, 60_000)
+
+  test('it fails before its session has an id: linked once it has, but not one that comes after the pane was empty', async () => {
+    const fails = "console.log('pane=wA:p9')\nprocess.exit(1)"
+    const late = await run(fails, 'failed', { agent: 'claude' })
+    expect(childrenIn(late.box)).toEqual([])
+    show(late.box, up)
+    await late.only.refresh()
+    expect(childrenIn(late.box)).toEqual(its)
+    await late.only.stop()
+    const empty = await run(fails, 'failed', { agent: null })
+    show(empty.box, { agent: 'claude', session: OTHER })
+    await empty.only.refresh()
+    expect(childrenIn(empty.box)).toEqual([])
+    await empty.only.stop()
+  }, 60_000)
+})
+
 test("the limits' ledger gets the id herdr shows for a Codex of another machine's session, and keeps it (#829)", async () => {
-  const trail = { id: 'e1', depth: 2, root: `@laptop:${PARENT}` }
   for (const prompted of ['with the start', 'once the start is off the board']) {
     const box = await withCodex()
-    const children = () =>
-      ((readJson(join(stateFolder(box), 'spawns.json'))?.entries ?? []) as { child: unknown; depth: number }[]).map(
-        e => [e.child, e.depth],
-      )
+    const children = () => childrenIn(box)
     show(box, { agent: 'codex' })
     const only = await board(box)
     await only.start({ agent: 'codex', message: '', byHand: false, spawned: trail })

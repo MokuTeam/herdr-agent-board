@@ -382,6 +382,43 @@ describe('a node’s start with --trust on its master (#798)', () => {
     expect(trustedAgy.started[0]?.body).toMatchObject({ agent: 'agy', name: 'Atlas worker' })
     expect(trustedAgy.started[0]?.options).toEqual({ byHand: false, origin: { device: 'laptop', facts }, trust: true })
   })
+
+  test('an Antigravity on the master itself goes by the id it gave itself, or by none (#1560)', async () => {
+    const own = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+    const launches = [{ id: 'abcd1234', name: 'Atlas worker', state: 'done', pane: 'w1:p3', agent: 'agy' }]
+    const pane = { pane: 'w1:p3', agent: 'agy' }
+    const line = 'pane=@server-2:w1:p3 name=Atlas worker agent=name-of-w1:p3 device=server-2'
+    // Its card is on its pane first, and the launch may be gone by the time the id shows.
+    const later = deps({
+      payload: n =>
+        n < 2
+          ? { items: [{ ...pane, key: 'pane-w1:p3', session: null }], launches }
+          : { items: [{ ...pane, key: own, session: own }], launches: [] },
+    })
+    const call = ask({ agent: 'agy', device: 'server-2' })
+    expect(await spawnFrom('laptop', who, call, later.d)).toEqual({
+      code: 0,
+      out: [`${line} session=${own}`],
+      err: [],
+    })
+    const never = deps({ payload: () => ({ items: [], launches }) })
+    expect(await spawnFrom('laptop', who, call, never.d)).toEqual({ code: 0, out: [line], err: [] })
+  })
+
+  test('an Antigravity on a node whose id does not come before the time is up has started all the same (#1560)', async () => {
+    const id = `@server-1:${SID}`
+    const { d } = deps({
+      payload: () => ({
+        items: [],
+        launches: [{ id, device: 'server-1', state: 'done', pane: 'w4:p2', agent: 'agy' }],
+      }),
+    })
+    // The caller's second is over before the looks are.
+    process.env.BOARD_TEST_PACE = '0.2'
+    const r = await spawnFrom('laptop', who, ask({ agent: 'agy', timeoutSec: 1 }), d)
+    process.env.BOARD_TEST_PACE = '0.02'
+    expect(r).toEqual({ code: 0, out: ['pane=@server-1:w4:p2 name=Atlas worker device=server-1'], err: [] })
+  })
 })
 
 test('spawnFrom lane precedence: req.lane > folder category > caller lane (#903)', async () => {

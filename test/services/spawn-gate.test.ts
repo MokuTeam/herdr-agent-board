@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { HerdrPane } from '../../src/adapters/herdr.ts'
 import { linkSpawn, readSpawns, settleSpawn } from '../../src/adapters/spawn-ledger.ts'
 import { parseArgs, type SpawnOptions } from '../../src/core/launch/spawn-args.ts'
-import type { Config } from '../../src/core/types.ts'
+import type { Config, Item } from '../../src/core/types.ts'
 import { callerEnv } from '../../src/entrypoints/mcp-http.ts'
 import { callerParty, type GateDeps, gated, gateSpawn } from '../../src/services/launch/spawn-gate.ts'
 
@@ -155,6 +155,24 @@ test('children: sessions that ended do not count, by what herdr says', async () 
   }
 })
 
+test('children: one on another device whose line named no session counts while its pane there has a session (#1560)', async () => {
+  const b = box({ spawnLimits: { children: 1 } })
+  try {
+    ;(await gateSpawn(opts(), b.deps()))?.settle('pane=@laptop:w2:p4 name=Acme device=laptop')
+    const later = (items: Record<string, unknown>[]): GateDeps => ({
+      ...b.deps(NOW + 30 * 60_000),
+      items: async () => items as unknown as Item[],
+    })
+    const there = { key: '@laptop:agy-1', session: '@laptop:agy-1', device: 'laptop', pane: 'w2:p4', agent: 'agy' }
+    await expect(gateSpawn(opts(), later([there]))).rejects.toThrow('1 session this session started still runs')
+    // The same pane id on another device, or asleep: not that session.
+    for (const gone of [[], [{ ...there, device: 'server-1' }], [{ ...there, sleeping: true }]])
+      expect((await gateSpawn(opts(), later(gone)))?.settle(null)).toBeUndefined()
+  } finally {
+    b.done()
+  }
+})
+
 test("depth: a session's own child's child is refused at depth 1; herdr unreachable lets it through", async () => {
   const b = box({ spawnLimits: { depth: 1 } })
   try {
@@ -261,6 +279,24 @@ test('a start that waited is linked by the board that ran it, and spawn-agent’
     expect(child()).toEqual([{ pane: 'wA:p9', session: 'ben-sid' }])
   } finally {
     b.done()
+  }
+})
+
+test('a start whose launcher failed once its session was up stays its caller’s, whichever is told first (#1561)', async () => {
+  for (const first of ['the board', 'spawn-agent']) {
+    const b = box({ nodes: { id: 'laptop' } } as Partial<Config>)
+    try {
+      const gate = await gateSpawn(opts(), b.deps())
+      const [asked] = readSpawns(b.file)
+      const child = { pane: 'wA:p9', session: 'ben-sid' }
+      const linked = () => linkSpawn(gate?.trail as never, 'Acme', child, NOW, b.file)
+      if (first === 'the board') linked()
+      gate?.settle(null)
+      if (first !== 'the board') linked()
+      expect(readSpawns(b.file)).toEqual([{ ...asked, child }] as never)
+    } finally {
+      b.done()
+    }
   }
 })
 

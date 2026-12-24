@@ -176,6 +176,10 @@ describe('the call a node sends its master', () => {
         names,
       ),
     ).toBe(`pane=w2:p4 name=Atlas worker agent=atlas-worker device=laptop session=${sid}`)
+    // An Antigravity whose id did not show in time (#1560).
+    expect(nodeSideLine('pane=@laptop:w2:p4 name=Atlas worker device=laptop', 'laptop', names)).toBe(
+      'pane=w2:p4 name=Atlas worker agent=atlas-worker device=laptop',
+    )
     const there = `pane=@server-1:w9:p1 name=Atlas worker agent=@server-1:${sid} device=server-1 session=${sid}`
     expect(nodeSideLine(there, 'laptop', names)).toBe(there)
     expect(nodeSideLine('queued=abcd1234 name=Atlas worker waiting=server-1:sessions', 'laptop', names)).toBe(

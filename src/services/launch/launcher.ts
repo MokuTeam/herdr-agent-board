@@ -119,6 +119,8 @@ export interface LaunchContext {
   readonly fork: string | null
   readonly agyFork?: true
   readonly pane: string | null
+  /** `pane` is the board's guess, until the launcher says its own. */
+  readonly guessed?: boolean
   /**
    * The board knows the session only by `sessionGiven` (a verifier, #492): the launcher starts Claude
    * under that id or refuses before it opens anything. A node's start (#504) keeps today's way.
@@ -622,8 +624,8 @@ async function runLauncher(l: LaunchContext, on: LaunchEvents, run: RunSpec): Pr
     if (r.error?.code === 'ENOENT') throw new LaunchError(t('launch.err.launcherMissing', { file: exe }), 'launcher')
     if (r.killed) throw new LaunchError(t('launch.err.launcherTimeout', { s: run.timeout / 1000 }), 'timeout')
     const e = launcherError(r.stdout, r.stderr)
-    // The pane its error names, unless the board knows one already.
-    if (!l.pane && e.pane) {
+    // The pane its error names, unless the board knows one already (a guess is not known).
+    if ((!l.pane || l.guessed) && e.pane) {
       pane = e.pane
       on.pane(pane)
     }

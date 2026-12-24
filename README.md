@@ -1272,7 +1272,9 @@ devices to place sessions on) and the board answering on its port, a new session
 start to `POST /api/launch` as an agent's (`byHand: false`) and prints the same line when the
 session runs here, `pane=@<device>:<pane> name=<Name> agent=@<device>:<session> device=<device>
 session=<id>` when it runs on a node, or `queued=<launch id> name=<Name> waiting=<device>:<kind>`
-(exit 0) when every device is full. With the board down, without `nodes`, or with a launcher of
+(exit 0) when every device is full. Antigravity makes its own session id: for one on a node
+spawn-agent waits about 15 s for it, then prints the line without `agent=` and `session=`, and the
+session is written to by its name. With the board down, without `nodes`, or with a launcher of
 the owner's own (`launch.command`, `launch.agent`), it starts the session itself as above. The
 spawn-agent the board runs as its launcher never asks the board back.
 

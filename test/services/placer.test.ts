@@ -987,6 +987,26 @@ test('Antigravity on a node goes by the id it gives itself, never by the one the
   )
 }, 60_000)
 
+test('spawn-agent --agent agy --device: a node that shows no id for it is no reason to print the one the start had (#1560)', async () => {
+  const pair = await placing({
+    count: 1,
+    nodes: { order: ['server-1', 'local'], lanes: 'all', devices: { local: ROOM } },
+    launch: { agy: ['agy'] },
+  })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  const pane = { pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', agent: 'agy', agent_status: 'idle' }
+  node.box.state({ ...startable(), 'pane get': { result: { pane } } })
+  const args = ['--name', 'atlas 1', '--cwd', pair.checkout, '--agent', 'agy', '--device', 'server-1']
+  const r = await agentSpawn(pair, [...args, '--timeout-sec', '20'], { env: { CLAUDE_CODE_SESSION_ID: LEAD } })
+  assert.equal(r.code, 0, r.stderr)
+  assert.equal(r.stdout.trim(), 'pane=@server-1:wA:p9 name=atlas 1 device=server-1')
+  assert.deepEqual(
+    spawnsOf(pair.master.box).map(e => e.child),
+    [{ pane: '@server-1:wA:p9' }],
+  )
+  await settled(pair.master.url)
+}, 60_000)
+
 test('an agent’s start waits when every device is full, where a person’s comes here (whenFull local)', async () => {
   const pair = await placing({
     count: 1,

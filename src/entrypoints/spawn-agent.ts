@@ -45,9 +45,9 @@
 //
 // With `nodes` in config.json (#505) a new session is the board's to place, when the board answers
 // (services/launch/spawn-board.ts): it may start here (the same line), on a node ("pane=@<device>:…
-// agent=@<device>:<session> device=<device> session=<id>"), or wait for room ("queued=<launch id>
-// name=<Name> waiting=<device>:<kind>", exit 0). The spawn-agent the board's own launcher runs never
-// asks it back.
+// agent=@<device>:<session> device=<device> session=<id>"; without agent= and session= for an
+// Antigravity whose id did not show in time, #1560), or wait for room ("queued=<launch id> name=<Name>
+// waiting=<device>:<kind>", exit 0). The spawn-agent the board's own launcher runs never asks it back.
 //
 // --device <id|local> (#760) pins a placed start to that machine (local: the board's own computer);
 // a device the board does not list, one offline, or a board that cannot be asked fails at once. On a
