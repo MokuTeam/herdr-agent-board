@@ -241,7 +241,7 @@ New routes, on this door only:
 | `GET /api/node/uplink` | A stream of calls the node's sessions make to the master: `event: call`, `data: { id, cmd, argv, session, lane, files: [{ n, name, size, sha256 }] }`. |
 | `GET /api/node/uplink/<id>/file/<n>` | A file the call names. |
 | `POST /api/node/uplink/<id>` | `{ code, out, err }`: the call's result. |
-| `PUT /api/node/update/blob`, `POST /api/node/update` | The plugin at the master's commit as one archive, then `{ commit, sha256 }`: the node checks, unpacks beside the old copy, runs `bun install --production`, swaps and restarts. |
+| `PUT /api/node/update/blob`, `POST /api/node/update` | The plugin at the master's commit as one archive, then `{ commit, sha256 }`: the node checks, unpacks beside the old copy, runs `bun install --production`, sees that the new copy's web board loads and its page builds, swaps and restarts. |
 | `POST /api/node/leave` | `{ sleep: true }`: puts its sessions to sleep when asked, takes out what that master's bundles gave (11.4), forgets the master, ends the streams. `{ ok, slept, kept, takenOut: { env, files, logins, identity } }`. |
 
 Errors are `{ error: <code> }` as elsewhere. Codes of this door: `host`, `origin`, `token`, `full`, `profile`, `repo`, `bundle`, `api`, `busy`.

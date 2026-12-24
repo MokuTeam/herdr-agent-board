@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, join, relative } from 'node:path'
 import type { Lang } from '../core/types.ts'
 import { buildPage, mapLink, type PageBuild, type TextModules } from './page-parts.ts'
 
@@ -52,6 +52,17 @@ interface Options {
   }
   log: (text: string) => void
 }
+
+/** What the board's page is built from in a copy of the plugin: the web board's own (app.ts), or one looked at before an update (entrypoints/page-check.ts). */
+export const pageSources = (root: string) => ({
+  root,
+  entry: join(root, 'web', 'src', 'main.tsx'),
+  early: join(root, 'web', 'src', 'theme.ts'),
+  texts: {
+    all: join(root, 'src', 'core', 'i18n', 'strings.ts'),
+    page: join(root, 'web', 'src', 'i18n', 'texts.ts'),
+  },
+})
 
 const stem = (file: string): string => basename(file, extname(file))
 
@@ -114,10 +125,12 @@ async function bundle(
   return { js: await output.text(), map: map ? await map.text() : '' }
 }
 
-// Bun.build throws an AggregateError of the build messages when it fails.
-function buildMessage(err: unknown): string {
+// Bun.build throws an AggregateError of the build messages when it fails, each with its place in the code.
+function buildMessage(err: unknown, root: string): string {
   const first = err instanceof AggregateError ? err.errors[0] : err
-  return first instanceof Error ? first.message : String(first)
+  const at = first instanceof BuildMessage ? first.position : null
+  const place = at?.file ? ` (${relative(root, at.file)}:${at.line})` : ''
+  return (first instanceof Error ? first.message : String(first)) + place
 }
 
 /** Bundles the web entry in memory with Bun.build; a failed build keeps the previous bundle. */
@@ -153,7 +166,7 @@ export async function createWebBundle(opts: Options): Promise<WebBundle> {
         next.set(name, viewer.js + mapLink(name))
         next.set(`${name}.map`, viewer.map)
       } catch (err) {
-        opts.log(`web bundle: ${buildMessage(err)} (${name})`)
+        opts.log(`web bundle: ${buildMessage(err, opts.root)} (${name})`)
         keep(name, `${name}.map`)
       }
     }
@@ -161,7 +174,7 @@ export async function createWebBundle(opts: Options): Promise<WebBundle> {
       try {
         next.set(name, readFileSync(Bun.resolveSync(module, opts.root)))
       } catch (err) {
-        opts.log(`web bundle: ${buildMessage(err)} (${name})`)
+        opts.log(`web bundle: ${buildMessage(err, opts.root)} (${name})`)
         keep(name)
       }
     }
@@ -180,7 +193,7 @@ export async function createWebBundle(opts: Options): Promise<WebBundle> {
       page = main
       early = before.js
     } catch (err) {
-      opts.log(`web bundle: ${buildMessage(err)}`)
+      opts.log(`web bundle: ${buildMessage(err, opts.root)}`)
       return
     }
     files = await buildFiles()

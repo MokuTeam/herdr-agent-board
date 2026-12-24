@@ -7,13 +7,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { archiveCommit, archiveStamp } from '../../src/adapters/git.ts'
-import { writeTree } from '../../src/adapters/plugin-update.ts'
+import { pageBuildsAt, writeTree } from '../../src/adapters/plugin-update.ts'
 import { adoptArchive, gitIn } from '../../src/adapters/self-update.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { ARCHIVE_COMMIT_FILE } from '../../src/core/node-texts.ts'
 import { standing, standingText, type UpdateState } from '../../src/core/self-update.ts'
 import { readTar } from '../../src/core/tar.ts'
 import { createSelfUpdate, type SelfUpdateDeps } from '../../src/services/self-update.ts'
+import { BREAKS, BUILDS, putPage } from '../support/plugin-page.ts'
 
 const sh = async (cwd: string, ...args: string[]): Promise<string> => {
   const r = await gitIn(cwd, args)
@@ -64,6 +65,7 @@ function deps(root: string, events: string[], over: Partial<SelfUpdateDeps> = {}
       events.push(`install ${readFileSync(join(root, 'bun.lock'), 'utf8').trim()}`)
       return { ok: true, detail: '' }
     },
+    pageBuilds: commit => pageBuildsAt(root, commit),
     installer: async () => ({ ok: true, detail: '' }),
     backupSettings: () => [],
     restart: () => events.push('restart'),
@@ -110,6 +112,33 @@ test('behind its origin with new dependencies: installed from upstream first, th
   expect(events).toEqual(['install lock 2', 'restart'])
   expect(await sh(down, 'rev-parse', 'HEAD')).toBe(await sh(up, 'rev-parse', 'HEAD'))
   expect(await sh(down, 'status', '--porcelain')).toBe('')
+})
+
+test('a commit whose page does not build stays out, its checkout as it was; the next one that builds goes in (#1554)', async () => {
+  const { up, down, commitUp } = await repos()
+  putPage(up, BREAKS)
+  await commitUp('README.md', 'two\n', 'A page that does not build (#14)')
+  const before = await sh(down, 'rev-parse', 'HEAD')
+  const events: string[] = []
+  const d = deps(down, events)
+  const r = await createSelfUpdate(d).check()
+  expect(r).toMatchObject({ outcome: 'failed', reason: 'page', commit: before })
+  const st = standing({ on: true, every: 'hour', at: '04:00' }, d.load(), Date.now())
+  const said = st ? standingText(st, translator('en')) : ''
+  expect(said).toContain(`the board stayed at ${before.slice(0, 8)}`)
+  expect(said).toContain('doesn\'t have a matching export named "win32"')
+  expect(await sh(down, 'rev-parse', 'HEAD')).toBe(before)
+  expect(await sh(down, 'status', '--porcelain')).toBe('')
+  expect(readdirSync(down).sort()).toEqual(['.git', 'README.md', 'bun.lock', 'package.json'])
+  expect(events).toHaveLength(1)
+  expect(events[0]).toStartWith('install ')
+
+  putPage(up, BUILDS)
+  await commitUp('README.md', 'three\n', 'And one that does (#15)')
+  expect(await createSelfUpdate(d).check()).toMatchObject({ outcome: 'updated', restarting: true })
+  expect(await sh(down, 'rev-parse', 'HEAD')).toBe(await sh(up, 'rev-parse', 'HEAD'))
+  expect(await sh(down, 'status', '--porcelain')).toBe('')
+  expect(events.slice(1)).toEqual(['restart'])
 })
 
 test('a change of its own in a tracked file, or a commit of its own: left exactly as it was', async () => {

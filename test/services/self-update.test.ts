@@ -96,6 +96,7 @@ function world(repo: Partial<Repo> = {}, over: Partial<SelfUpdateDeps> = {}) {
       events.push('install')
       return { ok: true, detail: '' }
     },
+    pageBuilds: async () => ({ ok: true, detail: '' }),
     installer: async () => {
       events.push('installer')
       return { ok: true, detail: '' }
@@ -176,6 +177,90 @@ test('bun install fails: the lock files go back, the dependencies with them, and
   expect(installs).toBe(2)
   expect(w.repo.head).toBe(A)
   expect(w.state().pending).toBeUndefined()
+})
+
+test('a new page that does not build: nothing is merged, the board says why, and the next commit goes in (#1554)', async () => {
+  const asked: string[] = []
+  const logs: string[] = []
+  const C = 'c'.repeat(40)
+  const w = world(
+    {},
+    {
+      pageBuilds: async commit => {
+        asked.push(commit)
+        return commit === B ? { ok: false, detail: 'web bundle: no win32 in node:path' } : { ok: true, detail: '' }
+      },
+      log: text => logs.push(text),
+    },
+  )
+  const updates = createSelfUpdate(w.deps)
+  expect(await updates.tick()).toMatchObject({
+    outcome: 'failed',
+    reason: 'page',
+    from: A,
+    to: B,
+    commit: A,
+    detail: 'web bundle: no win32 in node:path',
+  })
+  // Its packages may be the reason: installed once, and built again.
+  expect(w.events).toEqual(['fetch', 'install'])
+  expect(w.state().pending).toBeUndefined()
+  expect(updates.restarts()).toBe(false)
+  expect(logs.at(-1)).toContain('failed (page): web bundle: no win32 in node:path')
+  expect(standing(autoUpdateConfig(true), w.state(), w.deps.now())).toMatchObject({
+    level: 'error',
+    key: 'failed.page',
+  })
+  // The schedule's next check, by itself, finds a commit that builds.
+  w.repo.up = C
+  w.tick(HOUR)
+  expect(await updates.tick()).toMatchObject({ outcome: 'updated', from: A, to: C, restarting: true })
+  expect(w.events).toEqual(['fetch', 'install', 'fetch', 'pending', 'merge', 'restart'])
+  expect(asked).toEqual([B, B, C])
+})
+
+test('packages missing here: installed once, the page built again, and the update goes on (#1554)', async () => {
+  const missing = { ok: false, detail: 'web bundle: Could not resolve: "react"' }
+  const logs: string[] = []
+  let there = false
+  const over: Partial<SelfUpdateDeps> = {
+    pageBuilds: async () => (there ? { ok: true, detail: '' } : missing),
+    log: text => logs.push(text),
+  }
+  const w = world({}, over)
+  const install = w.deps.install
+  w.deps.install = () => {
+    there = true
+    return install()
+  }
+  expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'updated', to: B, restarting: true })
+  expect(w.events).toEqual(['fetch', 'install', 'pending', 'merge', 'restart'])
+  expect(logs.join('\n')).toContain('does not build (web bundle: Could not resolve: "react"): bun install')
+
+  there = false
+  const off = world({}, { ...over, install: async () => ({ ok: false, detail: 'no network' }) })
+  expect(await createSelfUpdate(off.deps).check()).toMatchObject({
+    outcome: 'failed',
+    reason: 'page',
+    commit: A,
+    detail: `${missing.detail}\nbun install: no network`,
+  })
+  expect(off.events).toEqual(['fetch'])
+})
+
+test('the page is built on the new dependencies, which go back when it does not build; not for docs only (#1554)', async () => {
+  const builds: string[] = []
+  const pageBuilds = async () => {
+    builds.push('page')
+    return { ok: false, detail: 'broken' }
+  }
+  const w = world({ changed: ['bun.lock', 'src/a.ts'], locks: 'M\tbun.lock' }, { pageBuilds })
+  expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'failed', reason: 'page' })
+  expect(w.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
+  expect(w.state().installing).toBeUndefined()
+  const docs = world({ changed: ['README.md'] }, { pageBuilds })
+  expect((await createSelfUpdate(docs.deps).check()).outcome).toBe('updated')
+  expect(builds).toEqual(['page'])
 })
 
 test('the merge fails: the lock files go back, no pending record stays, no restart', async () => {
