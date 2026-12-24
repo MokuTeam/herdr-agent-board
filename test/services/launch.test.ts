@@ -2795,6 +2795,75 @@ test('#1588: a Claude start in a tab of its own leaves the name of the tab its w
   }
 }, 120_000)
 
+test('#1594: launch.command gets no tab from the board in a workspace herdr opens for it; the empty first one goes, one that was open stays', async () => {
+  for (const [place, profile, envFile] of [
+    ['linked workspace', 'work', false],
+    ['linked workspace', 'default', true],
+    ['linked workspace', 'default', false],
+    ['linked workspace already open', 'work', false],
+    ['worktree that exists', 'work', false],
+    ['new worktree', 'work', false],
+  ] as const) {
+    const what = `${place}, ${profile}${envFile ? ', env file' : ''}`
+    const box0 = await sandbox()
+    const record = join(box0.dir, 'launcher.json')
+    const command = [process.execPath, launcher, record, '-Name', '{name}', '-Workspace', '{workspace}']
+    const { box, started, launched } = await boardServer(
+      b => ({ launch: { command, linkedWorkspaces: true }, ...PROFILES(b) }),
+      { PATH: process.env.PATH ?? '' },
+    )
+    if (envFile) {
+      const env = join(stateFolder(box), 'node', 'env')
+      mkdirSync(env, { recursive: true })
+      writeFileSync(join(env, 'default.env'), 'DOCS=1\n')
+    }
+    const repo = join(box.dir, 'Repo')
+    mkdirSync(repo)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: repo,
+        stdio: 'pipe',
+      })
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    if (place === 'worktree that exists') git('worktree', 'add', '-q', '-b', 'EA-1', join(box.dir, 'Repo-wt', 'EA-1'))
+    const wasOpen = place === 'linked workspace already open'
+    const opened = {
+      result: {
+        already_open: wasOpen,
+        workspace: { workspace_id: 'wN', label: 'EA-1' },
+        tab: { tab_id: 'wN:t1' },
+        root_pane: { pane_id: 'wN:p1', terminal_id: 'term-1' },
+      },
+    }
+    box.state({
+      ...HERDR,
+      'worktree create': opened,
+      'worktree open': opened,
+      'pane list': { result: { panes: [{ pane_id: 'wN:p1', agent: null, tab_id: 'wN:t1', terminal_id: 'term-1' }] } },
+    })
+    const l = await launched(
+      await started({
+        name: 'EA-1',
+        cwd: repo,
+        category: 'acme',
+        profile,
+        ...(place.startsWith('linked')
+          ? { workspace: { create: 'EA-1' } }
+          : { workspace: { id: 'wA' }, worktree: { branch: 'EA-1' } }),
+      }),
+    )
+    assert.equal(l.state, 'done', `${what}: ${l.error}`)
+    assert.equal(l.pane, 'wT:p7', what)
+    // The launcher is told the workspace and the profile, as before.
+    const ran = JSON.parse(readFileSync(record, 'utf8'))
+    assert.deepEqual([ran.workspace, ran.configDir], ['wN', profile === 'work' ? workDirOf(box) : null], what)
+    const tabs = (verb: string) => box.calls().filter(a => a[0] === 'tab' && a[1] === verb)
+    assert.deepEqual([tabs('create'), tabs('rename')], [[], []], what)
+    assert.deepEqual(tabs('close'), wasOpen ? [] : [['tab', 'close', 'wN:t1']], what)
+  }
+}, 120_000)
+
 test('#1588: a Codex gets the variables of the node’s env file beside CODEX_HOME of its own home, none of a Claude profile’s, and no value reaches an error or a log', async () => {
   const CANARY = 'Bearer c4n4ry x'
   const S = '01a1e9a1-0037-7510-b480-5ee1c3f01e5f'

@@ -31,6 +31,7 @@ import {
 import { readNodeEnv } from '../../adapters/node-env.ts'
 import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
+import { forgetProfilePane } from '../../adapters/profile-panes.ts'
 import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
 import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
@@ -70,7 +71,15 @@ import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
 import { largeResume } from '../wake/resume-large.ts'
-import { codexEnv, LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
+import {
+  codexEnv,
+  LaunchError,
+  type LaunchEvents,
+  type Launcher,
+  launcherFor,
+  notePane,
+  openInProfile,
+} from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
 import type { LaunchRequest } from './request.ts'
@@ -311,6 +320,17 @@ export function launchRunner({
     }
   }
 
+  // With `nodes` the board's own spawn-agent is marked as its child, so it never asks the board back (#505).
+  const launcherOf = (l: Launch): Launcher =>
+    launcherFor(deps.cfg.launch, {
+      resume: !!l.resume,
+      fork: !!l.fork,
+      ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
+      ...(l.codexFork && { codexFork: l.codexFork }),
+      ...(l.agyFork && { agyFork: l.agyFork }),
+      codex: l.agent === CODEX_AGENT,
+    })
+
   async function runLaunchNow(l: Launch): Promise<void> {
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const node = nodeConfig(deps.cfg.node)
@@ -364,15 +384,7 @@ export function launchRunner({
         if (ws.pane) notePane(l, ws.pane, ws.terminal)
       }
     }
-    // With `nodes` the board's own spawn-agent is marked as its child, so it never asks the board back (#505).
-    const launcher = launcherFor(deps.cfg.launch, {
-      resume: !!l.resume,
-      fork: !!l.fork,
-      ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
-      ...(l.codexFork && { codexFork: l.codexFork }),
-      ...(l.agyFork && { agyFork: l.agyFork }),
-      codex: l.agent === CODEX_AGENT,
-    })
+    const launcher = launcherOf(l)
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const r = await launcher.start(l, events(l))
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
@@ -424,18 +436,22 @@ export function launchRunner({
    * The launch's own tab in a workspace herdr opened: the first one when it leaves the env alone,
    * else a tab of its own with the profile's env (worktree open/create take no --env), a node's env
    * file's variables too (#507), or a Codex home of its own (#1571). A workspace that was already open
-   * keeps its first tab: its pane may hold a session already.
+   * keeps its first tab: its pane may hold a session already. `launch.command` opens its own tab and
+   * is told of none, so none is opened for it (#1594); the first one goes once it has said its pane.
    */
   async function openLaunchTab(l: Launch, ws: HerdrWorktree, spareRootTab: boolean): Promise<void> {
     l.rootTab = ws.alreadyOpen ? null : ws.tab
     const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
     const hasCompact = l.agent === CLAUDE_AGENT && l.compactWindow != null
-    if (l.configDir === null && !vars && !hasCompact && !ws.alreadyOpen && !codexEnv(l)) {
+    const command = launcherOf(l).kind === 'command'
+    if (!ws.alreadyOpen && (command || (l.configDir === null && !vars && !hasCompact && !codexEnv(l)))) {
       l.rootPane = ws.pane
       l.rootTerminal = ws.terminal
-      if (ws.pane) notePane(l, ws.pane, ws.terminal)
+      // Opened with no env, whatever the launch's profile.
+      if (ws.pane) forgetProfilePane(ws.pane)
       return
     }
+    if (command) return
     const opened = await openInProfile(l, env => tabCreateRoot(ws.id, l.cwd, l.label, env))
     l.rootPane = opened.pane
     l.rootTerminal = opened.terminal
