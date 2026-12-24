@@ -25,10 +25,10 @@ import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { canSendNowAgent } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { claudeTurnStopped } from '../core/board.ts'
-import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
+import { CODEX_AGENT, codexInputReady, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
 import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
-import { choiceDialog, inputDraft } from '../core/dialogs/input-box.ts'
+import { choiceDialog, inputDraft, stripAnsi } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -92,6 +92,8 @@ export type ActionResult =
       wakeFailed?: true
       unsupported?: boolean
       deliveryUnknown?: true
+      /** Another Codex is in the pane of the one it was for (`codexRun`, #1342): nothing typed, now or later. */
+      replaced?: true
     }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -929,6 +931,7 @@ export async function send(
     permitAgyDelivery,
     canContinueAgy,
     requireAgent,
+    codexRun,
   }: {
     free?: boolean
     draft?: boolean
@@ -942,6 +945,8 @@ export async function send(
     permitAgyDelivery?: () => Promise<boolean>
     canContinueAgy?: () => boolean
     requireAgent?: string
+    /** With `verifyDelivery`, for a Codex with no session id yet: which one the message is for (#1342). */
+    codexRun?: string | undefined
   } = {},
 ): Promise<ActionResult> {
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
@@ -965,8 +970,13 @@ export async function send(
   // A sleeping session whose pane is gone wakes in a new tab: pi's (#178), Claude's that wake closed (#204).
   if (!item?.pane && !item?.sleeping) return { ok: false, error: t('err.noPane') }
   const expectedSession = item.session ?? null
-  if (verifyDelivery && isCodexItem(item) && (!expectedSession || !isCodexSession(expectedSession)))
-    return { ok: false, error: t('err.codexDeliveryUnavailable') }
+  if (verifyDelivery && isCodexItem(item)) {
+    if (expectedSession && !isCodexSession(expectedSession))
+      return { ok: false, error: t('err.codexDeliveryUnavailable') }
+    // A Codex that has had no prompt has no session id yet, its first one names it: until then the message
+    // must say which Codex it is for (#1342).
+    if (!expectedSession && !codexRun) return { ok: false, error: t('err.codexDeliveryUnavailable') }
+  }
   const refused = (agent: HerdrAgent | null): Extract<ActionResult, { ok: false }> | null => {
     const actualSession =
       agent?.kind === AGY_AGENT && agent.session && agent.session !== expectedSession
@@ -1110,6 +1120,9 @@ export async function send(
       if (guardDraft ? codexChoiceDialog(screen) : codexKeyedDialog(screen)) return { ...inDialog(), draft: false }
       if (guardDraft && codexDraft(screen))
         return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
+      // One just started drops what is typed before its hooks are done and its input field is up (#1342).
+      if (verifyDelivery && !expectedSession && !codexInputReady(stripAnsi(screen)))
+        return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
       // As for Claude: the read can take time, and the pane may hold a dialog or another session by now.
       const fresh = await agentGet(pane)
       const after = refused(fresh)
@@ -1118,7 +1131,7 @@ export async function send(
     }
     if (probe) return { ok: true }
     if (verifyDelivery && isCodexItem(item))
-      return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery)
+      return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery, codexRun)
     if (permitAgyDelivery) {
       const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
       if (draft !== '')

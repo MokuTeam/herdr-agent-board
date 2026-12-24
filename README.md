@@ -664,9 +664,10 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
   **Use automatic quality**. The system setting for reduced motion stops the animation.
 - **Live weather** shows the local temperature and follows the sky by day and night.
   Clouds, fog and distant lightning follow the forecast. Wind tilts rain and snow
-  and gets its own scene in clear weather from 25 km/h. Frost stays at or below freezing, and snow on
-  the ground can last into a thaw. The reported snow depth sets the size of the drifts.
-  The still scene needs no animation loop. Offline the selected season returns. You can
+  and gets its own scene in clear weather from 25 km/h. Rain and drizzle show as snow when the
+  wet-bulb temperature is at or below -0.2 °C, the same rule in every country; freezing rain
+  and thunderstorms stay as they are. Frost stays at or below freezing, and snow on the ground can
+  last into a thaw. The reported snow depth sets the size of the drifts. The still scene needs no animation loop. Offline the selected season returns. You can
   leave weather and **Public holidays** on with seasonal effects off.
 - In **Team → People and agents**, open **Local time and location** for a teammate.
   Pick a time zone (including a saved Calendar zone) for a clock and time of day. Choose a
@@ -1189,11 +1190,18 @@ The MCP spawn tool refuses `trust: true` for Codex, and the CLI refuses `--trust
 `--sandbox` stay on this computer. With no overrides Codex runs on the user's `config.toml`.
 `--dangerously-bypass-approvals-and-sandbox` is not offered. Codex is started with `--no-daemon`
 when it takes the option: without it the session runs in Codex's shared background server, in its
-env, and herdr never learns the session's id (no card, no hooks, no `board` for the agent). When
-`codexHome` is set in config.json (`install.ts --codex --codex-home`), the new tab gets
-`CODEX_HOME=<that folder>`, from the board's window too; `--pane` is then refused, as a pane keeps
-the env it has. Codex has no session id until its first prompt, so the card of a session started
-on a model (`modelWant`) is written once the brief went in; the output line ends with ` kind=codex`.
+env, and herdr never learns the session's id (no card, no hooks, no `board` for the agent). Every
+start and wake of Codex by the board, forks aside, also gets `-c check_for_update_on_startup=false`:
+with a newer version out Codex opens on "Update now / Skip", which would stop the session.
+`config.toml` keeps its own setting, and a Codex you start yourself still asks; its card then says so,
+and the board answers nothing there. When `codexHome` is set in config.json
+(`install.ts --codex --codex-home`), the new tab gets `CODEX_HOME=<that folder>`, from the board's
+window too; `--pane` is then refused, as a pane keeps the env it has. Codex has no session id until
+its first prompt, so the card of a session started on a model (`modelWant`) is written once the
+brief went in; the output line ends with ` kind=codex`. Until then a `board send` to it is kept for
+that one Codex, by its process and terminal: if another one has the pane by the time the message goes,
+nothing is typed and the sender is told. Where herdr does not say which Codex runs there (herdr older
+than 0.9.5), `board send` refuses and says why.
 
 which is how the board knows who started whom. With `nodes` in config.json (a board with other
 devices to place sessions on) and the board answering on its port, a new session (no

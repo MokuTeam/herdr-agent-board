@@ -428,6 +428,14 @@ describe('nodePart', () => {
       ['@server-1:num', undefined],
     ])
   })
+  test('#1342: which Codex a card with no session is comes along as it is; a wrong shape is left out', () => {
+    const got = nodePart(
+      { items: [item({ key: 'pane-p1', codexRun: '11,12@term_1' }), item({ key: 'pane-p2', codexRun: { pid: 11 } })] },
+      'server-1',
+    )
+    expect(got?.items[0]).toMatchObject({ key: '@server-1:pane-p1', codexRun: '11,12@term_1' })
+    expect(got?.items[1]).not.toHaveProperty('codexRun')
+  })
   test('#1207: a queued wake on an item and a queued launch say why; a wrong shape is left out', () => {
     const queued = { kind: 'memory', freeMb: 812, needMb: 2048 }
     const turn = { kind: 'starts', running: 2, max: 2 }

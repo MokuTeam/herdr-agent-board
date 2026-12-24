@@ -369,7 +369,8 @@ test('Codex Fork is unavailable without Codex on PATH, and the route also refuse
   box.env.PATH = dirname(process.execPath)
   herdrWith(box, dir, 'codex')
   const b = await board(box)
-  expect((await b.payload()).codexFork).toBe(false)
+  // The payload has codexFork only where a Codex session can fork (server/board-state.ts).
+  expect(await b.payload()).not.toHaveProperty('codexFork')
   const r = await b.post(`/api/session/${S}/fork`, {})
   expect(r.status).toBe(409)
   expect(r.body.error).toContain('not on the board’s PATH')
@@ -394,6 +395,14 @@ test('Fork starts a new session in a new tab with a copy of the conversation, in
   const box = await sandbox()
   const dir = project(box)
   herdrWith(box, dir)
+  // S runs in wP:p1, as Claude Code's own list of running sessions says: the board does not look
+  // at the screen of a pane whose session already ran when it started (services/resume-dialog.ts).
+  const running = join(box.env.HOME as string, '.claude', 'sessions')
+  mkdirSync(running, { recursive: true })
+  writeFileSync(
+    join(running, `${process.pid}.json`),
+    JSON.stringify({ pid: process.pid, sessionId: S, cwd: dir, kind: 'interactive', status: 'idle' }),
+  )
   mkdirSync(join(configFile(box), '..'), { recursive: true })
   // pi as the default for new sessions changes nothing here: a fork is Claude Code's.
   const launch = { claude: ['claude-tg', '--dangerously-skip-permissions'], default: 'pi', pi: 'pi' }

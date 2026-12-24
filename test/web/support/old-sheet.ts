@@ -165,6 +165,19 @@ function threadHTML(t: Translator) {
   return oldFunction(code, 'threadHTML')
 }
 
+/**
+ * Archive for a session without an id, the board's own since #1093 (its pane closes, the card goes);
+ * the old page hid the button there. Shown and free here, its title saying that it cannot come back.
+ */
+function syncArchiveNoReturn(nodes: Node[], s: OldSheetScene): void {
+  const it = s.data.items.find(i => i.key === s.open)
+  if (!it || it.session || !it.pane || it.agent !== 'codex') return
+  const button = byId(nodes, 'sheet-archive')
+  toggleAttr(button, 'hidden', false)
+  toggleAttr(button, 'disabled', s.connected === false)
+  setAttr(button, 'title', translator(s.lang ?? 'en')('archive.sheetHintNoReturn'))
+}
+
 /** syncAvailability(), the sheet's part (#56's: a restart on its way grays Restart, archiveBlock grays Archive). */
 function syncAvailability(nodes: Node[], s: OldSheetScene, call: Call): void {
   const t = translator(s.lang ?? 'en')
@@ -299,6 +312,7 @@ export function oldSheet(scene: OldSheetScene): Element {
     call('renderAttachments')
   }
   syncAvailability(nodes, scene, call)
+  syncArchiveNoReturn(nodes, scene)
   call('syncComposer')
   call('renderDetailState')
   // The message box's value, where React's server markup has it: as the textarea's text.

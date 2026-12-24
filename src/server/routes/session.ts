@@ -323,6 +323,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       anyway,
       verifyDelivery,
       free,
+      ...(typeof body.codexRun === 'string' && { codexRun: body.codexRun }),
       ...(draft && { draft: true }),
       ...(agy
         ? {

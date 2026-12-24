@@ -786,6 +786,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
+          ...(verifyDelivery && o.codexRun && { codexRun: o.codexRun }),
           ...(o.continuationBudgetMs !== undefined && {
             continuationBudgetMs: o.continuationBudgetMs,
             ...((agy || claude) && { continuationAgent: o.continuationAgent }),
@@ -826,6 +827,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.unsent === true && { unsent: true }),
         // Its wake there ran and failed (#1389). An older node does not say so: any refusal is a wait then.
         ...(a.wakeFailed === true && { wakeFailed: true }),
+        ...(a.replaced === true && { replaced: true }),
         // Being moved to the other agent there (#1117): it waits as for a session at work.
         ...(a.code === 'moving' && { busy: true, moving: true }),
       }

@@ -773,6 +773,8 @@ test.each([
           HERDR_PANE_ID: 'w1:p2',
           PI_CODING_AGENT: harness === 'pi' ? '1' : '',
           CODEX_THREAD_ID: worker.key,
+          // Its own, never that of an Antigravity session these tests run in (#1194).
+          ANTIGRAVITY_CONVERSATION_ID: harness === 'agy' ? worker.key : '',
           ...(box && {
             HERDR_BIN_PATH: box.env.HERDR_BIN_PATH,
             FAKE_HERDR_STATE: box.env.FAKE_HERDR_STATE,
