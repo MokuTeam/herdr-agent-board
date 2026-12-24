@@ -85,16 +85,17 @@ const READ_MS = 20_000
 /**
  * The caller of a start, for a board whose herdr data is too old to know it, as right after the board
  * started (an update does that): read again first, since its profile comes from there, and without it
- * the new session would run in another Claude account (#1552). For a caller the board knows, and any on
- * a board that is up to date, herdr is not asked. Null when it did not answer in `ms`.
+ * the new session would run in another Claude account (#1552). A caller named by its key is known by its
+ * card alone, without a folder or a pane: herdr says those, and so where the tab opens. For a caller the
+ * board has read, and any on a board that is up to date, herdr is not asked. Null when it did not answer
+ * in `ms` and nothing is known of the caller.
  */
 export async function readCaller(
   caller: Caller,
   o: { find: FindCaller; stale: () => boolean; refresh: () => Promise<void>; ms?: number },
 ): Promise<Caller | null> {
-  const unknown = (): boolean => o.stale() && !lookup(caller, o.find)
-  if (unknown()) await within(o.refresh(), o.ms ?? READ_MS)
-  return unknown() ? null : callerBy(caller, o.find)
+  if (o.stale() && !lookup(caller, o.find)?.cwd) await within(o.refresh(), o.ms ?? READ_MS)
+  return o.stale() && !lookup(caller, o.find) ? null : callerBy(caller, o.find)
 }
 
 // A removed or unknown token gets the same file denial as a valid token without that grant.
