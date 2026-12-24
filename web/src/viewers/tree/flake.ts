@@ -18,6 +18,8 @@ export function flake(host: TaskHost): Task {
   let frame = 0
 
   function begin(): void {
+    // Which threads are free is asked now and once more while it unfolds: another device may have cut one.
+    host.refresh()
     wait.clear()
     observer?.disconnect()
     cancelAnimationFrame(frame)
@@ -200,6 +202,7 @@ export function flake(host: TaskHost): Task {
     function unfold(): void {
       if (opened || !cuts.length) return
       opened = true
+      host.refresh()
       reply.textContent = ''
       foot.replaceChildren(reply)
       const began = performance.now()
@@ -242,28 +245,22 @@ export function flake(host: TaskHost): Task {
       const made = host.tree().made
       const free = FLAKES.find(id => !made.some(m => m.id === id))
       const title = t('tree.f.name', { name: t(`tree.f.name.${1 + nameOf(how)}`) })
-      const hang = (id: string): string[] => {
-        host.change({ op: 'tree-made', id, how })
+      const hang = (id: string, over: string): string[] => {
         const had = host.tree().won.some(w => w.id === id)
+        host.change({ op: 'tree-made', id, how, over })
         host.done()
-        if (id !== FLAKES[0]) host.change({ op: 'tree-done', id: `cut-${id}`, won: [id] })
         return had ? [] : [id]
       }
       if (free) {
-        const won = hang(free)
+        const won = hang(free, '')
         foot.replaceChildren(ending(host, { title, note: t('tree.f.after'), won, again: begin }))
         return
       }
       const id = FLAKES.at(-1) ?? FLAKES[0]
-      const old = make(
-        'span',
-        'flake-old',
-        { 'aria-hidden': 'true' },
-        {},
-        flakePicture(made.find(m => m.id === id)?.how, 128),
-      )
+      const over = made.find(m => m.id === id)?.how ?? ''
+      const old = make('span', 'flake-old', { 'aria-hidden': 'true' }, {}, flakePicture(over, 128))
       const swap = button(t('tree.f.swap'), 'button', () => {
-        hang(id)
+        hang(id, over)
         swap.replaceWith(make('p', 'tree-won', { role: 'status' }, {}, t('tree.f.swapped')))
         old.remove()
       })

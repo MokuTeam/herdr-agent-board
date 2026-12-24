@@ -304,13 +304,14 @@ test('every decoration has its picture and its words, in both languages', () => 
   }
   // The last one is for whoever lets the dry tree stand.
   const given = [...QUESTS.flatMap(q => q.won), ...RIDDLE_TOYS, ...PACKED.flatMap((_, n) => givenBy(n)), 'cactus']
-  // One flake is won, the others are only cut.
-  given.push(...FLAKES.filter(id => !given.includes(id)))
+  // One flake is won, the others are only cut, the last two of them on two devices at once.
+  const flakes = [...FLAKES, 'flake-4', 'flake-5']
+  given.push(...flakes.filter(id => !given.includes(id)))
   expect(new Set(given).size).toBe(given.length)
   expect(Object.keys(TOYS).sort()).toEqual([...given].sort())
   const wanted = [
     ...given.flatMap(id => [`tree.toy.${id}`, `tree.toy.${id}.story`]),
-    ...[...QUESTS.map(q => q.id), 'stay'].map(id => `tree.quest.${id}`),
+    ...[...QUESTS.map(q => q.id), 'stay', ...flakes.slice(1).map(id => `cut-${id}`)].map(id => `tree.quest.${id}`),
     ...QUESTS.map(q => `tree.quest.${q.id}.note`),
     ...RIDDLES.flatMap(r => ['q', 'hint', 'yes', 'pick'].map(k => `tree.r.${r.toy}.${k}`)),
     ...RIDDLES.filter(r => r.near).map(r => `tree.r.${r.toy}.near`),

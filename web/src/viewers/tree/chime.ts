@@ -38,6 +38,8 @@ const CLICK = 2
 /** From the row in the list: enough for the whole of it. */
 const ROW = 4
 const WINDS_MS = 700
+/** After the last chord nothing is heard any more, ms. */
+const TAILS_MS = 6_000
 
 export function chime({ host, view, scene, place, ring, say }: Around) {
   const { t } = host
@@ -69,6 +71,7 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
   // ---------------------------------------------------------------- sound
 
   function hear(): void {
+    heardOut = {}
     if (audio) {
       void audio.ctx.resume().catch(() => {})
       return
@@ -94,6 +97,21 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
     } catch {
       // No sound here: it still lights up.
     }
+  }
+
+  /** The machine's sound is let go of, with whatever still rings in it; a press makes a new one. */
+  function mute(): void {
+    void audio?.ctx.close().catch(() => {})
+    audio = null
+  }
+
+  /** And by itself, once the tails are over, unless it is wound again before. */
+  let heardOut = {}
+  function fadeOut(): void {
+    const mine = heardOut
+    wait.after(TAILS_MS, () => {
+      if (mine === heardOut) mute()
+    })
   }
 
   function sound({ voice, freq, gain }: Strike, after = 0): void {
@@ -174,6 +192,7 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
 
   function end(): void {
     for (const [i, strike] of LAST.entries()) sound(strike, i * LAST_S)
+    fadeOut()
     view.classList.remove('plays')
     heard()
     const few = host.tree().hung.length < 5
@@ -250,7 +269,10 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
     hand = null
     key.classList.remove('held')
     if (pressed) winding(CLICK)
-    else if (left < 0.02) view.classList.remove('plays')
+    else if (left < 0.02) {
+      view.classList.remove('plays')
+      fadeOut()
+    }
     wake()
   }
   key.addEventListener('pointerup', drop)
@@ -268,7 +290,8 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
       const bytes = wav(record(host.tree().hung, Math.max(2, Math.min(FULL, Math.round(saved || ROW)))))
       const href = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }))
       make('a', '', { href, download: `${t('tree.c.file')}-${winterOf(Date.now())}.wav` }).click()
-      wait.after(4000, () => URL.revokeObjectURL(href))
+      // Not one of `wait`: the window may be closed before, and the tune would stay in memory.
+      setTimeout(() => URL.revokeObjectURL(href), 4000)
       tune.disabled = false
       say(t('tree.c.saved'))
     })
@@ -279,16 +302,23 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
   scene.append(hall)
   view.append(key, tune)
 
-  /** Quiet at once: a task covers the tree, or the window is gone. */
+  /** Quiet at once, and nothing left in the spring: a task covers the tree, nobody sees it, or the window is gone. */
   function hush(): void {
     cancelAnimationFrame(frame)
     frame = 0
     winds = null
     hand = null
     left = gone = wound = 0
+    key.classList.remove('held')
     view.classList.remove('plays')
-    void audio?.ctx.suspend().catch(() => {})
+    mute()
   }
+  // Without frames the spring would keep its turns and play them out loud on the way back.
+  const away = () => {
+    if (document.hidden) hush()
+  }
+  document.addEventListener('visibilitychange', away)
+  window.addEventListener('pagehide', hush)
 
   return {
     lay,
@@ -301,7 +331,8 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
     destroy(): void {
       hush()
       wait.clear()
-      void audio?.ctx.close().catch(() => {})
+      document.removeEventListener('visibilitychange', away)
+      window.removeEventListener('pagehide', hush)
       hall.remove()
       key.remove()
       tune.remove()

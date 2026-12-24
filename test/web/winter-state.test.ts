@@ -181,3 +181,14 @@ test("last winter's letter comes with the winter; a board of the version before 
   await readWinter()
   expect(lastLetter.get()).toBe('')
 })
+
+test('made on a page that has not heard of the one made elsewhere: the board keeps both, and the page has both (#1495)', async () => {
+  board = applyWinter(board, { op: 'tree-made', id: 'flake', how: 'theirs' }, 1)
+  changeWinter({ op: 'tree-made', id: 'flake', how: 'mine', over: '' })
+  await settle()
+  for (const w of [board, peekWinter()])
+    expect(w.tree?.made.map(m => [m.id, m.how])).toEqual([
+      ['flake', 'theirs'],
+      ['flake-2', 'mine'],
+    ])
+})

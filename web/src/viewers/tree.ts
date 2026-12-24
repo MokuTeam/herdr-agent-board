@@ -2,6 +2,7 @@
 // tasks that put things into the box. A script of its own beside app.js (server/viewers.ts), asked for
 // when the window is opened for the first time, so the board pays nothing for it until then.
 import {
+  FLAKES,
   isDone,
   LAST_GREEN,
   openCount,
@@ -15,6 +16,7 @@ import {
   riddlesOpen,
   STAR_TOYS,
   starReady,
+  TOYS,
   treeDay,
 } from '../models/tree.ts'
 import { lamps } from './tree/bisect.ts'
@@ -291,9 +293,18 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
   }
   let leaving: ReturnType<typeof setTimeout> | undefined
 
+  /** What was cut is in the box, under whatever name the board has kept it (core/winter-tree.ts). */
+  function boxed(): void {
+    const { made, won } = host.tree()
+    // The first one is what the quest gives.
+    const cut = made.find(({ id }) => TOYS[id]?.drawn && id !== FLAKES[0] && !won.some(w => w.id === id))
+    if (cut) host.change({ op: 'tree-done', id: `cut-${cut.id}`, won: [cut.id] })
+  }
   const unwatch = host.watch(() => {
+    if (!gone) boxed()
     if (!gone && !task) fill()
   })
+  boxed()
   fill()
   // Seen: the frog puts her box away on every device.
   host.change({ op: 'tree-seen', n: openCount(host.tree(), Date.now()) })

@@ -121,8 +121,12 @@ export const TOYS: Record<string, Toy> = {
   flake: { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
   'flake-2': { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
   'flake-3': { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
+  // shortcut: room for two that were cut on two devices at once (applyTree gives them their names); a third
+  // such one would be kept and not shown, add it here if that is ever seen.
+  'flake-4': { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
+  'flake-5': { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
 }
-/** So many paper snowflakes are kept. */
+/** So many paper snowflakes are cut before it asks which one goes. */
 export const FLAKES = ['flake', 'flake-2', 'flake-3'] as const
 
 /** Other pictures in the first sheet. */

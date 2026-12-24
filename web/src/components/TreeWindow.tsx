@@ -105,6 +105,7 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
           tree: () => peekWinter().tree ?? emptyTree(),
           change: changeWinter,
           watch: watchWinter,
+          refresh: () => void readWinter(),
           frog: () => {
             const one = frog.current?.querySelector('svg')?.cloneNode(true) as SVGSVGElement | undefined
             // Off her machine (tree.css), dressed for the occasion, and as large as the picture allows.

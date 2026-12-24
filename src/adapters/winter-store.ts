@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { applyWinter, type Winter, type WinterOp, winterFrom, winterOf } from '../core/winter.ts'
+import { madeAs } from '../core/winter-tree.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 
@@ -18,8 +19,10 @@ export interface WinterView {
 
 /** The letter out of the winter before `year`. */
 function letterFor(all: Record<string, unknown> | null | undefined, year: string): { letter?: string } {
-  const how = winterFrom(all?.[String(Number(year) - 1)]).tree?.made.find(m => m.id === 'letter')?.how
-  return how ? { letter: how } : {}
+  const { tree } = winterFrom(all?.[String(Number(year) - 1)])
+  // Two of them when two devices wrote at once (core/winter-tree.ts).
+  const how = tree && madeAs(tree, 'letter').map(m => m.how)
+  return how?.length ? { letter: how.join('\n\n') } : {}
 }
 
 export function readWinter(now = Date.now()): WinterView {

@@ -38,6 +38,8 @@ const VOICES: Record<string, Voice> = {
   flake: 'glass',
   'flake-2': 'glass',
   'flake-3': 'glass',
+  'flake-4': 'glass',
+  'flake-5': 'glass',
   cron: 'wood',
   house: 'wood',
   walnut: 'wood',

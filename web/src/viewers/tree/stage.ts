@@ -25,7 +25,7 @@ import {
 } from '../../models/tree.ts'
 import { atRest, type Sag, type Swing, sagAt, stepSwing, swing } from '../../models/tree-swing.ts'
 import { chime } from './chime.ts'
-import { button, make, toySprite } from './dom.ts'
+import { button, madeHow, make, toySprite } from './dom.ts'
 import { dried, sweeping } from './dry.ts'
 import { finds } from './finds.ts'
 import { type TreeHost, timers } from './host.ts'
@@ -685,7 +685,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     for (const { id } of won) {
       const toy = hung.get(id)
       if (!TOYS[id] || host.tree().hung.some(o => o.id === id) || toy?.air?.to === 'tree') continue
-      const el = known.get(id) ?? inTheBox(id)
+      const kept = drawnAs.get(id) === madeHow(id) || toy ? known.get(id) : undefined
+      const el = kept ?? inTheBox(id)
       // Its place is kept while it is out in the hand (which holds on to this very element) or on its way back.
       el.classList.toggle('out', !!toy && (toy.air !== null || !hand?.fresh))
       items.push(el)
@@ -695,7 +696,10 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     if (!items.length) box.append(make('p', 'tree-empty', {}, {}, t(won.length ? 'tree.box.out' : 'tree.box.empty')))
   }
 
+  /** How each in the box was made when its picture was drawn: another device may have cut a new one. */
+  const drawnAs = new Map<string, string | undefined>()
   function inTheBox(id: string): HTMLElement {
+    drawnAs.set(id, madeHow(id))
     const name = t(`tree.toy.${id}`)
     const el = make(
       'button',

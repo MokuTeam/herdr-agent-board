@@ -508,7 +508,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lit:not(.showing) .tree-light, .tree-star.waits .tree-sprite, .hunt-bug .tree-sprite, .tree-frog.sweeps, .tree-frog.sweeps::after, .tree-lamp.asked .tree-sprite, .climb-busy .tree-mark, .tree-end, .tree-prizes .tree-sprite, .tree-notes, .climb-log p, .climb-dialog, [data-hung] .climb-hung { animation: none; }
+  .lit:not(.showing) .tree-light, .tree-star.waits .tree-sprite, .hunt-bug .tree-sprite, .hunt-bug.cleans .tree-sprite, .tree-frog.sweeps, .tree-frog.sweeps::after, .tree-lamp.asked .tree-sprite, .climb-busy .tree-mark, .tree-end, .tree-prizes .tree-sprite, .tree-notes, .climb-log p, .climb-dialog, [data-hung] .climb-hung { animation: none; }
   .star-lit .star-halo, .star-lit .star-rays { transition: opacity 1s ease; }
   .climb-tree, .climb-stick, .climb-frog, .tree-commit, .tree-say, .tree-toy .tree-sprite, .tree-climb:not([data-summary]) .climb-tree, [data-summary] .climb-stick { transition: opacity 0.2s ease; }
 }
@@ -602,6 +602,8 @@
   .tree-frog.writes::after { animation-name: tree-writes-still; }
   .front, .open .parcel-inside > .tree-sprite { animation: none; }
   .toy-receipt > span { animation: none; opacity: 1; }
+  /* The flakes in the globe are there for as long, and stand still. */
+  .tree-sprite.shaken::after { animation: none; }
   .tree-comet { animation-name: tree-comet-still; }
   .case-parcel { transition: none; }
 }

@@ -97,6 +97,9 @@ test('a letter is read in the next winter, by every answer of the board, and not
   expect(readWinter(DEC).letter).toBeUndefined()
   expect([readWinter(NEXT).letter, readWinter(NEXT).winter.tree]).toEqual(['The blue box', undefined])
   expect(changeWinter({ op: 'tree-done', id: 'mail', won: [] }, NEXT).letter).toBe('The blue box')
+  // Two devices wrote before either had heard of the other: both are read.
+  changeWinter({ op: 'tree-made', id: 'letter', how: 'And the star', over: '' }, new Date(2027, 0, 14, 13).getTime())
+  expect(readWinter(NEXT).letter).toBe('The blue box\n\nAnd the star')
   // It is not copied: it stays where it was written.
   expect(JSON.stringify(onDisk()['2027'])).not.toContain('blue')
   expect(readWinter(new Date(2028, 11, 16).getTime()).letter).toBeUndefined()

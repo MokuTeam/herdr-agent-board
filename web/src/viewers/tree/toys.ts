@@ -577,6 +577,8 @@ const SPECIAL: Record<string, Special> = {
   flake: paper,
   'flake-2': paper,
   'flake-3': paper,
+  'flake-4': paper,
+  'flake-5': paper,
 
   friday: ({ host, tell }) => ({
     poke() {
