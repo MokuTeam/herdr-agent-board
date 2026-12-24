@@ -17,6 +17,14 @@ const pane = (id: string, session: string | null, more: Partial<HerdrPane> = {})
 })
 const snap = (...panes: HerdrPane[]): HerdrSnapshot => ({ workspaces: [], tabs: [], panes })
 
+/** A session in Claude's registry; `print`: `claude -p`. */
+const run = (session: string, print = false) => ({
+  sessionId: session,
+  kind: 'interactive',
+  entrypoint: print ? 'sdk-cli' : 'cli',
+  pid: 1,
+})
+
 /** A keeper with a clock of its own: `see` is one refresh, the sessions that run named; what it shows in each pane. */
 function keeper() {
   let at = 1_000_000
@@ -30,8 +38,11 @@ function keeper() {
     wait: (ms: number) => {
       at += ms
     },
-    see: (panes: HerdrPane[], ...running: string[]) =>
-      keep(snap(...panes), new Map(running.map(s => [s, {}]))).panes.map(p => p.agent_session?.value ?? null),
+    see: (panes: HerdrPane[], ...running: (string | ReturnType<typeof run>)[]) => {
+      const live = running.map(s => (typeof s === 'string' ? run(s) : s))
+      const { panes: shown } = keep(snap(...panes), new Map(live.map(session => [session.sessionId, { session }])))
+      return shown.map(p => p.agent_session?.value ?? null)
+    },
   }
 }
 
@@ -59,6 +70,17 @@ test("an agent's own claude --resume: the pane stays the agent's, and herdr is t
   k.see([pane('p1', AGENT)], AGENT)
   k.see([taken], AGENT)
   expect(k.told).toHaveLength(2)
+})
+
+test("an agent's own claude -p --resume: the pane is the agent's also while that one answers", () => {
+  const k = keeper()
+  k.see([pane('p1', AGENT)], AGENT)
+  expect(k.see([pane('p1', RESUMED)], AGENT, run(RESUMED, true))).toEqual([AGENT])
+  k.wait(5_000)
+  expect(k.see([pane('p1', RESUMED)], AGENT, run(RESUMED, true))).toEqual([AGENT])
+  expect(k.told).toEqual([['p1', AGENT]])
+  // In a pane of nobody else's it is shown as herdr has it.
+  expect(k.see([pane('p2', RESUMED)], run(RESUMED, true))).toEqual([RESUMED])
 })
 
 test("a Claude started inside the pane's own one that runs for a while: the pane is the agent's again once it ended", () => {

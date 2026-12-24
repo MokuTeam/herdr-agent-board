@@ -37,6 +37,13 @@ export interface LiveSession {
   [extra: string]: unknown
 }
 
+/**
+ * Whether a session runs, and in a terminal: `claude -p` is in the registry too while it answers, but
+ * has none, so no herdr pane is its own (#1496).
+ */
+export const runsInTerminal = (s: LiveSession | undefined): boolean =>
+  !!s && !String(s.entrypoint ?? '').startsWith('sdk-')
+
 export interface HistoryHit {
   session: string
   role: string

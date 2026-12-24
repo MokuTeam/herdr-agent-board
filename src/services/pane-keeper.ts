@@ -7,13 +7,14 @@
 //
 // Who runs is in Claude's registry (sessions/<pid>.json), which names a session only while its process
 // lives. So a pane last seen with a session that still runs, in the same terminal and in no other pane,
-// keeps it while herdr names one there that does not run. Every start that is meant to take a pane is
+// keeps it while herdr names one there that does not run, or runs without a terminal (-p). Every start that is meant to take a pane is
 // past that at once: after /clear, a compaction or /resume the same process runs the new session; a
 // wake, a herdr restart, a move or a switch comes after the old process ended.
 //
 // The board's own list is right from the first refresh. herdr is told GIVE_BACK_MS later, as every
 // message is checked against its answer before it is typed: by then a session that really
 // changed is in the registry under its new id.
+import { type LiveSession, runsInTerminal } from '../adapters/claude-home.ts'
 import { type HerdrPane, type HerdrSnapshot, herdrText } from '../adapters/herdr.ts'
 import { pace } from '../adapters/pacing.ts'
 import { giveBackArgs } from '../core/resume.ts'
@@ -30,7 +31,10 @@ export interface PaneKeeperOptions {
 }
 
 /** Herdr's snapshot with each pane's own session in it, by the sessions that run (`live`, by id). */
-export type PaneKeeper = (snap: HerdrSnapshot, live: ReadonlyMap<string, unknown>) => HerdrSnapshot
+export type PaneKeeper = (
+  snap: HerdrSnapshot,
+  live: ReadonlyMap<string, { readonly session: LiveSession }>,
+) => HerdrSnapshot
 
 const claudeIn = (p: HerdrPane): string => (p.agent === 'claude' && p.agent_session?.value) || ''
 
@@ -52,8 +56,8 @@ export function createPaneKeeper({
       if (!session) return p
       const own = kept.get(p.pane_id)
       const runs = own && own.terminal === p.terminal_id && live.has(own.session) && !named.has(own.session)
-      if (live.has(session)) {
-        // Both run: a Claude started inside the pane's own one. The pane is its own again after it.
+      if (runsInTerminal(live.get(session)?.session)) {
+        // Both run in a terminal: a Claude started inside the pane's own one. The pane is its own again after it.
         if (runs) own.tellAt = 0
         else kept.set(p.pane_id, { session, terminal: p.terminal_id, tellAt: 0 })
         return p

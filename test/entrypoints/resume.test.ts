@@ -74,8 +74,12 @@ test('the reporter waits until herdr holds the session in the pane, then reports
 test('#1496 a session herdr names in a pane while it does not run gives the pane no resume command', async () => {
   const box = await sandbox()
   // `claude --resume <id>` from an agent's shell: OTHER is what runs in the pane.
-  registerClaude(join(box.env.HOME as string, '.claude'), OTHER)
+  const claude = join(box.env.HOME as string, '.claude')
+  registerClaude(claude, OTHER)
   box.state({ 'agent get': claudeIn(SID), 'pane report-agent-session': { result: null } })
+  await report(box)
+  // With -p it runs while it answers, but not in the pane.
+  registerClaude(claude, SID, { pid: process.ppid, entrypoint: 'sdk-cli' })
   await report(box)
   expect(new Set(box.calls().map(c => c.slice(0, 2).join(' ')))).toEqual(new Set(['agent get']))
 })
@@ -332,7 +336,7 @@ test('#1496 a pane that is free resumes as before: its session ended, the same o
   const box = await sandbox()
   const s = setUp(box)
   const gone = Bun.spawnSync([process.execPath, '-e', ''])
-  registerClaude(s.work, OTHER, gone.pid)
+  registerClaude(s.work, OTHER, { pid: gone.pid })
   registerClaude(join(box.env.USERPROFILE as string, '.claude'), SID)
   for (const [what, state] of [
     ['a wake into a pane whose Claude has just ended', { 'agent get': claudeIn(OTHER) }],
