@@ -1,9 +1,10 @@
 // The remote mode end to end: a board with it on, a fake `tailscale` that says this computer's
 // Tailscale address is 127.0.0.1 and who calls from it, and a phone that pairs and drives the board.
 import { beforeAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { logged, serveBoard, sharedSandbox, unusedPort } from '../support/board-server.ts'
 import type { Sandbox } from '../support/sandbox.ts'
 
@@ -50,12 +51,12 @@ function rawStatus(port: number, host: string): Promise<string> {
   })
 }
 
-async function startRemoteBoard(box: Sandbox, remote: Record<string, unknown>) {
+async function startRemoteBoard(box: Sandbox, remote: Record<string, unknown>, env: Record<string, string> = {}) {
   const port = await unusedPort()
   const { url } = await serveBoard(
     box,
     { language: 'en', remote: { on: true, port, ...remote } },
-    { TAILSCALE_BIN_PATH: box.env.HERDR_BIN_PATH as string },
+    { TAILSCALE_BIN_PATH: box.env.HERDR_BIN_PATH as string, ...env },
   )
   const deadline = Date.now() + 8000
   for (;;) {
@@ -70,6 +71,7 @@ async function startRemoteBoard(box: Sandbox, remote: Record<string, unknown>) {
 
 describe('remote mode on', () => {
   const sandbox = sharedSandbox()
+  let dir = ''
   let url = ''
   let remoteUrl = ''
   let port = 0
@@ -93,8 +95,11 @@ describe('remote mode on', () => {
 
   beforeAll(async () => {
     const box = await sandbox()
+    dir = box.dir
     tailscaleState(box, 'me@example.com')
-    ;({ url, remoteUrl, port } = await startRemoteBoard(box, {}))
+    // git for the changes of a checkout
+    const PATH = [box.env.PATH, dirname(Bun.which('git') ?? '')].join(delimiter)
+    ;({ url, remoteUrl, port } = await startRemoteBoard(box, {}, { PATH }))
   }, 30_000)
 
   test('it says what it is, to anyone the tailnet vouches for', async () => {
@@ -168,6 +173,33 @@ describe('remote mode on', () => {
     expect((await phone(`/api/session/${encodeURIComponent(PI_KEY)}`)).status).toBe(200)
     expect(await (await phone('/api/peers')).json()).toEqual({ peers: [] })
   })
+
+  test('the changes of a checkout with a status cut at its limit: the phone gets the diff the computer gets', async () => {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-C', dir, ...args])
+    const many = join(dir, 'many')
+    const tracked = join(dir, 'tracked 100%.txt')
+    try {
+      writeFileSync(tracked, 'before\n')
+      // a tracked file among the many: git names each new one beside it, not their folder alone
+      mkdirSync(many)
+      writeFileSync(join(many, 'kept.txt'), '')
+      git('init', '--quiet')
+      git('add', tracked, many)
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
+      writeFileSync(tracked, 'after\n')
+      const long = 'n'.repeat(200)
+      for (let i = 0; i < 1400; i++) writeFileSync(join(many, `${long}${i}`), '')
+      const changes = async (r: Promise<Response>) => {
+        const { collectedAt: _, ...shown } = (await (await r).json()) as Record<string, unknown>
+        return shown
+      }
+      const here = await changes(fetch(`${url}/api/session/s1/changes`))
+      expect(here).toMatchObject({ available: true, truncated: true, diff: expect.stringContaining('+after') })
+      expect(await changes(phone('/api/session/s1/changes'))).toEqual(here)
+    } finally {
+      for (const path of [many, tracked, join(dir, '.git')]) rmSync(path, { recursive: true, force: true })
+    }
+  }, 20_000)
 
   test("what acts on the computer's screen, and approving pairings, stay with the computer", async () => {
     const post = (path: string, body: unknown) => phone(path, { method: 'POST', body: JSON.stringify(body) })

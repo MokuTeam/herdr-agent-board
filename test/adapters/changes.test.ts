@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { repoLook } from '../../src/adapters/fn-git.ts'
 import { archiveCommit, checkoutChanges, gitInfo, headCommit, repoRoot } from '../../src/adapters/git.ts'
 import { checkoutChangeList } from '../../src/adapters/move-pack.ts'
@@ -59,6 +59,52 @@ test('preview resolves the exact worktree, includes staged/unstaged names, prese
   assert.ok(bounded.available)
   assert.equal(bounded.truncated, true)
   assert.ok(bounded.diff.length <= 256 * 1024)
+})
+
+test('for a caller who may not see the board’s own files: not a checkout that is one, or that shows a change to one', async () => {
+  const { dir, git } = repo()
+  const root = realpathSync(dir)
+  const commit = (message: string) =>
+    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', message])
+  const folder = join(dir, 'папка доски')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'config.json'), 'one\ntwo\nthree\nfour\n')
+  git(['add', '-A'])
+  commit('own')
+  const mine = join(root, 'папка доски')
+  const asked: string[] = []
+  const own = (path: string): boolean => {
+    asked.push(path)
+    return path === mine || path.startsWith(mine + sep)
+  }
+  const refused = { available: false, own: true } as const
+  // nothing of it changed: shown, as without the check
+  writeFileSync(join(dir, 'tracked.txt'), 'after\n')
+  const { collectedAt: _, ...plain } = (await checkoutChanges(dir)) as { collectedAt: number }
+  expect(await checkoutChanges(dir, own)).toMatchObject(plain)
+  expect(asked).toEqual([root, join(root, 'tracked.txt')])
+  // changed; then moved out of the folder: the old name alone is its own
+  writeFileSync(join(folder, 'config.json'), 'one\ntwo\nthree\nfour\nfive\n')
+  expect(await checkoutChanges(dir, own)).toEqual(refused)
+  git(['mv', join(folder, 'config.json'), join(dir, 'moved.json')])
+  expect((await checkoutChanges(dir)) as { status: string }).toMatchObject({ status: expect.stringMatching(/^R/m) })
+  expect(await checkoutChanges(dir, own)).toEqual(refused)
+  // the checkout itself, with nothing changed
+  expect(await checkoutChanges(dir, path => path === root)).toEqual(refused)
+})
+
+test('for that caller, a status cut at the limit comes without its diff: not every file of it is named', async () => {
+  const { dir } = repo()
+  writeFileSync(join(dir, 'tracked.txt'), 'after\n')
+  const long = 'n'.repeat(200)
+  for (let i = 0; i < 1400; i++) writeFileSync(join(dir, `${long}${i}`), '')
+  const all = await checkoutChanges(dir)
+  assert.ok(all.available)
+  assert.equal(all.truncated, true)
+  assert.match(all.diff, /after/)
+  const theirs = await checkoutChanges(dir, () => false)
+  assert.ok(theirs.available)
+  assert.deepEqual([theirs.diff, theirs.truncated], ['', true])
 })
 
 test('missing cwd, non-repository and unborn repository are unavailable', async () => {

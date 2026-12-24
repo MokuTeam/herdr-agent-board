@@ -78,6 +78,7 @@ export type Manual =
   | 'caddyResume'
   | 'adminOff'
   | 'autoHttpsOff'
+  | 'adaptFails'
   | 'caddyBaked'
   | 'caddy1'
   | 'twoConfigs'
@@ -223,6 +224,12 @@ export const byHand = (s: PlanStep): boolean => s.id === BY_HAND_ID
  */
 const FETCH_MOST = 20
 const FETCH_CHARS = 1500
+/**
+ * How long a step that fetches them may take: a host takes 10 s before it is given up, and after
+ * the reload 2 s more and the second try; `both`: over http and https (nginx).
+ */
+const FETCH_S = FETCH_MOST * 22 + 40
+const FETCH_BOTH_S = FETCH_MOST * 42 + 40
 
 // ---------------------------------------------------------------------------------------------
 // The record and whose it is
@@ -548,6 +555,7 @@ function caddyProblems(f: ServerFacts, h: Holder): Manual[] {
   if (c.resume) why.push('caddyResume')
   if (c.adminOff) why.push('adminOff')
   if (c.autoHttpsOff) why.push('autoHttpsOff')
+  if (c.adaptFails) why.push('adaptFails')
   if (/^v?1\./.test(c.version)) why.push('caddy1')
   if (h.kind === 'container' && (c.mount === null || c.hostPath === null)) why.push('caddyBaked')
   return why
@@ -634,13 +642,38 @@ const hashOf = (path: string): string => `$(sudo cat ${q(path)} | sha256sum | cu
 const inPlace = (from: string, to: string): string =>
   `sudo sh -c ${shQuote(`test -s ${q(from)} && cat ${q(from)} > ${q(to)}`)}`
 /**
- * A file of theirs put in place whole (sshd_config): a copy of it beside it in its folder (its
- * mode and owner kept), the new text written into the copy, the copy moved over it, so a run cut
- * short never leaves it half written; through a symbolic link, the file it points to. Only from a
- * file that is there and not empty.
+ * A file of theirs put in place whole (sshd_config; their Caddyfile where their Caddy sees the
+ * folder): a copy of it beside it in its folder (its mode and owner kept), the new text written into
+ * the copy, the copy moved over it, so a run cut short never leaves it half written; through a
+ * symbolic link, the file it points to. Only from a file that is there and not empty.
  */
 const moveOver = (from: string, to: string): string =>
-  `sudo sh -c ${shQuote(`test -s ${q(from)} && t=$(readlink -f ${q(to)}) && p="\${t%/*}/.\${t##*/}.agent-board" && cp -p "$t" "$p" && cat ${q(from)} > "$p" && mv -f "$p" "$t"`)}`
+  `sudo sh -c ${shQuote(`test -s ${q(from)} && t=$(readlink -f ${q(to)}) && p="\${t%/*}/.\${t##*/}.agent-board.part" && cp -p "$t" "$p" && cat ${q(from)} > "$p" && mv -f "$p" "$t"`)}`
+/**
+ * In a run's folder while it writes their Caddyfile in place (a file mount sees no other file moved
+ * over it): one left there says the run was cut short in that write (a kill, a power cut).
+ */
+const WRITING = 'writing'
+/** Their Caddyfile written in place, the mark there meanwhile; both texts on the disk before their file is emptied. */
+const inPlaceMarked = (from: string, to: string, b: string): string =>
+  `sudo touch ${q(`${b}/${WRITING}`)}; sudo sync ${q(from)} ${q(`${b}/Caddyfile`)} ${q(`${b}/${WRITING}`)}; ${inPlace(from, to)}; sudo sync ${q(to)}; sudo rm -f ${q(`${b}/${WRITING}`)}`
+/** No run was cut short while it wrote their Caddyfile in place (or its Undo has put that right). */
+const NONE_CUT = `! sudo sh -c ${shQuote(`ls ${BACKUPS_DIR}/*/${WRITING}`)} >/dev/null 2>&1`
+/**
+ * Undo, first: their Caddyfile that a run cut short was writing in place, put back whole from that
+ * run's backup. Only while it holds no more than what that run was writing (its new text, or the
+ * backup in a rollback), from its start on: anything else is the owner's own since, and stays; so
+ * does the mark then, which keeps the backups (Undo's `forget`). `mended` in this run's folder: the
+ * file is not what Look read any more.
+ */
+const mendCut = (file: string, b: string): string =>
+  `sudo sh -c ${shQuote(
+    [
+      `for m in ${BACKUPS_DIR}/*/${WRITING}; do d=\${m%/*}; for w in "$d/Caddyfile.new" "$d/Caddyfile"; do`,
+      `if [ -s "$d/Caddyfile" ] && [ -s "$w" ] && [ -f ${q(file)} ] && n=$(wc -c < ${q(file)}) && [ "$n" -le "$(wc -c < "$w")" ] && head -c "$n" "$w" | cmp -s - ${q(file)}; then`,
+      `cat "$d/Caddyfile" > ${q(file)} && sync ${q(file)} && touch ${q(`${b}/mended`)} && rm -f "$m" && echo ${q(`${file} was being written by a run that did not finish: put back whole, as it was before that run.`)} || exit 1; break; fi; done; done`,
+    ].join(' '),
+  )}`
 /** A file of the board's written beside itself and moved in: one that is cut short is never the file. */
 const copyWhole = (from: string, to: string): string =>
   `sudo cp -p ${q(from)} ${q(`${to}.part`)}; sudo mv -f ${q(`${to}.part`)} ${q(to)}`
@@ -662,6 +695,15 @@ const wholeBlock = (file: string): string =>
   `n=$(sudo grep -c '^${BLOCK_BEGIN}' ${q(file)} || true); m=$(sudo grep -cx '${BLOCK_END}' ${q(file)} || true); if [ "$n" != "$m" ] || [ "$n" -gt 1 ]; then echo ${shQuote(`The board's block in ${file} is not whole: put it right by hand.`)}; false; fi`
 const blockText = (file: string): string =>
   `sudo cat ${q(file)} | B0=${shQuote(BLOCK_BEGIN)} E0=${shQuote(BLOCK_END)} awk 'index($0, ENVIRON["B0"]) == 1 { s = 1 } s { print } s && $0 == ENVIRON["E0"] { s = 0 }'`
+
+/** In a run's folder: the socket folder's mode before the run gave it Caddy's group (%a). */
+const FOLDER_MODE = 'folder-mode'
+/**
+ * The folder's mode as that file of a run's says it was (the first of several runs'; 2750, step 1's own,
+ * without one). The group bit first: chmod keeps a folder's when the mode does not name it (770).
+ */
+const modeBack = (saved: string, folder: string): string =>
+  `m=$(sudo sh -c ${shQuote(`cat ${saved}`)} 2>/dev/null | head -n 1); sudo chmod g-s ${q(folder)} && sudo chmod "\${m:-2750}" ${q(folder)}`
 
 const gidWord = (f: ServerFacts): string => {
   const gid = f.folder?.gid
@@ -912,8 +954,8 @@ function fetchInto(hosts: string[], file: string, address: string, both = false)
   ]
 }
 
-/** The same statuses as in the file (one retry after 2 s; a host that did not answer before left out, call 21). */
-function compareWith(file: string, address: string, both = false): string[] {
+/** The same statuses as in the file (one retry after 2 s; a host that did not answer before left out, call 21); with `fail: false` a difference is only said. */
+function compareWith(file: string, address: string, { both = false, fail = true } = {}): string[] {
   const test = both
     ? `{ [ "$a" != 000 ] && [ "$(st "$h" 80 http)" != "$a" ]; } || { [ "$s" != 000 ] && [ "$(st "$h")" != "$s" ]; }`
     : `[ "$s" != 000 ] && [ "$(st "$h")" != "$s" ]`
@@ -921,7 +963,7 @@ function compareWith(file: string, address: string, both = false): string[] {
   return [
     statusFn(address),
     `bad=$(sudo cat ${q(file)} | while read -r ${read}; do if ${test}; then sleep 2; if ${test}; then echo "$h answers otherwise than before the reload"; fi; fi; done)`,
-    'if [ -n "$bad" ]; then echo "$bad"; false; fi',
+    `if [ -n "$bad" ]; then echo "$bad"${fail ? '; false' : ''}; fi`,
   ]
 }
 
@@ -1009,8 +1051,8 @@ const hostsFn = (t: TheirCaddy): string =>
 
 /**
  * The steps that change their Caddyfile and reload their Caddy (cases 2 and 3, their Undo): a
- * backup and their host names first; the new text beside their file and checked there, then
- * written in place (or, for a file mount, written in place and checked at once); their sites
+ * backup and their host names first; the new text beside their file and checked there, then moved
+ * over it (or, for a file mount, written in place and checked at once); their sites
  * fetched before and after the reload. `edit` makes the new text from the old on stdin; `add` is
  * appended; `out` and `into` say how the host names change. A chain whose backup step finds nothing
  * to do (the line or block as wanted already) is skipped whole: the later steps skip when there is
@@ -1045,8 +1087,12 @@ function chain(
     wantLine,
     `if [ "$new" != "$want" ]; then echo 'The host names your Caddy serves would change. Wanted:'; echo "$want"; echo 'Found:'; echo "$new"; false; fi`,
   ]
+  // a file this Undo has just mended is not what Look read
+  const asLooked = o.undo ? ` && ! sudo test -f ${q(`${b}/mended`)}` : ''
   const shaCheck =
-    t.sha !== '' ? [`if [ "${hashOf(t.file)}" != ${t.sha} ]; then echo '@@changed config'; false; fi`] : []
+    t.sha !== '' ? [`if [ "${hashOf(t.file)}" != ${t.sha} ]${asLooked}; then echo '@@changed config'; false; fi`] : []
+  // whole or not at all where their Caddy sees the folder; in place, marked, where it sees the file alone
+  const putBack = t.candidate ? moveOver(backup, t.file) : inPlaceMarked(backup, t.file, b)
   const newText = (into: string): string[] => [
     ...o.extraCheck,
     `sudo cat ${q(t.file)} | ${o.edit} | sudo tee ${q(into)} >/dev/null`,
@@ -1058,11 +1104,12 @@ function chain(
       {
         commands: [
           `sudo install -d -m 700 ${q(b)}`,
+          ...(o.undo ? [mendCut(t.file, b)] : []),
           `sudo cp -p ${q(t.file)} ${q(backup)}`,
           `sudo chmod 600 ${q(backup)}`,
           ...(t.live ? [hostsFn(t), `hosts ${q(t.cfg)} | sudo tee ${q(`${b}/hosts-before`)} >/dev/null`] : []),
         ],
-        skipIf: o.present ? [o.present] : [],
+        skipIf: o.present ? [o.present, ...(o.undo ? [NONE_CUT] : [])] : [],
         check: [`sudo test -f ${q(backup)}`],
         touches: [{ kind: 'backup', what: t.file }],
         record: o.undo ? [] : [{ kind: 'backup', of: t.file, path: backup }],
@@ -1070,8 +1117,9 @@ function chain(
       params,
     ),
   ]
-  // their file back as it was: never one that imports the board's site while that site is not there
-  const restore = `if ${importsSite([backup])} && ! sudo test -s ${SITE_FILE}; then echo ${q(`${t.file} is left as it is: its backup imports ${SITE_FILE}, which is not there.`)}; false; else ${inPlace(backup, t.file)}; fi`
+  // their file back as it was (left alone when it is): never one that imports the board's site while
+  // that site is not there
+  const restore = `if sudo cmp -s ${q(backup)} ${q(t.file)}; then :; elif ${importsSite([backup])} && ! sudo test -s ${SITE_FILE}; then echo ${q(`${t.file} is left as it is: its backup imports ${SITE_FILE}, which is not there.`)}; false; else ${putBack}; fi`
   const reloaded = `${b}/reloaded`
   const validate = mk(
     'validate',
@@ -1090,7 +1138,7 @@ function chain(
       commands: [
         ...shaCheck,
         ...(t.candidate ? [] : newText(`${b}/Caddyfile.new`)),
-        inPlace(t.candidate ?? `${b}/Caddyfile.new`, t.file),
+        t.candidate ? moveOver(t.candidate, t.file) : inPlaceMarked(`${b}/Caddyfile.new`, t.file, b),
         ...(t.candidate ? [`sudo rm -f ${q(t.candidate)}`] : []),
       ],
       skipIf: noBackup,
@@ -1121,7 +1169,13 @@ function chain(
   if (!t.live) return steps
   const fetch = t.fetch && o.hosts.length > 0
   if (fetch)
-    steps.push(mk('fetch-before', { commands: fetchInto(o.hosts, `${b}/before`, t.address), skipIf: noBackup }))
+    steps.push(
+      mk('fetch-before', {
+        commands: fetchInto(o.hosts, `${b}/before`, t.address),
+        skipIf: noBackup,
+        timeoutS: FETCH_S,
+      }),
+    )
   steps.push(
     mk(
       'reload',
@@ -1140,14 +1194,23 @@ function chain(
               ]
             : []),
           `if sudo test -f ${q(reloaded)}; then ${t.reload.join('; ')}; fi`,
-          ...(fetch ? compareWith(`${b}/before`, t.address) : []),
+          // said, never a rollback that failed: everything is back by now
+          ...(fetch ? compareWith(`${b}/before`, t.address, { fail: false }) : []),
         ],
         touches: [{ kind: 'reload', what: t.file }],
+        ...(fetch && { timeoutS: FETCH_S }),
       },
       params,
     ),
   )
-  if (fetch) steps.push(mk('fetch-after', { commands: compareWith(`${b}/before`, t.address), skipIf: noBackup }))
+  if (fetch)
+    steps.push(
+      mk('fetch-after', {
+        commands: compareWith(`${b}/before`, t.address),
+        skipIf: noBackup,
+        timeoutS: FETCH_S,
+      }),
+    )
   return steps
 }
 
@@ -1534,21 +1597,27 @@ function ownSteps(x: Ctx, c: OwnCaddy): { built: Built[]; relies: Rely[] } {
               ? [`sudo install -d -m 700 ${q(x.b)}`, ...fetchInto(hosts, `${x.b}/nginx-before`, '127.0.0.1', true)]
               : []),
             'sudo systemctl reload nginx',
-            ...(hosts.length ? ['sleep 1', ...compareWith(`${x.b}/nginx-before`, '127.0.0.1', true).slice(1)] : []),
+            ...(hosts.length
+              ? ['sleep 1', ...compareWith(`${x.b}/nginx-before`, '127.0.0.1', { both: true }).slice(1)]
+              : []),
           ],
           check: ['systemctl is-active --quiet nginx'],
           touches: [{ kind: 'reload', what: 'nginx' }],
-          timeoutS: 300,
+          timeoutS: FETCH_BOTH_S,
         }),
         done: nginxDone,
       },
       {
         step: mk('acme-path', {
           commands: [
-            `for i in 1 2 3 4 5 6 7 8 9 10; do a=$(curl -s -m 5 --resolve ${q(`${w.domain}:80:${resolveAt(at)}`)} ${q(`http://${w.domain}${CHECK_PATH}`)} || true); if [ "$a" = agent-board ]; then break; fi; sleep 2; done`,
+            // a server with wget alone asks by it, one with neither goes unchecked
+            `r=${q(`${w.domain}:80:${resolveAt(at)}`)}`,
+            `get() { if command -v curl >/dev/null; then curl -s -m 5 --resolve "$r" ${q(`http://${w.domain}${CHECK_PATH}`)}; elif command -v wget >/dev/null; then wget -q -O - -T 5 -t 1 --header "Host: \${r%%:80:*}" "http://\${r#*:80:}${CHECK_PATH}"; else echo agent-board; fi; }`,
+            "if ! command -v curl >/dev/null && ! command -v wget >/dev/null; then echo 'There is no curl and no wget here: this check is skipped.'; fi",
+            'for i in 1 2 3 4 5 6 7 8 9 10; do a=$(get || true); if [ "$a" = agent-board ]; then break; fi; sleep 2; done',
             `if [ "$a" != agent-board ]; then echo ${shQuote(`nginx does not hand ${CHECK_PATH} for ${w.domain} to the board's Caddy. It answered:`)} "$a"; false; fi`,
           ],
-          timeoutS: 60,
+          timeoutS: 90,
         }),
         done: nginxDone,
       },
@@ -1592,10 +1661,17 @@ function caseTwo(x: Ctx, t: TheirCaddy): { built: Built[]; relies: Rely[] } | Ma
       step: mk(
         'folder-group',
         {
-          commands: [`sudo chgrp ${q(group)} ${q(folder)}`, socket(group), `sudo chmod 2750 ${q(folder)}`],
+          commands: [
+            `sudo install -d -m 700 ${q(x.b)}`,
+            `stat -c %a ${q(folder)} | sudo tee ${q(`${x.b}/${FOLDER_MODE}`)} >/dev/null`,
+            `sudo chgrp ${q(group)} ${q(folder)}`,
+            socket(group),
+            `sudo chmod 2750 ${q(folder)}`,
+            `e=$(getent group ${q(group)} || true); if [ -n "\${e##*:}" ]; then echo "These members of Caddy's group can open the board's socket too (its login still asks them): $e"; fi`,
+          ],
           skipIf: [`[ "$(stat -c %G ${q(folder)})" = ${q(group)} ]`],
           check: [`[ "$(stat -c %G ${q(folder)})" = ${q(group)} ]`],
-          undo: [`sudo chgrp ${q(was)} ${q(folder)}`, socket(was), `sudo chmod 2750 ${q(folder)}`],
+          undo: [`sudo chgrp ${q(was)} ${q(folder)}`, socket(was), modeBack(`${x.b}/${FOLDER_MODE}`, folder)],
           touches: [{ kind: 'group', what: folder }],
           record: [{ kind: 'group', path: folder, from: was, to: group }],
         },
@@ -1908,6 +1984,7 @@ export function undoPlan(
           item.path === NGINX_FILE ? 'drop-nginx-file' : item.path === SITE_FILE ? 'drop-site-file' : 'drop-caddyfile'
         const dir = item.path === SITE_FILE ? SITE_DIR : item.path === CADDY_FILE ? CADDY_DIR : null
         const nginx = item.path === NGINX_FILE
+        const drop = dropFile(item.path, item.sha256, o.removeEdited)
         // a copy first, which the rollback puts back (only where the file is gone)
         const saved = `${b}/${item.path.slice(item.path.lastIndexOf('/') + 1)}.dropped`
         const hosts = nginx && f.host.fetch === 'curl' ? fetchHosts(f.nginx?.serverNames ?? [], r.domain) : []
@@ -1932,7 +2009,10 @@ export function undoPlan(
                 `sudo install -d -m 700 ${q(b)}`,
                 `if sudo test -f ${q(item.path)}; then sudo cp -p ${q(item.path)} ${q(saved)}; fi`,
                 ...(hosts.length ? fetchInto(hosts, `${b}/nginx-before`, '127.0.0.1', true) : []),
-                `if sudo test -e ${q(item.path)}; then ${dropFile(item.path, item.sha256, o.removeEdited)}; fi`,
+                item.path === SITE_FILE
+                  ? // an import moved by hand to another file of theirs still needs it: kept, and said
+                    `e=$(sudo grep -rEls --exclude-dir=${SITE_DIR.slice(SITE_DIR.lastIndexOf('/') + 1)} --exclude='.*' ${shQuote(IMPORTS_SITE)} ${dirOf(SITE_DIR)}/ | head -n 1); if [ -n "$e" ]; then echo "${SITE_FILE} stays: $e still imports it."; elif sudo test -e ${q(item.path)}; then ${drop}; fi`
+                  : `if sudo test -e ${q(item.path)}; then ${drop}; fi`,
                 `sudo rm -f ${q(`${item.path}.part`)}`,
                 ...(dir ? [`sudo rmdir ${q(dir)} 2>/dev/null || true`] : []),
                 ...(nginx
@@ -1940,7 +2020,7 @@ export function undoPlan(
                       'sudo nginx -t',
                       'sudo systemctl reload nginx',
                       ...(hosts.length
-                        ? ['sleep 1', ...compareWith(`${b}/nginx-before`, '127.0.0.1', true).slice(1)]
+                        ? ['sleep 1', ...compareWith(`${b}/nginx-before`, '127.0.0.1', { both: true }).slice(1)]
                         : []),
                     ]
                   : []),
@@ -1955,7 +2035,7 @@ export function undoPlan(
                 ...(nginx ? [{ kind: 'reload' as const, what: 'nginx' }] : []),
               ],
               record: [item],
-              timeoutS: nginx ? 300 : 60,
+              timeoutS: nginx ? FETCH_BOTH_S : 60,
             },
             { file: item.path },
           ),
@@ -2021,7 +2101,7 @@ export function undoPlan(
               commands: [
                 `if [ "$(stat -c %G ${q(item.path)})" = ${q(item.to)} ]; then sudo chgrp ${q(item.from)} ${q(item.path)}; fi`,
                 socket,
-                `sudo chmod 2750 ${q(item.path)}`,
+                modeBack(`${BACKUPS_DIR}/*/${FOLDER_MODE}`, item.path),
               ],
               touches: [{ kind: 'group', what: item.path }],
               record: [item],
@@ -2125,7 +2205,8 @@ export function undoPlan(
   steps.push(
     mk('forget', {
       commands: [
-        `sudo rm -rf ${RECORD_FILE} ${BACKUPS_DIR} ${CADDY_DIR}`,
+        `if ${NONE_CUT}; then sudo rm -rf ${BACKUPS_DIR}; else echo ${q(`A run was cut short while it wrote your Caddyfile, and the file has changed since. Check it: as it was before that run it is in ${BACKUPS_DIR}, which stays.`)}; fi`,
+        `sudo rm -rf ${RECORD_FILE} ${CADDY_DIR}`,
         "# the runs' scripts and logs go with the folder: sudo rm -rf /etc/agent-board",
       ],
       touches: [{ kind: 'file', what: RECORD_FILE }],

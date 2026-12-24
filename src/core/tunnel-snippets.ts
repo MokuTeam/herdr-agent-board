@@ -63,7 +63,7 @@ export function stepOnePaste(user: string, socket: string, publicKey: string): s
     `[ -d ${folder} ] || sudo install -d -m 2750 -o ${user} -g ${user} ${folder}`,
     'sudo install -d -m 755 /etc/ssh/authorized_keys',
     `echo ${word(keysLine(publicKey))} | sudo tee ${keysFile(user)} >/dev/null`,
-    `grep -qx ${word(`Match User ${user}`)} ${config} || printf '\\n%s\\n' ${word(sshdBlock(user))} | sudo tee -a ${config} >/dev/null`,
+    `sudo grep -qx ${word(`Match User ${user}`)} ${config} || printf '\\n%s\\n' ${word(sshdBlock(user))} | sudo tee -a ${config} >/dev/null`,
     '[ -d /run/sshd ] || sudo install -d -m 755 /run/sshd',
     'sudo sshd -t',
     SSHD_RELOAD,

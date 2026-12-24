@@ -107,6 +107,8 @@ export interface CaddyFacts {
   hosts: string[]
   adminOff: boolean
   autoHttpsOff: boolean
+  /** `caddy adapt` of their config failed: what it serves is not known. */
+  adaptFails?: true
   sha256: string
   endsWithNewline: boolean
   address: string
