@@ -2,8 +2,8 @@
 //   - `<root>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`
 //   - `<root>/conversation_summaries.db` (titles, workspace paths, subagent children, history)
 // Reads are bounded and cached by mtime and size; a missing or unreadable file or database
-// degrades gracefully so the card and live terminal remain available.
-import { Database } from 'bun:sqlite'
+// degrades gracefully so the card and live terminal remain available. The databases are read through
+// agy-db.ts, which leaves nothing in agy's folder.
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -27,6 +27,7 @@ import { type Helper, type HelperDetail, type Helpers, publicHelper } from '../c
 import { sameDir } from '../core/launch/names.ts'
 import { type ConversationTurn, withoutPasteTags } from '../core/transcript.ts'
 import type { TranscriptInfo } from '../core/types.ts'
+import { readAgyDb } from './agy-db.ts'
 import { type HistoryHit, type HistoryResult, readTail, type SessionThread } from './claude-home.ts'
 import { herdrText } from './herdr.ts'
 
@@ -147,13 +148,14 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     const path = conversationDbPath(session)
     if (!path || rootSession(session) !== session) return
     try {
-      using db = new Database(path, { readonly: true })
-      const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
-      if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return
-      // shortcut: scan the last 32 user inputs; index by digest if a recovery window can contain more.
-      const rows = db
-        .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT 32`)
-        .all(STEP.USER_INPUT) as AgyStepRow[]
+      const rows = readAgyDb(path, db => {
+        const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
+        if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return []
+        // shortcut: scan the last 32 user inputs; index by digest if a recovery window can contain more.
+        return db
+          .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT 32`)
+          .all(STEP.USER_INPUT) as AgyStepRow[]
+      })
       for (const row of rows) {
         const { at, content } = readStep(decodeStep(row))
         if (
@@ -182,19 +184,21 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
       if (noPicker.get(path) === stamp) return
     }
     try {
-      using db = new Database(path, { readonly: true })
-      const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
-      if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return
       const filter =
         mode === 'picker'
           ? `step_type = ${STEP.ERROR_MESSAGE} AND idx = (SELECT MAX(idx) FROM steps)`
           : `step_type IN (${STEP.PLANNER_RESPONSE}, ${STEP.ERROR_MESSAGE})`
-      const row = db
-        .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps
+      const row = readAgyDb(path, db => {
+        const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
+        if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return undefined
+        return db
+          .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps
           WHERE idx >= ? AND ${filter}
             AND NOT EXISTS (SELECT 1 FROM steps WHERE idx >= ? AND step_type = ?)
           ORDER BY idx DESC LIMIT 1`)
-        .get(startStep, startStep, STEP.USER_INPUT) as AgyStepRow | null
+          .get(startStep, startStep, STEP.USER_INPUT) as AgyStepRow | null
+      })
+      if (row === undefined) return // another conversation's database
       if (mode === 'picker') noPicker.set(path, stamp)
       if (!row || row.status !== STEP_STATUS.DONE) return
       const step = decodeStep(row)
@@ -229,22 +233,18 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     const cached = forkParentCache.get(dbPath)
     if (cached && cached.stamp === stamp) return cached.parent
     let parent: string | null = null
-    let db: Database | null = null
     try {
-      db = new Database(dbPath, { readonly: true })
-      const row = db.query('SELECT data FROM parent_references ORDER BY idx DESC LIMIT 1').get() as {
-        data?: unknown
-      } | null
+      const row = readAgyDb(
+        dbPath,
+        db =>
+          db.query('SELECT data FROM parent_references ORDER BY idx DESC LIMIT 1').get() as { data?: unknown } | null,
+      )
       if (row?.data instanceof Uint8Array) {
         const parsed = decodeParentReferenceCascadeId(row.data)
         if (parsed && parsed.toLowerCase() !== session.toLowerCase()) parent = parsed
       }
     } catch {
       return cached?.parent ?? null
-    } finally {
-      try {
-        db?.close(false)
-      } catch {}
     }
     forkParentCache.set(dbPath, { stamp, parent })
     return parent
@@ -277,22 +277,20 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     }
     const missing = stepIndices.filter(idx => !entry.queried.has(idx))
     if (missing.length > 0) {
-      let db: Database | null = null
       try {
-        db = new Database(dbPath, { readonly: true })
         const placeholders = missing.map(() => '?').join(',')
-        const rows = db.query(`SELECT idx, status FROM steps WHERE idx IN (${placeholders})`).all(...missing) as {
-          idx: number
-          status: number
-        }[]
+        const rows = readAgyDb(
+          dbPath,
+          db =>
+            db.query(`SELECT idx, status FROM steps WHERE idx IN (${placeholders})`).all(...missing) as {
+              idx: number
+              status: number
+            }[],
+        )
         for (const idx of missing) entry.queried.add(idx)
         for (const r of rows) entry.statuses.set(r.idx, r.status)
       } catch {
         return []
-      } finally {
-        try {
-          db?.close(false)
-        } catch {}
       }
     }
     return tasks.filter(t => {
@@ -340,16 +338,18 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     const walSt = statOf(`${dbPath}-wal`)
     const stamp = `${mainSt.mtimeMs}:${mainSt.size}|${walSt?.mtimeMs ?? 0}:${walSt?.size ?? 0}`
     if (stamp === dbStamp) return
-    let db: Database | null = null
     try {
-      db = new Database(dbPath, { readonly: true })
-      const rows = db
-        .query(
-          `SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
+      const rows = readAgyDb(
+        dbPath,
+        db =>
+          db
+            .query(
+              `SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
                   status, agent_name, parent_conversation_id, killed
              FROM conversation_summaries`,
-        )
-        .all() as SummaryRow[]
+            )
+            .all() as SummaryRow[],
+      )
       summaries.clear()
       childrenByParent.clear()
       for (const row of rows) {
@@ -364,11 +364,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
       }
       dbStamp = stamp
     } catch {
-      // Locked, migrating, or unexpected schema: keep the previous cache or empty map.
-    } finally {
-      try {
-        db?.close(false)
-      } catch {}
+      // Written all the while, migrating, or unexpected schema: keep the previous cache or empty map.
     }
   }
 

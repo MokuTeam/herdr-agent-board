@@ -21,12 +21,13 @@
 // forgotten. A sleeper kept in its pane is looked at again at every look after that (#243,
 // `giveBack`): given back once what kept it has gone, or once herdr has restored its pane after
 // starting over.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { archivedFiles, getArchived, isArchived } from '../../adapters/archive-store.ts'
 import { isProjectMaster, readCard } from '../../adapters/cards.ts'
 import type { LiveSession } from '../../adapters/claude-home.ts'
+import { fileLines } from '../../adapters/file-lines.ts'
 import type { HerdrSnapshot } from '../../adapters/herdr.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../../adapters/pane-facts.ts'
 import type { LiveHit, ProfileHomes } from '../../adapters/profile-homes.ts'
@@ -2157,7 +2158,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const provider = lines ? piProvider(lines) : ''
         let started = ''
         try {
-          started = piSessionCwd(readFileSync(file, 'utf8').split('\n', 1)[0] ?? '')
+          const [header = ''] = fileLines(file) // the first line only: the file is closed after it
+          started = piSessionCwd(header)
         } catch {}
         const sleeper: PiSleeper = {
           session: file,

@@ -4,7 +4,7 @@
 // restart of wake and of herdr, it wakes on the same session file and account in its pane or in a
 // new tab, and Claude's answers stay as they were.
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ProcRow, ProcSys } from '../../src/adapters/pi-processes.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
@@ -153,7 +153,7 @@ function world(
         : null,
     configDir: () => (o.configDir === undefined ? join(home, '.claude-work') : o.configDir),
     tail: f => (existsSync(f) ? readFileSync(f, 'utf8').split('\n') : null),
-    sessionName: f => (existsSync(f) ? piSessionName(readFileSync(f, 'utf8')) : ''),
+    sessionName: f => (existsSync(f) ? piSessionName(readFileSync(f, 'utf8').split('\n')) : ''),
     writtenAt: () => 0,
     exists: p => existsSync(p),
     async newTab(workspace, cwd, label) {
@@ -421,6 +421,49 @@ test('a pane where pi was stopped by hand is taken as that session asleep there,
   })
   expect(await engine.adoptPi('w1:p1', join(w.dir, 'x.txt'))).toMatchObject({ ok: false })
 })
+
+test('#1217: a pane taken as a long pi session asleep there: its name and its folder read without holding its file', async () => {
+  const dir = isolatedHome()
+  const cwd = join(dir, 'Проект x 50%')
+  const file = sessionFile(dir, ID, cwd, [{ type: 'session_info', name: 'billing 50%' }])
+  // 60 MB of answers, Cyrillic and ASCII: the name is far above the end the card reads.
+  const text = 'Привет, это длинный ответ с кириллицей and ASCII text mixed in. '.repeat(40)
+  const line = Buffer.from(`${JSON.stringify({ type: 'message', message: { role: 'assistant', content: text } })}\n`)
+  const fd = openSync(file, 'a')
+  try {
+    for (let n = 0; n < 60 << 20; n += line.length) writeSync(fd, line)
+  } finally {
+    closeSync(fd)
+  }
+  // Each in a process of its own, so its peak memory is that read's alone.
+  const adopt = async (name: string) => {
+    const proc = Bun.spawn(
+      [process.execPath, join(import.meta.dir, '../support/pi-adopt.ts'), file, join(dir, name || 'none'), name],
+      {
+        env: process.env,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    expect(code, err).toBe(0)
+    return JSON.parse(out) as { answer: unknown; cwd: string; before: number; after: number }
+  }
+  // The card has a name: only the folder comes from the file. It has none: the name does too.
+  for (const [given, name] of [
+    ['Billing', 'Billing'],
+    ['', 'billing 50%'],
+  ] as const) {
+    const r = await adopt(given)
+    expect(r).toMatchObject({ answer: { ok: true, pane: 'w1:p1', name }, cwd })
+    // maxRSS in KB; a platform that does not give it reads 0. Read whole, the file held twice its size.
+    if (r.after) expect({ given, less: (r.after - r.before) / 1024 < 48 }).toEqual({ given, less: true })
+  }
+}, 60_000)
 
 test('Claude’s answers are as before beside a pi sleeper: /sleeping and the session file', async () => {
   const w = world()
