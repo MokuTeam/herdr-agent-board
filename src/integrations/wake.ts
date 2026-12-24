@@ -6,7 +6,13 @@
 import { readdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { knobMs } from '../adapters/pacing.ts'
-import { peekAgySleepers, peekPiSleepers, peekWakeSessions } from '../adapters/wake-files.ts'
+import {
+  isToForget,
+  peekAgySleepers,
+  peekPiSleepers,
+  peekWakeForget,
+  peekWakeSessions,
+} from '../adapters/wake-files.ts'
 import { t } from '../core/lang.ts'
 import { createHerdrWake, type SleepingSession, type SleepProvider } from './herdr-wake.ts'
 
@@ -19,6 +25,8 @@ export type Reach = 'up' | 'down' | 'slow'
 export interface BoardWake extends SleepProvider {
   /** Whether the board's wake answers now (GET /alive, 2 s); the separate plugin's router left on its port does not count. */
   reach(): Promise<Reach>
+  /** What wake can hold (GET /alive, adapters/wake-api.ts WAKE_HOLD_LEVEL; 1 when it does not say), or null when it does not answer. */
+  holdLevel(): Promise<number | null>
   /**
    * A sleeper moved to another profile (#250, `board move`): its entry in wake names `dir` from now
    * on (POST /profile). A wake started before `board move` existed has no such path: it says so.
@@ -27,7 +35,8 @@ export interface BoardWake extends SleepProvider {
   /**
    * A session moved to another agent in its pane (#1117, `board switch`): wake holds the pane for
    * it (POST /hold), or lets go of it with `release`. A wake started before board switch existed
-   * has no such path: `old` says so. `renew`: a hold the move has taken already, taken again (#1129).
+   * has no such path: `old` says so. `renew`: a hold the move has taken already, taken again (#1129);
+   * refused for a session wake keeps no more (#1181).
    */
   hold(pane: string, session: string, release?: boolean, renew?: boolean): Promise<WakeCall>
   /** The move done (#1117): wake lets go of the pane and forgets the old session `from` (POST /moved). */
@@ -80,9 +89,11 @@ function fileSleepers(sessionsFile: string): SleepingSession[] {
     return []
   }
   const list: SleepingSession[] = []
+  // A moved sleeper's old session wake has still to forget (#1172) is no sleeper of the board's either.
+  const asked = present.has('wake-forget.json') ? peekWakeForget(join(dir, 'wake-forget.json')) : new Map()
   if (present.has(basename(sessionsFile))) {
     for (const [pane, s] of Object.entries(peekWakeSessions(sessionsFile))) {
-      if (!s.slept_at) continue
+      if (!s.slept_at || isToForget(asked, s.session, s.slept_at)) continue
       list.push({
         name: s.name || s.title || '',
         pane: s.freed ? '' : pane,
@@ -113,7 +124,8 @@ function fileSleepers(sessionsFile: string): SleepingSession[] {
   for (const agent of ['agy', 'codex'] as const) {
     const file = `wake-${agent}.json`
     if (!present.has(file)) continue
-    for (const s of Object.values(peekAgySleepers(join(dir, file))))
+    for (const s of Object.values(peekAgySleepers(join(dir, file)))) {
+      if (isToForget(asked, s.session, s.slept_at)) continue
       list.push({
         name: s.name,
         pane: s.pane,
@@ -125,6 +137,7 @@ function fileSleepers(sessionsFile: string): SleepingSession[] {
         cwd: s.cwd,
         fromFile: true,
       })
+    }
   }
   return list
 }
@@ -166,17 +179,22 @@ export function createBoardWake(o: {
   // texts naming the board's wake.
   const api = createHerdrWake(o.url, fetchFn, now, 'wake')
   /**
-   * Whether the board's wake answers GET /alive (`{ pid }`, never waiting on herdr, unlike its
-   * /status); the separate plugin's router left on the port has no /alive and is `down`.
+   * The board's wake's answer to GET /alive (`{ pid, hold }`, never waiting on herdr, unlike its
+   * /status), or how it did not; the separate plugin's router left on the port has no /alive and is
+   * `down`.
    */
-  async function reach(): Promise<Reach> {
+  async function alive(): Promise<Record<string, unknown> | 'down' | 'slow'> {
     try {
       const res = await fetchFn(`${o.url}/alive`, { signal: AbortSignal.timeout(answerMs()) })
       const body: unknown = res.ok ? await res.json() : await res.body?.cancel()
-      return isObject(body) && typeof body.pid === 'number' ? 'up' : 'down'
+      return isObject(body) && typeof body.pid === 'number' ? body : 'down'
     } catch (err) {
       return isTimeout(err) ? 'slow' : 'down'
     }
+  }
+  async function reach(): Promise<Reach> {
+    const a = await alive()
+    return typeof a === 'string' ? a : 'up'
   }
 
   /**
@@ -227,8 +245,17 @@ export function createBoardWake(o: {
       return api.sleep(item)
     },
     reach,
+    async holdLevel() {
+      const a = await alive()
+      return typeof a === 'string' ? null : typeof a.hold === 'number' ? a.hold : 1
+    },
     async hold(pane, session, release, renew) {
-      const answer = await call('/hold', { pane, session, ...(release && { release: true }) })
+      const answer = await call('/hold', {
+        pane,
+        session,
+        ...(release && { release: true }),
+        ...(renew && { renew: true }),
+      })
       // A hold wake may have taken though its answer did not come: let go of it, as the move does not
       // go on. Not a renewal: that would let go of the hold the move still has.
       if (!release && !renew && !answer.ok && answer.timeout) await call('/hold', { pane, session, release: true })

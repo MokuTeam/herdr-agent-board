@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardPayload } from '../../src/core/payload.ts'
-import { type ItemSwitchEnd, SWITCH_END_MS } from '../../src/core/switch-block.ts'
+import type { ItemSwitchEnd } from '../../src/core/switch-block.ts'
 import type { Item } from '../../src/core/types.ts'
 import { Board } from '../../web/src/components/Board.tsx'
 import { switchHeld, switchLine } from '../../web/src/models/switch.ts'
@@ -67,7 +67,7 @@ describe('the line', () => {
     expect(button(el, 'giveUp')).toBeUndefined()
     // In Russian, for each phase.
     for (const phase of ['checked', 'exiting', 'asleep', 'written', 'starting', 'committing'] as const)
-      expect(switchLine({ name: NAME, switching: { to: 'claude', phase, at: 1 } }, 0, ru)?.detail).toBe(
+      expect(switchLine({ name: NAME, switching: { to: 'claude', phase, at: 1 } }, ru)?.detail).toBe(
         ru(`switch.phase.${phase}`, { target: 'Claude Code' }),
       )
   })
@@ -140,9 +140,9 @@ describe('the line', () => {
       disarmGiveUp(KEY)
     }
     // Given up here, until the board drops the line; any other kept move, as before.
-    expect(switchLine({ name: NAME, switching }, 0, t, true)?.label).toBe(t('switch.card.gaveUpWake'))
+    expect(switchLine({ name: NAME, switching }, t, true)?.label).toBe(t('switch.card.gaveUpWake'))
     const other = { to: 'agy', phase: 'committing', at: 1, kept: { why, how } } as const
-    expect(switchLine({ name: NAME, switching: other }, 0, t, true)?.label).toBe(t('switch.card.gaveUp'))
+    expect(switchLine({ name: NAME, switching: other }, t, true)?.label).toBe(t('switch.card.gaveUp'))
   })
 
   test('Stop gray with the service’s words while a move holds the card; with none, as before', () => {
@@ -169,7 +169,7 @@ describe('the line', () => {
     )
   })
 
-  test('how it ended, for ten minutes: moved under its new key, or not, with the move’s lines', () => {
+  test('how it ended, while the payload carries it: moved under its new key, or not, with the move’s lines', () => {
     const moved = drawn(
       card({
         agent: 'agy',
@@ -188,18 +188,17 @@ describe('the line', () => {
     expect(text([lineOf(failed) as Element])).toBe('Not moved to agyRefused: x. The source is awake again')
     // Nothing held by an ended move.
     expect(button(failed, 'write')?.attrs.has('disabled')).toBe(false)
-    // After ten minutes: gone.
-    expect(
-      lineOf(drawn(card({ switchEnd: { ok: true, to: 'agy', at: Date.now() - 11 * MIN, lines: ['x'] } }))),
-    ).toBeUndefined()
+    // The board drops it after ten minutes, by its own clock (#1171): one an hour off here hides nothing.
+    for (const off of [-60 * MIN, 60 * MIN]) {
+      const line = lineOf(drawn(card({ switchEnd: { ok: true, to: 'agy', at: Date.now() + off, lines: ['Moved'] } })))
+      expect([off, text(line ? [line] : [])]).toEqual([off, 'Moved to agyMoved'])
+    }
     const end: ItemSwitchEnd = { ok: true, to: 'claude', at: 1_000, lines: ['Moved'] }
-    expect(switchLine({ name: NAME, switchEnd: end }, 1_000 + SWITCH_END_MS - 1, ru)?.label).toBe(
-      'Перенесена в Claude Code',
-    )
-    expect(switchLine({ name: NAME, switchEnd: end }, 1_000 + SWITCH_END_MS, ru)).toBeNull()
+    expect(switchLine({ name: NAME, switchEnd: end }, ru)?.label).toBe('Перенесена в Claude Code')
+    expect(switchLine({ name: NAME }, ru)).toBeNull()
     // A move under way wins over how the last one ended.
     expect(
-      switchLine({ name: NAME, switchEnd: end, switching: { to: 'agy', phase: 'starting', at: 2 } }, 1_000, t)?.kind,
+      switchLine({ name: NAME, switchEnd: end, switching: { to: 'agy', phase: 'starting', at: 2 } }, t)?.kind,
     ).toBe('moving')
   })
 

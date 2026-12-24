@@ -1,11 +1,19 @@
 // Whether a wake answers on its port of 127.0.0.1 (#119). GET /alive is the new wake process's own
-// answer, `{ pid }`, which never waits on herdr: the supervisor's health check asks it, so a slow
+// answer, `{ pid, hold }`, which never waits on herdr: the supervisor's health check asks it, so a slow
 // herdr never gets wake ended. GET /status asks herdr. The separate herdr-wake plugin's router has
 // only /status, without the Telegram router's state the board's wake has there (isBoardWakeStatus):
 // after the plugin is uninstalled its router may still hold the port, and it is never taken for
 // the board's wake (oldRouterAt tells it apart).
 import { isBoardWakeStatus, isWakeStatus } from '../core/wake/status.ts'
 import { isRecord } from './json-store.ts'
+
+/**
+ * What this wake can hold for a move to the other agent, said in /alive's `hold` (#1181), so a board
+ * started before its wake was does not move a sleeper that wake would wake all the same. None said is
+ * 1: a pane (#1117). 2: a sleeper too, by its pane or its session id (#1129), a renewal of one it
+ * forgot refused, and what the board wrote down for it to forget (#1172).
+ */
+export const WAKE_HOLD_LEVEL = 2
 
 /** The JSON GET <path> answers with a 200, or null (another status, or no JSON). Throws when no answer comes. */
 async function answerOf(port: number, path: string, signal: AbortSignal): Promise<unknown> {

@@ -7,7 +7,6 @@ import {
   type ItemSwitchEnd,
   type ItemSwitching,
   MOVING_REFUSED,
-  SWITCH_END_MS,
   type SwitchAgent,
   type SwitchCandidate,
   switchAgentOf,
@@ -114,8 +113,11 @@ export interface SwitchLine {
   title: string
 }
 
-/** The card's move as its line shows it; how it ended for SWITCH_END_MS after (`now`); null without one. */
-export function switchLine(it: SwitchCard, now: number, t: Translator, gaveUp = false): SwitchLine | null {
+/**
+ * The card's move as its line shows it, or how it ended while the payload carries that: the board
+ * drops it after ten minutes by its own clock, never this page by the browser's (#1171). Null without one.
+ */
+export function switchLine(it: SwitchCard, t: Translator, gaveUp = false): SwitchLine | null {
   const m = it.switching
   if (m) {
     const target = SWITCH_AGENT_NAMES[m.to]
@@ -133,7 +135,7 @@ export function switchLine(it: SwitchCard, now: number, t: Translator, gaveUp = 
     return { kind: 'kept', label: t('switch.card.kept'), detail: m.kept.why, title }
   }
   const end = it.switchEnd
-  if (!end || now - end.at >= SWITCH_END_MS) return null
+  if (!end) return null
   const target = SWITCH_AGENT_NAMES[end.to]
   return {
     kind: end.ok ? 'moved' : 'failed',

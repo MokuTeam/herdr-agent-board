@@ -114,6 +114,14 @@ describe('the routes', () => {
     expect(f.recovered).toEqual([KEY, undefined])
   })
 
+  test('recover says when the card is on its way to another device (#1169), and nothing of it otherwise', async () => {
+    const f = fake()
+    f.app.leaving = key => key === KEY
+    expect((await call(f, '/api/switch/recover', { key: KEY })).body).toMatchObject({ ok: true, leaving: true })
+    expect((await call(f, '/api/switch/recover', { key: 'other' })).body).not.toHaveProperty('leaving')
+    expect((await call(f, '/api/switch/recover', {})).body).toEqual({ ok: true, lines: [] })
+  })
+
   test('give up: by key; the answer as it is, refused 409; the board reads its sessions again', async () => {
     const f = fake()
     expect((await call(f, '/api/switch/recover', { giveUp: true })).status).toBe(400)
@@ -342,6 +350,27 @@ describe('how the page’s move ended, for its card (#1119)', () => {
     await call(early.f, '/api/session/nope/switch', { to: 'agy' })
     await call(early.f, path, { to: 'codex' })
     expect(early.seq).toEqual([])
+  })
+
+  test('a new move asked drops how the last one ended (#1171), before it runs: refused with nothing changed, the card says nothing old; asked wrong or given up, it stays', async () => {
+    const ends = createSwitchEnds(SWITCH_END_MS)
+    const old = { ok: false, to: 'agy' as const, at: Date.now(), lines: ['Not moved: x'] }
+    const other = { ...old, lines: ['Not moved: another card'] }
+    const during: boolean[] = []
+    const f = fake(() => {
+      during.push(ends.read().has(KEY))
+      return { code: 1, out: JSON.stringify({ ok: false, error: 'Refused: it works' }), err: '' }
+    })
+    f.app.ended = ends.note
+    f.app.asked = ends.drop
+    ends.note(KEY, old)
+    ends.note('pane-w1:p1', other)
+    await call(f, path, { to: 'codex' })
+    await call(f, path, { giveUp: true })
+    expect(ends.read().get(KEY)).toBe(old)
+    expect((await call(f, path, { to: 'agy' })).status).toBe(409)
+    expect(during).toEqual([false])
+    expect([...ends.read()]).toEqual([['pane-w1:p1', other]])
   })
 
   test('its lines cut as a node’s are: a child’s last stderr line of any length, an error of many lines', async () => {

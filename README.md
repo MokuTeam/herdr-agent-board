@@ -1412,6 +1412,18 @@ dialog for the session's own folder, and leaves one for another folder to you), 
 not travel as it was (an image Claude does not take, an agy step that had not settled) is listed in
 the outcome by kind and count.
 
+The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
+comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
+full name its start asked for, else the model family of its last Claude Code turn, as the profile sets
+it (`opus[1m]` stays) or, when the profile starts another family, by its alias (`haiku`), which
+names the current model of that family. A profile set to a `[1m]` model is left for a model without
+it only when the conversation surely fits (agy took no turn, or its new session file is 200 kB at
+most): an alias can name a model with a window of 200k tokens. Else the session starts on the
+profile's default, and the outcome names the model it did not go back to, for you to pick. A session
+with no turn in Claude Code starts on the profile's default, and one that moves to agy on agy's
+default. The effort is not carried. The card keeps what was asked for (`modelWant`), and shows it, or
+no model, until the target's first turn: the turns before it are the source's.
+
 It refuses, with nothing changed, when the session is mid-turn, in a dialog, has text in its input
 box or helpers running, is in another agent than Claude Code or agy, has a turn-resume, restart or
 sleep waiting in the schedule, when the separate herdr-wake plugin runs (turn it off, or use
@@ -1436,7 +1448,12 @@ other scheduled runs wait and go to the session the card ends up with, and so do
 --now`, which falls back to the schedule as it does for a session in a dialog, and your answer to
 the session's thread question or decision. Every other write of the board into the pane (wake, a
 tell, the terminal board, a worker's reminder) meets one guard in the herdr adapter, which leaves
-the pane alone until the move ends (`src/adapters/pane-guard.ts`).
+the pane alone until the move ends (`src/adapters/pane-guard.ts`). A move of the card to another
+Claude profile (`board move`, the card's and lane's menus) or to another device is refused with the
+same line before anything is copied or put to sleep, and one that a switch overtook while it put the
+session to sleep stops before the copy (a move to another device wakes the session again). The other
+way round, a session on its way to another device is not switched until that move ended or was
+called off (one whose master went away halfway lets go after an hour).
 
 A session asleep moves too, without being woken: the move finds it where wake would wake it, from
 wake's own records, and has wake hold it meanwhile (by its pane, or by its session id where wake
@@ -1447,10 +1464,12 @@ runs, the card follows it as for any move, wake forgets the sleeper and the pane
 session ends awake. A failure leaves it asleep as wake keeps it: the target's files are removed, its
 wake line is typed back at the prompt of its own pane (not run), or the tab opened for it is
 closed. It is refused, with nothing changed, when wake is off (what wake keeps of it would outlast
-the move), when wake no longer keeps it asleep or it runs again (move it again, as a session that
-runs), when its own pane runs something else or shows no shell prompt, and when its pane was closed
-and its folder is gone. While it moves, its card stays where it is and carries the move, and wake's
-own wake, sleep and Telegram router leave it alone, by its pane, session id or name. Wake keeps
+the move), when the wake that runs is from a build that cannot hold a sleeper (it says what it can
+hold in `GET /alive`; restart it), when wake no longer keeps it asleep or it runs again (move it
+again, as a session that runs), when its own pane runs something else or shows no shell prompt, and
+when its pane was closed and its folder is gone. While it moves, its card stays where it is and
+carries the move, and wake's own wake, sleep and Telegram router leave it alone, by its pane,
+session id or name. Wake keeps
 that hold in memory for ten minutes at most, so while the record is there, the move under way
 included, the web board's look has wake hold the sleeper again at each pass (every 30 seconds; a
 renewal wake does not answer in time leaves the hold as it is). Two windows are left: up to one
@@ -1462,10 +1481,10 @@ pane: wake holds the old session by its id instead, so the target can be message
 as any session, and each look asks wake once more until it forgets (the card carries the move
 meanwhile, with that line). A move of that card is refused meanwhile with the same line. Give-up
 asks wake once more; when wake still does not forget, or is off, the record goes at your word, and
-the answer says that wake still keeps the old session, which must not be woken (nothing holds it
-from then on, so a Telegram message to its topic can wake it; keeping it asleep without wake's
-answer is #1172). A node's sleeper
-moves on the node the same way.
+the old session is written down in `<state>/wake-forget.json`: wake drops it at its next look or
+start, whatever kept it from answering, and then takes it off that file (one you resumed and that
+went to sleep again since stays). Its hold on the old session stays until then, ten minutes at most.
+A node's sleeper moves on the node the same way.
 
 A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
 its start, and looks again every 30 seconds while that folder is there (it goes with its last
@@ -1527,7 +1546,8 @@ session works, waits in a dialog or has helpers running, or while an entry of th
 it (a restart, a sleep, a turn's resume). A sleeping card is offered the move, as it moves without
 being woken (its window says so, and where the target starts); what only the move can find out
 (wake off, the sleeper woken meanwhile, its folder gone) is its refusal when asked. Its window takes the profile (a
-move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
+move to Claude Code with two profiles or more shown; none picked, the service picks; a node's card
+offers none, as the page's list is this computer's, and the node picks), the model, a
 box that trusts the session's folder (on), and says what will not travel. A refusal shows as the
 move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
 start of the conversation. The outcome shows line by line. The move goes on when the window closes
@@ -1537,7 +1557,9 @@ master says so too) is said so, with no second try: the move may still run. The 
 move's phase while it runs and, for ten minutes after, how a move that began ended (the payload's
 `switchEnd`, kept in the web board's memory, which a node passes on to its master, never later than
 the master's clock): a failed move's lines say what failed and that the source was started again; a
-refusal that changed nothing leaves the card as it was. While a move holds the card, its menu, its
+refusal that changed nothing leaves the card as it was. The board that serves the page counts the ten
+minutes, not the browser, and a new move of the card asked on the page drops how the last one ended,
+also when it is refused. While a move holds the card, its menu, its
 Stop, Sleep and Write and the sheet's Wake, Sleep, Restart, Archive and send box (its Enter too)
 gray what types into the pane, ends or moves the session (the service's own list, `MOVING_REFUSED`
 in `src/core/switch-block.ts`), with the service's words said once under the menu. A kept move

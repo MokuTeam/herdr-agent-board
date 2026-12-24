@@ -355,6 +355,26 @@ test('#1353 a transcript supplies the family without a status line, even with mi
   expect(await run('--model', 'haiku')).toEqual(['--model', 'haiku', '--resume', SID])
 })
 
+test("#1178 the first start of a session a move writes: the model asked for comes from the move's record, [1m] too; its card, once there, decides", async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  putTranscript(s.work, projectFolderName(box.dir), SID, box.dir)
+  const dir = join(box.cards, '..', 'switches')
+  mkdirSync(dir, { recursive: true })
+  const move = (key: string, target: Record<string, unknown>) =>
+    writeFileSync(
+      join(dir, `${key}.json`),
+      JSON.stringify({ v: 1, pid: 0, phase: 'starting', key, pane: '', log: '', source: { session: key }, target }),
+    )
+  const run = async () => (await resumeIn(box, s, [SID, '--profile', 'work'], box.dir)).claude?.args
+  move('a', { session: OTHER, want: 'claude-haiku-4-5' })
+  expect(await run()).toEqual(['--resume', SID])
+  move('b', { session: SID, want: 'claude-opus-4-6[1m]' })
+  expect(await run()).toEqual(['--model', 'claude-opus-4-6[1m]', '--resume', SID])
+  putCard(box, SID, { profileDir: s.work })
+  expect(await run()).toEqual(['--resume', SID])
+})
+
 test('#1353 other agents keep their own resume commands', () => {
   expect(lineFor('pane-w1:p1', 'work')).toHaveProperty('error')
   expect(agyWakeLine(SID)).toBe(`board resume --agy ${SID}`)
