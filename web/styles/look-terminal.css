@@ -118,18 +118,15 @@
 :root[data-look="terminal"] .summary b { font-weight: 700; }
 
 /* Buttons: an outline, quiet text that brightens when pointed at. */
-:root[data-look="terminal"] .pill-toggle,
-:root[data-look="terminal"] .setup-note {
+:root[data-look="terminal"] .pill-toggle {
   border-radius: var(--radius);
   background: none;
   box-shadow: inset 0 0 0 1px var(--t-edge);
   color: var(--label-2);
   font-weight: 400;
 }
-:root[data-look="terminal"] .pill-toggle:hover:not(:disabled),
-:root[data-look="terminal"] .setup-note:hover { color: var(--label); box-shadow: inset 0 0 0 1px var(--t-dim); }
-:root[data-look="terminal"] .pill-toggle[aria-expanded="true"],
-:root[data-look="terminal"] .setup-note[aria-expanded="true"] { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+:root[data-look="terminal"] .pill-toggle:hover:not(:disabled) { color: var(--label); box-shadow: inset 0 0 0 1px var(--t-dim); }
+:root[data-look="terminal"] .pill-toggle[aria-expanded="true"] { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 :root[data-look="terminal"] .pill-toggle.new-session,
 :root[data-look="terminal"] .pill-toggle.new-session:hover { background: none; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 :root[data-look="terminal"] .pill-toggle .n { min-width: 0; padding: 0; background: none; color: inherit; font-size: 12px; }
@@ -161,8 +158,6 @@
 
 :root[data-look="terminal"] .search { border-radius: var(--radius); background: none; box-shadow: inset 0 0 0 1px var(--t-edge); }
 :root[data-look="terminal"] .search:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
-:root[data-look="terminal"] .limits { border-radius: var(--radius); background: none; box-shadow: inset 0 0 0 1px var(--t-edge); }
-:root[data-look="terminal"] .limits b { font-weight: 700; }
 :root[data-look="terminal"] .live.on { box-shadow: none; }
 
 /* ---------------------------------------------------------------- column heads */

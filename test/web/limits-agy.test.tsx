@@ -1,18 +1,19 @@
-// Antigravity (Gemini) usage in the toolbar pill and popover (#647):
-// - Omitted `agyLimits` (boards without agy): pill and popover are 100% identical to plain Claude.
-// - `agyLimits: null` (agy installed, usage unknown): popover shows Gemini (agy) as unknown, never invents 0%.
-// - Fresh `agyLimits`: pill shows Gemini windows next to Claude (single or multi-profile), popover shows
-//   percentages, reset time / forecast, source and reading time.
+// Antigravity (Gemini) usage on the Status button and in its popover (#647):
+// - Omitted `agyLimits` (boards without agy): button and popover are 100% identical to plain Claude.
+// - `agyLimits: null` (agy installed, usage unknown): the popover without the status part shows Gemini (agy) as
+//   unknown, never invents 0%.
+// - Fresh `agyLimits`: the button shows a Gemini window while Claude has none, the popover shows percentages,
+//   reset time / forecast, source and reading time.
 import { describe, expect, test } from 'bun:test'
 import { createRef } from 'react'
 import { boardAgyLimitsFrom, parseAgyLimits, pickAgyLimits } from '../../src/core/agy-limits.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
-import type { BoardAgyLimits, BoardLimits, BoardPayload, BoardProfile } from '../../src/core/payload.ts'
-import { Limits } from '../../web/src/components/Limits.tsx'
+import type { BoardAgyLimits, BoardLimits, BoardPayload } from '../../src/core/payload.ts'
 import { LimitsPop } from '../../web/src/components/LimitsPop.tsx'
+import { StatusControl } from '../../web/src/components/StatusControl.tsx'
 import { agyLimitInfo, agyWindowLabel, pendingAgyWindows } from '../../web/src/models/limits.ts'
 import { board as boardContext, payload, renderInBoard } from './support/board.tsx'
-import { byId, type Element, findAll, type Node } from './support/markup.ts'
+import { byId, type Element, findAll, hasClass, type Node } from './support/markup.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -46,99 +47,61 @@ const AGY_OLD: BoardAgyLimits = {
   stale: true,
 }
 
-const pill = (value: BoardPayload, connected = true, lang = 'en'): Element =>
-  byId(
-    renderInBoard(<Limits anchor={createRef<HTMLButtonElement>()} />, boardContext({ data: value, connected }), lang),
-    'limits',
-  )
-const popFrame = (value: BoardPayload, connected = true, lang = 'en'): Node[] =>
+/** The one window the Status button shows: its color by use, and its text. */
+const shown = (value: BoardPayload, connected = true, lang = 'en'): (string | undefined)[] | undefined =>
+  findAll(
+    renderInBoard(
+      <StatusControl anchor={createRef<HTMLButtonElement>()} />,
+      boardContext({ data: value, connected }),
+      lang,
+    ),
+    el => hasClass(el, 'status-usage'),
+  ).map(el => [el.attrs.get('class'), textOf(el)])[0]
+const NOTHING = ['status-usage status-usage-empty', 'Usage —']
+const popFrame = (value: BoardPayload, connected = true, lang = 'en', unified = false): Node[] =>
   renderInBoard(
-    <LimitsPop anchor={createRef<HTMLButtonElement>()} />,
+    <LimitsPop anchor={createRef<HTMLButtonElement>()} unified={unified} />,
     boardContext({ data: value, connected, ui: { limitsOpen: true } }),
     lang,
   )
 
 const textOf = (n: Node): string => (n.kind === 'text' ? n.text : n.children.map(textOf).join(''))
-const elementsIn = (el: Element): Element[] => el.children.filter((c): c is Element => c.kind === 'element')
-const parts = (el: Element): (string | undefined)[][] =>
-  elementsIn(el).map(c => [c.attrs.get('class'), textOf(c), c.attrs.get('style')])
+/** The Status popover's rows of a provider: each window's name, its tooltip if any, and what is left of it. */
+const rows = (value: BoardPayload, provider: string, lang = 'en') =>
+  findAll(
+    findAll(popFrame(value, true, lang, true), el => el.attrs.get('data-provider') === provider),
+    el => hasClass(el, 'quota-row'),
+  ).map(row => {
+    const name = row.children[0] as Element
+    const [left] = findAll([row], el => hasClass(el, 'quota-value'))
+    return [textOf(name), name.attrs.get('title'), left && textOf(left)]
+  })
 
 describe('Antigravity (Gemini) usage in the board UI (#647)', () => {
-  test('omitted agyLimits leaves plain Claude pill and popover unchanged', () => {
+  test('omitted agyLimits leaves plain Claude button and popover unchanged', () => {
     expect(agyLimitInfo(undefined)).toBeNull()
     const data = payload({ limits: CLAUDE_FRESH })
-    const p = pill(data)
-    expect(p.attrs.get('aria-label')).toBe('Claude usage')
-    expect(parts(p)).toEqual([
-      [undefined, '5h 35%', undefined],
-      [undefined, '7d 20%', undefined],
-    ])
+    expect(shown(data)).toEqual(['status-usage', '7d 20%'])
+    expect(rows(data, 'agy')).toEqual([])
     const frame = popFrame(data)
     expect(textOf(byId(frame, 'limits-title'))).toBe('Claude usage')
     expect(findAll(frame, el => el.attrs.get('data-provider') === 'agy')).toHaveLength(0)
   })
 
-  test('fresh Gemini windows show beside Claude in single-profile and multi-profile pills', () => {
-    // Single profile: Claude + Gemini labelled side by side with heat colors.
-    const single = pill(payload({ limits: CLAUDE_FRESH, agyLimits: AGY_FRESH }))
-    expect(single.attrs.get('aria-label')).toBe('Usage')
-    expect(parts(single)).toEqual([
-      ['limits-profile', 'Claude', '--c:#D97757'],
-      [undefined, '5h 35%', undefined],
-      [undefined, '7d 20%', undefined],
-      ['limits-profile', 'Gemini', '--c:#4285F4'],
-      ['hot', '5h 91%', undefined],
-      [undefined, '7d 14%', undefined],
-      ['warm', 'Flash 72%', undefined],
-    ])
+  test('fresh Gemini windows: on the button while Claude has none, in the popover beside Claude', () => {
+    // Claude's windows go first on the button, whatever Gemini used.
+    const both = payload({ limits: CLAUDE_FRESH, agyLimits: AGY_FRESH })
+    expect(shown(both)).toEqual(['status-usage', '7d 20%'])
+    expect(rows(both, 'claude').map(r => r[2])).toEqual(['65%', '80%'])
+    expect(rows(both, 'agy').map(r => r[2])).toEqual(['9%', '86%', '28%'])
 
-    // When Claude has no reading, Gemini still shows in the pill.
-    const agyOnly = pill(payload({ limits: null, agyLimits: AGY_FRESH }))
-    expect(parts(agyOnly).map(x => x[1])).toEqual(['Gemini', '5h 91%', '7d 14%', 'Flash 72%'])
+    // When Claude has no reading, Gemini shows on the button, the hot window first.
+    const agyOnly = payload({ limits: null, agyLimits: AGY_FRESH })
+    expect(shown(agyOnly)).toEqual(['status-usage hot', '5h 91%'])
+    expect(rows(agyOnly, 'claude')).toEqual([])
 
-    // Russian labels localize 5h / 7d while keeping model-group labels.
-    const ru = pill(payload({ limits: null, agyLimits: AGY_FRESH }), true, 'ru')
-    expect(parts(ru).map(x => x[1])).toEqual(['Gemini', '5ч 91%', '7д 14%', 'Flash 72%'])
-
-    // Multi-profile Claude + Gemini.
-    const profiles: BoardProfile[] = [
-      {
-        id: 'default',
-        title: 'Private',
-        color: '#5856D6',
-        colorName: 'indigo',
-        dir: '/claude',
-        hidden: false,
-        inherited: true,
-        exists: true,
-        hooks: true,
-        sessions: 1,
-        limits: CLAUDE_FRESH,
-      },
-      {
-        id: 'work',
-        title: 'Work',
-        color: '#30B0C7',
-        colorName: 'teal',
-        dir: '/claude-work',
-        hidden: false,
-        inherited: false,
-        exists: true,
-        hooks: true,
-        sessions: 0,
-        limits: null,
-      },
-    ]
-    const multi = pill(payload({ limits: CLAUDE_FRESH, profiles, agyLimits: AGY_FRESH }))
-    expect(parts(multi).map(x => x[1])).toEqual([
-      'Private',
-      '5h 35%',
-      '7d 20%',
-      'Gemini',
-      '5h 91%',
-      '7d 14%',
-      'Flash 72%',
-    ])
+    // Russian labels localize 5h / 7d.
+    expect(shown(agyOnly, true, 'ru')).toEqual(['status-usage hot', '5ч 91%'])
   })
 
   test('popover shows Gemini (agy) section with percentages, reset/forecast, unknown and stale states', () => {
@@ -159,15 +122,14 @@ describe('Antigravity (Gemini) usage in the board UI (#647)', () => {
     expect(textOf(unknownSection as Element)).toContain('unknown')
     expect(textOf(unknownSection as Element)).not.toContain('0%')
 
-    // Stale reading: dropped from pill, shown with stale warning in popover.
-    const stalePill = pill(payload({ limits: null, agyLimits: AGY_OLD }))
-    expect(textOf(stalePill)).toBe('Usage —')
+    // Stale reading: dropped from the button, shown with stale warning in popover.
+    expect(shown(payload({ limits: null, agyLimits: AGY_OLD }))).toEqual(NOTHING)
     const staleFrame = popFrame(payload({ limits: null, agyLimits: AGY_OLD }))
     const staleSection = findAll(staleFrame, el => el.attrs.get('data-provider') === 'agy')[0]
     expect(textOf(staleSection as Element)).toContain('old reading')
 
-    // Disconnected with fresh reading: pill drops Gemini to Usage — and popover marks stale.
-    expect(textOf(pill(payload({ limits: null, agyLimits: AGY_FRESH }), false))).toBe('Usage —')
+    // Disconnected with fresh reading: the button drops Gemini, the popover marks it stale.
+    expect(shown(payload({ limits: null, agyLimits: AGY_FRESH }), false)).toEqual(NOTHING)
     const offlineFrame = popFrame(payload({ limits: null, agyLimits: AGY_FRESH }), false)
     expect(textOf(findAll(offlineFrame, el => el.attrs.get('data-provider') === 'agy')[0] as Element)).toContain(
       'old reading',
@@ -269,16 +231,9 @@ describe('Antigravity (Gemini) usage in the board UI (#647)', () => {
         },
       ],
     }
-    expect(parts(pill(payload({ limits: null, agyLimits: zero3p }), true, 'en')).map(x => x[1])).toEqual([
-      'Gemini',
-      '5h 0%',
-      '7d 9%',
-    ])
-    expect(parts(pill(payload({ limits: null, agyLimits: zero3p }), true, 'ru')).map(x => x[1])).toEqual([
-      'Gemini',
-      '5ч 0%',
-      '7д 9%',
-    ])
+    expect(shown(payload({ limits: null, agyLimits: zero3p }), true, 'en')).toEqual(['status-usage', '5h 0%'])
+    expect(shown(payload({ limits: null, agyLimits: zero3p }), true, 'ru')).toEqual(['status-usage', '5ч 0%'])
+    expect(rows(payload({ limits: null, agyLimits: zero3p }), 'agy').map(r => r[2])).toEqual(['100%', '91%'])
     const zeroEnPop = findAll(
       popFrame(payload({ limits: null, agyLimits: zero3p }), true, 'en'),
       el => el.attrs.get('data-provider') === 'agy',
@@ -319,17 +274,16 @@ describe('Antigravity (Gemini) usage in the board UI (#647)', () => {
       ],
     }
 
-    const enPill = pill(payload({ limits: null, agyLimits: active3p }), true, 'en')
-    expect(parts(enPill).map(x => x[1])).toEqual(['Gemini', '5h 35%', '7d 9%', 'Other models 5h 12%'])
-    const enPillSpans = elementsIn(enPill)
-    expect(enPillSpans[1]?.attrs.get('title')).toBeUndefined()
-    expect(enPillSpans[3]?.attrs.get('title')).toBe('Third-party models in Antigravity, such as Claude')
-
-    const ruPill = pill(payload({ limits: null, agyLimits: active3p }), true, 'ru')
-    expect(parts(ruPill).map(x => x[1])).toEqual(['Gemini', '5ч 35%', '7д 9%', 'Другие модели 5ч 12%'])
-    const ruPillSpans = elementsIn(ruPill)
-    expect(ruPillSpans[1]?.attrs.get('title')).toBeUndefined()
-    expect(ruPillSpans[3]?.attrs.get('title')).toBe('Сторонние модели в Antigravity, например Claude')
+    const quota = (lang: string) => rows(payload({ limits: null, agyLimits: active3p }), 'agy', lang)
+    expect(quota('en')).toEqual([
+      ['5 h', undefined, '65%'],
+      ['Week', undefined, '91%'],
+      ['Other models 5h', 'Third-party models in Antigravity, such as Claude', '88%'],
+    ])
+    expect(quota('ru').at(-1)?.slice(0, 2)).toEqual([
+      'Другие модели 5ч',
+      'Сторонние модели в Antigravity, например Claude',
+    ])
 
     const enSection = findAll(
       popFrame(payload({ limits: null, agyLimits: active3p }), true, 'en'),

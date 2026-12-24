@@ -24,7 +24,6 @@ export const BACKUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'The board’s database is gone, but backups of it were made: restore the last good one (board db restore).',
     'backup.problem.reset':
       'The board’s database holds fewer changes ({seq}) than its last backup ({had}): emptied, or put back from an older copy. Nothing is sent until you do it by hand (board backup now), so the backup keeps the better one; restore it if this one is wrong (board db restore).',
-    'backup.noteLabel': 'Backup',
     'backup.short.noTarget': 'Backup: the board’s data is on this computer only',
     'backup.short.noKey': 'Backup: no passphrase yet',
     'backup.short.damaged': 'Backup: the board’s database is damaged',
@@ -219,7 +218,6 @@ export const BACKUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'backup.problem.missing': 'Базы доски нет, а её бэкапы были: восстановите последний удачный (board db restore).',
     'backup.problem.reset':
       'В базе доски меньше изменений ({seq}), чем в её последнем бэкапе ({had}): её очистили или вернули старую копию. Ничего не отправляется, пока вы не сделаете это сами (board backup now), так что бэкап хранит лучшую; если эта неверна, восстановите (board db restore).',
-    'backup.noteLabel': 'Бэкап',
     'backup.short.noTarget': 'Бэкап: данные доски только на этом компьютере',
     'backup.short.noKey': 'Бэкап: пароль не задан',
     'backup.short.damaged': 'Бэкап: база доски повреждена',

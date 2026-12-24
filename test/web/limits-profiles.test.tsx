@@ -1,12 +1,14 @@
-// Claude usage per profile: with two or more profiles shown, the usage pill names each profile
-// with recent usage before its windows, and the popover gives every shown profile its own part,
-// its windows or "No session lately". One shown: none of it (single-profile.test.tsx holds the
-// pill and the popover to phase 1's).
+// Claude usage per profile: with two or more profiles shown, the Status button shows one window of
+// the profiles with recent usage, a hot one first, its popover names every shown profile over its
+// windows, and the popover without the status part gives each its own part, its windows or "No
+// session lately". One shown: none of it (single-profile.test.tsx holds the button and the popover
+// to a board's without profiles).
 import { expect, test } from 'bun:test'
 import { createRef } from 'react'
+import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardLimits, BoardPayload, BoardProfile } from '../../src/core/payload.ts'
-import { Limits } from '../../web/src/components/Limits.tsx'
 import { LimitsPop } from '../../web/src/components/LimitsPop.tsx'
+import { StatusControl } from '../../web/src/components/StatusControl.tsx'
 import { profileUsage } from '../../web/src/models/limits.ts'
 import { board as boardContext, payload, renderInBoard } from './support/board.tsx'
 import { byId, type Element, findAll, hasClass, type Node } from './support/markup.ts'
@@ -54,7 +56,7 @@ const WORK: BoardProfile = {
   sessions: 1,
   limits: OLD,
 }
-/** Hidden: never in the pill or the popover, whatever it used. */
+/** Hidden: never on the button or in the popover, whatever it used. */
 const GAMEDEV: BoardProfile = {
   id: 'gamedev',
   title: 'Gamedev',
@@ -72,15 +74,19 @@ const GAMEDEV: BoardProfile = {
 /** A board with these profiles; its own usage (the board's profile's) is Private's. */
 const data = (...profiles: BoardProfile[]): BoardPayload => payload({ limits: FRESH, profiles })
 
-const pill = (value: BoardPayload, connected = true, lang = 'en'): Element =>
-  byId(
-    renderInBoard(<Limits anchor={createRef<HTMLButtonElement>()} />, boardContext({ data: value, connected }), lang),
-    'limits',
-  )
-const pop = (value: BoardPayload, connected = true, lang = 'en'): Element =>
+const button = (value: BoardPayload, connected = true, lang = 'en'): Element =>
   byId(
     renderInBoard(
-      <LimitsPop anchor={createRef<HTMLButtonElement>()} />,
+      <StatusControl anchor={createRef<HTMLButtonElement>()} />,
+      boardContext({ data: value, connected }),
+      lang,
+    ),
+    'limits',
+  )
+const pop = (value: BoardPayload, connected = true, lang = 'en', unified = false): Element =>
+  byId(
+    renderInBoard(
+      <LimitsPop anchor={createRef<HTMLButtonElement>()} unified={unified} />,
       boardContext({ data: value, connected, ui: { limitsOpen: true } }),
       lang,
     ),
@@ -89,9 +95,15 @@ const pop = (value: BoardPayload, connected = true, lang = 'en'): Element =>
 
 const textOf = (n: Node): string => (n.kind === 'text' ? n.text : n.children.map(textOf).join(''))
 const elementsIn = (el: Element): Element[] => el.children.filter((c): c is Element => c.kind === 'element')
-/** The pill's parts: each one's class, text and style. */
-const parts = (el: Element): (string | undefined)[][] =>
-  elementsIn(el).map(c => [c.attrs.get('class'), textOf(c), c.attrs.get('style')])
+/** The button's one window: its color by use, and its text. */
+const shown = (el: Element): (string | undefined)[][] =>
+  findAll([el], c => hasClass(c, 'status-usage')).map(c => [c.attrs.get('class'), textOf(c)])
+/** The whole Status popover's usage: each provider's name, its windows' values or why there are none. */
+const quotas = (el: Element) =>
+  findAll([el], c => hasClass(c, 'quota-provider')).map(p => [
+    findAll([p], c => c.tag === 'b').map(textOf)[0],
+    ...findAll([p], c => hasClass(c, 'quota-value') || hasClass(c, 'quota-wait')).map(textOf),
+  ])
 /** The popover's parts: each profile's section, its heading and its paragraphs. */
 const sections = (el: Element) =>
   elementsIn(el).map(s => {
@@ -107,32 +119,25 @@ const sections = (el: Element) =>
 
 const when = (at: number) => new Date(at).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })
 
-test('the pill: each profile with recent usage, by name and color', () => {
+test('the Status button: one window of the profiles with recent usage, a hot one first', () => {
   // Work's reading is old: left out, as is hidden Gamedev's.
-  const one = pill(data(PRIVATE, WORK, GAMEDEV))
-  expect(one.attrs.get('class')).toBe('limits')
-  expect(parts(one)).toEqual([
-    ['limits-profile', 'Private', '--c:#5856D6'],
-    ['hot', '5h 92%', undefined],
-    [undefined, '7d 40%', undefined],
-  ])
-  // Both recent: in the list's order, each one's windows after its name, colored by their use.
-  const both = pill(data(PRIVATE, { ...WORK, limits: reading(NOW - 2 * MIN, 20, 75) }, GAMEDEV))
-  expect(both.attrs.get('class')).toBe('limits')
-  expect(parts(both)).toEqual([
-    ['limits-profile', 'Private', '--c:#5856D6'],
-    ['hot', '5h 92%', undefined],
-    [undefined, '7d 40%', undefined],
-    ['limits-profile', 'Work', '--c:#30B0C7'],
-    [undefined, '5h 20%', undefined],
-    ['warm', '7d 75%', undefined],
-  ])
-  // Its name and tooltip are today's; the windows in Russian.
-  expect([both.attrs.get('aria-label'), both.attrs.get('title')]).toEqual([
-    'Claude usage',
+  const one = button(data(PRIVATE, { ...WORK, limits: reading(NOW - 60 * MIN, 99, 75) }, GAMEDEV))
+  expect(one.attrs.get('class')).toBe('status-control')
+  expect(shown(one)).toEqual([['status-usage hot', '5h 92%']])
+  expect([one.attrs.get('aria-label'), one.attrs.get('title')]).toEqual([
+    'Status and usage',
     'Show usage, source and reading time',
   ])
-  expect(parts(pill(data(PRIVATE, WORK), true, 'ru')).map(p => p[1])).toEqual(['Private', '5ч 92%', '7д 40%'])
+  // Both recent: the hot window is found in whichever profile has it, then a warm one.
+  const cool = { ...PRIVATE, limits: reading(NOW - MIN, 20, 40.4) }
+  const second = (five: number, week: number) => ({ ...WORK, limits: reading(NOW - 2 * MIN, five, week) })
+  expect(shown(button(data(cool, second(20, 95))))).toEqual([['status-usage hot', '7d 95%']])
+  expect(shown(button(data(cool, second(75, 20))))).toEqual([['status-usage warm', '5h 75%']])
+  // Nothing near its limit: the last one read; a hidden profile's is never shown.
+  const hidden = { ...GAMEDEV, limits: reading(NOW - MIN, 99, 99) }
+  expect(shown(button(data(cool, { ...WORK, limits: null }, hidden)))).toEqual([['status-usage', '7d 40%']])
+  // In Russian.
+  expect(shown(button(data(PRIVATE, WORK), true, 'ru'))).toEqual([['status-usage hot', '5ч 92%']])
 
   // The model: every shown profile in the list's order, recent when it has windows and they are fresh.
   const usage = profileUsage([PRIVATE, WORK, GAMEDEV], { connected: true, now: NOW })
@@ -143,14 +148,27 @@ test('the pill: each profile with recent usage, by name and color', () => {
   expect(profileUsage([PRIVATE, { ...WORK, limits: null }], { connected: true, now: NOW })?.[1]?.recent).toBe(false)
   // Not connected: nothing is recent.
   expect(profileUsage([PRIVATE, WORK], { connected: false, now: NOW })?.map(u => u.recent)).toEqual([false, false])
-  // Fewer than two shown: none, the pill is today's.
+  // Fewer than two shown: none, the board's own usage is read.
   expect(profileUsage([PRIVATE, { ...WORK, hidden: true }, GAMEDEV], { connected: true })).toBeNull()
   expect(profileUsage([PRIVATE], { connected: true })).toBeNull()
   expect(profileUsage([], { connected: true })).toBeNull()
   expect(profileUsage(undefined, { connected: true })).toBeNull()
 })
 
-test('the popover: every shown profile, its windows or "No session lately"', () => {
+test('the Status popover: every shown profile by name over its windows, an old reading waiting for news', () => {
+  const both = data(PRIVATE, { ...WORK, limits: reading(NOW - 2 * MIN, 20, 75) }, GAMEDEV)
+  expect(quotas(pop(both, true, 'en', true))).toEqual([
+    ['Claude · Private', '8%', '59.6%'],
+    ['Claude · Work', '80%', '25%'],
+  ])
+  const waiting = translator('en')('quota.pending')
+  expect(quotas(pop(data(PRIVATE, WORK, GAMEDEV), true, 'en', true))).toEqual([
+    ['Claude · Private', '8%', '59.6%'],
+    ['Claude · Work', waiting, waiting],
+  ])
+})
+
+test('the popover without the status part: every shown profile, its windows or "No session lately"', () => {
   const fresh = when(NOW - MIN)
   const old = when(NOW - 60 * MIN)
   const content = pop(data(PRIVATE, { ...WORK, limits: null }, GAMEDEV))
@@ -200,10 +218,10 @@ test('no recent usage in any profile: "Usage —"', () => {
     [data({ ...PRIVATE, limits: OLD }, WORK), true],
     [data({ ...PRIVATE, limits: null }, { ...WORK, limits: null }, GAMEDEV), true],
   ] as const) {
-    const el = pill(value, connected)
-    expect([el.attrs.get('class'), textOf(el), elementsIn(el).length]).toEqual(['limits', 'Usage —', 0])
+    expect(shown(button(value, connected))).toEqual([['status-usage status-usage-empty', 'Usage —']])
   }
-  expect(textOf(pill(data({ ...PRIVATE, limits: null }, { ...WORK, limits: null }), true, 'ru'))).toBe('Лимиты —')
+  const none = button(data({ ...PRIVATE, limits: null }, { ...WORK, limits: null }), true, 'ru')
+  expect(shown(none)).toEqual([['status-usage status-usage-empty', 'Лимиты —']])
   // The popover still lists each, the old reading with its warning.
   const offline = sections(pop(data(PRIVATE, { ...WORK, limits: null }), false))
   expect(offline.map(s => s.paragraphs.at(-1)?.[1])).toEqual(['limits-warning', 'limits-none'])

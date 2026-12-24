@@ -843,14 +843,14 @@ warns again; the card route's `modelOk: false` takes it back). A model of no kno
   lanes do; a session in the wrong profile or in a folder no profile has shows under every pick,
   so you always see it. This browser keeps the pick.
 - Usage per profile: the toolbar's Status button shows one window (a hot one first) of the profiles
-  with a reading of the last half hour, what it opens every shown profile's windows (5h, 7d) or "No
-  session lately". With a reset time in the reading, each window gets a forecast line: at the pace
-  averaged since the window started, it runs out at a given time before the reset (in orange) or
-  lasts until the reset. The status line keeps each profile's windows apart in the state folder
-  (`claude-limits-latest.json` for `default`, as before; `claude-limits-profile-<id>.json` for
-  another), and without it the board reads the usagebar cache in the profile's own folder
-  (`herdr-usagebar/`). With one profile shown the pill is as before: the board's own profile's
-  windows.
+  with a reading of the last half hour, what it opens every shown profile's windows (5h, 7d), a
+  profile with no reading left out. With a reset time in the reading, each window gets a forecast
+  line: at the pace averaged since the window started, it runs out at a given time before the reset
+  (in orange) or lasts until the reset. The status line keeps each profile's windows apart in the
+  state folder (`claude-limits-latest.json` for `default`, as before;
+  `claude-limits-profile-<id>.json` for another), and without it the board reads the usagebar cache
+  in the profile's own folder (`herdr-usagebar/`). With one profile shown the button shows the
+  board's own profile's windows, as before.
 - A lane's usual profile: "Usual profile" on its row in Categories. A new session in that lane
   (its **+**, say) starts with it picked.
 

@@ -127,6 +127,24 @@ describe('NavRail (#651)', () => {
     expect(findAll([byId(nodes, 'settings')], el => hasClass(el, 'rail-kbd')).map(textOf)).toEqual([','])
   })
 
+  test('open tasks and reminders not due yet: their counts, with no look asked for', () => {
+    const open = { id: 't1', text: 'Verify build', owner: 'user' as const, by: 'user' as const, at: NOW - 10_000 }
+    const data = payload({
+      items: [item({ key: 'a', name: 'atlas-api', todos: [open] })],
+      schedules: [{ id: 's1', key: 'a', text: 'check', next: NOW + 3_600_000 }],
+      todos: { agents: true },
+    })
+    const nodes = renderInBoard(
+      <NavRail {...baseProps({ expanded: true, onTodos: noop })} />,
+      board({ data, now: NOW }),
+    )
+    for (const id of ['todos-open', 'sched-open']) {
+      const entry = byId(nodes, id)
+      expect([id, findAll([entry], el => hasClass(el, 'rail-count')).map(textOf)]).toEqual([id, ['1']])
+      expect([id, hasClass(entry, 'alert')]).toEqual([id, false])
+    }
+  })
+
   test('omits optional Places when their callbacks are not supplied', () => {
     const nodes = renderInBoard(<NavRail {...baseProps()} />, board(), 'en')
     for (const absent of ['decisions-open', 'threads-open', 'team-open', 'todos-open', 'calendar-open', 'time-open']) {

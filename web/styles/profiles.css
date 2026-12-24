@@ -54,10 +54,6 @@
   text-overflow: ellipsis;
 }
 
-/* The usage pill: each profile with recent usage, its name in its color before its windows. */
-.limits-profile { color: color-mix(in srgb, var(--c) 75%, var(--label)); font-weight: 600; }
-.limits-profile ~ .limits-profile { margin-left: 4px; }
-
 /* The usage popover: a part per shown profile, headed by its name in its color. */
 .limits-for { margin-top: 14px; }
 .limits-for h4 { margin: 0; color: color-mix(in srgb, var(--c) 75%, var(--label)); font-size: 13px; font-weight: 600; }
