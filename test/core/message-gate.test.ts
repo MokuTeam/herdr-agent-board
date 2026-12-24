@@ -1,6 +1,6 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { messageGate } from '../../src/core/message-gate.ts'
+import { type KeptDelivery, messageGate } from '../../src/core/message-gate.ts'
 
 test('duplicate clicks and completed replays send once; other sessions remain independent', async () => {
   const gate = messageGate()
@@ -54,4 +54,22 @@ test('same request cannot submit again when its delivery is uncertain', async ()
     }),
     unknown,
   )
+})
+
+test('a delivered request is not sent again by the board that came back (#1398)', async () => {
+  let rows: KeptDelivery[] = []
+  const kept = {
+    load: () => rows,
+    save: (next: KeptDelivery[]) => {
+      rows = next
+    },
+  }
+  assert.equal((await messageGate(kept)('a', 'id-1', ['a', 'text'], () => ({ ok: true }))).ok, true)
+  assert.ok(!JSON.stringify(rows).includes('text'), 'the message itself is not kept')
+  const again = messageGate(kept)
+  const refuse = () => {
+    throw new Error('typed twice')
+  }
+  assert.deepEqual(await again('a', 'id-1', ['a', 'text'], refuse), { ok: true })
+  assert.equal((await again('a', 'id-1', ['a', 'changed'], refuse)).ok, false)
 })

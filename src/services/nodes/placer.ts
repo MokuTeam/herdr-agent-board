@@ -696,7 +696,11 @@ export function createPlacer(o: PlacerOptions): Placer {
         release(session)
         return 'done'
       }
-      const answer = (await res.json().catch(() => null)) as { error?: unknown; detail?: unknown } | null
+      const answer = (await res.json().catch(() => null)) as {
+        error?: unknown
+        detail?: unknown
+        code?: unknown
+      } | null
       if (closed) {
         release(session)
         return 'done'
@@ -719,7 +723,15 @@ export function createPlacer(o: PlacerOptions): Placer {
       }
       // The node's own launch pipeline refused the start: that is its answer, not a lost one. A
       // token the node no longer takes, or its lockout, is a link that is down, not an answer.
-      if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 403 && res.status !== 429) {
+      // A node closed before it restarts for an update started nothing: asked again, as a lost answer.
+      if (
+        res.status >= 400 &&
+        res.status < 500 &&
+        res.status !== 401 &&
+        res.status !== 403 &&
+        res.status !== 429 &&
+        answer?.code !== 'restarting'
+      ) {
         h.sent = null
         h.sentAt = null
         h.syncing = null

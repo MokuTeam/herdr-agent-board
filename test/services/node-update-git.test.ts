@@ -214,6 +214,48 @@ describe('a node whose plugin is a git checkout updates it in place by git', () 
   })
 })
 
+describe('a session start under way holds the restart (#1398)', () => {
+  test('answered working before anything is fetched or changed; the next update goes', async () => {
+    cloneAtA()
+    let on = true
+    const { update, restarts } = make({
+      working: () => (on ? 'start' : null),
+      close: async () => (on ? 'start' : null),
+    })
+    const r = await send(update, repo.b)
+    expect(r.status).toBe(409)
+    expect(r.body.error).toBe('working')
+    checkoutAtA()
+    expect(restarts).toEqual([])
+    expect(update.busy()).toBe(false)
+    on = false
+    expect((await send(update, repo.b)).status).toBe(200)
+  })
+
+  test('a start that begins during bun install puts the lock files back and leaves the checkout', async () => {
+    writeFileSync(
+      join(repo.dir, 'package.json'),
+      '{ "name": "scratch-plugin", "version": "0.2.0", "dependencies": {} }\n',
+    )
+    g(repo.dir, 'commit', '-q', '-am', 'c')
+    const c = g(repo.dir, 'rev-parse', 'HEAD')
+    cloneAtA()
+    let on = false
+    const { update, restarts } = make({
+      working: () => (on ? 'start' : null),
+      close: async () => (on ? 'start' : null),
+      installCheckout: async () => {
+        on = true
+        return { ok: true, detail: '' }
+      },
+    })
+    expect((await send(update, c)).body.error).toBe('working')
+    checkoutAtA()
+    expect(g(root, 'status', '--porcelain')).toBe('')
+    expect(restarts).toEqual([])
+  })
+})
+
 describe('lock files a board that died during the install left behind', () => {
   /** A commit C on the remote that changes package.json; the checkout at A as a board that died mid install left it. */
   function diedMidInstall(): string {

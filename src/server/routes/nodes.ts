@@ -387,8 +387,8 @@ export function nodesRoutes(
         if (body.op === 'update' && updater) {
           if (!links.link(body.id)) return json(404, { error: 'device' })
           const r = await updater.ship(body.id)
-          // Refused here (one under way, nothing to send, the device away or revoked): 409; the node's own failures: 502.
-          const here = ['busy', 'no-checkout', 'offline', 'revoked'].includes(r.error ?? '')
+          // Refused (one under way, work under way there, nothing to send, the device away or revoked): 409; the node's own failures: 502.
+          const here = ['busy', 'working', 'no-checkout', 'offline', 'revoked'].includes(r.error ?? '')
           return json(r.ok ? 200 : here ? 409 : 502, r)
         }
         // `{ op: 'revoke', id, sleep?, forget? }`: sleep unless false, forget only when true.

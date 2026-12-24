@@ -261,7 +261,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updatesArchive': 'updates from archive',
     'node.dev.held': ['{n} entry held until it is back', '{n} entries held until it is back'],
     'node.dev.behind':
-      'Runs another version of the board than this computer. It updates by itself while it is online and none of its sessions is working.',
+      'Runs another version of the board than this computer. It updates by itself while it is online, its sessions working or not; a session start, a call, a move or a message under way there is waited for.',
     'node.dev.update': 'Update',
     'node.dev.updateWhy': "Send this computer's version to it now. Its sessions keep running; only its board restarts.",
     'node.dev.updating': "Updating to this computer's version",
@@ -269,6 +269,12 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updateFailed': 'The update failed: {why}',
     'node.dev.upd.offline': 'the device is not reachable',
     'node.dev.upd.busy': 'an update is under way already',
+    'node.dev.upd.working': 'something is under way there that a restart would cut: the update waits for it',
+    'node.dev.upd.held-start': 'a session start has been under way there for 30 minutes and holds it',
+    'node.dev.upd.held-delivery': 'a message has been on its way into a session there for 30 minutes and holds it',
+    'node.dev.upd.held-call': 'a MokuPilot call has been going there for 30 minutes and holds it',
+    'node.dev.upd.held-move': 'a session move has been under way there for 30 minutes and holds it',
+    'node.restarting': 'the board on that computer restarts for an update: nothing was sent, try again in a moment',
     'node.dev.upd.revoked': 'the device is revoked',
     'node.dev.upd.no-checkout':
       'this board has no git checkout to send its code from (installed from an archive, or git is missing): update the device by hand',
@@ -826,7 +832,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       '{n} записей ждут возвращения устройства',
     ],
     'node.dev.behind':
-      'Версия доски не такая, как на этом компьютере. Обновится само, когда будет на связи и ни одна его сессия не будет работать.',
+      'Версия доски не такая, как на этом компьютере. Обновится само, когда будет на связи, работают его сессии или нет; начатые там запуск сессии, звонок, перенос или сообщение сначала дожидаются конца.',
     'node.dev.update': 'Обновить',
     'node.dev.updateWhy':
       'Отправить ему версию этого компьютера сейчас. Сессии продолжат работать, перезапустится только его доска.',
@@ -835,6 +841,13 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updateFailed': 'Обновление не удалось: {why}',
     'node.dev.upd.offline': 'устройство недоступно',
     'node.dev.upd.busy': 'обновление уже идёт',
+    'node.dev.upd.working': 'там идёт работа, которую перезапуск оборвал бы: обновление ждёт её',
+    'node.dev.upd.held-start': 'запуск сессии там идёт уже 30 минут и держит обновление',
+    'node.dev.upd.held-delivery': 'сообщение там набирается в сессию уже 30 минут и держит обновление',
+    'node.dev.upd.held-call': 'звонок MokuPilot там идёт уже 30 минут и держит обновление',
+    'node.dev.upd.held-move': 'перенос сессии там идёт уже 30 минут и держит обновление',
+    'node.restarting':
+      'доска на том компьютере перезапускается для обновления: ничего не отправлено, повторите чуть позже',
     'node.dev.upd.revoked': 'устройство отозвано',
     'node.dev.upd.no-checkout':
       'у этой доски нет git-копии, из которой можно отправить код (установлена из архива или нет git): обновите устройство вручную',

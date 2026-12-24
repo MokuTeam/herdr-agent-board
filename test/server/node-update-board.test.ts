@@ -92,21 +92,23 @@ describe('a node updates to its master’s commit', () => {
     const pair = await nodePair({
       env: { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux' },
       masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
-      // the node's session is in a turn: nothing goes by itself
+      // a session of the node is in a turn: the update goes by itself all the same (#1398)
       panes: (id, box) => [
         { pane_id: 'p1', agent: 'claude', agent_session: { value: `s-${id}` }, agent_status: 'working', cwd: box.dir },
       ],
+      // the node refuses the archive (the proxy answers for it), and the row says why
+      intercept: async (method, path) =>
+        method === 'POST' && path === '/api/node/update'
+          ? Response.json({ ok: false, error: 'install', detail: 'no network' }, { status: 500 })
+          : null,
     })
     const node = pair.nodes[0]
     if (!node) throw new Error('no node')
-    await pair.waitDevice('server-1', d => d.sameCommit === false, 10_000)
-    await Bun.sleep(500)
-    expect(node.proxy.requests.filter(r => r.includes('/api/node/update'))).toEqual([])
-    // asked: the node refuses the archive (the proxy answers for it), and the row says why
-    node.proxy.intercept = async (method, path) =>
-      method === 'POST' && path === '/api/node/update'
-        ? Response.json({ ok: false, error: 'install', detail: 'no network' }, { status: 500 })
-        : null
+    await pair.waitDevice('server-1', d => d.update?.state === 'failed', 10_000)
+    expect(node.proxy.requests.filter(r => r.includes('/api/node/update'))).toEqual([
+      'PUT /api/node/update/blob',
+      'POST /api/node/update',
+    ])
     // The CLI finds the running board by the port in config.json on disk: the master's config as it runs.
     const onDisk = join(
       pair.master.box.env.APPDATA as string,

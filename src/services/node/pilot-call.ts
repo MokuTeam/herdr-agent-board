@@ -73,6 +73,8 @@ export interface NodePilotCall {
   deliverCallStart(body: unknown): Promise<Answer>
   deliverCallEnd(body: unknown): Promise<Answer>
   closeAll(): void
+  /** A call's process runs now. */
+  live?(): boolean
 }
 
 export interface NodePilotCallDeps {
@@ -1170,6 +1172,8 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
         }
       }
     },
+
+    live: () => [...runs.values()].some(run => !run.exited),
 
     closeAll() {
       for (const run of [...runs.values()]) {

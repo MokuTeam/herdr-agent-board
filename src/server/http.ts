@@ -68,6 +68,8 @@ export interface Route {
 
 /** What the guards check against. */
 export interface GuardState {
+  /** A node's board counts the work its requests do, and refuses it while it closes for an update (services/node/work.ts). */
+  work?: (method: string, path: string, run: () => Promise<Response>) => Promise<Response>
   port: number
   /** Origins besides the board's own on 127.0.0.1: its HTTPS name through `tailscale serve` (core/pwa.ts). */
   origins?: readonly string[]
@@ -183,6 +185,19 @@ export async function dispatch(
     parsed ??= readBody(req)
     return parsed
   }
+  const run = () => firstAnswer(routes, req, url, path, state, peer, rawBody)
+  return state.work ? state.work(req.method, path, run) : run()
+}
+
+async function firstAnswer(
+  routes: Route[],
+  req: Request,
+  url: URL,
+  path: string,
+  state: GuardState,
+  peer: () => string,
+  rawBody: () => Promise<unknown>,
+) {
   for (const route of routes) {
     const match = matches(route, req.method, path, url.pathname)
     if (!match) continue

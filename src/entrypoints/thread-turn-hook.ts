@@ -5,8 +5,9 @@ import { CONTINUATION_HEADER } from '../core/codex.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { threadsConfig } from '../core/work-threads.ts'
+import { keepTurn } from '../services/node/kept-turns.ts'
 import { beginThreadTurn, hasThreadWait, stopThreadTurn } from '../services/thread-stop.ts'
-import { callBoard } from './node-call.ts'
+import { callBoard, type NodeCall } from './node-call.ts'
 
 type Settings = { node?: unknown; threads?: unknown; port?: unknown }
 
@@ -45,10 +46,7 @@ export async function threadTurn(
         : claude && digest
           ? `claude:${digest}`
           : null
-    await callBoard(
-      cfg.port,
-      2500,
-    )({
+    const call: NodeCall = {
       cmd: 'thread',
       argv: [
         'turn',
@@ -62,7 +60,9 @@ export async function threadTurn(
       session: assignee,
       lane: null,
       files: [],
-    })
+    }
+    // No board to take it (an update restarts it under working sessions, #1398): kept for it.
+    if (!(await callBoard(cfg.port, 2500)(call))) keepTurn(call)
     return false // The schedule, if changed, is on the master.
   }
   if (phase === 'start') {

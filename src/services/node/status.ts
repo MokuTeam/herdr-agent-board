@@ -69,7 +69,8 @@ export interface StatusSources {
   now?: () => number
 }
 
-const LIVE: ReadonlySet<string> = new Set(['starting', 'waiting', 'trust'])
+/** A launch in these states is a start on its way: an update's restart would cut it. */
+export const LIVE: ReadonlySet<string> = new Set(['starting', 'waiting', 'trust'])
 const MB = 1024 * 1024
 
 /** `~` and `~/...` at the home folder; anything else resolved as it is. */

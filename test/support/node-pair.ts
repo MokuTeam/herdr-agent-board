@@ -290,6 +290,8 @@ export async function nodePair(
     /** More of a node's env than the master's, by its id. */
     nodeEnv?: (id: string) => Record<string, string>
     nodeSetup?: (id: string, box: Sandbox) => void | Promise<void>
+    /** Each node's proxy answers by this from before the master starts. */
+    intercept?: DoorProxy['intercept']
   } = {},
 ): Promise<Pair> {
   const env = { ...PAIR_ENV, ...o.env }
@@ -308,6 +310,7 @@ export async function nodePair(
       ),
     ),
   )
+  for (const n of nodes) n.proxy.intercept = o.intercept ?? null
   const box = await sandbox()
   if (o.masterPanes) showPanes(box, o.masterPanes(box))
   await o.masterSetup?.(box)

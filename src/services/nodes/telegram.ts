@@ -136,7 +136,16 @@ export function createNodesTelegram(deps: NodesTelegramDeps): NodesTelegram {
             signal: AbortSignal.timeout(timeoutMs),
           })
           if (!res.ok) {
-            if (res.status === 503) {
+            // A node closed before it restarts for an update (services/node/work.ts) typed nothing:
+            // held for it as for an offline one, and delivered once it is up again.
+            if (res.status === 409) {
+              const data: unknown = await res.json().catch(() => null)
+              if (isRecord(data) && data.code === 'restarting') fellOffline.add(id)
+              else {
+                failed.add(id)
+                deps.log(`telegram: node ${id} answered HTTP 409`)
+              }
+            } else if (res.status === 503) {
               const data: unknown = await res.json().catch(() => null)
               if (data === null || (isRecord(data) && data.error === 'node-offline')) fellOffline.add(id)
               else failed.add(id)

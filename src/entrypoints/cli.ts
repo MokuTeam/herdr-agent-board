@@ -4512,6 +4512,11 @@ async function nodesCmd(): Promise<void> {
 const UPDATE_WHY: Record<string, string> = {
   offline: 'the node is not reachable',
   busy: 'an update of it is under way already',
+  working: 'something is under way on the node that a restart would cut: the update waits for it',
+  'held-start': 'a session start has been under way on the node for 30 minutes and holds the update',
+  'held-delivery': 'a message has been on its way into a session on the node for 30 minutes and holds the update',
+  'held-call': 'a MokuPilot call has been going on the node for 30 minutes and holds the update',
+  'held-move': 'a session move has been under way on the node for 30 minutes and holds the update',
   revoked: 'the device is revoked',
   'too-big': 'the archive is larger than the node takes',
   token: "the node did not take this board's token",
@@ -4904,7 +4909,11 @@ function deviceLine(d: Record<string, unknown>, masterId?: string): string {
   const updates =
     status?.updates === 'git' ? ' · updates by git' : status?.updates === 'archive' ? ' · updates from archive' : ''
   const held = typeof d.held === 'number' && d.held > 0 ? ` · ${d.held} held` : ''
-  return `${parts.join(' ')}${since}${next}${commit}${updates}${held}${said}`
+  // What holds its update, and since when (#1398).
+  const update = isRecord(d.update) && d.update.state === 'failed' ? d.update : null
+  const waits = String(update?.error).startsWith('held-') ? UPDATE_WHY[String(update?.error)] : undefined
+  const waiting = waits && typeof update?.at === 'number' ? ` · ${waits} (since ${clock(update.at)})` : ''
+  return `${parts.join(' ')}${since}${next}${commit}${updates}${held}${waiting}${said}`
 }
 const TUNNEL_OFF = 'tunnel off · Settings → Remote access… on the web board sets it up'
 /** A time of today for the tunnel's lines: 14:02, or 14:02:07. */
