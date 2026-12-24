@@ -3221,8 +3221,13 @@ MokuPilot, or with `"mokupilot": false`, nothing of it is read.
 
 The session that creates a thread hears of its status changes. The session a thread is given to
 (`new --to`, `set --assignee`) hears that once, `atlas-13 (handed to you) doing: <title>`, and from
-then on what the creator and you write in it: notes, files, a status (#1314). A session hears no line
-about its own change, and several changes before a line goes out are one line. A sleeping session is
+then on what the creator and you write in it: notes, files, a status (#1314). It may be given to a pane
+where a session is about to start (`--assignee pane-<id>`, as `spawn-agent` prints it): the thread and its
+line go to the session that starts in that terminal, never to another one that has the pane later. When
+none has started after 10 minutes, or one that is there still has no session id after 30, whoever gave
+the thread away hears so once (#1446). A session hears no line
+about its own change, also after it moved to another device or agent (#1418), and several changes before
+a line goes out are one line. A sleeping session is
 not woken for a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A
 MokuPilot day session gets it through its inbox, past midnight too, until the day ends. Its watches
 and its open threads follow the day (#403, #1358): when the day goes on in a new conversation

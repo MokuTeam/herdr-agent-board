@@ -49,6 +49,7 @@ import { takeEvents } from '../../core/event-stream.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { OWNER_THREAD_SUBS } from '../../core/master-relay.ts'
+import { keyName } from '../../core/node-key.ts'
 import {
   fileTooBig,
   isCallId,
@@ -91,7 +92,16 @@ import type { Actor } from '../../core/time.ts'
 import type { Config, Item } from '../../core/types.ts'
 import { MAX_UPLOAD, safeName } from '../../core/upload-name.ts'
 import { scheduleZone } from '../../core/when.ts'
-import { FILE_MAX_BYTES, FILES_MAX, type Party, type ThreadFile, threadsConfig } from '../../core/work-threads.ts'
+import {
+  FILE_MAX_BYTES,
+  FILES_MAX,
+  itemInPane,
+  itemParty,
+  type Party,
+  paneTerminal,
+  type ThreadFile,
+  threadsConfig,
+} from '../../core/work-threads.ts'
 import type { CalCmdContext } from '../../entrypoints/cal-cli.ts'
 import type { ThreadCmdContext } from '../../entrypoints/thread-cli.ts'
 import type { TimeCmdContext } from '../../entrypoints/time-cli.ts'
@@ -660,7 +670,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         }
       const out: string[] = []
       const err: string[] = []
-      const actor: Party = { kind: 'session', key, name }
+      const actor: Party = { kind: 'session', key, name, ...paneTerminal(key, who.item?.terminal) }
       // Case files (#488): a case's sessions as this board's cards have them, when it has cases on.
       const cases = await casesNow()
       const verdictSelf =
@@ -705,7 +715,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         idle: false,
         ...(decided?.ctx ?? {}),
         ...settleCtx,
-        findSession: async word => findSession(word),
+        findSession: async word => findSession(word, id),
         findNotify: async word => findNotify(word),
         sessionAgent: async key => {
           const item = o.find(key) ?? o.items().find(i => i.key === key)
@@ -1384,8 +1394,13 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return { code: 0, out, err: [] }
   }
 
-  /** A session on the board by its name, pane or key, as `board thread` finds one on this computer. */
-  function findSession(word: string): Party | null {
+  /**
+   * A session on the board by its name, pane or key, as `board thread` finds one on this computer. A
+   * `pane-<id>` is the calling `device`'s own (#1446); one with no agent in it yet is not known here.
+   */
+  function findSession(word: string, device: string): Party | null {
+    const inPane = itemInPane(o.items(), word, device)
+    if (inPane) return itemParty(inPane)
     const w = word.toLowerCase()
     const items = o
       .items()
@@ -1395,8 +1410,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         `"${word}" names ${items.length} sessions (${items.map(i => i.pane || i.key).join(', ')}): give its pane`,
       )
     const [item] = items
-    if (item) return { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) }
-    return UUID.test(word) || /^pane-\S+$/.test(word) ? { kind: 'session', key: word, name: word.slice(0, 8) } : null
+    if (item) return itemParty(item)
+    return UUID.test(word) ? { kind: 'session', key: word, name: keyName(word) } : null
   }
 
   /** Resolves a `--notify` session reference across master and nodes using the same rules as `board send`. */
@@ -1483,7 +1498,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             actor: { kind: 'owner' },
             lane: null,
             idle: false,
-            findSession: async word => findSession(word),
+            findSession: async word => findSession(word, id),
             findNotify: async word => findNotify(word),
             out: l => out.push(l),
             err: l => err.push(l),

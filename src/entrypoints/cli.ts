@@ -235,6 +235,7 @@ import { agyCommand, CLAUDE_AGENT, codexCommand } from '../core/launch/agents.ts
 import { withMasterFlags } from '../core/master-flags.ts'
 import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
+import { keyName } from '../core/node-key.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
 import {
   isNodeOnly,
@@ -282,6 +283,7 @@ import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
 import { type WatchEntry, watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
+import type { Party } from '../core/work-threads.ts'
 import { checkWake, wakeAnswers, wakeSleepsAgy } from '../services/actions.ts'
 import {
   askArchive,
@@ -640,7 +642,7 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
 }
 
 /** The session running this command, { key, name }, or null outside one. */
-function ownSession(): Promise<SessionRef | null> {
+function ownSession(): Promise<(SessionRef & { terminal?: string }) | null> {
   return ownSessionOf({
     env: process.env,
     paneOf,
@@ -5152,7 +5154,7 @@ async function mcpCommand(): Promise<void> {
 
 /** What `board thread` runs with: who writes (the session, --session's, or the owner), its lane, and how it finds sessions. */
 async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
-  let s: { key: string; name?: string | undefined; cwd?: string } | null = target
+  let s: { key: string; name?: string | undefined; cwd?: string; terminal?: string } | null = target
     ? await resolveSession()
     : await ownSession()
   // The board's sessions, asked of herdr once, and only by what needs them.
@@ -5164,7 +5166,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   // --session by the id of MokuPilot's running day session, which has no pane (#393): its card on
   // the board gives its name and folder, so its lane is the day's, not the folder MokuPilot runs the
   // command in. Any other session goes as before.
-  const { threadsConfig } = await import('../core/work-threads.ts')
+  const { itemInPane, itemParty, paneTerminal, threadsConfig } = await import('../core/work-threads.ts')
   if (s && target && UUID.test(target) && !s.cwd && threadsConfig(c.threads)) {
     const { runningDay } = await import('../adapters/mokupilot-day.ts')
     if (runningDay()?.session.toLowerCase() === s.key.toLowerCase()) {
@@ -5173,7 +5175,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     }
   }
   const key = s?.key
-  const name = s ? s.name || (target ? liveSessions().get(s.key)?.session.name : '') || s.key.slice(0, 8) : ''
+  const name = s ? s.name || (target ? liveSessions().get(s.key)?.session.name : '') || keyName(s.key) : ''
   const card = key ? readCard(key) : null
   const cwd = s && typeof s.cwd === 'string' && s.cwd ? s.cwd : process.cwd()
   const lane = key ? (typeof card?.category === 'string' && card.category) || categoryFor(c, cwd) || null : null
@@ -5182,7 +5184,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   const foundLanes = new Map<string, string | null>()
   return {
     cfg: c,
-    actor: key ? { kind: 'session', key, name } : { kind: 'owner' },
+    actor: key ? { kind: 'session', key, name, ...paneTerminal(key, s?.terminal) } : { kind: 'owner' },
     lane,
     idle,
     // The session that runs it, for a verdict (#492): its own, never the one --session names; asked only then.
@@ -5197,23 +5199,29 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       })
     },
     findSession: async word => {
-      const localFind = async () => {
+      // One no item goes by: a Claude session id as given; a pane of this computer with no agent in it
+      // yet, by the terminal it holds, so that the session that starts there is the one (#1446).
+      const byKey = async (): Promise<Party | null> => {
+        if (UUID.test(word)) return { kind: 'session', key: word, name: keyName(word) }
+        const pane = word.startsWith('pane-') ? await paneOf(word.slice('pane-'.length)) : undefined
+        return pane
+          ? { kind: 'session', key: word, name: keyName(word), ...paneTerminal(word, pane.terminal_id) }
+          : null
+      }
+      const localFind = async (): Promise<Party | null> => {
         const w = word.toLowerCase()
-        const items = (await sessions()).filter(i =>
+        const all = await sessions()
+        const items = all.filter(i =>
           [i.name, i.autoName, i.pane, i.session, i.key].some(v => v && v.toLowerCase() === w),
         )
         if (items.length > 1)
           throw new Error(
             `"${word}" names ${items.length} sessions (${items.map(i => i.pane || i.key).join(', ')}): give its pane`,
           )
-        const [item] = items
-        if (item) {
-          foundLanes.set(item.key, itemLane(item, c))
-          return { kind: 'session' as const, key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) }
-        }
-        return UUID.test(word) || /^pane-\S+$/.test(word)
-          ? { kind: 'session' as const, key: word, name: word.slice(0, 8) }
-          : null
+        const item = items[0] ?? itemInPane(all, word)
+        if (!item) return byKey()
+        foundLanes.set(item.key, itemLane(item, c))
+        return itemParty(item)
       }
       if (!c.nodes) return localFind()
       const { LOCAL, nodesConfig, parseNodeKey } = await import('../core/nodes.ts')
@@ -5251,14 +5259,20 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       }
       if (hit) {
         const raw = allItems.find(i => isRecord(i) && i.key === hit.target.key)
-        foundLanes.set(hit.target.key, itemLane(isRecord(raw) ? raw : null, c))
-        return { kind: 'session', key: hit.target.key, name: hit.target.name }
+        const item = isRecord(raw) ? raw : null
+        foundLanes.set(hit.target.key, itemLane(item, c))
+        const { key, name } = hit.target
+        return { kind: 'session', key, name, ...paneTerminal(key, item?.terminal) }
       }
-      if (UUID.test(word) || /^pane-\S+$/.test(word)) return { kind: 'session', key: word, name: word.slice(0, 8) }
+      const inPane = itemInPane(allItems.filter(isRecord) as unknown as Item[], word)
+      if (inPane) {
+        foundLanes.set(inPane.key, itemLane(inPane, c))
+        return itemParty(inPane)
+      }
       const at = parseNodeKey(word)
-      if (at && Object.hasOwn(nodesCfg.devices, at.device) && (UUID.test(at.key) || /^pane-\S+$/.test(at.key)))
-        return { kind: 'session', key: word, name: at.key.slice(0, 8) }
-      return null
+      if (at && Object.hasOwn(nodesCfg.devices, at.device) && UUID.test(at.key))
+        return { kind: 'session', key: word, name: keyName(word) }
+      return byKey()
     },
     findNotify: async word => {
       const A = await import('../core/agent-send.ts')
@@ -5312,7 +5326,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     },
     sessionByKey: async word => {
       const item = (await sessions()).find(i => i.key === word || i.session === word)
-      return item ? { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) } : null
+      return item ? itemParty(item) : null
     },
     setAsk: async (question, decision) => {
       if (!key) return undefined

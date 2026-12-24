@@ -164,6 +164,20 @@ test('target: a message for one Codex follows it to the session its first prompt
     assert.deepEqual(targetOf(bound, [at(more)], same), {})
 })
 
+test('target: a line for the session of a terminal is for no other one in its pane, whatever its key (#1446)', () => {
+  const bound = entry({ key: 'pane-p1', pane: 'p1', cwd: 'C:\\Proj', terminal: 't1' })
+  const same = (): string => 'default'
+  const at = (terminal?: string) => item({ key: 'pane-p1', session: null, ...(terminal && { terminal }) })
+  const own = at('t1')
+  assert.deepEqual(targetOf(bound, [own], same), { item: own })
+  assert.deepEqual(targetOf(bound, [at('t2')], same), {})
+  assert.deepEqual(targetOf(bound, [item({ key: 's1', session: 's1', terminal: 't2' })], same), {})
+  // A herdr or a node that does not say its terminals: by the key, as before.
+  const silent = at()
+  assert.deepEqual(targetOf(bound, [silent], same), { item: silent })
+  assert.deepEqual(targetOf(entry({ key: 'pane-p1' }), [at('t2')], same), { item: at('t2') })
+})
+
 test('entries from before kinds existed are reminders as ever', () => {
   const at = Date.now()
   assert.equal(promptOf({ id: 'eeee01', key: 's1', text: 'old one', next: at }, at), '[board reminder] old one')

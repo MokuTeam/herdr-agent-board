@@ -194,7 +194,7 @@ import {
 import type { Config, Item } from '../core/types.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
-import { threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
+import { itemParty, threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { workdeskEventsConfig } from '../core/workdesk-events.ts'
 import { childRunner, createHttpMcp } from '../entrypoints/mcp-http.ts'
@@ -276,6 +276,7 @@ import { createNodeUpdater, type NodeUpdater } from '../services/nodes/update.ts
 import { createUplinkRunner, type UplinkRunner } from '../services/nodes/uplink.ts'
 import { createNsSessionsNotify } from '../services/ns-sessions-notify.ts'
 import { tellOwnerWatchers } from '../services/owner-watch.ts'
+import { paneThreadTick } from '../services/pane-threads.ts'
 import { createPresence } from '../services/presence.ts'
 import {
   editProfile,
@@ -1521,14 +1522,16 @@ export async function startServer({
     log,
     sessionOf: key => {
       const item = board.items().find(i => i.key === key || i.session === key)
-      return item ? { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) } : null
+      return item ? itemParty(item) : null
     },
   })
   // A MokuPilot day's watches and open threads carried to its new conversation (#403, #1358,
   // services/day-watches.ts), then `board thread watch --owner` (#434, services/owner-watch.ts):
   // after each refresh, what waits on the owner told to the sessions that watch it. Threads off:
-  // nothing; no day card and no such watch: one query.
+  // nothing; no day card and no such watch: one query. Between them, a thread handed to a pane goes to the
+  // session that started there (#1446, services/pane-threads.ts): one query while there is none.
   const dayWatches = dayWatchTick()
+  const paneThreads = paneThreadTick()
   const ownerTick = (): void => {
     const c = threadsConfig(cfg.threads)
     if (!c) return
@@ -1537,6 +1540,15 @@ export async function startServer({
       withThreadsDb(false, db => {
         if (!db) return
         dayWatches({ db, cfg: c, items: items && allItems(), now: Date.now(), log })
+        paneThreads({
+          db,
+          cfg: c,
+          items: items && allItems(),
+          now: Date.now(),
+          waitMin: Number(cfg.scheduleWaitMin) > 0 ? Number(cfg.scheduleWaitMin) : 240,
+          online: id => nodeLinks?.link(id)?.state().state === 'online',
+          log,
+        })
         tellOwnerWatchers({
           db,
           cfg: c,
@@ -1834,6 +1846,7 @@ export async function startServer({
           if (fromItem) return fromItem
           return !parseNodeKey(key) ? itemLane({ category: readCard(key)?.category, categorySet: true }) : null
         },
+        sessionTerminal: key => allItems().find(i => i.key === key)?.terminal,
         // Settings turned them on (#410): the skill where the install action puts it.
         skill: () => installThreadsSkill(deps.profiles().list, agyConfigDir()),
         resolveSessionKey,

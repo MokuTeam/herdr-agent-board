@@ -140,6 +140,7 @@ interface WatchDbRow {
   name: string
   at: number
   since: number
+  terminal: string | null
 }
 
 interface CursorDbRow {
@@ -148,11 +149,12 @@ interface CursorDbRow {
   at: number
   asked: number
   given: number
+  was: string | null
 }
 
 function rekeyThreadWatch(db: Database, map: KeyMap): number {
   const rows = db
-    .query('SELECT session, target, what, idle, wake, name, at, since FROM thread_watch')
+    .query('SELECT session, target, what, idle, wake, name, at, since, terminal FROM thread_watch')
     .all() as WatchDbRow[]
   let changed = 0
   const merged = new Map<string, WatchDbRow>()
@@ -173,28 +175,32 @@ function rekeyThreadWatch(db: Database, map: KeyMap): number {
         name: prev.name || r.name,
         at: Math.max(prev.at, r.at),
         since: Math.min(prev.since, r.since),
+        terminal: prev.terminal ?? r.terminal,
       })
     }
   }
   if (changed === 0) return 0
   db.exec('DELETE FROM thread_watch')
   const ins = db.query(
-    'INSERT INTO thread_watch (session, target, what, idle, wake, name, at, since) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO thread_watch (session, target, what, idle, wake, name, at, since, terminal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
   )
-  for (const r of merged.values()) ins.run(r.session, r.target, r.what, r.idle, r.wake, r.name, r.at, r.since)
+  for (const r of merged.values())
+    ins.run(r.session, r.target, r.what, r.idle, r.wake, r.name, r.at, r.since, r.terminal)
   return changed
 }
 
-function rekeyThreadCursor(db: Database, map: KeyMap): number {
-  const rows = db.query('SELECT session, seq, at, asked, given FROM thread_cursor').all() as CursorDbRow[]
-  let changed = 0
+function rekeyThreadCursor(db: Database, map: KeyMap): { session: number; was: number } {
+  const rows = db.query('SELECT session, seq, at, asked, given, was FROM thread_cursor').all() as CursorDbRow[]
+  const changed = { session: 0, was: 0 }
   const merged = new Map<string, CursorDbRow>()
   for (const r of rows) {
     const nextSession = map(r.session)
-    if (nextSession !== r.session) changed++
+    if (nextSession !== r.session) changed.session++
+    const was = mapColumnValue('json-by-key', r.was, map)
+    if (was.changed) changed.was++
     const prev = merged.get(nextSession)
     if (!prev) {
-      merged.set(nextSession, { ...r, session: nextSession })
+      merged.set(nextSession, { ...r, session: nextSession, was: was.value })
     } else {
       merged.set(nextSession, {
         session: nextSession,
@@ -202,13 +208,17 @@ function rekeyThreadCursor(db: Database, map: KeyMap): number {
         at: Math.max(prev.at, r.at),
         asked: Math.max(prev.asked, r.asked),
         given: Math.max(prev.given, r.given),
+        was:
+          prev.was && was.value
+            ? JSON.stringify({ ...JSON.parse(was.value), ...JSON.parse(prev.was) })
+            : (prev.was ?? was.value),
       })
     }
   }
-  if (changed === 0) return 0
+  if (!changed.session && !changed.was) return changed
   db.exec('DELETE FROM thread_cursor')
-  const ins = db.query('INSERT INTO thread_cursor (session, seq, at, asked, given) VALUES (?, ?, ?, ?, ?)')
-  for (const r of merged.values()) ins.run(r.session, r.seq, r.at, r.asked, r.given)
+  const ins = db.query('INSERT INTO thread_cursor (session, seq, at, asked, given, was) VALUES (?, ?, ?, ?, ?, ?)')
+  for (const r of merged.values()) ins.run(r.session, r.seq, r.at, r.asked, r.given, r.was)
   return changed
 }
 
@@ -267,9 +277,9 @@ export function rewriteDbKeys(db: Database, map: KeyMap): { total: number; table
       continue
     }
     if (table === 'thread_cursor') {
-      const rows = rekeyThreadCursor(db, map)
-      if (rows > 0) {
-        tables.push({ table, column: 'session', rows })
+      for (const [column, rows] of Object.entries(rekeyThreadCursor(db, map))) {
+        if (!rows) continue
+        tables.push({ table, column, rows })
         total += rows
       }
       continue

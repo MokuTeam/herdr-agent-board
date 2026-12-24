@@ -333,6 +333,17 @@ export const MIGRATIONS: readonly Migration[] = [
         given = (SELECT coalesce(max(e.seq), 0) FROM thread_entries e);
     `,
   },
+  {
+    version: 16,
+    store: 'threads',
+    // The keys a session had before it moved (#1418), as JSON: each with the last change written while
+    // it was the session's. An entry keeps the author it was written by, so these say which are its own.
+    // And the terminal of a watch whose session goes by its pane (#1446).
+    sql: `
+      ALTER TABLE thread_cursor ADD COLUMN was TEXT;
+      ALTER TABLE thread_watch ADD COLUMN terminal TEXT;
+    `,
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

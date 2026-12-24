@@ -1058,7 +1058,9 @@ export function startScheduler({
     remoteItem?: Item,
   ): Promise<boolean> {
     const now = Date.now()
-    if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt) {
+    // The pane its thread was handed to holds another session's terminal by now (#1446).
+    const other = entry.terminal && remoteItem?.terminal && remoteItem.terminal !== entry.terminal
+    if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt || other) {
       wait(entry, now, 'gone', true)
       return false
     }
@@ -1102,7 +1104,8 @@ export function startScheduler({
       endRemote(entry, now, r.error)
       return true
     }
-    if (r.gone && entry.why === NODE_OFFLINE_WHY) {
+    // One for a pane's terminal (#1446) waits on: a session may still start there, and else its giver is told.
+    if (r.gone && entry.why === NODE_OFFLINE_WHY && !entry.terminal) {
       if (entry.codexRun) lost(entry, now)
       else endRemote(entry, now, 'gone')
       return true

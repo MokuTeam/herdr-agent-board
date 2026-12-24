@@ -7,6 +7,8 @@
 // - Delivery failures past the wait (node offline, session gone) add a private system notice on
 //   the thread for the owner.
 // - Without `nodes`, `board thread` runs the exact local resolution code with zero board fetches.
+// - A thread handed to a pane (#1446): the session that starts in its terminal gets it, here and on a
+//   node; a node's `pane-<id>` is its own pane; one nobody knows is refused.
 import { expect, onTestFinished, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -73,7 +75,7 @@ interface ThreadApiView {
     key: string
     lane: string
     status: string
-    assignee: { kind: string; key?: string; name?: string } | null
+    assignee: { kind: string; key?: string; name?: string; terminal?: string } | null
     createdBy: { kind: string; key?: string; name?: string }
   }
   entries: { id: string; type: string; text: string; private?: boolean; author: { kind: string } }[]
@@ -571,3 +573,104 @@ test('without nodes: board thread goes down the exact local code with zero board
   expect(dup.stderr).toContain('give its pane')
   expect(fetched).toEqual([])
 })
+
+test('a thread handed to a pane reaches the session that starts there, with its line; an unknown pane is refused', async () => {
+  const box = await sandbox()
+  const cwd = box.dir
+  const NEW = '77777777-7777-4777-8777-777777777777'
+  const at = { pane_id: 'w5:pNZ', terminal_id: 'term-1', cwd }
+  // Only its shell yet, as `spawn-agent` leaves it for the first moments.
+  herdrOf(box, [at])
+  const { url } = await serveBoard(box, { language: 'en', threads: true, scheduleTickSec: 0.2 }, ENV)
+  writeConfig(box, { language: 'en', port: portOf(url), threads: true })
+  const made = await cli(box, ['thread', 'new', '--lane', 'atlas', '--to', 'pane-w5:pNZ', 'Map the prices'])
+  expect(made).toEqual({ code: 0, stdout: 'ok · atlas-1 · doing · w5:pNZ\n', stderr: '' })
+  expect((await thread(url, 'atlas-1'))?.head.assignee).toEqual({
+    kind: 'session',
+    key: 'pane-w5:pNZ',
+    name: 'w5:pNZ',
+    terminal: 'term-1',
+  })
+  const none = await cli(box, ['thread', 'set', 'atlas-1', '--assignee', 'pane-w5:pXX'])
+  expect(none.code).toBe(1)
+  expect(none.stderr).toContain('pane-w5:pXX')
+
+  // Another terminal's session in that pane first: nothing of it is typed there.
+  const agent = { agent: 'claude', agent_status: 'idle', terminal_title_stripped: 'mapper' }
+  herdrOf(box, [{ ...at, ...agent, terminal_id: 'term-2', agent_session: { value: DAN } }])
+  await boardHas(url, items => items.some(i => i.key === DAN))
+  await Bun.sleep(600)
+  expect(prompts(box)).toEqual([])
+  expect((await thread(url, 'atlas-1'))?.head.assignee?.key).toBe('pane-w5:pNZ')
+
+  herdrOf(box, [{ ...at, ...agent, agent_session: { value: NEW } }])
+  await waitFor('the line in the new session', async () => prompts(box, 'w5:pNZ').length > 0)
+  expect(prompts(box, 'w5:pNZ')[0]?.join(' ')).toContain('atlas-1 (handed to you) doing: Map the prices')
+  expect((await thread(url, 'atlas-1'))?.head.assignee).toEqual({ kind: 'session', key: NEW, name: 'mapper' })
+}, 60_000)
+
+test("a node's pane: its own session hands work to it, and it goes to the session that starts there", async () => {
+  const NEW = '88888888-8888-4888-8888-888888888888'
+  const annaPane = (cwd: string): FakePane => ({
+    pane_id: 'p1',
+    terminal_id: 'term-1',
+    agent: 'claude',
+    agent_session: { value: ANNA },
+    agent_status: 'idle',
+    terminal_title_stripped: 'anna',
+    cwd,
+  })
+  const next = (cwd: string, more: FakePane = {}): FakePane => ({
+    pane_id: 'p2',
+    terminal_id: 'term-2',
+    agent: 'claude',
+    agent_status: 'idle',
+    terminal_title_stripped: 'mapper',
+    cwd,
+    ...more,
+  })
+  // At a dialog when the thread comes, so its line waits.
+  const atDialog = { agent_status: 'blocked' }
+  // The master has a pane of that very name: it is not the one the node's session means.
+  const pair = await nodePair({
+    env: ENV,
+    masterCfg: { threads: true, scheduleTickSec: 0.2 },
+    panes: (_id, box) => [annaPane(box.dir), next(box.dir, atDialog)],
+    masterPanes: box => [next(box.dir, { terminal_id: 'term-9', terminal_title_stripped: 'ben' })],
+    nodeSetup: (_id, box) => seedCard(box, ANNA, 'anna'),
+  })
+  const node = pair.nodes[0] as PairNode
+  herdrOf(node.box, [annaPane(node.box.dir), next(node.box.dir, atDialog)])
+  writeConfig(pair.master.box, { ...pair.masterConfig, port: portOf(pair.master.url) })
+  writeConfig(node.box, {
+    language: 'en',
+    port: portOf(node.url),
+    node: { id: node.id, port: node.doorPort, workRoot: node.box.dir },
+  })
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  await boardHas(pair.master.url, items => items.some(i => i.key === `@${node.id}:pane-p2`))
+  const made = await cli(node.box, ['thread', 'new', '--session', ANNA, '--lane', 'atlas', '--to', 'pane-p2', 'Prices'])
+  expect(made.code).toBe(0)
+  expect((await thread(pair.master.url, 'atlas-1'))?.head.assignee).toMatchObject({
+    key: `@${node.id}:pane-p2`,
+    terminal: 'term-2',
+  })
+  const none = await cli(node.box, ['thread', 'set', '--session', ANNA, 'atlas-1', '--assignee', 'pane-p7'])
+  expect(none.code).toBe(1)
+
+  // Another agent in that pane, with no id either: nothing is typed into it.
+  herdrOf(node.box, [annaPane(node.box.dir), next(node.box.dir, { terminal_id: 'term-3' })])
+  await boardHas(pair.master.url, items =>
+    items.some(i => i.key === `@${node.id}:pane-p2` && i.terminal === 'term-3' && i.status !== 'blocked'),
+  )
+  await Bun.sleep(1000)
+  expect(prompts(node.box, 'p2')).toEqual([])
+
+  herdrOf(node.box, [annaPane(node.box.dir), next(node.box.dir, { agent_session: { value: NEW } })])
+  await waitFor('the thread at the new session', async () => {
+    const t = await thread(pair.master.url, 'atlas-1')
+    return t?.head.assignee?.key === `@${node.id}:${NEW}`
+  })
+  await waitFor('its line in the new session', async () => prompts(node.box, 'p2').length > 0)
+  expect(prompts(node.box, 'p2')[0]?.join(' ')).toContain('atlas-1 (handed to you) doing: Prices')
+}, 60_000)

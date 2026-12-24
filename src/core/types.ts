@@ -432,6 +432,8 @@ export interface Item {
   unnamed?: true
   /** A Codex with no session id yet: which one it is, by its process and terminal (core/codex.ts codexRunOf, #1342). */
   codexRun?: string
+  /** The terminal its pane holds (herdr gives a pane's id out again, never a terminal's); absent when herdr or an older node does not say. */
+  terminal?: string
   /** On a node, a starting Claude at its folder-trust dialog: what Yes trusts, and the pane's terminal (server only, #805). */
   trustAsk?: TrustTarget & { terminal: string }
   /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */

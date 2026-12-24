@@ -604,6 +604,7 @@ type Base = Pick<
   | 'sleeping'
   | 'unnamed'
   | 'codexRun'
+  | 'terminal'
   | 'trustAsk'
   | 'focused'
   | 'activity'
@@ -1130,6 +1131,7 @@ export async function collect(
         sleeping: false,
         ...(waking && { unnamed: true as const }),
         ...(!session && p.codex_run && { codexRun: p.codex_run }),
+        ...(p.terminal_id && { terminal: p.terminal_id }),
         focused: p.pane_id === snap.focused_pane_id,
         activity: numberOf(reg?.statusUpdatedAt) ?? 0,
         // Its Claude process: whether it runs, since when, and the pipe other sessions write to.
