@@ -37,13 +37,16 @@ import type { Item } from '../core/types.ts'
 import { wake } from './actions.ts'
 import type { Deps } from './deps.ts'
 import { type SleepOutcome, sleepMany } from './sleep.ts'
-import { letGo, movingRefusal } from './switch-held.ts'
+import { letGo, movingRefusal, sayUnwoken } from './switch-held.ts'
 
 export type PackResult =
   | { ok: true; pack: MovePack; key: string; wasAwake: boolean }
   | { ok: false; why: string; kind?: MoveWhy['kind'] | 'gone' | 'busy'; sleep?: SleepOutcome }
 
-export type FinishResult = { ok: true; notes: string[] } | { ok: false; why: string; gone?: true; lost?: true }
+/** `up`: its owner has the session here, and what was scheduled for it with it. */
+export type FinishResult =
+  | { ok: true; notes: string[] }
+  | { ok: false; why: string; gone?: true; lost?: true; up?: true }
 
 export interface MoveOut {
   /**
@@ -101,9 +104,12 @@ export interface MoveOutDeps {
   }
 }
 
-/** `lost`: it cannot say yet, its sessions are not read: asked again however long that takes. */
+/**
+ * `lost`: nothing was tried yet, as this board has not read its sessions or the session is being packed or
+ * held by another move: asked again however long that takes. Else not `ok` is a wake that failed.
+ */
 type CallOff = { ok: boolean; woken: boolean; lost?: true }
-const UNREAD: CallOff = { ok: false, woken: false, lost: true }
+const NOT_YET: CallOff = { ok: false, woken: false, lost: true }
 
 interface Packed {
   item: Item
@@ -197,6 +203,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   /** Awake again, and seen so by this board: until then the next move would take it for asleep. */
   async function wakeAgain(item: Item): Promise<boolean> {
     const r = await wake(deps, { ...item, pane: null, sleeping: true }).catch(() => ({ ok: false }))
+    if (!r.ok) sayUnwoken(item.key)
     deps.wake.forget()
     await o.refresh?.()
     return r.ok
@@ -225,7 +232,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   /** The call-off itself: the session woken when this move put it to sleep and nobody had it up since. */
   async function wakeBackFrom({ item, since }: Pick<Packed, 'item' | 'since'>): Promise<CallOff> {
     const now = await look()
-    if (!now) return UNREAD
+    if (!now) return NOT_YET
     const due = !upSince(item.session ?? '', since, now)
     const woken = due && (await wakeAgain(item))
     return { ok: woken || !due, woken }
@@ -236,12 +243,12 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   /** A move whose pack went with a restart of this board: the card says that it put the session to sleep. */
   async function callOffMarked(move: string): Promise<CallOff> {
     const now = await look()
-    if (!now) return UNREAD
+    if (!now) return NOT_YET
     for (const item of now) {
       const left = readCard(item.key)?.leaving
       if (!isRecord(left) || left.move !== move) continue
       // On its way with another move by now: that one ends first.
-      if (holds(item.key)) return { ok: false, woken: false }
+      if (holds(item.key)) return NOT_YET
       packing.set(item.key, undefined)
       letGo(item.key, move)
       try {
@@ -459,7 +466,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       if (made) return callOffPack(...made, true)
       drop()
       calledOff.set(move, Date.now())
-      return [...packing.values()].includes(move) ? { ok: false, woken: false } : callOffMarked(move)
+      return [...packing.values()].includes(move) ? NOT_YET : callOffMarked(move)
     },
 
     async hold(session, move, to) {
@@ -492,7 +499,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       if (upSince(session, p.since, now ?? [])) {
         // Asked once more, its answer lost, it says the same: when the move put it to sleep stays on the card.
         letGo(p.item.key)
-        return { ok: false, why: 'it was woken here meanwhile, so its card here stays' }
+        return { ok: false, why: 'it was woken here meanwhile, so its card here stays', up: true }
       }
       const notes: string[] = []
       // What of the checkout went with it, so a move back here takes these same changes as its own.

@@ -81,7 +81,7 @@ import { archivedFiles, getArchived, hides, isArchived, settleReturned } from '.
 import { expireCallWaitsOnCard } from './call-start.ts'
 import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
-import { letGo } from './switch-held.ts'
+import { letGo, moveSays } from './switch-held.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
 const paneTime = (value: unknown): number | null => {
@@ -787,15 +787,15 @@ export async function collect(
     // One that stays awake carries the mark in `movedTo` (#642) so the master drops it by the mark.
     let moved = movedOf(saved)
     if (base.sleeping && moved) return
-    // Asleep for a move whose target has not said whether it runs there (#1529): the card says so.
-    const held = heldMove(saved)
+    // Asleep for a move that waits for its target's word (#1529), or that could not wake it again (#1541).
+    const says = moveSays(saved)
     const pin = pinOf(base.key, base.status, saved)
     const hit = base.session ? live.get(base.session) : undefined
     // A MokuPilot day session (#331) has no hook to report its profile either: the folder whose
     // registry runs it.
     const card: Card = {
       ...saved,
-      ...(held?.unsure && base.sleeping && { wait: t('node.move.unsure', { to: held.to }), waitSince: held.at }),
+      ...(base.sleeping && says),
       pin,
       ...(call && !saved.profileDir && { profileDir: call.configDir || join(homedir(), '.claude') }),
       ...(base.day && !saved.profileDir && hit && { profileDir: hit.home.root }),
@@ -924,10 +924,11 @@ export async function collect(
         if (movedOf(readCard(base.key) ?? {})?.at === at) writeCard(base.key, { moved: '' })
       } catch {} // its record is locked: the next refresh clears it
     }
-    // Its owner woke it here: nothing holds it any more.
-    if (held && !base.sleeping && Math.max(base.since ?? 0, itemActivity) > held.at) {
+    // Its owner woke it here: nothing holds it any more. One said to be asleep still is up again.
+    const held = heldMove(saved)
+    if (!base.sleeping && (held ? Math.max(base.since ?? 0, itemActivity) > held.at : says && base.pane)) {
       try {
-        if (heldMove(readCard(base.key))?.at === held.at) letGo(base.key)
+        if (heldMove(readCard(base.key))?.at === held?.at) letGo(base.key)
       } catch {} // its record is locked: the next refresh clears it
     }
     const agyParent =

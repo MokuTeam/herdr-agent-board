@@ -5,12 +5,13 @@
 // changes nothing in a checkout; a file of the checkout's own that git does not show is never written over.
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { claudeProjects } from '../../src/adapters/known-folders.ts'
 import { stateDir } from '../../src/adapters/paths.ts'
+import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { worktreePath } from '../../src/core/launch/names.ts'
 import type { MovePack } from '../../src/core/move-device.ts'
 import { nodesConfig } from '../../src/core/nodes.ts'
@@ -209,6 +210,33 @@ test('what came of a commit is known by its id over a restart, whatever the sess
   for (const items of [null, [], [asleep], [{ ...item, launchOnly: true } as Item]])
     expect((await restarted(items).outcome('move-3', S)).ok).toBe(false)
   expect(await restarted([item]).outcome('move-3', S)).toMatchObject({ ok: true, started: true, cwd: co })
+})
+
+test('the reminders of a move are put in once, however often it is asked and over a restart: one that fired here since does not come back (#1541)', async () => {
+  const logs: string[] = []
+  const m = moveIn({ log: text => logs.push(text) })
+  const entries = ['aaa111', 'bbb222'].map(id => ({ id, text: `look at ${id}`, next: 1000 }))
+  const p = { ...(await pack(m, {})), entries }
+  expect(await m.check(p)).toMatchObject({ ok: true, once: true })
+  expect((await m.commit(p, 'move-1')).ok).toBe(true)
+  // One cannot be written here now: it is said, and only that one goes in the next time.
+  const blocked = join(stateDir(), 'schedule', 'bbb222.json')
+  mkdirSync(join(blocked, 'x'), { recursive: true })
+  expect(m.settle(p, 'move-1')).toMatchObject({ ok: false })
+  expect(listEntries().map(e => [e.id, e.key])).toEqual([['aaa111', S]])
+  removeEntry('aaa111') // it fired
+  rmSync(blocked, { recursive: true })
+  expect(moveIn().settle(p, 'move-1')).toEqual({ ok: true, entries: 2 })
+  expect(listEntries().map(e => e.id)).toEqual(['bbb222'])
+  removeEntry('bbb222')
+  expect(moveIn().settle(p, 'move-1')).toEqual({ ok: true, entries: 2 })
+  expect(listEntries()).toEqual([])
+  // What came of the commit is still told.
+  expect(await moveIn().outcome('move-1', S)).toMatchObject({ ok: true, started: true, launch: 'L1' })
+  // A master of the version before gives no id: put in each time it asks, as before.
+  expect(m.settle(p)).toEqual({ ok: true, entries: 2 })
+  expect(listEntries().length).toBe(2)
+  expect(m.settle(p, '../move-1')).toMatchObject({ ok: false, error: 'pack' })
 })
 
 test('a file that became a folder: the deletion goes first', async () => {

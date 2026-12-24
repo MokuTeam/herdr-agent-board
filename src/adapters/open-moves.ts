@@ -19,21 +19,27 @@ export interface OpenMove {
   /**
    * off: it does not run on the target (not asked to yet, or `why`), and the source may have its session
    * back. asked: the target was told to start it, and whether it did is not known. runs: it did.
-   * finish: all but the source's end is done.
+   * finish: this board's own records follow it there; `settled` and `finished` say what is left, either first.
    */
   state: 'off' | 'asked' | 'runs' | 'finish'
   /** Why it is off, for the owner. */
   why?: string
-  /** How often its source has answered that the session is not awake again. */
+  /** How often a source before #1482 was asked by the session. */
   tries?: number
+  /** How often its source could not wake the session again. */
+  wakes?: number
+  /** The target notes which schedule entries it has put in, so it can be asked again until it has them all (#1541). */
+  once?: true
   /** Its start there, once known; `launch` '' when only the session was seen there. */
   there?: { cwd: string; launch: string }
   /** The source's card says that the target has not answered. */
   told?: true
   /** The target's board keeps nothing by a move's id (before #1529): only the session, up there, tells. */
   byCard?: true
-  /** Its reminders went in there: not again, one that fired since would come back. */
+  /** The target has its schedule entries, or they stay where they were: not asked again. */
   settled?: true
+  /** The source has answered that it is finished, or that it keeps the session: not asked again. */
+  finished?: true
 }
 
 export interface OpenMoves {

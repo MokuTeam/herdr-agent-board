@@ -115,10 +115,17 @@ export interface MoveInDeps {
 }
 
 /** A refusal: `why` is one line for the owner. */
-export type MoveInRefusal = { ok: false; error: 'pack' | 'profile' | 'repo' | 'files' | 'launch'; why: string }
+export type MoveInRefusal = {
+  ok: false
+  error: 'pack' | 'profile' | 'repo' | 'files' | 'launch' | 'entries'
+  why: string
+}
 
-/** `ids`: this board keeps what comes of a commit by its move's id, on disk (#1529). */
-export type MoveInCheck = { ok: true; cwd: string; missing: string[]; ids?: true } | MoveInRefusal
+/**
+ * `ids`: this board keeps what comes of a commit by its move's id, on disk (#1529). `once`: also which of
+ * its schedule entries went in, so it can be asked to `settle` again (#1541).
+ */
+export type MoveInCheck = { ok: true; cwd: string; missing: string[]; ids?: true; once?: true } | MoveInRefusal
 export type MoveInCommit = { ok: true; cwd: string; launch: string; notes: string[] } | MoveInRefusal
 /** What came of a move's commit: started (`launch` '' when only the session is seen here), or not. Not `ok`: not known yet. */
 export type MoveInOutcome =
@@ -138,8 +145,11 @@ export interface MoveIn {
    * waited for. A move not started here by then never is: its commit is refused if it still comes.
    */
   outcome(move: string, session: string): Promise<MoveInOutcome>
-  /** The start is on its way: the schedule entries put in, the blobs dropped. */
-  settle(raw: unknown): { ok: true; entries: number } | MoveInRefusal
+  /**
+   * The start is on its way: the schedule entries put in, the blobs dropped. With the move's id each goes in
+   * once, however often this is asked (#1541); not `ok` until all are in.
+   */
+  settle(raw: unknown, move?: string): { ok: true; entries: number } | MoveInRefusal
   /** A launch's state by its id, for the master's wait; null once the board forgot it. */
   launchState(id: string): string | null
 }
@@ -162,6 +172,8 @@ interface CommitRecord {
   launch?: string
   notes?: string[]
   why?: string
+  /** The ids its schedule entries came with, of those put in here: one may have fired since (#1541). */
+  settled?: string[]
 }
 const COMMIT_STATES: ReadonlySet<unknown> = new Set<CommitRecord['state']>(['starting', 'started', 'not'])
 const isCommitRecord = (v: unknown): v is CommitRecord => isRecord(v) && COMMIT_STATES.has(v.state)
@@ -657,7 +669,7 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       if (!folder.ok) return folder
       blobs.sweep(BLOBS_KEPT_MS)
       const missing = [...new Set(p.files.map(f => f.sha256))].filter(sha => !blobs.has(sha))
-      return { ok: true, cwd: folder.cwd, missing, ids: true }
+      return { ok: true, cwd: folder.cwd, missing, ids: true, once: true }
     },
 
     put: (sha, body) => blobs.put(sha, body, MAX_PACK_FILE_BYTES),
@@ -697,20 +709,31 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
         : { ok: false, why: 'its board stopped while it was starting it' }
     },
 
-    settle(raw) {
+    settle(raw, move) {
+      if (move !== undefined && !MOVE_ID.test(move)) return refuse('pack', "the move's id does not check out")
       const p = packOf(raw)
       if ('ok' in p) return p
-      let n = 0
+      const rec = move === undefined ? null : readCommit(move)
+      const settled = new Set(rec?.settled)
+      let failed = ''
       for (const e of p.entries) {
+        if (settled.has(e.id)) continue
         try {
           restoreEntry({ ...e, key: p.session, ...(p.name && { name: p.name }) })
-          n++
+          settled.add(e.id)
         } catch (err) {
-          d.log(`move: an entry of ${p.session} was not put back: ${messageOf(err)}`)
+          failed = messageOf(err)
+          d.log(`move: an entry of ${p.session} was not put back: ${failed}`)
         }
       }
       for (const f of p.files) blobs.drop(f.sha256)
-      return { ok: true, entries: n }
+      if (move !== undefined) {
+        // shortcut: a board that stops between the entries and this line puts in once more one that fires
+        // before it is asked again; write each down on its own if that turns up.
+        saveCommit({ ...(rec ?? { move, state: 'started' }), settled: [...settled] })
+        if (failed) return refuse('entries', `not all of its schedule entries could be put in: ${failed}`)
+      }
+      return { ok: true, entries: settled.size }
     },
 
     launchState: id => d.launch(id)?.state ?? null,
