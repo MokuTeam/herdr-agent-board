@@ -416,9 +416,9 @@ test('Tripio, Трипио and Hermes route to Tripio-master with verified execu
         const data = JSON.parse(text.split('\n\n').at(-1) ?? '')
         const launcher =
           data.executor_model === 'claude-opus'
-            ? 'spawn-agent --agent claude --model opus --effort low'
+            ? 'spawn-agent --agent claude --model opus'
             : 'spawn-agent --agent codex --effort low'
-        expect(text).toContain(launcher)
+        expect(text).toContain(`${launcher} согласно`)
         expect(text).toContain('на приёмку')
         return [data.title, data.executor_model]
       }),

@@ -12,12 +12,14 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
+import { entriesOf } from '../../src/adapters/work-thread-store.ts'
 import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
 import { workerRoster } from '../../src/adapters/workdesk-worker-store.ts'
 import { failureKind } from '../../src/core/launch/launcher-command.ts'
 import { CASES_HELP, drivePath, HELP, parseArgs, withConvertedPaths } from '../../src/core/launch/spawn-args.ts'
 import { profileReport, profileTag, sessionProfile } from '../../src/core/profiles.ts'
 import { reportSeq } from '../../src/core/resume.ts'
+import type { WorkdeskExecutorModel } from '../../src/core/workdesk.ts'
 import { spawnAgentLauncher } from '../../src/services/launch/launcher.ts'
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
 import { unusedPort } from '../support/board-server.ts'
@@ -1771,6 +1773,55 @@ test.each(['claude', 'codex'])(
       db.close()
     }
   },
+)
+
+// What the command of each executor model types into the new tab: a new model needs its line here.
+const EXECUTORS: Record<WorkdeskExecutorModel, string> = {
+  codex: 'codex -c check_for_update_on_startup=false -c model_reasoning_effort=low',
+  'claude-opus': 'claude --model opus --session-id <id>',
+}
+
+test.each(Object.entries(EXECUTORS) as [WorkdeskExecutorModel, string][])(
+  'the command a Workdesk note names for %s starts as written (#1111)',
+  async (executor_model, typed) => {
+    const box = await sandbox()
+    const db = openDb({ path: join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/board.db') })
+    if (!db) throw Error('fixture database missing')
+    let command: string[]
+    try {
+      const store = workdeskStore(db)
+      const owner = { key: 'pane-p1', name: 'Board-master', lane: 'board' }
+      const url = 'https://workdesk.test/tasks/7'
+      const card = { id: 7, title: 'Fixture', project: 'Board', description: '', acceptance: '', url, executor_model }
+      store.reserve(7, owner)
+      store.handoff({ ...card, executor: owner.name, status: 'doing' }, owner, Date.now(), workdeskThreads)
+      const note = entriesOf(db, store.find(7)?.thread_id ?? '').find(e => e.text?.includes('spawn-agent'))?.text
+      command = /используй spawn-agent (.+) согласно/.exec(note ?? '')?.[1]?.split(' ') ?? []
+    } finally {
+      db.close()
+    }
+    expect(command).toContain('--agent')
+    // The master adds only what every start needs: the name and the folder.
+    const args = [...command, '--name', 'Acme invoices', '--cwd', box.dir]
+    expect(() => parseArgs(args)).not.toThrow()
+    if (executor_model === 'codex')
+      box.state({
+        ...STATE,
+        'pane get': {
+          seq: [
+            { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+            { result: { pane: { ...READY.result.pane, agent: 'codex', agent_status: 'done' } } },
+          ],
+        },
+        'pane read': { text: '› Ask Codex to do anything\n  GPT-6.1-Sol low · /work/Acme · Acme invoices' },
+      })
+    else box.state(STATE)
+    const r = await runSpawn(box, [...args, '--workspace', 'wA'])
+    assert.equal(r.code, 0, r.stderr)
+    const run = callList(box).find(c => c.startsWith('pane run wA:p9 '))
+    expect(run?.replace(/--session-id \S+/, '--session-id <id>')).toBe(`pane run wA:p9 ${typed}`)
+  },
+  30_000,
 )
 
 test('withConvertedPaths: only the folder and file values that start with / are converted, in one call (#490)', () => {
