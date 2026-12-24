@@ -195,8 +195,8 @@ export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHom
 
   /**
    * What `read` gives of the database at `path`, or undefined when it is as at the last read, or big, at
-   * work and read less than COPY_EVERY_MS ago (`fresh`: read all the same). Throws as readAgyDb does; the
-   * next call then tries again.
+   * work and read less than COPY_EVERY_MS ago (`fresh`: read all the same). Throws as readAgyDb does; a
+   * later call then tries again.
    */
   function readAgain<T extends object>(path: string, fresh: boolean, read: (db: Database) => T): T | undefined {
     const main = statOf(path)
