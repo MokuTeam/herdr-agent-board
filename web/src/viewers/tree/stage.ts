@@ -24,10 +24,12 @@ import {
 import { atRest, type Sag, type Swing, sagAt, stepSwing, swing } from '../../models/tree-swing.ts'
 import { button, make, toySprite } from './dom.ts'
 import { dried, sweeping } from './dry.ts'
+import { finds } from './finds.ts'
 import { type TreeHost, timers } from './host.ts'
 import { paintGarland, paintGlow } from './lights.ts'
+import { snowfall } from './sparks.ts'
 import { star as theStar } from './star.ts'
-import { type Character, character } from './toys.ts'
+import { type Character, character, type Near } from './toys.ts'
 
 interface Hung {
   id: string
@@ -66,6 +68,8 @@ export interface Stage {
   say(text: string, ms?: number): void
   /** The star's row was pressed. */
   star(): void
+  /** The frog puts something down in her log. */
+  writes(): void
 }
 
 const device = (): TreeDevice =>
@@ -81,14 +85,15 @@ const machine = (): number =>
 
 const NEAR = 5
 
-export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stage {
+/** `log` opens what the frog has written down. */
+export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: () => void): Stage {
   const { t } = host
   const canvas = make('canvas', 'tree-canvas', { 'aria-hidden': 'true' })
   const layers = Array.from({ length: BULB_LAYERS }, () => make('canvas', 'tree-light', { 'aria-hidden': 'true' }))
   const scene = make('div', 'tree-stage', {}, {}, make('div', 'tree-sky'), canvas, ...layers)
   const toys = make('div', 'tree-toys')
   const bubble = make('p', 'tree-say', { role: 'status' })
-  const frog = make('div', 'tree-frog', { 'aria-hidden': 'true' }, {}, host.frog())
+  const frog = make('button', 'tree-frog', { type: 'button', 'aria-label': t('tree.log') }, {}, host.frog())
   const story = make('div', 'tree-story', { hidden: '' })
   scene.append(frog, bubble)
   view.prepend(scene)
@@ -256,6 +261,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
         const seen = velocityOf([...hand.trail, { x: hand.trail.at(-1)?.x ?? 0, y: hand.trail.at(-1)?.y ?? 0, t: now }])
         air.vx += (seen.x - air.vx) * Math.min(1, dt * 14)
         air.vy += (seen.y - air.vy) * Math.min(1, dt * 14)
+        toy.character.dragged?.(seen.x)
       } else if (air) {
         const goal = air.to === 'box' ? boxSpot(toy.id) : at(toy.x, toy.y, sags())
         // Critically damped, from where it is and as fast as it goes: it can be caught on the way.
@@ -277,8 +283,9 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
     if (bending) paint()
     draw()
     if (told) tellAt(told)
-    if (moving && shown && !gone) frame = requestAnimationFrame(step)
-    else last = 0
+    // One frame at a time, also when something on the way has asked for the next one already.
+    if (moving) wake()
+    if (!frame) last = 0
   }
 
   function wake(): void {
@@ -363,6 +370,19 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
         picture,
         machine: machine(),
         tell: text => tell(id, text),
+        say,
+        near: () => near(one),
+        sway: by => {
+          for (const toy of hung.values()) if (toy !== one && !toy.air) toy.swing.speed += by
+          wake()
+        },
+        snow: () => {
+          if (host.still()) return
+          snowing?.destroy()
+          snowing = snowfall(scene, () => {
+            snowing = null
+          })
+        },
         rest: angle => {
           one.swing.rest = angle
           if (host.still()) one.swing.angle = angle
@@ -385,6 +405,24 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
     return one
   }
 
+  /** What hangs around it, the nearest first: shares of the tree's height. */
+  function near(one: Hung): Near[] {
+    return [...hung.values()]
+      .filter(toy => toy !== one && !toy.air)
+      .map(toy => ({
+        id: toy.id,
+        dx: (toy.x - one.x) * TREE_ASPECT,
+        dy: toy.y - one.y,
+        kick(speed: number) {
+          if (!host.still()) toy.swing.speed += speed
+          shed(toy, 4)
+          wake()
+        },
+      }))
+      .sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy))
+  }
+  let snowing: { destroy(): void } | null = null
+
   function listen(toy: Hung): void {
     const { el, id } = toy
     el.addEventListener('pointerdown', e => {
@@ -397,7 +435,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       if (!host.still()) toy.swing.speed -= Math.max(-90, Math.min(90, e.movementX * 9))
       wake()
       wait.after(told ? 0 : 180, () => {
-        if (el.matches(':hover') && !hand) tell(id)
+        // A quick click has had its answer already.
+        if (el.matches(':hover') && !hand && told !== id) tell(id)
       })
     })
     el.addEventListener('pointerleave', () => wait.after(260, maybeQuiet))
@@ -686,12 +725,18 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
   }
   let speaking: object | null = null
 
-  function tell(id: string, line?: string): void {
+  function tell(id: string, line?: string | HTMLElement): void {
     const toy = hung.get(id)
     const kept = host.tree().hung.find(o => o.id === id)
     if (!toy || !kept || toy.air) return
     const by = host.tree().won.find(w => w.id === id)?.by ?? ''
-    const how = by.startsWith('r-') ? t('tree.riddle.of') : by ? t(`tree.quest.${by}`) : ''
+    const how = by.startsWith('r-')
+      ? t('tree.riddle.of')
+      : by.startsWith('day-')
+        ? t('tree.case.of')
+        : by
+          ? t(`tree.quest.${by}`)
+          : ''
     const when = new Intl.DateTimeFormat(host.lang, {
       day: 'numeric',
       month: 'long',
@@ -793,6 +838,26 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
     say,
   })
   const broom = sweeping(host, scene, frog, say)
+  const eggs = finds({
+    host,
+    view,
+    scene,
+    frog,
+    say,
+    log,
+    spot: (x, y) => at(x, y, sags()),
+    light(next) {
+      view.classList.toggle('showing', !!next)
+      power = next
+      if (garlandHangs(host.tree())) glow(sags())
+    },
+    stir(from, to, by) {
+      for (const toy of hung.values())
+        if (toy.y >= from && toy.y < to && !toy.air && !host.still())
+          toy.swing.speed += by * Math.sign(toy.x - 0.5 || 1)
+      wake()
+    },
+  })
 
   // ---------------------------------------------------------------- the state
 
@@ -827,6 +892,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       balloon.el.dataset.compact = compact ? '1' : '0'
       fit(balloon)
     }
+    for (const toy of hung.values()) toy.character.changed?.()
     const now = garlandLit(tree)
     if (now !== lit) {
       lit = now
@@ -877,8 +943,14 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
   return {
     say,
     star: () => star.start(),
+    writes() {
+      frog.classList.remove('writes')
+      void frog.offsetWidth
+      frog.classList.add('writes')
+    },
     show(on) {
       shown = on
+      eggs.show(on)
       if (on) {
         measure()
         sync()
@@ -893,6 +965,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       }
     },
     key(e) {
+      if (eggs.key(e)) return true
       if (e.key !== 'Escape' || !told) return false
       quiet()
       return true
@@ -906,6 +979,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       view.removeEventListener('pointerdown', elsewhere)
       star.destroy()
       broom.destroy()
+      eggs.destroy()
+      snowing?.destroy()
       view.classList.remove('lit', 'star-lit', 'showing')
       for (const toy of hung.values()) {
         toy.sag?.stop()

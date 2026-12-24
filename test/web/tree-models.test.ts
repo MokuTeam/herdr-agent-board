@@ -16,7 +16,11 @@ import {
   garlandHangs,
   garlandLit,
   hasNews,
+  MORE_CELLS,
   openCount,
+  PARCEL_DAY,
+  PARCELS,
+  parcelsOpen,
   QUESTS,
   questsOpen,
   RIDDLE_TOYS,
@@ -32,6 +36,8 @@ import {
 } from '../../web/src/models/tree.ts'
 import { atRest, sagAt, stepSwing, swing } from '../../web/src/models/tree-swing.ts'
 import { say } from '../../web/src/viewers/tree/host.ts'
+import { givenBy, PACKED } from '../../web/src/viewers/tree/parcels.ts'
+import { rags } from '../../web/src/viewers/tree/rags.ts'
 
 const on = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h).getTime()
 const hung = (id: string, at = 1) => ({ id, x: 0.5, y: 0.5, at, from: 'desktop' as const })
@@ -282,11 +288,14 @@ describe('the riddles', () => {
 })
 
 test('every decoration has its picture and its words, in both languages', () => {
-  const cells = Object.values(TOYS).map(t => t.cell)
-  expect(new Set(cells).size).toBe(cells.length)
-  expect(Math.max(...cells)).toBeLessThan(SHEET.cols * SHEET.rows)
+  for (const more of [undefined, true]) {
+    const cells = Object.values(TOYS).flatMap(t => (t.more === more ? [t.cell] : []))
+    if (more) cells.push(...Object.values(MORE_CELLS))
+    expect(new Set(cells).size).toBe(cells.length)
+    expect(Math.max(...cells)).toBeLessThan(SHEET.cols * SHEET.rows)
+  }
   // The last one is for whoever lets the dry tree stand.
-  const given = [...QUESTS.flatMap(q => q.won), ...RIDDLE_TOYS, 'cactus']
+  const given = [...QUESTS.flatMap(q => q.won), ...RIDDLE_TOYS, ...PACKED.flatMap((_, n) => givenBy(n)), 'cactus']
   expect(new Set(given).size).toBe(given.length)
   expect(Object.keys(TOYS).sort()).toEqual([...given].sort())
   const wanted = [
@@ -295,6 +304,10 @@ test('every decoration has its picture and its words, in both languages', () => 
     ...QUESTS.map(q => `tree.quest.${q.id}.note`),
     ...RIDDLES.flatMap(r => ['q', 'hint', 'yes', 'pick'].map(k => `tree.r.${r.toy}.${k}`)),
     ...RIDDLES.filter(r => r.near).map(r => `tree.r.${r.toy}.near`),
+    ...PACKED.flatMap((what, n) => [
+      ...['feel', 'head', 'sub'].map(k => `tree.day.${PARCEL_DAY + n}.${k}`),
+      ...(typeof what === 'number' ? [`tree.post.${what}`] : []),
+    ]),
   ]
   for (const lang of ['en', 'ru'] as const) expect(wanted.filter(k => !(k in TREE_STRINGS[lang]))).toEqual([])
 })
@@ -305,6 +318,34 @@ test("the window's words: the same ones in both languages, with the same values,
   const values = (text: unknown) => [...new Set(String(text).match(/\{\w+\}/g) ?? [])].sort()
   for (const key of Object.keys(en)) expect([key, values(ru[key])]).toEqual([key, values(en[key])])
   for (const table of Object.values(STRINGS)) expect(Object.keys(en).filter(key => key in table)).toEqual([])
+})
+
+test('the suitcase: one on 22 December, one more each day, and who comes in March finds them all (#1495)', () => {
+  const day = (m: number, d: number) => parcelsOpen(on(m > 6 ? 2026 : 2027, m, d))
+  expect([day(12, 14), day(12, 21), day(12, 22), day(12, 24), day(12, 31)]).toEqual([0, 0, 1, 3, PARCELS])
+  expect([day(1, 14), day(3, 2)]).toEqual([PARCELS, PARCELS])
+  expect(PACKED).toHaveLength(PARCELS)
+})
+
+test('a torn sheet: every point of it is in exactly one piece, however it tears (#1495)', () => {
+  for (const random of [() => 0, () => 0.5, () => 0.99, Math.random]) {
+    const pieces = rags(9, random).map(shape =>
+      [...shape.matchAll(/(-?[\d.]+)% (-?[\d.]+)%/g)].map(([, x, y]) => [Number(x) / 100, Number(y) / 100] as const),
+    )
+    expect(pieces).toHaveLength(9)
+    const within = (shape: (readonly [number, number])[], x: number, y: number) =>
+      shape.reduce((odd, [ax, ay], i) => {
+        const [bx, by] = shape[(i + 1) % shape.length] ?? [0, 0]
+        return ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax ? !odd : odd
+      }, false)
+    let missed = 0
+    for (let i = 0; i < 400; i++) {
+      const [x, y] = [((i % 20) + 0.5) / 20, (Math.floor(i / 20) + 0.5) / 20]
+      if (pieces.filter(p => within(p, x, y)).length !== 1) missed++
+    }
+    // The teeth of a tear: a point on one may be a hair to either side.
+    expect(missed).toBeLessThan(12)
+  }
 })
 
 describe('the tangled garland', () => {

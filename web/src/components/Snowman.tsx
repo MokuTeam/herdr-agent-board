@@ -17,7 +17,7 @@ const ORDER = { arms: 0.1, buttons: 0.45, eyes: 0.8, nose: 1.2, mouth: 1.5, scar
 
 function Thing({ at, children }: { at: keyof typeof ORDER; children: React.ReactNode }) {
   return (
-    <g className="snowman-thing" style={{ '--at': `${ORDER[at]}s` } as CSSProperties}>
+    <g className="snowman-thing" data-thing={at} style={{ '--at': `${ORDER[at]}s` } as CSSProperties}>
       {children}
     </g>
   )

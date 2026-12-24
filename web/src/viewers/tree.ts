@@ -5,6 +5,9 @@ import {
   isDone,
   LAST_GREEN,
   openCount,
+  PARCELS,
+  parcelId,
+  parcelsOpen,
   QUESTS,
   questsOpen,
   RIDDLE_TOYS,
@@ -19,7 +22,9 @@ import { button, make } from './tree/dom.ts'
 import { history } from './tree/history.ts'
 import { type PageHost, say, type Task, type TaskHost, type TreeHost } from './tree/host.ts'
 import { hunt } from './tree/hunt.ts'
+import { FOUND, log } from './tree/log.ts'
 import { merge } from './tree/merge.ts'
+import { givenBy, nextParcel, parcel, parcelDate, suitcase } from './tree/parcels.ts'
 import { permits } from './tree/permits.ts'
 import { riddle } from './tree/riddle.ts'
 import { shot } from './tree/shot.ts'
@@ -34,6 +39,9 @@ const PLAY: Record<string, (host: TaskHost) => Task> = {
   history,
   hunt,
 }
+
+const CASE = 'case'
+const LOG = 'log'
 
 export interface TreeView {
   /** A key before the page sees it; true when it was for the tree. */
@@ -53,7 +61,16 @@ function style(host: TreeHost): Promise<void> {
 
 export function mount(root: HTMLElement, page: PageHost): TreeView {
   const t = say(page.lang)
-  const host: TreeHost = { ...page, t }
+  const host: TreeHost = {
+    ...page,
+    t,
+    found(name) {
+      const id = `${FOUND}${name}`
+      if (isDone(page.tree(), id)) return
+      page.change({ op: 'tree-done', id, won: [] })
+      big?.writes()
+    },
+  }
   const box = make('div', 'tree-box')
   const list = make('div', 'tree-list')
   const side = make(
@@ -67,15 +84,18 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
   const picture = button(t('tree.shot'), 'button tree-snap', () => start('shot', t('tree.shot.title'), shot, []))
   const view = make('div', 'tree-view', {}, {}, side, picture)
   const room = make('div', 'tree-play', { hidden: '' })
-  root.style.setProperty('--tree-toys', `url("${host.asset('tree-toys.webp')}")`)
+  for (const name of ['toys', 'more', 'parcel', 'twine', 'case'])
+    root.style.setProperty(`--tree-${name}`, `url("${host.asset(`tree-${name}.webp`)}")`)
   root.append(view, room)
 
   let gone = false
   let task: Task | null = null
+  /** Where Esc and the arrow in the head go from the task. */
+  let back = leave
   let big: ReturnType<typeof stage> | null = null
   // Nothing is measured before its style is there.
   void style(host).then(() => {
-    if (!gone) big = stage(host, view, box)
+    if (!gone) big = stage(host, view, box, () => start(LOG, t('tree.log'), log, []))
   })
 
   /** The first riddle that is open and has no answer yet. */
@@ -95,14 +115,21 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
     list.querySelector('button')?.focus({ preventScroll: true })
   }
 
-  function start(id: string, title: string, play: (host: TaskHost) => Task, won: readonly string[]): void {
+  function start(
+    id: string,
+    title: string,
+    play: (host: TaskHost) => Task,
+    won: readonly string[],
+    to: () => void = leave,
+  ): void {
+    back = to
     task?.destroy()
     big?.show(false)
     view.hidden = true
     room.replaceChildren()
     room.hidden = false
     room.dataset.task = id
-    host.task({ title, back: leave })
+    host.task({ title, back })
     task = play({
       ...host,
       room,
@@ -114,10 +141,22 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
         return won.filter(toy => !had.has(toy))
       },
       get next() {
-        const n = id.startsWith('r-') ? nextRiddle() : -1
-        return n < 0 ? undefined : () => startRiddle(n)
+        if (id.startsWith('r-')) {
+          const n = nextRiddle()
+          return n < 0 ? undefined : () => startRiddle(n)
+        }
+        const n = parcels.get(id)
+        const after = n === undefined ? -1 : nextParcel(host, n)
+        return after < 0 || after === n ? undefined : () => startParcel(after)
       },
     })
+  }
+
+  const parcels = new Map(Array.from({ length: PARCELS }, (_, n) => [parcelId(n), n]))
+  const startCase = () => start(CASE, t('tree.case'), h => suitcase(h, startParcel), [])
+  function startParcel(n: number): void {
+    const title = t('tree.parcel', { date: parcelDate(n, host.lang) })
+    start(parcelId(n), title, h => parcel(h, n, startCase), givenBy(n), startCase)
   }
 
   function startRiddle(n: number): void {
@@ -150,14 +189,44 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
     const line = (key: string) => make('p', 'tree-later', {}, {}, t(key))
     if (n >= 0) rows.push(row(t('tree.riddle', { n: n + 1 }), t('tree.riddle.note'), false, () => startRiddle(n)))
     rows.push(starRow())
-    // What waits for somebody comes first, and the star before all once it is open.
-    const order = (el: HTMLElement) => (el.dataset.done ? 2 : el.classList.contains('open') ? 0 : 1)
+    const played = rows.every(el => el.dataset.done)
+    const wrapped = Array.from({ length: parcelsOpen(now) }, (_, i) => i).filter(i => !isDone(tree, parcelId(i))).length
+    if (parcelsOpen(now)) {
+      const el = row(
+        t('tree.case'),
+        t(wrapped ? 'tree.case.note' : 'tree.case.empty', { n: wrapped }),
+        false,
+        startCase,
+      )
+      el.classList.add('tree-case-row', wrapped ? 'open' : 'read')
+      rows.push(el)
+    }
+    const finds = tree.done.filter(d => d.id.startsWith(FOUND)).length
+    if (finds) {
+      const el = row(t('tree.log'), t('tree.log.note', { n: finds }), false, () => start(LOG, t('tree.log'), log, []))
+      el.classList.add('read')
+      rows.push(el)
+    }
+    // What waits for somebody comes first: the star before all once it is open, then the suitcase. What is
+    // there to be read again comes before what is done.
+    const order = ({ dataset, classList }: HTMLElement) =>
+      dataset.done
+        ? 4
+        : classList.contains('read')
+          ? 3
+          : !classList.contains('open')
+            ? 2
+            : classList.contains('tree-case-row')
+              ? 1
+              : 0
     rows.sort((a, b) => order(a) - order(b))
     // Said from the first look on, and not of a tree switched on before its days.
-    const more = treeDay(now) > 0 && (questsOpen(now).length < QUESTS.length || riddlesOpen(now) < RIDDLE_TOYS.length)
-    if (more && n >= 0) rows.unshift(line('tree.more'))
+    const more =
+      treeDay(now) > 0 &&
+      (questsOpen(now).length < QUESTS.length || riddlesOpen(now) < RIDDLE_TOYS.length || parcelsOpen(now) < PARCELS)
+    if (more && (n >= 0 || wrapped)) rows.unshift(line('tree.more'))
     else if (more) rows.push(line('tree.tomorrow'))
-    else if (!more && rows.every(el => el.dataset.done)) rows.unshift(line('tree.all'))
+    else if (played && !wrapped) rows.unshift(line('tree.all'))
     if (treeDay(now) > LAST_GREEN && !tree.later) rows.unshift(fate())
     // Rows that say the same stay, and the focus with them.
     const same =
@@ -216,7 +285,7 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
       if (!task) return big?.key(e) ?? false
       if (task.key?.(e)) return true
       if (e.key !== 'Escape') return false
-      leave()
+      back()
       return true
     },
     destroy() {

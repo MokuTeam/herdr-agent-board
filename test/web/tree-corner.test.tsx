@@ -27,6 +27,7 @@ import {
   treeWindow,
 } from '../../web/src/state/tree.ts'
 import { changeWinter, resetWinter } from '../../web/src/state/winter.ts'
+import { mount as midnight } from '../../web/src/viewers/midnight.ts'
 import { board, payload } from './support/board.tsx'
 
 const dom = new JSDOM('<!doctype html><body><div id="page"></div></body>', {
@@ -365,4 +366,20 @@ test('it waits while somebody types, while the tab is out of view and while a wi
   await show(strikes)
   expect(seen()).toBe('2027')
   layer.remove()
+})
+
+test('the dusk of midnight is behind the cards in either theme, and what stands on the bare page keeps its ground (#1495)', async () => {
+  const css = await Bun.file(new URL('../../web/styles/snow.css', import.meta.url)).text()
+  const rule = css.match(/^\.midnight-dusk \{([^}]*)\}/m)?.[1] ?? ''
+  expect(Number(rule.match(/z-index: (-?\d+)/)?.[1])).toBeLessThan(0)
+  expect(css).toMatch(/:root\[data-dusk\][^{]*\.lane-head[^{]*\{ background: var\(--bg\); \}/)
+  const root_ = win.document.documentElement
+  const show = midnight({ by: null, line: 'New year', still: false })
+  expect([win.document.querySelectorAll('.midnight-dusk').length, root_.dataset.dusk]).toEqual([1, '1'])
+  show.destroy()
+  expect([win.document.querySelectorAll('.midnight-dusk').length, root_.dataset.dusk]).toEqual([0, undefined])
+  // With reduced motion there is only the line.
+  const calm = midnight({ by: null, line: 'New year', still: true })
+  expect([win.document.querySelectorAll('.midnight-dusk').length, root_.dataset.dusk]).toEqual([0, undefined])
+  calm.destroy()
 })

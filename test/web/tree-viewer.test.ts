@@ -4,7 +4,16 @@ import { afterAll, afterEach, beforeAll, expect, setSystemTime, test } from 'bun
 import { JSDOM } from 'jsdom'
 import { applyTree, emptyTree, type Tree, type TreeOp } from '../../src/core/winter-tree.ts'
 import { RIDDLES } from '../../web/src/models/riddles.ts'
-import { QUESTS, RIDDLE_TOYS, riddleId, STAR_TOYS, TOYS, tasksOpen } from '../../web/src/models/tree.ts'
+import {
+  PARCELS,
+  parcelId,
+  QUESTS,
+  RIDDLE_TOYS,
+  riddleId,
+  STAR_TOYS,
+  TOYS,
+  tasksOpen,
+} from '../../web/src/models/tree.ts'
 import { say } from '../../web/src/viewers/tree/host.ts'
 import { mount, type TreeView } from '../../web/src/viewers/tree.ts'
 
@@ -106,6 +115,7 @@ async function open(from: Partial<Tree> = {}): Promise<void> {
       head = now
     },
     still: () => true,
+    weather: () => null,
     shine: at => void shone.push(at),
     close: () => void closed++,
   })
@@ -245,7 +255,14 @@ test('all of today answered: it says when the next one comes, and after the last
   expect(one('.tree-later').textContent).toBe(t('tree.tomorrow'))
   view?.destroy()
   setSystemTime(new Date(2027, 0, 5))
-  await open({ done: [...done, ...QUESTS.map(q => ({ id: q.id, at: 1 }))], star: 1 })
+  const parcels = Array.from({ length: PARCELS }, (_, n) => ({ id: parcelId(n), at: 1 }))
+  const all_ = [...done, ...QUESTS.map(q => ({ id: q.id, at: 1 }))]
+  // A tree finished with the version before has the suitcase to go on with, and its star.
+  await open({ done: all_, star: 1 })
+  expect(all('.tree-later')).toEqual([])
+  expect(one('.tree-task').textContent).toContain(t('tree.case'))
+  view?.destroy()
+  await open({ done: [...all_, ...parcels], star: 1 })
   expect(one('.tree-later').textContent).toBe(t('tree.all'))
   // Played again it gives nothing twice.
   setSystemTime(new Date(2026, 11, 20, 12))
@@ -540,3 +557,139 @@ test('past its time it asks what becomes of it: it may stay, with something for 
     await until(() => closed)
     setSystemTime(DEC)
   }))
+
+// ---------------------------------------------------------------- the second helping (#1495)
+
+const XMAS = new Date(2026, 11, 24, 12)
+const type = (word: string) => {
+  for (const key of word) press(key)
+}
+const hangs = (id: string, x = 0.5, y = 0.5) => ({ id, x, y, at: 1, from: 'desktop' as const })
+const eggs = () => tree.done.filter(d => d.id.startsWith('egg-')).map(d => d.id)
+
+test('the suitcase: a parcel is unwrapped with the keys alone, gives what was in it once, and stays to be read', async () => {
+  setSystemTime(XMAS)
+  await open()
+  task(t('tree.case')).click()
+  expect(head?.title).toBe(t('tree.case'))
+  expect(all('.case-parcel')).toHaveLength(3)
+  all('.case-parcel')[0]?.click()
+  expect(one('.parcel-feel').textContent).toBe(t('tree.day.8.feel'))
+  const tear = one('.parcel-foot button')
+  // The twine first, then the paper; with two pieces left the rest comes off by itself.
+  for (let i = 0; i < 7; i++) {
+    expect(tree.won).toEqual([])
+    tear.click()
+  }
+  tear.click()
+  expect(tree.won).toMatchObject([{ id: 'mandarin', by: 'day-8' }])
+  expect(one('.tree-parcel').textContent).toContain(t('tree.day.8.head'))
+  // Esc goes back to the suitcase, not out of it; what is open is pinned to the lid.
+  expect(press('Escape')).toBe(true)
+  expect([all('.case-parcel').length, all('.case-pinned').length]).toEqual([2, 1])
+  all('.case-pinned')[0]?.click()
+  expect(all('.rag, .twine')).toEqual([])
+  expect(one('.tree-parcel').textContent).toContain(t('tree.day.8.head'))
+  expect(ops.filter(op => op.op === 'tree-done')).toHaveLength(1)
+  press('Escape')
+  expect(press('Escape')).toBe(true)
+  expect(head).toBeNull()
+  setSystemTime(DEC)
+})
+
+test('a hand: the paper holds while the twine is on, a short pull lets it back, a long one tears it off', async () => {
+  setSystemTime(XMAS)
+  await open()
+  task(t('tree.case')).click()
+  all('.case-parcel')[1]?.click()
+  win.HTMLElement.prototype.setPointerCapture = () => {}
+  const hand = (el: Element, name: string, x: number) =>
+    el.dispatchEvent(
+      Object.assign(new win.MouseEvent(name, { clientX: x, clientY: 0, bubbles: true }), { pointerId: 1 }),
+    )
+  const pull = (el: HTMLElement, x: number) => {
+    hand(el, 'pointerdown', 0)
+    for (let i = 1; i <= 4; i++) hand(el, 'pointermove', (x * i) / 4)
+    hand(el, 'pointerup', x)
+  }
+  const [rag] = all('.rag')
+  const twine = one('.twine')
+  if (!rag) throw new Error('No paper')
+  pull(rag, 200)
+  expect(rag.classList.contains('off')).toBe(false)
+  pull(twine, 30)
+  expect(twine.classList.contains('off')).toBe(false)
+  pull(twine, 120)
+  expect(twine.classList.contains('off')).toBe(true)
+  for (const el of all('.rag')) if (!el.classList.contains('off')) pull(el, 90)
+  expect(tree.won).toMatchObject([{ id: 'cat', by: 'day-9' }])
+  setSystemTime(DEC)
+})
+
+test('a postcard hangs nowhere, and is kept in the suitcase', async () => {
+  setSystemTime(new Date(2026, 11, 31, 12))
+  await open()
+  task(t('tree.case')).click()
+  all('.case-parcel')[5]?.click()
+  for (let i = 0; i < 8; i++) all('.parcel-foot button')[0]?.click()
+  expect([tree.won, tree.done.map(d => d.id)]).toEqual([[], ['day-13']])
+  expect(one('.post-text').textContent).toContain(t('tree.post.by'))
+  expect(one('.tree-parcel').textContent).toContain(t('tree.post.kept'))
+  setSystemTime(DEC)
+})
+
+test('the new decorations do their thing by Enter, and tell of their neighbours', async () => {
+  await open({
+    won: won('mandarin', 'candy', 'receipt', 'duck'),
+    hung: [
+      hangs('mandarin', 0.3, 0.6),
+      hangs('candy', 0.5, 0.6),
+      hangs('receipt', 0.7, 0.8),
+      hangs('duck', 0.55, 0.62),
+    ],
+  })
+  const poke = (id: string) => {
+    one(`.tree-toy[data-toy="${id}"]`).click()
+    return one('.tree-story').textContent ?? ''
+  }
+  for (const n of [1, 2, 3, 4]) expect(poke('mandarin')).toContain(t(`tree.toy.mandarin.at.${n}`))
+  expect(poke('mandarin')).toContain(t('tree.toy.mandarin.at.5'))
+  expect(eggs()).toEqual(['egg-mandarin'])
+  expect(poke('candy')).toContain(t('tree.toy.candy.empty'))
+  expect(poke('candy')).toContain(t('tree.toy.candy.who', { who: t('tree.toy.duck') }))
+  // The bill: four hang, and nobody's hours are on it.
+  poke('receipt')
+  const bill = one('.toy-receipt').textContent ?? ''
+  expect(bill).toContain(t('tree.toy.receipt.toys', { n: 4 }).split('|')[0] ?? '?')
+  expect(bill).toContain(t('tree.toy.receipt.hours').split('|')[1] ?? '?')
+})
+
+test('called three times it is lit, and the frog has it in her log, once; without a garland it stays dark', async () => {
+  const lit = { won: won('semicolon', 'both'), done: [{ id: 'merge', at: 1 }], hung: [hangs('semicolon')] }
+  await open(lit)
+  all('.tree-frog')[0]?.click()
+  expect(one('.tree-say').textContent).toBe(t('tree.log.none'))
+  for (const said of ['tree.shout.deaf.1', 'tree.shout.deaf.2', 'tree.shout.lit']) {
+    type('light')
+    expect(one('.tree-say').textContent).toBe(t(said))
+  }
+  for (let i = 0; i < 3; i++) type('light')
+  expect(eggs()).toEqual(['egg-lights'])
+  // What a newer version found is there too, and nothing says what is missing.
+  change({ op: 'tree-done', id: 'egg-from-2031', won: [] })
+  all('.tree-frog')[0]?.click()
+  expect(head?.title).toBe(t('tree.log'))
+  expect(all('.tree-log-book li p').map(p => p.textContent)).toEqual([t('tree.log.lights'), t('tree.log.other')])
+  view?.destroy()
+  await open()
+  for (let i = 0; i < 3; i++) type('light')
+  expect([one('.tree-say').textContent, eggs()]).toEqual([t('tree.shout.dark'), []])
+})
+
+test('a decoration of a newer version stays where it hangs, and hanging another one does not touch it', async () => {
+  await open({ won: won('duck'), hung: [hangs('train-from-2031', 0.4, 0.4)] })
+  one('.tree-item').click()
+  await until(() => tree.hung.length === 2)
+  expect(tree.hung[0]).toEqual(hangs('train-from-2031', 0.4, 0.4))
+  expect(ops.map(op => op.op)).toEqual(['tree-seen', 'tree-hang'])
+})

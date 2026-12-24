@@ -132,7 +132,8 @@ export interface YardHost {
   whole(balls: readonly [Ball, Ball, Ball]): void
   hit(post: Post, ball: Ball, speed: number): void
   ice(x0: number, y0: number, x1: number, y1: number, dt: number): number
-  poke(placed: Placed): void
+  /** A tap on him; `nose`: in his face. */
+  poke(placed: Placed, nose: boolean): void
   /** His head was pulled off: he is a pile of two again and a ball in the hand. */
   apart(placed: Placed): void
 }
@@ -445,7 +446,7 @@ export function snowYard(host: YardHost) {
       window.addEventListener('click', noClick, { capture: true, once: true })
       clearTimeout(swallowTimer)
       swallowTimer = setTimeout(() => window.removeEventListener('click', noClick, true), 60)
-    } else if (p.man && e.type === 'pointerup') host.poke(p.man)
+    } else if (p.man && e.type === 'pointerup') host.poke(p.man, headAt(p.man, p.y))
     letGo()
   }
 
