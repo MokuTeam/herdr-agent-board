@@ -100,6 +100,11 @@ test('what a launcher said: its pane when it worked, the reason when it did not'
     launcherError('', '\x1b[31mError: No such folder: C:\\nope\x1b[0m\n').message,
     'No such folder: C:\\nope',
   )
+  // Bun's report of an uncaught error: the message, not the version on its last line (#1421).
+  const bun = (code: string) =>
+    `${code}error: herdr pane read: Unexpected answer\n      at herdr (/srv/board/src/adapters/herdr.ts:211:7)\n\nBun v1.4.3 (Linux x64)\n`
+  for (const code of ['210 |   const out = await run(args)\n211 |   throw new Error(out)\n            ^\n', ''])
+    assert.equal(launcherError('', bun(code)).message, 'herdr pane read: Unexpected answer')
   assert.equal(failureKind('Claude did not get ready in w2:p1 within 120 s'), 'timeout')
   assert.equal(failureKind('No such folder: C:\\x'), 'folder')
   assert.equal(failureKind('anything', 'ENOENT'), 'launcher')
