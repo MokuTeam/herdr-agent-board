@@ -3,7 +3,7 @@
 // node's own. The node's board is a stand-in on a port of the test's; a board that is no node asks
 // nothing of it.
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
@@ -137,6 +137,40 @@ test("board unschedule all on a node: this computer's entries, then the master's
     expect(board.calls[0]?.id).toEqual(expect.any(String))
   } finally {
     board.stop()
+  }
+})
+
+test("board remind and board every on a node are on the owner's clock, as the master sent it (#1570)", async () => {
+  const day = `${new Date().getUTCFullYear() + 1}-06-01`
+  // [is a node, the zone among its master's flags, the UTC hour of 09:00]
+  for (const [node, zone, hour] of [
+    [true, 'Asia/Tokyo', 0],
+    [true, undefined, 9],
+    [false, 'Asia/Tokyo', 9],
+  ] as const) {
+    const box = await sandbox()
+    box.env.TZ = 'UTC'
+    const flags = join(scheduleDir(box), '..', 'node', 'master-flags.json')
+    mkdirSync(join(flags, '..'), { recursive: true })
+    writeFileSync(flags, JSON.stringify({ master: 'desk', on: [], ...(zone && { zone }), at: Date.now() }))
+    const board = standIn(() => ({ state: 'answered', code: 0, out: [], err: [] }))
+    try {
+      const once = await cli(box, board.port, ['remind', `${day} 09:00`, 'call the client'], node)
+      expect(once.code, once.err).toBe(0)
+      expect(once.out).toContain(`${day} 09:00`)
+      const daily = await cli(box, board.port, ['every', '0 9 * * *', 'look at the queue'], node)
+      expect(daily.code, daily.err).toBe(0)
+      const next = Object.fromEntries(
+        readdirSync(scheduleDir(box))
+          .filter(f => f.endsWith('.json'))
+          .map(f => JSON.parse(readFileSync(join(scheduleDir(box), f), 'utf8')))
+          .map(e => [e.text, new Date(e.next)]),
+      )
+      expect(next['call the client']?.toISOString()).toBe(`${day}T0${hour}:00:00.000Z`)
+      expect(next['look at the queue']?.getUTCHours()).toBe(hour)
+    } finally {
+      board.stop()
+    }
   }
 })
 
