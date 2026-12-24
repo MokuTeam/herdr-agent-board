@@ -3557,7 +3557,9 @@ async function moveDevice(
       body: JSON.stringify({ targets, device, ...(dryRun && { dryRun: true }) }),
       // Each session's files cross the link and its start is waited for: minutes, not seconds.
       signal: AbortSignal.timeout(30 * 60_000),
-    })
+      // Bun's own limit, 5 minutes without a byte, would end it while the board still works (#1521).
+      timeout: false,
+    } as RequestInit)
   } catch {
     throw new Error(NO_BOARD)
   }
@@ -4800,7 +4802,9 @@ async function nodesSync(webPort: number, id: string, profile: string | undefine
       body: JSON.stringify({ op: 'sync', id, ...(profile !== undefined && { profile }) }),
       // The board's own limit for a whole sync (15 minutes, SYNC_TOTAL_MS) and a minute over.
       signal: AbortSignal.timeout(16 * 60_000),
-    })
+      // Not Bun's own, 5 minutes without a byte (#1521).
+      timeout: false,
+    } as RequestInit)
   } catch {
     throw new Error(NO_BOARD)
   }
@@ -6183,7 +6187,9 @@ async function selfUpdateNow(force: boolean): Promise<void> {
     headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify({ op: 'check', by: 'cli', ...(force && { force }) }),
     signal: AbortSignal.timeout(15 * 60_000),
-  }).catch(() => null)
+    // Not Bun's own, 5 minutes without a byte (#1521).
+    timeout: false,
+  } as RequestInit).catch(() => null)
   if (!res) throw new Error('the web board does not answer, and board update goes through it (board doctor)')
   const body: unknown = await res.json().catch(() => null)
   if (!isRecord(body) || body.ok !== true || !isRecord(body.result))
