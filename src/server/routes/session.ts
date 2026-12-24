@@ -9,6 +9,7 @@ import {
   getReceipt,
   reportHash,
   reportIdentity,
+  reportReceiptJson,
 } from '../../adapters/call-receipts.ts'
 import { type CardPatch, readCard, writeCard } from '../../adapters/cards.ts'
 import { windowsChildTranscript } from '../../adapters/claude-windows-transcript.ts'
@@ -592,6 +593,9 @@ async function moving(item: Item): Promise<Result | null> {
   return error ? { ok: false, code: 'moving', error, why: 'session is being moved to the other agent' } : null
 }
 
+/** The conversation a `--status` asks of: an earlier one of the MokuPilot day by its own id (#1537), else the card's. */
+const askedOf = (b: Body, session: string): string => (typeof b.session === 'string' ? b.session : session)
+
 /** `body`: its fields, taken only by the actions that read them (as main's did, so a null body fails only there). */
 async function act(
   app: SessionApp,
@@ -694,12 +698,13 @@ async function act(
       if (b.status === true) {
         const callId = typeof b.callId === 'string' ? b.callId : ''
         if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        const of = askedOf(b, session)
         try {
-          callStartIdentity(session, callId)
+          callStartIdentity(of, callId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, callId, 'start')
+        const receipt = getReceipt(of, callId, 'start')
         if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
         return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
       }
@@ -731,12 +736,13 @@ async function act(
       if (b.status === true) {
         const callId = typeof b.callId === 'string' ? b.callId : ''
         if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        const of = askedOf(b, session)
         try {
-          callEndIdentity(session, callId)
+          callEndIdentity(of, callId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, callId, 'end')
+        const receipt = getReceipt(of, callId, 'end')
         if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
         return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
       }
@@ -771,23 +777,15 @@ async function act(
       if (b.status === true) {
         const reportId = typeof b.reportId === 'string' ? b.reportId : ''
         if (!reportId) return { ok: false, code: 'file', error: '--status requires --report-id' }
+        const of = askedOf(b, session)
         try {
-          reportIdentity(session, reportId)
+          reportIdentity(of, reportId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, reportId)
+        const receipt = getReceipt(of, reportId)
         if (!receipt) return { ok: false, error: 'no receipt for this session and report-id' }
-        return {
-          ok: true,
-          receipt: {
-            reportId: receipt.reportId,
-            session: receipt.session,
-            entryId: receipt.entryId,
-            state: receipt.state,
-            reused: false,
-          },
-        }
+        return { ok: true, receipt: reportReceiptJson(receipt) }
       }
       const parsed = parseReportRequest({
         session,
@@ -829,13 +827,7 @@ async function act(
             ok: true,
             id: receipt.entryId,
             name: item.name,
-            receipt: {
-              reportId: receipt.reportId,
-              session: receipt.session,
-              entryId: receipt.entryId,
-              state: receipt.state,
-              reused: !!receipt.reused,
-            },
+            receipt: reportReceiptJson(receipt),
           }
         }
         const entry = addEntry(fields)

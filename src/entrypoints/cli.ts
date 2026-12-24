@@ -173,10 +173,11 @@ import {
   enqueueReport,
   findCallStartByCallId,
   getReceipt,
-  type Receipt,
+  type ReportReceiptJson,
   readReport,
   reportHash,
   reportIdentity,
+  reportReceiptJson,
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
@@ -5795,19 +5796,34 @@ function flagValue(flag: string): string | null {
   return value
 }
 
+type RemoteCallTarget = { key: string; device: string; name: string }
+
+/** The node's MokuPilot day that went on from the conversation `word` (#1537): its node has that one's receipts. */
+async function dayAfter(word: string): Promise<RemoteCallTarget | null> {
+  const body = cfg.web === false ? null : await boardAnswer()
+  for (const i of Array.isArray(body?.items) ? body.items : []) {
+    if (!isRecord(i) || typeof i.key !== 'string' || !Array.isArray(i.dayFrom)) continue
+    const at = parseNodeKey(i.key)
+    if (at && i.dayFrom.some(k => typeof k === 'string' && (k === word || parseNodeKey(k)?.key === word)))
+      return { key: i.key, device: at.device, name: typeof i.name === 'string' ? i.name : i.key }
+  }
+  return null
+}
+
 /**
  * Resolve a `call-start` / `call-report` `--session` target when this board is a master or node,
  * returning remote target info when the session runs on another device. Plain standalone boards
- * return `null` immediately with no extra lookups.
+ * return `null` immediately with no extra lookups. `past`, for `--status`, which sends nothing: asked
+ * whether a conversation a node's day had before counts as that day, when no session here has the id.
  */
-async function resolveRemoteCallTarget(
-  rawTarget: string,
-): Promise<{ key: string; device: string; name: string } | null> {
+async function resolveRemoteCallTarget(rawTarget: string, past?: () => boolean): Promise<RemoteCallTarget | null> {
   if (!nodeConfig(cfg.node) && masterNodes()) {
     const hit = await matchMasterSession(rawTarget)
     if (hit.kind === 'remote') return { key: hit.key, device: hit.device, name: hit.name }
     if (hit.kind === 'ambiguous') throw new Error(hit.error)
     if (hit.kind === 'local') return null
+    const day = past?.() ? await dayAfter(rawTarget) : null
+    if (day) return day
     const at = parseNodeKey(rawTarget)
     if (at && at.device !== masterNodes()?.id) throw new Error(`no session "${rawTarget}" on the board`)
     return null
@@ -5929,9 +5945,10 @@ async function callStart(): Promise<void> {
   if (flagWords.includes('--status')) {
     if (!callId) throw new Error('--status requires --call-id')
     callStartIdentity(session, callId)
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => !getReceipt(session, callId, 'start'))
     if (remote) {
-      const r = await postRemoteSession(remote.key, 'callstart', { status: true, callId }, remote.device, remote.name)
+      const ask = { status: true, callId, session }
+      const r = await postRemoteSession(remote.key, 'callstart', ask, remote.device, remote.name)
       if (!isRecord(r.receipt)) throw new Error('no receipt for this session and call-id')
       return printCallStartReceipt(r.receipt as Parameters<typeof printCallStartReceipt>[0])
     }
@@ -6003,12 +6020,12 @@ async function callEnd(): Promise<void> {
   if (target && explicitSession) {
     if (statusOnly) {
       callEndIdentity(explicitSession, parsed.callId)
-      const remote = await resolveRemoteCallTarget(target)
+      const remote = await resolveRemoteCallTarget(target, () => !getReceipt(explicitSession, parsed.callId, 'end'))
       if (remote) {
         const r = await postRemoteSession(
           remote.key,
           'callend',
-          { status: true, callId: parsed.callId },
+          { status: true, callId: parsed.callId, session: explicitSession },
           remote.device,
           remote.name,
         )
@@ -6130,21 +6147,21 @@ async function callReport(): Promise<void> {
   }
   if (flagWords.includes('--status')) {
     if (!reportId) throw new Error('--status requires --report-id')
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => !getReceipt(session, reportId))
     if (remote) {
       const r = await postRemoteSession(
         remote.key,
         'callreport',
-        { status: true, reportId },
+        { status: true, reportId, session },
         remote.device,
         remote.name,
       )
       if (!isRecord(r.receipt)) throw new Error('no receipt for this session and report-id')
-      return printReceipt(r.receipt as Receipt)
+      return printReceipt(r.receipt as ReportReceiptJson)
     }
     const receipt = getReceipt(session, reportId)
     if (!receipt) throw new Error('no receipt for this session and report-id')
-    return printReceipt(receipt)
+    return printReceipt(reportReceiptJson(receipt))
   }
   const fi = flagWords.indexOf('--file')
   const file = fi >= 0 ? (flagWords[fi + 1] ?? '') : ''
@@ -6175,7 +6192,7 @@ async function callReport(): Promise<void> {
       remote.device,
       remote.name,
     )
-    if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as Receipt)
+    if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as ReportReceiptJson)
     return console.log(
       `ok · call report ${String(res.id)} for ${remote.name || session.slice(0, 8)} (on node ${remote.device}), typed in once the session is free`,
     )
@@ -6211,7 +6228,7 @@ async function callReport(): Promise<void> {
       createEntry: receipt => addEntry({ ...fields, receipt }),
     })
     if (!receipt.reused) clearCallStartWaitForSession(session, item?.key, callId)
-    return printReceipt(receipt)
+    return printReceipt(reportReceiptJson(receipt))
   }
   const e = addEntry(fields)
   clearCallStartWaitForSession(session, item?.key, callId)
@@ -6285,7 +6302,7 @@ async function selfUpdateNow(force: boolean): Promise<void> {
 }
 
 /** A retry-safe report's receipt, as JSON; delivery under way or not known exits with 2: do not replay. */
-function printReceipt(receipt: Receipt): void {
+function printReceipt(receipt: ReportReceiptJson): void {
   console.log(
     JSON.stringify({
       reportId: receipt.reportId,
@@ -6293,6 +6310,7 @@ function printReceipt(receipt: Receipt): void {
       entryId: receipt.entryId,
       state: receipt.state,
       reused: !!receipt.reused,
+      ...(receipt.followedTo && { followedTo: receipt.followedTo }),
     }),
   )
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2
@@ -6306,6 +6324,7 @@ function printCallStartReceipt(receipt: {
   state: string
   reused?: boolean
   updated?: boolean
+  followedTo?: string
 }): void {
   console.log(
     JSON.stringify({
@@ -6315,6 +6334,7 @@ function printCallStartReceipt(receipt: {
       state: receipt.state,
       reused: !!receipt.reused,
       ...(receipt.updated !== undefined && { updated: receipt.updated }),
+      ...(receipt.followedTo && { followedTo: receipt.followedTo }),
     }),
   )
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2

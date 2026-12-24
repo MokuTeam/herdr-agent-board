@@ -37,6 +37,8 @@ export type Receipt = ReportIdentity & {
   entryId: string
   state: ReceiptState
   callMeta?: CallStartMeta
+  /** The conversations its MokuPilot day went on in while it waited (#1537), the one it is for now last. */
+  went?: string[]
   createdAt?: number
   updatedAt?: number
   [extra: string]: unknown
@@ -118,6 +120,7 @@ const isReceipt = (key: string, r: unknown): r is Receipt =>
   r.key === key &&
   typeof r.entryId === 'string' &&
   ENTRY_ID.test(r.entryId) &&
+  (r.went === undefined || (Array.isArray(r.went) && r.went.every(k => typeof k === 'string'))) &&
   isState(r.state)
 const isJournal = (v: unknown): v is Journal =>
   isRecord(v) && v.version === 1 && isRecord(v.records) && Object.entries(v.records).every(([k, r]) => isReceipt(k, r))
@@ -158,14 +161,41 @@ const mark = (saved: Receipt, state: ReceiptState): void => {
   saved.updatedAt = Date.now()
 }
 
+/**
+ * The record of a session's report: the one sent to it, else the one that went on to it with its MokuPilot
+ * day (#1537), so the same report sent again by either conversation's id is that one, not another.
+ */
+const recordFor = (records: Record<string, Receipt>, id: ReportKey): Receipt | undefined =>
+  records[id.key] ??
+  Object.values(records).find(r => r.reportId === id.reportId && r.kind === id.kind && r.went?.includes(id.session))
+
+/** Whether the report of `saved` is for the session `key`: the one it was sent to, or one it went on to. */
+const isFor = (saved: Receipt, key: string): boolean => key === saved.session || !!saved.went?.includes(key)
+
 export function getReceipt(session: string, reportId: string, kind?: ReceiptKind): Receipt | null {
-  const { key } =
+  const id =
     kind === 'start'
       ? callStartIdentity(session, reportId)
       : kind === 'end'
         ? callEndIdentity(session, reportId)
         : reportIdentity(session, reportId)
-  return validate(readJson(receiptsFile(), isJournal)).records[key] ?? null
+  return recordFor(validate(readJson(receiptsFile(), isJournal)).records, id) ?? null
+}
+
+/** A report's receipt as the command and the board's API give it; `followedTo` only for one that went on (#1537). */
+export type ReportReceiptJson = Pick<Receipt, 'reportId' | 'session' | 'entryId' | 'state'> & {
+  reused: boolean
+  followedTo?: string
+}
+export function reportReceiptJson(receipt: Receipt & { reused?: boolean }): ReportReceiptJson {
+  const { reportId, session, entryId, state, reused } = receipt
+  return { reportId, session, entryId, state, reused: !!reused, ...followedTo(receipt) }
+}
+
+/** The conversation a report went on to with its MokuPilot day (#1537), for its receipt's JSON. */
+export function followedTo(receipt: Receipt): { followedTo?: string } {
+  const to = receipt.went?.at(-1)
+  return to ? { followedTo: to } : {}
 }
 
 /** Find a stored `call-start` receipt by `callId` across sessions when `--session` is omitted. */
@@ -209,7 +239,7 @@ export function enqueueReport(
   { findEntry, createEntry }: ReportQueue,
 ): Receipt & { reused?: boolean } {
   return change(records => {
-    const saved = records[identity.key]
+    const saved = recordFor(records, identity)
     if (saved) {
       if (saved.hash !== identity.hash)
         throw new Error(
@@ -219,7 +249,7 @@ export function enqueueReport(
               ? 'call-id conflict: details differ from the original call-end; use a new call-id'
               : 'report-id conflict: content differs from the original export; use a new revision id',
         )
-      if (saved.state === 'queued' && !findEntry(identity.key)) mark(saved, 'delivery-unknown')
+      if (saved.state === 'queued' && !findEntry(saved.key)) mark(saved, 'delivery-unknown')
       return { ...saved, reused: true }
     }
     if (Object.keys(records).length >= MAX_RECEIPTS)
@@ -272,7 +302,7 @@ export function enqueueCallStartReceipt(opts: {
 }): CallStartEnqueueResult {
   const baseKey = callStartIdentity(opts.session, opts.callId)
   return change(records => {
-    const saved = records[baseKey.key]
+    const saved = recordFor(records, baseKey)
     if (saved) {
       const prev: CallStartMeta = isCallStartMeta(saved.callMeta)
         ? {
@@ -383,7 +413,7 @@ export function verifyReport(entry: ReceiptEntry): Receipt {
     saved.hash !== identity.hash ||
     saved.kind !== identity.kind ||
     saved.entryId !== entry.id ||
-    entry.key !== saved.session
+    !isFor(saved, entry.key)
   )
     throw new Error('call receipt does not match its queue identity; refusing dispatch')
   return saved
@@ -398,10 +428,25 @@ function recordOf(records: Record<string, Receipt>, entry: ReceiptEntry): Receip
     saved.hash === identity.hash &&
     saved.kind === identity.kind &&
     saved.entryId === entry.id &&
-    entry.key === saved.session &&
+    isFor(saved, entry.key) &&
     identity.session === saved.session &&
     identity.reportId === saved.reportId
   return same ? saved : undefined
+}
+
+/**
+ * The report in `entry` goes on to `to`, the next conversation of the MokuPilot day it waits for (#1537).
+ * The receipt keeps the session it was sent to, where its sender looks. Written before the entry is
+ * moved: a crash in between leaves an entry that is moved again. false for one on its way or done.
+ */
+export function followReport(entry: ReceiptEntry, to: string): boolean {
+  return change(records => {
+    const saved = recordOf(records, entry)
+    if (saved?.state !== 'queued') return false
+    saved.went = [...(saved.went ?? []).filter(k => k !== to), to]
+    saved.updatedAt = Date.now()
+    return true
+  })
 }
 
 export function beginReport(entry: ReceiptEntry): ReceiptState {
@@ -437,7 +482,7 @@ export function deferReport(entry: ReceiptEntry): ReceiptState {
       saved.entryId !== entry.id ||
       saved.hash !== identity.hash ||
       saved.kind !== identity.kind ||
-      entry.key !== saved.session
+      !isFor(saved, entry.key)
     )
       throw new Error('call receipt does not match its queue entry')
     if (saved.state === 'dispatching') mark(saved, 'queued')

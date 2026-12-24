@@ -58,7 +58,7 @@
 // It also closes the panes of sessions put in the archive once their time to come back from the
 // page's toast is over (archive.ts closeDue): a board that restarts meanwhile does it on start.
 import { type FSWatcher, mkdirSync, watch } from 'node:fs'
-import { beginReport, deferReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
+import { beginReport, deferReport, followReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
 import { readCard } from '../adapters/cards.ts'
 import { codexRunIn, type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { dayPredecessors } from '../adapters/mokupilot-day.ts'
@@ -210,7 +210,7 @@ const joins = (e: ScheduleEntry): boolean => !e.kind && !e.cron && !e.receipt &&
 /** What only the session it is for can take, so it does not follow a MokuPilot day to its next conversation (#1498). */
 const OWN_KINDS: ReadonlySet<unknown> = new Set(['restart', 'sleep', 'verify', TURN_RESUME_KIND, CONTINUATION_KIND])
 const followsDay = (e: ScheduleEntry): boolean =>
-  !OWN_KINDS.has(e.kind) && !e.receipt && !e.codexRun && !e.terminal && e.decision === undefined
+  !OWN_KINDS.has(e.kind) && !e.codexRun && !e.terminal && e.decision === undefined
 
 /**
  * Whether something older that waited while the MokuPilot day `item` was away (#1498) still has to go before
@@ -1772,7 +1772,8 @@ export function startScheduler({
   /**
    * What waits for a conversation a MokuPilot day had before goes to the one it has now (#1498), as the
    * day's watches and threads do (services/day-watches.ts), with threads on or off. Each keeps its id, so
-   * it goes once. What a session that is still on the board waits for stays its own. How many went.
+   * it goes once; a retry-safe report's receipt says where it went (#1537). What a session that is still on
+   * the board waits for stays its own. How many went.
    */
   function followDay(all: readonly ScheduleEntry[]): number {
     for (const i of onBoard) if (i.day) days.add(i.key)
@@ -1783,12 +1784,25 @@ export function startScheduler({
     if (!left.length) return 0
     const now = Date.now()
     let moved = 0
+    let receipts = true
+    /** A retry-safe report goes with its receipt or not at all (#1537); one failure is enough for a tick. */
+    const receiptGoes = (e: ScheduleEntry, to: string): boolean => {
+      if (!receipts || e.claim) return false
+      try {
+        return followReport(e, to)
+      } catch (err) {
+        receipts = false
+        log(`schedule ${e.id}: ${messageOf(err)}`)
+        return false
+      }
+    }
     for (const day of onBoard) {
       if (!day.day || !day.session) continue
       const before = moved
       const from = new Set(day.device ? day.dayFrom : dayPredecessors(day.session))
-      for (const { id, key } of left) {
-        if (!from.has(key)) continue
+      for (const waits of left) {
+        const { id, key } = waits
+        if (!from.has(key) || (waits.receipt && !receiptGoes(waits, day.key))) continue
         const went = updateEntry(id, e => {
           const next = e.claim ? undefined : rekeyMovedEntry(e, key, day.key, { name: day.name })
           return (

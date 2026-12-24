@@ -394,6 +394,67 @@ test('a day that goes on in a new conversation after it was away (#1498): what w
   expect(schedule(box)).toEqual([expect.objectContaining({ id: 'b00003', key: NEXT, name: 'work-b8' })])
 })
 
+test("a call's report, start and end with an id (#1537): they go on with the day, each once, and their receipts say where", async () => {
+  const box = await sandbox()
+  const cwd = join(box.dir, 'day')
+  herdrState(box)
+  registry(box, 'busy', '.claude', cwd)
+  dayState(box, { cwd, alive_at: nowSec() })
+  const { url } = await board(box, { scheduleTickSec: 1, refreshSec: 1 })
+  put(join(configDir(box), 'config.json'), { language: 'en', port: Number(new URL(url).port) })
+  const file = join(box.dir, 'report.md')
+  writeFileSync(file, 'the results;')
+  const start = ['--title', 'Weekly 100%', '--start', new Date().toISOString(), '--call-id', 'call-1']
+  const call = async (args: string[], session = DAY): Promise<Record<string, unknown>> =>
+    JSON.parse(await cli(box, [args[0] as string, '--session', session, ...args.slice(1)]))
+  const held = (why: string, n: number) => () => {
+    const all = schedule(box)
+    return all.length === n && all.every(e => e.why === why)
+  }
+
+  // One waits for the busy day when MokuPilot is closed, the others are sent after that.
+  expect(await call(['call-start', ...start])).toMatchObject({ session: DAY, state: 'queued' })
+  await until('busy', held('busy', 1))
+  closed(box)
+  dayState(box, { cwd, alive_at: 0 })
+  await until('away', held('day-away', 1))
+  const sent = await call(['call-report', '--report-id', 'rep-1', '--file', file])
+  expect(sent).toEqual({ reportId: 'rep-1', session: DAY, entryId: sent.entryId, state: 'queued', reused: false })
+  await call(['call-end', '--call-id', 'call-1'])
+  await until('all held', held('day-away', 3))
+  expect(inbox(box)).toEqual([])
+
+  rotated(box, cwd)
+  await until('the inbox', () => schedule(box).length === 0)
+  const texts = ['[mokupilot call start]', 'the results;', '[mokupilot call end]']
+  const places = placesOf(box, texts)
+  expect(places).toEqual([...places].sort((a, b) => a - b))
+
+  // Whoever sent it asks, or sends it again, by the conversation it knows: the earlier one or the one of now.
+  const done = { session: DAY, state: 'sent', followedTo: NEXT }
+  for (const session of [DAY, NEXT]) {
+    expect(await call(['call-report', '--report-id', 'rep-1', '--status'], session)).toEqual({
+      ...sent,
+      ...done,
+    })
+    expect(await call(['call-start', '--call-id', 'call-1', '--status'], session)).toMatchObject(done)
+    expect(await call(['call-end', '--call-id', 'call-1', '--status'], session)).toMatchObject(done)
+    for (const again of [
+      ['call-report', '--report-id', 'rep-1', '--file', file],
+      ['call-start', ...start],
+      ['call-end', '--call-id', 'call-1'],
+    ])
+      expect(await call(again, session)).toMatchObject({ ...done, reused: true })
+  }
+  expect(schedule(box)).toEqual([])
+
+  // One the running day takes itself: its receipt is as before.
+  const own = await call(['call-report', '--report-id', 'rep-2', '--file', file], NEXT)
+  await until('its own', () => schedule(box).length === 0)
+  expect(await call(['call-report', '--report-id', 'rep-2', '--status'], NEXT)).toEqual({ ...own, state: 'sent' })
+  expect(inbox(box)).toHaveLength(4)
+})
+
 test('threads and a new conversation after the day was away (#1498): a pending line goes there once, one sent to the day alone too', async () => {
   const box = await sandbox()
   const cwd = join(box.dir, 'day')

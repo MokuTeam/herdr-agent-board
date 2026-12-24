@@ -6,6 +6,7 @@ import {
   callEndIdentity,
   enqueueCallStartReceipt,
   enqueueReport,
+  followedTo,
   getReceipt,
   type Receipt,
   reportHash,
@@ -333,6 +334,7 @@ export function formatCallStartReceiptJson(
   state: Receipt['state']
   reused: boolean
   updated?: boolean
+  followedTo?: string
 } {
   return {
     callId: receipt.reportId,
@@ -341,5 +343,6 @@ export function formatCallStartReceiptJson(
     state: receipt.state,
     reused: !!receipt.reused,
     ...(updated !== undefined && { updated }),
+    ...followedTo(receipt),
   }
 }
