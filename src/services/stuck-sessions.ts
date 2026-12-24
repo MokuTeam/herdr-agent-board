@@ -1,6 +1,7 @@
 // Tells of the sessions that do not take what is due for them (#1389, core/stuck.ts), on a tick of the
 // scheduler: whoever sent what waits, and the one session picked in Settings → Sleep and wake…
-// (`wake.alertTo`; none picked: nobody more). One line a stretch for each of them, for all its
+// (`wake.alertTo`; none picked: nobody more; `day`: the MokuPilot day's, #1447, as it runs then, and a line
+// it has not got yet goes on to the day's next conversation). One line a stretch for each of them, for all its
 // entries: which session, how many wait, since when and why, and how long the board tries, never their
 // text. The entries keep who was told, so a board that restarts does not tell it again.
 //
@@ -20,6 +21,7 @@ import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { t } from '../core/lang.ts'
 import type { ScheduleEntry, SessionRef } from '../core/schedule-rules.ts'
 import {
+  type AlertTo,
   NO_STRETCH,
   pickedOn,
   type Stretch,
@@ -70,6 +72,35 @@ function takeBack(entries: readonly ScheduleEntry[]): boolean {
   return old.length > 0
 }
 
+/** The one session picked in Settings, and the day's that runs now (core/stuck.ts dayOn). */
+export interface Picked {
+  alertTo: AlertTo | undefined
+  day: Item | undefined
+}
+const pickedNow = ({ alertTo, day }: Picked): SessionRef | undefined => (alertTo === 'day' ? day : alertTo)
+
+/**
+ * A line for the day's session that it did not get before its conversation changed goes to the one that
+ * runs now, which counts as told where the one before did. Whether a line moved.
+ */
+function followDay(entries: readonly ScheduleEntry[], day: Item): boolean {
+  const lines = entries.filter(e => e.toDay === true && e.key !== day.key && !e.claim)
+  for (const line of lines) {
+    // Marked first, as below.
+    for (const e of entries)
+      if (e.key === line.about && Array.isArray(e.stuckTold))
+        updateEntry(e.id, x => ({
+          ...x,
+          stuckTold: [...new Set([x.stuckTold].flat().map(k => (k === line.key ? day.key : k)))],
+        }))
+    updateEntry(line.id, e => {
+      const { why, tried, waited, gone, pendingSince, ...rest } = e
+      return e.claim ? undefined : { ...rest, key: day.key, name: day.name }
+    })
+  }
+  return lines.length > 0
+}
+
 /** A line for `reader`, once it is free. */
 function addLine(
   reader: { key: string; name: string },
@@ -94,13 +125,12 @@ export function tellGivenUp(
   entry: ScheduleEntry,
   {
     items,
-    alertTo,
     own,
     now,
     log,
-  }: {
+    ...picked
+  }: Picked & {
     items: readonly Item[]
-    alertTo: SessionRef | undefined
     own: boolean
     now: number
     log: (text: string) => void
@@ -113,7 +143,7 @@ export function tellGivenUp(
   const lines = listEntries().filter(e => e.about === key || e.behind === key)
   const seen = new Set([key])
   const from = sentBy(entry)
-  for (const ref of [from, alertTo]) {
+  for (const ref of [from, pickedNow(picked)]) {
     if (!ref) continue
     const item = pickedOn(ref, items)
     const reader = item?.key ?? ref.key
@@ -139,7 +169,7 @@ export function tellGivenUp(
         addLine({ key: to.key, name: to.name ?? '' }, text, now, {
           about: key,
           gaveUp,
-          ...(ref === from && { noWake: true }),
+          ...(ref === from ? { noWake: true } : picked.alertTo === 'day' && { toDay: true }),
         })
       for (const e of free) if (e !== line) removeEntry(e.id)
       log(`schedule: ${ref.name || reader} told: ${gaveUp.n} given up for ${entry.name || key}`)
@@ -153,15 +183,15 @@ export function tellGivenUp(
 export function tellStuck({
   items,
   alertTo,
+  day,
   limit,
   patience,
   held = () => false,
   now,
   log,
-}: {
+}: Picked & {
   /** The board's sessions, other devices' among them. */
   items: readonly Item[]
-  alertTo: SessionRef | undefined
   limit: number
   /** How long an entry is tried before it is given up (scheduleWaitMin). */
   patience: number
@@ -170,7 +200,8 @@ export function tellStuck({
   now: number
   log: (text: string) => void
 }): boolean {
-  const entries = listEntries()
+  let entries = listEntries()
+  if (alertTo === 'day' && day && followDay(entries, day)) entries = listEntries()
   let changed = takeBack(entries)
   const byKey = new Map<string, ScheduleEntry[]>()
   for (const e of entries) if (waits(e, now) && !held(e)) byKey.set(e.key, [...(byKey.get(e.key) ?? []), e])
@@ -193,7 +224,7 @@ export function tellStuck({
     const elsewhere = (e: ScheduleEntry): boolean =>
       ((e.why === 'draft' || e.why === 'dialog') && typeof e.draftId === 'string') || toldWhenLost(e)
     for (const e of s.waiting) if (!elsewhere(e)) add(pickedOn(sentBy(e), items), false)
-    const picked = pickedOn(alertTo, items)
+    const picked = pickedOn(pickedNow({ alertTo, day }), items)
     // The picked session too, when all that waits is its own.
     if (!s.waiting.every(e => elsewhere(e) && picked && pickedOn(sentBy(e), items) === picked)) add(picked, true)
 
@@ -223,7 +254,10 @@ export function tellStuck({
     const text = withLimit(line, patience, t)
     for (const { item, picked } of to.values()) {
       try {
-        addLine(item, text, now, { about: s.key, ...(!picked && { noWake: true }) })
+        addLine(item, text, now, {
+          about: s.key,
+          ...(!picked ? { noWake: true } : alertTo === 'day' && { toDay: true }),
+        })
       } catch (err) {
         log(`schedule: telling ${item.name}: ${messageOf(err)}`)
       }

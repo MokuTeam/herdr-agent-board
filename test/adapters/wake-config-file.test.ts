@@ -64,10 +64,16 @@ test('alertTo: the picked session is written, null takes it out, anything else i
   expect(editWake({ alertTo: { ...picked, more: 1 } })).toEqual({ ok: true })
   expect(saved().wake).toEqual({ enabled: true, port: 23456, alertTo: picked })
   for (const bad of ['s1', {}, { key: '', name: 'x' }, { key: 's1' }])
-    expect(editWake({ alertTo: bad })).toEqual({ ok: false, error: 'Tell of a stuck session: a session, or nobody' })
+    expect(editWake({ alertTo: bad })).toEqual({
+      ok: false,
+      error: "Tell of a stuck session: a session, the day's session, or nobody",
+    })
   // Another switch leaves it.
   expect(editWake({ telegram: 'off' })).toEqual({ ok: true })
   expect(saved().wake).toEqual({ enabled: true, port: 23456, alertTo: picked, telegram: 'off' })
+  // The day's (#1447), whichever session runs it.
+  expect(editWake({ alertTo: 'day' })).toEqual({ ok: true })
+  expect(saved().wake).toEqual({ enabled: true, port: 23456, alertTo: 'day', telegram: 'off' })
   expect(editWake({ alertTo: null })).toEqual({ ok: true })
   expect(saved().wake).toEqual({ enabled: true, port: 23456, telegram: 'off' })
 })

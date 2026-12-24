@@ -96,6 +96,7 @@ import {
   targetOf,
 } from '../core/schedule-rules.ts'
 import {
+  dayOn,
   endsStretch,
   NO_STRETCH,
   STUCK_MS,
@@ -121,7 +122,7 @@ import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
 import type { Link } from './nodes/link.ts'
-import { endStretch, sentBy, tellGivenUp, tellStuck } from './stuck-sessions.ts'
+import { endStretch, type Picked, sentBy, tellGivenUp, tellStuck } from './stuck-sessions.ts'
 import {
   CONTINUATION_KIND,
   CONTINUATION_NOTICE,
@@ -472,7 +473,7 @@ export function startScheduler({
       if (!paused && !stopped && all.some(e => e.stuckSince !== undefined || e.about !== undefined)) {
         const said = tellStuck({
           items: onBoard,
-          alertTo: wakeConfig(cfg.wake).alertTo,
+          ...picked(),
           limit: stuckMs(),
           patience: patience(),
           held: e => !workdeskDue(e),
@@ -1647,9 +1648,15 @@ export function startScheduler({
     return !!ended
   }
 
+  /** Who hears of stuck sessions beside the senders: read anew for each line, as the day's session changes (#1447). */
+  const picked = (): Picked => ({
+    alertTo: wakeConfig(cfg.wake).alertTo,
+    day: dayOn(onBoard, device => remote?.()?.deviceState?.(device) === 'online'),
+  })
+
   /** An entry thrown away (#1389): who was to hear that it waits hears that. `own`: its sender is told by tellLost. */
   function givenUp(entry: ScheduleEntry | null, now: number, own = false): void {
-    if (entry) tellGivenUp(entry, { items: onBoard, alertTo: wakeConfig(cfg.wake).alertTo, own, now, log })
+    if (entry) tellGivenUp(entry, { items: onBoard, ...picked(), own, now, log })
   }
 
   /** The Codex a message was queued for is gone, or another one has its pane (#1342): missed at once, its sender told. */
