@@ -481,17 +481,22 @@ test('a failed key stops the rest of its request; keys that waited too long are 
 
 test('a batch another machine sent is begun by when it was sent, and then typed whole; one cut says so (#1500)', async () => {
   const { h, file, clock } = setup()
-  /** What each herdr call takes. */
+  /** What each herdr call takes, when the batch was sent, and how long after that a call could have ended at most. */
   let each = 0
+  let sentAt = 0
+  let longest = 0
   const herdr: Herdr = async (args, ms) => {
     const r = await h.herdr(args, ms)
-    if (/^send-/.test(args[1] ?? '')) clock.t += each
+    if (!/^send-/.test(args[1] ?? '')) return r
+    longest = Math.max(longest, clock.t - sentAt + (ms ?? 0))
+    clock.t += each
     return r
   }
   const terms = createTerminals({ herdr, herdrText: h.herdrText, file, sleep: async () => {}, now: () => clock.t })
   /** Sent `ago` before it came here: how many calls were made, how long they took, and what the page hears. */
   const batch = async (steps: unknown[], ago?: number): Promise<[number, number, string]> => {
     const [before, at] = [h.calls.length, clock.t]
+    sentAt = at - (ago ?? 0)
     const r = await terms.input('w1:p1', steps, ago === undefined ? {} : { since: clock.t - ago })
     const sends = h.calls.slice(before).filter(c => /^send-/.test(c[1] ?? '')).length
     return [sends, clock.t - at, r.ok ? 'ok' : r.error]
@@ -507,11 +512,17 @@ test('a batch another machine sent is begun by when it was sent, and then typed 
   each = 32
   assert.deepEqual(await batch(paste), [120, 3840, 'ok'])
   assert.deepEqual(await batch(paste, 400), [120, 3840, 'ok'])
-  assert.deepEqual(await batch(paste, 1000), [120, 3840, 'ok'])
+  // 1 s each way, with the 0.3 s the route waits for a page that is gone.
+  assert.deepEqual(await batch(paste, 1300), [120, 3840, 'ok'])
+  // 2 s each way: as much as can be answered before the page gives up, 8 s after it was sent.
+  assert.deepEqual(await batch(paste, 2300), [107, 3424, 'term.err.part'])
   // Past the page's own wait nothing starts, and what was typed is not said to be missing.
   each = 100
   assert.deepEqual(await batch(paste, 3500), [16, 1600, 'term.err.part'])
   assert.deepEqual(await batch(paste), [41, 4100, 'term.err.part'])
+  // No call runs on after that either, however long the way was.
+  for (let ago = 0; ago <= 4000; ago += 250) await batch(paste, ago)
+  assert.ok(longest <= 8000, `a call up to ${longest} ms after it was sent`)
 })
 
 test('the shells file: an array or entries that are not the board’s are left out', async () => {
