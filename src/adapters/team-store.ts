@@ -661,7 +661,7 @@ export interface ChannelNoticeOutboxItem {
 }
 
 export const KEEP_CHANNEL_NOTICES = 200
-/** Channels gone from this board that it remembers (#856, #1422), the latest: at most about 250 bytes each. */
+/** Channels gone from this board that it remembers (#856, #1422), the latest: about 200 bytes each, and 90 more for each member told of the leaving. */
 export const KEEP_DELETED_CHANNELS = 500
 
 /** A thread as this board keeps it: in a pair (scope: the peer's id) or the team (scope: `team`). */
@@ -688,11 +688,11 @@ export interface ThreadRecord {
 }
 /**
  * A channel gone from this board, so that no late copy starts it here again. One this board started
- * and deleted (#856): when. One it left, or whose archived copy it removed (#1422): also who started
- * it (they may add this board again), the leave notice that went to them, and when their board took
- * it, by its own clock (as the times of its posts are).
+ * and deleted (#856): when. One it left, or whose archived copy it removed (#1422): also whose copy
+ * started it here, and by member who was told of the leaving: the notice's id, and once their board
+ * has taken it, when, by its own clock (as the times of its posts are).
  */
-export type GoneChannel = number | { at: number; by: string; notice?: string; knew?: number }
+export type GoneChannel = number | { at: number; by: string; told?: Record<string, string | number> }
 type GoneChannels = Record<string, GoneChannel>
 type ThreadsFile = {
   v: 1
@@ -749,14 +749,16 @@ export function changeThreads<R>(fn: (threads: Record<string, ThreadRecord>, gon
 }
 
 /**
- * The board of who started a left channel took the leave notice `id` at `ts` (#1422): what it sends
- * after that was sent knowing of it. Writes nothing for any other notice.
+ * A member's board took the leave notice `id` of a left channel at `ts` (#1422): what it sends after
+ * that was sent knowing of it. Writes nothing for any other notice.
  */
 export function noteLeaveTaken(id: string, ts: number): void {
-  const ours = (g: GoneChannel): g is Exclude<GoneChannel, number> => typeof g !== 'number' && g.notice === id
-  if (!Object.values(goneOf(readJson(teamThreadsFile(), isThreads))).some(ours)) return
+  const toldBy = (all: GoneChannels) =>
+    Object.values(all).flatMap(g => (typeof g !== 'number' && g.told ? [g.told] : []))
+  const has = (told: Record<string, string | number>) => Object.values(told).includes(id)
+  if (!toldBy(goneOf(readJson(teamThreadsFile(), isThreads))).some(has)) return
   changeThreads((_, gone) => {
-    for (const g of Object.values(gone)) if (ours(g)) g.knew = ts
+    for (const told of toldBy(gone)) for (const [peer, v] of Object.entries(told)) if (v === id) told[peer] = ts
   })
 }
 

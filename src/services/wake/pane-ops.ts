@@ -151,8 +151,8 @@ export const paneBusy = (pane: string): boolean => locks.has(pane)
  * Enter here, and the large-session resume question its answer by `resumeLarge` (resume-large.ts),
  * the wait then lasting while the summary is made. The folder trust question, and any other, is
  * left to the user. `typed`: the session whose wake line was just run in a POSIX shell; 'line' once
- * that shell answers it with "command not found". A screen herdr could not show says nothing of the
- * pane and is read again on the next look; 'unread' when the time is up and the last look had none.
+ * that shell answers it with "command not found". A pane or a screen herdr could not show says nothing
+ * and is read again on the next look; 'unread' when the time is up and the last look had none.
  */
 export async function waitReady(
   io: WakeHerdr,
@@ -170,7 +170,11 @@ export async function waitReady(
   for (let deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
     idleUnconfirmed = false
     unread = false
-    const p = await io.pane(pane)
+    const p = await io.pane(pane).catch(() => 'unread' as const)
+    if (p === 'unread') {
+      unread = true
+      continue
+    }
     if (!p) return 'timeout'
     if (p.agent !== 'claude') {
       if (!t?.typed || now() - since < NOT_FOUND_AFTER_MS) continue

@@ -8,8 +8,9 @@
 // - A board too old to read the notice (no `reactions` in its caps) is not sent one (#856).
 // - The creator's board remembers a channel it deleted: a late post does not start it again (#856).
 // - A board remembers a channel it left, or whose archived copy it removed (#1422): a late post does
-//   not start it again, whoever sent it; its starter adding this board again, or sharing the thread
-//   again, does.
+//   not start it again, whoever sent it; a post of a member whose board knew of the leaving does (this
+//   board was added again), and so does its starter sharing the thread again. What comes on a connect
+//   before the hub says who knew waits for that, and is taken in the order it came.
 // - Peers cannot delete a channel they did not start (local refusal and inbound auth drop).
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -587,14 +588,10 @@ test('#1422 a late post does not bring a left channel back, its starter adding t
   await acked(c, await say(C, c, 'late', at(0)))
   expect(readThreads()[key]).toBeUndefined()
 
-  // So did Ben, who started it: his post waits, unacked, until his board has taken the notice.
-  const late = await say(B, b, 'late too', at(100))
-  const waits = (await b.settle(200)).filter(f => f.t === 'state' && f.id === msgOf(late).id)
-  expect(waits.length).toBeGreaterThan(0)
-  expect(waits.some(f => f.t === 'state' && f.state === 'acked')).toBe(false)
+  // So did Ben, who started it: the hub has said that his board did not take it yet.
+  await acked(b, await say(B, b, 'late too', at(100)))
   expect(readThreads()[key]).toBeUndefined()
   b.send(await ackOf(B, notice, at(60_000)))
-  await acked(b, late)
   // Written before that too, sent after it.
   await acked(b, await say(B, b, 'from the queue', at(30_000)))
   expect(readThreads()[key]).toBeUndefined()
@@ -613,23 +610,120 @@ test('#1422 a late post does not bring a left channel back, its starter adding t
   expect(readThreads()[key]).toBeUndefined()
 })
 
-test('#1422 added again while this board was off: the hub brings the post before it says that the notice was taken', async () => {
+/**
+ * Alice's board goes off; `back` starts it again and gives it and the ids of the posts it took, in order. While it is
+ * off the hub keeps what comes for it, and brings that before it says who has taken its leave notices.
+ */
+async function goOff(w: Awaited<ReturnType<typeof setupBoards>>) {
+  w.team.stop()
+  await h.offline(w.A.pub)
+  const taken: string[] = []
+  const make = () => {
+    svc = createTeam({ cfg: w.cfg, log: () => {}, onChange: () => {}, onInbound: e => void taken.push(e.id) })
+    return svc
+  }
+  return {
+    taken,
+    make,
+    back() {
+      const s = make()
+      s.start()
+      return s
+    },
+  }
+}
+
+/** Sends alice a channel notice, as the board of `by` does. */
+async function tell(w: { A: KeyPair }, by: KeyPair, client: Client, id: string, op: 'delete' | 'leave') {
+  const env = await question(by, w.A.pub, 'channel notice', { body: { text: 'channel notice', channel: { id, op } } })
+  client.send({ t: 'send', env })
+  return env
+}
+
+test('#1422 added again while this board was off: the post and the replies to it come in, in order', async () => {
   const w = await setupBoards()
-  const { A, B, b, cfg, team } = w
+  const { B, C, b, c, team } = w
   const { key, say } = await theirChannel(w, B, b)
   expect((await team.leaveChannel(key)).ok).toBe(true)
-  const notice = (await b.take('deliver', 4000)).env
-  team.stop()
-  await h.offline(A.pub)
+  const [toBen, toCara] = [(await b.take('deliver', 4000)).env, (await c.take('deliver', 4000)).env]
+  const off = await goOff(w)
   const late = await say(B, b, 'late', at(0))
-  b.send(await ackOf(B, notice, at(60_000)))
-  const again = await say(B, b, 'welcome back', at(61_000))
-  await b.settle(100)
-  svc = createTeam({ cfg, log: () => {}, onChange: () => {}, onInbound: () => {} })
-  svc.start()
+  const lateToo = await say(C, c, 'late too', at(30_000))
+  await b.settle(50)
+  b.send(await ackOf(B, toBen, at(60_000)))
+  c.send(await ackOf(C, toCara, at(60_000)))
+  const posts: Envelope[] = []
+  // Each once the hub has the one before it: they come from two boards.
+  for (const [by, client, text] of [
+    [B, b, 'welcome back'],
+    [C, c, 'a reply'],
+    [B, b, 'an answer'],
+    [C, c, 'and another'],
+  ] as const) {
+    posts.push(await say(by, client, text, at(61_000 + posts.length)))
+    await client.settle(50)
+  }
+  const again = off.back()
   await acked(b, late)
-  await acked(b, again)
-  expect(svc.threadLines(key).map(l => l.text)).toEqual(['welcome back'])
+  await acked(c, lateToo)
+  await acked(c, posts[3] as Envelope)
+  expect(again.threadLines(key).map(l => l.text)).toEqual(['welcome back', 'a reply', 'an answer', 'and another'])
+  expect(off.taken).toEqual(posts.map(e => msgOf(e).id))
+  // Whose post brought it back is who may delete it.
+  expect(readThreads()[key]?.by).toBe(B.pub)
+})
+
+test('#1422 added again and then deleted while this board was off: the channel is archived with its posts', async () => {
+  const w = await setupBoards()
+  const { B, b, team } = w
+  const { id, key, say } = await theirChannel(w, B, b)
+  expect((await team.leaveChannel(key)).ok).toBe(true)
+  const notice = (await b.take('deliver', 4000)).env
+  const off = await goOff(w)
+  await say(B, b, 'late', at(0))
+  b.send(await ackOf(B, notice, at(60_000)))
+  await say(B, b, 'welcome back', at(61_000))
+  await say(B, b, 'closing it', at(62_000))
+  const del = await tell(w, B, b, id, 'delete')
+  await b.settle(100)
+  const again = off.back()
+  await acked(b, del)
+  expect(readThreads()[key]?.archived).toMatchObject({ by: B.pub })
+  expect(again.threadLines(key).map(l => l.text)).toEqual(['welcome back', 'closing it'])
+})
+
+test('#1422 a left channel comes back with its real starter, also where a late member had started it here', async () => {
+  const w = await setupBoards()
+  const { B, C, b, c, team } = w
+  // Ben started it; on this board a late copy of Cara's did, as before #1422.
+  const { key, say } = await theirChannel(w, C, c)
+  for (const at0 of [60_000, 120_000]) {
+    expect((await team.leaveChannel(key)).ok).toBe(true)
+    b.send(await ackOf(B, (await b.take('deliver', 4000)).env, at(at0)))
+    await acked(b, await say(B, b, 'written before', at(at0 - 1000)))
+    expect(readThreads()[key]).toBeUndefined()
+    await acked(b, await say(B, b, 'welcome back', at(at0 + 1000)))
+    expect(readThreads()[key]?.by).toBe(B.pub)
+  }
+})
+
+test('#1422 a member who never comes online does not hold the channel for the others', async () => {
+  const w = await setupBoards()
+  const { B, C, b, c } = w
+  const { key, say } = await theirChannel(w, B, b)
+  const off = await goOff(w)
+  // Cara's post waits at the hub; she is gone before the notice comes, which this board sends only on its connect.
+  const old = await say(C, c, 'before she went', at(0))
+  await c.settle(50)
+  c.close()
+  await h.offline(C.pub)
+  expect(await off.make().leaveChannel(key)).toEqual({ ok: true, copies: 2, skipped: [] })
+  const again = off.back()
+  b.send(await ackOf(B, (await b.take('deliver', 4000)).env, at(60_000)))
+  await acked(b, await say(B, b, 'welcome back', at(61_000)))
+  expect(again.threadLines(key).map(l => l.text)).toEqual(['welcome back'])
+  expect(readAudits().some(a => a.action === 'drop' && a.id === msgOf(old).id)).toBe(true)
+  expect(readChannelNotices().find(n => n.to === C.pub)?.state).toBe('queued')
 })
 
 test('#1422 a removed archive does not come back with a late post', async () => {
@@ -663,7 +757,7 @@ test('#1422 a starter whose board is too old for the notice is judged by when it
   expect(readThreads()[key]?.by).toBe(C.pub)
 })
 
-test('#1422 a thread shared again by who started the channel gets in at once, its other entries wait', async () => {
+test('#1422 a thread shared again by who started the channel gets in, a late entry of it does not', async () => {
   const work: WorkBody = {
     n: 1,
     type: 'note',

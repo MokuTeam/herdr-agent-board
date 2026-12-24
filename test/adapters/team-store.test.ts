@@ -353,17 +353,17 @@ test('a deleted channel is remembered (#856): through later changes of the threa
   expect(goneChannel(key(KEEP_DELETED_CHANNELS + 1))).toBe(KEEP_DELETED_CHANNELS + 1)
 
   // Ones this board left (#1422) are kept with them, under the one limit, whichever came last.
-  const left = { at: KEEP_DELETED_CHANNELS + 2, by: A, notice: 'n-1' }
+  const left = { at: KEEP_DELETED_CHANNELS + 2, by: A, told: { [A]: 'n-1', other: 'n-2' } }
   changeThreads((_, gone) => {
     gone[key(1)] = left
   })
   expect(goneChannel(key(1))).toEqual(left)
   expect(goneChannel(key(2))).toBeNull()
   expect(goneChannel(key(3))).toBe(3)
-  noteLeaveTaken('n-2', 7)
+  noteLeaveTaken('n-3', 7)
   expect(goneChannel(key(1))).toEqual(left)
   noteLeaveTaken('n-1', 7)
-  expect(goneChannel(key(1))).toEqual({ ...left, knew: 7 })
+  expect(goneChannel(key(1))).toEqual({ ...left, told: { [A]: 7, other: 'n-2' } })
   expect(goneChannel(key(3))).toBe(3)
 })
 

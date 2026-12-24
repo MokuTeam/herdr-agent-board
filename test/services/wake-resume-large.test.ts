@@ -460,6 +460,34 @@ test('waitReady: no read that works until the time is up is neither ready nor a 
   })
 })
 
+test('waitReady: a pane herdr could not look up is looked up again, one it no longer has ends the wait (#1433)', async () => {
+  isolatedHome()
+  const wait = async (fails: (look: number) => boolean, panes: FakePane[]) => {
+    const io = fakeWakeHerdr({ panes, screens: { p1: EMPTY_INPUT } })
+    let at = 0
+    let looks = 0
+    io.on(
+      argv => argv[0] === 'pane' && argv[1] === 'get',
+      () => {
+        if (fails(++looks)) throw new Error('herdr: timed out')
+      },
+    )
+    const state = await waitReady(io, 'p1', 30_000, {
+      now: () => at,
+      log: () => {},
+      sleep: ms => {
+        at += ms
+        return Promise.resolve()
+      },
+    })
+    return [state, at]
+  }
+  const idle: FakePane = { pane_id: 'p1', agent: 'claude', agent_status: 'idle' }
+  expect((await wait(n => n === 1, [idle]))[0]).toBe('ready')
+  expect(await wait(() => true, [idle])).toEqual(['unread', 30_000])
+  expect(await wait(() => false, [])).toEqual(['timeout', 0])
+})
+
 test('largeResume.step: a failed read is unread, then judged by the next one (#1433)', async () => {
   isolatedHome()
   for (const status of ['idle', 'done', 'blocked']) {
