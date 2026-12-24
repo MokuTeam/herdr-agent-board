@@ -109,8 +109,8 @@ export function resumeCommand(f: ResumeFacts): string[] | null {
 /**
  * The --seq of a report made at `at` (ms). herdr takes a report for a pane only when its seq is greater
  * than the last one's from the same source, and says nothing when it is not, so the board counts as
- * herdr's own Claude hook does there: nanoseconds in its sh (Linux, macOS), milliseconds in its
- * PowerShell (#1511).
+ * herdr's own hooks (Claude's, agy's) do there: nanoseconds in their sh (Linux, macOS), milliseconds in
+ * their PowerShell (#1511).
  */
 export const reportSeq = (at: number = Date.now(), platform: string = process.platform): number =>
   platform === 'win32' ? at : at * 1_000_000

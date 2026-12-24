@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t, useLanguage } from '../../src/core/lang.ts'
+import { reportSeq } from '../../src/core/resume.ts'
 import type { Item } from '../../src/core/types.ts'
 import { cardMenu } from '../../web/src/models/menu-model.ts'
 import { headButtons } from '../../web/src/models/sheet.ts'
@@ -453,6 +454,7 @@ test('agy-hook SessionStart reports conversation UUID to herdr when agent.sessio
     'agent get p1': { result: { agent: { agent: 'agy' } } },
     'pane report-agent-session': { text: '{}' },
   })
+  const before = Date.now()
   const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/agy-hook.ts')], {
     cwd: root,
     env: { ...box.env, HERDR_ENV: '1', HERDR_PANE_ID: 'p1', ANTIGRAVITY_CONVERSATION_ID: ID },
@@ -469,6 +471,10 @@ test('agy-hook SessionStart reports conversation UUID to herdr when agent.sessio
   expect(report).toContain('agy')
   expect(report).toContain('--agent-session-id')
   expect(report).toContain(ID)
+  // In the unit herdr's own hook counts in here (#1525).
+  const seq = Number(report?.[8])
+  expect(seq).toBeGreaterThanOrEqual(reportSeq(before))
+  expect(seq).toBeLessThanOrEqual(reportSeq())
 })
 
 test('web sheet and card menu offer Sleep and Restart for awake agy, Wake for sleeping agy, and keep pi unchanged', () => {
