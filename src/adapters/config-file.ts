@@ -59,6 +59,7 @@ import {
 import { allCards, writeCard } from './cards.ts'
 import { isRecord, replaceFile, withLock } from './json-store.ts'
 import { masterOwnedEdit } from './master-flags-store.ts'
+import { boardsFolder } from './own-files.ts'
 import { configDir } from './paths.ts'
 import { findProfileDirs } from './profiles.ts'
 
@@ -1260,6 +1261,7 @@ export function editProfiles(body: unknown, { home = homedir() }: { home?: strin
         // A folder named relative to wherever the board runs would be another one for each start.
         const dir = resolveProfileDir(typeof b.dir === 'string' ? b.dir : '', home)
         if (!isAbsolute(dir) || !isFolder(dir)) return { ok: false, error: t('err.profile.noFolder', { path: dir }) }
+        if (boardsFolder(dir, raw)) return { ok: false, error: t('err.profile.own', { path: dir }) }
         const known = profileForDir(list, dir)
         if (known) return { ok: false, error: t('err.profile.exists', { path: dir, title: known.title }) }
         const id = profileIdOf(dir, home, new Set(list.map(p => p.id)))

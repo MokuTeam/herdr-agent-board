@@ -150,12 +150,15 @@ describe('the run script: one plan, the same lines as "Do it myself"', () => {
           key: `server.step.${s.id}.title`,
           ...(block.title.params ? { params: block.title.params } : {}),
         })
-        expect(block.commands).toBe(s.commands.join('\n'))
-        expect(block.check).toBe(s.check.join('\n'))
-        expect(block.undo).toBe(s.undo.join('\n'))
         // Undo's last step is the owner's to run by hand: the run only says it skipped, its lines
         // (userdel…) are not even in it
         const byHand = s.id === 'by-hand'
+        // pasted, each part stops at the first line that fails, as in the run
+        const pasted = (lines: string[]): string => (lines.length ? `( set -e\n${lines.join('\n')}\n)` : '')
+        expect(block.commands).toBe(byHand ? s.commands.join('\n') : pasted(s.commands))
+        expect(block.check).toBe(pasted(s.check))
+        expect(block.undo).toBe(pasted(s.undo))
+        expect(syntax([block.commands, block.check, block.undo].join('\n'))).toEqual({ code: 0, err: '' })
         for (const line of [...s.commands, ...s.check, ...s.undo])
           expect([s.id, run.includes(`\n${line}\n`)]).toEqual([s.id, !byHand])
         if (byHand) expect(run).toContain(`\necho '@@step ${i + 1} start'; echo '@@step ${i + 1} skip'\n`)
@@ -175,7 +178,7 @@ describe('the run script: one plan, the same lines as "Do it myself"', () => {
 describe('the launch: the run written, started detached, its log followed', () => {
   const run = runScript(planOf(factsFor('2')), W, RUN)
   const launch = launchScript('r1', run)
-  test('POSIX, the run in base64, @@exit at the end', () => {
+  test('POSIX, the run in a here-document, @@exit at the end', () => {
     expect(launch.startsWith('exec </dev/null\n# agent-board: launch\n')).toBe(true)
     for (const b of BASHISMS) expect([b, launch.includes(b)]).toEqual([b, false])
     expect(launch).toContain('@@exit')
@@ -962,6 +965,153 @@ describe.skipIf(!SH)('a run, for real', () => {
     expect(readFileSync(theirs, 'utf8')).toBe(mine)
     expect(existsSync(site)).toBe(false)
     expect(existsSync(`${root}/setup.json`)).toBe(false)
+  })
+
+  test('Undo of a run cut short while it wrote their Caddyfile in place: put back whole from that run’s backup', () => {
+    for (const cut of ['', 'a.exam', null]) {
+      const root = `${dir}/cut-${cut === null ? 'whole' : cut.length}`
+      const { theirs, sha, mine } = setUpCase2(root, IMPORT_LINE)
+      const next = readFileSync(theirs, 'utf8')
+      const kept = `${root}/backups/r0`
+      mkdirSync(kept, { recursive: true })
+      writeFileSync(`${kept}/Caddyfile`, mine)
+      writeFileSync(`${kept}/Caddyfile.new`, next)
+      writeFileSync(`${kept}/writing`, '')
+      if (cut !== null) writeFileSync(theirs, cut)
+      const p = undoOf([
+        { kind: 'file', path: SITE_FILE, sha256: sha },
+        { kind: 'backup', of: '/etc/caddy/Caddyfile', path: '/etc/agent-board/backups/r0/Caddyfile' },
+      ])
+      const { out, code } = runIn(p, root)
+      expect([cut, markers(out).at(-1), code]).toEqual([cut, '@@result applied', 0])
+      expect([cut, readFileSync(theirs, 'utf8')]).toEqual([cut, mine])
+      expect(out).toContain('put back whole, as it was before that run')
+      expect(existsSync(`${root}/backups`)).toBe(false)
+    }
+  })
+
+  test('the owner’s own file since a run cut short in that write: left as it is, the backups kept and named', () => {
+    const root = `${dir}/cut-own`
+    const { theirs, sha, mine } = setUpCase2(root, IMPORT_LINE)
+    const kept = `${root}/backups/r0`
+    mkdirSync(kept, { recursive: true })
+    writeFileSync(`${kept}/Caddyfile`, mine)
+    writeFileSync(`${kept}/Caddyfile.new`, readFileSync(theirs, 'utf8'))
+    writeFileSync(`${kept}/writing`, '')
+    const own = 'b.example.org {\n\trespond "b"\n}\n'
+    writeFileSync(theirs, own)
+    const p = undoOf([
+      { kind: 'file', path: SITE_FILE, sha256: sha },
+      { kind: 'backup', of: '/etc/caddy/Caddyfile', path: '/etc/agent-board/backups/r0/Caddyfile' },
+    ])
+    const { out, code } = runIn(p, root)
+    expect([markers(out).at(-1), code]).toEqual(['@@result applied', 0])
+    expect(readFileSync(theirs, 'utf8')).toBe(own)
+    expect(readFileSync(`${kept}/Caddyfile`, 'utf8')).toBe(mine)
+    expect(out).toContain('A run was cut short while it wrote your Caddyfile')
+    expect(existsSync(`${root}/setup.json`)).toBe(false)
+  })
+
+  test('their Caddyfile is whole while the new one is written: never emptied first', () => {
+    const root = `${dir}/whole`
+    const theirs = `${root}/etc-caddy/Caddyfile`
+    mkdirSync(`${root}/etc-caddy`, { recursive: true })
+    const original = 'a.example.org {\n\trespond "a"\n}\n'
+    writeFileSync(theirs, original)
+    writeFileSync(`${root}/etc-caddy/.Caddyfile.agent-board`, `${original}${IMPORT_LINE}\n`)
+    // `cat` notes how much of their file is there when it is asked for the new one
+    const stubs = `${dir}/cat-notes`
+    mkdirSync(stubs, { recursive: true })
+    const cat = Bun.which('cat') ?? '/bin/cat'
+    writeFileSync(
+      `${stubs}/cat`,
+      `#!/bin/sh\ncase "$*" in *.Caddyfile.agent-board) wc -c < '${theirs}' > '${root}/seen' ;; esac\nexec '${cat.replaceAll('\\', '/')}' "$@"\n`,
+      { mode: 0o755 },
+    )
+    const commands = real('write').commands.filter(c => !c.includes('@@changed'))
+    const { code } = runIn(fake([step('guard'), step('write', { commands })]), root, {
+      PATH: `${stubs}${SEP}${env.PATH}`,
+    })
+    expect(code).toBe(0)
+    expect(readFileSync(`${root}/seen`, 'utf8').trim()).toBe(String(original.length))
+    expect(readFileSync(theirs, 'utf8')).toBe(`${original}${IMPORT_LINE}\n`)
+  })
+
+  test('Undo keeps board.caddy while another file of theirs imports it, and names that file; a copy in a hidden file does not count', () => {
+    for (const [name, stays] of [
+      ['sites.caddy', true],
+      ['.old.caddy', false],
+    ] as const) {
+      const root = `${dir}/elsewhere-${stays}`
+      const { theirs, site, sha, mine } = setUpCase2(root, IMPORT_LINE)
+      writeFileSync(`${root}/etc-caddy/${name}`, `import ${root}/etc-caddy/agent-board/board.caddy\n`)
+      const p = undoOf([
+        { kind: 'file', path: SITE_FILE, sha256: sha },
+        { kind: 'line', file: '/etc/caddy/Caddyfile', line: IMPORT_LINE },
+      ])
+      const { out, code } = runIn(p, root)
+      expect([name, markers(out).at(-1), code]).toEqual([name, '@@result applied', 0])
+      expect(readFileSync(theirs, 'utf8')).toBe(mine)
+      expect([name, existsSync(site)]).toEqual([name, stays])
+      expect(out.includes(`${name} still imports it`)).toBe(stays)
+    }
+  })
+
+  // the folder's mode is Linux's: Git Bash on Windows keeps none, macOS' stat takes other flags
+  test.skipIf(process.platform !== 'linux')(
+    'a rollback gives the socket’s folder the mode it had, with the group bit or without; the group’s other members are named',
+    () => {
+      for (const had of ['2770', '770']) {
+        const root = `${dir}/mode-${had}`
+        const folder = `${root}/socket`
+        mkdirSync(folder, { recursive: true })
+        const mode = (): string => Bun.spawnSync(['stat', '-c', '%a', folder]).stdout.toString().trim()
+        Bun.spawnSync(['chmod', had, folder])
+        expect(mode()).toBe(had)
+        const stubs = `${root}/groups`
+        mkdirSync(stubs, { recursive: true })
+        writeFileSync(`${stubs}/chgrp`, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+        writeFileSync(`${stubs}/getent`, '#!/bin/sh\necho "caddy:x:997:alice"\n', { mode: 0o755 })
+        const here = (lines: string[]): string[] => lines.map(l => l.replaceAll('/var/lib/boardtunnel', folder))
+        const group = real('folder-group')
+        const { out, code } = runIn(
+          fake([
+            step('guard'),
+            step('folder-group', {
+              commands: [...here(group.commands), `echo "did $(stat -c %a ${folder})"`],
+              undo: here(group.undo),
+            }),
+            step('reload', { commands: ['false'] }),
+          ]),
+          root,
+          { PATH: `${stubs}${SEP}${env.PATH}` },
+        )
+        expect(markers(out)).toContain('did 2750')
+        expect(out).toContain('caddy:x:997:alice')
+        expect([markers(out).at(-1), code]).toEqual(['@@result rolled-back', 1])
+        expect(mode()).toBe(had)
+      }
+    },
+  )
+
+  test('the certificate path asked by wget on a server without curl; with neither, said and not failed', () => {
+    const s = planOf(factsFor('4b')).steps.find(x => x.id === 'acme-path')
+    if (!s) throw new Error('no step acme-path')
+    const ask = (name: string, wget: string | null): { out: string; code: number } => {
+      const only = `${dir}/${name}`
+      mkdirSync(only, { recursive: true })
+      writeFileSync(`${only}/sleep`, '#!/bin/sh\n', { mode: 0o755 })
+      if (wget !== null) writeFileSync(`${only}/wget`, `#!/bin/sh\n${wget}\n`, { mode: 0o755 })
+      const r = Bun.spawnSync([SH ?? 'sh', '-ec', s.commands.join('\n')], { env: { PATH: only }, stderr: 'pipe' })
+      return { out: r.stdout.toString() + r.stderr.toString(), code: r.exitCode }
+    }
+    expect(ask('wget-yes', `case "$*" in *"Host: board.example.com"*) echo agent-board ;; esac`)).toEqual({
+      out: '',
+      code: 0,
+    })
+    expect(ask('wget-no', 'echo theirs').code).toBe(1)
+    const none = ask('no-fetch', null)
+    expect([none.code, none.out]).toEqual([0, 'There is no curl and no wget here: this check is skipped.\n'])
   })
 
   test('Undo keeps board.caddy while a Caddyfile still imports it (a line of their own): rolled back, nothing removed', () => {

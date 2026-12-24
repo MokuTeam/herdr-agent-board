@@ -217,10 +217,11 @@ export function createTunnelListener(o: TunnelListenerOptions): TunnelListener {
     }
     const probe = PROBE.exec(raw)
     if (req.method === 'GET' && probe) {
-      const room = o.access.rate('open', who.address)
-      if (!room.ok) return limited(room.retryAfterS)
+      // the board's own probe takes none of the rate, nor waits for it; a guess at a nonce does
       const nonce = probe[1] ?? ''
-      return o.probes.answers(nonce) ? probeAnswer(nonce) : json(404, { error: 'not found' })
+      if (o.probes.answers(nonce)) return probeAnswer(nonce)
+      const room = o.access.rate('open', who.address)
+      return room.ok ? json(404, { error: 'not found' }) : limited(room.retryAfterS)
     }
     if (req.method === 'POST' && raw === '/api/login/password') {
       const body = await bodyOf(req)

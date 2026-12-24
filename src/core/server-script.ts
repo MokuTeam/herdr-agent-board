@@ -466,13 +466,16 @@ export interface ManualBlock {
   undo: string
 }
 
-/** "Do it myself": one block per step, the same lines the run has. */
+/** Lines to paste, in a subshell that stops at the first that fails, as the run's own shell does. */
+const pasted = (lines: readonly string[]): string => (lines.length ? ['( set -e', ...lines, ')'].join('\n') : '')
+
+/** "Do it myself": one block per step, the same lines the run has; the commands only listed for the owner as they are. */
 export function doItMyself(p: Plan): ManualBlock[] {
   return p.steps.map(s => ({
     title: s.title,
     why: s.why,
-    commands: s.commands.join('\n'),
-    check: s.check.join('\n'),
-    undo: s.undo.join('\n'),
+    commands: byHand(s) ? s.commands.join('\n') : pasted(s.commands),
+    check: pasted(s.check),
+    undo: pasted(s.undo),
   }))
 }

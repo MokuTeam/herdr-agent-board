@@ -4937,9 +4937,9 @@ board.example.com {
 }
 ```
 
-- **Caddy in Docker (3a, 3b).** This block at the end of your Caddyfile, written in place (a file
-  bind mount keeps the file it had: an editor's save-and-rename would never reach your
-  container), validated inside your container, then `caddy reload` there (no restart):
+- **Caddy in Docker (3a, 3b).** This block at the end of your Caddyfile, written in place when the
+  file alone is mounted (such a mount keeps the file it had: an editor's save-and-rename would
+  never reach your container), validated inside your container, then `caddy reload` there (no restart):
 
 ```
 # >>> agent-board: the board through its tunnel. Added by "Set up the server"; its Undo removes it.
@@ -5173,8 +5173,8 @@ change it, and with keepalives.
 
 How it stands: off, connecting, connected, reconnecting (the attempt and the next try), or an
 error with ssh's own last lines and the fix. While connected, the board fetches its probe through
-the domain a few seconds after it connects and every 5 minutes. When that fails (a 502, a TLS
-error, something else answering), the tunnel stays connected with a warning that the domain does
+the domain a few seconds after it connects and every 5 minutes. When that fails twice, 10 seconds
+apart (a 502, a TLS error, something else answering), the tunnel stays connected with a warning that the domain does
 not reach this board, and ssh is left alone; a forward on the same socket made with the tunnel's
 key would take its place, and this is how you would know.
 

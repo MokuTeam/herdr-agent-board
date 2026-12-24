@@ -283,6 +283,8 @@ function mutations(): Scenario[] {
       unit.r1.replace(/^@@dir 2750 boardtunnel boardtunnel /m, '@@dir 2750 boardtunnel old;grp '),
     ),
     m('a network that needs quoting', folder, folder.r1.replaceAll('web_default', 'web;id')),
+    m('their config does not load', unit, unit.r1, unit.r2.replace('@@adapt-exit 0', '@@adapt-exit 1')),
+    m('their config does not load', folder, folder.r1, folder.r2.replace('@@adapt-exit 0', '@@adapt-exit 1')),
     m('domain served', unit, unit.r1, unit.r2.replace('"host":["a.example.com"]', '"host":["board.example.com"]')),
     m(
       'their sites on a v6 address',

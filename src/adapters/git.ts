@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { GIT_PLACE, type GitIdentity, identityOf } from '../core/git-access.ts'
+import { parseStatus } from '../core/git-status.ts'
 import { ARCHIVE_COMMIT_FILE } from '../core/node-texts.ts'
 import { repoAddress } from '../core/portable.ts'
 import { run } from './process.ts'
@@ -17,7 +18,8 @@ interface GitOutput {
 }
 
 export type CheckoutChanges =
-  | { available: false }
+  /** `own`: files of the board's own are among them, and the caller may not see those. */
+  | { available: false; own?: true }
   | {
       available: true
       root: string
@@ -69,8 +71,12 @@ function git(cwd: string, args: string[]): Promise<GitOutput> {
   })
 }
 
-/** A bounded, read-only view of the checkout containing the session's cwd. */
-export async function checkoutChanges(cwd: unknown): Promise<CheckoutChanges> {
+/**
+ * A bounded, read-only view of the checkout containing the session's cwd. `own` (only for a
+ * listener that keeps them back): whether a path is one of the board's own files; a checkout that is
+ * one, or that shows a change to one, is not shown.
+ */
+export async function checkoutChanges(cwd: unknown, own?: (path: string) => boolean): Promise<CheckoutChanges> {
   if (!cwd || typeof cwd !== 'string') return { available: false }
   try {
     const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).text.trim()
@@ -86,6 +92,12 @@ export async function checkoutChanges(cwd: unknown): Promise<CheckoutChanges> {
     const [branch, status, diff] = runs
     if (branch.status !== 'fulfilled' || status.status !== 'fulfilled' || diff.status !== 'fulfilled')
       return { available: false }
+    if (own) {
+      const named = parseStatus(status.value.text).flatMap(f => (f.from === null ? [f.path] : [f.from, f.path]))
+      if ([root, ...named.map(name => join(root, name))].some(own)) return { available: false, own: true }
+      // a status cut at the limit does not name every file the diff shows
+      if (status.value.truncated) diff.value.text = ''
+    }
     return {
       available: true,
       root,
