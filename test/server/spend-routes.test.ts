@@ -15,7 +15,7 @@ import { isSessionDetail } from '../../web/src/api/client.ts'
 import { isSpendReport } from '../../web/src/models/spend.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { isolatedHome, pushEnvRestore } from '../support/env.ts'
-import { sandbox } from '../support/sandbox.ts'
+import { sandbox, until } from '../support/sandbox.ts'
 
 describe('spend HTTP routes', () => {
   test('shares simultaneous reports until the last caller disconnects', async () => {
@@ -189,8 +189,14 @@ describe('spend HTTP routes', () => {
       time: { on: true, zone: 'UTC' },
     })
 
+    // The server listens before its first read of herdr: until then the board is stale and empty (#1542).
+    let board: { stale: boolean; items: Record<string, unknown>[] } = { stale: true, items: [] }
+    await until(async () => {
+      board = await (await fetch(`${url}/api/board`)).json()
+      return !board.stale && board.items.length === 4
+    })
+
     // Board payload stays unchanged (no spend field on payload or items).
-    const board = (await (await fetch(`${url}/api/board`)).json()) as { items: Record<string, unknown>[] }
     expect('spend' in board).toBe(false)
     for (const it of board.items) expect('spend' in it).toBe(false)
 
