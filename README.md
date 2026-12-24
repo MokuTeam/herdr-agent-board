@@ -925,7 +925,8 @@ detached HEAD or a checkout with no remote. Ignored files (`node_modules`, a ven
 caches, `.env`) never travel; the target rebuilds what it needs, and a secret goes the way a node
 gets secrets. A session at work is refused too ("try again when it is free"): its conversation must be
 whole before it is copied, and `--when-free` stays a profile move's. So is a move to or from a node
-whose board is being updated ("try again in a minute"); an update that would go by itself waits for a
+whose board is being updated, and any move while the master itself is about to restart on its own
+update ("try again in a minute"); an update that would go by itself waits for a
 move that runs. A free session is put to sleep first, as `board sleep` does. On a node the repository
 is an existing checkout of that address (`node.repos`, else the folders of local sessions, the
 archive and Claude profiles), or the clone under `node.workRoot` by its address, cloned when missing
@@ -948,7 +949,9 @@ one. Its reminders go with it; the threads here follow its new key. Once its sta
 way, the old card is marked moved and leaves the board, wake there forgets it (at once, or when it
 starts next, by `<state>/wake-forget.json`; until then the board there does not wake it from wake's
 file either), and its pane closes. Anything that fails
-before that leaves the session where it was (woken again when it was awake). Per-project memory is
+before that leaves the session where it was (woken again when it was awake). So does a device that
+stops answering: it has 2 minutes for a question, 30 for the work (sleep, git), and for a file 2
+minutes and its size at 16 KB/s. Per-project memory is
 not carried: it is keyed by the folder's path. The master carries the files between the two boards
 (up to 120 MB a file), so a move between two nodes works the same.
 
@@ -5275,9 +5278,11 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   being started (again in 5 minutes). A MokuPilot call whose agent runs on this board, which the
   restart would cut off, holds the update until it ends, `board update` too: it says so and goes in
   within a minute after the call, over a restart of the board too, and `board update --force` does not
-  wait. When calls one after another have held it for 3 hours, the panel and `board doctor` warn and
-  the owner gets one herdr notification. A call whose agent runs on a node does not hold it: the node
-  keeps the agent and what it says while the board restarts. When
+  wait. A session's move to or from a device holds it the same way. When calls or moves one after
+  another have held it for 3 hours, the panel and `board doctor` warn and the owner gets one herdr
+  notification. A call whose agent runs on a node does not hold it: the node keeps the agent and what
+  it says while the board restarts. A call or a move that would begin in the seconds before the
+  restart is refused with "try again in a minute". When
   `package.json` or `bun.lock` changed, `bun install` runs before the merge, while the old code still
   runs; after it the board and wake restart as on any code change, and the new board runs the install
   again when hooks, skills or launchers changed (a dated copy of each `settings.json` first, in
@@ -5580,6 +5585,11 @@ Behavior:
   `POST $MOKUPILOT_NODE_CALL_URL/call-end` with JSON `{ callId, reason?, harness? }`, and
   `POST /api/node/pilot-call/call-start` / `POST /api/node/pilot-call/call-end` on the node's
   master door.
+- A call to a session of a node whose board is being updated waits for the node, up to 20 seconds,
+  when it is opened and when its agent starts. A node that is not back by then answers 503 with "try
+  again in a minute", which MokuPilot shows. So does, at once, a call through a board that is about to
+  restart itself (the master, or the node whose MokuPilot asks). A node has 2 minutes to answer a start;
+  a run whose answer was lost has no reader, and the node closes it after 5 minutes.
 
 ### Retry-safe call exports (opt-in)
 

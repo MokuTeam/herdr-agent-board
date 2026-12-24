@@ -15,7 +15,12 @@ import type { Item } from '../../src/core/types.ts'
 import type { WatchEntry } from '../../src/core/watches.ts'
 import type { MoveIn } from '../../src/services/move-in.ts'
 import type { MoveOut } from '../../src/services/move-out.ts'
-import { type DeviceMoveOptions, type MasterScheduleOps, moveToDevice } from '../../src/services/nodes/move-device.ts'
+import {
+  type DeviceMoveOptions,
+  type DeviceMoveOutcome,
+  type MasterScheduleOps,
+  moveToDevice,
+} from '../../src/services/nodes/move-device.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const SHA = 'a'.repeat(64)
@@ -99,7 +104,7 @@ function world(door: Door, over: Partial<DeviceMoveOptions> = {}) {
       return door(path, init)
     },
   }
-  const run = () =>
+  const run = (to = 'server-1') =>
     moveToDevice(
       {
         nodes: () => NODES,
@@ -113,9 +118,9 @@ function world(door: Door, over: Partial<DeviceMoveOptions> = {}) {
         ...over,
       },
       [S],
-      'server-1',
+      to,
     )
-  return { asked, seen, run }
+  return { asked, seen, out, run }
 }
 
 /** A door that takes every step, with `over` answering some paths its own way. */
@@ -201,8 +206,9 @@ test('a device whose update is on its way takes no move and gives none: refused 
   const w = world(doorWith(), { updating: id => id === 'server-1' })
   const [to] = await w.run()
   expect(to).toMatchObject({ result: 'refused', why: 'Server 1 is being updated: try again in a minute' })
+  let updating = 'server-2'
   const from = world(doorWith(), {
-    updating: id => id === 'server-2',
+    updating: id => id === updating,
     nodes: () =>
       ({
         ...NODES,
@@ -211,6 +217,9 @@ test('a device whose update is on its way takes no move and gives none: refused 
     items: () => [{ key: `@server-2:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item],
   })
   expect((await from.run())[0]?.why).toBe('server-2 is being updated: try again in a minute')
+  // this board carries a move between two nodes too: its own update refuses it as well (#1468)
+  updating = 'local'
+  expect((await from.run())[0]?.why).toBe('laptop is being updated: try again in a minute')
   expect([...w.asked, ...w.seen, ...from.asked, ...from.seen]).toEqual([])
 })
 
@@ -230,6 +239,90 @@ test('a move that runs is in `moves` by its two devices, to its end and when it 
     expect(new Set(during)).toEqual(new Set(['local>server-1']))
     expect(moves.size).toBe(0)
   }
+})
+
+test('a node that stops answering a move does not hold it for good: each request has a limit (#1467)', async () => {
+  const limits = { askMs: 60, workMs: 90 }
+  // the path hangs until the request is given up
+  const hangs = (at: string): Door => {
+    const rest = doorWith()
+    return (path, init) =>
+      path.includes(at)
+        ? new Promise((_, no) => init.signal?.addEventListener('abort', () => no(init.signal?.reason)))
+        : rest(path, init)
+  }
+  const run = async (door: Door, over: Partial<DeviceMoveOptions> = {}, to?: string) => {
+    const moves = new Set<readonly string[]>()
+    const w = world(door, { moves, limits, startWaitMs: 1, ...over })
+    const [r] = (await Promise.race([w.run(to), Bun.sleep(3000).then(() => [])])) as DeviceMoveOutcome[]
+    return { r, w, held: moves.size }
+  }
+  for (const [at, result, says] of [
+    ['/in/check', 'refused', 'server-1 did not answer ('],
+    ['/in/blob/', 'refused', 'a file did not go to server-1: server-1 did not answer ('],
+    ['/in/commit', 'refused', 'server-1 did not answer ('],
+    ['/in/launch/', 'moved', 'its start there is unknown'],
+    ['/in/settle', 'moved', 'its schedule entries stayed behind (server-1 did not answer ('],
+  ] as const) {
+    const { r, w, held } = await run(hangs(at))
+    expect([at, r?.result, held]).toEqual([at, result, 0])
+    expect(r?.why ?? r?.notes?.join('\n')).toContain(says)
+    expect(w.asked.includes('abort')).toBe(result === 'refused')
+  }
+  // from the node to this board
+  const here: MoveIn = {
+    check: async () => ({ ok: true, cwd: '/w/atlas', missing: [SHA] }),
+    put: async (_sha, body) => {
+      await new Response(body).arrayBuffer()
+      return { ok: true }
+    },
+    commit: async () => ({ ok: true, cwd: '/w/atlas', launch: 'L1', notes: [] }),
+    settle: () => ({ ok: true, entries: 0 }),
+    launchState: () => 'done',
+  }
+  const items = () => [{ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item]
+  const source = (at: string): Door => {
+    const hung = hangs(at)
+    return (path, init) => {
+      if (path.includes(at)) return hung(path, init)
+      if (path === '/api/node/move/out') return ok({ ok: true, pack: PACK, key: S, wasAwake: true })
+      return path.includes('/file/') ? new Response('{}\n') : ok({ ok: true, notes: [] })
+    }
+  }
+  for (const [at, result, says] of [
+    ['/node/move/out', 'refused', 'server-1 did not answer ('],
+    ['/file/', 'refused', 'a file did not come from server-1: server-1 did not answer ('],
+    ['/finish', 'moved', 'the old card stays on server-1 (server-1 did not answer ('],
+  ] as const) {
+    const { r, held } = await run(source(at), { in: here, items }, 'local')
+    expect([at, r?.result, held]).toEqual([at, result, 0])
+    expect(r?.why ?? r?.notes?.join('\n')).toContain(says)
+  }
+})
+
+test("the node's work has its whole limit: Bun's own, 5 minutes without a byte, is off (#1467)", async () => {
+  const own = new Map<string, unknown>()
+  const rest = doorWith()
+  const w = world((path, init) => {
+    own.set(path, (init as BunFetchRequestInit).timeout)
+    return rest(path, init)
+  })
+  expect((await w.run())[0]?.result).toBe('moved')
+  expect(['check', 'commit'].map(step => own.get(`/api/node/move/in/${step}`))).toEqual([false, false])
+})
+
+test('a file has more time the bigger it is (#1467)', async () => {
+  // 16 bytes a millisecond on top of the 60 ms: 260 ms for this one
+  const pack = { ...PACK, files: [{ ...PACK.files[0], size: 3200 }] } as MovePack
+  const slow = doorWith(path => (path.includes('/in/blob/') ? Bun.sleep(150).then(() => ok({ ok: true })) : null))
+  const door: Door = (path, init) =>
+    Promise.race([
+      Promise.resolve(slow(path, init)),
+      new Promise<Response>((_, no) => init.signal?.addEventListener('abort', () => no(init.signal?.reason))),
+    ])
+  const w = world(door, { limits: { askMs: 60, workMs: 90 } })
+  w.out.pack = async () => ({ ok: true, pack, key: S, wasAwake: true })
+  expect((await w.run())[0]?.result).toBe('moved')
 })
 
 test('refusals use the device title when renamed (#601)', async () => {

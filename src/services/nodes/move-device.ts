@@ -14,6 +14,8 @@
 // The source holds the pack in memory until it finishes, so neither board may restart meanwhile: a
 // move with a device whose update is on its way is refused, and `moves` holds the updates of both
 // while it runs (services/nodes/update.ts, #1454).
+// The updates wait for a move, so none of its requests may hang for good: each to a node has a limit
+// (MoveLimits), and one that runs into it is a node that did not answer.
 // A node on a board without these routes answers 404 for them: it is said so, update it first.
 import { isRecord } from '../../adapters/json-store.ts'
 import { pause } from '../../adapters/pacing.ts'
@@ -35,6 +37,7 @@ import type { WatchEntry } from '../../core/watches.ts'
 import type { MoveIn, MoveInCheck, MoveInCommit } from '../move-in.ts'
 import type { MoveOut, PackResult } from '../move-out.ts'
 import { sessionsFor } from '../sleep.ts'
+import { BLOB_BYTES_PER_MS } from './bundle-sync.ts'
 import type { Link } from './link.ts'
 
 /** How it went for one target, as `board move` and the card's menu read it. */
@@ -76,11 +79,16 @@ export interface DeviceMoveOutcome {
 export interface MoveSide {
   readonly id: string
   pack(key: string, from: string, dryRun?: boolean): Promise<PackResult>
-  file(session: string, n: number): Promise<{ ok: true; body: ReadableStream<Uint8Array> } | { ok: false; why: string }>
+  /** The file `n` of the pack, of `size` bytes. */
+  file(
+    session: string,
+    n: number,
+    size: number,
+  ): Promise<{ ok: true; body: ReadableStream<Uint8Array> } | { ok: false; why: string }>
   abort(session: string): Promise<void>
   finish(session: string, to: string): Promise<{ ok: true; notes: string[] } | { ok: false; why: string }>
   check(pack: MovePack): Promise<MoveInCheck>
-  put(sha: string, body: ReadableStream<Uint8Array>): Promise<{ ok: true } | { ok: false; why: string }>
+  put(sha: string, body: ReadableStream<Uint8Array>, size: number): Promise<{ ok: true } | { ok: false; why: string }>
   commit(pack: MovePack): Promise<MoveInCommit>
   settle(pack: MovePack): Promise<{ ok: true; entries: number } | { ok: false; why: string }>
   launchState(id: string): Promise<string | null>
@@ -111,13 +119,28 @@ export interface DeviceMoveOptions {
   /** Master-held schedule entries and probe watches for this session, re-keyed on move. */
   masterSchedule?: MasterScheduleOps
   log: (text: string) => void
-  /** An update of this node is on its way: its board restarts at the end of it. */
+  /** An update of this device is on its way (`local`: this board's own): its board restarts at the end of it. */
   updating?: (id: string) => boolean
   /** The moves that run now, each by its two devices: added and taken out here. */
   moves?: Set<readonly string[]>
   /** How long the target's start is waited for before the source finishes anyway (2 minutes). */
   startWaitMs?: number
+  /** How long a node's answers are waited for (LIMITS). */
+  limits?: MoveLimits
 }
+
+/** How long a node may take to answer a move's request, in ms. */
+export interface MoveLimits {
+  /** One that asks or ends something. A file's has this and its size's share (BLOB_BYTES_PER_MS). */
+  askMs: number
+  /** One that works first: the session put to sleep and hashed, the folder made with git. */
+  workMs: number
+}
+/**
+ * The work: above what git may take there for one commit (adapters/node-repo.ts: a clone 10 minutes, a
+ * fetch, a worktree and a fast-forward 5 each), and as long as `board move` waits.
+ */
+const LIMITS: MoveLimits = { askMs: 2 * 60_000, workMs: 30 * 60_000 }
 
 /** A launch's state that could not be asked: the wait goes on. */
 const UNKNOWN = 'unknown'
@@ -150,16 +173,21 @@ export function localSide(o: Pick<DeviceMoveOptions, 'out' | 'in'>): MoveSide {
 }
 
 /** A node's halves through its door (server/routes/node.ts `/api/node/move/...`). */
-export function nodeSide(id: string, link: Pick<Link, 'fetch'>): MoveSide {
+export function nodeSide(id: string, link: Pick<Link, 'fetch'>, { askMs, workMs } = LIMITS): MoveSide {
   const older = `${id} runs a board without device moves: update it first`
-  async function call(path: string, body: unknown): Promise<Record<string, unknown>> {
+  /** A file's limit, its body included: a big one on a slow line has the time it needs. */
+  const forFile = (size: number): AbortSignal => AbortSignal.timeout(askMs + Math.ceil(size / BLOB_BYTES_PER_MS))
+  async function call(path: string, body: unknown, ms = askMs): Promise<Record<string, unknown>> {
     let res: Response
     try {
       res = await link.fetch(path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
-      })
+        signal: AbortSignal.timeout(ms),
+        // Bun's own limit, 5 minutes without a byte, would end the node's work before `ms` does.
+        timeout: false,
+      } as RequestInit)
     } catch (err) {
       return { ok: false, why: `${id} did not answer (${messageOf(err)})`, error: 'offline' }
     }
@@ -179,15 +207,18 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>): MoveSide {
   return {
     id,
     async pack(key, from, dryRun) {
-      const r = await call('/api/node/move/out', { key, from, ...(dryRun && { dryRun: true }) })
+      const r = await call('/api/node/move/out', { key, from, ...(dryRun && { dryRun: true }) }, workMs)
       return r.ok === true && isRecord(r.pack) && typeof r.key === 'string'
         ? { ok: true, pack: r.pack as unknown as MovePack, key: r.key, wasAwake: r.wasAwake === true }
         : { ok: false, why: why(r), ...(typeof r.kind === 'string' && { kind: r.kind as never }) }
     },
-    async file(session, n) {
+    async file(session, n, size) {
       let res: Response
       try {
-        res = await link.fetch(`/api/node/move/out/${enc(session)}/file/${n}`, { method: 'GET' })
+        res = await link.fetch(`/api/node/move/out/${enc(session)}/file/${n}`, {
+          method: 'GET',
+          signal: forFile(size),
+        })
       } catch (err) {
         return { ok: false, why: `${id} did not answer (${messageOf(err)})` }
       }
@@ -207,18 +238,19 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>): MoveSide {
         : { ok: false, why: why(r) }
     },
     async check(pack) {
-      const r = await call('/api/node/move/in/check', { pack })
+      const r = await call('/api/node/move/in/check', { pack }, workMs)
       return r.ok === true && typeof r.cwd === 'string' && Array.isArray(r.missing)
         ? { ok: true, cwd: r.cwd, missing: r.missing.map(String) }
         : { ok: false, error: 'repo', why: why(r) }
     },
-    async put(sha, body) {
+    async put(sha, body, size) {
       let res: Response
       try {
         res = await link.fetch(`/api/node/move/in/blob/${sha}`, {
           method: 'PUT',
           headers: { 'content-type': 'application/octet-stream' },
           body,
+          signal: forFile(size),
           // A stream as the body: Bun sends it as it comes.
           duplex: 'half',
         } as RequestInit)
@@ -231,7 +263,7 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>): MoveSide {
         : { ok: false, why: isRecord(r) ? why(r) : `${id} answered ${res.status}` }
     },
     async commit(pack) {
-      const r = await call('/api/node/move/in/commit', { pack })
+      const r = await call('/api/node/move/in/commit', { pack }, workMs)
       return r.ok === true && typeof r.launch === 'string'
         ? {
             ok: true,
@@ -248,7 +280,10 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>): MoveSide {
     async launchState(launch) {
       // Only the node's own answer says its launch is gone (null); no answer is not knowing.
       try {
-        const res = await link.fetch(`/api/node/move/in/launch/${enc(launch)}`, { method: 'GET' })
+        const res = await link.fetch(`/api/node/move/in/launch/${enc(launch)}`, {
+          method: 'GET',
+          signal: AbortSignal.timeout(askMs),
+        })
         const r: unknown = res.ok ? await res.json().catch(() => undefined) : await res.body?.cancel()
         if (isRecord(r) && (typeof r.state === 'string' || r.state === null)) return r.state as string | null
       } catch {}
@@ -284,7 +319,7 @@ export async function moveToDevice(
     if (dev.revoked) return `${labelOf(id)} is revoked`
     const link = o.link(id)
     if (link?.state().state !== 'online') return `${labelOf(id)} is not reachable now`
-    return nodeSide(id, link)
+    return nodeSide(id, link, o.limits)
   }
   const target = sideOf(device)
   if (typeof target === 'string') return refuseAll(target)
@@ -325,7 +360,8 @@ export async function moveToDevice(
       out.push({ target: t, result: 'refused', why: source, ...who })
       continue
     }
-    const updating = [from, device].find(id => o.updating?.(id))
+    // This board carries the move, between two nodes too.
+    const updating = [LOCAL, from, device].find(id => o.updating?.(id))
     if (updating) {
       const why = `${labelOf(updating)} is being updated: try again in a minute`
       out.push({ target: t, result: 'refused', why, ...who })
@@ -434,10 +470,11 @@ async function carry(
   if (!checked.ok) return callOff(checked.why)
   for (const sha of checked.missing) {
     const n = pack.files.findIndex(f => f.sha256 === sha)
-    if (n < 0) continue
-    const got = await source.file(session, n)
+    const size = pack.files[n]?.size
+    if (size === undefined) continue
+    const got = await source.file(session, n, size)
     if (!got.ok) return callOff(`a file did not come from ${source.id}: ${got.why}`)
-    const put = await target.put(sha, got.body)
+    const put = await target.put(sha, got.body, size)
     if (!put.ok) return callOff(`a file did not go to ${target.id}: ${put.why}`)
   }
   started()

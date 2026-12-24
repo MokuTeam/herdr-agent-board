@@ -1462,17 +1462,32 @@ describe('bridge grant persistence across restart (#1025)', () => {
   })
 })
 
-describe('a call that a restart of a device would break (#1454)', () => {
-  /** The master's side with a session here and one on server-2; `calls`: what server-2's status says it runs. */
+describe('a call that a restart of a device would break (#1454, #1468)', () => {
+  /**
+   * The master's side with a session here and one on server-2. `calls`: what server-2's status says it
+   * runs; `updating`: the devices whose update is on its way; `starting`: what a start waits for.
+   */
   function world() {
     const dir = scratchDir()
-    const w = { running: [] as string[], calls: undefined as number | undefined }
+    const w = {
+      running: [] as string[],
+      calls: undefined as number | undefined,
+      updating: [] as string[],
+      starting: Promise.resolve(),
+      asked: [] as string[],
+    }
     const answer = (body: unknown) => async () => ({ status: 200, body })
     const link = {
       state: () => ({ state: 'online', since: 0, heardAt: 0 }),
       view: () => ({ status: { calls: w.calls } }),
-      fetch: async (path: string) =>
-        Response.json(path.endsWith('/start') ? { ok: true, id: RUN_ID } : { ok: true, cwd: '/w/atlas', profile: '' }),
+      fetch: async (path: string, init: RequestInit = {}) => {
+        w.asked.push(path)
+        if (!path.endsWith('/start')) return Response.json({ ok: true, cwd: '/w/atlas', profile: '' })
+        const cut = Promise.withResolvers<never>()
+        init.signal?.addEventListener('abort', () => cut.reject(init.signal?.reason))
+        await Promise.race([w.starting, cut.promise])
+        return Response.json({ ok: true, id: RUN_ID })
+      },
     } as unknown as Link
     const make = () =>
       createNodePilotCalls({
@@ -1494,6 +1509,7 @@ describe('a call that a restart of a device would break (#1454)', () => {
         localPilotCall: {
           check: answer({ ok: true, cwd: '/w/atlas', profile: '' }),
           start: async () => {
+            await w.starting
             w.running.push(RUN_ID)
             return { status: 200, body: { ok: true, id: RUN_ID } }
           },
@@ -1505,6 +1521,9 @@ describe('a call that a restart of a device would break (#1454)', () => {
           makeItem({ key: `@server-2:${SID_SERVER2}`, device: 'server-2', session: SID_SERVER2, cwd: '/w/atlas' }),
         ],
         masterId: () => 'laptop',
+        updating: id => w.updating.includes(id),
+        updateWaitMs: 400,
+        startTimeoutMs: 200,
       })
     /** server-1's MokuPilot opens a call with `session`. */
     const open = async (calls: ReturnType<typeof make>, session: string) => {
@@ -1564,6 +1583,126 @@ describe('a call that a restart of a device would break (#1454)', () => {
     expect(touched(calls)).toEqual(['server-1', 'server-2'])
     later(HOUR)
     expect(touched(calls)).toEqual([])
+  })
+
+  const refused = (device: string) => ({
+    ok: false,
+    error: `${device} is being updated, and a call would be cut off: try again in a minute`,
+  })
+
+  test('a start on its way counts from its first moment, here and on a node, and no more when it failed', async () => {
+    const { w, make, open, touched } = world()
+    const calls = make()
+    onTestFinished(() => calls.close())
+    for (const [session, devices] of [
+      [SID_MASTER, ['server-1']],
+      [SID_SERVER2, ['server-1', 'server-2']],
+    ] as const) {
+      const grant = await open(calls, session)
+      const gate = Promise.withResolvers<void>()
+      w.starting = gate.promise
+      const start = calls.startRun(grant, { fork: true })
+      await Bun.sleep(5)
+      expect([calls.starting(), touched(calls)]).toEqual([true, [...devices]])
+      gate.reject(new Error('gone'))
+      await start.catch(() => {})
+      expect([calls.starting(), touched(calls)]).toEqual([false, []])
+    }
+  })
+
+  test('a call to a node that is being updated waits for it, opened and started; not back in time, the person is told', async () => {
+    const { w, make, open } = world()
+    const calls = make()
+    onTestFinished(() => calls.close())
+    w.updating = ['server-2']
+    const opening = open(calls, SID_SERVER2)
+    await Bun.sleep(50)
+    expect(w.asked).toEqual([])
+    w.updating = []
+    const grant = await opening
+    w.asked = []
+    w.updating = ['server-2']
+    const starting = calls.startRun(grant, { fork: true })
+    await Bun.sleep(50)
+    expect([w.asked, calls.starting()]).toEqual([[], false])
+    w.updating = []
+    expect((await starting).status).toBe(200)
+    // still away when the wait is over: a status MokuPilot shows, not one it goes around (403, 404, 405)
+    w.asked = []
+    w.updating = ['server-2']
+    const late = await calls.startRun(grant, { fork: true })
+    expect([late.status, await late.json()]).toEqual([503, refused('server-2')])
+    expect(await calls.openForNode('server-1', { session: SID_SERVER2 })).toEqual({
+      status: 503,
+      body: refused('server-2'),
+    })
+    const card = makeItem({
+      key: `@server-2:${SID_SERVER2}`,
+      device: 'server-2',
+      session: SID_SERVER2,
+      cwd: '/w/atlas',
+    })
+    expect(await calls.startForItem(card)).toMatchObject(refused('server-2'))
+    expect(w.asked).toEqual([])
+  })
+
+  test('a start the node never answers holds the updates until its limit, or until the call ends', async () => {
+    const { w, make, open, touched } = world()
+    const calls = make()
+    onTestFinished(() => calls.close())
+    w.starting = new Promise(() => {})
+    const holds = () => [calls.starting(), touched(calls)]
+    const lost = calls.startRun(await open(calls, SID_SERVER2), { fork: true })
+    await Bun.sleep(20)
+    expect(holds()).toEqual([true, ['server-1', 'server-2']])
+    const answer = await Promise.race([lost, Bun.sleep(2000).then(() => null)])
+    expect([answer?.status, ...holds()]).toEqual([503, false, []])
+    const grant = await open(calls, SID_SERVER2)
+    const ended = calls.startRun(grant, { fork: true })
+    await Bun.sleep(20)
+    await calls.end(grant)
+    expect(holds()).toEqual([false, []])
+    await ended
+  })
+
+  test('a call that ends while its start waits for the node does not start there', async () => {
+    const { w, make, open } = world()
+    const calls = make()
+    onTestFinished(() => calls.close())
+    for (const gone of ['ended', 'revoked']) {
+      const grant = await open(calls, SID_SERVER2)
+      w.asked = []
+      w.updating = ['server-2']
+      const start = calls.startRun(grant, { fork: true })
+      await Bun.sleep(20)
+      if (gone === 'ended') await calls.end(grant)
+      else calls.revokeForNode('server-1')
+      w.updating = []
+      expect([gone, (await start).status, w.asked]).toEqual([gone, 401, []])
+    }
+  })
+
+  test('a call through a board that restarts itself, this one or the caller, is told at once; one of this board alone goes on', async () => {
+    const { w, make, open } = world()
+    const calls = make()
+    onTestFinished(() => calls.close())
+    const grant = await open(calls, SID_MASTER)
+    const before = Date.now()
+    for (const [id, name] of [
+      ['local', 'laptop'],
+      ['server-1', 'server-1'],
+    ] as const) {
+      w.updating = [id]
+      for (const session of [SID_MASTER, SID_SERVER2])
+        expect(await calls.openForNode('server-1', { session })).toEqual({ status: 503, body: refused(name) })
+      expect(await (await calls.startRun(grant, { fork: true })).json()).toEqual(refused(name))
+    }
+    expect(Date.now() - before).toBeLessThan(400)
+    expect(w.running).toEqual([])
+    // MokuPilot on this computer with a session of this computer: it runs the agent itself
+    w.updating = ['local']
+    expect(await (await calls.openLocal({ session: SID_MASTER })).json()).toMatchObject({ ok: true, locality: 'local' })
+    expect((await calls.openLocal({ session: SID_SERVER2 })).status).toBe(503)
   })
 })
 
