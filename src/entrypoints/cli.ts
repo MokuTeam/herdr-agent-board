@@ -4149,6 +4149,7 @@ async function nodeCmd(): Promise<void> {
   if (op === 'forget') {
     if (!id || words.length > 2) throw new Error(usage)
     if (!store.forget(id)) throw new Error(`no master ${id}: \`board node\` lists them`)
+    if (!store.list().length) await dropMasterThreads()
     return console.log(`ok · forgot master ${id}: its token no longer opens the door`)
   }
   if (op === 'leave') {
@@ -4162,6 +4163,7 @@ async function nodeCmd(): Promise<void> {
         masters.length ? 'several masters: name the one to leave (`board node` lists them)' : 'no master to leave',
       )
     if (!store.forget(which)) throw new Error(`no master ${which}: \`board node\` lists them`)
+    if (!store.list().length) await dropMasterThreads()
     console.log(`ok · left master ${which}: its token no longer opens the door and its streams end`)
     // What that master's bundles gave (#609): the secrets of #604, the GitHub login, the identity.
     const out = await takeOutMaster(which)
@@ -4194,6 +4196,26 @@ async function nodeCmd(): Promise<void> {
     console.log(
       `master ${m.id} "${m.name}" · paired ${stamp(m.pairedAt)} · ${m.seenAt ? `seen ${stamp(m.seenAt)}` : 'not seen yet'}`,
     )
+}
+
+/**
+ * This node's last master is gone (#711): its flags, and the threads skill they brought unless this
+ * board's own config.json has threads on. The running board finds no master at its next refresh and
+ * lets go of the flags it holds (server/app.ts flagsFollowMasters).
+ */
+async function dropMasterThreads(): Promise<void> {
+  const [{ dropMasterFlags }, { nodeThreadsSkill }, { agyConfigDir }, { threadsConfig }] = await Promise.all([
+    import('../adapters/master-flags-store.ts'),
+    import('../services/profiles.ts'),
+    import('../adapters/agy-hooks.ts'),
+    import('../core/work-threads.ts'),
+  ])
+  try {
+    dropMasterFlags()
+    if (!threadsConfig(cfg.threads)) nodeThreadsSkill(false, deps.profiles().list, agyConfigDir())
+  } catch (err) {
+    console.log(`could not take out the threads skill: ${messageOf(err)}`)
+  }
 }
 
 /**

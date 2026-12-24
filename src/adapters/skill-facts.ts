@@ -4,6 +4,7 @@
 import { type AgentSkills, boardFiles, SKILL, skillAction, TEAM_SKILL, THREADS_SKILL } from '../core/setup.ts'
 import { skillIn } from './agents-skill.ts'
 import { agyHasBoardHooks } from './agy-hooks.ts'
+import { madeForMaster } from './codex-dedicated.ts'
 import { hasBoardHooks } from './hook-settings.ts'
 import { codexHasBoardHooks, harnessDirs } from './mcp-register.ts'
 import { ROOT } from './paths.ts'
@@ -62,7 +63,7 @@ export function agentSkills(o: {
           { name: SKILL, from: files.codexSkill, due: own },
           { name: THREADS_SKILL, from: files.threadsSkill, due: own },
         ]),
-        install: `bun src/entrypoints/install.ts --codex${own ? ` --codex-home "${dir}"` : ''}`,
+        install: `bun src/entrypoints/install.ts --codex${own ? ` --codex-home "${dir}"${madeForMaster(dir) ? ' --codex-master' : ''}` : ''}`,
       }
     }),
   ]

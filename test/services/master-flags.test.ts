@@ -175,8 +175,12 @@ describe("the node's copy", () => {
     expect(cfg.watches).toBeUndefined()
     expect(threadsOnHere(cfg)).toBe(false)
     expect(threadsOnHere({ node: NODE, threads: true })).toBe(true)
+    // Threads turned off by the master before it left: the skill it brought is still here, and goes.
+    again.take(FLAGS)
+    again.take({ master: 'laptop', on: ['watches'] })
+    expect(told).toEqual([true, false, true])
     again.forget()
-    expect(told).toEqual([true, false])
+    expect(told).toEqual([true, false, true, false])
   })
 
   test('a skill that cannot be written is logged; the flags are kept all the same', () => {

@@ -28,7 +28,7 @@ export interface NodeMasterFlags {
   take(raw: unknown): Answer
   /** The live config with the master's card-level features (after each reload of config.json). */
   apply(): void
-  /** The last master left this node (#711): its flags go, and what they turned on with them. */
+  /** The last master is gone from this node (#711): its flags go, and what they turned on with them. */
   forget(): void
 }
 
@@ -104,7 +104,8 @@ export function createNodeMasterFlags(deps: NodeMasterFlagsDeps): NodeMasterFlag
       current = null
       dropMasterFlags()
       apply()
-      if (was?.on.includes('threads')) threads(false)
+      // Whatever the last flags said: a master that turned threads off since left the skill here.
+      threads(false)
       if (was) deps.changed()
     },
   }

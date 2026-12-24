@@ -1,7 +1,16 @@
 // The agents' skill in a profile folder: what is there, and the board's copy put there. Only in
 // temp folders.
 import { expect, onTestFinished, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { installSkill, removeSkill, skillIn } from '../../src/adapters/agents-skill.ts'
@@ -78,4 +87,19 @@ test('removeSkill (#711): the board’s copy goes, older or not; someone else’
   writeFileSync(file, THEIRS)
   removeSkill(dir, 'herdr-agents')
   expect(readFileSync(file, 'utf8')).toBe(THEIRS)
+})
+
+test('removeSkill (#711): nothing goes through a linked skill folder, nor a linked skills folder', () => {
+  const kept = tempDir()
+  const { file } = installSkill(kept, SOURCE)
+  const linkedSkill = tempDir()
+  mkdirSync(join(linkedSkill, 'skills'))
+  symlinkSync(dirname(file), join(linkedSkill, 'skills', 'herdr-agents'), 'junction')
+  const linkedSkills = tempDir()
+  symlinkSync(join(kept, 'skills'), join(linkedSkills, 'skills'), 'junction')
+  for (const dir of [linkedSkill, linkedSkills]) {
+    removeSkill(dir, 'herdr-agents')
+    expect(readFileSync(join(dir, 'skills', 'herdr-agents', 'SKILL.md'), 'utf8')).toBe(SOURCE)
+  }
+  expect(readFileSync(file, 'utf8')).toBe(SOURCE)
 })

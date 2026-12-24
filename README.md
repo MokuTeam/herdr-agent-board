@@ -3141,8 +3141,8 @@ copied while threads are off.
 
 On a node the master's threads are its sessions' too (#711): the node takes the skill when its
 master says threads are on, into its shown Claude profiles and into agy's config folder where the
-board's hooks are, and drops the board's copy when that master leaves it, unless the node's own
-config.json has threads on. A master older than its flags for nodes (#775) says nothing, and the
+board's hooks are, and drops the board's copy when its last master is gone (revoked there, or
+`board node leave` here), unless the node's own config.json has threads on. A master older than its flags for nodes (#775) says nothing, and the
 node goes by its config.json.
 
 `board thread --help` lists the commands: `new`, `post`, `done`, `ask` (the thread waits on you and

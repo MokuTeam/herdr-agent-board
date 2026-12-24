@@ -103,4 +103,9 @@ test('Codex: a home of its own is asked for its two skills, the plain one for no
     'current: agent-board-threads; missing: herdr-agents',
     `bun src/entrypoints/install.ts --codex --codex-home "${own}"`,
   ])
+  // Made for a master: the command keeps its rules, or the next update takes the home for a plain one.
+  put(join(own, 'rules', 'agent-board.rules'), '# written by install.ts --codex-master\n')
+  expect(h.checks(true, own)[1]?.code).toBe(
+    `bun src/entrypoints/install.ts --codex --codex-home "${own}" --codex-master`,
+  )
 })

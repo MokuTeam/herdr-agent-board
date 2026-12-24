@@ -1367,6 +1367,8 @@ export async function startServer({
   }
   // A node's copy of its master's feature flags (#775, services/node/master-flags.ts); null without `node`.
   let nodeFlags: NodeMasterFlags | null = null
+  /** On a node: the flags go once its last master is forgotten, from a shell too (#711). */
+  let flagsFollowMasters: () => void = () => {}
   // A node's copy of its master's payload parts (#780, services/node/master-slices.ts); null without `node`.
   let nodeSlices: NodeMasterSlices | null = null
   /** The questions this node's cards carry for its master, as masterDecisions last saw them (#784). */
@@ -1551,6 +1553,7 @@ export async function startServer({
   let onItemsRefreshed: (() => void) | null = null
   const refresh = (): void => {
     piTasks.tick()
+    flagsFollowMasters()
     void board.refresh().then(() => {
       ownerTick()
       onItemsRefreshed?.()
@@ -2663,6 +2666,11 @@ export async function startServer({
     })
     const nodeStore = createNodeStore({ log })
     doorStore = nodeStore
+    flagsFollowMasters = () => {
+      try {
+        if (upFlags.current() && !nodeStore.list().length) upFlags.forget()
+      } catch {} // masters.json does not read now: no master is forgotten for it.
+    }
     const nodeJoin = createNodeJoinStore()
     const nodeHandover = createNodeHandover({
       cfg,
@@ -2749,6 +2757,7 @@ export async function startServer({
         masterFlags: {
           take(raw) {
             const answer = upFlags.take(raw)
+            flagsFollowMasters() // Forgotten from a shell while this post was on its way.
             upSlices.poke()
             browserView?.syncPolling()
             return answer
@@ -3573,6 +3582,7 @@ export async function startServer({
   }
 
   async function runRefresh(): Promise<void> {
+    flagsFollowMasters()
     // A node's master-owned card features (#775) back in the live config after a reload of config.json.
     nodeFlags?.apply()
     listener.configChanged()
