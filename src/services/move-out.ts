@@ -9,9 +9,9 @@
 // The same code on a node (through its door, server/routes/node.ts) and on the master (in process).
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { isProjectMaster, writeCard } from '../adapters/cards.ts'
-import { cwdOf } from '../adapters/claude-home.ts'
+import { transcriptCwd } from '../adapters/claude-home.ts'
 import { checkoutFacts, checkoutIdentity, gitInfo } from '../adapters/git.ts'
 import { asPane, HerdrError, herdr, paneProcesses } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -24,7 +24,7 @@ import { isSidebarPane } from '../core/board-pane.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { claudeStateFile } from '../core/move.ts'
 import { entriesToCarry, type MovePack, type MoveWhy, moveWhyText, packFolder } from '../core/move-device.ts'
-import { projectFolderName, SESSION_ID } from '../core/resume.ts'
+import { SESSION_ID } from '../core/resume.ts'
 import type { Item } from '../core/types.ts'
 import { wake } from './actions.ts'
 import type { Deps } from './deps.ts'
@@ -171,12 +171,8 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       const transcript = known || findTranscript(dir, session, item.cwd)
       if (!transcript) return no({ kind: 'no-transcript' })
       // Claude resumes a session from the folder whose project folder holds its conversation. A
-      // session moved here before has the source device's folder in its first lines (#621): the
-      // folder it runs in (its card's) is taken first when the transcript lies under it.
-      const recorded = await cwdOf(transcript)
-      const under = basename(dirname(transcript))
-      const cwd =
-        [item.cwd, recorded].find(c => !!c && projectFolderName(c) === under && existsSync(c)) || recorded || item.cwd
+      // session moved here before has the source device's folder in its first lines (#621).
+      const cwd = await transcriptCwd(transcript, item.cwd)
       if (!cwd) return no({ kind: 'no-checkout' })
       // A dry run says now what the move would say: one at work is not taken.
       if (dryRun && !item.sleeping && item.status === 'working')

@@ -5,7 +5,7 @@
 //
 // A commit follows 9.3 in order: settings.json and config.json parse, or nothing is written (409
 // settings-parse); every path stays in the profile folder, or nothing is written (409 path); every
-// blob is here (409 missing-blob); every file about to be replaced or removed is copied into
+// blob is here, whole (409 missing-blob); every file about to be replaced or removed is copied into
 // `bundle-backups/<profile>/<seq>/` (the last 10 kept); only what the last applied manifest owns is
 // replaced or removed, so a file of the node's own that differs is kept and said; settings.json's
 // keys and the profile's `mcpServers` likewise; files are written by a temporary name; then the
@@ -163,7 +163,7 @@ export function createNodeBundle(deps: NodeBundleDeps): NodeBundle {
     return read.ok ? recordOf(read.value) : null
   }
 
-  /** The blobs every recorded manifest names: the rest may go. */
+  /** The blobs every recorded manifest names: the rest may go, once no sync can still be about them. */
   function referenced(): Set<string> {
     const keep = new Set<string>()
     for (const p of deps.profiles()) {
@@ -352,7 +352,12 @@ export function createNodeBundle(deps: NodeBundleDeps): NodeBundle {
       const profile = profileOf(id)
       if (!profile) return { status: 404, body: { error: 'profile' } }
       const r = record(profile.id)
-      return { status: 200, body: { seq: r?.seq ?? 0, hash: r?.hash ?? '', files: r?.sent ?? {} } }
+      const files = r?.sent ?? {}
+      // What else is here whole (#585), a sync cut short before its commit above all: the master does not
+      // send it again. A master of an older board reads `files` alone.
+      const said = new Set(Object.values(files))
+      const more = blobs.names().filter(sha => !said.has(sha) && blobs.has(sha))
+      return { status: 200, body: { seq: r?.seq ?? 0, hash: r?.hash ?? '', files, blobs: more } }
     },
     putBlob(id, sha, bytes) {
       if (!profileOf(id)) return { status: 404, body: { error: 'profile' } }

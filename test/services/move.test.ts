@@ -613,6 +613,23 @@ test('a move the files refuse is refused before a running session is put to slee
   for (const key of [SID, BARE]) expect(card(box, key)).toMatchObject({ profileDir: w.claude })
 })
 
+test('the trust that goes along is of the project folder, for a session in a subfolder and moved here from another computer (#1448)', async () => {
+  const box = await sandbox()
+  const w = await world(box, [asleep('p1', SID, 'Billing')])
+  const source = conversation(w, w.claude, SID)
+  writeFileSync(source, `${JSON.stringify({ cwd: box.dir, sessionId: SID })}\n`)
+  const web = join(w.cwd, 'web')
+  mkdirSync(web)
+  herdrWith(box, [asleep('p1', SID, 'Billing')], web)
+  const trusted = { projects: { [w.cwd.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }
+  writeFileSync(join(w.home, '.claude.json'), JSON.stringify(trusted))
+  writeFileSync(join(w.work, '.claude.json'), '{}')
+
+  const r = await board(box, ['move', 'Billing', '--profile', 'work'])
+  expect(r).toEqual({ code: 0, out: 'ok · 1 moved to work\nBilling (p1): moved to work · folder trust copied' })
+  expect(json(join(w.work, '.claude.json')).projects).toEqual({ [w.cwd]: { hasTrustDialogAccepted: true } })
+})
+
 test('board move --profile default carries exact folder trust even when ~/.claude.json trusts a parent folder, and supports --json (#994)', async () => {
   const box = await sandbox()
   const w = await world(box, [asleep('p1', SID, 'Billing')])

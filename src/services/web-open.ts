@@ -9,6 +9,9 @@ import { isRecord } from '../adapters/json-store.ts'
 import { ROOT } from '../adapters/paths.ts'
 import { REMINDER_ACTS, REMINDER_ID } from '../core/calendar-reminders.ts'
 import { t } from '../core/lang.ts'
+import { NODE_VIEWER_PATH } from '../core/master-relay.ts'
+import { VIEWER_TICKET } from '../core/node-key.ts'
+import { nodeConfig } from '../core/nodes.ts'
 import { isThreadKey } from '../core/team-unread.ts'
 import type { Config } from '../core/types.ts'
 import { type BoardWindow, edgeWindow } from '../integrations/edge-window.ts'
@@ -23,6 +26,33 @@ async function up(url: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/** Set in a shell reached from another computer (ssh, an editor's remote terminal): a page opened there may show there. */
+const FROM_AWAY = ['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY', 'VSCODE_IPC_HOOK_CLI']
+
+/**
+ * The address a new window opens on. On a node, with a ticket from its master (#755) that the page
+ * takes along when it goes there: the browser this board starts here is on this computer, which the
+ * master cannot tell by its address behind NAT. A window already open gets none, nor does a page
+ * opened by hand. No ticket (another board, a master not updated or not reachable): the address alone.
+ */
+async function pageAt(url: string, cfg: WebConfig, hash = ''): Promise<string> {
+  const node = nodeConfig(cfg.node)
+  if (!node || node.pilotBridge === false || FROM_AWAY.some(name => process.env[name])) return url + hash
+  try {
+    const res = await fetch(url.replace(/\/$/, NODE_VIEWER_PATH), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      body: '{}',
+      signal: AbortSignal.timeout(2000),
+    })
+    const answer: unknown = await res.json()
+    const ticket = isRecord(answer) && answer.ok === true ? answer.ticket : null
+    // In the query: `cmd /c start` would cut the address at a second hash field's "&".
+    if (typeof ticket === 'string' && VIEWER_TICKET.test(ticket)) return `${url}?viewer=${ticket}${hash}`
+  } catch {}
+  return url + hash
 }
 
 type Revealed = { ok: true; key: string } | { ok: false; error: string }
@@ -82,7 +112,7 @@ export async function reminderClick(
   if (act !== 'open') return { ok: true, url }
   const win = options.window ?? edgeWindow(typeof cfg.browser === 'string' ? cfg.browser : undefined)
   // a page in a minimized or covered window has no stream: it is told as it connects again
-  if (!(await win.raise())) win.launch(url)
+  if (!(await win.raise())) win.launch(await pageAt(url, cfg))
   return { ok: true, url }
 }
 
@@ -114,12 +144,12 @@ export async function teamClick(
     return { ok: false, error: isRecord(answer) && typeof answer.error === 'string' ? answer.error : '' }
   const win = options.window ?? edgeWindow(typeof cfg.browser === 'string' ? cfg.browser : undefined)
   // a page in a minimized or covered window has no stream: it is told as it connects again
-  if (!(await win.raise())) win.launch(url)
+  if (!(await win.raise())) win.launch(await pageAt(url, cfg))
   return { ok: true, url }
 }
 
-/** What of the config it reads (config.json's `port` and `browser`). */
-export type WebConfig = Pick<Config, 'port' | 'browser'>
+/** What of the config it reads (config.json's `port`, `browser` and `node`). */
+export type WebConfig = Pick<Config, 'port' | 'browser' | 'node'>
 
 export interface WebOpenOptions {
   /** The session in that herdr pane, its sheet open (a notification clicked). */
@@ -144,7 +174,7 @@ export async function openWeb(cfg: WebConfig = loadConfig(), options: WebOpenOpt
     // The board's window comes up and shows the session: a page in a minimized or covered
     // window has no stream, so it may be told only as it connects again (server/routes/reveal.ts).
     if (await win.raise()) return { ok: true, url, key: r.key }
-    win.launch(`${url}#session=${encodeURIComponent(r.key)}`)
+    win.launch(await pageAt(url, cfg, `#session=${encodeURIComponent(r.key)}`))
     return { ok: true, url }
   }
   if (!(await started(url))) return { ok: false, error: t('err.notRunning') }
@@ -155,10 +185,11 @@ export async function openWeb(cfg: WebConfig = loadConfig(), options: WebOpenOpt
     // Pages open now are told through their stream, one that connects within a few seconds as it
     // does (server/routes/threads.ts); a new window opens on the thread's own address.
     if (await win.raise()) return { ok: true, url, key }
-    win.launch(`${url}#thread=${encodeURIComponent(key)}`)
+    win.launch(await pageAt(url, cfg, `#thread=${encodeURIComponent(key)}`))
     return { ok: true, url, key }
   }
-  await win.open(url)
+  if (!nodeConfig(cfg.node)) await win.open(url)
+  else if (!(await win.raise())) win.launch(await pageAt(url, cfg))
   return { ok: true, url }
 }
 

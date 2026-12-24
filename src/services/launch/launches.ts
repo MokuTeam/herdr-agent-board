@@ -204,6 +204,7 @@ const view = (l: Launch): LaunchView => ({
   state: l.state,
   step: l.step,
   ...(l.state === 'trust' && l.trustTarget && { trustTarget: l.trustTarget }),
+  ...(l.state === 'waiting' && l.dialog && { dialog: l.dialog }),
   error: l.error,
   kind: l.kind,
   pane: l.pane,

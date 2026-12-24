@@ -46,6 +46,30 @@ const launch = (fields: Partial<LaunchView> = {}): LaunchView => ({
 const look = { t: en, launcher: '', pressed: () => false }
 const markup = (l: LaunchView, t = en) => renderToStaticMarkup(<LaunchNote launch={l} look={{ ...look, t }} />)
 
+test('the trust card and a waiting fork name their own agent and dialog; without them the card reads as before (#831, #1407)', () => {
+  const trust = { state: 'trust', step: 'trust' } as const
+  const inRepo = { trustTarget: { folder: '/work/atlas', scope: 'repository' } } as const
+  for (const [agent, name] of [
+    [{ agent: 'codex' }, 'Codex'],
+    [{}, 'Claude'],
+  ] as const)
+    for (const [t, folder, repository, hint] of [
+      [en, 'asks to trust this folder', 'asks to trust this repository', 'can then read'],
+      [ru, 'спрашивает, доверять ли этой папке', 'спрашивает, доверять ли этому репозиторию', 'сможет читать'],
+    ] as const) {
+      expect(markup(launch({ ...trust, ...agent }), t)).toContain(`${name} ${folder}`)
+      const repo = markup(launch({ ...trust, ...agent, ...inRepo }), t)
+      expect(repo).toContain(`${name} ${repository}`)
+      expect(repo).toContain(`${name} ${hint}`)
+      expect(stepText(launch({ ...trust, ...agent }), t, '')).toBe(`${name} ${folder}`)
+    }
+  const waiting = launch({ state: 'waiting', step: 'dialog', agent: 'codex', pane: 'w1:p2' })
+  const dialog = 'Codex update question (Esc skips it)'
+  expect(markup(waiting)).toContain('usually whether to trust this folder')
+  for (const t of [en, ru]) expect(markup({ ...waiting, dialog }, t)).toContain(`: ${dialog}. `)
+  expect(markup({ ...waiting, dialog })).not.toContain('trust this folder')
+})
+
 test('local and node trust prompts name the checkout in both languages, older nodes keep the folder (#1352)', () => {
   const cwd = 'C:/Work/wt/one'
   const folder = 'C:/Work/Client Projects/Проект 50%'

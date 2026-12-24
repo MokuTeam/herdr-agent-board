@@ -12,7 +12,8 @@
 // it signed in with); a passkey sign-in is never locked out, has rate counters of its own, and its
 // failures never count toward the lockout. A challenge (32 random bytes) is kept in memory for one
 // use within 2 minutes, at most 50 at once; a sign-in's never adds, and an add's adds only for
-// its own login. The WebAuthn user id (16 random bytes) is made once and kept in access.json.
+// its own login. A node viewer's ticket (#755) is kept the same way: it marks the login it is given
+// with as that node's own browser. The WebAuthn user id (16 random bytes) is made once and kept in access.json.
 import { randomBytes } from 'node:crypto'
 import {
   type AccessSecrets,
@@ -35,6 +36,7 @@ import {
   LOGIN_MS,
   type Login,
   type LoginMethod,
+  type LoginNode,
   lockWaitMs,
   type Passkey,
   type PublicLogin,
@@ -114,6 +116,13 @@ export interface Access {
   endAll(): void
   /** Signs a login out by its own token. */
   endToken(token: string): boolean
+  /**
+   * A ticket for the window node `node`'s own board is opening there (#755): one use, within 2
+   * minutes, and only the last one of its device.
+   */
+  nodeTicket(node: LoginNode): string
+  /** Marks a login with the node a ticket was made for; false for a ticket unknown, used or late. */
+  markNode(id: string, ticket: unknown): boolean
   /** Calls `gone` once the login ends or expires; returns the unwatch. */
   watch(id: string, gone: () => void): () => void
   liftLockout(): void
@@ -194,8 +203,8 @@ function usableUserId(id: string | null): id is string {
   return !!bytes && bytes.length > 0 && bytes.length <= USER_ID_MAX
 }
 
-/** What a passkey challenge is for: signing in, or adding a passkey by one login. */
-type Purpose = { kind: 'login' } | { kind: 'add'; loginId: string }
+/** What a challenge is for: signing in, adding a passkey by one login, or marking a login as a node's own (#755). */
+type Purpose = { kind: 'login' } | { kind: 'add'; loginId: string } | { kind: 'node'; node: LoginNode }
 
 export function createAccess({
   onChange,
@@ -216,7 +225,7 @@ export function createAccess({
   let pendingTotp: { bytes: Uint8Array; at: number } | null = null
   const seen = new Map<string, number>()
   const watchers = new Map<string, Set<() => void>>()
-  /** The passkey challenges waiting for their one use, oldest first, by their base64url. */
+  /** The passkey challenges and node tickets waiting for their one use, oldest first, by their base64url. */
   const challenges = new Map<string, Purpose & { at: number }>()
 
   /** Tells the watchers of each ended login, once; its add challenges go. */
@@ -456,6 +465,22 @@ export function createAccess({
       const hash = hashToken(token)
       if (!endLogins(l => l.tokenHash === hash).length) return false
       onChange()
+      return true
+    },
+
+    nodeTicket(node) {
+      // One a device: a node that keeps asking pushes no passkey sign-in out of the 50.
+      for (const [ticket, p] of challenges)
+        if (p.kind === 'node' && p.node.device === node.device) challenges.delete(ticket)
+      return newChallenge({ kind: 'node', node })
+    },
+
+    markNode(id, ticket) {
+      const pending = typeof ticket === 'string' ? challenges.get(ticket) : undefined
+      if (typeof ticket !== 'string' || pending?.kind !== 'node') return false
+      challenges.delete(ticket)
+      if (now() - pending.at > CHALLENGE_MS) return false
+      updateLogins(list => list.map(l => (l.id === id ? { ...l, node: pending.node } : l)))
       return true
     },
 

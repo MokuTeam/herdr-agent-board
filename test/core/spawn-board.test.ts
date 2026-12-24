@@ -40,12 +40,14 @@ test('a new session is placeable; a resume, a fork, a pane, a session id, a prof
     expect([more[0], placeable(opts(...more))]).toEqual([more[0], false])
 })
 
-test('--trust goes with a placed Claude or Antigravity start (#798, #898); with pi or codex the start stays here', () => {
+test('--trust goes with a placed Claude or Antigravity start (#798, #898), with a Codex one only to a named device (#831); with pi the start stays here', () => {
   expect(placeable(opts('--trust'))).toBe(true)
   expect(placeable(opts('--trust', '--agent', 'claude'))).toBe(true)
   expect(placeable(opts('--trust', '--agent', 'agy'))).toBe(true)
   expect(placeable(opts('--trust', '--agent', 'pi'))).toBe(false)
   expect(placeable({ ...opts('--trust'), agent: 'codex' })).toBe(false)
+  expect(placeable(opts('--trust', '--agent', 'codex', '--device', 'server-2'))).toBe(true)
+  expect(placeable(opts('--agent', 'codex'))).toBe(true)
   const facts = { cwd: '/w', message: '', workspace: { id: 'w1' } }
   expect(launchBody(opts('--trust'), facts).trust).toBe(true)
   expect(launchBody(opts('--trust', '--agent', 'agy'), facts)).toMatchObject({ agent: 'agy', trust: true })
@@ -102,10 +104,11 @@ test('a start stopped at a dialog says which one, here and on a node (#1407)', (
 
 test('--trust: a start at the trust dialog is on its way while its board answers, then the owner’s (#805)', () => {
   const trusted: Followed = { ...followed, trust: true }
-  for (const device of [undefined, 'server-1']) {
+  // Codex's folder question is answered the same way (#831).
+  for (const [device, agent] of [[undefined], ['server-1'], [undefined, 'codex'], ['server-1', 'codex']]) {
     const at = (more: Record<string, unknown>) => ({
       items: [],
-      launches: [launch({ ...more, ...(device && { id: `@server-1:${SID}`, device }) })],
+      launches: [launch({ ...more, ...(agent && { agent }), ...(device && { id: `@server-1:${SID}`, device }) })],
     })
     const pending = { kind: 'pending', device: device ?? null, seen: true }
     expect(outcomeOf(at({ state: 'trust', step: 'trust' }), trusted, en)).toEqual({ ...pending, looks: 1 } as never)

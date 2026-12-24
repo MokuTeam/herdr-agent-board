@@ -102,7 +102,7 @@ describe('gatherFacts', () => {
       expect((await gatherFacts({ wakeUrl: null, wake: false }, options)).nodeMasters).toEqual({
         file: join(node, 'masters.json'),
         reads: false,
-        good: false,
+        heals: false,
         damaged: [],
       })
     } finally {

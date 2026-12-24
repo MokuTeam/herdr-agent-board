@@ -13,6 +13,7 @@ import { projectFolderName } from '../../src/core/resume.ts'
 import { unusedPort } from '../support/board-server.ts'
 import { nodePair } from '../support/node-pair.ts'
 import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { codexTrustScreen } from '../support/trust-screen.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const CODEX_FORK = 'b9d417d7-9b02-4e83-9dba-ec64536ae951'
@@ -290,11 +291,53 @@ test('a Codex startup dialog stays for the user, without Claude trust keys or a 
   expect(r.status).toBe(200)
   expect(await settled(b, r.body.id)).toMatchObject({ state: 'done' })
   expect(cardOf(box, CODEX_FORK)).toMatchObject({ forkOf: S })
-  expect(calls(box).some(c => /^(pane read|agent read|pane send-keys)/.test(c))).toBe(false)
+  expect(calls(box).some(c => /^(pane read|pane send-keys)/.test(c))).toBe(false)
   expect(box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt')).toEqual([
     ['agent', 'prompt', 'wP:p9', 'First turn'],
   ])
   expect(box.calls().filter(c => c[0] === 'agent' && c[1] === 'start')).toHaveLength(1)
+}, 30_000)
+
+test('#1407: a Codex fork that stops at a dialog names it on its card while it waits, and goes on once it is answered', async () => {
+  const box = await sandbox()
+  const dir = codexProject(box)
+  herdrWith(box, dir, 'codex')
+  const b = await board(box)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  const at = (status: string, screen: string, session?: string) =>
+    box.state({
+      ...state,
+      'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
+      'agent get': {
+        result: {
+          agent: { agent: 'codex', agent_status: status, ...(session && { agent_session: { value: session } }) },
+        },
+      },
+      'agent read': { text: screen },
+    })
+  const update = readFileSync(join(import.meta.dir, '../support/screens/codex-update.txt'), 'utf8')
+  at('blocked', update)
+  const { body } = await b.post(`/api/session/${S}/fork`, { message: 'First turn' })
+  const shown = async () =>
+    ((await b.payload()).launches as Record<string, unknown>[]).find(l => l.id === body.id) ?? {}
+  const waits = async (what: unknown) => {
+    for (const end = Date.now() + 10_000; ; await Bun.sleep(50)) {
+      const l = await shown()
+      if (l.state === 'waiting' && l.dialog === what) return
+      if (Date.now() > end) throw new Error(`not at ${what}: ${JSON.stringify(l)}`)
+    }
+  }
+  await waits('Codex update question (Esc skips it)')
+  // herdr can call it idle at the next dialog; another folder than the source's is only named.
+  at('idle', codexTrustScreen(dir))
+  await waits('Codex folder trust dialog')
+  expect(calls(box).some(c => /^(pane send-keys|agent prompt)/.test(c))).toBe(false)
+  at('idle', '› ', CODEX_FORK)
+  expect(await settled(b, body.id)).toMatchObject({ state: 'done' })
+  expect((await shown()).dialog).toBeUndefined()
+  expect(box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt')).toEqual([
+    ['agent', 'prompt', 'wP:p9', 'First turn'],
+  ])
 }, 30_000)
 
 test('a long first Codex turn does not hold up or fail its launch', async () => {

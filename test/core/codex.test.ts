@@ -4,6 +4,7 @@ import {
   codexInputReady,
   codexOpenElsewhere,
   codexRunOf,
+  codexSaidBetween,
   isCodexItem,
   isCodexSession,
   parseCodexConversation,
@@ -288,6 +289,23 @@ test('codexInputReady: the update question is no input box, though its hint read
   expect(codexInputReady(asks)).toBe(false)
   expect(codexInputReady(asks.replace('› 1.', '  1.').replace('  2. Skip\n', '› 2. Skip\n'))).toBe(false)
   expect(codexInputReady('› Ask Codex to do anything\n\n  GPT-6.1-Sol low · /work/Acme · Helper')).toBe(true)
+})
+
+test('a message is in a rollout by its text and when it was written (#1151)', () => {
+  const at = (s: number) => Date.parse('2026-10-20T08:00:00Z') + s * 1000
+  const line = (s: number, role: string, text: string) =>
+    message(role, text).replace('2026-10-20T08:00:00Z', new Date(at(s)).toISOString())
+  const said = (lines: string[], from: number, until = Infinity) =>
+    codexSaidBetween(lines, text => text === 'go on', at(from), until === Infinity ? until : at(until))
+  const lines = [line(0, 'user', 'go on'), line(10, 'assistant', 'go on'), line(20, 'user', 'go on'), 'half a li']
+  expect(said(lines, 15)).toBe(true)
+  // An equal text from before, or from the time the same was sent again.
+  expect(said(lines, 5, 20)).toBe(false)
+  expect(said(lines, 21)).toBe(false)
+  // Not back to that time yet: there may be more before these lines.
+  expect(said([line(10, 'assistant', 'go on')], 5)).toBeUndefined()
+  // A line without its time proves nothing.
+  expect(said([line(0, 'user', 'x'), message('user', 'go on').replace(/"timestamp":"[^"]*",/, '')], 5)).toBe(false)
 })
 
 test('which Codex runs in a pane: its processes and terminal, however it was started (#1342)', () => {

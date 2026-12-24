@@ -138,6 +138,7 @@ import {
   masterScopePath,
   NODE_CLI_PATH,
   NODE_REVEAL_PATH,
+  NODE_VIEWER_PATH,
   type NodeReveal,
   ownerCliOf,
   type RelayWho,
@@ -161,6 +162,7 @@ import {
   LOCAL,
   markRevoked,
   type NodeMasterPayload,
+  type NodesConfig,
   nodeConfig,
   nodeKey,
   nodesConfig,
@@ -211,6 +213,7 @@ import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
 import { cardRekeyFile, finishCardRekey, rekeyCard } from '../services/card-rekey.ts'
 import { caseItems, liveOf } from '../services/case-sessions.ts'
+import { codexTookIn } from '../services/codex-delivery.ts'
 import { dayWatchTick } from '../services/day-watches.ts'
 import { decisionsPayload, nodeItemsDecisions } from '../services/decisions.ts'
 import type { Deps } from '../services/deps.ts'
@@ -284,7 +287,7 @@ import {
   nodeThreadsSkill,
   wakeHooksInPlace,
 } from '../services/profiles.ts'
-import { createRemote } from '../services/remote.ts'
+import { createRemote, hashToken } from '../services/remote.ts'
 import { createRemoteAccess } from '../services/remote-access.ts'
 import { startScheduler } from '../services/scheduler.ts'
 import { auditBundle, giveSecret } from '../services/secrets.ts'
@@ -383,7 +386,7 @@ import { wakeRoutes } from './routes/wake.ts'
 import { winterRoutes } from './routes/winter.ts'
 import { createBroadcaster } from './sse.ts'
 import { adminOpOf, decoded, remoteRefusal } from './streams.ts'
-import { createTunnelListener } from './tunnel.ts'
+import { createTunnelListener, loginNode } from './tunnel.ts'
 import { openProbeListener } from './tunnel-probe.ts'
 import { pruneUploads, uploadRoutes } from './uploads.ts'
 import { VIEWER_COPIES, viewerDirs, viewerEntries, WORKER_POLICIES } from './viewers.ts'
@@ -2011,6 +2014,7 @@ export async function startServer({
       gate: messageGate(),
       answering: new Set(),
       nodeAddresses: () => registeredNodeAddresses(),
+      atNode: req => atNode(req),
       rekeyCardState,
       openThreads,
     }),
@@ -2270,6 +2274,14 @@ export async function startServer({
         state: reveals,
         thread: word => threadReveal({ cfg }, events, threadShown, word),
       })
+    }
+    // The window that node's own board is opening there (#755): a ticket to mark its login with.
+    if (req.method === 'POST' && raw === NODE_VIEWER_PATH && from) {
+      if (from.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
+      const pairing = pairingOf(from.device)
+      // Without the domain the node's page never comes here, and nobody signs in.
+      if (!pairing || !masterBoardUrl(cfg.tunnel)) return json(409, { ok: false, error: 'viewer' })
+      return json(200, { ok: true, ticket: access.nodeTicket({ device: from.device, pairing }) })
     }
     // A node's page answers its own sessions' questions here (#781): their keys as this board names them.
     if (raw === DECISIONS_PATH && from) {
@@ -2714,6 +2726,7 @@ export async function startServer({
       doorRoutes: nodeDoorRoutes({
         status: () => status.answer(),
         agyInputAt: deps.agy.userInputAt,
+        codexTook: typed => codexTookIn(deps.codex.transcriptPath(typed.session ?? null), typed),
         workdeskReminder: workdeskNodeReminderDoor(deps),
         launch: body => nodeLaunch.answer(body),
         bundle: nodeBundle,
@@ -2817,26 +2830,30 @@ export async function startServer({
   // The master's links to its nodes (#499, services/nodes/links.ts) and `/api/nodes` on this board
   // alone: made the first time config.json has `nodes`, and from then on following it. Without
   // `nodes` nothing of it exists: no ssh, no timer, no file, no route.
+  /** The nodes online now whose MokuPilot reaches this board's sessions through the bridge. */
+  const bridgedNodes = (conf: NodesConfig) =>
+    (nodeLinks?.view().devices ?? []).filter(dev => {
+      const cfgDev = conf.devices[dev.id]
+      return cfgDev && !cfgDev.revoked && !dev.revoked && dev.link?.state === 'online' && cfgDev.pilotBridge !== false
+    })
   const registeredNodeAddresses = (): string[] => {
     const conf = nodesConfig(cfg.nodes, hostname())
     if (!conf || !nodeLinks?.on()) return []
     const out = [...configuredNodeAddresses(conf)]
-    for (const dev of nodeLinks.view().devices) {
-      const cfgDev = conf.devices[dev.id]
-      if (
-        !cfgDev ||
-        cfgDev.revoked ||
-        dev.revoked ||
-        dev.link?.state !== 'online' ||
-        !dev.status?.addresses ||
-        cfgDev.pilotBridge === false
-      )
-        continue
-      for (const addr of dev.status.addresses) {
-        if (isRoutableNodeAddress(addr)) out.push(addr)
-      }
-    }
+    for (const dev of bridgedNodes(conf))
+      for (const addr of dev.status?.addresses ?? []) if (isRoutableNodeAddress(addr)) out.push(addr)
     return out
+  }
+  /** A node's pairing as a login keeps it (core/access.ts LoginNode); null once its token is gone. */
+  const pairingOf = (id: string): string | null => {
+    const token = createDeviceStore().token(id)
+    return token && hashToken(token)
+  }
+  /** Whether a request's login is on one of the nodes online now, paired as when it was marked (#755). */
+  const atNode = (req: Request): boolean => {
+    const at = loginNode(req)
+    const conf = at && nodeLinks?.on() ? nodesConfig(cfg.nodes, hostname()) : null
+    return !!at && !!conf && bridgedNodes(conf).some(d => d.id === at.device) && pairingOf(at.device) === at.pairing
   }
   let localNodeRoutes: Route[] | null = null
   let localTelegramRoutes: Route[] | null = null

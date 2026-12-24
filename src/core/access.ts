@@ -154,9 +154,17 @@ export interface Login {
   expiresAt: number
   /** Last active, written at most once a minute. */
   seenAt: number | null
+  /** The node this browser is on, once its board opened the window (#755). */
+  node?: LoginNode
 }
 
-export type PublicLogin = Omit<Login, 'tokenHash'>
+/** A node as a login is marked with it: `pairing`, its token's hash, so a machine paired anew under the id is not it. */
+export interface LoginNode {
+  device: string
+  pairing: string
+}
+
+export type PublicLogin = Omit<Login, 'tokenHash' | 'node'>
 
 /** A passkey (WebAuthn credential) for the domain; its id is the credential id, base64url. */
 export interface Passkey {

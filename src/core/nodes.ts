@@ -895,7 +895,7 @@ export type LinkState = 'connecting' | 'online' | 'offline' | 'refused'
  * node's ssh host key is not the pinned one), `cert` (the door answered with another TLS
  * certificate, or none is pinned), `ssh` (another lasting ssh error: the key refused, its rights,
  * a passphrase), `key` (no link or relay key yet), `not-built` (a link kind not built yet), `masters`
- * (the node's masters.json does not read and has no good copy, #1232).
+ * (the node's masters.json does not read and is not put back from its good copy, #1232).
  */
 export type LinkReason = 'token' | 'api' | 'device' | 'host-key' | 'cert' | 'ssh' | 'key' | 'not-built' | 'masters'
 
