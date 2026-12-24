@@ -777,23 +777,23 @@ export function markReturning(key: string, launch: string | null): void {
 
 /**
  * The session is on the board again, in another pane than the one archived: resumed by Return or
- * by hand. Its entries go back with its pane and folder now, the record goes. A Claude session is
- * back once its process runs (`alive`): herdr names it in a pane from its start hooks on, and one
- * that ended right there keeps its record, and Return with it (#1496). Also finishes a
- * record a board left `restoring` when it stopped. Returns whether the record is gone.
+ * by hand. Its entries go back with its pane and folder now, the record goes. One that only
+ * `started` there and does not run in the pane keeps its record, and Return with it (#1496): herdr
+ * names a session from its start hooks on. Also finishes a record a board left `restoring` when it
+ * stopped. Returns whether the record is gone.
  */
 export function settleReturned(
-  item: Pick<Item, 'key' | 'pane' | 'cwd' | 'sleeping'> & Partial<Pick<Item, 'agent' | 'alive'>>,
+  item: Pick<Item, 'key' | 'pane' | 'cwd' | 'sleeping'>,
   zone?: string,
+  started = false,
 ): boolean {
-  const down = item.agent === 'claude' && !item.sleeping && item.alive === false
   const seen: { r: ArchiveRecord | null; fresh: boolean } = { r: null, fresh: false }
   update(item.key, rec => {
     if (rec.state === 'restoring') {
       seen.r = rec
       return undefined
     }
-    if (rec.state !== 'archived' || archivedPane(rec, item) || down) return undefined
+    if (rec.state !== 'archived' || archivedPane(rec, item) || started) return undefined
     const moved: ArchiveRecord = { ...rec, state: 'restoring', moved: true }
     seen.r = moved
     seen.fresh = true

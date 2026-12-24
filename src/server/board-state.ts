@@ -81,7 +81,6 @@ import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
 import type { Launches } from '../services/launch/launches.ts'
 import { createLostAccessMonitor } from '../services/lost-access.ts'
 import type { NodeAggregate } from '../services/nodes/aggregate.ts'
-import { createPaneKeeper } from '../services/pane-keeper.ts'
 import { hooksInPlace } from '../services/profiles.ts'
 import { resumeLargeObserver } from '../services/resume-dialog.ts'
 import { teachObserver } from '../services/teach-dialog.ts'
@@ -407,7 +406,6 @@ export function createBoardState({
 }: Options): BoardState {
   const { cfg, log } = deps
   const observeTeach = teachObserver(deps)
-  const keepPanes = createPaneKeeper({ log })
   const observeResumeLarge = resumeLargeObserver(deps, {
     launchBusy: pane => launches.list().some(l => l.pane === pane && l.state !== 'done' && l.state !== 'failed'),
   })
@@ -871,7 +869,6 @@ export function createBoardState({
         },
         ...(moving && moving.length > 0 && { moves: moving }),
         ...(snapshot && { snapshot }),
-        keepPanes,
         cards: shownCards,
       })
       // How a move asked here ended (#1119): on its card for ten minutes.

@@ -17,6 +17,8 @@ const pane = (id: string, session: string | null, more: Partial<HerdrPane> = {})
 })
 const snap = (...panes: HerdrPane[]): HerdrSnapshot => ({ workspaces: [], tabs: [], panes })
 
+const shownIn = (p: HerdrPane) => p.agent_session?.value ?? null
+
 /** A session in Claude's registry; `print`: `claude -p`. */
 const run = (session: string, print = false) => ({
   sessionId: session,
@@ -24,6 +26,8 @@ const run = (session: string, print = false) => ({
   entrypoint: print ? 'sdk-cli' : 'cli',
   pid: 1,
 })
+
+const byId = (live: ReturnType<typeof run>[]) => new Map(live.map(session => [session.sessionId, { session }]))
 
 /** A keeper with a clock of its own: `see` is one refresh, the sessions that run named; what it shows in each pane. */
 function keeper() {
@@ -35,13 +39,16 @@ function keeper() {
   })
   return {
     told,
+    /** Whose `id` still is when herdr names `session` there, right before something is typed. */
+    holder: (id: string, session: string, ...running: string[]) =>
+      keep.holder(id, session, () => byId(running.map(s => run(s)))),
     wait: (ms: number) => {
       at += ms
     },
     see: (panes: HerdrPane[], ...running: (string | ReturnType<typeof run>)[]) => {
       const live = running.map(s => (typeof s === 'string' ? run(s) : s))
-      const { panes: shown } = keep(snap(...panes), new Map(live.map(session => [session.sessionId, { session }])))
-      return shown.map(p => p.agent_session?.value ?? null)
+      const { panes: shown } = keep.own(snap(...panes), byId(live))
+      return shown.map(shownIn)
     },
   }
 }
@@ -81,6 +88,35 @@ test("an agent's own claude -p --resume: the pane is the agent's also while that
   expect(k.told).toEqual([['p1', AGENT]])
   // In a pane of nobody else's it is shown as herdr has it.
   expect(k.see([pane('p2', RESUMED)], run(RESUMED, true))).toEqual([RESUMED])
+})
+
+test('the session resumed has a pane of its own: each pane stays its session’s, whichever herdr lists first', () => {
+  for (const turn of [(p: HerdrPane[]) => p, (p: HerdrPane[]) => p.toReversed()]) {
+    const k = keeper()
+    k.see(turn([pane('p1', AGENT), pane('p2', RESUMED)]), AGENT, RESUMED)
+    const both = turn([pane('p1', RESUMED), pane('p2', RESUMED)])
+    expect(k.see(both, AGENT, RESUMED)).toEqual(turn([pane('p1', AGENT), pane('p2', RESUMED)]).map(shownIn))
+    expect(k.holder('p1', RESUMED, AGENT, RESUMED)).toBe(AGENT)
+    expect(k.holder('p2', RESUMED, AGENT, RESUMED)).toBeNull()
+    k.wait(5_000)
+    k.see(both, AGENT, RESUMED)
+    expect(k.told).toEqual([['p1', AGENT]])
+    // Each of the two resumed the other.
+    const crossed = turn([pane('p1', RESUMED), pane('p2', AGENT)])
+    expect(k.see(crossed, AGENT, RESUMED)).toEqual(turn([pane('p1', AGENT), pane('p2', RESUMED)]).map(shownIn))
+  }
+})
+
+test('the last look before typing: whose the pane is, by who runs at that moment', () => {
+  const k = keeper()
+  expect(k.holder('p1', RESUMED, AGENT)).toBeNull()
+  k.see([pane('p1', AGENT)], AGENT)
+  expect(k.holder('p1', AGENT, AGENT)).toBeNull()
+  // Taken since the last refresh.
+  expect(k.holder('p1', RESUMED, AGENT)).toBe(AGENT)
+  // /clear since then, or the agent ended and another session was woken there.
+  expect(k.holder('p1', RESUMED, RESUMED)).toBeNull()
+  expect(k.holder('p1', RESUMED)).toBeNull()
 })
 
 test("a Claude started inside the pane's own one that runs for a while: the pane is the agent's again once it ended", () => {

@@ -523,6 +523,7 @@ test('hook records lastPromptAt on UserPromptSubmit and lastStopAt on Stop/StopF
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const claudeIn = (session: string) => ({
   'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } } },
+  'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } },
   'pane report-agent-session': { result: null },
 })
 

@@ -6,7 +6,7 @@
 // Return resumes it in that profile or not at all.
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { delimiter, join } from 'node:path'
@@ -47,6 +47,8 @@ const archiveLog = (box: Sandbox): LogLine[] => {
 const entryFile = (box: Sandbox, id: string) => join(stateDir(box), 'schedule', `${id}.json`)
 const cardOf = (box: Sandbox) =>
   JSON.parse(readFileSync(join(box.cards, `${S}.json`), 'utf8')) as Record<string, unknown>
+const writeCardOf = (box: Sandbox, more: Record<string, unknown>) =>
+  writeFileSync(join(box.cards, `${S}.json`), JSON.stringify({ ...cardOf(box), ...more }))
 const calls = (box: Sandbox) => box.calls().map(a => a.join(' '))
 /** Nothing was started: no tab, no Claude, no workspace. */
 const startedNothing = (box: Sandbox) =>
@@ -860,55 +862,143 @@ test('#323: a sleeper whose pane wake closed, archived by name or id, stays arch
   }
 }, 60_000)
 
+/**
+ * An agent, OTHER, whose Claude runs in wP:p5, and S's tab gone; herdr names `session` in that pane:
+ * its own, or S once the agent has resumed it from its own shell (#1496).
+ */
+function agentPane(box: Sandbox, dir: string, session: string): void {
+  registerClaude(join(box.env.HOME as string, '.claude'), OTHER)
+  const state = herdrState(dir, { gone: true })
+  const { panes } = (state['pane list'] as { result: { panes: unknown[] } }).result
+  const pane = { ...FRESH(dir), pane_id: 'wP:p5', tab_id: 'wP:t5', terminal_id: 'term-5' }
+  const all = [...panes, { ...pane, agent_session: { value: session } }]
+  box.state({
+    ...state,
+    'api snapshot': {
+      result: { snapshot: { panes: all, tabs: [], workspaces: [{ workspace_id: 'wP', label: 'Personal' }] } },
+    },
+    'agent get': teachAgent(session, 'idle'),
+    'agent prompt': { result: {} },
+    'pane report-agent-session': { result: null },
+  })
+}
+/** A message due now for the session `key`. */
+function due(box: Sandbox, id: string, key: string, text: string): void {
+  const now = Date.now()
+  mkdirSync(join(stateDir(box), 'schedule'), { recursive: true })
+  writeFileSync(entryFile(box, id), JSON.stringify({ id, key, name: id, text, at: now, next: now, created: now }))
+}
+const whyWaits = (box: Sandbox, id: string): unknown => JSON.parse(readFileSync(entryFile(box, id), 'utf8')).why
+const typed = (box: Sandbox) => calls(box).filter(c => /^(agent prompt|agent send|pane (run|send))/.test(c))
+
 test("#1496 an agent resumes an archived session from its own shell: the pane stays the agent's, Return and the reminder stay in the archive, herdr is told", async () => {
   const box = await sandbox()
   const dir = project(box)
   schedule(box)
   herdrWith(box, dir)
-  // The agent, in a pane of its own: its Claude runs, and goes on running.
-  registerClaude(join(box.env.HOME as string, '.claude'), OTHER)
-  const pane = { ...FRESH(dir), pane_id: 'wP:p5', tab_id: 'wP:t5', terminal_id: 'term-5' }
-  const named = (session: string) => {
-    const state = herdrState(dir, { gone: true })
-    const { panes } = (state['pane list'] as { result: { panes: unknown[] } }).result
-    const all = [...panes, { ...pane, agent_session: { value: session } }]
-    const workspaces = [{ workspace_id: 'wP', label: 'Personal' }]
-    box.state({
-      ...state,
-      'api snapshot': { result: { snapshot: { panes: all, tabs: [], workspaces } } },
-      'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } } },
-      'pane report-agent-session': { result: null },
-    })
-  }
   const b = await board(box, { archiveUndoSec: 0.2 })
   assert.equal((await b.archive()).body.ok, true)
   await until(() => record(box)?.state === 'archived', 10_000)
-  named(OTHER)
+  agentPane(box, dir, OTHER)
   await b.refresh()
   assert.deepEqual(await b.items(), [OTHER])
 
   // `claude --resume S` there: S ended at once, but herdr holds it for the agent's pane.
-  named(S)
+  agentPane(box, dir, S)
   await b.refresh()
   assert.deepEqual(await b.items(), [OTHER])
   assert.equal(((await b.payload()).items as Item[])[0]?.pane, 'wP:p5')
-  assert.deepEqual([record(box)?.state, record(box)?.held.map(e => e.id)], ['archived', ['abc123']])
-  const list = await b.list()
-  assert.deepEqual(
-    list.records.map(r => r.key),
-    [S],
-  )
+  const kept = async () => {
+    assert.deepEqual([record(box)?.state, record(box)?.held.map(e => e.id)], ['archived', ['abc123']])
+    assert.deepEqual(
+      (await b.list()).records.map(r => r.key),
+      [S],
+    )
+  }
+  await kept()
   await until(async () => {
     await b.refresh()
     return calls(box).some(c => c.startsWith('pane report-agent-session wP:p5 '))
   }, 10_000)
   const told = calls(box).find(c => c.startsWith('pane report-agent-session'))
   assert.match(told ?? '', new RegExp(`--agent-session-id ${OTHER} --session-start-source resume$`))
-  assert.equal(
-    calls(box).some(c => /^(agent prompt|agent send|pane (run|send))/.test(c)),
-    false,
-  )
+  // `claude -p --resume S` runs while it answers, and the scheduler looks for a message of its own.
+  registerClaude(join(box.env.HOME as string, '.claude'), S, { pid: process.ppid, entrypoint: 'sdk-cli' })
+  due(box, 'aaa111', OTHER, 'the totals are in')
+  await until(() => whyWaits(box, 'aaa111') !== undefined, 10_000)
+  await b.refresh()
+  await kept()
+  assert.deepEqual(typed(box), [])
 }, 40_000)
+
+test("#1496 the scheduler types nothing for the resumed session into the agent's pane, and the agent's own message once herdr names it again", async () => {
+  const box = await sandbox()
+  const dir = project(box)
+  agentPane(box, dir, OTHER)
+  const b = await board(box)
+  assert.deepEqual(await b.items(), [OTHER])
+  agentPane(box, dir, S)
+  due(box, 'aaa111', S, 'for the resumed one')
+  due(box, 'bbb222', OTHER, 'for the agent')
+  // herdr goes on naming S there: S is in no pane, and what is for the agent waits as for one at work.
+  await until(() => whyWaits(box, 'aaa111') !== undefined && whyWaits(box, 'bbb222') !== undefined, 10_000)
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  assert.deepEqual([whyWaits(box, 'aaa111'), whyWaits(box, 'bbb222')], ['gone', 'busy'])
+  assert.deepEqual(typed(box), [])
+  // It took the pane's own session back.
+  agentPane(box, dir, OTHER)
+  await until(() => !existsSync(entryFile(box, 'bbb222')), 10_000)
+  await new Promise(resolve => setTimeout(resolve, 500))
+  assert.equal(typed(box).length, 1)
+  assert.match(typed(box)[0] ?? '', /^agent prompt wP:p5 .*for the agent$/)
+  assert.equal(whyWaits(box, 'aaa111'), 'gone')
+}, 40_000)
+
+test('#1496 an archived session named in a free pane is back once it runs there, by the registry of its own profile folder, or when the board knows none to ask', async () => {
+  const S_AT = (box: Sandbox) => join(box.env.HOME as string, '.claude')
+  // What runs, or where its records are, once herdr names it in its new pane; whether it is back.
+  const cases: [string, (box: Sandbox, dir: string) => void, boolean][] = [
+    ['it has just ended', () => {}, false],
+    ['a claude -p', box => registerClaude(S_AT(box), S, { entrypoint: 'sdk-cli' }), false],
+    ['it runs', box => registerClaude(S_AT(box), S), true],
+    [
+      'its hooks name a folder that is no profile of the board, where it does not run',
+      box => writeCardOf(box, { profileDir: join(box.dir, 'elsewhere') }),
+      false,
+    ],
+    [
+      'it runs in that folder',
+      box => {
+        writeCardOf(box, { profileDir: join(box.dir, 'elsewhere') })
+        registerClaude(join(box.dir, 'elsewhere'), S)
+      },
+      true,
+    ],
+    [
+      'no folder the board knows has its conversation',
+      (box, dir) => rmSync(join(S_AT(box), 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-')), { recursive: true }),
+      true,
+    ],
+  ]
+  for (const [what, setUp, back] of cases) {
+    const box = await sandbox()
+    const dir = project(box)
+    schedule(box)
+    herdrWith(box, dir)
+    const b = await board(box, { archiveUndoSec: 0.2 })
+    assert.equal((await b.archive()).body.ok, true)
+    await until(() => record(box)?.state === 'archived', 10_000)
+    setUp(box, dir)
+    const panes = [FRESH(dir)]
+    const workspaces = [{ workspace_id: 'wP', label: 'Personal' }]
+    box.state({
+      ...herdrState(dir, { gone: true }),
+      'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces } } },
+    })
+    await b.refresh()
+    assert.deepEqual([what, record(box) === null, existsSync(entryFile(box, 'abc123'))], [what, back, back])
+  }
+}, 60_000)
 
 test('a sleeper put to sleep without a name of its own closes under the bare 💤 wake gave it (#302)', async () => {
   const box = await sandbox()

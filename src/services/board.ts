@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { quotaOnPane } from '../adapters/agy-quota.ts'
 import { allCards, readCard, rewriteCard, writeCard } from '../adapters/cards.ts'
-import type { ClaudeHome } from '../adapters/claude-home.ts'
+import { type ClaudeHome, runsInTerminal } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
 import { commandLineSession, herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -79,7 +79,6 @@ import { scheduleZone } from '../core/when.ts'
 import { archivedFiles, getArchived, hides, isArchived, settleReturned } from './archive.ts'
 import { expireCallWaitsOnCard } from './call-start.ts'
 import type { Deps } from './deps.ts'
-import type { PaneKeeper } from './pane-keeper.ts'
 import { secretsOf } from './secrets.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
@@ -656,8 +655,6 @@ export interface CollectOptions {
   moves?: readonly MoveView[] | null
   /** How herdr is asked, for the web board (adapters/herdr-socket.ts createSnapshots); its CLI without. */
   snapshot?: typeof snapshot
-  /** Keeps a pane its own session's when another one's start took it (#1496), for the web board, which saw it before. */
-  keepPanes?: PaneKeeper
   /** How the cards are read, for the web board (adapters/cards.ts shownCards); every file looked at without. */
   cards?: typeof allCards
 }
@@ -678,7 +675,6 @@ export async function collect(
     startupDialogs = false,
     moves,
     snapshot: ask = snapshot,
-    keepPanes,
     cards: readCards = allCards,
   }: CollectOptions = {},
 ): Promise<Item[]> {
@@ -694,7 +690,7 @@ export async function collect(
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
-  const snap = keepPanes?.(native, live) ?? native
+  const snap = deps.panes?.own(native, live) ?? native
   const cards = readCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)
@@ -745,6 +741,17 @@ export async function collect(
   }
   const callWaitTtl = knobMs('BOARD_CALL_WAIT_TTL_MS', CALL_WAIT_TTL_MS)
 
+  /**
+   * Whether a Claude session herdr names in a pane does not run in it (#1496): it ended right after its
+   * start hooks, or it is a `claude -p`. By its own profile's registry; false when that is none the
+   * board can find (CLAUDE_CONFIG_DIR in a folder it does not know), as it may well run then.
+   */
+  const startedOnly = (base: Base, card: Card): boolean => {
+    if (base.agent !== 'claude' || !base.pane || !base.session || base.sleeping) return false
+    const hit = live.get(base.session)
+    const { home } = recordsOf(deps, card, base.session, base.cwd, hit, searched)
+    return !!home && !runsInTerminal(hit?.session ?? home.liveSessions().get(base.session))
+  }
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
   const add = (
@@ -762,7 +769,7 @@ export async function collect(
       // MokuPilot going on in it for a call (#326) is no return: it shows while the call lasts.
       if (record && !call) {
         try {
-          settleReturned(base, scheduleZone(cfg.time))
+          settleReturned(base, scheduleZone(cfg.time), startedOnly(base, rawSaved))
         } catch {} // its record is locked: the next refresh settles it
       }
     }

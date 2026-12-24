@@ -25,6 +25,17 @@ const claudeIn = (session: string) => ({
   result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } },
 })
 
+/** herdr's panes, each with the Claude session it names there. */
+const panesWith = (panes: Record<string, string>) => ({
+  result: {
+    snapshot: {
+      panes: Object.entries(panes).map(([pane_id, value]) => ({ pane_id, agent: 'claude', agent_session: { value } })),
+      tabs: [],
+      workspaces: [],
+    },
+  },
+})
+
 /**
  * The reporter as the hook starts it, to its end. Its tries come at a fiftieth of their delays
  * (adapters/pacing.ts): the fake herdr answers at once, and what counts is their order.
@@ -44,17 +55,19 @@ test('the reporter waits until herdr holds the session in the pane, then reports
   registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state({
     'agent get': { seq: [{ result: { agent: null } }, claudeIn(SID)] },
+    'api snapshot': panesWith({ 'w1:p1': SID, 'w1:p2': OTHER }),
     'pane report-agent-session': { result: null },
   })
   const before = Date.now()
   await report(box)
   const calls = box.calls()
-  expect(calls.slice(0, 2)).toEqual([
+  expect(calls.slice(0, 3)).toEqual([
     ['agent', 'get', 'w1:p1'],
     ['agent', 'get', 'w1:p1'],
+    ['api', 'snapshot'],
   ])
-  expect(calls).toHaveLength(3)
-  const sent = calls[2] ?? []
+  expect(calls).toHaveLength(4)
+  const sent = calls[3] ?? []
   expect(sent.slice(0, 7)).toEqual([
     'pane',
     'report-agent-session',
@@ -82,6 +95,15 @@ test('#1496 a session herdr names in a pane while it does not run gives the pane
   registerClaude(claude, SID, { pid: process.ppid, entrypoint: 'sdk-cli' })
   await report(box)
   expect(new Set(box.calls().map(c => c.slice(0, 2).join(' ')))).toEqual(new Set(['agent get']))
+  // It runs, in a pane of its own.
+  registerClaude(claude, SID, { pid: process.ppid })
+  box.state({
+    'agent get': claudeIn(SID),
+    'api snapshot': panesWith({ 'w1:p1': SID, 'w1:p2': SID }),
+    'pane report-agent-session': { result: null },
+  })
+  await report(box)
+  expect(box.calls().filter(c => c[1] === 'report-agent-session')).toEqual([])
 })
 
 test('the reporter tries again when herdr refuses, and says nothing once another session has the pane', async () => {
@@ -89,6 +111,7 @@ test('the reporter tries again when herdr refuses, and says nothing once another
   registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state({
     'agent get': { seq: [claudeIn(SID), claudeIn(OTHER)] },
+    'api snapshot': panesWith({ 'w1:p1': SID }),
     'pane report-agent-session': {
       error: 'resume_argv requires the reporter to hold the pane',
       code: 'resume_not_accepted',
@@ -96,7 +119,12 @@ test('the reporter tries again when herdr refuses, and says nothing once another
   })
   await report(box)
   // A /clear since: the pane's session is another one, which this command would not resume.
-  expect(box.calls().map(c => c.slice(0, 2).join(' '))).toEqual(['agent get', 'pane report-agent-session', 'agent get'])
+  expect(box.calls().map(c => c.slice(0, 2).join(' '))).toEqual([
+    'agent get',
+    'api snapshot',
+    'pane report-agent-session',
+    'agent get',
+  ])
 })
 
 /** The board's config and a fake `claude` on PATH; `board resume` as herdr types it into a restored pane. */
