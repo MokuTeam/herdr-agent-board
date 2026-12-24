@@ -21,6 +21,7 @@ import { defaultProfileDir, mergeProfiles, profileSet } from '../../src/core/pro
 import type { Item } from '../../src/core/types.ts'
 import { checkRequest } from '../../src/services/launch/request.ts'
 import { spareWorktreeRootTab, worktreeSubdir } from '../../src/services/launch/run.ts'
+import { codexHome, hooksQuestion, LOCKED_CONFIG, trustIn } from '../support/codex-hooks.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { agyTrustScreen, codexTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
@@ -1405,6 +1406,49 @@ test('#831: after the folder Codex asks about its hooks: the card says it waits 
   assert.equal((await launched(id)).state, 'done')
   assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']])
 }, 30_000)
+
+test("#1565: a Codex start trusts the board's own hooks before it, and at the question about them alone; with another among them the card waits", async () => {
+  const ENTER = 'pane send-keys wA:p9 enter'
+  const past = (before: object, then: object) => ({ ...before, until: [ENTER], then })
+  for (const [what, status, message, foreign] of [
+    ['blocked', 'blocked', 'Run checks.', false],
+    ['idle', 'idle', 'Run checks.', false],
+    ['no message', 'blocked', '', false],
+    ['another hook', 'blocked', 'Run checks.', true],
+  ] as const) {
+    let home = ''
+    const { box, board, launched, started } = await boardServer({}, b => {
+      const env = codexOnPath(b)
+      home = codexHome(env.CODEX_HOME, { foreign: foreign ? ['Stop'] : [], config: LOCKED_CONFIG })
+      return env
+    })
+    const dir = join(box.dir, 'our hooks')
+    mkdirSync(dir)
+    const held = codexHeld(dir, status)
+    const question = { text: hooksQuestion(foreign ? 4 : 3, 2) }
+    box.state({
+      ...held,
+      'agent get': past(held['agent get'], codexReady(dir)['agent get']),
+      'pane read': past(question, { text: '› ' }),
+      'agent read': past(question, { text: '› ' }),
+    })
+    const id = await started(codexStart(dir, { message }))
+    if (foreign) {
+      await launchState(board, id, l => l?.state === 'waiting', 'never asked the owner')
+      await sleep(200)
+      assert.deepEqual([keysSent(box), promptsSent(box)], [[], []], what)
+      continue
+    }
+    assert.equal((await launched(id)).state, 'done', what)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], message ? ['wA:p9 Run checks.'] : []], what)
+    // With a config.toml the board can edit the question has nothing to ask.
+    writeFileSync(join(home, 'config.toml'), '')
+    box.state(codexReady(dir))
+    assert.equal((await launched(await started(codexStart(dir, { message })))).state, 'done', what)
+    assert.equal(Object.keys(trustIn(home)).length, 3, what)
+    assert.deepEqual(keysSent(box), ['wA:p9 enter'], what)
+  }
+}, 60_000)
 
 test('#831: a Codex herdr calls idle before its question is drawn, or whose screen cannot be read, gets no first message yet', async () => {
   for (const [what, read] of [

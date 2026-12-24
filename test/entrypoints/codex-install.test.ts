@@ -12,16 +12,10 @@ import {
 import { delimiter, dirname, join } from 'node:path'
 import { BOARD_RULES } from '../../src/adapters/codex-dedicated.ts'
 import { codexHookHashes, planCodexHooks } from '../../src/core/codex-hooks.ts'
+import { codexSetting } from '../../src/core/mcp-register.ts'
 import { HTTP_TOOLS } from '../../src/entrypoints/mcp-http.ts'
+import { codexHome, codexHookScript, FOREIGN, trustIn } from '../support/codex-hooks.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
-
-function codexVersion(box: Sandbox, version = '0.178.0') {
-  const win = process.platform === 'win32'
-  const file = join(box.dir, win ? 'codex.cmd' : 'codex')
-  const check = win ? '@if not "%1"=="--version" exit /b 1\r\n@' : '#!/bin/sh\n[ "$1" = --version ] || exit 1\n'
-  writeFileSync(file, `${check}echo codex-cli ${version}\n`, { mode: 0o755 })
-  return { PATH: `${box.dir}${delimiter}${box.env.PATH}` }
-}
 
 async function install(box: Sandbox, args = ['--codex'], extra = {}) {
   const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/install.ts'), ...args], {
@@ -40,7 +34,6 @@ test('Codex install warns when the hook cannot find Bun on PATH', async () => {
   expect(result.code).toBe(0)
   expect(result.stdout).toContain('warning: bun is not on PATH')
   expect(result.stdout).toContain('add Bun to PATH before starting Codex')
-  expect(result.stdout).toContain('review hooks in /hooks')
 })
 
 test('--codex installs only Codex hooks and commands, preserving herdr and the original backup on repeated installs', async () => {
@@ -83,7 +76,7 @@ test('Codex 0.178 trusted hashes match all four recorded on server-2 (#1309)', (
   const settings = planCodexHooks({}, script)
   const hooks = settings.hooks as Record<string, unknown[]>
   hooks.SessionStart?.push({ hooks: [{ type: 'command', command, timeout: 10 }] })
-  const { hashes, herdrTrusted } = codexHookHashes(settings, file, script, command)
+  const { hashes, herdrTrusted } = codexHookHashes(settings, file, script, [command])
   expect(herdrTrusted).toBe(true)
   expect(Object.fromEntries(hashes)).toEqual({
     [`${file}:session_start:0:0`]: 'sha256:4705ac8e72a02beb20d6cd01470690cb92420fb555390bef4c0cef73228607cc',
@@ -122,7 +115,7 @@ test('--codex trusts only installed handlers and board tools, preserving explici
     '',
   ].join('\n')
   writeFileSync(config, before)
-  const run = () => install(box, ['--codex'], { CODEX_HOME: dir, ...codexVersion(box) })
+  const run = () => install(box, ['--codex'], { CODEX_HOME: dir })
   const result = await run()
   expect(result.code, result.stderr).toBe(0)
   expect(result.stdout).not.toContain('herdr hook not trusted')
@@ -151,43 +144,86 @@ test('--codex trusts only installed handlers and board tools, preserving explici
   expect(readFileSync(config, 'utf8')).toBe(after)
 })
 
-test('untested Codex versions keep hook state and still register and approve board tools (#1309)', async () => {
+test('the trust does not depend on the version of Codex, which is not even asked (#1565)', async () => {
   const before = '[hooks.state.mine]\ntrusted_hash = "own"\n'
-  for (const version of ['0.179.0', '0.180.1', '0.178.0-alpha.1']) {
+  for (const version of ['0.178.0', '0.180.0', '1.2.3-alpha.1', null]) {
     const box = await sandbox()
-    const config = join(box.dir, 'config.toml')
-    writeFileSync(config, before)
-    const r = await install(box, ['--codex'], { CODEX_HOME: box.dir, ...codexVersion(box, version) })
+    const bin = join(box.dir, 'codex')
+    if (version) writeFileSync(bin, `#!/bin/sh\necho ran >> "${bin}.ran"\necho codex-cli ${version}\n`, { mode: 0o755 })
+    const home = codexHome(join(realpathSync(box.dir), 'Codex дом 100%'), { foreign: ['Stop'], config: before })
+    const PATH = `${box.dir}${delimiter}${box.env.PATH}`
+    const r = await install(box, ['--codex'], { CODEX_HOME: home, PATH })
     expect(r.code, r.stderr).toBe(0)
-    expect(r.stdout).toContain('review hooks in /hooks')
-    const parsed = Bun.TOML.parse(readFileSync(config, 'utf8')) as Record<string, unknown>
-    expect(parsed.hooks).toEqual({ state: { mine: { trusted_hash: 'own' } } })
-    expect(parsed.mcp_servers).toMatchObject({
-      'agent-board': { url: expect.stringMatching(/^http:.*\/mcp$/), tools: { spawn: { approval_mode: 'approve' } } },
+    expect(r.stdout).not.toContain('review')
+    const file = join(home, 'hooks.json')
+    expect(Object.keys(trustIn(home)).sort()).toEqual(
+      ['mine', `${file}:session_start:0:0`, `${file}:stop:1:0`, `${file}:user_prompt_submit:0:0`].sort(),
+    )
+    expect(existsSync(`${bin}.ran`)).toBe(false)
+    expect(Bun.TOML.parse(readFileSync(join(home, 'config.toml'), 'utf8'))).toMatchObject({
+      mcp_servers: { 'agent-board': { url: expect.stringMatching(/^http:.*\/mcp$/) } },
     })
-    expect(readFileSync(`${config}.bak-agent-board`, 'utf8')).toBe(before)
+    expect(readFileSync(join(home, 'config.toml.bak-agent-board'), 'utf8')).toBe(before)
   }
 })
 
-test('hook trust checks launch.codex with its arguments even when PATH has a different version (#1309)', async () => {
+test("herdr's hook on Windows gets its hash in the form herdr gives it there (#1565)", async () => {
   const box = await sandbox()
-  const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
-  mkdirSync(dirname(config), { recursive: true })
-  const wrapper = join(box.dir, 'my codex.ts')
-  writeFileSync(wrapper, "if (process.argv.slice(2).join(' ') === 'cli --version') console.log('codex-cli 0.178.1')")
-  writeFileSync(config, JSON.stringify({ launch: { codex: ['bun', wrapper, 'cli'] } }))
-  const r = await install(box, ['--codex'], { CODEX_HOME: box.dir, ...codexVersion(box, '0.179.0') })
+  box.state({ 'integration install codex': { text: 'installed' } })
+  const home = codexHome(join(realpathSync(box.dir), 'Codex дом'))
+  const file = join(home, 'hooks.json')
+  const settings = JSON.parse(readFileSync(file, 'utf8'))
+  const command = `powershell -NoProfile -ExecutionPolicy Bypass -File "${home}\\herdr-agent-state.ps1" session`
+  const hook = { type: 'command', command, timeout: 10 }
+  settings.hooks.SessionStart.push({ hooks: [hook, { ...hook, command: `${command}; other` }] })
+  writeFileSync(file, JSON.stringify(settings))
+  const r = await install(box, ['--codex'], { CODEX_HOME: home, BOARD_TEST_PLATFORM: 'win32' })
   expect(r.code, r.stderr).toBe(0)
-  expect(r.stdout).not.toContain('version unknown')
-  expect(readFileSync(join(box.dir, 'config.toml'), 'utf8').match(/trusted_hash/g)).toHaveLength(3)
+  expect(r.stdout).not.toContain('herdr hook not trusted')
+  expect(Object.keys(trustIn(home))).toContain(`${file}:session_start:1:0`)
+  expect(Object.keys(trustIn(home))).not.toContain(`${file}:session_start:1:1`)
 })
 
-test('an unexpected herdr hook is reported and spawn remains approved on Codex 0.178.x (#1309)', async () => {
+test('a hash Codex wrote for a hook that stays is kept, one of a hook the install changes or of its form before the marker is not (#1565)', async () => {
+  const box = await sandbox()
+  const home = codexHome(join(realpathSync(box.dir), 'codex'), { foreign: ['Stop'] })
+  const file = join(home, 'hooks.json')
+  const config = join(home, 'config.toml')
+  const [start, stop] = [`${file}:session_start:0:0`, `${file}:stop:1:0`]
+  const theirs = `${file}:stop:0:0`
+  const run = async () => expect((await install(box, ['--codex'], { CODEX_HOME: home })).code).toBe(0)
+  const set = (key: string, hash: string) =>
+    writeFileSync(config, codexSetting(readFileSync(config, 'utf8'), ['hooks', 'state', key], 'trusted_hash', hash))
+  await run()
+  const ours = trustIn(home)
+  // Codex counts another way: the owner trusted its hash once, and the next update leaves it.
+  set(stop, 'sha256:counted-another-way')
+  set(theirs, 'sha256:of-theirs')
+  await run()
+  expect(trustIn(home)).toEqual({ ...ours, [stop]: 'sha256:counted-another-way', [theirs]: 'sha256:of-theirs' })
+  // The state the update to the marker left: the commands with it, the hashes of those without.
+  const old = codexHookHashes(JSON.parse(readFileSync(file, 'utf8')), file, codexHookScript, []).former
+  set(start, [...old].find(h => !Object.values(ours).includes(h)) ?? '')
+  await run()
+  expect(trustIn(home)[start]).toBe(ours[start] ?? '')
+  // A command the install changes: whatever hash was there, it was of the command before.
+  const moved = readFileSync(file, 'utf8').replaceAll(
+    codexHookScript.replaceAll('\\', '/'),
+    '/old/src/entrypoints/codex-hook.ts',
+  )
+  expect(moved).toContain('/old/src/')
+  writeFileSync(file, moved)
+  await run()
+  expect(trustIn(home)).toEqual({ ...ours, [theirs]: 'sha256:of-theirs' })
+  expect(readFileSync(file, 'utf8')).toContain(FOREIGN.hooks[0]?.command ?? '')
+})
+
+test('an unexpected herdr hook is reported and spawn remains approved (#1309)', async () => {
   const box = await sandbox()
   box.state({ 'integration install codex': { text: 'installed' } })
   const hooks = { SessionStart: [{ hooks: [{ type: 'command', command: 'herdr-new', timeout: 10 }] }] }
   writeFileSync(join(box.dir, 'hooks.json'), JSON.stringify({ hooks }))
-  const r = await install(box, ['--codex'], { CODEX_HOME: box.dir, ...codexVersion(box, '0.178.2') })
+  const r = await install(box, ['--codex'], { CODEX_HOME: box.dir })
   expect(r.code, r.stderr).toBe(0)
   expect(r.stdout).toContain('herdr hook not trusted, review in /hooks')
   const text = readFileSync(join(box.dir, 'config.toml'), 'utf8')
@@ -203,7 +239,7 @@ test('config errors leave the installed hooks in place with a warning and exit z
   const config = join(box.dir, 'config.toml')
   for (const before of ['[broken', 'mcp_servers.agent-board.url = "mine"\n']) {
     writeFileSync(config, before)
-    const r = await install(box, ['--codex'], { CODEX_HOME: box.dir, ...codexVersion(box) })
+    const r = await install(box, ['--codex'], { CODEX_HOME: box.dir })
     expect(r.code, r.stderr).toBe(0)
     expect(r.stdout).toContain('hook trust not recorded:')
     expect(readFileSync(config, 'utf8')).toBe(before)
@@ -221,7 +257,7 @@ test('with MCP off and herdr install failed, only board hooks get trust (#1309)'
   const command = `bash '${join(dir, 'herdr-agent-state.sh')}' session`
   const hooks = { SessionStart: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] }
   writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks }))
-  const r = await install(box, ['--codex'], { CODEX_HOME: dir, ...codexVersion(box) })
+  const r = await install(box, ['--codex'], { CODEX_HOME: dir })
   expect(r.code, r.stderr).toBe(0)
   const text = readFileSync(join(dir, 'config.toml'), 'utf8')
   expect(text).not.toContain('mcp_servers')
@@ -298,7 +334,7 @@ test('--codex --codex-home puts hooks, links and skills in the dedicated folder 
   const globalHooks = '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"herdr-state"}]}]}}'
   writeFileSync(join(global, 'hooks.json'), globalHooks)
   const dir = join(box.dir, 'Codex дом 100%')
-  const run = () => install(box, ['--codex', '--codex-home', dir], { CODEX_HOME: global, ...codexVersion(box) })
+  const run = () => install(box, ['--codex', '--codex-home', dir], { CODEX_HOME: global })
   for (let n = 0; n < 2; n++) {
     const result = await run()
     expect(result.code).toBe(0)

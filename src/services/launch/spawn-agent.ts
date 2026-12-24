@@ -42,7 +42,8 @@ import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
 import { codexStartArgs } from '../../adapters/codex-flags.ts'
-import { cachedCodexModels } from '../../adapters/codex-home.ts'
+import { cachedCodexModels, codexRoot } from '../../adapters/codex-home.ts'
+import { trustOwnCodexHooks } from '../../adapters/codex-hooks.ts'
 import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { ownerServices } from '../../adapters/owner-services.ts'
@@ -62,7 +63,7 @@ import { isSidebarPane } from '../../core/board-pane.ts'
 import { laneFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
-import { codexChoiceDialog, codexUpdateDialog } from '../../core/dialogs/codex-input.ts'
+import { codexChoiceDialog, codexHooksMenu, codexUpdateDialog } from '../../core/dialogs/codex-input.ts'
 import { importsDialog, keyTowardYes, ownImports, trustFor } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
@@ -92,6 +93,7 @@ import { scrub } from '../../core/secrets.ts'
 import { subId } from '../../core/sub-lanes.ts'
 import type { Card, Category } from '../../core/types.ts'
 import type { ResumeLarge } from '../../core/wake/config.ts'
+import { trustOwnHooksOnScreen } from '../codex-trust.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
 import { largeResume } from '../wake/resume-large.ts'
 import type { projectFolders } from './project-folders.ts'
@@ -105,6 +107,8 @@ export function absoluteDir(p: string): string {
   return resolve(/^~([\\/]|$)/.test(s) ? homedir() + s.slice(1) : s)
 }
 
+/** How long Codex has to write the trust of its hooks and go on, once that was answered here. */
+const HOOKS_TAKE_MS = 10_000
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const isFolder = (path: string): boolean => {
   try {
@@ -622,6 +626,7 @@ export async function spawnAgent(
 
   // The tab is labelled before Claude runs: a launcher may name things after it (a Telegram topic).
   let pane = o.pane
+  let codexDir = codexRoot(env, home)
   let createdTab: { pane: string; terminal: string | null; workspace: string } | null = null
   if (pane) {
     const p = await paneInfo(pane)
@@ -653,6 +658,7 @@ export async function spawnAgent(
       if (configured) own.CODEX_HOME = configured
     }
     const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
+    codexDir = tabEnv?.CODEX_HOME || codexDir
     try {
       opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
     } catch (err) {
@@ -713,6 +719,8 @@ export async function spawnAgent(
       ...(parent && { parent }),
       ...(by && { serviceStartBy: by }),
     })
+  if (isCodex) trustOwnCodexHooks(codexDir, log)
+  let hooksPassed = 0
   let ready = false
   let naming: Naming = isCodex ? CODEX_NAMING : CLAUDE_NAMING
   let kind = 'claude'
@@ -780,10 +788,16 @@ export async function spawnAgent(
       // Codex: herdr calls it idle while its hooks still run and the input takes nothing yet, and a
       // hooks-review screen is no idle either. Only the field on screen counts.
       const shown = isCodex ? await screen(pane) : ''
-      if (isCodex && codexHooksReview(shown))
+      if (isCodex && codexHooksReview(shown)) {
+        // Only ours are waiting (#1565): answered once, and Codex has a moment to write the trust.
+        if (!hooksPassed && (await trustOwnHooksOnScreen(pane, codexDir))) hooksPassed = Date.now()
+        if (Date.now() - hooksPassed < HOOKS_TAKE_MS) continue
+        // The question at startup, or the list its first answer opens.
+        const how = codexHooksMenu(shown) ? 'Trust all and continue, or Review hooks to see them' : 't, then esc'
         throw new Error(
-          `Codex in ${pane} waits for its hooks to be trusted. Trust them in that tab (t, then esc), then: ${hint(pane, naming.command(o.name))} and send the brief.`,
+          `Codex in ${pane} waits for its hooks to be trusted. Trust them in that tab (${how}), then: ${hint(pane, naming.command(o.name))} and send the brief.`,
         )
+      }
       if ((p.status === 'idle' || p.status === 'done') && (!isCodex || codexInputReady(shown))) {
         ready = true
         break

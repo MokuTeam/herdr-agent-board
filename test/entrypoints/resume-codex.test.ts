@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { codexHome, trustIn } from '../support/codex-hooks.ts'
 import { inTerminal, root, sandbox } from '../support/sandbox.ts'
 
 const ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
@@ -12,6 +13,7 @@ test('board resume --codex passes the exact UUID, rollout cwd and home to Codex'
   const rolls = join(home, 'sessions', '2026', '11', '26')
   const config = join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board')
   for (const dir of [cwd, rolls, config]) mkdirSync(dir, { recursive: true })
+  codexHome(home, { foreign: ['Stop'] })
   writeFileSync(
     join(rolls, `rollout-2026-11-26T12-00-00-${ID}.jsonl`),
     `${JSON.stringify({ type: 'session_meta', payload: { id: ID, cwd } })}\n`,
@@ -20,10 +22,13 @@ test('board resume --codex passes the exact UUID, rollout cwd and home to Codex'
   writeFileSync(
     codex,
     `
+    import { readFileSync } from 'node:fs'
     const args = process.argv.slice(2)
+    const home = process.env.CODEX_HOME
     if (args.includes('--help')) console.log('--no-daemon')
     else {
-      console.log(JSON.stringify({ args, cwd: process.cwd(), home: process.env.CODEX_HOME }))
+      const trusted = readFileSync(home + '/config.toml', 'utf8').match(/trusted_hash/g).length
+      console.log(JSON.stringify({ args, cwd: process.cwd(), home, trusted }))
       process.exit(7)
     }
   `,
@@ -54,5 +59,8 @@ test('board resume --codex passes the exact UUID, rollout cwd and home to Codex'
   expect(ran.args).toEqual(['--no-daemon', '-c', 'check_for_update_on_startup=false', 'resume', ID])
   expect(realpathSync(ran.cwd)).toBe(realpathSync(cwd))
   expect(ran.home).toBe(home)
+  // The board's own hooks are trusted by the time Codex runs, the other one is not (#1565).
+  expect(ran.trusted).toBe(3)
+  expect(Object.keys(trustIn(home)).some(key => key.endsWith(':stop:0:0'))).toBe(false)
   expect(box.calls()).toEqual([])
 })

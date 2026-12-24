@@ -77,6 +77,26 @@ export function codexUpdateDialog(screen: unknown): boolean {
   )
 }
 
+/**
+ * Codex's startup question about new or changed hooks (codex-rs/tui/src/startup_hooks_review.rs, the same in
+ * 0.178 and 0.180): how many it counts and which of its three options is marked. Null for anything else: a
+ * screen not drawn whole, one that takes no key ("Trusting hooks...") or says that trusting them failed.
+ */
+export function codexHooksMenu(screen: unknown): { count: number; marked: 1 | 2 | 3 } | null {
+  const lines = stripAnsi(String(screen ?? ''))
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+  // Joined: a narrow pane wraps its lines.
+  const menu = lines.slice(lines.lastIndexOf('Hooks need review')).join(' ')
+  const m =
+    /^Hooks need review (\d+) hooks? (?:is|are) new or changed\. Hooks can run outside the sandbox after you trust them\. (› )?1\. Review hooks (› )?2\. Trust all and continue (› )?3\. Continue without trusting \(hooks won't run\) enter confirm · esc skip$/.exec(
+      menu,
+    )
+  const marks = m?.slice(2).flatMap((mark, i) => (mark ? [i + 1] : [])) ?? []
+  return m && marks.length === 1 ? { count: Number(m[1]), marked: marks[0] as 1 | 2 | 3 } : null
+}
+
 /** Whether a Codex pane is past its startup dialogs: it shows the composer, empty or with a draft. */
 export function codexComposerUp(ansiScreen: unknown): boolean {
   const lines = stripAnsi(String(ansiScreen ?? '')).split(/\r?\n/)
@@ -126,6 +146,7 @@ export function startupDialogTitle(
     return 'Claude startup dialog'
   }
   if (codexUpdateDialog(ansiScreen)) return CODEX_UPDATE_DIALOG
+  if (codexHooksMenu(ansiScreen)) return 'Codex hooks review'
   if (/retires on|Switch to |Select a model|Choose a model/i.test(plain)) return 'Codex model selection dialog'
   if (/trust this (?:folder|directory|workspace)|Yes, proceed/i.test(plain)) return 'Codex folder trust dialog'
   return 'Codex startup dialog'

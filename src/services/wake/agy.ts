@@ -17,6 +17,7 @@ import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, codexOpenElsewhere, codexPromptAt } from '../../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../../core/dialogs/agy-dialogs.ts'
+import { codexHooksMenu } from '../../core/dialogs/codex-input.ts'
 import { stripAnsi } from '../../core/dialogs/input-box.ts'
 import { stillTyped } from '../../core/launch/spawn-args.ts'
 import {
@@ -59,7 +60,12 @@ export interface AgyOps extends ShellAgentOps {
 
 /** Codex readiness requires a session ID, reported by herdr or verified from foreground argv. */
 export interface CodexOps extends ShellAgentOps {
-  codex: { line(session: string): string | null; draft(screen: string): string | null }
+  codex: {
+    line(session: string): string | null
+    draft(screen: string): string | null
+    /** Answers Codex's question about its hooks when only ours are waiting (codex-trust.ts, #1565). */
+    trustHooks?(pane: string, session: string): Promise<boolean>
+  }
 }
 
 type SleeperOps = AgyOps | CodexOps
@@ -298,6 +304,7 @@ export async function waitAgyReady(
 ): Promise<'ready' | 'blocked' | 'locked' | 'timeout'> {
   const { sleep, now } = clock(t)
   const want = session.toLowerCase()
+  let hooksPassed = false
   for (const deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
     const p = ops.codex ? await ops.herdr.pane(pane, { verifyCodexResume: true }) : await ops.herdr.pane(pane)
     if (!p) return 'timeout'
@@ -307,6 +314,12 @@ export async function waitAgyReady(
     if (ops.codex) {
       const screen = await ops.herdr.screen(pane).catch(() => '')
       if (codexOpenElsewhere(screen)) return 'locked'
+      if (codexHooksMenu(screen)) {
+        // Once: a second Enter could go to whatever comes after it.
+        hooksPassed ||= !!(await ops.codex.trustHooks?.(pane, session))
+        if (!hooksPassed) return 'blocked'
+        continue
+      }
     }
     if (p.agent_status === 'idle' || p.agent_status === 'done') {
       if (!got) {

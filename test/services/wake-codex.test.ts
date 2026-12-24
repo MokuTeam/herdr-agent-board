@@ -7,8 +7,10 @@ import { resumedCodexSession } from '../../src/core/codex.ts'
 import { codexDraft } from '../../src/core/dialogs/codex-input.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
+import { trustOwnHooksOnScreen } from '../../src/services/codex-trust.ts'
 import { wakeAgy } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
+import { codexHome, hooksQuestion, LOCKED_CONFIG } from '../support/codex-hooks.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { enterSandbox, sandbox } from '../support/sandbox.ts'
@@ -603,4 +605,64 @@ test.each(['timeout', 'blocked'] as const)('#1296 logs Codex wake failure for %s
   const expected = why === 'blocked' ? 'it waits for an answer in its terminal' : 'it did not start in time'
   expect(await createWakeEngine(w.deps).wake(ID)).toEqual({ ok: false, error: expected })
   expect(w.log).toContain(`${label} (codex) did not wake: ${expected}`)
+})
+
+test("a Codex that wakes to the question about the board's own hooks goes past it; with another hook among them it waits (#1565)", async () => {
+  for (const [count, status] of [
+    [3, 'idle'],
+    [3, 'blocked'],
+    [4, 'idle'],
+  ] as const) {
+    const w = world()
+    const home = codexHome(join(isolatedHome(), 'codex'), { foreign: count > 3 ? ['Stop'] : [], config: LOCKED_CONFIG })
+    w.deps.codex.codex.trustHooks = (pane, session) => {
+      expect(session).toBe(ID)
+      return trustOwnHooksOnScreen(pane, home, w.io)
+    }
+    const engine = createWakeEngine(w.deps)
+    expect(await engine.sleep(ID)).toMatchObject({ ok: true })
+    w.io.on(
+      a => a[1] === 'run' && a[3] === LINE,
+      () => {
+        w.pane.agent_status = status
+        w.io.screens[PANE] = hooksQuestion(count)
+      },
+    )
+    const keys = () => w.io.calls.filter(a => a[1] === 'send-keys').map(a => a[3])
+    const before = keys().length
+    let entered = false
+    let looks = 0
+    w.io.on(
+      a => a[1] === 'send-keys' && a[3] === 'down',
+      () => {
+        w.io.screens[PANE] = hooksQuestion(count, 2)
+      },
+    )
+    w.io.on(
+      a => a[1] === 'send-keys' && a[3] === 'enter',
+      () => {
+        entered = true
+      },
+    )
+    // The question stays drawn for a few more looks: no second Enter goes there.
+    w.io.on(
+      a => entered && a[1] === 'read',
+      () => {
+        if (++looks < 4) return
+        w.pane.agent_status = 'idle'
+        w.io.screens[PANE] = '› Ask Codex to do anything'
+      },
+    )
+    const woke = await engine.wake(ID)
+    const sent = keys().slice(before)
+    if (count > 3) {
+      expect(woke.ok).toBe(false)
+      expect(sent).not.toContain('enter')
+      expect(sent).not.toContain('down')
+    } else {
+      expect(woke).toMatchObject({ ok: true, pane: PANE })
+      expect(sent.slice(-2)).toEqual(['down', 'enter'])
+      expect(sent.filter(k => k === 'enter')).toHaveLength(1)
+    }
+  }
 })

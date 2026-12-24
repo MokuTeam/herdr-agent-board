@@ -5,10 +5,12 @@ import {
   codexChoiceDialog,
   codexComposerUp,
   codexDraft,
+  codexHooksMenu,
   codexKeyedDialog,
   codexUpdateDialog,
   startupDialogTitle,
 } from '../../src/core/dialogs/codex-input.ts'
+import { hooksQuestion } from '../support/codex-hooks.ts'
 
 // Codex 0.169's composer in an `herdr agent read --ansi` capture: a bold "›", the placeholder dim.
 const footer = '\x1b[22m \x1b[2mGPT-6.1-Sol default · ~/work\x1b[0m\n \x1b[2m? for shortcuts\x1b[0m'
@@ -127,4 +129,37 @@ test('the other pickers with that hint are dialogs, and not the update question 
     expect(codexUpdateDialog(composer)).toBe(false)
     expect(codexKeyedDialog(composer)).toBe(false)
   }
+})
+
+test("Codex's startup question about hooks: its count and mark, only from a screen that takes the key (#1565)", () => {
+  expect(codexHooksMenu(hooksQuestion(3))).toEqual({ count: 3, marked: 1 })
+  expect(codexHooksMenu(`$ codex\r\n${hooksQuestion(1, 2).replaceAll('\n', '\r\n')}\r\n\r\n`)).toEqual({
+    count: 1,
+    marked: 2,
+  })
+  expect(startupDialogTitle(hooksQuestion(3), 'codex')).toBe('Codex hooks review')
+  // Codex's own snapshot, 40 columns wide.
+  const narrow = hooksQuestion(2, 3)
+    .replace('sandbox after', 'sandbox\n  after')
+    .replace("(hooks won't", "(hooks\n     won't")
+  expect(codexHooksMenu(narrow)).toEqual({ count: 2, marked: 3 })
+  for (const other of [
+    '',
+    // While it writes the trust, and when that failed.
+    hooksQuestion(2)
+      .replace('them.\n', 'them.\n  Trusting hooks...\n')
+      .replace(/[123]\. /g, '   ')
+      .replace(/\n.*confirm.*/, ''),
+    hooksQuestion(2).replace('them.\n', 'them.\n  Failed to trust hooks: config/batchWrite failed\n'),
+    // Not drawn whole, no mark or two, other keys, an option more.
+    hooksQuestion(2).split('\n').slice(0, -1).join('\n'),
+    hooksQuestion(2, 0),
+    hooksQuestion(2).replace('  2. Trust', '› 2. Trust'),
+    hooksQuestion(2).replace('enter confirm', 'alt-y confirm'),
+    hooksQuestion(2).replace('\n\n  enter', '\n  4. Remove them\n\n  enter'),
+    // The list its first option opens, and a conversation that quotes the question.
+    '  2 hooks need review before they can run\n  t trust all · enter review · esc close',
+    `${hooksQuestion(3)}\n\n› Ask Codex to do anything\n  GPT-6.1-Sol default · ~/work`,
+  ])
+    expect(codexHooksMenu(other)).toBeNull()
 })

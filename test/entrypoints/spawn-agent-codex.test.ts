@@ -10,6 +10,7 @@ import { codexCommand } from '../../src/core/launch/agents.ts'
 import { parseArgs, type SpawnOptions } from '../../src/core/launch/spawn-args.ts'
 import { openInProfile } from '../../src/services/launch/launcher.ts'
 import { askBoard } from '../../src/services/launch/spawn-board.ts'
+import { codexHome, hooksQuestion, LOCKED_CONFIG, trustIn } from '../support/codex-hooks.ts'
 import { gitDir, pluginRepo } from '../support/plugin-tar.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
@@ -615,6 +616,44 @@ test('the hooks-review screen is a dialog: a clear error, nothing typed', async 
   expect(r.stderr).toContain('(t, then esc)')
   expect(r.stderr).toContain('herdr agent prompt wA:p9 "/rename Acme invoices"')
   expect(promptsOf(box)).toHaveLength(0)
+}, 30_000)
+
+test("before Codex starts, its home gets the missing trust of the board's hooks; the dedicated home when there is one (#1565)", async () => {
+  for (const dedicated of [false, true]) {
+    const { box, dir } = await codexBox()
+    const own = codexHome(join(box.env.HOME as string, '.codex'), { foreign: ['Stop'] })
+    const other = codexHome(join(box.dir, 'Codex дом 100%'))
+    if (dedicated) boardConfig(box, { codexHome: other })
+    const r = await runSpawn(box, argsFor(dir))
+    assert.equal(r.code, 0, r.stderr)
+    expect(Object.keys(trustIn(dedicated ? other : own))).toHaveLength(3)
+    expect(existsSync(join(dedicated ? own : other, 'config.toml'))).toBe(false)
+    expect(box.calls().some(a => a[1] === 'send-keys')).toBe(false)
+  }
+}, 30_000)
+
+test('at "Hooks need review" for the board\'s hooks alone spawn-agent trusts them and goes on; with another among them it asks (#1565)', async () => {
+  const at = async (screens: string[], foreign: string[] = []) => {
+    const seq = screens.map(text => ({ text }))
+    const { box, dir } = await codexBox({}, { ...STATE, 'pane read': { seq } })
+    codexHome(join(box.env.HOME as string, '.codex'), { foreign, config: LOCKED_CONFIG })
+    const r = await runSpawn(box, argsFor(dir))
+    return { box, r, keys: box.calls().filter(a => a[1] === 'send-keys') }
+  }
+  // Seen, looked at again for each key, and once more while Codex writes the trust.
+  const first = hooksQuestion(3)
+  const ours = await at([first, first, hooksQuestion(3, 2), hooksQuestion(3, 2), CODEX_READY])
+  assert.equal(ours.r.code, 0, ours.r.stderr)
+  expect(ours.keys).toEqual([
+    ['pane', 'send-keys', 'wA:p9', 'down'],
+    ['pane', 'send-keys', 'wA:p9', 'enter'],
+  ])
+  expect(briefsOf(ours.box)).toHaveLength(1)
+  const mixed = await at([hooksQuestion(4)], ['Stop'])
+  assert.equal(mixed.r.code, 1)
+  expect(mixed.r.stderr).toContain('waits for its hooks to be trusted')
+  expect(mixed.r.stderr).toContain('(Trust all and continue, or Review hooks to see them)')
+  expect([mixed.keys, promptsOf(mixed.box)]).toEqual([[], []])
 }, 30_000)
 
 test('a /rename that was dropped is typed again; a name that never shows is an error that names the way out', async () => {
