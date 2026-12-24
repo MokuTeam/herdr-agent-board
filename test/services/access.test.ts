@@ -635,8 +635,17 @@ test("a node viewer's ticket marks one login, once, within 2 minutes; the view s
   expect(s.access.markNode(theirs.login.id, ticket)).toBe(false)
   expect(s.access.verify(theirs.token)?.node).toBeUndefined()
 
+  // The last one of each device only, whatever the pairing.
+  const older = s.access.nodeTicket(node)
+  const elsewhere = s.access.nodeTicket({ ...node, device: 'server-2' })
+  s.access.nodeTicket({ ...node, pairing: hashToken('paired anew') })
+  expect(s.access.markNode(theirs.login.id, older)).toBe(false)
+  expect(s.access.markNode(theirs.login.id, elsewhere)).toBe(true)
+  expect(s.access.verify(theirs.token)?.node?.device).toBe('server-2')
+
   const late = s.access.nodeTicket(node)
   s.tick(2 * 60_000 + 1)
   expect(s.access.markNode(theirs.login.id, late)).toBe(false)
+  expect(s.access.verify(theirs.token)?.node?.device).toBe('server-2')
   expect(JSON.stringify(s.access.view())).not.toContain(node.pairing)
 })

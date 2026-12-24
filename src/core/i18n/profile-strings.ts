@@ -53,7 +53,7 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
       'A call by link runs its fork over ssh in the board’s profile, {board}: a call from {profile} would run in the wrong account; start it at the board’s computer',
     // the same on a board with nodes: a node's MokuPilot runs it in the right profile (#700), its login marked by its own board (#755)
     'mokupilot.err.profileNode':
-      'A call by link runs its fork over ssh in the board’s profile, {board}: a call from {profile} would run in the wrong account; start it at the board’s computer, or on a node in a window its own agent-board opened there (the web action)',
+      'A call by link runs its fork over ssh in the board’s profile, {board}: a call from {profile} would run in the wrong account; start it at the board’s computer, or on a node: close the board’s window there first (an open one is only brought to the front), then open it with the web action of the agent-board there',
     // a MokuPilot call from a session in another profile than the board's whose folder is not known (services/mokupilot.ts)
     'mokupilot.err.profileUnknown':
       'The folder of this session’s profile is not known ({profile}): a call could run in the wrong account',
@@ -194,7 +194,7 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
       'Звонок по ссылке запускает форк по ssh в профиле доски, {board}: звонок из {profile} пошёл бы не в том аккаунте; начни его за компьютером доски',
     // the same on a board with nodes: a node's MokuPilot runs it in the right profile (#700), its login marked by its own board (#755)
     'mokupilot.err.profileNode':
-      'Звонок по ссылке запускает форк по ssh в профиле доски, {board}: звонок из {profile} пошёл бы не в том аккаунте; начни его за компьютером доски или на узле, в окне, которое открыла там его agent-board (действие web)',
+      'Звонок по ссылке запускает форк по ssh в профиле доски, {board}: звонок из {profile} пошёл бы не в том аккаунте; начни его за компьютером доски или на узле: сначала закрой там окно доски (открытое только выйдет вперёд), потом открой его действием web той agent-board',
     // a MokuPilot call from a session in another profile than the board's whose folder is not known (services/mokupilot.ts)
     'mokupilot.err.profileUnknown':
       'Папка профиля этой сессии неизвестна ({profile}): звонок мог бы пойти не в том аккаунте',

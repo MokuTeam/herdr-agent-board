@@ -69,6 +69,8 @@ test('the login a node opened the board for gets the link of another profile’s
     const r = await call(who)
     expect([r.status, r.url]).toEqual([409, undefined])
     expect(r.error).toContain('would run in the wrong account')
+    // A window that is open is only raised, and gets no ticket: closing it comes first.
+    expect(r.error).toContain('close the board’s window there first')
   }
   await refused(atNode)
   await refused(elsewhere)

@@ -116,7 +116,10 @@ export interface Access {
   endAll(): void
   /** Signs a login out by its own token. */
   endToken(token: string): boolean
-  /** A ticket for the window node `node`'s own board is opening there (#755): one use, within 2 minutes. */
+  /**
+   * A ticket for the window node `node`'s own board is opening there (#755): one use, within 2
+   * minutes, and only the last one of its device.
+   */
   nodeTicket(node: LoginNode): string
   /** Marks a login with the node a ticket was made for; false for a ticket unknown, used or late. */
   markNode(id: string, ticket: unknown): boolean
@@ -465,7 +468,12 @@ export function createAccess({
       return true
     },
 
-    nodeTicket: node => newChallenge({ kind: 'node', node }),
+    nodeTicket(node) {
+      // One a device: a node that keeps asking pushes no passkey sign-in out of the 50.
+      for (const [ticket, p] of challenges)
+        if (p.kind === 'node' && p.node.device === node.device) challenges.delete(ticket)
+      return newChallenge({ kind: 'node', node })
+    },
 
     markNode(id, ticket) {
       const pending = typeof ticket === 'string' ? challenges.get(ticket) : undefined
