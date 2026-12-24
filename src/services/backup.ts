@@ -31,7 +31,7 @@ import {
   updateTarget,
   writeKey,
 } from '../adapters/backup-store.ts'
-import { type BoardDb, damageOf, dbFile, integrityOf, openDb, replaceContents } from '../adapters/db.ts'
+import { type BoardDb, damageOf, dbFile, holdAlone, integrityOf, openDb, replaceContents } from '../adapters/db.ts'
 import { hostKeyPinned, knownHostsReady, sshBin } from '../adapters/ssh.ts'
 import {
   activeTargets,
@@ -561,7 +561,7 @@ function keepFewest(path: string, prefix: string): void {
  * (board.db.before-restore-<time>), so a restore can be undone by another; then its rows are
  * replaced in place (db.ts replaceContents) while the board runs. A database too damaged for that
  * is replaced as a file with `replaceFile`, only while the web board is stopped (`boardRunning`
- * says), its files moved aside to damaged-<time>/.
+ * says) and no other process has it open, its files moved aside to damaged-<time>/.
  */
 export async function restore(o: {
   from: RestoreFrom
@@ -657,6 +657,8 @@ export async function restore(o: {
       if (await (o.boardRunning ?? (async () => false))()) throw new BackupError('backup.err.boardRunning')
       const aside = join(dirname(live), `damaged-${stamp(now())}`)
       const { renameSync, copyFileSync } = await import('node:fs')
+      const letGo = holdAlone(live)
+      if (!letGo) throw new BackupError('backup.err.fileBusy')
       const moved: string[] = []
       try {
         for (const end of ['', '-wal', '-shm', '.damaged.json']) {
@@ -675,6 +677,8 @@ export async function restore(o: {
         const code = (err as NodeJS.ErrnoException).code
         if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') throw new BackupError('backup.err.fileBusy')
         throw err
+      } finally {
+        letGo()
       }
       copyFileSync(path, live)
       // the targets' seq was the old file's: the next backup takes this one

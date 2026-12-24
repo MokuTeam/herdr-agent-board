@@ -16,7 +16,7 @@
 // it, board.db.damaged.json, and from then on every change is refused until a restore
 // (services/backup.ts) clears the mark. A file newer than the code (an older board after a
 // downgrade) opens for reading only.
-import { Database } from 'bun:sqlite'
+import { constants, Database } from 'bun:sqlite'
 import {
   closeSync,
   existsSync,
@@ -31,6 +31,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { t } from '../core/lang.ts'
 import { LATEST, MIGRATIONS, type Migration } from './db-schema.ts'
 import { stateDir } from './paths.ts'
@@ -403,6 +404,33 @@ export function integrityOf(path: string): { ok: true; version: number } | { ok:
   } finally {
     db?.close(false)
   }
+}
+
+/**
+ * The file held for this process alone while the caller moves it (#1619): what lets go of it, or null
+ * when another process has the database open. Each connection keeps a shared lock on the file for as
+ * long as it is open (WAL), and SQLite's unix-excl asks for the whole of that range at its first read,
+ * before it looks at what it read: a file too damaged to open is held as well. Files moved while held
+ * stay as they were, the WAL beside them too (SQLite writes none back into a file that moved).
+ * Windows itself refuses to move a file somebody has open, and has no such lock to ask for.
+ * shortcut: a process that opens the file in the moments it is being moved waits for the lock and then
+ * has the moved file; have every write look where its file is if a restore is ever run unattended.
+ */
+export function holdAlone(path: string): (() => void) | null {
+  if (process.platform === 'win32' || !existsSync(path)) return () => {}
+  const url = `${pathToFileURL(path).href}?vfs=unix-excl`
+  const db = new Database(url, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_URI)
+  try {
+    db.exec('PRAGMA schema_version')
+  } catch (err) {
+    // not a database any more: read, so held
+    if (!corrupt(err)) {
+      db.close(false)
+      if (busy(err)) return null
+      throw err
+    }
+  }
+  return () => db.close(false)
 }
 
 /**
