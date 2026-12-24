@@ -173,6 +173,7 @@ import {
   enqueueReport,
   findCallStartByCallId,
   getReceipt,
+  type Receipt,
   type ReportReceiptJson,
   readReport,
   reportHash,
@@ -568,6 +569,8 @@ async function postRemoteSession(
   body: Record<string, unknown>,
   device: string,
   name: string,
+  /** What to say when the node has no such session (404), in place of its own words. */
+  gone?: string,
 ): Promise<Record<string, unknown>> {
   const { boardCall, relayLine } = await import('./node-remote-cli.ts')
   const r = await boardCall(cfg.port, `/api/session/${encodeURIComponent(key)}/${action}`, {
@@ -577,6 +580,7 @@ async function postRemoteSession(
   if (!r) throw new Error(NO_BOARD)
   const plain = relayLine(r)
   if (plain) throw new Error(`${name}: ${plain}`)
+  if (r.status === 404 && gone) throw new Error(`${name}: ${gone}`)
   if (r.body.ok !== true) {
     const rawErr = typeof r.body.error === 'string' && r.body.error ? r.body.error : `HTTP ${r.status}`
     throw new Error(`${name}: ${nodeErrorLine(rawErr, device)}`)
@@ -5796,7 +5800,7 @@ function flagValue(flag: string): string | null {
   return value
 }
 
-/** `asked`: the conversation `--status` asks the node about, when it is not the card's own but one a day had before. */
+/** `asked`: the conversation it is about, when that is not the card's own but one a node's MokuPilot day had before. */
 type RemoteCallTarget = { key: string; device: string; name: string; asked?: string }
 
 /** The node's MokuPilot day that went on from the conversation `word` (#1537): its node has that one's receipts. */
@@ -5816,16 +5820,19 @@ async function dayAfter(word: string): Promise<RemoteCallTarget | null> {
 /**
  * Resolve a `call-start` / `call-report` `--session` target when this board is a master or node,
  * returning remote target info when the session runs on another device. Plain standalone boards
- * return `null` immediately with no extra lookups. `past`, for `--status`, which sends nothing: asked
- * whether a conversation a node's day had before counts as that day, when no session here has the id.
+ * return `null` immediately with no extra lookups. A conversation a node's day had before is that day's
+ * when no session has the id (#1544), unless `receipt` finds one here: the report was queued here then.
  */
-async function resolveRemoteCallTarget(rawTarget: string, past?: () => boolean): Promise<RemoteCallTarget | null> {
+async function resolveRemoteCallTarget(
+  rawTarget: string,
+  receipt: () => Receipt | null,
+): Promise<RemoteCallTarget | null> {
   if (!nodeConfig(cfg.node) && masterNodes()) {
     const hit = await matchMasterSession(rawTarget)
     if (hit.kind === 'remote') return { key: hit.key, device: hit.device, name: hit.name }
     if (hit.kind === 'ambiguous') throw new Error(hit.error)
     if (hit.kind === 'local') return null
-    const day = past?.() ? await dayAfter(rawTarget) : null
+    const day = receipt() ? null : await dayAfter(rawTarget)
     if (day) return day
     const at = parseNodeKey(rawTarget)
     if (at && at.device !== masterNodes()?.id) throw new Error(`no session "${rawTarget}" on the board`)
@@ -5859,6 +5866,21 @@ async function resolveRemoteCallTarget(rawTarget: string, past?: () => boolean):
     }
   }
   return null
+}
+
+/**
+ * What a call says to a session on another device. To a conversation a node's MokuPilot day had before it
+ * goes by that one's own address (#1544), which only a board that takes it for the day answers: an older
+ * one has no such session, so nothing is queued there, and sent again it is no second report.
+ */
+function postCall(
+  { key, device, name, asked }: RemoteCallTarget,
+  action: 'callstart' | 'callend' | 'callreport',
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (!asked) return postRemoteSession(key, action, body, device, name)
+  const gone = `node "${device}" does not take it for an earlier conversation of its MokuPilot day, nothing was queued: update the board there and send it again`
+  return postRemoteSession(nodeKey(device, asked), action, body, device, name, gone)
 }
 
 async function resolveLocalCallSession(
@@ -5948,7 +5970,7 @@ async function callStart(): Promise<void> {
   if (flagWords.includes('--status')) {
     if (!callId) throw new Error('--status requires --call-id')
     callStartIdentity(session, callId)
-    const remote = await resolveRemoteCallTarget(target, () => !getReceipt(session, callId, 'start'))
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(session, callId, 'start'))
     if (remote) {
       const ask = { status: true, callId, ...(remote.asked && { session: remote.asked }) }
       const r = await postRemoteSession(remote.key, 'callstart', ask, remote.device, remote.name)
@@ -5966,21 +5988,15 @@ async function callStart(): Promise<void> {
   if (!start) throw new Error(usage)
   const parsed = parseCallStartInput({ session, fork, title, start, callId, harness })
   if ('error' in parsed) throw new Error(`${usage}; ${parsed.error}`)
-  const remote = await resolveRemoteCallTarget(target)
+  const remote = await resolveRemoteCallTarget(target, () => (callId ? getReceipt(session, callId, 'start') : null))
   if (remote) {
-    const res = await postRemoteSession(
-      remote.key,
-      'callstart',
-      {
-        ...(parsed.fork !== undefined && { fork: parsed.fork }),
-        ...(parsed.title !== undefined && { title: parsed.title }),
-        start: parsed.start,
-        ...(parsed.callId && { callId: parsed.callId }),
-        ...(parsed.harness && { harness: parsed.harness }),
-      },
-      remote.device,
-      remote.name,
-    )
+    const res = await postCall(remote, 'callstart', {
+      ...(parsed.fork !== undefined && { fork: parsed.fork }),
+      ...(parsed.title !== undefined && { title: parsed.title }),
+      start: parsed.start,
+      ...(parsed.callId && { callId: parsed.callId }),
+      ...(parsed.harness && { harness: parsed.harness }),
+    })
     if (parsed.callId && isRecord(res.receipt)) {
       return printCallStartReceipt({
         ...(res.receipt as Parameters<typeof printCallStartReceipt>[0]),
@@ -6023,7 +6039,7 @@ async function callEnd(): Promise<void> {
   if (target && explicitSession) {
     if (statusOnly) {
       callEndIdentity(explicitSession, parsed.callId)
-      const remote = await resolveRemoteCallTarget(target, () => !getReceipt(explicitSession, parsed.callId, 'end'))
+      const remote = await resolveRemoteCallTarget(target, () => getReceipt(explicitSession, parsed.callId, 'end'))
       if (remote) {
         const r = await postRemoteSession(
           remote.key,
@@ -6039,19 +6055,13 @@ async function callEnd(): Promise<void> {
       if (!receipt) throw new Error('no receipt for this session and call-id')
       return printCallStartReceipt(formatCallStartReceiptJson(receipt))
     }
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(explicitSession, parsed.callId, 'end'))
     if (remote) {
-      const res = await postRemoteSession(
-        remote.key,
-        'callend',
-        {
-          callId: parsed.callId,
-          ...(parsed.reason && { reason: parsed.reason }),
-          ...(parsed.harness && { harness: parsed.harness }),
-        },
-        remote.device,
-        remote.name,
-      )
+      const res = await postCall(remote, 'callend', {
+        callId: parsed.callId,
+        ...(parsed.reason && { reason: parsed.reason }),
+        ...(parsed.harness && { harness: parsed.harness }),
+      })
       if (isRecord(res.receipt)) {
         return printCallStartReceipt(res.receipt as Parameters<typeof printCallStartReceipt>[0])
       }
@@ -6150,7 +6160,7 @@ async function callReport(): Promise<void> {
   }
   if (flagWords.includes('--status')) {
     if (!reportId) throw new Error('--status requires --report-id')
-    const remote = await resolveRemoteCallTarget(target, () => !getReceipt(session, reportId))
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(session, reportId))
     if (remote) {
       const r = await postRemoteSession(
         remote.key,
@@ -6181,20 +6191,14 @@ async function callReport(): Promise<void> {
     .replace(/\r\n?/g, '\n')
     .trim()
   if (!report) throw new Error(`the report ${file} is empty`)
-  const remote = await resolveRemoteCallTarget(target)
+  const remote = await resolveRemoteCallTarget(target, () => (reportId ? getReceipt(session, reportId) : null))
   if (remote) {
-    const res = await postRemoteSession(
-      remote.key,
-      'callreport',
-      {
-        report,
-        ...(reportId && { reportId }),
-        ...(callId && { callId }),
-        ...(harness && { harness }),
-      },
-      remote.device,
-      remote.name,
-    )
+    const res = await postCall(remote, 'callreport', {
+      report,
+      ...(reportId && { reportId }),
+      ...(callId && { callId }),
+      ...(harness && { harness }),
+    })
     if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as ReportReceiptJson)
     return console.log(
       `ok · call report ${String(res.id)} for ${remote.name || session.slice(0, 8)} (on node ${remote.device}), typed in once the session is free`,

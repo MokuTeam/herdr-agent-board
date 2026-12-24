@@ -293,11 +293,11 @@ export function enqueueCallEnd(
   const now = opts.now ?? Date.now()
   const cardKey = opts.item?.key ?? input.session.toLowerCase()
   const cwd = opts.item?.cwd ?? opts.cwd
-  // A MokuPilot day may have heard of the call's start in an earlier conversation than of its end (#1537): the
+  // A MokuPilot day may have heard of the call's start in another conversation than of its end (#1537, #1544): the
   // title is part of the text, so an end sent again has to find the same one.
   const ended = getReceipt(input.session, input.callId, 'end')
-  const earlier = opts.item?.day ? (dayPredecessors(input.session)?.reverse() ?? []) : []
-  const startReceipt = callStartAmong([...(ended ? [ended.session] : []), input.session, ...earlier], input.callId)
+  const day = opts.item?.day ? [opts.item.key, ...(dayPredecessors(opts.item.key)?.reverse() ?? [])] : []
+  const startReceipt = callStartAmong([...(ended ? [ended.session] : []), input.session, ...day], input.callId)
   const cardMatch = findCardCallWaitByCallId(input.callId).find(
     m => m.cardKey === cardKey || m.cardKey.toLowerCase() === input.session.toLowerCase(),
   )
