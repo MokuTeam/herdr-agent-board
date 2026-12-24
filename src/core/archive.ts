@@ -27,6 +27,8 @@ export interface ArchiveCandidate {
   /** The user keeps it in sight: a tidy-up leaves it be (by hand it goes as any other). */
   favorite?: boolean
   projectMaster?: boolean
+  /** The device a move takes it to, while the move holds it here (#1582). */
+  movingTo?: string | undefined
 }
 
 /** What the archive's rules read of a schedule entry (a ScheduleEntry is one). */
@@ -51,6 +53,8 @@ export function archiveBlock(
 ): string {
   if (!it || it.launchOnly || it.launch) return 'archive.why.starting'
   if (it.projectMaster === true) return 'archive.why.projectMaster'
+  // Its reminders would go into the archive, and the move would take them for cancelled.
+  if (it.movingTo) return 'archive.why.leaving'
   // Claude, Antigravity and Codex sessions can be taken off the board; without a session id
   // (a pane-only session) the pane closes and the card goes, with no way to bring it back.
   if (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') return 'archive.why.notClaude'

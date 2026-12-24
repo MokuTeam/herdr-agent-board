@@ -57,6 +57,7 @@ import { inputDraft } from '../core/dialogs/input-box.ts'
 import { parentProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { sameDir, sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
+import { heldMove } from '../core/move-device.ts'
 import { launchTarget, type ProfileSet, sessionProfile } from '../core/profiles.ts'
 import { SESSION_ID } from '../core/resume.ts'
 import { cleanName, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
@@ -355,7 +356,15 @@ export async function askArchive(
   } = {},
 ): Promise<AskArchive> {
   const block = (status = item.status) =>
-    archiveBlock({ ...item, status, projectMaster: isProjectMaster(item.key) }, listEntries())
+    archiveBlock(
+      {
+        ...item,
+        status,
+        projectMaster: isProjectMaster(item.key),
+        movingTo: heldMove(readCard(item.key))?.to,
+      },
+      listEntries(),
+    )
   const blocked = block()
   const teach = explicit && item.agent === 'claude' && !!item.session
   if (blocked && !(teach && blocked === 'archive.why.dialog')) return { ok: false, why: blocked }
@@ -496,6 +505,8 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
   if (listEntries().some(e => e.key === key && e.receipt)) return keep(r, 'archive.why.report', '', log, zone)
   // A move to the other agent began in the undo window (#1117): the pane is the move's, the card stays.
   if (switchUnderWay(key)) return keep(r, 'archive.why.moving', '', log, zone)
+  // Nor did one to another device (#1582), which has it asleep by now.
+  if (heldMove(readCard(key))) return keep(r, 'archive.why.leaving', '', log, zone)
   const free = await freeToClose(deps, r)
   if (!free.ok) {
     // herdr not answering is tried again; the session itself not being free calls it off.

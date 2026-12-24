@@ -5,18 +5,19 @@
 // changes nothing in a checkout; a file of the checkout's own that git does not show is never written over.
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { claudeProjects } from '../../src/adapters/known-folders.ts'
+import { transcriptPath } from '../../src/adapters/move-pack.ts'
 import { stateDir } from '../../src/adapters/paths.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { worktreePath } from '../../src/core/launch/names.ts'
 import type { MovePack } from '../../src/core/move-device.ts'
 import { nodesConfig } from '../../src/core/nodes.ts'
-import type { Item } from '../../src/core/types.ts'
-import { createMoveIn, defaultMoveRepo, type MoveIn, type MoveInDeps } from '../../src/services/move-in.ts'
+import type { Item, LaunchView } from '../../src/core/types.ts'
+import { createMoveIn, defaultMoveRepo, type MoveIn, type MoveInDeps, openStarts } from '../../src/services/move-in.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/sandbox.ts'
 
@@ -32,20 +33,20 @@ let co = ''
 let bare = ''
 let started: { body: Record<string, unknown>; session: string }[] = []
 let startOk = true
-const gitEnvKept: Record<string, string | undefined> = {}
+const envKept: Record<string, string | undefined> = {}
 
-function setGitEnv(vars: Record<string, string>): void {
+function setEnv(vars: Record<string, string>): void {
   for (const [k, v] of Object.entries(vars)) {
-    if (!(k in gitEnvKept)) gitEnvKept[k] = process.env[k]
+    if (!(k in envKept)) envKept[k] = process.env[k]
     process.env[k] = v
   }
 }
 
 afterEach(() => {
-  for (const [k, v] of Object.entries(gitEnvKept)) {
+  for (const [k, v] of Object.entries(envKept)) {
     if (v === undefined) delete process.env[k]
     else process.env[k] = v
-    delete gitEnvKept[k]
+    delete envKept[k]
   }
 })
 
@@ -161,6 +162,7 @@ test('what came of a commit is told by the id of its move, one under way waited 
       return startOk ? { ok: true, id: 'L1' } : { ok: false, field: 'launch', error: 'herdr did not answer' }
     },
     look: async () => [],
+    launch: () => ({ state: 'starting' }) as LaunchView,
   })
   const p = await pack(m, {})
   const committed = m.commit(p, 'move-1')
@@ -192,13 +194,12 @@ test('what came of a commit is told by the id of its move, one under way waited 
 test('what came of a commit is known by its id over a restart, whatever the session does since: closed here, or a card asleep from before (#1529)', async () => {
   const item = { key: S, session: S, name: 'Atlas', agent: 'claude', cwd: co } as Item
   const asleep = { ...item, sleeping: true } as Item
-  const m = moveIn()
+  const m = moveIn({ launch: () => ({ state: 'done' }) as LaunchView })
   const p = await pack(m, {})
   expect((await m.commit(p, 'move-1')).ok).toBe(true)
-  const restarted = (items: Item[] | null, over: Partial<MoveInDeps> = {}) =>
-    moveIn({ look: async () => items, ...over })
+  const restarted = (items: Item[] | null) => moveIn({ look: async () => items })
   // It ran here and was closed since: woken at its source, the old conversation would go on beside this one.
-  expect(await restarted([]).outcome('move-1', S)).toMatchObject({ ok: true, started: true, cwd: co, launch: 'L1' })
+  expect(await restarted([]).outcome('move-1', S)).toMatchObject({ ok: true, started: true, cwd: co, launch: '' })
   // The commit never came: a card that a move before left here asleep is no start.
   expect(await restarted([asleep]).outcome('move-2', S)).toMatchObject({ ok: true, started: false })
 
@@ -209,15 +210,267 @@ test('what came of a commit is known by its id over a restart, whatever the sess
   await until(() => existsSync(join(stateDir(), 'moves-in', 'move-3.json')))
   for (const items of [null, [], [asleep], [{ ...item, launchOnly: true } as Item]])
     expect((await restarted(items).outcome('move-3', S)).ok).toBe(false)
-  expect(await restarted([item]).outcome('move-3', S)).toMatchObject({ ok: true, started: true, cwd: co })
+  setEnv({ BOARD_TEST_PACE: '0.01' })
+  const back = restarted([item])
+  await until(async () => (await back.outcome('move-3', S)).ok)
+  expect(await back.outcome('move-3', S)).toMatchObject({ ok: true, started: true, cwd: co, launch: '' })
+})
+
+test('how the start of a move ended is known by its id once its launch is forgotten, over a restart too; one not seen to its end is not said to run (#1582)', async () => {
+  setEnv({ BOARD_TEST_PACE: '0.01' })
+  const launches = new Map<string, LaunchView>()
+  const show = (id: string, state: string) => launches.set(id, { state } as LaunchView)
+  let n = 0
+  const m = moveIn({
+    start: async () => {
+      show(`L${++n}`, 'starting')
+      return { ok: true, id: `L${n}` }
+    },
+    launch: id => launches.get(id),
+    look: async () => [],
+  })
+  const recorded = (move: string): string => readFileSync(join(stateDir(), 'moves-in', `${move}.json`), 'utf8')
+  for (const [move, launch, end, said] of [
+    ['move-1', 'L1', 'done', { ok: true, started: true, cwd: co, launch: '' }],
+    ['move-2', 'L2', 'failed', { ok: true, started: false, why: 'its resume failed there' }],
+  ] as const) {
+    writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+    expect(await m.commit(await pack(m, {}), move)).toMatchObject({ ok: true, launch })
+    // On its way: a master before this waits for the launch it is given.
+    expect(await m.outcome(move, S)).toMatchObject({ ok: true, started: true, launch })
+    expect((await moveIn({ look: async () => [] }).outcome(move, S)).ok).toBe(false)
+    show(launch, end)
+    await until(() => !recorded(move).includes('"starting"'))
+    launches.clear()
+    for (const board of [m, moveIn({ look: async () => [] })]) expect(await board.outcome(move, S)).toMatchObject(said)
+  }
+})
+
+test('a launch that failed says nothing while Claude is in its pane: it may wait at a dialog, or still load (#1582)', async () => {
+  setEnv({ BOARD_TEST_PACE: '0.01' })
+  const up = { key: S, session: S, name: 'Atlas', agent: 'claude', pane: 'wP:p9', cwd: co } as Item
+  const nameless = { ...up, key: 'pane-wP:p9', session: null } as Item
+  let items: Item[] | null = []
+  let launch: Partial<LaunchView> | undefined
+  const m = moveIn({ look: async () => items, launch: () => launch as LaunchView | undefined })
+  let n = 0
+  const start = async (l: Partial<LaunchView>, seen: Item[] | null): Promise<string> => {
+    writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+    launch = l
+    items = seen
+    expect((await m.commit(await pack(m, {}), `move-${++n}`)).ok).toBe(true)
+    await Bun.sleep(200)
+    return `move-${n}`
+  }
+  const failed = async (move: string): Promise<boolean> => {
+    const r = await m.outcome(move, S)
+    return r.ok && !r.started
+  }
+  for (const kind of ['dialog', 'timeout'] as const) {
+    const at = { state: 'failed', kind, pane: 'wP:p9' } as const
+    const move = await start(at, [nameless])
+    expect(await m.outcome(move, S)).toMatchObject({ ok: true, started: true, launch: 'L1' })
+    // Also once the launch is not shown any more.
+    launch = undefined
+    await Bun.sleep(200)
+    expect((await m.outcome(move, S)).ok).toBe(false)
+    items = [up]
+    await until(async () => (await m.outcome(move, S)).ok)
+    items = []
+    expect(await m.outcome(move, S)).toMatchObject({ ok: true, started: true, launch: '', cwd: co })
+
+    // The pane gone, empty, another session's by now, or none ever there: it did not come up.
+    const other = { ...up, key: 'other', session: '7c9e6679-7425-40de-944b-e07fc1f90ae7' } as Item
+    for (const seen of [[], [other]]) {
+      const gone = await start(at, seen)
+      await until(() => failed(gone))
+    }
+    const none = await start({ state: 'failed', kind }, [{ ...nameless, cwd: home }])
+    await until(() => failed(none))
+  }
+  // The board cannot read its sessions: it does not say that it failed before it can.
+  const move = await start({ state: 'failed', kind: 'other' }, null)
+  expect(await m.outcome(move, S)).toMatchObject({ ok: true, started: true, launch: 'L1' })
+  items = []
+  await until(() => failed(move))
+})
+
+test('a start that its owner closed or waved off here ends too: up if its session is, else not, and not by a tab that is just closing (#1582)', async () => {
+  setEnv({ BOARD_TEST_PACE: '0.02' })
+  const up = { key: S, session: S, name: 'Atlas', agent: 'claude', pane: 'wP:p9', cwd: co } as Item
+  let looks: (Item[] | null)[] = []
+  let shown = true
+  const m = moveIn({
+    look: async () => (looks.length > 1 ? looks.shift() : looks[0]) ?? null,
+    launch: () => (shown ? { state: 'starting', pane: 'wP:p9' } : null),
+  })
+  let n = 0
+  for (const [seen, started] of [
+    [[[up], []], false],
+    [[null, [up], null, []], false],
+    [[[], [up]], true],
+  ] as const) {
+    writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+    shown = true
+    const move = `move-${++n}`
+    expect((await m.commit(await pack(m, {}), move)).ok).toBe(true)
+    looks = [...seen] as (Item[] | null)[]
+    shown = false
+    await until(async () => (await m.outcome(move, S)).ok)
+    expect(await m.outcome(move, S)).toMatchObject({ ok: true, started })
+  }
+})
+
+test('a start that a board before did not see to its end is watched again: up is kept, and failed only said once its time is over (#1582)', async () => {
+  setEnv({ BOARD_TEST_PACE: '0.01' })
+  const up = { key: S, session: S, name: 'Atlas', agent: 'claude', pane: 'wP:p9', cwd: co } as Item
+  /** A commit whose board stops while the start is on its way in `pane`. */
+  const cut = async (move: string, pane: string | null): Promise<void> => {
+    writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+    let stopped = false
+    const m = moveIn({
+      launch: () => {
+        if (stopped) throw new Error('stopped')
+        return { state: 'starting', pane }
+      },
+    })
+    expect((await m.commit(await pack(m, {}), move)).ok).toBe(true)
+    stopped = true
+    await Bun.sleep(50)
+  }
+  const started = async (
+    items: Item[] | null,
+  ): Promise<{ says: (move: string) => Promise<unknown>; items: Item[] | null }> => {
+    const board = { items, says: async (_: string): Promise<unknown> => null }
+    const m = moveIn({ look: async () => board.items })
+    for (const s of openStarts()) await m.outcome(s.move, s.session)
+    board.says = async move => {
+      const r = await m.outcome(move, S)
+      return r.ok ? r.started : 'not known'
+    }
+    return board
+  }
+  await cut('move-1', 'wP:p9')
+  expect(openStarts()).toEqual([{ move: 'move-1', session: S }])
+  const first = await started([up])
+  await until(() => !openStarts().length)
+  first.items = [] // closed here before its master asked
+  expect([await first.says('move-1'), await (await started([])).says('move-1')]).toEqual([true, true])
+
+  await cut('move-2', 'wP:p9')
+  const at = { ...up, key: 'pane-wP:p9', session: null } as Item
+  setEnv({ BOARD_DIALOG_WAIT_MS: '600' })
+  const second = await started([])
+  await Bun.sleep(300)
+  expect(await second.says('move-2')).toBe('not known')
+  await until(async () => (await second.says('move-2')) === false)
+  expect(openStarts()).toEqual([])
+
+  // Its pane is known to this board too: Claude still in it is no failed start.
+  await cut('move-3', 'wP:p9')
+  setEnv({ BOARD_DIALOG_WAIT_MS: '1' })
+  const third = await started([at])
+  await Bun.sleep(300)
+  expect(await third.says('move-3')).toBe('not known')
+  third.items = null
+  await Bun.sleep(300)
+  expect(await third.says('move-3')).toBe('not known')
+  third.items = []
+  await until(async () => (await third.says('move-3')) === false)
+
+  // Up while no board looked, and put to sleep since; one asleep from before the move says nothing.
+  await cut('move-4', 'wP:p9')
+  const asleep = (activity: number): Item => ({ ...up, sleeping: true, activity }) as Item
+  const fourth = await started([asleep(Date.now() + 60_000)])
+  await until(async () => (await fourth.says('move-4')) === true)
+  await cut('move-5', 'wP:p9')
+  const fifth = await started([asleep(1)])
+  await until(async () => (await fifth.says('move-5')) === false)
+})
+
+test('a start whose pane is not known says nothing while a Claude with no session yet is in its folder (#1582)', async () => {
+  setEnv({ BOARD_TEST_PACE: '0.01', BOARD_DIALOG_WAIT_MS: '1' })
+  const up = { key: S, session: S, name: 'Atlas', agent: 'claude', pane: 'wP:p9', cwd: co } as Item
+  const nameless = { ...up, key: 'pane-wP:p9', session: null, cwd: `${co}/` } as Item
+  let items: Item[] = []
+  const look = async () => items
+  const says = async (m: MoveIn, move: string): Promise<unknown> => {
+    const r = await m.outcome(move, S)
+    return r.ok ? r.started : 'not known'
+  }
+  // [how the start is lost to the board that asks]
+  let n = 0
+  for (const lost of ['waved off', 'restarted'] as const)
+    for (const [then, started] of [
+      [[up], true],
+      [[], false],
+      [[{ ...up, key: 'other', session: '7c9e6679-7425-40de-944b-e07fc1f90ae7' } as Item], false],
+      [[{ ...nameless, cwd: home } as Item], false],
+    ] as const) {
+      writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+      const move = `move-${++n}`
+      items = [nameless]
+      let shown = true
+      // The launcher names its pane only when it ends: a restart in the middle of it leaves no launch either.
+      const first = moveIn(
+        lost === 'restarted'
+          ? { start: () => new Promise<never>(() => {}) }
+          : { look, launch: () => (shown ? { state: 'starting', pane: null } : null) },
+      )
+      const committed = first.commit(await pack(first, {}), move)
+      if (lost === 'waved off') expect((await committed).ok).toBe(true)
+      else await until(() => openStarts().some(s => s.move === move))
+      shown = false
+      const m = lost === 'restarted' ? moveIn({ look }) : first
+      await says(m, move)
+      await Bun.sleep(300)
+      expect({ lost, move, says: await says(m, move) }).toEqual({ lost, move, says: 'not known' })
+      items = [...then]
+      await until(async () => (await says(m, move)) !== 'not known')
+      expect({ lost, move, says: await says(m, move) }).toEqual({ lost, move, says: started })
+    }
+})
+
+test('a session that came up and was closed here before a board looked did run here: it wrote into its conversation (#1582)', async () => {
+  setEnv({ BOARD_TEST_PACE: '0.01', BOARD_DIALOG_WAIT_MS: '1' })
+  const conversation = transcriptPath(join(home, '.claude'), co, S)
+  for (const [move, line] of [
+    ['move-1', ''],
+    ['move-2', `${JSON.stringify({ type: 'user', sessionId: S })}\n`],
+  ] as const) {
+    writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+    const first = moveIn({ start: () => new Promise<never>(() => {}) })
+    void first.commit(await pack(first, {}), move)
+    await until(() => openStarts().some(s => s.move === move))
+    if (line) appendFileSync(conversation, line)
+    const m = moveIn({ look: async () => [] })
+    await until(async () => (await m.outcome(move, S)).ok)
+    expect(await m.outcome(move, S)).toMatchObject({ ok: true, started: !!line, ...(line && { cwd: co, launch: '' }) })
+  }
+})
+
+test('a reminder cancelled at the source is taken out again, and only from this session (#1582)', async () => {
+  const m = moveIn()
+  const entries = ['aaa111', 'bbb222'].map(id => ({ id, text: `look at ${id}`, next: 1000 }))
+  const p = { ...(await pack(m, {})), entries }
+  expect((await m.commit(p, 'move-1')).ok).toBe(true)
+  expect(m.settle(p, 'move-1')).toEqual({ ok: true, entries: 2 })
+  const other = addEntry({ key: 'other', text: 'mine', next: 1000 })
+  const left = { ...p, entries: entries.slice(1) }
+  for (let i = 0; i < 2; i++) expect(m.settle(left, 'move-1', ['aaa111', other.id, '../x'])).toMatchObject({ ok: true })
+  expect(
+    listEntries()
+      .map(e => e.id)
+      .sort(),
+  ).toEqual(['bbb222', other.id].sort())
 })
 
 test('the reminders of a move are put in once, however often it is asked and over a restart: one that fired here since does not come back (#1541)', async () => {
   const logs: string[] = []
-  const m = moveIn({ log: text => logs.push(text) })
+  const m = moveIn({ log: text => logs.push(text), launch: () => ({ state: 'done' }) as LaunchView })
   const entries = ['aaa111', 'bbb222'].map(id => ({ id, text: `look at ${id}`, next: 1000 }))
   const p = { ...(await pack(m, {})), entries }
-  expect(await m.check(p)).toMatchObject({ ok: true, once: true })
+  expect(await m.check(p)).toMatchObject({ ok: true, once: true, ends: true })
   expect((await m.commit(p, 'move-1')).ok).toBe(true)
   // One cannot be written here now: it is said, and only that one goes in the next time.
   const blocked = join(stateDir(), 'schedule', 'bbb222.json')
@@ -232,7 +485,7 @@ test('the reminders of a move are put in once, however often it is asked and ove
   expect(moveIn().settle(p, 'move-1')).toEqual({ ok: true, entries: 2 })
   expect(listEntries()).toEqual([])
   // What came of the commit is still told.
-  expect(await moveIn().outcome('move-1', S)).toMatchObject({ ok: true, started: true, launch: 'L1' })
+  expect(await moveIn().outcome('move-1', S)).toMatchObject({ ok: true, started: true, launch: '' })
   // A master of the version before gives no id: put in each time it asks, as before.
   expect(m.settle(p)).toEqual({ ok: true, entries: 2 })
   expect(listEntries().length).toBe(2)
@@ -297,7 +550,7 @@ function setupExampleRemote(): { seed: string; bareRepo: string; mainHead: strin
   git(seed, 'commit', '--quiet', '-m', 'feature-commit')
   git(seed, 'push', '--quiet', '-u', 'origin', 'feature-x')
   const featureHead = git(seed, 'rev-parse', 'HEAD')
-  setGitEnv({
+  setEnv({
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: `url.${bareRepo.replace(/\\/g, '/')}.insteadOf`,
     GIT_CONFIG_VALUE_0: REMOTE_URL,
@@ -474,7 +727,7 @@ test('session that left master still returns to card.moved.cwd, even with nodes.
 test('laptop-born session is refused when address cannot be cloned', async () => {
   const missingBare = join(home, 'missing-remote.git')
   const missingUrl = 'https://example.test/anna/missing.git'
-  setGitEnv({
+  setEnv({
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: `url.${missingBare.replace(/\\/g, '/')}.insteadOf`,
     GIT_CONFIG_VALUE_0: missingUrl,

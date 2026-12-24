@@ -591,6 +591,8 @@ export interface Item {
   movedTo?: string
   /** When that move mark was written (`card.moved.at`); absent when unmarked or unrecorded. */
   movedAt?: number
+  /** The device a move takes it to, while the move holds it asleep here (#1582, core/move-device.ts heldMove). */
+  movingTo?: string
   /** The Telegram routing key (`topic:...` or cwd) for this session, populated on nodes (#701). */
   tgKey?: string
   /** Browser tabs currently held by this session (#1185), omitted when none. */

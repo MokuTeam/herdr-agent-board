@@ -422,6 +422,7 @@ const ITEM: Record<string, Check> = {
   queued: v => waitOf(v) ?? undefined,
   movedTo: nonEmpty(LEN.id),
   movedAt: num,
+  movingTo: nonEmpty(LEN.id),
   formerPanes: list(str(LEN.id), 20),
   fromFile: yes,
   agent: str(32),

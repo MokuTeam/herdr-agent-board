@@ -18,7 +18,7 @@ import { isRecord } from '../adapters/json-store.ts'
 import { findTranscript, trustsFolder } from '../adapters/move-files.ts'
 import { checkoutChangeList, fileHash, type ListedFile, listSessionFiles } from '../adapters/move-pack.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../adapters/pane-facts.ts'
-import { listEntries, removeEntry } from '../adapters/schedule-store.ts'
+import { entryGone, listEntries, removeEntry } from '../adapters/schedule-store.ts'
 import { askWakeToForget, peekWakeSessions, wakeSessionsFile } from '../adapters/wake-files.ts'
 import { isSidebarPane } from '../core/board-pane.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -43,9 +43,12 @@ export type PackResult =
   | { ok: true; pack: MovePack; key: string; wasAwake: boolean }
   | { ok: false; why: string; kind?: MoveWhy['kind'] | 'gone' | 'busy'; sleep?: SleepOutcome }
 
-/** `up`: its owner has the session here, and what was scheduled for it with it. */
+/**
+ * `up`: its owner has the session here, and what was scheduled for it with it. `cancelled`: the entries that
+ * went with the pack and were cancelled here since (#1582).
+ */
 export type FinishResult =
-  | { ok: true; notes: string[] }
+  | { ok: true; notes: string[]; cancelled?: string[] }
   | { ok: false; why: string; gone?: true; lost?: true; up?: true }
 
 export interface MoveOut {
@@ -282,16 +285,18 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
     const pack = movePackOf(raw)
     const item = items.find(i => i.session === session)
     if ('field' in pack || pack.session !== session || !item) return null
-    const went = new Set(pack.entries.map(e => e.id))
+    const own = new Set(
+      listEntries()
+        .filter(e => e.key === item.key)
+        .map(e => e.id),
+    )
     const left = readCard(item.key)?.leaving
     return {
       item,
       move: undefined,
       pane: null,
       files: [],
-      entries: listEntries()
-        .filter(e => e.key === item.key && went.has(e.id))
-        .map(e => e.id),
+      entries: pack.entries.map(e => e.id).filter(id => own.has(id) || entryGone(id)),
       wasAwake: false,
       cwd: pack.cwd,
       at: Date.now(),
@@ -488,7 +493,12 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       if (!p) {
         // Asked again: the answer to the first was lost.
         const done = readCard(session)?.moved
-        if (isRecord(done) && done.to === to) return { ok: true, notes: [] }
+        if (isRecord(done) && done.to === to)
+          return {
+            ok: true,
+            notes: [],
+            ...(Array.isArray(done.cancelled) && { cancelled: done.cancelled.map(String) }),
+          }
         p = now && packedBefore(session, pack, now)
       }
       // A master before #1529 asks once, and holds nothing: with its pack here it is finished as before.
@@ -504,8 +514,11 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       const notes: string[] = []
       // What of the checkout went with it, so a move back here takes these same changes as its own.
       const changed = Object.keys(p.changes).length
+      // On the card too, for a master that did not hear it and asks again.
+      const cancelled = p.entries.filter(entryGone)
+      const off = cancelled.length > 0 && { cancelled }
       writeCard(p.item.key, {
-        moved: { to, cwd: p.cwd, at: Date.now(), ...(changed && { changes: p.changes }) },
+        moved: { to, cwd: p.cwd, at: Date.now(), ...(changed && { changes: p.changes }), ...off },
         leaving: '',
       })
       if (changed) notes.push(`its ${changed} uncommitted change(s) went with it and stay here too`)
@@ -573,7 +586,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
         }
       }
       deps.wake.forget()
-      return { ok: true, notes }
+      return { ok: true, notes, ...off }
     },
   }
   return {

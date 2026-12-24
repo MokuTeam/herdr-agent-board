@@ -943,6 +943,7 @@ export async function collect(
     items.push({
       ...base,
       ...(moved && { movedTo: moved.to, ...(moved.at !== null && { movedAt: moved.at }) }),
+      ...(held && base.sleeping && { movingTo: held.to }),
       // A name given on the board beats the one herdr and Claude know it by; autoName is theirs.
       name,
       autoName,

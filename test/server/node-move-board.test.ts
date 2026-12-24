@@ -108,8 +108,11 @@ async function fakeWake(
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, wakes, close: () => server.close() }
 }
 
-/** herdr ready to resume `session` in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9. */
-function resumable(box: Sandbox, cwd: string, session = S): void {
+/**
+ * herdr ready to resume `session` in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9;
+ * `tabs` false: it makes no tab. `up` false: Claude is not up in it yet.
+ */
+function resumable(box: Sandbox, cwd: string, session = S, tabs = true, up = true): void {
   const fresh = {
     pane_id: 'wP:p9',
     tab_id: 'wP:t9',
@@ -124,9 +127,13 @@ function resumable(box: Sandbox, cwd: string, session = S): void {
   box.state({
     'api snapshot': { result: { snapshot: { panes: [shell], tabs: [], workspaces } } },
     'workspace list': { result: { workspaces } },
-    'tab create': { result: { tab: { tab_id: 'wP:t9' }, root_pane: { pane_id: 'wP:p9', terminal_id: 'term-9' } } },
+    ...(tabs && {
+      'tab create': { result: { tab: { tab_id: 'wP:t9' }, root_pane: { pane_id: 'wP:p9', terminal_id: 'term-9' } } },
+    }),
     'pane run': { result: null },
-    'pane get': { seq: [{ result: { pane: { ...fresh, agent: null } } }, { result: { pane: fresh } }] },
+    'pane get': {
+      seq: [{ result: { pane: { ...fresh, agent: null } } }, ...(up ? [{ result: { pane: fresh } }] : [])],
+    },
     'pane list': { result: { panes: [shell] } },
     // Claude's empty input box: a resume that herdr calls idle waits for it (#1295).
     'pane read': { text: `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}` },
@@ -218,7 +225,11 @@ function masterSession(box: Sandbox): string {
 }
 
 async function pairWithSession(
-  o: { nodeEnv?: (id: string) => Record<string, string>; masterCfg?: Record<string, unknown> } = {},
+  o: {
+    nodeEnv?: (id: string) => Record<string, string>
+    masterCfg?: Record<string, unknown>
+    startWaitMs?: number
+  } = {},
 ): Promise<{
   pair: Pair
   cwd: string
@@ -252,7 +263,7 @@ async function pairWithSession(
       mkdirSync(join(home(box), '.claude'), { recursive: true })
       writeFileSync(join(home(box), '.claude', '.credentials.json'), '{}')
     },
-    masterEnv: { BOARD_MOVE_START_WAIT_MS: '20000' },
+    masterEnv: { BOARD_MOVE_START_WAIT_MS: String(o.startWaitMs ?? 20_000) },
   })
   nodeCwd = join(pair.nodes[0]?.box.dir ?? '', 'example.com', 'anna', 'atlas-feature-x', 'web')
   await readyToMove(pair)
@@ -560,6 +571,91 @@ test('a commit whose answer is lost never runs the session on both boards: aslee
   }
 }, 90_000)
 
+test('a session whose start failed on the node goes on here, however long the node is not heard, also over a restart of the master (#1582)', async () => {
+  const { pair, close } = await pairWithSession({ startWaitMs: 300 })
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'), S, false)
+    // The node takes the commit, and nothing of how the start goes is heard.
+    let deaf = true
+    let asked = 0
+    node.proxy.intercept = async (_method, path) => {
+      if (!/\/move\/in\/(launch\/.*|outcome)$/.test(path)) return null
+      asked++
+      return deaf ? new Response('', { status: 502 }) : null
+    }
+    const moved = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((moved.body.results as Record<string, unknown>[])[0]).toMatchObject({
+      result: 'refused',
+      why: expect.stringContaining('its start on server-1 has not come up yet: it may run there'),
+    })
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const before = asked
+    await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    await waitFor(
+      async () => asked > before + 2,
+      () => {},
+    )
+    expect(cardOf(pair.master.box)).toMatchObject({ leaving: { to: 'server-1' } })
+    expect([cardOf(pair.master.box).moved, existsSync(entryFile(pair.master.box, 'abc123'))]).toEqual([undefined, true])
+    deaf = false
+    const records = join(stateFolder(pair.master.box), 'open-moves')
+    await waitFor(
+      async () => !readdirSync(records).length,
+      () => {},
+    )
+    expect([cardOf(pair.master.box).moved, cardOf(pair.master.box).leaving]).toEqual([undefined, undefined])
+    expect([existsSync(entryFile(pair.master.box, 'abc123')), existsSync(entryFile(node.box, 'abc123'))]).toEqual([
+      true,
+      false,
+    ])
+  } finally {
+    close()
+  }
+}, 60_000)
+
+test('while its start waits on the node the source card is not archived, and a start waved off there is seen to its end all the same: its reminder goes there (#1582)', async () => {
+  const { pair, close } = await pairWithSession({ startWaitMs: 300 })
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    const there = join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web')
+    resumable(node.box, there, S, true, false)
+    const moved = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((moved.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'refused' })
+    const ask = (url: string, body: unknown): Promise<Response> =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(body),
+      })
+    const archived = await ask(`${pair.master.url}/api/archive`, { op: 'archive', keys: [S] })
+    expect(await archived.json()).toMatchObject({ ok: false, failed: [{ key: S, why: 'archive.why.leaving' }] })
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(true)
+    // The page knows it too: no Archive on its card, and a tidy-up leaves it.
+    await waitFor(
+      async () => (await items(pair.master.url)).some(i => i.key === S && i.movingTo === 'server-1'),
+      () => pair.master.proc.send('refresh'),
+    )
+
+    const shown = (await (await fetch(`${node.url}/api/board`)).json()) as { launches: { id: string }[] }
+    expect(shown.launches.length).toBe(1)
+    expect((await ask(`${node.url}/api/launch/${shown.launches[0]?.id}/dismiss`, {})).status).toBe(200)
+    await Bun.sleep(500)
+    expect(cardOf(pair.master.box).moved).toBeUndefined()
+    resumable(node.box, there)
+    await waitFor(
+      async () => !!cardOf(pair.master.box).moved && tookReminder(node.box),
+      () => {},
+    )
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(false)
+  } finally {
+    close()
+  }
+}, 60_000)
+
 test("a session's reminder that the node did not take, or did not say so, is asked for until it has: gone from the master at once, it fires on the node only and once, also over a restart of the master (#1541)", async () => {
   const { pair, masterWakes, close } = await pairWithSession({ masterCfg: { scheduleTickSec: 0.2 } })
   try {
@@ -610,6 +706,16 @@ test("a session's reminder that the node did not take, or did not say so, is ask
     )
     await Bun.sleep(500)
     expect([existsSync(there), existsSync(here), masterWakes]).toEqual([false, false, []])
+
+    // One it has by now that was cancelled at the source is taken out again (#1582).
+    writeFileSync(there, JSON.stringify({ id: 'abc123', key: S, text: 'check the map', next: Date.now() + 86_400_000 }))
+    const { pack, move } = kept[0] as { pack: Record<string, unknown>; move: string }
+    const settled = await fetch(`http://127.0.0.1:${node.proxy.port}/api/node/move/in/settle`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${node.token}`, 'x-board': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ pack: { ...pack, entries: [] }, move, cancelled: ['abc123'] }),
+    })
+    expect([await settled.json(), existsSync(there)]).toMatchObject([{ ok: true }, false])
   } finally {
     await close()
   }

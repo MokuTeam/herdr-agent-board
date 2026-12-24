@@ -237,7 +237,7 @@ import { createLaunches } from '../services/launch/launches.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
 import { readLocalAttachment } from '../services/local-attachment-read.ts'
 import { launchMokupilot, mokupilotCheck, mokupilotStatusCheck } from '../services/mokupilot.ts'
-import { createMoveIn, type MoveIn } from '../services/move-in.ts'
+import { createMoveIn, type MoveIn, openStarts } from '../services/move-in.ts'
 import { createMoveOut, type MoveOut } from '../services/move-out.ts'
 import { createNodeBundle, nodeBundleDeps } from '../services/node/bundle.ts'
 import { createCheckouts } from '../services/node/checkout.ts'
@@ -1333,7 +1333,7 @@ export async function startServer({
           }),
         profiles: () => deps.profiles(),
         start: (body, session) => launches.start(body, board.items(), { resume: session }),
-        launch: id => launches.list().find(l => l.id === id),
+        launch: id => launches.state(id),
         look: async () => {
           await board.refresh()
           return board.stale() ? null : board.items()
@@ -3699,6 +3699,8 @@ export async function startServer({
   // Shells a board before this one opened and that are gone by now are forgotten.
   if (terminalOn(cfg)) void terminals.prune()
   setup.start()
+  // Starts of sessions moved to here that the board before this one did not see to their end (#1582).
+  for (const { move, session } of openStarts()) void movers().in.outcome(move, session)
   void listener.sync()
   // The listener first: ssh forwards to it, so it starts only once that listens (a stray ssh a
   // board before left is ended first).

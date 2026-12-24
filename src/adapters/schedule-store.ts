@@ -84,6 +84,9 @@ export function getEntry(id: unknown): ScheduleEntry | null {
   return ID.test(String(id)) ? readJson(fileOf(String(id)), isEntry) : null
 }
 
+/** Whether the entry is there no more: one whose file cannot be read now still is. */
+export const entryGone = (id: string): boolean => !existsSync(fileOf(id))
+
 /**
  * Whether a board that runs the schedule answers now: with the web board off (`web` false) the
  * terminal board's process, which runs it itself (entrypoints/tui.ts); else the web board's payload
