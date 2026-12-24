@@ -168,6 +168,24 @@ describe('nodePart', () => {
     ])
   })
 
+  test("a node's session that does not take what is due for it says so on the master's card (#1389)", () => {
+    const got = nodePart(
+      {
+        items: [item()],
+        launches: [],
+        schedules: [
+          { id: 'a1b2c3', key: SID, text: 'x', next: 5, stuck: true, stuckSince: 7, stuckWhy: 'dialog' },
+          { id: 'd4e5f6', key: SID, text: 'x', next: 5, stuck: 1, stuckSince: '7', stuckWhy: {} },
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.schedules.map(e => [e.stuck, e.stuckSince, e.stuckWhy])).toEqual([
+      [true, 7, 'dialog'],
+      [undefined, undefined, undefined],
+    ])
+  })
+
   test('a field that is not what the type says is dropped, not passed on', () => {
     const got = nodePart(
       {
@@ -409,6 +427,14 @@ describe('nodePart', () => {
       ['@server-1:str', undefined],
       ['@server-1:num', undefined],
     ])
+  })
+  test('#1342: which Codex a card with no session is comes along as it is; a wrong shape is left out', () => {
+    const got = nodePart(
+      { items: [item({ key: 'pane-p1', codexRun: '11,12@term_1' }), item({ key: 'pane-p2', codexRun: { pid: 11 } })] },
+      'server-1',
+    )
+    expect(got?.items[0]).toMatchObject({ key: '@server-1:pane-p1', codexRun: '11,12@term_1' })
+    expect(got?.items[1]).not.toHaveProperty('codexRun')
   })
   test('#1207: a queued wake on an item and a queued launch say why; a wrong shape is left out', () => {
     const queued = { kind: 'memory', freeMb: 812, needMb: 2048 }

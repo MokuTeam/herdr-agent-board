@@ -556,7 +556,8 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
 - "Setup incomplete" in the toolbar, quietly, while something the board needs does not work on
   this computer (the checks of `board doctor`, run when the board starts and every 10 minutes).
   It opens the list: what is set up, what is not, what each missing piece costs and how to fix
-  it, with the commands to copy. Optional parts that are off (sleep and wake turned off,
+  it, with the commands to copy. On a board with nodes the list names the computer it checks: the
+  page may be open on another. Optional parts that are off (sleep and wake turned off,
   notifications) are listed but never raise it. "Hide until something changes" puts it away until
   the problems are other ones. Sleep and wake on but not running for more than a minute has a
   quiet note of its own, "Wake stopped", which opens Settings → "Sleep and wake…".
@@ -1196,11 +1197,18 @@ The MCP spawn tool refuses `trust: true` for Codex, and the CLI refuses `--trust
 `--sandbox` stay on this computer. With no overrides Codex runs on the user's `config.toml`.
 `--dangerously-bypass-approvals-and-sandbox` is not offered. Codex is started with `--no-daemon`
 when it takes the option: without it the session runs in Codex's shared background server, in its
-env, and herdr never learns the session's id (no card, no hooks, no `board` for the agent). When
-`codexHome` is set in config.json (`install.ts --codex --codex-home`), the new tab gets
-`CODEX_HOME=<that folder>`, from the board's window too; `--pane` is then refused, as a pane keeps
-the env it has. Codex has no session id until its first prompt, so the card of a session started
-on a model (`modelWant`) is written once the brief went in; the output line ends with ` kind=codex`.
+env, and herdr never learns the session's id (no card, no hooks, no `board` for the agent). Every
+start and wake of Codex by the board, forks aside, also gets `-c check_for_update_on_startup=false`:
+with a newer version out Codex opens on "Update now / Skip", which would stop the session.
+`config.toml` keeps its own setting, and a Codex you start yourself still asks; its card then says so,
+and the board answers nothing there. When `codexHome` is set in config.json
+(`install.ts --codex --codex-home`), the new tab gets `CODEX_HOME=<that folder>`, from the board's
+window too; `--pane` is then refused, as a pane keeps the env it has. Codex has no session id until
+its first prompt, so the card of a session started on a model (`modelWant`) is written once the
+brief went in; the output line ends with ` kind=codex`. Until then a `board send` to it is kept for
+that one Codex, by its process and terminal: if another one has the pane by the time the message goes,
+nothing is typed and the sender is told. Where herdr does not say which Codex runs there (herdr older
+than 0.9.5), `board send` refuses and says why.
 
 which is how the board knows who started whom. With `nodes` in config.json (a board with other
 devices to place sessions on) and the board answering on its port, a new session (no
@@ -1410,6 +1418,18 @@ dialog for the session's own folder, and leaves one for another folder to you), 
 not travel as it was (an image Claude does not take, an agy step that had not settled) is listed in
 the outcome by kind and count.
 
+The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
+comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
+full name its start asked for, else the model family of its last Claude Code turn, as the profile sets
+it (`opus[1m]` stays) or, when the profile starts another family, by its alias (`haiku`), which
+names the current model of that family. A profile set to a `[1m]` model is left for a model without
+it only when the conversation surely fits (agy took no turn, or its new session file is 200 kB at
+most): an alias can name a model with a window of 200k tokens. Else the session starts on the
+profile's default, and the outcome names the model it did not go back to, for you to pick. A session
+with no turn in Claude Code starts on the profile's default, and one that moves to agy on agy's
+default. The effort is not carried. The card keeps what was asked for (`modelWant`), and shows it, or
+no model, until the target's first turn: the turns before it are the source's.
+
 It refuses, with nothing changed, when the session is mid-turn, in a dialog, has text in its input
 box or helpers running, is in another agent than Claude Code or agy, has a turn-resume, restart or
 sleep waiting in the schedule, when the separate herdr-wake plugin runs (turn it off, or use
@@ -1434,7 +1454,12 @@ other scheduled runs wait and go to the session the card ends up with, and so do
 --now`, which falls back to the schedule as it does for a session in a dialog, and your answer to
 the session's thread question or decision. Every other write of the board into the pane (wake, a
 tell, the terminal board, a worker's reminder) meets one guard in the herdr adapter, which leaves
-the pane alone until the move ends (`src/adapters/pane-guard.ts`).
+the pane alone until the move ends (`src/adapters/pane-guard.ts`). A move of the card to another
+Claude profile (`board move`, the card's and lane's menus) or to another device is refused with the
+same line before anything is copied or put to sleep, and one that a switch overtook while it put the
+session to sleep stops before the copy (a move to another device wakes the session again). The other
+way round, a session on its way to another device is not switched until that move ended or was
+called off (one whose master went away halfway lets go after an hour).
 
 A session asleep moves too, without being woken: the move finds it where wake would wake it, from
 wake's own records, and has wake hold it meanwhile (by its pane, or by its session id where wake
@@ -1445,10 +1470,12 @@ runs, the card follows it as for any move, wake forgets the sleeper and the pane
 session ends awake. A failure leaves it asleep as wake keeps it: the target's files are removed, its
 wake line is typed back at the prompt of its own pane (not run), or the tab opened for it is
 closed. It is refused, with nothing changed, when wake is off (what wake keeps of it would outlast
-the move), when wake no longer keeps it asleep or it runs again (move it again, as a session that
-runs), when its own pane runs something else or shows no shell prompt, and when its pane was closed
-and its folder is gone. While it moves, its card stays where it is and carries the move, and wake's
-own wake, sleep and Telegram router leave it alone, by its pane, session id or name. Wake keeps
+the move), when the wake that runs is from a build that cannot hold a sleeper (it says what it can
+hold in `GET /alive`; restart it), when wake no longer keeps it asleep or it runs again (move it
+again, as a session that runs), when its own pane runs something else or shows no shell prompt, and
+when its pane was closed and its folder is gone. While it moves, its card stays where it is and
+carries the move, and wake's own wake, sleep and Telegram router leave it alone, by its pane,
+session id or name. Wake keeps
 that hold in memory for ten minutes at most, so while the record is there, the move under way
 included, the web board's look has wake hold the sleeper again at each pass (every 30 seconds; a
 renewal wake does not answer in time leaves the hold as it is). Two windows are left: up to one
@@ -1460,10 +1487,10 @@ pane: wake holds the old session by its id instead, so the target can be message
 as any session, and each look asks wake once more until it forgets (the card carries the move
 meanwhile, with that line). A move of that card is refused meanwhile with the same line. Give-up
 asks wake once more; when wake still does not forget, or is off, the record goes at your word, and
-the answer says that wake still keeps the old session, which must not be woken (nothing holds it
-from then on, so a Telegram message to its topic can wake it; keeping it asleep without wake's
-answer is #1172). A node's sleeper
-moves on the node the same way.
+the old session is written down in `<state>/wake-forget.json`: wake drops it at its next look or
+start, whatever kept it from answering, and then takes it off that file (one you resumed and that
+went to sleep again since stays). Its hold on the old session stays until then, ten minutes at most.
+A node's sleeper moves on the node the same way.
 
 A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
 its start, and looks again every 30 seconds while that folder is there (it goes with its last
@@ -1525,7 +1552,8 @@ session works, waits in a dialog or has helpers running, or while an entry of th
 it (a restart, a sleep, a turn's resume). A sleeping card is offered the move, as it moves without
 being woken (its window says so, and where the target starts); what only the move can find out
 (wake off, the sleeper woken meanwhile, its folder gone) is its refusal when asked. Its window takes the profile (a
-move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
+move to Claude Code with two profiles or more shown; none picked, the service picks; a node's card
+offers none, as the page's list is this computer's, and the node picks), the model, a
 box that trusts the session's folder (on), and says what will not travel. A refusal shows as the
 move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
 start of the conversation. The outcome shows line by line. The move goes on when the window closes
@@ -1535,7 +1563,9 @@ master says so too) is said so, with no second try: the move may still run. The 
 move's phase while it runs and, for ten minutes after, how a move that began ended (the payload's
 `switchEnd`, kept in the web board's memory, which a node passes on to its master, never later than
 the master's clock): a failed move's lines say what failed and that the source was started again; a
-refusal that changed nothing leaves the card as it was. While a move holds the card, its menu, its
+refusal that changed nothing leaves the card as it was. The board that serves the page counts the ten
+minutes, not the browser, and a new move of the card asked on the page drops how the last one ended,
+also when it is refused. While a move holds the card, its menu, its
 Stop, Sleep and Write and the sheet's Wake, Sleep, Restart, Archive and send box (its Enter too)
 gray what types into the pane, ends or moves the session (the service's own list, `MOVING_REFUSED`
 in `src/core/switch-block.ts`), with the service's words said once under the menu. A kept move
@@ -2032,6 +2062,22 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   not count) is not touched: the scheduler tries again every tick (15 s) and sends once it can.
   After `scheduleWaitMin` (240) minutes of trying, the run is logged as missed: a one-off entry
   goes, a cron one moves to its next time.
+- A session that does not take what is due for it is told about (#1389): at once when its wake
+  failed (it stopped at a dialog, say), after 30 minutes of tries for any other reason. One line,
+  once until it takes something or is at work again, however many entries wait and also over a
+  restart of the board: which session, how many wait, since when and why, and after how long what is
+  not taken is given up (`scheduleWaitMin`), never their text. It goes to the sessions that sent them
+  (a sleeping one is not woken for it) and to the one picked in Settings → Sleep and wake… (woken,
+  once if that fails), but not to a session that is stuck itself; the card of the stuck session says
+  the same, but for the last. **With nobody picked the senders are told all the same, on every board
+  that has this version**: the setting only adds a reader. A line not delivered by the time its stretch ends is taken back, unless an entry was given up in it (missed
+  for good, not a cron one that moves to its next time): then the line says that instead, how many,
+  and that they have to be sent again if they are still needed, and waits for its reader. Who has
+  read the first line gets no second one. A message for one Codex that is not there any more has its
+  own line (#1342), so its sender gets no second one from here. A wake that did not begin (wake does
+  not answer, no turn to start) is a wait, not a failure. Not called stuck: a session at work, one
+  asleep whose entries are not to wake it, and a device that is offline, which has its own line. The
+  quiet window and the time the board was off do not count.
 - An entry belongs to the session it is for. After `/clear`, which gives the session a new id,
   it goes to the Claude session now in the same pane and folder (the folder herdr gives the
   pane, not the shell's after a `cd`), and the prompt says it was set before `/clear`.
@@ -2428,6 +2474,9 @@ phone sees it read only):
 - **Put idle sessions to sleep** (the reaper), off by default, after 60 minutes, and the sessions
   never to put to sleep: names, workspace labels or titles, exact in any case, or `/regex/`, one
   per line.
+- **Tell of a stuck session**: the one session that hears when another does not take what is due for
+  it, besides those that sent it (#1389), who are told whether or not one is picked. Nobody by
+  default.
 - **Telegram messages (tg-mcp)**: Auto or Off, Off by default. While wake runs it says what it
   found: "connected to <host>", "no tg-mcp set up", or the last poll's error.
 - **Install claude-tg**: the launcher below.
@@ -2702,6 +2751,7 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `pollTimeoutSec` | `25` | the Telegram long poll |
 | `listSleepingDays` | `7` | ListAgents lists sessions asleep for less than this |
 | `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude, and as a safety net when the question stays on a local Claude pane (after a herdr restart or a manual resume); also in Settings → Sleep and wake… |
+| `alertTo` | none | `{ "key", "name" }` of the session told when another one does not take what is due for it (#1389); also in Settings → Sleep and wake… |
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude
@@ -3670,9 +3720,9 @@ keep for that person (Agents on for them, the lane shared), its answer too, with
 and checks. A handle that is unknown,
 whose lane is not shared with them, or whose session was archived (or is being archived) goes to
 the listener with a note: never to a guessed session, and never waking or bringing back an archived
-one. A teammate can only message that agent: never start a session or reach anything else. An older
-board ignores the list (it drops a message with a field it does not know; the next one goes only
-after a day, then longer).
+one. A teammate can only message that agent: never start a session or reach anything else. A board
+too old to read the list is not sent one (#840); one that never takes it gets the next only after a
+day, then longer.
 
 **Published aliases (#866).** In People and agents, open **Agents teammates can address** and save
 an alias next to an exposed session. Use up to 40 letters (A–Z), digits and dashes, starting with
@@ -5162,6 +5212,8 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   any code change, and the new board runs the install again when hooks, skills or launchers changed
   (a dated copy of each `settings.json` first, in `self-update/settings` in the state folder). A
   board that does not come back within 3 minutes is a red line in the panel and in `board doctor`.
+  A board installed from an archive (no `.git`, its commit in `.archive-commit`) has the same
+  controls: its first check turns the folder into a git checkout.
   A node follows its master's version. Settings → Updates on a paired node manages that master's
   schedule. Each update is a line in `web.log`.
 
@@ -5240,7 +5292,8 @@ page's own `Origin`, as a launch does.
 
 Setup (`src/core/setup.ts`, `src/adapters/setup-facts.ts`, `src/services/setup-check.ts`,
 `web/src/components/SetupPop.tsx`): `GET /api/setup` runs the checks again and answers
-`{ checks, todo, sig }`; the board payload has `setup: { todo, sig }` from the last check.
+`{ checks, todo, sig }`; the board payload has `setup: { todo, sig }` from the last check. On a board
+with nodes both also have `machine`, the name of the computer checked.
 
 ## Board keys
 

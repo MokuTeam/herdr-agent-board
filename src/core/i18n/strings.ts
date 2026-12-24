@@ -422,6 +422,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.thread.closed': 'Closed without an answer',
     'err.send': 'Could not send to {name}: {why}',
     'err.codexDeliveryUnavailable': 'Waiting for the Codex conversation journal',
+    'err.codexWhich':
+      'This Codex has had no prompt yet, and the board cannot tell which one the message is for. Type its first prompt in its terminal, or send the message again',
     'err.codexDeliveryUnknown': 'Codex delivery could not be confirmed. Check the conversation before resending.',
     'err.gone': 'The session is no longer on the board',
     'err.unavailable': 'Session unavailable',
@@ -810,6 +812,33 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Your {n} message to {name} waits: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours goes in by itself',
       'Your {n} messages to {name} wait: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours go in by themselves',
     ],
+    'card.stuck': ['{n} entry waits since {since}. {why}', '{n} entries wait since {since}. {why}'],
+    'card.stuckHint':
+      'What is due for this session does not reach it. Whoever sent it is told, and the session picked in Settings → Sleep and wake…',
+    'sched.stuck.told': [
+      '{name} does not take what is due for it: {n} entry waits since {since}. {why}',
+      '{name} does not take what is due for it: {n} entries wait since {since}. {why}',
+    ],
+    // after a line on what waits: how long the board tries
+    'sched.stuck.limit': 'What is not taken after {after} is given up',
+    'sched.stuck.gaveUp': [
+      '{n} entry for {name}, due since {since}, was given up and not delivered. Send it again if it is still needed. The reason: {why}',
+      '{n} entries for {name}, due since {since}, were given up and not delivered. Send them again if they are still needed. The reason: {why}',
+    ],
+    'sched.stuck.dialog': 'A dialog is open in its terminal',
+    'sched.stuck.draft': 'Its input box holds unsent text',
+    'sched.stuck.gone': 'It is not on the board',
+    'sched.stuck.wake': 'Sleep and wake does not answer, or cannot start it now',
+    'sched.stuck.node': 'Its device could not wake it or type into it',
+    'sched.stuck.other': 'The board could not reach it in its terminal',
+    // why as it came: a failed wake's own words
+    'sched.stuck.as': '{why}',
+    'sched.update.told': [
+      'Your {n} message to {name} waits: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours goes in by itself',
+      'Your {n} messages to {name} wait: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours go in by themselves',
+    ],
+    'sched.codexGone.told':
+      'Your message to {name} was not delivered: the board could not reach the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
@@ -1276,6 +1305,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.thread.closed': 'Закрыт без ответа',
     'err.send': 'Не отправил в {name}: {why}',
     'err.codexDeliveryUnavailable': 'Ждём журнал диалога Codex',
+    'err.codexWhich':
+      'У этого Codex ещё не было ни одного запроса, и доска не может понять, какому Codex сообщение. Напиши ему первый запрос в терминале или отправь сообщение ещё раз',
     'err.codexDeliveryUnknown': 'Не удалось подтвердить доставку в Codex. Проверь диалог перед повторной отправкой.',
     'err.gone': 'Сессии больше нет на доске',
     'err.unavailable': 'Сессия недоступна',
@@ -1660,6 +1691,40 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Твои {n} сообщения для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
       'Твои {n} сообщений для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
     ],
+    'card.stuck': [
+      '{n} запись ждёт с {since}. {why}',
+      '{n} записи ждут с {since}. {why}',
+      '{n} записей ждут с {since}. {why}',
+    ],
+    'card.stuckHint':
+      'Сессия не получает то, что ей пора получить. Об этом сказано отправителям и сессии, выбранной в Настройки → Сон и пробуждение…',
+    'sched.stuck.told': [
+      '{name} не получает то, что ей пора получить: {n} запись ждёт с {since}. {why}',
+      '{name} не получает то, что ей пора получить: {n} записи ждут с {since}. {why}',
+      '{name} не получает то, что ей пора получить: {n} записей ждут с {since}. {why}',
+    ],
+    // after a line on what waits: how long the board tries
+    'sched.stuck.limit': 'Что не доставлено за {after}, доска снимает',
+    'sched.stuck.gaveUp': [
+      '{n} запись для {name}, ждала с {since}, снята и не доставлена. Отправь ещё раз, если ещё нужно. Причина: {why}',
+      '{n} записи для {name}, ждали с {since}, сняты и не доставлены. Отправь ещё раз, если ещё нужно. Причина: {why}',
+      '{n} записей для {name}, ждали с {since}, сняты и не доставлены. Отправь ещё раз, если ещё нужно. Причина: {why}',
+    ],
+    'sched.stuck.dialog': 'В её терминале открыт диалог',
+    'sched.stuck.draft': 'В её поле ввода недописанный текст',
+    'sched.stuck.gone': 'Её нет на доске',
+    'sched.stuck.wake': 'Сон и пробуждение не отвечают или не могут сейчас её запустить',
+    'sched.stuck.node': 'Её устройство не смогло её разбудить или набрать в неё текст',
+    'sched.stuck.other': 'Доска не смогла достучаться до её терминала',
+    // why as it came: a failed wake's own words
+    'sched.stuck.as': '{why}',
+    'sched.update.told': [
+      'Твоё {n} сообщение для {name} ждёт: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твоё уйдёт само',
+      'Твои {n} сообщения для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
+      'Твои {n} сообщений для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
+    ],
+    'sched.codexGone.told':
+      'Твоё сообщение для {name} не доставлено: доска не смогла достучаться до Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',

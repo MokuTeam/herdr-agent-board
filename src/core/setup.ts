@@ -307,12 +307,24 @@ export interface SetupCheck {
   detail: string
   fix: string
   code: string
+  /** It is about another computer than the one checked: the page leaves that one's name off its row (#761). */
+  elsewhere?: true
+}
+
+/** Who asks a master with nodes for its checks, and what its nodes say (#761). */
+export interface SetupView {
+  /** The page is open on another computer than this one. */
+  away: boolean
+  /** One of the nodes reports MokuPilot installed. */
+  nodePilot: boolean
 }
 
 /** What the board payload says of the checks: how many need a look, and which (in English, so a language switch is no news). */
 export interface SetupSummary {
   todo: number
   sig: string
+  /** The computer checked, by its name among the devices: only on a board with nodes (#761). */
+  machine?: string
 }
 
 // ------------------------------------------------------------------ the checks
@@ -325,9 +337,10 @@ const samePath = (a: unknown, b: unknown): boolean => !!a && !!b && normPath(a) 
 /**
  * What is set up and what is not, from the facts: a list of checks in the language of `t`. level:
  * ok; error (the board misses something it needs); warn (a part of it does not work); off
- * (optional and not set up: what it would give); na (not on this platform).
+ * (optional and not set up: what it would give); na (not on this platform). `view`: only for the
+ * page of a master with nodes, where MokuPilot belongs on the computer a call is made from.
  */
-export function checkSetup(facts: SetupFacts, t: Translator = english): SetupCheck[] {
+export function checkSetup(facts: SetupFacts, t: Translator = english, view?: SetupView): SetupCheck[] {
   const out: SetupCheck[] = []
   const add = (id: string, level: SetupLevel, title: string, detail = '', fix = '', code = ''): void => {
     out.push({ id, level, title, detail, fix, code })
@@ -755,7 +768,18 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
         t('setup.mokupilot.missingFix'),
         snippet,
       )
-    else
+    else if (view?.away && !view.nodePilot)
+      out.push({
+        id: 'mokupilot',
+        level: 'off',
+        title: t('setup.mokupilot.away'),
+        detail: t('setup.mokupilot.offDetail'),
+        fix: '',
+        code: '',
+        elsewhere: true,
+      })
+    // Where a node has it, there is nothing to set up here.
+    else if (!view?.nodePilot)
       add(
         'mokupilot',
         'off',

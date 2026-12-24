@@ -1,7 +1,7 @@
 // Settings → Updates… (#617, components/updates/UpdatesPanel.tsx UpdatesBody, models/self-update.ts,
 // models/settings-menu.ts): the item on the local page only, its pick; the panel loading, unread, on
 // a checkout with the switch and the schedule, on a node or without a checkout (no switch, no Check
-// now), a problem in the danger color, and what came in.
+// now), on an archive install, a problem in the danger color, and what came in.
 import { expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { UpdatesBody, type UpdatesBodyProps } from '../../web/src/components/updates/UpdatesPanel.tsx'
@@ -124,5 +124,20 @@ test('a node, and a copy that is no checkout: said, and neither the switch nor C
   expect(node.switches).toHaveLength(0)
   const none = render({ view: { ...VIEW, checkout: null } })
   expect(none.all).toContain('This copy of the board is not a git checkout.')
+  expect(none.buttons).toEqual([])
   expect(none.switches).toHaveLength(0)
+})
+
+test('an install from an archive, before its first check: its commit, Check now and the switch (#751)', () => {
+  const archive = { ...VIEW, checkout: null, archive: '89abcdef'.repeat(5) }
+  expect(isUpdatesView(archive)).toBe(true)
+  expect(isUpdatesView({ ...archive, archive: 1 })).toBe(false)
+  const r = render({ view: archive })
+  expect(r.all).toContain('Installed from an archive at 89abcdef. The first check turns it into a git checkout.')
+  expect(r.all).not.toContain('is not a git checkout')
+  expect(r.buttons).toEqual(['Check now'])
+  expect(r.switches).toHaveLength(1)
+  const node = render({ view: { ...archive, node: true } })
+  expect(node.buttons).toEqual([])
+  expect(node.switches).toHaveLength(0)
 })

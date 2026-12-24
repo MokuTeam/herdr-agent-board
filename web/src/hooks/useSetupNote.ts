@@ -112,7 +112,7 @@ export function useSetupNote(): SetupNoteState {
         setChecks(r.checks)
         setLoadFailed(false)
         loadedLang.current = latest.current.t.lang
-        setSummary({ todo: r.todo, sig: r.sig })
+        setSummary({ todo: r.todo, sig: r.sig, ...(r.machine && { machine: r.machine }) })
       } catch {
         if (mine === asked.current) setLoadFailed(true)
       } finally {
@@ -129,13 +129,18 @@ export function useSetupNote(): SetupNoteState {
   // changed (or the language did since it was read).
   const boardSig = fromBoard?.sig ?? ''
   const boardTodo = fromBoard?.todo
+  const boardMachine = fromBoard?.machine
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new summary or language is when to follow, the rest is read as it is
   useEffect(() => {
     const now = latest.current
     const changed = boardSig !== (now.summary?.sig ?? '')
-    setSummary(boardTodo === undefined ? null : { todo: boardTodo, sig: boardSig })
+    setSummary(
+      boardTodo === undefined
+        ? null
+        : { todo: boardTodo, sig: boardSig, ...(boardMachine && { machine: boardMachine }) },
+    )
     if (now.open && (changed || loadedLang.current !== t.lang)) void load(false)
-  }, [boardSig, boardTodo, t.lang])
+  }, [boardSig, boardTodo, boardMachine, t.lang])
 
   const show = useCallback(() => {
     if (latest.current.open) return

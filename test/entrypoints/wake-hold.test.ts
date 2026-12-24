@@ -60,6 +60,12 @@ test('the board holds a pane through wake, lets go of it, and has wake forget th
   expect(await board.moved('w1:p1', SID2)).toEqual({ ok: true })
   expect(await board.hold('w1:p1', SID)).toEqual({ ok: true })
   expect(await board.hold('', SID)).toEqual({ ok: false, error: 'a hold names a pane and a session' })
+  // What this wake can hold (#1181), and a renewal of a session it keeps no more, refused.
+  expect(await board.holdLevel()).toBe(2)
+  expect(await board.hold('w1:p9', SID2, false, true)).toEqual({
+    ok: false,
+    error: `wake keeps ${SID2} no more: its hold is not renewed`,
+  })
 })
 
 /** A wake on port 9 whose /alive answers as the board's wake does when `alive`, and whose other paths answer `other`; what it was asked. */
@@ -83,6 +89,8 @@ test('a wake started before board switch: old, with what to do; the plugin on th
   expect(await older.wake.hold('w1:p1', SID)).toEqual({ ok: false, error: OLD, old: true })
   expect(await older.wake.moved('w1:p1', SID)).toEqual({ ok: false, error: OLD, old: true })
   expect(older.asked).toEqual([`/hold {"pane":"w1:p1","session":"${SID}"}`, `/moved {"pane":"w1:p1","from":"${SID}"}`])
+  // Its /alive says nothing of holds: a running session's at most (#1181).
+  expect(await older.wake.holdLevel()).toBe(1)
 
   // The separate plugin's router on the port has no /alive: no restart of wake is asked for.
   const plugin = fakeWake(false, async () => new Response(null, { status: 404 }))
@@ -90,6 +98,7 @@ test('a wake started before board switch: old, with what to do; the plugin on th
   expect(await plugin.wake.hold('w1:p1', SID)).toEqual({ ok: false, error: noAnswer })
   expect(await plugin.wake.moved('w1:p1', SID)).toEqual({ ok: false, error: noAnswer })
   expect(plugin.asked).toEqual([])
+  expect(await plugin.wake.holdLevel()).toBeNull()
 
   const down = createBoardWake({
     url: 'http://127.0.0.1:9',
@@ -128,7 +137,7 @@ test('a hold wake did not answer in time may have been taken: told apart, and le
       error: 'wake did not answer /hold in time',
       timeout: true,
     })
-    expect(slow.asked).toEqual([`/hold {"pane":"w1:p1","session":"${SID}"}`])
+    expect(slow.asked).toEqual([`/hold {"pane":"w1:p1","session":"${SID}","renew":true}`])
   } finally {
     if (before === undefined) delete process.env.BOARD_WAKE_ANSWER_MS
     else process.env.BOARD_WAKE_ANSWER_MS = before

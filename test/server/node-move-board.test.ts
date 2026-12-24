@@ -294,6 +294,40 @@ test('board move --device takes a sleeping session in a clean pushed checkout to
   }
 }, 90_000)
 
+test('while a session is on its way to a device, the board tells board switch so (#1169); not before, and not once that move ended', async () => {
+  const { pair, close } = await pairWithSession()
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'))
+    // What board switch asks once its record is there, before it touches the session.
+    const leaving = async (): Promise<unknown> => {
+      const res = await fetch(`${pair.master.url}/api/switch/recover`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({ key: S }),
+      })
+      return ((await res.json()) as { leaving?: boolean }).leaving
+    }
+    expect(await leaving()).toBeUndefined()
+    let over = false
+    const moving = post(pair.master.url, { targets: [S], device: 'server-1' }).finally(() => {
+      over = true
+    })
+    const said: unknown[] = []
+    while (!over) {
+      said.push(await leaving())
+      await Bun.sleep(10)
+    }
+    expect((await moving).status).toBe(200)
+    expect(said).toContain(true)
+    expect(await leaving()).toBeUndefined()
+  } finally {
+    close()
+  }
+}, 60_000)
+
 test('a branch not pushed is refused with the reason: nothing put to sleep, copied or started', async () => {
   const { pair, cwd, close } = await pairWithSession()
   try {

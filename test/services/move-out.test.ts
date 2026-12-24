@@ -5,12 +5,14 @@
 import { beforeEach, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createMoveRecord, dropMoveRecord, type MoveRecord } from '../../src/adapters/switch-records.ts'
+import { t } from '../../src/core/lang.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { Deps } from '../../src/services/deps.ts'
 import { createMoveOut } from '../../src/services/move-out.ts'
 import { isolatedHome } from '../support/env.ts'
-import { root, sandbox } from '../support/sandbox.ts'
+import { enterSandbox, root, sandbox } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 let home = ''
@@ -101,6 +103,174 @@ test("a session moved here before packs the folder it runs in here, not the one 
   })
   const r2 = await out2.pack(S2, 'laptop')
   expect(r2.ok && r2.pack.cwd).toBe(fresh)
+})
+
+test('a session a move to the other agent holds (#1169): not packed for another device, a dry run either, its folder not looked at; packed once that move ended', async () => {
+  const dir = join(home, '.claude')
+  const cwd = join(home, 'work', 'Проект x 50%')
+  mkdirSync(cwd, { recursive: true })
+  const project = join(dir, 'projects', projectFolderName(cwd))
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, `${S}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: S })}\n`)
+  const asked: string[] = []
+  const out = createMoveOut({
+    deps: { profiles: () => ({ list: [{ id: 'default', dir, title: 'Default', hidden: false }] }) } as unknown as Deps,
+    items: () =>
+      [
+        {
+          key: S,
+          session: S,
+          name: 'Atlas',
+          agent: 'claude',
+          cwd,
+          sleeping: true,
+          profile: 'default',
+          category: 'atlas',
+        },
+      ] as unknown as Item[],
+    log: () => {},
+    git: {
+      checkout: async at => {
+        asked.push(at)
+        return {
+          root: at,
+          remote: { name: 'origin', url: 'git@github.com:anna/atlas.git', address: 'github.com/anna/atlas' },
+          clean: true,
+          headPushed: true,
+        }
+      },
+      info: async at => ({ root: at, branch: 'main' }),
+      identity: async () => null,
+      changes: async () => ({ head: 'c'.repeat(40), changes: { files: [], deleted: [], odd: [] } }),
+    },
+  })
+  const rec: MoveRecord = {
+    v: 2,
+    pid: process.pid,
+    at: Date.now(),
+    phase: 'written',
+    key: S,
+    name: 'Atlas',
+    pane: '',
+    cwd,
+    label: null,
+    log: `claude-${S}`,
+    source: { agent: 'claude', session: S },
+    target: { agent: 'agy', session: '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0' },
+    slept: { hold: S },
+  }
+  createMoveRecord(rec)
+  const moving = { ok: false, kind: 'busy', why: t('switch.moving', { name: 'Atlas' }) } as const
+  expect(await out.pack(S, 'server-1')).toEqual(moving)
+  expect(await out.pack(S, 'server-1', true)).toEqual(moving)
+  dropMoveRecord(S)
+  // Kept as it is: why, and the way out.
+  createMoveRecord({ ...rec, pid: 0, ended: Date.now(), kept: { why: 'switch.err.commitStuck', at: 1, detail: 'x' } })
+  const kept = await out.pack(S, 'server-1')
+  expect(kept.ok ? '' : kept.why).toContain(`board switch ${S} --give-up`)
+  expect(asked).toEqual([])
+  dropMoveRecord(S)
+  expect((await out.pack(S, 'server-1')).ok).toBe(true)
+  expect(asked).toEqual([cwd])
+})
+
+test('a move to the other agent begun while the session goes to sleep (#1169): not packed, woken again; one move at a time, and the card on its way from before the sleep until it is called off', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const dir = join(box.env.HOME as string, '.claude')
+  const cwd = join(box.dir, 'Проект x 50%')
+  mkdirSync(cwd, { recursive: true })
+  const project = join(dir, 'projects', projectFolderName(cwd))
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, `${S}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: S })}\n`)
+  const rule = '─'.repeat(40)
+  box.state({
+    'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: S } } } },
+    'agent read': { text: `${rule}\n❯ \n${rule}\n  ? for shortcuts` },
+    'pane get': { result: { pane: { pane_id: 'w1:p1', terminal_id: 'term-1' } } },
+  })
+  const seen: string[] = []
+  let asleep = (): void => {}
+  const own = { id: 'default', dir, title: 'Default', hidden: false }
+  const deps = {
+    cfg: {},
+    profiles: () => ({ list: [own], inherited: own }),
+    homes: { forDir: () => ({ liveSessions: () => new Map() }) },
+    wake: {
+      sleep: async () => {
+        seen.push(`sleep, on its way: ${out.holds(S)}`)
+        asleep()
+        return { ok: true }
+      },
+      wake: async () => {
+        seen.push('wake')
+        return { ok: true }
+      },
+      forget: () => {},
+    },
+  } as unknown as Deps
+  const out = createMoveOut({
+    deps,
+    items: () =>
+      [
+        {
+          key: S,
+          session: S,
+          name: 'Atlas',
+          agent: 'claude',
+          cwd,
+          pane: 'w1:p1',
+          status: 'idle',
+          profile: 'default',
+          category: 'atlas',
+        },
+      ] as unknown as Item[],
+    log: () => {},
+    git: {
+      checkout: async at => ({
+        root: at,
+        remote: { name: 'origin', url: 'git@github.com:anna/atlas.git', address: 'github.com/anna/atlas' },
+        clean: true,
+        headPushed: true,
+      }),
+      info: async at => ({ root: at, branch: 'main' }),
+      identity: async () => null,
+      changes: async () => ({ head: 'c'.repeat(40), changes: { files: [], deleted: [], odd: [] } }),
+    },
+  })
+  asleep = () =>
+    createMoveRecord({
+      v: 1,
+      pid: process.pid,
+      at: Date.now(),
+      phase: 'checked',
+      key: S,
+      name: 'Atlas',
+      pane: 'w1:p1',
+      cwd,
+      label: null,
+      log: `claude-${S}`,
+      source: { agent: 'claude', session: S },
+      target: { agent: 'agy', session: '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0' },
+    })
+  expect(await out.pack(S, 'server-1')).toEqual({ ok: false, kind: 'busy', why: t('switch.moving', { name: 'Atlas' }) })
+  expect(seen).toEqual(['sleep, on its way: true', 'wake'])
+  expect([out.holds(S), out.file(S, 0)]).toEqual([false, null])
+
+  dropMoveRecord(S)
+  asleep = () => {}
+  seen.length = 0
+  const busy = { ok: false, kind: 'busy', why: 'a move of it is on its way already' } as const
+  const first = out.pack(S, 'server-1')
+  expect(await out.pack(S, 'server-2')).toEqual(busy)
+  expect((await first).ok).toBe(true)
+  expect([out.holds(S), out.holds('other')]).toEqual([true, false])
+  expect(await out.pack(S, 'server-2')).toEqual(busy)
+  expect(await out.abort(S)).toEqual({ ok: true, woken: true })
+  expect(seen).toEqual(['sleep, on its way: true', 'wake'])
+  // A list shown before a move puts no session on its way.
+  expect((await out.pack(S, 'server-1', true)).ok).toBe(true)
+  expect(out.holds(S)).toBe(false)
 })
 
 async function runFinishInSandbox(

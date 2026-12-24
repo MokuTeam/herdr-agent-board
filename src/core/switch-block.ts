@@ -152,7 +152,7 @@ export interface ItemSwitching {
   waitsForWake?: true
 }
 
-/** How long a card shows how its move ended (#1119): ten minutes. */
+/** How long a card shows how its move ended (#1119): ten minutes, by the clock of the board that serves the page. */
 export const SWITCH_END_MS = 10 * 60_000
 /** The most lines of a move's end a card carries (each at most core/node-items.ts LEN.text long). */
 export const SWITCH_END_LINES = 8

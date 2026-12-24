@@ -75,6 +75,19 @@ test('a record that does not read is no move under way: its card is not held bac
   expect(switchUnderWay(KEY)).toBe(true)
 })
 
+test("a sleeper's record (#1181): read here in its own version and in 1, which a build in between wrote; refused by a board that knows only 1", () => {
+  isolatedHome()
+  for (const v of [1, 2] as const) {
+    const rec: MoveRecord = { ...record(KEY), v, slept: { hold: 'w1:p1' } }
+    expect(createMoveRecord(rec)).toBe(true)
+    expect(readMoveRecord(KEY)).toEqual(rec)
+    dropMoveRecord(KEY)
+  }
+  // One from a build to come is not read as this one's.
+  expect(createMoveRecord({ ...record(KEY), v: 3 as unknown as 2 })).toBe(true)
+  expect(readMoveRecord(KEY)).toBeNull()
+})
+
 test("temporary files a crash left go with the next drop, and the folder with them; a running writer's file stays", () => {
   isolatedHome()
   const gone = endedPid()

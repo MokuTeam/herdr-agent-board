@@ -37,6 +37,7 @@ import {
   cardChecklist,
   cardMeter,
   cardPromptHeld,
+  cardStuck,
   cardWords,
   compact,
   dismissable,
@@ -473,6 +474,7 @@ function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefine
   const started = launchOf(item)
   const bgTask = cardBgTask(item, now, t)
   const promptHeld = cardPromptHeld(item, data?.schedules ?? [], t)
+  const stuck = cardStuck(item, data?.schedules ?? [], now, t)
   return (
     <>
       {words.said && <div className="said">{words.said}</div>}
@@ -480,6 +482,12 @@ function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefine
         <div className="now bg-task stuck prompt-held" title={promptHeld.tooltip}>
           <ClockGlyph />
           <span className="tool">{promptHeld.label}</span>
+        </div>
+      )}
+      {stuck && (
+        <div className="now bg-task stuck not-taken" title={stuck.tooltip}>
+          <ClockGlyph />
+          <span className="tool">{stuck.label}</span>
         </div>
       )}
       {item.column === 'work' ? (
@@ -693,10 +701,10 @@ function RestartLine({ item }: { item: Item }) {
  */
 function SwitchLine({ item }: { item: Item }) {
   const t = useT()
-  const { now, canMutate, data } = useBoardContext()
+  const { canMutate, data } = useBoardContext()
   const gaveUp = useStore(gaveUpMoves).has(item.key)
   const armedAt = useStore(giveUpArmed).get(item.key) ?? null
-  const line = switchLine(item, now, t, gaveUp)
+  const line = switchLine(item, t, gaveUp)
   if (!line) return null
   // On a node's own page a kept move is given up through its master alone (switch.err.node).
   const offer = line.kind === 'kept' && !data?.nodeMaster

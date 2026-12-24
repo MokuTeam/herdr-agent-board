@@ -34,6 +34,7 @@ import { autoUpdateConfig, isEvery, isTimeOfDay } from '../core/self-update.ts'
 import type { Admin } from '../core/server-admin.ts'
 import type { SetupCase } from '../core/server-plan.ts'
 import { editedSpawnLimits } from '../core/spawn-limits.ts'
+import { sessionRefOf } from '../core/stuck.ts'
 import { SUB_ID } from '../core/sub-lanes.ts'
 import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
@@ -894,7 +895,7 @@ const wakeRefusal = (field: string, why: string): EditResult => ({
 /**
  * Change the Sleep and wake panel's switches in config.json's `wake` section (#119): { on?: boolean;
  * reaper?: { enabled?: boolean; idleMinutes?: number; exclude?: string[] }; telegram?: 'auto' |
- * 'off'; resumeLarge?: 'summary' | 'full' | 'ask' }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
+ * 'off'; resumeLarge?: 'summary' | 'full' | 'ask'; alertTo?: { key, name } | null (nobody) }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
  * `false`, or a section of another type, first becomes { enabled } as it reads now. A value of the
  * wrong kind refuses the whole edit, and config.json stays as it was. The running board and wake
  * pick the change up as any edit (liveConfig).
@@ -923,6 +924,8 @@ export function editWake(body: unknown): EditResult {
     return wakeRefusal('wake.telegram', 'wake.why.mode')
   if (b.resumeLarge !== undefined && !RESUME_LARGE.some(m => m === b.resumeLarge))
     return wakeRefusal('wake.resumeLarge', 'wake.why.resumeLarge')
+  const alertTo = sessionRefOf(b.alertTo)
+  if (b.alertTo !== undefined && b.alertTo !== null && !alertTo) return wakeRefusal('wake.alertTo', 'wake.why.session')
 
   return editConfig(raw => {
     const section: Raw = isRecord(raw.wake)
@@ -934,6 +937,8 @@ export function editWake(body: unknown): EditResult {
     if (reaper) section.reaper = { ...(isRecord(section.reaper) ? section.reaper : {}), ...reaper }
     if (b.telegram !== undefined) section.telegram = b.telegram
     if (b.resumeLarge !== undefined) section.resumeLarge = b.resumeLarge
+    if (alertTo) section.alertTo = alertTo
+    else if (b.alertTo === null) delete section.alertTo
     raw.wake = section
     return { ok: true }
   })

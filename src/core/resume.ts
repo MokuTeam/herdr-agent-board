@@ -209,7 +209,10 @@ export const pinnedClaudeModel = (name: unknown): name is string =>
   typeof name === 'string' && !modelProblem(name) && CLAUDE_ID.test(name) && !!claudeFamily(name)
 
 /** A model from a local file goes straight into argv, so [1m] never has to survive shell globbing. */
-function resumeModel(o: ResumeInput, setting: unknown): string | undefined {
+function resumeModel(
+  o: Pick<ResumeInput, 'model' | 'runningModel'> & { card: Pick<Card, 'modelWant'> | null },
+  setting: unknown,
+): string | undefined {
   if (o.model !== undefined) {
     if (!plainModel(o.model)) throw new Error(`"${o.model}" is not a model name`)
     return o.model
@@ -261,9 +264,9 @@ export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: str
   return { argv, env, dir }
 }
 
-/** Claude takes the last --model (profile args after launch args) ahead of settings.json. */
-function withResumeModel(program: readonly string[], o: ResumeInput): readonly string[] {
-  let setting = o.profileModel
+/** Claude takes the last --model (profile args after launch args) ahead of settings.json: it, and the words without any. */
+function splitModel(program: readonly string[], profileModel: unknown): { kept: string[]; setting: unknown } {
+  let setting = profileModel
   const kept: string[] = []
   for (let i = 0; i < program.length; i++) {
     const word = String(program[i])
@@ -271,8 +274,44 @@ function withResumeModel(program: readonly string[], o: ResumeInput): readonly s
     else if (word.startsWith('--model=')) setting = word.slice('--model='.length)
     else kept.push(word)
   }
+  return { kept, setting }
+}
+
+function withResumeModel(program: readonly string[], o: ResumeInput): readonly string[] {
+  const { kept, setting } = splitModel(program, o.profileModel)
   const model = resumeModel(o, setting)
   return model === undefined ? program : [...kept, '--model', model]
+}
+
+/** A model name that asks for the 1M window by its `[1m]`. */
+const asks1M = (name: string | undefined): boolean => /\[1m\]$/i.test(name ?? '')
+
+/**
+ * The model a session that moves back to Claude Code starts on when none is asked for (#1178), by the
+ * rule a wake follows (resumeModel): the full name its card pins (`want`), else the family of `ran`,
+ * the model of its last Claude Code turn, as the profile sets it or by its alias, which names the
+ * family's current model. `model`: what its line names. `pin`: `want` when a pane's shell could take
+ * it apart (`[1m]`): not on the line, `board resume` reads it from the move's record. Neither: the
+ * profile (`program`'s --model, else `profileModel`) starts it, with `setting` its own model.
+ * `last`: the model it does not go back to, for the owner to pick. A profile set to a `[1m]` model is
+ * not left for one without it unless the conversation `fits` any window: an alias can name a model
+ * with 200k tokens (`haiku` on Bedrock).
+ */
+export function modelBack(o: {
+  program: readonly string[]
+  profileModel: unknown
+  want: string | undefined
+  ran: string | undefined
+  fits: boolean
+}): { model?: string; pin?: string; setting?: string; last?: string } {
+  const { setting } = splitModel(o.program, o.profileModel)
+  const own = typeof setting === 'string' && !modelProblem(setting) ? setting : undefined
+  const model = resumeModel({ card: o.want ? { modelWant: o.want } : null, runningModel: o.ran ?? null }, own)
+  const stay = own !== undefined ? { setting: own } : {}
+  if (model === undefined || model === own) return stay
+  if (asks1M(own) && !asks1M(model) && !o.fits) return { ...stay, last: model }
+  if (plainModel(model)) return { model }
+  return model === o.want ? { pin: model } : { ...stay, last: model }
 }
 
 /** The profile a resume runs in, and the folder the card names: the card decides, else the profile named. */

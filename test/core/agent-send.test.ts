@@ -463,6 +463,29 @@ test('#997 resolveTarget matches 8+ hex refs, remote panes, @device:<ref|pane>, 
   expect(views.find(v => v.key === '@server-2:pane-w2:p5')).toMatchObject({ pane: 'w2:p5', session: C })
 })
 
+test('#1342 a message to a Codex with no session id yet says which Codex it is for, or is refused with the reason', () => {
+  const send = (more: Record<string, unknown>, key = 'pane-w1:p2') =>
+    planSend({
+      targets: targetsOf([card(key, 'Fresh', { pane: 'w1:p2', session: null, agent: 'codex', ...more })]),
+      to: 'Fresh',
+      message: 'ping',
+      from: { key: B, name: 'Local', device: null },
+      own: '',
+      now: 1000,
+    })
+  expect(send({ codexRun: '11,12@term_1' })).toMatchObject({ entry: { key: 'pane-w1:p2', codexRun: '11,12@term_1' } })
+  expect(send({ codexRun: '11@term_1', device: 'server-1' }, '@server-1:pane-w1:p2')).toMatchObject({
+    entry: { key: '@server-1:pane-w1:p2', codexRun: '11@term_1' },
+  })
+  expect(send({})).toEqual({ error: expect.stringMatching(/^Fresh: This Codex has had no prompt yet/) })
+  // Every other card goes as it went: a Codex with a session, another agent without one.
+  for (const more of [{ session: A }, { agent: 'claude' }, { agent: 'pi' }, { agent: undefined }]) {
+    const planned = send(more)
+    expect(planned).toHaveProperty('entry')
+    expect('entry' in planned && planned.entry).not.toHaveProperty('codexRun')
+  }
+})
+
 test('#1035 parseSendArgs, appendSendFiles, and sendTooBig handle repeatable --file and -- separator', () => {
   expect(parseSendArgs(['anna', 'hello', '--file', '/a.txt', '--file', '/b'])).toEqual({
     to: 'anna',

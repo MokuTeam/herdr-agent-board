@@ -19,7 +19,7 @@ import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, agyDisplayName, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, agyDisplayName, agyEffortOf, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
@@ -36,7 +36,12 @@ import {
   decisionsConfig,
 } from '../core/decisions.ts'
 import { resumeQuestion } from '../core/dialogs/claude-resume.ts'
-import { codexComposerUp, codexKeyedDialog, startupDialogTitle } from '../core/dialogs/codex-input.ts'
+import {
+  CODEX_UPDATE_DIALOG,
+  codexComposerUp,
+  codexKeyedDialog,
+  startupDialogTitle,
+} from '../core/dialogs/codex-input.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
@@ -190,7 +195,8 @@ function askedText(
   if (attention === 'ask') return card.ask || secretAsk(card)
   if (attention === 'question') return info.question ?? ''
   if (attention !== 'decision') return ''
-  if (!tool?.pending) return startupDialog
+  // Codex asks it before it goes on with the conversation: a tool that conversation ended in is not what waits.
+  if (!tool?.pending || startupDialog === CODEX_UPDATE_DIALOG) return startupDialog
   return tool.name === 'AskUserQuestion'
     ? (tool.detail ?? '')
     : t('note.permission', { what: `${tool.label}${tool.detail ? ` · ${tool.detail}` : ''}` })
@@ -227,7 +233,7 @@ const startupDialogCache = new Map<
     blank?: number
     /** The same: how many in a row showed the composer. */
     composer?: number
-    /** The same: it is not read again. */
+    /** The same: it is not read again, unless herdr calls it blocked. */
     over?: boolean
   }
 >()
@@ -279,11 +285,13 @@ export function probeWakingDialogBg(
   let current = ''
   let blank = 0
   let composer = 0
+  let past = false
   if (hit && hit.terminal === terminal && hit.session === session) {
     current = hit.title ?? ''
     blank = hit.blank ?? 0
     composer = hit.composer ?? 0
-    if (hit.over || now - hit.at < startupDialogCacheMs()) return current
+    past = hit.over === true
+    if (now - hit.at < startupDialogCacheMs()) return current
   } else if (hit) {
     startupDialogCache.delete(pane)
   }
@@ -305,10 +313,12 @@ export function probeWakingDialogBg(
       if (!cur || cur !== token) return
       if (resumed) {
         // Keyed: a draft like "1. fix the parser" is no dialog.
-        const title = startupDialogTitle(screen, 'codex', codexKeyedDialog(screen))
+        const shown = startupDialogTitle(screen, 'codex', codexKeyedDialog(screen))
+        // Past its start only the update question is one: an approval is the transcript's to tell (#1342).
+        const title = past && shown !== CODEX_UPDATE_DIALOG ? null : shown
         blank = title ? 0 : blank + 1
         composer = codexComposerUp(screen) ? composer + 1 : 0
-        const over = composer >= COMPOSER_LOOKS || blank >= MAX_BLANK_LOOKS
+        const over = past || composer >= COMPOSER_LOOKS || blank >= MAX_BLANK_LOOKS
         const at = Date.now()
         startupDialogCache.set(pane, { terminal, session, at, title, resume: null, blank, composer, over })
         return
@@ -327,8 +337,9 @@ export function probeWakingDialogBg(
  * The startup dialog in a Codex pane resumed by its id (#1370), '' for none. Its session is known from
  * its command line while the dialog is still up, and stays known that way for the pane's whole life, so
  * its screen is read in the background only until the composer is up: for an ordinary one that is two
- * reads. None while it works, which answers a dialog too. `look`: whether to read at all, or only say
- * what an earlier read found.
+ * reads. None while it works, which answers a dialog too. After that it is read only while herdr calls it
+ * blocked, for the update question (#1342). `look`: whether to read at all, or only say what an earlier
+ * read found.
  */
 export function resumedCodexDialog(
   pane: string,
@@ -340,7 +351,12 @@ export function resumedCodexDialog(
   read?: (pane: string) => Promise<string>,
 ): string {
   const hit = startupDialogCache.get(pane)
-  const title = hit?.terminal === terminal && hit.session === session ? (hit.title ?? '') : ''
+  const own = hit?.terminal === terminal && hit.session === session ? hit : undefined
+  const title = own?.title ?? ''
+  if (own?.over && status !== 'blocked') {
+    own.title = null
+    return ''
+  }
   if (status === 'working') {
     if (title) startupDialogCache.delete(pane)
     return ''
@@ -349,22 +365,49 @@ export function resumedCodexDialog(
 }
 
 /**
+ * Codex's update question in a pane whose session herdr names and calls blocked (#1342), '' for anything
+ * else that blocks it: an approval looks the same to herdr, and the card has it from the transcript. The
+ * screen is read in the background while the pane is blocked; `look` as for resumedCodexDialog.
+ */
+export function blockedCodexUpdate(
+  pane: string,
+  terminal: string,
+  session: string,
+  now: number,
+  look: boolean,
+  read?: (pane: string) => Promise<string>,
+): string {
+  const hit = startupDialogCache.get(pane)
+  const title = look
+    ? probeWakingDialogBg(pane, 'codex', terminal, session, now, read)
+    : hit?.terminal === terminal && hit.session === session
+      ? hit.title
+      : ''
+  return title === CODEX_UPDATE_DIALOG ? title : ''
+}
+
+/**
  * Invalidate cached/in-flight waking probes for panes that got a native SID, changed terminal, or
  * vanished. The id from a Codex pane's command line is no native SID: its probes stand while that Codex runs.
+ * So do those of a Codex herdr names, while it is blocked (blockedCodexUpdate).
  */
 export function pruneStartupDialogCache(
   panes: ReadonlyArray<{
     pane_id: string
     terminal_id?: string | undefined
     agent?: string | undefined
+    agent_status?: string | undefined
     agent_session?: { value?: string | null; source?: unknown } | null
   }>,
   asleepByPane: ReadonlyMap<string, { session?: string | undefined; agent?: string | undefined }>,
 ): void {
   const live = new Map(panes.map(p => [p.pane_id, p]))
-  const native = (p: (typeof panes)[number]): boolean => !!p.agent_session?.value && !commandLineSession(p)
+  const blocked = (p: (typeof panes)[number]): string | undefined =>
+    (p.agent === CODEX_AGENT && p.agent_status === 'blocked' && p.agent_session?.value) || undefined
+  const native = (p: (typeof panes)[number]): boolean =>
+    !!p.agent_session?.value && !commandLineSession(p) && !blocked(p)
   const expected = (p: (typeof panes)[number]): string | undefined =>
-    commandLineSession(p) ?? asleepByPane.get(p.pane_id)?.session
+    commandLineSession(p) ?? blocked(p) ?? asleepByPane.get(p.pane_id)?.session
   for (const [pane, hit] of startupDialogCache) {
     const p = live.get(pane)
     if (!p || native(p) || (p.terminal_id ?? '') !== hit.terminal) {
@@ -412,6 +455,19 @@ interface ContextFill {
   effortLive?: true
   /** When `model` was reported: the status line's last run (its file's time), else its assistant line's time (server only). */
   modelAt: number | null
+}
+
+/**
+ * What a session's records say, without the model of a turn it did not run (#1179): one that moved
+ * from another agent (board switch) holds the source's turns, so until its own first turn its card
+ * shows the model the move asked for, or none.
+ */
+function withoutCarriedModel(info: TranscriptInfo, card: Card): TranscriptInfo {
+  const [before, head] = chainOf(card)?.slice(-2) ?? []
+  if (!info.model || !head?.from || before?.provider === head.provider || (info.modelAt ?? 0) >= head.from) return info
+  const { model: _model, modelAt: _at, effort: _effort, ...rest } = info
+  const want = card.modelWant
+  return { ...rest, ...(want && { model: want, ...(head.provider === AGY_AGENT && { effort: agyEffortOf(want) }) }) }
 }
 
 const effortCache = new Map<string, { mtimeMs: number; effort: string | null }>()
@@ -530,6 +586,7 @@ type Base = Pick<
   | 'status'
   | 'sleeping'
   | 'unnamed'
+  | 'codexRun'
   | 'focused'
   | 'activity'
   | 'alive'
@@ -711,7 +768,7 @@ export async function collect(
       base.projectMasterOffline || pi || codex || agy
         ? { home: null, path: null }
         : recordsOf(deps, card, base.session, base.cwd, hit, searched)
-    const info = agy ?? codex ?? pi ?? home?.transcriptInfo(path) ?? {}
+    const info = withoutCarriedModel(agy ?? codex ?? pi ?? home?.transcriptInfo(path) ?? {}, card)
     // The name given to a pi session (/name) is what herdr and pi know it by, as a Claude's /rename.
     const rawName = pi?.name || base.name
     const autoName = master ? masterName(rawName, base.session, base.pane) : rawName
@@ -943,6 +1000,10 @@ export async function collect(
     if (resumedId) {
       const title = resumedCodexDialog(p.pane_id, p.terminal_id ?? '', resumedId, st, now, startupDialogs)
       if (title) dialogTitles.set(p.pane_id, title)
+    } else if (p.agent === CODEX_AGENT && st === 'blocked' && p.agent_session?.value) {
+      const { value } = p.agent_session
+      const title = blockedCodexUpdate(p.pane_id, p.terminal_id ?? '', value, now, startupDialogs)
+      if (title) dialogTitles.set(p.pane_id, title)
     }
     if (p.agent_session?.value) continue
     const s = asleepByPane.get(p.pane_id)
@@ -1040,6 +1101,7 @@ export async function collect(
         status,
         sleeping: false,
         ...(waking && { unnamed: true as const }),
+        ...(!session && p.codex_run && { codexRun: p.codex_run }),
         focused: p.pane_id === snap.focused_pane_id,
         activity: numberOf(reg?.statusUpdatedAt) ?? 0,
         // Its Claude process: whether it runs, since when, and the pipe other sessions write to.

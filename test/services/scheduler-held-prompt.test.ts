@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { SYNTHETIC_FROM_KEYS } from '../../src/core/db-rekey.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
@@ -65,10 +66,15 @@ function herdrWith(
   })
 }
 
-async function scheduler(box: Sandbox, heldMs = 700, env: Record<string, string> = {}) {
+async function scheduler(
+  box: Sandbox,
+  heldMs = 700,
+  env: Record<string, string> = {},
+  cfg: Record<string, unknown> = {},
+) {
   const proc = box.run(
     'scheduler',
-    { categories: [{ id: 'other', title: 'Other', color: 'gray' }], wakeUrl: null, scheduleTickSec: 0.2 },
+    { categories: [{ id: 'other', title: 'Other', color: 'gray' }], wakeUrl: null, scheduleTickSec: 0.2, ...cfg },
     { BOARD_HELD_PROMPT_MS: String(heldMs), ...env },
   )
   await until(() => proc.messages.some(m => (m as { ready?: boolean }).ready))
@@ -165,6 +171,30 @@ test("an entry with no one to tell (the owner's, a session's own) is flagged hel
   expect(read(box, 'eeee01')?.told).toBeUndefined()
 })
 
+test("the board's own lines (threads, watch and the like) have no one to tell: nothing is queued for them (#1408)", async () => {
+  const box = await sandbox()
+  herdrWith(box, 'done', 'half a thought')
+  const own = [...SYNTHETIC_FROM_KEYS]
+  expect(own).toContain('threads')
+  own.forEach((key, i) => {
+    put(box, message(`d4d4d${i}`, { from: { key, name: key } }))
+  })
+  // Beside them a session, and one on a device that is away: both are told, the second one later.
+  put(box, message('e5e5e1'))
+  put(box, message('e5e5e2', { from: { key: '@laptop:s9', name: 'Far' } }))
+  await scheduler(box, 300)
+  await until(() => prompts(box, 'p2').length === 1)
+  await until(() => own.every((_, i) => read(box, `d4d4d${i}`)?.held === true))
+  await Bun.sleep(600)
+  expect(
+    all(box)
+      .filter(e => e.key !== 's1')
+      .map(e => e.key),
+  ).toEqual(['@laptop:s9'])
+  expect(own.map((_, i) => read(box, `d4d4d${i}`)?.told)).toEqual(own.map(() => undefined))
+  expect(typedInto(box, 'p1')).toEqual([])
+})
+
 test('a sender already told for this text is not told again for its later message', async () => {
   const box = await sandbox()
   herdrWith(box, 'done', 'half a thought')
@@ -208,6 +238,29 @@ test('a message with a picture typed in with its Enter unconfirmed counts as typ
   expect(prompts(box, 'p1')).toHaveLength(1)
 })
 
+test('unsent text past the wait of a stuck session (#1389): the sender hears of it from the line above alone', async () => {
+  const box = await sandbox()
+  herdrWith(box, 'done', 'half a thought')
+  put(box, message('d4d4d4', { from: { key: 's3', name: 'Off the board' } }))
+  put(box, message('d5d5d5'))
+  const proc = box.run(
+    'scheduler',
+    {
+      categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+      wakeUrl: null,
+      wake: { enabled: false },
+      scheduleTickSec: 0.2,
+    },
+    { BOARD_HELD_PROMPT_MS: '1500', BOARD_STUCK_MS: '400' },
+  )
+  await until(() => proc.messages.some(m => (m as { ready?: boolean }).ready))
+  await until(() => prompts(box, 'p2').length === 1)
+  await Bun.sleep(600)
+  expect(prompts(box, 'p2')).toHaveLength(1)
+  expect(prompts(box, 'p2')[0]).toContain('its input box has held the same unsent text')
+  expect(read(box, 'd5d5d5')).toMatchObject({ stuck: true, stuckWhy: 'draft' })
+})
+
 test('another text in the box is another stretch: the sender is told again for it', async () => {
   const box = await sandbox()
   herdrWith(box, 'done', 'first thought')
@@ -218,4 +271,135 @@ test('another text in the box is another stretch: the sender is told again for i
   await until(() => prompts(box, 'p2').length === 2)
   expect(prompts(box, 'p2')[1]).toContain('wait')
   expect(typedInto(box, 'p1')).toEqual([])
+})
+
+test('a Codex that asks whether to update holds its messages: the sender is told once, nothing is typed into it (#1342)', async () => {
+  const box = await sandbox()
+  const shown = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+  const codex = { pane_id: 'p1', terminal_id: 'term_1', agent: 'codex', agent_status: 'blocked', cwd: box.dir }
+  const sender = { pane_id: 'p2', agent: 'claude', agent_session: { value: 's2' }, agent_status: 'idle', cwd: box.dir }
+  box.state({
+    'api snapshot': { result: { snapshot: { panes: [codex, sender], tabs: [], workspaces: [] } } },
+    'agent get p1': { result: { agent: codex } },
+    'agent get p2': { result: { agent: sender } },
+    'pane get p1': { result: { pane: codex } },
+    'pane process-info --pane p1': {
+      result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex'] }] } },
+    },
+    'agent read p1': { text: shown },
+    'agent read p2': { text: screen() },
+    'agent prompt': { result: {} },
+  })
+  put(box, message('d4d4d4', { key: 'pane-p1', pane: 'p1', codexRun: '11@term_1' }))
+  await scheduler(box, 300, { BOARD_STUCK_MS: '600' })
+  await until(() => prompts(box, 'p2').length === 1)
+  expect(prompts(box, 'p2')[0]).toContain('Your 1 message to p1 waits: its Codex has been asking')
+  expect(prompts(box, 'p2')[0]).toContain('whether to update')
+  expect(read(box, 'd4d4d4')).toMatchObject({ why: 'dialog', held: true })
+  await Bun.sleep(800)
+  expect(prompts(box, 'p2')).toHaveLength(1)
+  expect(typedInto(box, 'p1')).toEqual([])
+})
+
+const NAMED = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5c'
+/** A Codex in pane p1, idle at its empty input box, as process 11 of terminal term_1; the sender s2 in pane p2. */
+function freshCodex(box: Sandbox, session?: string, agent_status = 'idle', over: Record<string, unknown> = {}): void {
+  const codex = {
+    pane_id: 'p1',
+    terminal_id: 'term_1',
+    agent: 'codex',
+    agent_status,
+    cwd: box.dir,
+    ...(session && { agent_session: { value: session } }),
+  }
+  const sender = { pane_id: 'p2', agent: 'claude', agent_session: { value: 's2' }, agent_status: 'idle', cwd: box.dir }
+  box.state({
+    'api snapshot': { result: { snapshot: { panes: [codex, sender], tabs: [], workspaces: [] } } },
+    'agent get p1': { result: { agent: codex } },
+    'agent get p2': { result: { agent: sender } },
+    'pane get p1': { result: { pane: codex } },
+    'pane process-info --pane p1': {
+      result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex'] }] } },
+    },
+    'agent read p1': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol low · /work/Acme · Helper' },
+    'agent read p2': { text: screen() },
+    'agent prompt': { result: {} },
+    ...over,
+  })
+}
+const logged = (box: Sandbox): Record<string, unknown>[] =>
+  existsSync(join(dirOf(box), 'log.jsonl'))
+    ? readFileSync(join(dirOf(box), 'log.jsonl'), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(l => JSON.parse(l))
+    : []
+
+for (const [name, codexRun, session] of [
+  ['another terminal took its pane', '11@term_0', undefined],
+  ['another one was started in the same shell', '7@term_1', undefined],
+  ['another one there has a session already', '7@term_1', NAMED],
+] as const) {
+  test(`a message for a Codex that is gone is not typed into the one in its pane: ${name} (#1342)`, async () => {
+    const box = await sandbox()
+    freshCodex(box, session)
+    put(box, message('e5e5e5', { key: 'pane-p1', name: 'Первый 100%', pane: 'p1', cwd: box.dir, codexRun }))
+    await scheduler(box)
+    await until(() => prompts(box, 'p2').length === 1)
+    expect(prompts(box, 'p2')[0]).toContain('Your message to Первый 100% was not delivered')
+    expect(prompts(box, 'p2')[0]).toContain('message e5e5e5')
+    expect(read(box, 'e5e5e5')).toBeNull()
+    expect(logged(box).find(l => l.id === 'e5e5e5')).toMatchObject({ result: 'missed', why: 'gone' })
+    await Bun.sleep(600)
+    expect(prompts(box, 'p2')).toHaveLength(1)
+    expect(typedInto(box, 'p1')).toEqual([])
+  })
+}
+
+for (const [name, over, why, told] of [
+  ['herdr never says which one runs there', { 'pane process-info --pane p1': { result: {} } }, 'journal', 1],
+  ['it is at work all that time', {}, 'busy', 0],
+] as const) {
+  test(`a message for one Codex runs out of time, and the sender hears it when the board could not reach it: ${name} (#1342)`, async () => {
+    const box = await sandbox()
+    freshCodex(box, undefined, told ? 'idle' : 'working', over)
+    put(box, message('b8b8b8', { key: 'pane-p1', name: 'p1', pane: 'p1', cwd: box.dir, codexRun: '11@term_1' }))
+    // Past the wait of a stuck session (#1389), and with its sender picked to hear of one: still one line for it.
+    await scheduler(
+      box,
+      60_000,
+      { BOARD_STUCK_MS: '400' },
+      { scheduleWaitMin: 0.03, wake: { enabled: false, alertTo: from } },
+    )
+    await until(() => logged(box).some(l => l.id === 'b8b8b8'))
+    expect(logged(box).find(l => l.id === 'b8b8b8')).toMatchObject({ result: 'missed' })
+    expect(logged(box).find(l => l.id === 'b8b8b8')?.why).toContain(why)
+    if (told) await until(() => prompts(box, 'p2').length === told)
+    await Bun.sleep(600)
+    expect(prompts(box, 'p2').filter(p => p.includes('Your message to p1 was not delivered'))).toHaveLength(told)
+    expect(prompts(box, 'p2')).toHaveLength(told)
+    expect(typedInto(box, 'p1')).toEqual([])
+  })
+}
+
+test('a message that does not say which Codex it is for waits, and is not typed into one with no session (#1342)', async () => {
+  const box = await sandbox()
+  freshCodex(box)
+  put(box, message('f6f6f6', { key: 'pane-p1', pane: 'p1', cwd: box.dir }))
+  await scheduler(box)
+  await until(() => !!read(box, 'f6f6f6')?.why)
+  await Bun.sleep(600)
+  expect(read(box, 'f6f6f6')?.why).toContain('journal')
+  expect(typedInto(box, 'p1')).toEqual([])
+})
+
+test('a message for a Codex named by its first prompt since goes to its session (#1342)', async () => {
+  const box = await sandbox()
+  freshCodex(box, NAMED)
+  put(box, message('a7a7a7', { key: 'pane-p1', name: 'p1', pane: 'p1', cwd: box.dir, codexRun: '7,11@term_1' }))
+  await scheduler(box)
+  await until(() => read(box, 'a7a7a7')?.key === NAMED)
+  expect(read(box, 'a7a7a7')).not.toHaveProperty('codexRun')
+  expect(read(box, 'a7a7a7')).not.toHaveProperty('movedFrom')
+  expect(prompts(box, 'p2')).toEqual([])
 })

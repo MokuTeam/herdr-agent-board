@@ -3,7 +3,7 @@
 // the node comes back, and end immediately as missed on revoke, forget, or gone session. A board
 // without `nodes` and local sessions behave as before.
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createNodeProxy } from '../../src/server/routes/node-proxy.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
@@ -11,6 +11,7 @@ import { startScheduler } from '../../src/services/scheduler.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { DEAD_MS, nodePair, PAIR_ENV, type Pair, showPanes } from '../support/node-pair.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { asleepInFile, herdrAsleep, projectDir, SID } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
 setDefaultTimeout(30_000)
@@ -26,7 +27,7 @@ function writeDiskConfig(box: Sandbox, value: Record<string, unknown>): void {
   writeFileSync(path, JSON.stringify({ language: 'en', wakeUrl: '', port: 9, ...value }, null, 2))
 }
 
-function nodeHerdr(box: Sandbox, status: 'idle' | 'working' = 'idle'): void {
+function nodeHerdr(box: Sandbox, status: 'idle' | 'working' | 'blocked' = 'idle'): void {
   box.state({
     'api snapshot': {
       result: {
@@ -248,6 +249,100 @@ describe('offline node hold (#695)', () => {
     expect(readRuns(pair.master.box)[0]?.result).toBe('sent')
   }, 60_000)
 
+  test('an offline device is not a stuck session, however long; a dialog there once it is back is (#1389)', async () => {
+    const pair = await nodePair({
+      masterPanes: box => [
+        { pane_id: 'm1', agent: 'claude', agent_session: { value: 's-master' }, agent_status: 'idle', cwd: box.dir },
+      ],
+      masterCfg: { scheduleTickSec: 0.2 },
+      masterEnv: { BOARD_STUCK_MS: '600' },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    await waitOnline(pair)
+    await node.proxy.cut('drop')
+    await pair.waitDevice('server-1', d => d.link?.state === 'offline', DEAD_MS * 6)
+
+    const now = Date.now()
+    const from = { key: 's-master', name: 'Sender' }
+    // One after the other: once the node is back only the first is tried, the second waits behind it.
+    const at = now - 1000
+    putEntry(pair.master.box, { id: 'f00001', idle: true, text: 'one', at, next: at, created: at - 2000, from })
+    putEntry(pair.master.box, { id: 'f00002', idle: true, text: 'two', at, next: at, created: at - 1000, from })
+    await until(() => readEntry(pair.master.box, 'f00002')?.why === 'node-offline', 10_000)
+    await Bun.sleep(1800)
+    const lines = (): string[] =>
+      readdirSync(join(stateFolder(pair.master.box), 'schedule'))
+        .filter(n => /^[0-9a-f]{6}\.json$/.test(n))
+        .map(n => readEntry(pair.master.box, n.slice(0, 6)))
+        .filter(e => e?.key === 's-master')
+        .map(e => String(e?.text))
+    expect(lines()).toEqual([])
+    expect(readEntry(pair.master.box, 'f00001')?.stuckSince).toBeUndefined()
+
+    nodeHerdr(node.box, 'blocked')
+    node.proc.send('refresh')
+    node.proxy.restore()
+    await until(() => readEntry(pair.master.box, 'f00001')?.stuck === true, 15_000)
+    expect(readEntry(pair.master.box, 'f00001')).toMatchObject({ stuckWhy: 'dialog', stuckTold: ['s-master'] })
+    // For the card too: it waits for the session now, not for the device.
+    await until(() => readEntry(pair.master.box, 'f00002')?.stuck === true)
+    expect(readEntry(pair.master.box, 'f00002')?.why).toBeUndefined()
+    // Waiting for its reader, or typed in already.
+    const said = (): string[] => [...lines(), ...prompts(pair.master.box)]
+    await until(() => said().length > 0)
+    expect(lines().length).toBeLessThanOrEqual(1)
+    expect(said()[0]).toMatch(
+      /does not take what is due for it: 2 entries wait since .+\. A dialog is open in its terminal\. What is not taken after 4 h is given up$/,
+    )
+  }, 60_000)
+
+  test('a sleeping session of a node: told at once only on the node’s word that its wake ran and failed (#1389)', async () => {
+    const key = `@server-1:${SID}`
+    const pair = await nodePair({
+      masterPanes: box => [
+        { pane_id: 'm1', agent: 'claude', agent_session: { value: 's-master' }, agent_status: 'idle', cwd: box.dir },
+      ],
+      masterCfg: { scheduleTickSec: 0.2 },
+      // Asleep there, its transcript gone: the node may not wake it.
+      nodeSetup: (_id, box) => {
+        const cwd = projectDir(box)
+        asleepInFile(box, { cwd, profileDir: join(box.env.HOME as string, '.claude') })
+      },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    herdrAsleep(node.box, projectDir(node.box))
+    node.proc.send('refresh')
+    await until(async () => {
+      const b = await boardJson(pair.master.url)
+      return ((b.items as { key: string; sleeping?: boolean }[]) ?? []).some(i => i.key === key && i.sleeping)
+    }, 15_000)
+
+    const asked = (): number => node.proxy.requests.filter(r => r.endsWith(`/api/session/${SID}/message`)).length
+    const answer = async (body: Record<string, unknown>): Promise<void> => {
+      node.proxy.intercept = async (_method, path) =>
+        path.endsWith('/message') ? Response.json(body, { status: 409 }) : null
+      const before = asked()
+      await until(() => asked() >= before + 3, 10_000)
+    }
+    const from = { key: 's-master', name: 'Sender' }
+    node.proxy.intercept = async (_method, path) =>
+      path.endsWith('/message') ? new Response('', { status: 500 }) : null
+    putEntry(pair.master.box, { id: 'f10001', key, text: 'one', next: Date.now() - 1000, from })
+    // No turn to start there, herdr not answering, another message on its way or an older node: a wait.
+    await answer({ ok: false, wakeBusy: true, error: 'gave up after 40 s' })
+    await answer({ ok: false, herdrDown: true, error: 'herdr timed out' })
+    await answer({ ok: false, error: 'another message is on its way' })
+    expect(readEntry(pair.master.box, 'f10001')).toMatchObject({ stuckWhy: 'node' })
+    expect(readEntry(pair.master.box, 'f10001')?.stuck).toBeUndefined()
+    // The node itself, which refuses the wake for good.
+    node.proxy.intercept = null
+    await until(() => readEntry(pair.master.box, 'f10001')?.stuck === true, 15_000)
+    expect(readEntry(pair.master.box, 'f10001')).toMatchObject({ stuckTold: ['s-master'] })
+    expect(String(readEntry(pair.master.box, 'f10001')?.stuckWhy)).toContain('Report')
+  }, 60_000)
+
   test('revoking a device ends held entries immediately as missed with node-revoked', async () => {
     const pair = await nodePair({
       masterPanes: () => [],
@@ -267,10 +362,17 @@ describe('offline node hold (#695)', () => {
     const now = Date.now()
     putEntry(pair.master.box, { id: 'd00001', text: 'one-off', at: now - 1000, next: now - 1000 })
     putEntry(pair.master.box, { id: 'd00002', text: 'cron', cron: '* * * * *', next: now - 1000 })
+    // Its session was stuck before the device went, and its sender's line waits still (#1389).
+    const told = { stuck: true, stuckSince: now - 5000, stuckFor: 4000, stuckWhy: 'dialog', stuckTold: ['s-away'] }
+    const from = { key: 's-away', name: 'Away' }
+    putEntry(pair.master.box, { id: 'd00003', text: 'told', at: now - 1000, next: now - 1000, from, ...told })
+    const line = { key: 's-away', name: 'Away', text: 'it waits', alert: true, about: S1, noWake: true, idle: true }
+    putEntry(pair.master.box, { id: 'd00004', at: now, next: now, ...line })
     await until(
       () =>
         readEntry(pair.master.box, 'd00001')?.why === 'node-offline' &&
-        readEntry(pair.master.box, 'd00002')?.why === 'node-offline',
+        readEntry(pair.master.box, 'd00002')?.why === 'node-offline' &&
+        readEntry(pair.master.box, 'd00003')?.why === 'node-offline',
       10_000,
     )
 
@@ -281,7 +383,7 @@ describe('offline node hold (#695)', () => {
     })
     expect(res.status).toBe(200)
 
-    await until(() => readRuns(pair.master.box).length === 2, 10_000)
+    await until(() => readRuns(pair.master.box).length === 3, 10_000)
     expect(readEntry(pair.master.box, 'd00001')).toBeNull()
     expect(readEntry(pair.master.box, 'd00002')).toBeNull()
     expect(
@@ -291,7 +393,9 @@ describe('offline node hold (#695)', () => {
     ).toEqual([
       ['d00001', 'missed', 'node-revoked'],
       ['d00002', 'missed', 'node-revoked'],
+      ['d00003', 'missed', 'node-revoked'],
     ])
+    expect(readEntry(pair.master.box, 'd00004')).toMatchObject({ gaveUp: { n: 1 } })
   }, 60_000)
 
   test('session gone after node returns ends held entry as missed with gone', async () => {
@@ -321,6 +425,39 @@ describe('offline node hold (#695)', () => {
     await until(() => readRuns(pair.master.box).length === 1, 15_000)
     expect(readEntry(pair.master.box, 'e00001')).toBeNull()
     expect(readRuns(pair.master.box)[0]).toMatchObject({ id: 'e00001', result: 'missed', why: 'gone' })
+  }, 60_000)
+
+  test('a held message for one Codex whose card is gone when the node returns is missed, and its sender told (#1342)', async () => {
+    const pair = await nodePair({
+      masterPanes: () => [],
+      masterCfg: { scheduleTickSec: 0.2, scheduleWaitMin: 60 },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    await waitOnline(pair)
+
+    await node.proxy.cut('drop')
+    await pair.waitDevice('server-1', d => d.link?.state === 'offline', DEAD_MS * 6)
+
+    const next = Date.now() - 1000
+    const from = { key: 'pane-m', name: 'atlas' }
+    const fresh = { key: '@server-1:pane-p7', name: 'Fresh', next, from }
+    putEntry(pair.master.box, { ...fresh, id: 'e00002', text: 'for one Codex', codexRun: '11@term_1' })
+    await until(() => readEntry(pair.master.box, 'e00002')?.why === 'node-offline', 10_000)
+
+    node.proxy.restore()
+    await until(() => readRuns(pair.master.box).length === 1, 15_000)
+    expect(readEntry(pair.master.box, 'e00002')).toBeNull()
+    expect(readRuns(pair.master.box)[0]).toMatchObject({ id: 'e00002', result: 'missed', why: 'gone' })
+    // The line for the sender waits for it as an entry of its own.
+    const told = () =>
+      readdirSync(join(stateFolder(pair.master.box), 'schedule'))
+        .filter(n => /^[0-9a-f]{6}\.json$/.test(n))
+        .map(n => readEntry(pair.master.box, n.slice(0, 6)))
+    await until(() => told().length === 1)
+    expect(told()[0]).toMatchObject({ key: 'pane-m', idle: true, noWake: true })
+    expect(told()[0]?.text).toStartWith('Your message to Fresh was not delivered')
+    expect(told()[0]?.text).toEndWith('for one Codex')
   }, 60_000)
 
   test('forgotten device ends held entries immediately as missed with node-forgotten', async () => {

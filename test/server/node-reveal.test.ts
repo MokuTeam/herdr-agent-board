@@ -13,7 +13,8 @@
 //   node's page goes there) the master's page hears the session and the thread; the node's own
 //   answer is as before. Without that URL the node's page stays local and nothing goes up.
 import { describe, expect, test } from 'bun:test'
-import { nodeRevealOf, RELAY_TABLE, relayMatch } from '../../src/core/master-relay.ts'
+import { t } from '../../src/core/lang.ts'
+import { nodeRevealOf, RELAY_ERRORS, RELAY_TABLE, relayError, relayMatch } from '../../src/core/master-relay.ts'
 import { threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import type { BoardWindow } from '../../src/integrations/edge-window.ts'
 import { nodeRevealAnswer, revealRoute, threadUp } from '../../src/server/routes/reveal.ts'
@@ -160,6 +161,33 @@ describe('the node side with a stubbed master (#841)', () => {
       expect(res.status).toBe(status)
       expect(e.sent).toEqual([])
       expect(l.calls).toEqual([])
+    }
+  })
+
+  test('#846 a master too old for the path: the answer says so, not that there is no such thread', async () => {
+    const old = async () => Response.json(relayError(RELAY_ERRORS.path), { status: 404 })
+    const l = local()
+    const e = events()
+    const res = await threadUp('bb-19', l.thread, e, old)
+    expect(await res.json()).toEqual({ ok: false, error: t('node.err.masterOld') })
+    expect(res.status).toBe(501)
+    expect(l.calls).toEqual(['bb-19'])
+    expect(e.sent).toEqual([])
+    // A thread the node's own board has is shown there, as before #843.
+    const own = await threadUp('bb-19', () => Response.json({ ok: true, thread: 'bb-19' }), e, old)
+    expect(await own.json()).toEqual({ ok: true, thread: 'bb-19' })
+  })
+
+  test("#846 the relay's other refusals (400, 404) are the node's own answer, and nothing about an old master", async () => {
+    for (const [status, code] of [
+      [400, RELAY_ERRORS.path],
+      [400, RELAY_ERRORS.loop],
+      [404, RELAY_ERRORS.session],
+    ] as const) {
+      const l = local()
+      const res = await threadUp('bb-19', l.thread, events(), async () => Response.json(relayError(code), { status }))
+      expect(await res.json()).toEqual({ ok: false, error: 'local' })
+      expect(l.calls).toEqual(['bb-19'])
     }
   })
 
