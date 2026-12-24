@@ -11,6 +11,12 @@ describe("a node's switchTo", () => {
       claude: true,
     })
     expect(nodePart({ items: [], switchTo: { claude: true } }, null)?.switchTo).toEqual({ claude: true })
+    // Whether a move goes back to the model (#1178): an older node says nothing of it.
+    expect(nodePart({ items: [], switchTo: { claude: true, back: true } }, 'server-1')?.switchTo).toEqual({
+      claude: true,
+      back: true,
+    })
+    expect(nodePart({ items: [], switchTo: { agy: true, back: true } }, 'server-1')?.switchTo).toEqual({ agy: true })
   })
 
   test('left out when it says neither, or is not what the type says', () => {

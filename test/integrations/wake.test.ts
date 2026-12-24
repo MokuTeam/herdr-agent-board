@@ -151,6 +151,14 @@ test("down or off: the file's sleepers, marked fromFile", async () => {
   writeFileSync(file, JSON.stringify({ 'w1:p2': FILE['w1:p2'] }))
   expect(await w.sleepers()).toEqual([BILLING])
   expect(readdirSync(join(file, '..'))).toEqual(['wake-sessions.json'])
+  // A moved sleeper's old session wake has still to forget (#1172): no sleeper; one asleep again since is.
+  const forget = join(file, '..', 'wake-forget.json')
+  const slept = FILE['w1:p2'].slept_at
+  writeFileSync(forget, JSON.stringify({ 's-bill': slept }))
+  expect(await w.sleepers()).toEqual([])
+  writeFileSync(forget, JSON.stringify({ 's-bill': slept - 1 }))
+  expect(await w.sleepers()).toEqual([BILLING])
+  rmSync(forget)
   // A broken file or none: nothing from it, and it stays as it was.
   writeFileSync(file, '{"w1:p2": ')
   expect(await w.sleepers()).toEqual([])

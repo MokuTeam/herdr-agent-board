@@ -63,7 +63,7 @@ import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
 import type { StartWait } from '../core/start-gate.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
-import type { ItemSwitchEnd } from '../core/switch-block.ts'
+import { type ItemSwitchEnd, SWITCH_END_MS } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { todosConfig } from '../core/todos.ts'
 import { turnResumeConfig } from '../core/turn-resume.ts'
@@ -348,6 +348,17 @@ function nodeMasterOf(nodeMaster: Options['nodeMaster']): { nodeMaster?: NodeMas
   return view ? { nodeMaster: view } : {}
 }
 
+/**
+ * Another device's card without how its move ended once its ten minutes are over by this board's
+ * clock (#1171): the device drops it itself, but its copy here stays while it is offline. This
+ * board's own go at each refresh (server/routes/switch.ts createSwitchEnds).
+ */
+function endInTime(item: Item): Item {
+  if (!item.switchEnd || Date.now() - item.switchEnd.at < SWITCH_END_MS) return item
+  const { switchEnd: _, ...rest } = item
+  return rest
+}
+
 export function createBoardState({
   deps,
   launches,
@@ -489,7 +500,7 @@ export function createBoardState({
     const teamCards = others && teamConfig(cfg.team) ? allCards() : null
     // Another device's cards carry their tasks only while this board's config turns them on, as its own.
     const theirs = nodeDecisions(
-      others?.items.map(({ todos: own, ...rest }) => {
+      others?.items.map(endInTime).map(({ todos: own, ...rest }) => {
         if (teamCards) {
           if (teamCards.get(rest.key)?.teamMaster === true) rest.teamMaster = true
           else delete rest.teamMaster
@@ -547,7 +558,7 @@ export function createBoardState({
       return hasCallParent ? besideParents(merged) : merged
     })()
     // The schedule without the scheduler's bookkeeping; the log is what was sent or missed lately.
-    const schedules = listEntries().map(({ claim, tried, waited, ...entry }) => entry)
+    const schedules = listEntries().map(({ claim, tried, waited, stuckFor, stuckTold, ...entry }) => entry)
     // Watches (#486): while config.json turns them on; off, the ones still set, marked as not checked (#596).
     schedules.push(...watchesFor())
     // The usage the pill shows: the board's own profile's (the default one's when its env points to
@@ -573,7 +584,7 @@ export function createBoardState({
     const localAgyFork = list.some(isAgyItem) && canAgyFork(cfg)
     // board switch's targets here (#1119): agy where its usage reading above found it installed;
     // Claude Code looked for on PATH only where an agy card could move to it.
-    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath())
+    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath(), true)
     const devices = others
       ? others.devices.map(d => {
           if (d.id === LOCAL)
@@ -708,7 +719,7 @@ export function createBoardState({
       // The master's time, calendar, journal and presence: only on a node whose master gave them (#780).
       ...fromSlices,
       // The other machines' sessions beside this computer's (#904): only on a node whose master gave them.
-      ...(relayedItems?.length ? { items: [...combined, ...relayedItems] } : {}),
+      ...(relayedItems?.length ? { items: [...combined, ...relayedItems.map(endInTime)] } : {}),
     }
   }
 

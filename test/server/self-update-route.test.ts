@@ -8,9 +8,10 @@ import { configFile, editAutoUpdate } from '../../src/adapters/config-file.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import { autoUpdateConfig, type UpdateState } from '../../src/core/self-update.ts'
 import { dispatch } from '../../src/server/http.ts'
-import { selfUpdateRoutes } from '../../src/server/routes/self-update.ts'
+import { type SelfUpdateApp, selfUpdateRoutes } from '../../src/server/routes/self-update.ts'
 import { remoteRefusal } from '../../src/server/streams.ts'
 import type { CheckResult, SelfUpdate } from '../../src/services/self-update.ts'
+import { isUpdatesView } from '../../web/src/models/self-update.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const STATE = { port: 12422, token: '', stale: () => false }
@@ -54,7 +55,7 @@ test('a wrong value, or none, refuses the whole edit and writes nothing', () => 
   expect(readFileSync(configFile(), 'utf8')).toBe(before)
 })
 
-function app(state: UpdateState = {}) {
+function app(state: UpdateState = {}, over: Partial<SelfUpdateApp> = {}) {
   let checks = 0
   const updater: SelfUpdate = {
     check: async () => {
@@ -72,6 +73,7 @@ function app(state: UpdateState = {}) {
     node: () => false,
     canRestart: true,
     changed: () => {},
+    ...over,
   })
   const call = async (method: string, body?: unknown, headers: Record<string, string> = { 'x-board': '1' }) => {
     const url = new URL('http://127.0.0.1:12422/api/self-update')
@@ -111,4 +113,21 @@ test('the route stays on the computer, wants X-Board, and answers with its view'
   expect(check.body).toMatchObject({ ok: true, result: { outcome: 'current' } })
   expect(a.checks()).toBe(1)
   expect((await a.call('POST', { op: 'nope' })).status).toBe(400)
+})
+
+test('an archive install says its commit until it is a checkout; a node and a bare copy say none (#751)', async () => {
+  fresh({ language: 'en' })
+  const stamp = 'd'.repeat(40)
+  const bare = { checkout: async () => null }
+  const first = (await app({}, { ...bare, archive: () => stamp }).call('GET')).body
+  expect(first).toMatchObject({ checkout: null, archive: stamp, node: false })
+  // The page's guard takes what the route sends.
+  expect(isUpdatesView(first)).toBe(true)
+  for (const over of [
+    { archive: () => stamp }, // a checkout, the stamp still beside it
+    { ...bare, archive: () => stamp, node: () => true },
+    { ...bare, archive: () => null },
+    bare,
+  ])
+    expect('archive' in (await app({}, over).call('GET')).body).toBe(false)
 })

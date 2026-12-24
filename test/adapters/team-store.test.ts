@@ -24,12 +24,14 @@ import {
   audit,
   changePins,
   changeThreads,
+  channelDeleted,
   dropThreadDrafts,
   dropThreadInbox,
   dropThreadOutbox,
   dropThreadReactions,
   ensureKey,
   type InboxItem,
+  KEEP_DELETED_CHANNELS,
   KEEP_PER_PEER,
   keepDraftFile,
   keepJoinedKey,
@@ -323,6 +325,31 @@ test('channel purge helpers and notice outbox (#854): remove only target thread,
   expect(readChannelNotices()[0]?.state).toBe('acked')
   expect(refuseChannelNotice(msgOf(nEnv).id, 'not_member', 7)).toBe(false)
   expect(readThreads()[keepKey]?.id).toBe('general')
+})
+
+test('a deleted channel is remembered (#856): through later changes of the threads and the notices, the latest ones only', async () => {
+  isolatedHome()
+  const me = await generateKey()
+  const key = (n: number): string => `team/${String(n).padStart(8, '0')}-2222-4333-8444-555555555555`
+  // A file from before #856 has none.
+  changeThreads(() => {})
+  expect(channelDeleted(key(1))).toBe(false)
+  changeThreads((_, deleted) => {
+    deleted[key(1)] = 1
+  })
+  const env = await question(me, A, 'channel notice')
+  addChannelNotices([{ env, id: msgOf(env).id, to: A, state: 'queued', at: 1 }])
+  setChannelNoticeState(msgOf(env).id, 'acked', 5)
+  changeThreads(() => {})
+  expect(channelDeleted(key(1))).toBe(true)
+  expect(channelDeleted(key(2))).toBe(false)
+  expect(readChannelNotices()).toHaveLength(1)
+  changeThreads((_, deleted) => {
+    for (let n = 2; n <= KEEP_DELETED_CHANNELS + 1; n++) deleted[key(n)] = n
+  })
+  expect(channelDeleted(key(1))).toBe(false)
+  expect(channelDeleted(key(2))).toBe(true)
+  expect(channelDeleted(key(KEEP_DELETED_CHANNELS + 1))).toBe(true)
 })
 
 test('joinTeam and leaveTeam refuse a broken config.json with the parse error and leave it byte for byte; missing file gets defaults', () => {

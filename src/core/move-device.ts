@@ -20,6 +20,7 @@ import { DEVICE_ID, LOCAL } from './node-key.ts'
 import { repoAddress, subdirTravels } from './portable.ts'
 import { SESSION_ID } from './resume.ts'
 import type { ScheduleEntry } from './schedule-rules.ts'
+import { withoutStretch } from './stuck.ts'
 import { SUB_ID } from './sub-lanes.ts'
 import type { WatchEntry } from './watches.ts'
 
@@ -467,7 +468,7 @@ export function masterEntriesToRekey<T extends Pick<ScheduleEntry, 'id' | 'key' 
 
 /**
  * Re-key a master-held schedule entry for a moved session and drop stale device/delivery fields
- * (`pane`, `cwd`, `why`, `tried`, `waited`, `gone`, `pendingSince`).
+ * (`pane`, `cwd`, `why`, `tried`, `waited`, `gone`, `pendingSince`, a stretch's, #1389).
  */
 export function rekeyMovedEntry(
   entry: ScheduleEntry,
@@ -487,7 +488,7 @@ export function rekeyMovedEntry(
     ...rest
   } = entry
   const next: ScheduleEntry = {
-    ...rest,
+    ...withoutStretch(rest),
     key: newKey,
     ...(opts?.name && { name: opts.name }),
   }

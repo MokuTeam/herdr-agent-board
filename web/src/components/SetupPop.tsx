@@ -1,6 +1,7 @@
 // The list the setup note opens, anchored to it: what is set up and what is not, what each
 // missing piece costs and how to fix it, commands to copy (hooks/useSetupNote.ts keeps its state).
 // Optional pieces that are off (herdr-wake, desktop notifications) are listed but never raise the note.
+// On a board with nodes the title and the rows name the computer checked: the page may be open on another (#761).
 import type { ReactNode } from 'react'
 import type { SetupNoteState } from '../hooks/useSetupNote.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -57,6 +58,7 @@ function Code({ text, index, setup }: { text: string; index: number; setup: Setu
 function List({ setup }: { setup: SetupNoteState }) {
   const t = useT()
   const { common, rows } = setupList(setup.checks ?? [])
+  const machine = setup.summary?.machine
   // The commands on show, numbered in order for their copy buttons.
   let copies = 0
   const code = (text: string) => <Code text={text} index={copies++} setup={setup} />
@@ -76,6 +78,7 @@ function List({ setup }: { setup: SetupNoteState }) {
         <span className="sr-only">{`${t(`setup.level.${c.level}`)}: `}</span>
         <div className="setup-text">
           <b>{c.title}</b>
+          {machine && !c.elsewhere && <span className="setup-quiet">{` · ${machine}`}</span>}
           {c.detail && (problem ? <p>{c.detail}</p> : <span className="setup-quiet">{` · ${c.detail}`}</span>)}
           {fix && <p className="setup-fix">{c.fix}</p>}
           {own && code(c.code)}
@@ -94,6 +97,7 @@ function List({ setup }: { setup: SetupNoteState }) {
 export function SetupPop({ setup }: { setup: SetupNoteState }) {
   const t = useT()
   const n = problems(setup.checks ?? [])
+  const machine = setup.summary?.machine
   const failed = setup.loadFailed && <p className="setup-sum setup-failed">{t('setup.loadFailed')}</p>
   return (
     <div
@@ -106,7 +110,7 @@ export function SetupPop({ setup }: { setup: SetupNoteState }) {
       ref={setup.popRef}
     >
       <header>
-        <h3 id="setup-title">{t('setup.title')}</h3>
+        <h3 id="setup-title">{machine ? t('setup.titleOf', { machine }) : t('setup.title')}</h3>
         <button
           className="icon-button"
           id="setup-close"
@@ -142,7 +146,7 @@ export function SetupPop({ setup }: { setup: SetupNoteState }) {
           {t('setup.hide')}
         </button>
       </footer>
-      <p className="setup-cli">{t('setup.cli')}</p>
+      <p className="setup-cli">{machine ? t('setup.cliOf', { machine }) : t('setup.cli')}</p>
     </div>
   )
 }

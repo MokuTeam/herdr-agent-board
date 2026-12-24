@@ -661,6 +661,8 @@ export interface ChannelNoticeOutboxItem {
 }
 
 export const KEEP_CHANNEL_NOTICES = 200
+/** Deleted channels remembered (#856), the latest: a line of about 60 bytes each. */
+export const KEEP_DELETED_CHANNELS = 500
 
 /** A thread as this board keeps it: in a pair (scope: the peer's id) or the team (scope: `team`). */
 export interface ThreadRecord {
@@ -684,7 +686,14 @@ export interface ThreadRecord {
   /** Deleted by its creator (#854): kept locally as read-only archive until removed or restored. */
   archived?: ChannelArchive
 }
-type ThreadsFile = { v: 1; threads: Record<string, ThreadRecord>; notices?: ChannelNoticeOutboxItem[] }
+/** The channels this board deleted (#856), by thread key: when. */
+type DeletedChannels = Record<string, number>
+type ThreadsFile = {
+  v: 1
+  threads: Record<string, ThreadRecord>
+  notices?: ChannelNoticeOutboxItem[]
+  deleted?: DeletedChannels
+}
 const isThreads = (v: unknown): v is ThreadsFile =>
   isRecord(v) && v.v === 1 && isRecord(v.threads) && (v.notices === undefined || Array.isArray(v.notices))
 
@@ -692,19 +701,37 @@ const isThreads = (v: unknown): v is ThreadsFile =>
 export const readThreads = (): Record<string, ThreadRecord> =>
   bare(readJson(teamThreadsFile(), isThreads)?.threads ?? {})
 
-/** Changes the threads under their lock: `fn` edits the map in place. */
-export function changeThreads<R>(fn: (threads: Record<string, ThreadRecord>) => R): R {
+const deletedOf = (f: ThreadsFile | null): DeletedChannels => bare(isRecord(f?.deleted) ? f.deleted : {})
+
+/** Whether this board deleted the channel `key` (#856): no copy of it from a member starts it again. */
+export const channelDeleted = (key: string): boolean => {
+  const all = deletedOf(readJson(teamThreadsFile(), isThreads))
+  return Object.hasOwn(all, key)
+}
+
+/** The latest KEEP_DELETED_CHANNELS of them. */
+const keptDeleted = (all: DeletedChannels): DeletedChannels =>
+  Object.fromEntries(
+    Object.entries(all)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, KEEP_DELETED_CHANNELS),
+  )
+
+/** Changes the threads under their lock: `fn` edits the map, and the deleted channels (#856), in place. */
+export function changeThreads<R>(fn: (threads: Record<string, ThreadRecord>, deleted: DeletedChannels) => R): R {
   mkdirSync(stateDir(), { recursive: true })
   let result: R | undefined
   updateJson(
     teamThreadsFile(),
     (cur: ThreadsFile | null) => {
       const threads = bare(cur?.threads ?? {})
-      result = fn(threads)
+      const deleted = deletedOf(cur)
+      result = fn(threads, deleted)
       return {
         v: 1 as const,
         threads,
         ...(cur?.notices?.length && { notices: cur.notices }),
+        ...(Object.keys(deleted).length && { deleted: keptDeleted(deleted) }),
       }
     },
     isThreads,
@@ -724,6 +751,7 @@ function changeChannelNotices<R>(fn: (notices: ChannelNoticeOutboxItem[]) => R):
     (cur: ThreadsFile | null) => {
       const threads = bare(cur?.threads ?? {})
       const notices = [...(cur?.notices ?? [])]
+      const rest = cur?.deleted ? { deleted: cur.deleted } : {}
       result = fn(notices)
       if (notices.length > KEEP_CHANNEL_NOTICES) {
         const settled = notices
@@ -733,9 +761,9 @@ function changeChannelNotices<R>(fn: (notices: ChannelNoticeOutboxItem[]) => R):
         const excess = notices.length - KEEP_CHANNEL_NOTICES
         const drop = new Set(settled.slice(0, excess).map(x => x.i))
         const trimmed = notices.filter((_, i) => !drop.has(i))
-        return { v: 1 as const, threads, ...(trimmed.length && { notices: trimmed }) }
+        return { v: 1 as const, threads, ...(trimmed.length && { notices: trimmed }), ...rest }
       }
-      return { v: 1 as const, threads, ...(notices.length && { notices }) }
+      return { v: 1 as const, threads, ...(notices.length && { notices }), ...rest }
     },
     isThreads,
     PRIVATE,

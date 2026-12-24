@@ -26,6 +26,7 @@ import { readCard, updateCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { type FileLinesOptions, fileLines } from '../adapters/file-lines.ts'
 import type { HerdrPane } from '../adapters/herdr.ts'
+import { isRecord, readJson } from '../adapters/json-store.ts'
 import { createNodeStore } from '../adapters/node-store.ts'
 import { knobMs, pause } from '../adapters/pacing.ts'
 import { asMove, moveRunsIn } from '../adapters/pane-guard.ts'
@@ -66,7 +67,8 @@ import {
   switchUnderWay,
   tidyMoveRecords,
 } from '../adapters/switch-records.ts'
-import { peekAgySleepers, peekWakeSessions } from '../adapters/wake-files.ts'
+import { WAKE_HOLD_LEVEL } from '../adapters/wake-api.ts'
+import { askWakeToForget, peekAgySleepers, peekWakeSessions } from '../adapters/wake-files.ts'
 import type { WakeHerdr } from '../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { agyGate } from '../core/agy-conversation.ts'
@@ -78,9 +80,16 @@ import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { LEN } from '../core/node-items.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import type { Profile } from '../core/profiles.ts'
-import { pinnedClaudeModel, SESSION_ID } from '../core/resume.ts'
+import { modelBack, pinnedClaudeModel, SESSION_ID } from '../core/resume.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
-import { ChangedWhileReadError, type ImportResult, type LogHead, markKey, RewoundError } from '../core/session-log.ts'
+import {
+  ChangedWhileReadError,
+  type ImportResult,
+  type LogHead,
+  markKey,
+  RewoundError,
+  type SessionEvent,
+} from '../core/session-log.ts'
 import { AGY_VIEW_LIMIT, agyViewSize, importAgy, renderAgy } from '../core/session-log-agy.ts'
 import { claudeNameLines, importClaude, renderClaude } from '../core/session-log-claude.ts'
 import {
@@ -109,6 +118,7 @@ import { clearKeyFor, plainProfile, wakeLine } from '../core/wake/rules.ts'
 import { isFreed } from '../core/wake/sessions.ts'
 import type { BoardWake, WakeCall } from '../integrations/wake.ts'
 import { type CardMove, type CardRekeyCtx, pendingCardRekey, rekeyCard } from './card-rekey.ts'
+import { keptReason, paramsOf, targetName } from './switch-held.ts'
 import { type AgyOps, agyTabPlace, putAgyToSleep, waitAgyReady } from './wake/agy.ts'
 import { atPrompt, freedTabPlace, putToSleep, waitReady } from './wake/pane-ops.ts'
 import { closeOfPane } from './wake/start.ts'
@@ -124,6 +134,8 @@ export const switchRunMs = (): number => knobMs('BOARD_SWITCH_RUN_MS', 600_000)
 /** How long the target has to come up in the pane, a trust dialog the owner answers included. */
 export const switchReadyMs = (): number => knobMs('BOARD_SWITCH_READY_MS', 120_000)
 const POLL_MS = 500
+/** How many times, POLL_MS apart, a tab just opened is looked at again for its shell's prompt before it is left open. */
+const NEW_TAB_LOOKS = 10
 
 /** The move as the web board's card store takes it: the card's move and the log the card names from now on. */
 export interface SwitchCommit extends CardMove {
@@ -169,9 +181,13 @@ export interface SwitchPorts extends SwitchBase {
   /** The Claude home of a profile folder: its running sessions and where a session's file is. */
   claudeHome(dir: string): Pick<ClaudeHome, 'liveSessions' | 'transcriptPath'>
   profiles(): readonly Profile[]
+  /** What the board starts Claude Code with (launch.claude, launch.args): a --model in it is the default of every profile. */
+  claudeProgram(): readonly string[]
   /** readyToSleep (services/actions.ts): the session idle in its pane, nothing in its input box. Not asked of a sleeper. */
   ready(item: SwitchItem): Promise<{ ok: true } | { ok: false; why: string }>
   schedule(): readonly ScheduleEntry[]
+  /** Whether the web board is moving the card to another device now (services/move-out.ts holds); null when it does not answer. */
+  leaving(key: string): Promise<boolean | null>
   /** The program that starts the target is on PATH. */
   program(agent: SwitchAgent): boolean
   boardOnPath(): boolean
@@ -375,6 +391,12 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
   // wake off nothing would, and it could wake the old session after the move.
   const asleep = !!it.sleeping
   if (asleep && !wake.wake) return no('switch.err.asleep')
+  // A wake started before it could hold a sleeper takes the hold and wakes the old session all the same (#1181).
+  if (asleep && wake.wake) {
+    const level = await wake.wake.holdLevel()
+    if (level === null) return no('switch.err.wakeDown')
+    if (level < WAKE_HOLD_LEVEL) return no('switch.err.wakeOldAsleep')
+  }
   // Where a sleeper sleeps, as wake would wake it (bedOf), and its folder as wake recorded it: the
   // card shows a kept pane's shell's folder, which a cd typed there has moved on.
   const bed = asleep ? await bedOf(p, from, session) : null
@@ -476,19 +498,22 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
 
   // The target's id is chosen now, so a write cut short can be found from the record.
   const ids = r.to.agent === AGY_AGENT ? newAgyIds() : undefined
+  const lastClaude = r.to.agent === CLAUDE_AGENT ? chainOf(card)?.findLast(l => l.provider === CLAUDE_AGENT) : undefined
+  const want = r.model ?? lastClaude?.card?.modelWant
   const target: MoveRecord['target'] = {
     agent: r.to.agent,
     session: ids?.cascade ?? randomUUID(),
     ...(targetProfile && { profile: targetProfile }),
     ...(targetDir && { dir: targetDir }),
     ...(r.model !== undefined && { model: r.model }),
+    ...(want && { want }),
     ...(ids && { ids }),
   }
   const label = at?.label ?? null
   // This process's stamp, asked the way a look asks for the record's pid: the same text while it runs.
   const stamp = await (p.stampOf ?? processStamp)(process.pid).catch(() => null)
   const rec: MoveRecord = {
-    v: 1,
+    v: slept ? 2 : 1,
     pid: process.pid,
     ...(stamp && { started: stamp }),
     ...(at?.terminal_id && { terminal: at.terminal_id }),
@@ -511,6 +536,14 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
   const left: Record<string, number> = {}
   let held = false
   try {
+    // A move of the card to another device: asked once the record is there, which that move looks for
+    // after its own mark, so of two begun at once one sees the other (#1169). One that ended since the
+    // board was read left its mark on the card, and the session asleep here is no longer the card's.
+    const leaving = await p.leaving(it.key)
+    if (leaving !== false || (asleep && p.readCard(it.key)?.moved)) {
+      dropMoveRecord(it.key)
+      return no(leaving === null ? 'switch.err.webDown' : 'switch.err.leaving')
+    }
     // Read the source while it still runs, idle: what refuses a move refuses it before it is touched.
     const first = readSource(src, after, p)
     if ('refuse' in first) {
@@ -698,6 +731,13 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     }
     const text = [
       t('switch.ok', { name, target: targetName(target), pane, session: target.session }),
+      t('switch.startsOn', {
+        model:
+          target.model ??
+          written.back?.pin ??
+          [written.back?.setting, t('switch.modelDefault', { target: targetName(target) })].filter(Boolean).join(', '),
+      }),
+      ...(written.back?.last !== undefined ? [t('switch.notBack', { last: written.back.last })] : []),
       ...(done.unforgotten !== undefined
         ? [t(UNFORGOTTEN, { name, target: targetName(target), why: done.unforgotten })]
         : []),
@@ -765,9 +805,6 @@ async function ownPane(io: WakeHerdr, rec: MoveRecord): Promise<HerdrPane | null
 
 const NO_MARKS = { going() {}, slept() {}, stayed() {} }
 const NO_AGY_MARKS = { going() {}, stayed() {} }
-
-const targetName = (s: MoveSide): string =>
-  s.agent === AGY_AGENT ? 'agy' : `Claude Code${s.profile ? ` (${s.profile})` : ''}`
 
 /** A failure, with what the undo could not do after it; `begun` once the move touched anything (began). */
 function fail(notes: string[], refusal: SwitchResult, rec: MoveRecord): SwitchResult {
@@ -854,15 +891,27 @@ async function stillAsleep(p: SwitchPorts, s: MoveSide, pane: string): Promise<'
   return (await atPrompt(p.io, pane).catch(() => null)) ? 'asleep' : 'pane'
 }
 
-/** The log rendered as the target's files, written and recorded. */
+/**
+ * What a session file may hold, in bytes, to fit any Claude model's window (200k tokens the smallest)
+ * beside Claude Code's own prompt and tools: half of it, at 2 bytes a token (a token is about 2.5
+ * characters). shortcut: a longer conversation that would still fit counts as one that may not, so it
+ * stays on the profile's default; count tokens when that turns out too strict.
+ */
+const ANY_WINDOW_BYTES = 200_000
+
+/**
+ * The log rendered as the target's files, written and recorded; for Claude Code with no model asked
+ * for, also what it starts on (#1178, modelBack).
+ */
 function writeTarget(
   p: SwitchPorts,
   rec: MoveRecord,
   left: Record<string, number>,
-): { ok: true } | { ok: false; error: string } {
+): { ok: true; back?: ReturnType<typeof modelBack> } | { ok: false; error: string } {
   const { events } = readSessionLog(rec.log)
   const blob = (sha: string) => readSessionBlob(rec.log, sha)
   const target = rec.target
+  let back: ReturnType<typeof modelBack> | undefined
   if (target.agent === CLAUDE_AGENT) {
     if (!target.dir) return { ok: false, error: 'no profile folder' }
     const out = renderClaude(events, {
@@ -876,7 +925,23 @@ function writeTarget(
     // resumed session gets a name derived from its folder, and the card would show that one. A
     // card without a name (the record holds its key's start then) leaves the naming to Claude Code.
     const named = rec.name && rec.name !== rec.key.slice(0, 8) ? claudeNameLines(target.session, rec.name) : []
-    const w = writeClaudeSession(claudeSessionFile(target.dir, rec.cwd, target.session), [...out.lines, ...named])
+    const lines = [...out.lines, ...named]
+    if (target.model === undefined) {
+      back = modelBack({
+        program: [...p.claudeProgram(), ...(p.profiles().find(x => x.id === target.profile)?.args ?? [])],
+        profileModel: readJson(join(target.dir, 'settings.json'), isRecord)?.model,
+        want: target.want,
+        ran: lastClaudeModel(events),
+        // With no turn in agy it is the conversation that model had.
+        fits:
+          events.findLast(e => e.kind === 'assistant')?.origin.provider === CLAUDE_AGENT ||
+          lines.reduce((n, l) => n + Buffer.byteLength(l), 0) <= ANY_WINDOW_BYTES,
+      })
+      if (back.model !== undefined) target.model = back.model
+      // Not gone back to: the card does not hold it either, or the next wake would start it.
+      if (back.last !== undefined) delete target.want
+    }
+    const w = writeClaudeSession(claudeSessionFile(target.dir, rec.cwd, target.session), lines)
     if (!w.ok) return w
     addLeft(left, out.left)
     rec.written = { claude: w.written, upTo: out.upTo }
@@ -895,7 +960,15 @@ function writeTarget(
     rec.written = { agy: w, upTo: render.upTo }
   }
   step(rec, 'written')
-  return { ok: true }
+  return { ok: true, ...(back && { back }) }
+}
+
+/** The model of the log's last turn in Claude Code; a turn agy took names none there, a line Claude Code made up no model. */
+const lastClaudeModel = (events: readonly SessionEvent[]): string | undefined => {
+  const last = events.findLast(
+    e => e.kind === 'assistant' && e.origin.provider === CLAUDE_AGENT && !!e.model && e.model !== '<synthetic>',
+  )
+  return last?.kind === 'assistant' ? last.model : undefined
 }
 
 /**
@@ -984,21 +1057,20 @@ async function commitAndFinish(
     // hold the old session meanwhile (recoverSwitches). Held by its id from now on, not by the pane
     // the target runs in, so the owner can put the target to sleep there.
     const old = rec.source.session
-    if (rec.slept.hold !== old) {
-      if (wake) {
-        // Not let go of: that hold on the target's pane runs out by itself in ten minutes, and no look
-        // renews it (the record names the id from here on).
-        const off = await wake
-          .hold(rec.slept.hold, old, true)
-          .catch((err): WakeCall => ({ ok: false, error: messageOf(err) }))
-        if (!off.ok) c.log(`switch ${rec.name}: wake's hold on ${rec.slept.hold} not let go of: ${off.error}`)
-        await wake.hold(old, old).catch(() => null)
-      }
-      rec.slept = { ...rec.slept, hold: old }
-    }
+    const had = rec.slept.hold
+    rec.slept = { ...rec.slept, hold: old }
     rec.pane = ''
     delete rec.terminal
+    // Before wake is told: a look renewing the pane's hold right now finds the id in the record after
+    // its renewal, and lets go of the pane (renewHold, #1181).
     saveMoveRecord(rec)
+    if (wake && had !== old) {
+      // Not let go of: that hold on the target's pane runs out by itself in ten minutes, and no look
+      // renews it (the record names the id from here on).
+      const off = await wake.hold(had, old, true).catch((err): WakeCall => ({ ok: false, error: messageOf(err) }))
+      if (!off.ok) c.log(`switch ${rec.name}: wake's hold on ${had} not let go of: ${off.error}`)
+      await wake.hold(old, old).catch(() => null)
+    }
     return { ok: true, unforgotten }
   }
   dropMoveRecord(rec.key)
@@ -1027,8 +1099,8 @@ async function runsElsewhere(io: WakeHerdr, rec: MoveRecord): Promise<string | n
  * The move undone: the target's files removed (never one its agent added to), the source started
  * again in the pane when `wakeSource` and the pane shows a shell, wake's hold let go of, the pane's
  * label given back, the record removed. A sleeper (#1129) is never started: with `wakeSource`, what
- * the move typed or opened is taken back, and it sleeps on as wake keeps it. What it could not do,
- * in words.
+ * the move typed is taken back, the tab it opened is closed either way (#1181), and it sleeps on as
+ * wake keeps it. What it could not do, in words.
  */
 async function undo(
   c: SwitchBase,
@@ -1044,7 +1116,7 @@ async function undo(
   // The owner may have resumed the source in another pane meanwhile: it is not started twice.
   const elsewhere = wakeSource && !rec.slept ? await runsElsewhere(c.io, rec) : null
   if (rec.slept) {
-    if (wakeSource && mine && rec.typedAt !== undefined) await putBack(c, rec, mine, notes)
+    if (mine && (rec.slept.opened || (wakeSource && rec.typedAt !== undefined))) await putBack(c, rec, mine, notes)
   } else if (elsewhere) notes.push(`${rec.name} was not started again: it runs in pane ${elsewhere} already`)
   else if (wakeSource && !mine) notes.push(`${rec.name} was not started again: pane ${rec.pane} is gone`)
   else if (wakeSource) {
@@ -1086,9 +1158,14 @@ async function undo(
  * hand had none). What could not be, in words.
  */
 async function putBack(c: SwitchBase, rec: MoveRecord, mine: HerdrPane, notes: string[]): Promise<void> {
-  const prompt = await atPrompt(c.io, rec.pane).catch(() => null)
+  let prompt = await atPrompt(c.io, rec.pane).catch(() => null)
   const params = { name: rec.name, pane: rec.pane }
   if (rec.slept?.opened) {
+    // Nothing typed there yet: opened a moment ago, its shell may still be starting.
+    for (let i = 0; !prompt && rec.typedAt === undefined && i < NEW_TAB_LOOKS; i++) {
+      await pause(POLL_MS)
+      prompt = await atPrompt(c.io, rec.pane).catch(() => null)
+    }
     if (!prompt) {
       notes.push(t('switch.undone.tabLeft', params))
       return
@@ -1365,33 +1442,9 @@ function keptFor(c: RecoverPorts, rec: MoveRecord, why: string, detail?: string)
 /** Why a commit is kept: the card's rekey refused it for good (CommitAnswer.forGood). */
 const STUCK = 'switch.err.commitStuck'
 
-/** What every text about a move names. */
-const paramsOf = (rec: MoveRecord) => ({
-  name: rec.name,
-  target: targetName(rec.target),
-  pane: rec.pane,
-  key: rec.key,
-  why: rec.kept?.detail ?? '',
-  how: giveUpHow(rec),
-})
-
 /** A stuck move's text with the command that gives it up. */
 const withWayOut = (text: string, rec: MoveRecord): string =>
   `${text}. ${t('switch.giveUp.how', { how: giveUpHow(rec) })}`
-
-/**
- * Why a move cut short is kept as it is, as the web board last said it: for the refusals its card
- * gives meanwhile, which name board switch --give-up too. Null for a move under way, or one no look
- * has kept yet.
- */
-export function keptReason(rec: MoveRecord): string | null {
-  // Kept only by a look that found no process running the move, or by the move as it ended.
-  if (!rec.kept) return null
-  // A `kept` written from outside that does not read (#1119): kept all the same, saying so, never a
-  // throw where the card's actions are refused.
-  const why: unknown = (rec.kept as { why?: unknown }).why
-  return t(typeof why === 'string' ? why : 'switch.keptUnread', paramsOf(rec))
-}
 
 /** A text of a record a card shows, or a path the board looks at: not empty, at most `most` long, nothing unprintable. */
 const fits = (v: unknown, most: number): v is string =>
@@ -1544,12 +1597,22 @@ export async function giveUpMove(c: RecoverPorts, word: string): Promise<{ ok: b
     const done = await commitAndFinish(c, c.wake, rec, 1)
     if (done.ok && done.unforgotten !== undefined) {
       // Wake did not forget the old session, asked once more, or is off: the record goes at the
-      // owner's word, saying plainly that wake still keeps that session, which must not be woken.
-      if (c.wake) await c.wake.hold(holdKey(rec), rec.source.session, true).catch(() => null)
+      // owner's word, and the session is written down where wake reads it at its next look or start
+      // (#1172). Its hold stays until then, ten minutes at most. Where it cannot be written, the hold
+      // goes, saying plainly that wake still keeps that session, which must not be woken.
+      const old = rec.source.session
+      let written = true
+      try {
+        askWakeToForget(old, c.now())
+      } catch (err) {
+        written = false
+        c.log(`switch ${rec.name}: ${old} could not be written down for wake to forget: ${messageOf(err)}`)
+        if (c.wake) await c.wake.hold(holdKey(rec), old, true).catch(() => null)
+      }
       dropMoveRecord(key)
-      const line = t('switch.gaveUp.unforgotten', {
+      const line = t(written ? 'switch.gaveUp.willForget' : 'switch.gaveUp.unforgotten', {
         ...paramsOf(rec),
-        session: rec.source.session,
+        session: old,
         why: done.unforgotten,
       })
       c.log(line)
@@ -1610,18 +1673,22 @@ export async function giveUpMove(c: RecoverPorts, word: string): Promise<{ ok: b
   return { ok: true, lines: [...looked.lines, line] }
 }
 
-/** The move as the web board's card store takes it, from its record. */
-const commitOf = (rec: MoveRecord, at: number): SwitchCommit => ({
-  from: rec.key,
-  to: rec.target.session,
-  source: sideOf(rec.source),
-  target: {
-    ...sideOf(rec.target),
-    ...(rec.target.agent === CLAUDE_AGENT && pinnedClaudeModel(rec.target.model) && { modelWant: rec.target.model }),
-  },
-  at,
-  log: rec.log,
-})
+/**
+ * The move as the web board's card store takes it, from its record. One begun before an update of the
+ * board has no `want` in it: a full Claude name its line had is what was asked for.
+ */
+const commitOf = (rec: MoveRecord, at: number): SwitchCommit => {
+  const { agent, model, want } = rec.target
+  const modelWant = want ?? (agent === CLAUDE_AGENT && pinnedClaudeModel(model) ? model : undefined)
+  return {
+    from: rec.key,
+    to: rec.target.session,
+    source: sideOf(rec.source),
+    target: { ...sideOf(rec.target), ...(modelWant && { modelWant }) },
+    at,
+    log: rec.log,
+  }
+}
 
 /** The card under `to` now, its chain naming `from`, and nothing under `from`: the move went through. */
 const alreadyMoved = (from: string, to: string): boolean =>

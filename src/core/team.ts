@@ -163,6 +163,15 @@ export const hasFiles = (p: { caps?: string[] | undefined } | undefined): boolea
 export const hasReactions = (p: { caps?: string[] | undefined } | undefined): boolean =>
   !!p?.caps?.includes('reactions')
 /**
+ * Whether a roster peer's board can read a body field that has no cap of its own: a list of agents
+ * (`agents`, #832) and a channel notice (`channel`, #854). There is no room to say one (MAX_CAPS: a
+ * hub or a board drops every cap of a hello that says more), but each board that reads them says
+ * `reactions` too, which came before them. One that does not say it drops such a message unread.
+ * shortcut: a board built in the day between `reactions` and them (#778 to #855) says it and reads
+ * neither; a cap of their own once a hello has room for it (#840).
+ */
+export const readsUncapped = hasReactions
+/**
  * Whether a roster peer is an assistant's bridge (#386, docs/design/assistant-bridge): it says so
  * with the `assistant` cap. A board never says it of itself; the panel only ticks "All lanes" by
  * default for such a peer, and the owner still turns its agents on.

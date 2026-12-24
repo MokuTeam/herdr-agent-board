@@ -36,7 +36,7 @@ import { isRecord } from '../adapters/json-store.ts'
 import { readAllNodeEnvFiles } from '../adapters/node-env.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
-import { oldRouterAt, wakeAnswers } from '../adapters/wake-api.ts'
+import { oldRouterAt, WAKE_HOLD_LEVEL, wakeAnswers } from '../adapters/wake-api.ts'
 import { readWakeStatus, wakeLog, wakeSessionsFile, writeWakeStatus } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { scheduledJobs } from '../adapters/wake-transcripts.ts'
@@ -325,10 +325,13 @@ async function api(req: Request, url: URL): Promise<unknown> {
     return engine.moveProfile(body.session, body.dir)
   }
   // A session moved to another agent in its pane (#1117, `board switch`): the pane held while the
-  // move runs ({ pane, session }, or let go of with release: true), then the old session forgotten.
+  // move runs ({ pane, session }, taken again with renew: true, or let go of with release: true), then
+  // the old session forgotten.
   if (req.method === 'POST' && path === '/hold') {
     const body = await bodyOf(req)
-    return body.release === true ? engine.release(body.pane, body.session) : engine.hold(body.pane, body.session)
+    return body.release === true
+      ? engine.release(body.pane, body.session)
+      : engine.hold(body.pane, body.session, body.renew === true)
   }
   if (req.method === 'POST' && path === '/moved') {
     const body = await bodyOf(req)
@@ -360,7 +363,8 @@ const failed = (status: number, error: string): Response =>
 /**
  * 200 with the answer pretty-printed (a one-space indent, as the old router's), 404 with an empty
  * body, 500 { ok: false, error }; 403 for a web page, 503 for a new sleep, wake or hold on the way out.
- * GET /alive is this process's pid, the engine and herdr never asked.
+ * GET /alive is this process's pid and what it can hold (adapters/wake-api.ts), the engine and herdr
+ * never asked.
  */
 async function answer(req: Request, port: number): Promise<Response> {
   if (!fromHere(req, port)) return failed(403, 'only programs on this computer may use wake, not web pages')
@@ -368,7 +372,9 @@ async function answer(req: Request, port: number): Promise<Response> {
     const url = new URL(req.url)
     const path = url.pathname
     if (req.method === 'GET' && path === '/alive')
-      return new Response(JSON.stringify({ pid: process.pid }, null, 1), { headers: JSON_HEADERS })
+      return new Response(JSON.stringify({ pid: process.pid, hold: WAKE_HOLD_LEVEL }, null, 1), {
+        headers: JSON_HEADERS,
+      })
     if (
       leaving &&
       req.method === 'POST' &&

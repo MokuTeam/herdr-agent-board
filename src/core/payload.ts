@@ -143,7 +143,7 @@ export interface BoardPayload {
   ownLanes?: DeviceLane[]
   swatches: Swatch[]
   columns: { id: ColumnId; title: string }[]
-  /** Without the scheduler's bookkeeping (claim, tried, waited). */
+  /** Without the scheduler's bookkeeping (claim, tried, waited, stuckFor, stuckTold). */
   schedules: ScheduleEntry[]
   /** The newest runs, newest first: the scheduler's log lines as parsed, not checked. */
   scheduleLog: unknown[]
@@ -348,11 +348,15 @@ export interface BoardDevice extends DeviceView {
 export interface SwitchTargets {
   agy?: true
   claude?: true
+  /** A session goes back to the model it had in Claude Code (#1178); absent from a node older than that. */
+  back?: true
 }
 
 /** The targets as the payload says them: absent when neither. */
-export function switchTargets(agy: boolean, claude: boolean): SwitchTargets | undefined {
-  return agy || claude ? { ...(agy && { agy: true }), ...(claude && { claude: true }) } : undefined
+export function switchTargets(agy: boolean, claude: boolean, back: boolean): SwitchTargets | undefined {
+  return agy || claude
+    ? { ...(agy && { agy: true }), ...(claude && { claude: true, ...(back && { back: true }) }) }
+    : undefined
 }
 
 /** What the board's payload says of the backup (#233). */

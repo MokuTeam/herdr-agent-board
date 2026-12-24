@@ -5,6 +5,8 @@
 // - Member leaves a channel: local copy removed, active members receive a signed leave notice and
 //   remove the leaver from membership; creator cannot leave.
 // - Older boards ignore the notice (relayed by the hub, rejected as unknown body field).
+// - A board too old to read the notice (no `reactions` in its caps) is not sent one (#856).
+// - The creator's board remembers a channel it deleted: a late post does not start it again (#856).
 // - Peers cannot delete a channel they did not start (local refusal and inbound auth drop).
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -58,7 +60,7 @@ function readAudits(): Array<{ action: string; peer: string | null; [k: string]:
     .map(l => JSON.parse(l) as { action: string; peer: string | null; [k: string]: unknown })
 }
 
-async function setupBoards() {
+async function setupBoards(caraCaps: string[] = CAPS) {
   isolatedHome()
   const [A, B, C] = (await Promise.all([generateKey(), generateKey(), generateKey()])) as [KeyPair, KeyPair, KeyPair]
   const joined = await h.join(A, 'alice', undefined, CAPS)
@@ -67,7 +69,7 @@ async function setupBoards() {
   await h.offline(A.pub)
   await keepJoinedKey(A)
   const b = await h.join(B, 'ben', undefined, CAPS)
-  const c = await h.join(C, 'cara', undefined, CAPS)
+  const c = await h.join(C, 'cara', undefined, caraCaps)
   const cfg = { team: { hub: h.url.replace(/\/v1$/, ''), name: 'alice' }, categories: LANES }
   let route: (e: InboundEvent) => void = () => {}
   let notify: TeamNotify | null = null
@@ -482,4 +484,56 @@ test('offline delete and leave queue notices from channel members and flush on c
     ]),
   )
   expect((await c.settle(120)).filter(f => f.t === 'deliver')).toEqual([])
+})
+
+test('#856 a late post from a member who missed the notice does not start the deleted channel again', async () => {
+  const { A, B, C, b, c, team, notify } = await setupBoards()
+  const created = await team.post({ to: 'team', thread: { title: 'Deals', members: [B.pub, C.pub] } }, 'kickoff', {
+    by: 'ui',
+  })
+  if (!created.ok) throw new Error(created.error)
+  const key = created.thread
+  const id = key.split('/')[1] as string
+  await nextMsg(b)
+  await nextMsg(c)
+  expect((await team.deleteChannel(key)).ok).toBe(true)
+  await nextMsg(b)
+
+  const members = [A.pub, B.pub, C.pub].sort()
+  const late = await question(C, A.pub, 'late', {
+    body: { text: 'late', thread: { id, title: 'Deals', group: true, members } },
+  })
+  c.send({ t: 'send', env: late })
+  await until(() => readAudits().some(a => a.action === 'drop' && a.id === msgOf(late).id), 'late post dropped', 4000)
+  expect(readThreads()[key]).toBeUndefined()
+  expect(readInbox(C.pub)).toEqual([])
+  expect(notify.unread()).toBe(0)
+  // Acked all the same, so the hub does not bring it again.
+  for (let state = ''; state !== 'acked'; ) state = (await c.take('state', 4000)).state
+
+  // Another channel of Cara's is as before.
+  const other = crypto.randomUUID()
+  c.send({
+    t: 'send',
+    env: await question(C, A.pub, 'new one', {
+      body: { text: 'new one', thread: { id: other, title: 'Deals 2', group: true, members } },
+    }),
+  })
+  await until(() => readThreads()[`team/${other}`]?.by === C.pub, "cara's own channel", 4000)
+})
+
+test('#856 a member whose board is too old for the notice is not sent one, and is named', async () => {
+  // A board from before #778: it reads channels, and drops a body with `channel` unacked.
+  const { B, C, b, c, team } = await setupBoards(['threads', 'channels', 'replies'])
+  const created = await team.post({ to: 'team', thread: { title: 'Mixed', members: [B.pub, C.pub] } }, 'hi', {
+    by: 'ui',
+  })
+  if (!created.ok) throw new Error(created.error)
+  const id = created.thread.split('/')[1] as string
+  await nextMsg(b)
+  await nextMsg(c)
+  expect(await team.deleteChannel(created.thread)).toEqual({ ok: true, copies: 1, skipped: ['cara'] })
+  expect((await nextMsg(b)).body).toEqual({ text: 'channel notice', channel: { id, op: 'delete' } })
+  expect((await c.settle(150)).filter(f => f.t === 'deliver')).toEqual([])
+  expect(readChannelNotices().map(n => n.to)).toEqual([B.pub])
 })

@@ -61,8 +61,8 @@ async function boards() {
   await joined.closed
   await h.offline(A.pub)
   await keepJoinedKey(A)
-  const b = await h.join(B, 'ben', undefined, ['threads', 'replies'])
-  const c = await h.join(C, 'cara', undefined, ['threads', 'replies'])
+  const b = await h.join(B, 'ben', undefined, ['threads', 'replies', 'reactions'])
+  const c = await h.join(C, 'cara', undefined, ['threads', 'replies', 'reactions'])
   const cfg = { team: { hub: h.url.replace(/\/v1$/, ''), name: 'alice' }, categories: LANES }
   const schedule = memSchedule()
   const items: RouterItem[] = [

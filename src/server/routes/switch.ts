@@ -19,6 +19,8 @@ export interface SwitchApp {
   commit(from: string, to: string): CommitAnswer
   /** Moves cut short finished or undone; `key`: that card's alone. */
   recover(key?: string): Promise<{ lines: string[] }>
+  /** Whether the card is on its way to another device (services/move-out.ts holds): board switch waits for its end. */
+  leaving?(key: string): boolean
   /** The card's move kept as it is given up (board switch --give-up). */
   giveUp(key: string): Promise<{ ok: boolean; lines: string[] }>
   /** `board switch` with these words, as a child of this process; `fromMaster`: asked through the master's door. */
@@ -38,6 +40,8 @@ export interface SwitchApp {
    * on its card from the move's record.
    */
   ended?(key: string, end: ItemSwitchEnd): void
+  /** A new move of the card was asked: how its last one ended is no news any more, whatever comes of this one (#1171). */
+  asked?(key: string): void
 }
 
 /**
@@ -49,11 +53,18 @@ export interface SwitchApp {
 export function createSwitchEnds(
   ms: number,
   now: () => number = Date.now,
-): { note(key: string, end: ItemSwitchEnd): void; read(): ReadonlyMap<string, ItemSwitchEnd> } {
+): {
+  note(key: string, end: ItemSwitchEnd): void
+  drop(key: string): void
+  read(): ReadonlyMap<string, ItemSwitchEnd>
+} {
   const ends = new Map<string, ItemSwitchEnd>()
   return {
     note(key, end) {
       ends.set(key, end)
+    },
+    drop(key) {
+      ends.delete(key)
     },
     read() {
       for (const [key, end] of ends) if (now() - end.at >= ms) ends.delete(key)
@@ -150,7 +161,7 @@ export function switchRoutes(app: SwitchApp): Route[] {
         }
         const r = await app.recover(key || undefined)
         if (r.lines.length) app.changed()
-        return json(200, { ok: true, lines: r.lines })
+        return json(200, { ok: true, lines: r.lines, ...(app.leaving?.(key) && { leaving: true }) })
       },
     },
     {
@@ -177,6 +188,7 @@ export function switchRoutes(app: SwitchApp): Route[] {
         if (!item) return json(404, { error: t('err.gone') })
         const to = parseSwitchTarget(body.to)
         if (!to.ok) return json(400, { ok: false, error: to.error })
+        app.asked?.(item.key)
         const model = textOf(body.model)
         const argv = [
           'switch',
