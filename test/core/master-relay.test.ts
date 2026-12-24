@@ -21,6 +21,7 @@ import {
   relayMatch,
   relayOwnerSetting,
   relayRequestOf,
+  relayRuns,
   relayTablePath,
 } from '../../src/core/master-relay.ts'
 import { applyNodesEdit, nodesConfig, nodesEditOf } from '../../src/core/nodes.ts'
@@ -183,6 +184,27 @@ describe('masterPath: a key of the master itself loses its prefix', () => {
     expect(masterPath('/api/session/@ben:p1/message', 'laptop')).toBe('/api/session/@ben:p1/message')
     expect(masterPath('/api/threads?lane=atlas', 'laptop')).toBe('/api/threads?lane=atlas')
     expect(masterPath('/api/session/@laptop:p1', '')).toBe('/api/session/@laptop:p1')
+  })
+
+  test("relayRuns: the table, another machine's session and one of the master's own, nothing else", () => {
+    for (const [method, path] of [
+      ['GET', '/api/threads'],
+      ['POST', '/api/session/%40ben%3Apane-1/message'],
+      ['GET', '/api/session/pane%2F1'],
+      ['POST', '/api/session/7c1d2e3f/message'],
+    ] as const)
+      expect([path, relayRuns(method, path)]).toEqual([path, true])
+    for (const [method, path] of [
+      ['GET', '/api/board'],
+      ['GET', '/api/term/pane-1/agent/stream'],
+      ['POST', '/api/term/pane-1/agent/input'],
+      ['GET', '/api/session/../board'],
+      ['GET', '/api/session/%2e%2e/board'],
+      ['GET', '/api/session/'],
+      ['GET', '/api/sessions/pane-1'],
+      ['GET', '/uploads/2026-01-01/a.png'],
+    ] as const)
+      expect([path, relayRuns(method, path)]).toEqual([path, false])
   })
 })
 

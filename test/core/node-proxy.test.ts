@@ -15,6 +15,7 @@ import {
   pickHeaders,
   rekeyOutcome,
   splitTargets,
+  staysPath,
 } from '../../src/core/node-proxy.ts'
 import { nodeKey } from '../../src/core/nodes.ts'
 
@@ -68,6 +69,38 @@ describe('keyedPath', () => {
     expect(keyedPath('/api/session/@server-1:')).toBeNull()
     expect(keyedPath('/api/sessions/@server-1:s1')).toBeNull()
     expect(keyedPath('/api/fs/raw')).toBeNull()
+  })
+
+  test('a key of dots, or one with a prefix again, is no key of the device', () => {
+    for (const area of ['session', 'term', 'launch', 'browser'])
+      for (const key of [
+        ...['..', '.', '%2e%2e', '.%2E', '%2e'],
+        ...[
+          '@server-1:..',
+          '@laptop:s1',
+          '@laptop:@laptop:s1',
+          '%40laptop%3A..',
+          `@laptop:${encodeURIComponent(KEYS[2] ?? '')}`,
+        ],
+      ])
+        expect([key, keyedPath(`/api/${area}/%40server-1%3A${key}/x`)]).toEqual([key, null])
+    // Dots within a key are a key's own.
+    for (const key of ['...', '..a', 'a..', '../x'])
+      expect(keyedPath(`/api/session/%40server-1%3A${encodeURIComponent(key)}`)?.key).toBe(key)
+  })
+
+  test('staysPath: what a URL holds is what was written', () => {
+    for (const key of KEYS) expect(staysPath(`/api/session/${encodeURIComponent(key)}/message`)).toBe(true)
+    for (const path of [
+      '/api/session/../x',
+      '/api/session/%2e%2E/x',
+      '/api/./x',
+      '/api/a\\b',
+      '/api/a b',
+      '/api/a\tb',
+      '/api/x?y',
+    ])
+      expect([path, staysPath(path)]).toEqual([path, false])
   })
 
   test('the node is sent its own key, one encoded segment, whatever it holds', () => {
