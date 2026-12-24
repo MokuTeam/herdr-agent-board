@@ -13,6 +13,7 @@
 import { resolveBoardKey } from './node-key.ts'
 import { CODEX_DELIVERY_UNKNOWN, NODE_OFFLINE_WHY, type ScheduleEntry, type SessionRef } from './schedule-rules.ts'
 import type { Item, Translator } from './types.ts'
+import { span } from './when-format.ts'
 
 /** How long a session may leave what is due for it before somebody is told; a wake that failed is told at once. */
 export const STUCK_MS = 30 * 60_000
@@ -40,6 +41,13 @@ export const sayable = (why: string): string => (WORDS.has(why) || FINE.has(why)
 /** Why, as a sentence. */
 export const stuckWhy = (why: unknown, t: Translator): string =>
   t(`sched.stuck.${WORDS.has(String(why)) ? why : 'as'}`, { why: String(why ?? '') })
+
+/**
+ * A line on what waits, with how long the board tries (`limit`, scheduleWaitMin): whoever has read it is
+ * not told again when an entry is given up.
+ */
+export const withLimit = (line: string, limit: number, t: Translator): string =>
+  `${line.replace(/\.+$/, '')}. ${t('sched.stuck.limit', { after: span(limit, t) })}`
 
 /** The fields of a stretch, gone. */
 export const NO_STRETCH = {

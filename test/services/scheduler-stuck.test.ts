@@ -41,7 +41,14 @@ const read = (box: Sandbox, id: string): Stored | null => {
 const all = (box: Sandbox): Stored[] =>
   readdirSync(scheduleDir(box))
     .filter(n => /^[0-9a-f]{6}\.json$/.test(n))
-    .map(n => JSON.parse(readFileSync(join(scheduleDir(box), n), 'utf8')) as Stored)
+    .flatMap(n => {
+      // Gone since the folder was listed: the board took it.
+      try {
+        return [JSON.parse(readFileSync(join(scheduleDir(box), n), 'utf8')) as Stored]
+      } catch {
+        return []
+      }
+    })
 const prompts = (box: Sandbox, pane: string): string[] =>
   box
     .calls()
@@ -105,7 +112,7 @@ test('a dialog: each sender and the picked session hear once, in one line withou
   for (const n of [2, 3, 4]) {
     const [line] = prompts(box, `p${n}`)
     expect(line).toMatch(
-      /^\[board reminder\] p1 does not take what is due for it: 3 entries wait since .+\. A dialog is open in its terminal$/,
+      /^\[board reminder\] p1 does not take what is due for it: 3 entries wait since .+\. A dialog is open in its terminal\. What is not taken after 4 h is given up$/,
     )
     expect(line).not.toContain('secret')
   }
@@ -315,7 +322,7 @@ test('a wake that fails is told at once, in its own words; the tries after it sa
   await scheduler(box, cfg, { ...boardOnPath(box), BOARD_STUCK_MS: '1800000' })
   await until(() => prompts(box, 'p2').length === 1, 10_000)
   expect(prompts(box, 'p2')[0]).toMatch(
-    /Report does not take what is due for it: 2 entries wait since .+\. Could not wake Report: it waits for an answer in its terminal$/,
+    /Report does not take what is due for it: 2 entries wait since .+\. Could not wake Report: it waits for an answer in its terminal\. What is not taken after 4 h is given up$/,
   )
   const before = tried()
   await until(() => tried() >= before + 3, 10_000)
@@ -335,10 +342,13 @@ test('a message given up: the line that waits for its sleeping sender says so, a
   await until(() => lines().length === 1, 10_000)
   expect(lines()[0]).toMatchObject({ about: 's2', noWake: true })
   expect(String(lines()[0]?.text)).toContain('3 entries wait since')
-  // The two messages go, the repeating one waits for its next time: nothing of the stretch is left.
+  // The two messages go, the repeating one waits for its next time and is not to be sent again: nothing
+  // of the stretch is left.
   await until(() => !read(box, 'c3c301') && !read(box, 'c3c302') && read(box, 'c3c303')?.missed === 1, 15_000)
-  await until(() => (lines()[0]?.gaveUp as { n: number } | undefined)?.n === 3)
+  await until(() => (lines()[0]?.gaveUp as { n: number } | undefined)?.n === 2)
   expect(read(box, 'c3c303')?.stuck).toBeUndefined()
+  await Bun.sleep(600)
+  expect(lines()).toHaveLength(1)
   // The session is free again, and the sender awake: it hears that and only that.
   const up = { ...pane(box, 1, 'idle'), agent_session: { value: SID } }
   box.state({
@@ -350,7 +360,7 @@ test('a message given up: the line that waits for its sleeping sender says so, a
   })
   await until(() => prompts(box, 'p1').length === 1, 10_000)
   expect(prompts(box, 'p1')[0]).toMatch(
-    /3 entries for p2, due since .+, were given up and not delivered\. Send them again if they are still needed\. The reason: A dialog is open in its terminal$/,
+    /2 entries for p2, due since .+, were given up and not delivered\. Send them again if they are still needed\. The reason: A dialog is open in its terminal$/,
   )
   expect(prompts(box, 'p1')[0]).not.toContain('secret')
   expect(prompts(box, 'p2')).toEqual([])
@@ -367,10 +377,51 @@ test('a message given up behind unsent text: the line on that text does not say 
   await scheduler(box, { ...cfg, scheduleWaitMin: 0.05 }, { ...boardOnPath(box), BOARD_HELD_PROMPT_MS: '300' })
   const line = () => all(box).find(e => e.key === SID)
   await until(() => !!line(), 10_000)
-  expect(String(line()?.text)).toContain('goes in by itself')
+  expect(String(line()?.text)).toEndWith('goes in by itself. What is not taken after 1 min is given up')
   await until(() => !read(box, 'd4d401') && !!line()?.gaveUp, 15_000)
   expect(String(line()?.text)).toMatch(/^1 entry for p2, .+ given up .+\. The reason: Its input box holds unsent text$/)
   expect(all(box)).toHaveLength(1)
+})
+
+test('a missed run of a repeating entry is no message given up: its line goes with the stretch', async () => {
+  const box = await sandbox()
+  const { cfg } = await sleeper(box, { ok: false, error: 'not to be woken' }, 'blocked')
+  put(box, { id: 'f6f601', key: 's2', text: 'check', cron: '0 0 1 1 *', from: { key: SID, name: 'Report' } })
+  await scheduler(box, { ...cfg, scheduleWaitMin: 0.05 }, boardOnPath(box))
+  await until(() => all(box).some(e => e.key === SID && e.about === 's2'), 10_000)
+  await until(() => read(box, 'f6f601')?.missed === 1, 15_000)
+  await until(() => all(box).length === 1)
+  await Bun.sleep(600)
+  expect(all(box)).toHaveLength(1)
+})
+
+test('given up soon after a dialog came up: only the sender hears, with the time the message was due', async () => {
+  const box = await sandbox()
+  // Four hours behind a session at work, but for the last moment. The sender is at work, so its line waits.
+  herdrWith(box, 'blocked', 'working')
+  const next = Date.now() - 4 * 3_600_000
+  put(box, { id: 'a7a701', text: 'one', from: S2, at: next, next, waited: 4 * 3_600_000 - 100 })
+  await scheduler(box, {}, { BOARD_STUCK_MS: '1800000' })
+  await until(() => all(box).some(e => !!e.gaveUp), 10_000)
+  await Bun.sleep(600)
+  expect(all(box)).toHaveLength(1)
+  expect(all(box)[0]).toMatchObject({ key: 's2', about: 's1', gaveUp: { n: 1, since: next } })
+  expect(prompts(box, 'p4')).toEqual([])
+})
+
+test('a line on its way to its reader is left as it is: another one says that the message was given up', async () => {
+  const box = await sandbox()
+  herdrWith(box, 'blocked')
+  const stretch = { stuck: true, stuckSince: Date.now() - 5000, stuckFor: 4000, stuckWhy: 'dialog', stuckTold: ['s2'] }
+  put(box, { id: 'b8b801', text: 'one', from: S2, waited: 4 * 3_600_000 - 100, ...stretch })
+  // Claimed by a board that types it in just now.
+  const claim = { pid: process.pid, at: Date.now() }
+  put(box, { id: 'b8b802', key: 's2', text: 'it waits', alert: true, about: 's1', noWake: true, claim })
+  await scheduler(box, { wake: false })
+  await until(() => prompts(box, 'p2').length === 1, 10_000)
+  expect(prompts(box, 'p2')[0]).toContain('1 entry for p1, due since')
+  expect(read(box, 'b8b801')).toBeNull()
+  expect(read(box, 'b8b802')?.gaveUp).toBeUndefined()
 })
 
 test('a sender that was stuck too hears of its message given up; one that heard of the stretch is not told twice', async () => {
@@ -408,7 +459,7 @@ test('a wake that ends at a dialog is told at once', async () => {
   put(box, { id: 'a2a201', key: SID, name: 'Report', text: 'one', from: S2 })
   await scheduler(box, cfg, { ...boardOnPath(box), BOARD_STUCK_MS: '1800000' })
   await until(() => prompts(box, 'p2').length === 1, 10_000)
-  expect(prompts(box, 'p2')[0]).toEndWith('. A dialog is open in its terminal')
+  expect(prompts(box, 'p2')[0]).toContain('. A dialog is open in its terminal. ')
 })
 
 test('a picked session that cannot be woken gets one wake for a line, which then waits', async () => {

@@ -819,6 +819,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       '{name} does not take what is due for it: {n} entry waits since {since}. {why}',
       '{name} does not take what is due for it: {n} entries wait since {since}. {why}',
     ],
+    // after a line on what waits: how long the board tries
+    'sched.stuck.limit': 'What is not taken after {after} is given up',
     'sched.stuck.gaveUp': [
       '{n} entry for {name}, due since {since}, was given up and not delivered. Send it again if it is still needed. The reason: {why}',
       '{n} entries for {name}, due since {since}, were given up and not delivered. Send them again if they are still needed. The reason: {why}',
@@ -1701,6 +1703,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       '{name} не получает то, что ей пора получить: {n} записи ждут с {since}. {why}',
       '{name} не получает то, что ей пора получить: {n} записей ждут с {since}. {why}',
     ],
+    // after a line on what waits: how long the board tries
+    'sched.stuck.limit': 'Что не доставлено за {after}, доска снимает',
     'sched.stuck.gaveUp': [
       '{n} запись для {name}, ждала с {since}, снята и не доставлена. Отправь ещё раз, если ещё нужно. Причина: {why}',
       '{n} записи для {name}, ждали с {since}, сняты и не доставлены. Отправь ещё раз, если ещё нужно. Причина: {why}',

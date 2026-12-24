@@ -101,6 +101,7 @@ import {
   sayable,
   stretchFields,
   toldWhenLost,
+  withLimit,
   withoutStretch,
 } from '../core/stuck.ts'
 import type { Item } from '../core/types.ts'
@@ -450,6 +451,7 @@ export function startScheduler({
           items: onBoard,
           alertTo: wakeConfig(cfg.wake).alertTo,
           limit: stuckMs(),
+          patience: patience(),
           held: e => !workdeskDue(e),
           now: Date.now(),
           log,
@@ -712,7 +714,8 @@ export function startScheduler({
     if (entry.kind === CONTINUATION_KIND) settleContinuation(entry, 'cancelled')
     const last = getEntry(entry.id)
     finish(entry, now)
-    if (last) givenUp({ ...last, stuckWhy: t('access.agyQuota') }, now)
+    // A repeating one goes on: it is not to be sent again.
+    if (last && !entry.cron) givenUp({ ...last, stuckWhy: t('access.agyQuota') }, now)
     logRun(record(entry, now, 'failed', t('access.agyQuota')))
   }
 
@@ -978,7 +981,7 @@ export function startScheduler({
           name: item.name,
           min: Math.max(1, Math.round((now - since) / 60_000)),
         })
-        tell(from, text, now, { behind: item.key })
+        tell(from, withLimit(text, patience(), t), now, { behind: item.key })
         const behindWhat = why === 'dialog' ? "Codex's update question" : 'unsent text'
         log(
           `schedule: ${from.name || from.key} told: ${ids.length} message(s) wait behind ${behindWhat} in ${item.name}`,
@@ -1417,7 +1420,8 @@ export function startScheduler({
     })
     // The Codex it was for never answered to it (#1342); one at work or in a dialog all that time is there.
     const own = drop && toldWhenLost(entry, why)
-    givenUp(last, now, own)
+    // A repeating one that only moves to its next time is not to be sent again (#1389).
+    if (drop) givenUp(last, now, own)
     if (own) tellLost(entry, now)
     if (drop && Array.isArray(entry.ownerPosts) && entry.ownerPosts.length && threadsConfig(cfg.threads)) {
       if (recordOwnerPostFailure(entry, why, now, log)) onChange()

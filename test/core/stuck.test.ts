@@ -12,6 +12,7 @@ import {
   stretchOf,
   stuckOn,
   stuckWhy,
+  withLimit,
   withoutStretch,
 } from '../../src/core/stuck.ts'
 import type { Item } from '../../src/core/types.ts'
@@ -24,6 +25,16 @@ const entry = (extra: Record<string, unknown> = {}): ScheduleEntry => ({
   ...extra,
 })
 const at = { now: 50_000, step: 15_000, limit: STUCK_MS }
+
+test('a line on what waits ends with how long the board tries, in hours and minutes', () => {
+  expect(withLimit('It waits', 240 * 60_000, translator('en'))).toBe(
+    'It waits. What is not taken after 4 h is given up',
+  )
+  expect(withLimit('It failed.', 90 * 60_000, translator('en'))).toBe(
+    'It failed. What is not taken after 1 h 30 min is given up',
+  )
+  expect(withLimit('Ждёт', 45 * 60_000, translator('ru'))).toBe('Ждёт. Что не доставлено за 45 мин, доска снимает')
+})
 
 describe('a stretch', () => {
   test('counts the time watched, not the clock, and is to be said past the limit', () => {

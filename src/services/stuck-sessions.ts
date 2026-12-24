@@ -1,8 +1,8 @@
 // Tells of the sessions that do not take what is due for them (#1389, core/stuck.ts), on a tick of the
 // scheduler: whoever sent what waits, and the one session picked in Settings → Sleep and wake…
 // (`wake.alertTo`; none picked: nobody more). One line a stretch for each of them, for all its
-// entries: which session, how many wait, since when and why, never their text. The entries keep who
-// was told, so a board that restarts does not tell it again.
+// entries: which session, how many wait, since when and why, and how long the board tries, never their
+// text. The entries keep who was told, so a board that restarts does not tell it again.
 //
 // Not told: the stuck session itself, and one that is stuck too (its line would only join the pile);
 // that one hears once it is free, if the stretch still lasts. A sleeping sender is not woken for it;
@@ -19,7 +19,16 @@ import { addEntry, listEntries, removeEntry, updateEntry } from '../adapters/sch
 import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { t } from '../core/lang.ts'
 import type { ScheduleEntry, SessionRef } from '../core/schedule-rules.ts'
-import { NO_STRETCH, pickedOn, type Stretch, saidElsewhere, stretchOf, stuckWhy, toldWhenLost } from '../core/stuck.ts'
+import {
+  NO_STRETCH,
+  pickedOn,
+  type Stretch,
+  saidElsewhere,
+  stretchOf,
+  stuckWhy,
+  toldWhenLost,
+  withLimit,
+} from '../core/stuck.ts'
 import type { Item } from '../core/types.ts'
 import { shortWhen } from '../core/when-format.ts'
 import { CONTINUATION_KIND } from './thread-continuation.ts'
@@ -75,10 +84,11 @@ function addLine(
 }
 
 /**
- * An entry of a stretch was given up. Whoever has a line on the stretch still to come (or the one on
- * unsent text, #1327, `behind`) hears this in its place, whoever has heard nothing of the stretch gets
- * one now (it was stuck too, say); one that heard is not told twice. `own`: its sender has a line of
- * its own for it (#1342).
+ * An entry was given up while its session did not take it. Whoever has a line on that still to come (or
+ * the one on unsent text, #1327, `behind`) hears this in its place, whoever has heard nothing of it gets
+ * one now (it was stuck too, say); one that heard is not told twice: its line said how long the board
+ * tries. The picked session hears only of a session that was called stuck. `own`: the sender has a line
+ * of its own for it (#1342).
  */
 export function tellGivenUp(
   entry: ScheduleEntry,
@@ -97,7 +107,7 @@ export function tellGivenUp(
   },
 ): void {
   if (typeof entry.stuckSince !== 'number' || entry.alert === true) return
-  const { key, stuckSince } = entry
+  const { key } = entry
   // Those told of the stretch, the sender told of unsent text (#1327) too.
   const told = [...(Array.isArray(entry.stuckTold) ? entry.stuckTold : []), entry.told !== undefined && entry.from?.key]
   const lines = listEntries().filter(e => e.about === key || e.behind === key)
@@ -109,12 +119,15 @@ export function tellGivenUp(
     const reader = item?.key ?? ref.key
     if (seen.has(reader)) continue
     seen.add(reader)
-    if (own && ref === from) continue
+    if (ref === from ? own : entry.stuck !== true) continue
     const mine = lines.filter(e => e.key === reader || e.key === ref.key)
-    const line = mine.find(e => e.gaveUp) ?? mine[0]
-    if (!line && (!item || told.includes(reader))) continue
+    const to = item ?? mine[0]
+    if (!to || (!mine.length && told.includes(reader))) continue
+    // One on its way to its reader (claimed) goes as it is, and another says this.
+    const free = mine.filter(e => !e.claim)
+    const line = free.find(e => e.gaveUp) ?? free[0]
     const before = line?.gaveUp as { n: number; since: number } | undefined
-    const gaveUp = { n: (before?.n ?? 0) + 1, since: Math.min(before?.since ?? stuckSince, stuckSince) }
+    const gaveUp = { n: (before?.n ?? 0) + 1, since: Math.min(before?.since ?? entry.next, entry.next) }
     const text = t('sched.stuck.gaveUp', {
       n: gaveUp.n,
       name: items.find(i => i.key === key)?.name || entry.name || key.slice(0, 8),
@@ -122,9 +135,13 @@ export function tellGivenUp(
       why: stuckWhy(entry.stuckWhy, t),
     })
     try {
-      if (line) updateEntry(line.id, e => ({ ...e, text, gaveUp }))
-      else if (item) addLine(item, text, now, { about: key, gaveUp, ...(ref === from && { noWake: true }) })
-      for (const e of mine) if (e !== line) removeEntry(e.id)
+      if (!line || !updateEntry(line.id, e => (e.claim ? undefined : { ...e, text, gaveUp })))
+        addLine({ key: to.key, name: to.name ?? '' }, text, now, {
+          about: key,
+          gaveUp,
+          ...(ref === from && { noWake: true }),
+        })
+      for (const e of free) if (e !== line) removeEntry(e.id)
       log(`schedule: ${ref.name || reader} told: ${gaveUp.n} given up for ${entry.name || key}`)
     } catch (err) {
       log(`schedule: telling ${ref.name || reader}: ${messageOf(err)}`)
@@ -137,6 +154,7 @@ export function tellStuck({
   items,
   alertTo,
   limit,
+  patience,
   held = () => false,
   now,
   log,
@@ -145,6 +163,8 @@ export function tellStuck({
   items: readonly Item[]
   alertTo: SessionRef | undefined
   limit: number
+  /** How long an entry is tried before it is given up (scheduleWaitMin). */
+  patience: number
   /** An entry the scheduler does not try now (its feature is off): not counted. */
   held?: (e: ScheduleEntry) => boolean
   now: number
@@ -198,7 +218,9 @@ export function tellStuck({
       changed = true
     }
     const n = s.waiting.length
-    const text = t('sched.stuck.told', { n, name: s.name, since: shortWhen(s.since, t, now), why: stuckWhy(s.why, t) })
+    const why = stuckWhy(s.why, t)
+    const line = t('sched.stuck.told', { n, name: s.name, since: shortWhen(s.since, t, now), why })
+    const text = withLimit(line, patience, t)
     for (const { item, picked } of to.values()) {
       try {
         addLine(item, text, now, { about: s.key, ...(!picked && { noWake: true }) })

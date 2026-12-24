@@ -2036,14 +2036,15 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
 - A session that does not take what is due for it is told about (#1389): at once when its wake
   failed (it stopped at a dialog, say), after 30 minutes of tries for any other reason. One line,
   once until it takes something or is at work again, however many entries wait and also over a
-  restart of the board: which session, how many wait, since when and why, never their text. It goes
-  to the sessions that sent them (a sleeping one is not woken for it) and to the one picked in
-  Settings → Sleep and wake… (woken, once if that fails), but not to a session that is stuck
-  itself; the card of the stuck session says the same. **With nobody picked the senders are told all
-  the same, on every board that has this version**: the setting only adds a reader. A line not
-  delivered by the time its stretch ends is taken back, unless an entry was given up in it (missed,
-  above): then the line says that instead, how many, and that they have to be sent again if they are
-  still needed, and waits for its reader. A message for one Codex that is not there any more has its
+  restart of the board: which session, how many wait, since when and why, and after how long what is
+  not taken is given up (`scheduleWaitMin`), never their text. It goes to the sessions that sent them
+  (a sleeping one is not woken for it) and to the one picked in Settings → Sleep and wake… (woken,
+  once if that fails), but not to a session that is stuck itself; the card of the stuck session says
+  the same, but for the last. **With nobody picked the senders are told all the same, on every board
+  that has this version**: the setting only adds a reader. A line not delivered by the time its stretch ends is taken back, unless an entry was given up in it (missed
+  for good, not a cron one that moves to its next time): then the line says that instead, how many,
+  and that they have to be sent again if they are still needed, and waits for its reader. Who has
+  read the first line gets no second one. A message for one Codex that is not there any more has its
   own line (#1342), so its sender gets no second one from here. A wake that did not begin (wake does
   not answer, no turn to start) is a wait, not a failure. Not called stuck: a session at work, one
   asleep whose entries are not to wake it, and a device that is offline, which has its own line. The

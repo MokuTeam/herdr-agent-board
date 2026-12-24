@@ -293,7 +293,7 @@ describe('offline node hold (#695)', () => {
     await until(() => said().length > 0)
     expect(lines().length).toBeLessThanOrEqual(1)
     expect(said()[0]).toMatch(
-      /does not take what is due for it: 2 entries wait since .+\. A dialog is open in its terminal$/,
+      /does not take what is due for it: 2 entries wait since .+\. A dialog is open in its terminal\. What is not taken after 4 h is given up$/,
     )
   }, 60_000)
 
