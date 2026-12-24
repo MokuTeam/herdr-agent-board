@@ -148,17 +148,25 @@ function refusal(ctx: RouteContext, guards: readonly Guard[]): Response | null {
   return null
 }
 
-/** `res` with only the headers the page reads; `done` once its body ended or was dropped. */
+/**
+ * `res` with only the headers the page reads; `done` once its body ended or was dropped. One that breaks
+ * off on the way ends in an error, so half a file never looks like a whole one (#1573); an event stream
+ * just ends, and its page opens it again.
+ */
 function passed(res: Response, done: () => void, onCancel?: () => void): Response {
   const headers = answerHeaders(res.headers)
   if (!res.body) {
     done()
     return new Response(null, { status: res.status, headers })
   }
+  const events = (headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream')
   const reader = res.body.getReader()
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
-      const next = await reader.read().catch(() => ({ done: true as const, value: undefined }))
+      const next = await reader.read().catch((err: unknown) => {
+        if (!events) controller.error(err)
+        return { done: true as const, value: undefined }
+      })
       if (next.done) {
         done()
         try {

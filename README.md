@@ -5997,9 +5997,14 @@ What goes up is a declared list, one feature group at a time:
 - The archive (#1576): `GET /api/archive`, every other machine's records in the node's own terms;
   `?local=1` asks the node for its own.
 - What another machine's session has beside its own path (#1573), for the owner only: its tasks
-  (`POST /api/todos`) and a file sent with a message (`POST /api/upload`, up to its own 30 MB). Each goes
-  up only when its `key` names another machine's session; what names this computer's own session, or
-  none, stays here.
+  (`POST /api/todos`), its files (`POST /api/fs/stat`, `preview` and `html`, `GET /api/fs/raw`,
+  `download` and `html`, `/uploads/...`), a file sent with a message (`POST /api/upload`, up to its own
+  30 MB) and its secret form (`POST /api/secret/<id>`). Each goes up only when its `key` names another
+  machine's session, or, for a secret, when the form is on such a session's card; what names this
+  computer's own session, or none, stays here. The files' bytes take the node's own `fsToken`, which stays
+  on the node, and come as they are read; a file that breaks off on the way ends in an error, never
+  as a whole one. The board's own files are refused, as through the domain. `POST /api/fs/open` for
+  such a session is refused (403 `desktop`), as from away.
 
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
 and the master hands it to its own node proxy. So does one for its terminal
@@ -6070,7 +6075,8 @@ everything talks to everything. Who the request is only narrows that:
   (`master-relay-session-write`): an HTTP write is recorded as the owner's, and a session writes
   with `board thread` and `board send`, which already go to the master as that session. A name
   that is no session of the node is refused there (`master-relay-session`). Another machine's
-  terminal is not for a session at all, its screen included (`master-relay-session-terminal`).
+  terminal is not for a session at all, its screen included (`master-relay-session-terminal`), nor
+  are its files (`master-relay-session-file`).
 - **Never a Team peer**, and never a caller through the node's own remote listeners (its Tailscale
   or tunnel): 403 `master-relay-remote`.
 

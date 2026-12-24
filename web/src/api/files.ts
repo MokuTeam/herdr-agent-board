@@ -4,6 +4,7 @@
 // a refusal comes back as an `error` (with its HTTP status), as the old page had it.
 import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { Translator } from '../../../src/core/types.ts'
+import { farAnswer } from '../models/devices.ts'
 import type { FolderEntry, PathInfo, Preview } from '../models/files.ts'
 import type { Changes, HistoryHit, HistoryReply } from '../models/quick-look.ts'
 import { isReply, postJson, type Reply, replyOf } from './client.ts'
@@ -27,7 +28,7 @@ export async function filesPost(path: string, body: unknown, t: Translator): Pro
     const refused: Refused = {
       ...r,
       httpStatus: res.status,
-      error: str(r.error) || t('err.status', { code: res.status }),
+      error: farAnswer(r, res.status, t) ?? (str(r.error) || t('err.status', { code: res.status })),
     }
     return refused
   } catch (err) {
@@ -159,7 +160,7 @@ export function filesApi(t: () => Translator) {
     async preview(path: string, key?: string | null): Promise<Preview> {
       return previewOf(await filesPost('/api/fs/preview', { ...nodeField(key), path }, t()))
     },
-    /** Single-use ticket for rendering an HTML file in the quick look iframe (`GET /api/fs/html?ticket=...`). */
+    /** Single-use ticket for rendering an HTML file in the quick look iframe (`GET /api/fs/html?ticket=...`, with the node session's key). */
     async htmlTicket(path: string, key?: string | null): Promise<string | null> {
       const r = await filesPost('/api/fs/html', { ...nodeField(key), path }, t())
       return str(r.ticket) ?? null

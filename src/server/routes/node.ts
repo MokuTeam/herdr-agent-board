@@ -728,7 +728,8 @@ export function masterRelayRoute(
 ): Route {
   return {
     method: 'ANY',
-    path: /^\/api\//,
+    // Files of another machine's uploads folder too (#1573).
+    path: /^\/(?:api|uploads)\//,
     async handle(req, ctx) {
       const res = await relay.relay(req, {
         rawPath: ctx.rawPath,

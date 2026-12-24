@@ -20,6 +20,7 @@ import {
   relayOwnerTeam,
   relayTablePath,
   relayThreadsPath,
+  relayTokened,
   threadsAnswerForNode,
 } from '../../src/core/master-relay.ts'
 import type { BoardDevice } from '../../src/core/payload.ts'
@@ -97,23 +98,32 @@ test("a body-gated path goes up only for a move to another device or another mac
   expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel-all', key: '@ben:k1' }, 'ben')).toBe(false)
 })
 
-test("a card's tasks (#1573) go up only for another machine's session, and name the master's own bare", () => {
-  const path = '/api/todos'
-  expect(relayMatch('POST', path, never)).toMatchObject({ kind: 'table', entry: { group: 'card', when: 'foreign' } })
-  expect(relayBodyWants('foreign', path, { key: '@cleo:C:\\a b\\ю%.jsonl' }, 'ben')).toBe(true)
-  for (const body of [{ key: '@ben:k1' }, { key: 'k1' }, { op: 'add' }, { key: 5 }, { targets: ['@cleo:k1'] }, null])
-    expect([body, relayBodyWants('foreign', path, body, 'ben')]).toEqual([body, false])
+test("a card's tasks and files (#1573) go up only for another machine's session, and name the master's own bare", () => {
+  for (const path of ['/api/todos', '/api/fs/stat', '/api/fs/preview', '/api/fs/html', '/api/fs/open']) {
+    expect(relayMatch('POST', path, never)).toMatchObject({ kind: 'table', entry: { group: 'card', when: 'foreign' } })
+    expect([path, relayBodyWants('foreign', path, { key: '@cleo:C:\\a b\\ю%.jsonl' }, 'ben')]).toEqual([path, true])
+    for (const body of [{ key: '@ben:k1' }, { key: 'k1' }, { path: '/a' }, { key: 5 }, { targets: ['@cleo:k1'] }, null])
+      expect([path, body, relayBodyWants('foreign', path, body, 'ben')]).toEqual([path, body, false])
+  }
   // The board-wide setting of Settings, whatever else is beside it.
   expect(relayBodyWants('foreign', '/api/todos', { op: 'settings', mode: 'mine', key: '@cleo:k1' }, 'ben')).toBe(false)
 
   expect(masterCardBody({ key: '@atlas:k 1%', op: 'add' }, 'atlas')).toEqual({ key: 'k 1%', op: 'add' })
-  expect(masterCardBody({ key: '@ben:k1', op: 'add' }, 'atlas')).toEqual({ key: '@ben:k1', op: 'add' })
-  expect(masterCardBody({ op: 'add' }, 'atlas')).toEqual({ op: 'add' })
+  expect(masterCardBody({ key: '@ben:k1', path: '~/a' }, 'atlas')).toEqual({ key: '@ben:k1', path: '~/a' })
+  expect(masterCardBody({ path: '~/a' }, 'atlas')).toEqual({ path: '~/a' })
   expect(masterCardBody(null, 'atlas')).toBeNull()
 
   // The upload keeps its own limit; the rest have the relay's.
   expect(relayBodyMax('POST', '/api/upload')).toBe(MAX_UPLOAD)
-  expect(relayBodyMax('POST', '/api/todos')).toBeLessThan(MAX_UPLOAD)
+  expect(relayBodyMax('POST', '/api/fs/preview')).toBeLessThan(MAX_UPLOAD)
+  // The bytes by a path take the board's file token, never the ticket's frame nor an upload.
+  for (const [path, takes] of [
+    ['/api/fs/raw', true],
+    ['/api/fs/download', true],
+    ['/api/fs/html', false],
+    ['/uploads/2026-01-01/a.png', false],
+  ] as const)
+    expect([path, relayTokened('GET', path)]).toEqual([path, takes])
 })
 
 test('a node names its own sessions by prefixed key and its own device by id; the master strips its own', () => {

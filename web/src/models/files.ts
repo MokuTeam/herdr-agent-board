@@ -78,7 +78,8 @@ export const rawUrl = (path: string, token: string | null | undefined, key?: str
   `/api/fs/raw?${key && parseNodeKey(key) ? `key=${encodeURIComponent(key)}&` : ''}path=${encodeURIComponent(path)}&t=${encodeURIComponent(token ?? '')}`
 
 /** An HTML file rendered in the quick look iframe: authenticated by its single-use ticket, never the run token. */
-export const htmlUrl = (ticket: string): string => `/api/fs/html?ticket=${encodeURIComponent(ticket)}`
+export const htmlUrl = (ticket: string, key?: string | null): string =>
+  `/api/fs/html?ticket=${encodeURIComponent(ticket)}${key && parseNodeKey(key) ? `&key=${encodeURIComponent(key)}` : ''}`
 
 // ---------------------------------------------------------------- paths, either separator
 

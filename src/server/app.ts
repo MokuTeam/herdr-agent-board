@@ -163,6 +163,7 @@ import {
   relayOwnerTeam,
   relayRuns,
   relayThreadsPath,
+  relayTokened,
   TEAM_AGENTS_PATH,
   threadsAnswerForNode,
 } from '../core/master-relay.ts'
@@ -2326,7 +2327,8 @@ export async function startServer({
     if (from && !relayRuns(req.method, raw, from.term)) return json(404, relayError(RELAY_ERRORS.path))
     // What the relay matched as a terminal's stream, for the owner on a node's page (#830): the node held
     // its page to the node's own file token and kept it; the routes here, the node proxy too, read this board's.
-    if (from?.term === 'stream' && from.who.kind === 'owner') {
+    // The files of another machine's session (#1573) take it the same way.
+    if (from?.who.kind === 'owner' && (from.term === 'stream' || relayTokened(req.method, raw))) {
       url.searchParams.set('t', FILE_TOKEN)
       req = new Request(url, req)
     }
@@ -2416,7 +2418,7 @@ export async function startServer({
       const body = masterScheduleBody(await req.json().catch(() => null), selfId)
       req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
     }
-    // Tasks of one session (#1573): this board's own by its bare key, any other's for the node proxy.
+    // Tasks and files of one session (#1573): this board's own by its bare key, any other's for the node proxy.
     if (from && req.method === 'POST' && relayCardBody(raw)) {
       const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
       const body = masterCardBody(await req.json().catch(() => null), selfId)
@@ -2521,6 +2523,8 @@ export async function startServer({
     try {
       res = await dispatch(table, req, url, path, {
         ...guards,
+        // As through the tunnel and this board's own door: no file of the board's own by its path (#1573).
+        ownFiles: ownFileCheck(cfg),
         remote: true,
         relayFrom: device,
         ...(scope && { masterScope: true as const }),
@@ -2732,13 +2736,19 @@ export async function startServer({
       profiles: () => deps.profiles(),
       log,
     })
+    /** Whether the secret form `id` is on another machine's card of this page (#1573): the values go there. */
+    const secretElsewhere = (id: string): boolean =>
+      (nodeSlices?.current()?.items ?? []).some(
+        i => Array.isArray(i.secrets) && i.secrets.some(s => isRecord(s) && s.id === id),
+      )
     const upRelay = createMasterRelay({
       cfg,
       items: board.items,
       log,
       // What this node answers itself (#786): a Team of its own config.json, `GET /api/launch/options?device=local`
       // for its own new-session window (#948), `GET /api/spend?...&local=1` for local fallback (#1003),
-      // `GET /api/archive?local=1` for its own records (#1576), and a start the master placed here.
+      // `GET /api/archive?local=1` for its own records (#1576), a start the master placed here, and a secret
+      // form no other machine's card has.
       stays: (entry, raw, search) =>
         entry.group === 'team'
           ? teamConfig(cfg.team) !== null
@@ -2748,7 +2758,7 @@ export async function startServer({
               ? new URLSearchParams(search).get('device') === LOCAL
               : entry.group === 'launch' && /^\/api\/launch\/[\w-]+\//.test(raw)
                 ? launches.shown().some(l => l.id === raw.split('/')[3])
-                : false,
+                : entry.group === 'secret' && !secretElsewhere(raw.split('/')[3] ?? ''),
     })
     const upFlags = createNodeMasterFlags({
       cfg,
