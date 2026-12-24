@@ -366,3 +366,120 @@ test('waitReady returns ready at deadline when idle never draws input box or que
     expect(io3.calls.filter(c => c[1] === 'read')).toEqual([])
   }
 })
+
+/** waitReady on a Claude herdr calls `status`, whose screen herdr fails to show at the reads `fails` names. */
+async function waitWith(status: string, screen: string, fails: (read: number) => boolean) {
+  isolatedHome()
+  const pane: FakePane = { pane_id: 'p1', agent: 'claude', agent_status: status }
+  const io = fakeWakeHerdr({ panes: [pane], screens: { p1: screen } })
+  const clock = { at: 0 }
+  const lines: string[] = []
+  let reads = 0
+  io.on(
+    argv => argv[1] === 'read',
+    () => {
+      if (fails(++reads)) throw new Error('herdr: timed out')
+    },
+  )
+  io.on(
+    argv => argv[1] === 'send-keys' || argv[1] === 'send-text',
+    () => {
+      pane.agent_status = 'idle'
+      io.screens.p1 = COMPACTING_SCREEN
+    },
+  )
+  const state = await waitReady(io, 'p1', 30_000, {
+    resumeLarge: 'summary',
+    now: () => clock.at,
+    log: text => void lines.push(text),
+    sleep: ms => {
+      clock.at += ms
+      // The summary is made by then.
+      if (io.screens.p1 === COMPACTING_SCREEN && clock.at > 20_000) io.screens.p1 = EMPTY_INPUT
+      return Promise.resolve()
+    },
+  })
+  const keys = io.calls.filter(c => c[1] === 'send-text' || c[1] === 'send-keys').map(c => c[3])
+  return { state, keys, reads, took: clock.at, lines }
+}
+
+test('waitReady: a screen herdr could not show is read again on the next look, nothing pressed meanwhile (#1433)', async () => {
+  for (const status of ['idle', 'done']) {
+    // Ready only once the input box was seen, not on the read that failed.
+    expect(await waitWith(status, EMPTY_INPUT, n => n === 1)).toMatchObject({ state: 'ready', keys: [], reads: 2 })
+  }
+  for (const status of ['idle', 'blocked']) {
+    // The question behind the failed read gets its one answer; a failed read of the compaction ends nothing.
+    const r = await waitWith(status, resumeScreen(), n => n === 1 || n === 3)
+    expect([r.state, r.keys]).toEqual(['ready', ['enter']])
+    expect(r.took).toBeGreaterThan(20_000)
+  }
+  // A dialog that is a person's to answer is told as one after the failed read, as before it.
+  expect(await waitWith('blocked', 'Do you want to proceed?\n❯ 1. Yes', n => n === 1)).toMatchObject({
+    state: 'blocked',
+    keys: [],
+    reads: 2,
+  })
+})
+
+test('waitReady: no read that works until the time is up is neither ready nor a dialog, and the wake says why (#1433)', async () => {
+  for (const status of ['idle', 'blocked']) {
+    const r = await waitWith(status, EMPTY_INPUT, () => true)
+    expect([r.state, r.keys, r.took]).toEqual(['unread', [], 30_000])
+    expect(r.lines).toEqual(['herdr could not show the screen of p1'])
+  }
+  // An empty screen that was read is not taken for ready either once the last look had none.
+  expect((await waitWith('idle', '', n => n > 1)).state).toBe('unread')
+
+  const pane: FakePane = { pane_id: 'p1' }
+  const io = fakeWakeHerdr({ panes: [pane], shells: { p1: 'bash' } })
+  io.on(
+    argv => argv[1] === 'run',
+    () => Object.assign(pane, { agent: 'claude', agent_status: 'idle' }),
+  )
+  io.on(
+    argv => argv[1] === 'read',
+    () => {
+      throw new Error('herdr: timed out')
+    },
+  )
+  let at = 0
+  const o = {
+    timeoutMs: 10_000,
+    resumeLarge: 'full' as const,
+    now: () => at,
+    sleep: (ms: number) => {
+      at += ms
+      return Promise.resolve()
+    },
+  }
+  expect(await wakeInPane(io, { pane: 'p1', session: SID }, o)).toEqual({
+    ok: false,
+    why: 'timeout',
+    error: 'it did not get ready in time: herdr could not show its screen',
+  })
+})
+
+test('largeResume.step: a failed read is unread, then judged by the next one (#1433)', async () => {
+  isolatedHome()
+  for (const status of ['idle', 'done', 'blocked']) {
+    const io = fakeWakeHerdr({ panes: [{ pane_id: 'p1' }], screens: { p1: resumeScreen() } })
+    let fail = true
+    io.on(
+      argv => argv[1] === 'read',
+      () => {
+        if (fail) throw new Error('herdr: timed out')
+      },
+    )
+    let at = 0
+    const r = largeResume(io, 'p1', { resumeLarge: 'summary', now: () => at })
+    expect([await r.step(status), r.answered]).toEqual(['unread', false])
+    fail = false
+    expect([await r.step(status), r.answered]).toEqual([60_000, true])
+    // Past the settling: whether it compacts is not known either, and the wait is not made longer for it.
+    at = 6000
+    fail = true
+    expect(await r.step(status)).toBe('unread')
+    expect(io.calls.filter(c => c[1] === 'send-keys')).toHaveLength(1)
+  }
+})

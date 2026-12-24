@@ -391,7 +391,7 @@ export function launchRunner({
         // Another dialog holds it: the user answers it in herdr, the board waits and goes on.
         l.state = 'waiting'
         step(l, 'dialog')
-        dialogAgent = await untilReady(l, DIALOG_WAIT_MS)
+        dialogAgent = await untilReady(l, knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS))
         kind = dialogAgent?.kind || kind
         l.state = 'starting'
       }
@@ -655,11 +655,18 @@ export function launchRunner({
     const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
     let idleAgent: HerdrAgent | null = null
     let idleSince: number | null = null
+    let unread = false
     const large = resumeOf(l)
     while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      // herdr could not show the screen (#1433): not known, so neither idle nor a dialog; looked at again.
+      unread = held === 'unread'
+      if (unread) {
+        idleAgent = null
+        continue
+      }
       if (held === 'waiting') {
         idleAgent = agent
         if (idleSince === null) idleSince = Date.now()
@@ -691,8 +698,12 @@ export function launchRunner({
       }
     }
     if (!stopped(l) && idleAgent) return idleAgent
-    throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    throw new LaunchError(t(waitEnd(l, unread)), 'dialog')
   }
+
+  /** Why a wait for the launch's agent ended without it; `unread`: herdr could not show its screen at the last look. */
+  const waitEnd = (l: Launch, unread: boolean) =>
+    stopped(l) ? 'launch.err.dismissed' : unread ? 'launch.err.screenUnread' : 'launch.err.dialogTimeout'
 
   /** A resumed or forked session's large-session question, answered by `wake.resumeLarge` (#1226). */
   function resumeOf(l: Launch): ReturnType<typeof largeResume> | null {
@@ -793,12 +804,19 @@ export function launchRunner({
     const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
     let idleAgent: HerdrAgent | null = null
     let idleSince: number | null = null
+    let unread = false
     const large = resumeOf(l)
     while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
       // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      // Not known, as in untilReady (#1433).
+      unread = held === 'unread'
+      if (unread) {
+        idleAgent = null
+        continue
+      }
       if (held === 'waiting') {
         idleAgent = agent
         if (idleSince === null) idleSince = Date.now()
@@ -833,7 +851,7 @@ export function launchRunner({
       l.state = 'starting'
       return idleAgent
     }
-    throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    throw new LaunchError(t(waitEnd(l, unread)), 'dialog')
   }
 
   /**
