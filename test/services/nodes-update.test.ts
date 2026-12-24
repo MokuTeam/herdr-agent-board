@@ -2,10 +2,12 @@
 // clock: a node online on another commit with no session in a turn gets it once; a session in a
 // turn holds it until the turn ends; asked, it goes at once; a failure is said and not tried again
 // by itself for the same commits; a board with no git checkout says it cannot send; a node that
-// does not come back on the commit is a failure.
+// does not come back on the commit is a failure. The other machines' sessions in the node's payload
+// hold nothing, a wait says what for, and a node behind for hours is told to the owner once (#1454).
 import { describe, expect, test } from 'bun:test'
-import type { DeviceUpdate } from '../../src/core/nodes.ts'
-import { createNodeUpdater, type NodeUpdaterOptions } from '../../src/services/nodes/update.ts'
+import type { DeviceBehind } from '../../src/adapters/node-store.ts'
+import { type DeviceUpdate, updateWaitWords } from '../../src/core/nodes.ts'
+import { BEHIND_MS, createNodeUpdater, type NodeUpdaterOptions } from '../../src/services/nodes/update.ts'
 import { fakeClock } from '../support/fake-tunnel.ts'
 
 const OURS = 'b'.repeat(40)
@@ -18,9 +20,9 @@ type Reply = { status: number; body: Record<string, unknown> }
 function fakeNode(id: string) {
   const node = {
     id,
-    state: 'online' as 'online' | 'offline',
+    state: 'online' as 'online' | 'offline' | 'connecting',
     commit: THEIRS,
-    items: [] as { key: string; status: string }[],
+    items: [] as { key: string; status: string; name?: string; device?: string }[],
     launches: 0,
     requests: [] as string[],
     /** What the node answers `POST /api/node/update`; the blob is answered with its sha256. */
@@ -33,7 +35,7 @@ function fakeNode(id: string) {
     id,
     state: () => ({ state: node.state, since: 0, heardAt: null }),
     view: () => ({ id, status: { commit: node.commit, launches: node.launches } }),
-    payload: () => ({ items: node.items }),
+    payload: () => ({ items: node.items.map(i => ({ name: i.key, ...i })) }),
     async fetch(path: string, init: RequestInit = {}) {
       node.requests.push(`${init.method ?? 'GET'} ${path}`)
       if (node.hold) await node.hold
@@ -55,6 +57,8 @@ function harness(over: Partial<NodeUpdaterOptions> = {}, ids = ['server-1']) {
   const logs: string[] = []
   let archives = 0
   let published = 0
+  const behind = new Map<string, DeviceBehind>()
+  const told: [string, number][] = []
   const updater = createNodeUpdater({
     links: {
       on: () => true,
@@ -73,6 +77,11 @@ function harness(over: Partial<NodeUpdaterOptions> = {}, ids = ['server-1']) {
     onChange: () => {
       published++
     },
+    store: {
+      behind: id => behind.get(id) ?? null,
+      setBehind: (id, v) => void (v ? behind.set(id, v) : behind.delete(id)),
+    },
+    tellBehind: (id, ms) => told.push([id, ms]),
     log: t => logs.push(t),
     clock: time.clock,
     backMs: 180_000,
@@ -86,6 +95,8 @@ function harness(over: Partial<NodeUpdaterOptions> = {}, ids = ['server-1']) {
     time,
     logs,
     node: (id = 'server-1') => nodes.get(id) as ReturnType<typeof fakeNode>,
+    behind,
+    told,
     archives: () => archives,
     published: () => published,
     /** The link brings a payload, a state or a status. */
@@ -146,6 +157,129 @@ describe('the master ships its commit to a node by itself', () => {
     ]
     await h.change()
     expect(h.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
+  })
+
+  test("the other machines' sessions at work, which its payload carries for its page, do not hold it (#1454)", async () => {
+    const h = harness()
+    h.node().items = [
+      { key: 's-1', status: 'done' },
+      { key: '@laptop:9b2e4c1d-3a5f-4b6c-8d7e-0f1a2b3c4d5e', device: 'laptop', status: 'working' },
+      { key: '@laptop:pane-w1:p2', device: 'laptop', status: 'working' },
+      { key: '@win-laptop:C:\\Users\\Анна Мария 100%', device: 'win-laptop', status: 'working' },
+    ]
+    await h.change()
+    expect(h.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
+  })
+
+  test('a session of its own in a turn holds it, whatever its key is (#1454)', async () => {
+    for (const key of ['9b2e4c1d-3a5f-4b6c-8d7e-0f1a2b3c4d5e', 'pane-w1:p2', 'C:\\Users\\Анна Мария 100%\\s.jsonl']) {
+      const h = harness()
+      h.node().items = [{ key, name: 'Анна 100%', status: 'working' }]
+      await h.change()
+      expect(h.node().requests).toEqual([])
+      expect(h.updater.waits('server-1')).toEqual({ turns: 1, names: ['Анна 100%'], starts: 0 })
+      h.node().items = [{ key, name: 'Анна 100%', status: 'blocked' }]
+      await h.change()
+      expect(h.node().requests).toHaveLength(2)
+    }
+  })
+
+  test('a wait says what for: in the view while it lasts, in the log once per pair of commits (#1454)', async () => {
+    const h = harness()
+    const waitLines = () => h.logs.filter(l => l.includes('waits for'))
+    h.node().items = [
+      { key: 's-1', name: 'docs\u001b[2J', status: 'working' },
+      { key: 's-2', name: 'idle one', status: 'idle' },
+      { key: '@laptop:s-3', name: "the master's", device: 'laptop', status: 'working' },
+    ]
+    await h.change()
+    expect(h.updater.waits('server-1')).toEqual({ turns: 1, names: ['docs\u001b[2J'], starts: 0 })
+    expect(waitLines()).toEqual([
+      `nodes: the update of server-1 to ${OURS.slice(0, 12)} waits for 1 session in a turn (docs [2J)`,
+    ])
+    const published = h.published()
+    await h.change()
+    expect(h.published()).toBe(published)
+    // more of them, and a start: the view follows, the log has said it
+    h.node().items = ['a', 'b', 'c', 'd'].map(key => ({ key, status: 'working' }))
+    h.node().launches = 2
+    await h.change()
+    const wait = h.updater.waits('server-1')
+    expect(wait).toEqual({ turns: 4, names: ['a', 'b', 'c', '…'], starts: 2 })
+    expect(wait && updateWaitWords(wait)).toBe('4 sessions in a turn (a, b, c, …), 2 starts on the way there')
+    expect(h.published()).toBe(published + 1)
+    expect(waitLines()).toHaveLength(1)
+    // the node on another commit: a new pair, said again
+    h.node().commit = 'c'.repeat(40)
+    await h.change()
+    expect(waitLines()).toHaveLength(2)
+    // away, its row says that instead; back and free, it goes, and nothing waits
+    h.node().state = 'offline'
+    await h.change()
+    expect(h.updater.waits('server-1')).toBeNull()
+    h.node().state = 'online'
+    h.node().items = []
+    h.node().launches = 0
+    await h.change()
+    expect(h.updater.waits('server-1')).toBeNull()
+    expect(h.node().requests).toHaveLength(2)
+  })
+
+  test('a node online and behind for hours is told to the owner once, over restarts of this board, until it catches up (#1454)', async () => {
+    const h = harness()
+    const working = [{ key: 's-1', status: 'working' }]
+    h.node().items = working
+    await h.change()
+    await h.time.advance(BEHIND_MS - 1000)
+    await h.change()
+    expect(h.told).toEqual([])
+    // this board updates itself meanwhile: another commit, the same stretch; its link connects first
+    const store = {
+      behind: (id: string) => h.behind.get(id) ?? null,
+      setBehind: (id: string, v: DeviceBehind | null) => void (v ? h.behind.set(id, v) : h.behind.delete(id)),
+    }
+    const next = harness({ commit: async () => 'd'.repeat(40), store, clock: h.time.clock })
+    next.node().items = working
+    next.node().state = 'connecting'
+    await next.change()
+    next.node().state = 'online'
+    await next.change()
+    expect(next.told).toEqual([])
+    await h.time.advance(1000)
+    await next.change()
+    await next.change()
+    expect(next.told).toEqual([['server-1', BEHIND_MS]])
+    await h.time.advance(BEHIND_MS * 2)
+    await next.change()
+    expect(next.told).toHaveLength(1)
+    // caught up: the next time it falls behind is a stretch of its own
+    next.node().commit = 'd'.repeat(40)
+    await next.change()
+    expect(h.behind.size).toBe(0)
+    next.node().commit = THEIRS
+    await next.change()
+    await h.time.advance(BEHIND_MS)
+    await next.change()
+    expect(next.told).toHaveLength(2)
+  })
+
+  test('a node that was away starts its time again; one whose update failed counts as behind (#1454)', async () => {
+    const h = harness()
+    h.node().items = [{ key: 's-1', status: 'working' }]
+    await h.change()
+    await h.time.advance(BEHIND_MS)
+    h.node().state = 'offline'
+    await h.change()
+    h.node().state = 'online'
+    await h.change()
+    expect(h.told).toEqual([])
+    h.node().items = []
+    h.node().update = { status: 500, body: { ok: false, error: 'install' } }
+    await h.change()
+    expect(state(h.updater.view('server-1'))).toBe('failed')
+    await h.time.advance(BEHIND_MS)
+    await h.change()
+    expect(h.told).toHaveLength(1)
   })
 
   test('asked, it goes at once though a session is in a turn', async () => {

@@ -37,7 +37,7 @@ import {
   shippedStateMoved,
   writeHandoverState,
 } from '../adapters/handover-store.ts'
-import { codexIn, snapshot, workspaceList } from '../adapters/herdr.ts'
+import { codexIn, notify, snapshot, workspaceList } from '../adapters/herdr.ts'
 import { hasDesktop, observe as observeComputer } from '../adapters/idle.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { knownFolders } from '../adapters/known-folders.ts'
@@ -3071,6 +3071,7 @@ export async function startServer({
       ownStatus: () => ownStatus.answer(),
       statusMs: linkTimes().statusMs,
       update: id => nodeUpdater?.view(id) ?? null,
+      updateWaits: id => nodeUpdater?.waits(id) ?? null,
       allowCallParent: (device, parentKey) => nodePilotCalls?.allowsCallParent(device, parentKey) ?? false,
     })
     // This board's commit shipped to a node on another one (#590): by itself when none of its
@@ -3083,6 +3084,14 @@ export async function startServer({
       archive: commit => archiveCommit(root, commit),
       onChange: () => board.publish(),
       revoked: id => nodesConfig(cfg.nodes)?.devices[id]?.revoked === true,
+      store: createDeviceStore(),
+      tellBehind: (id, ms) => {
+        const name = nodesConfig(cfg.nodes)?.devices[id]?.title || id
+        const n = Math.floor(ms / 3_600_000)
+        void notify(t('node.behind.title', { name }), t('node.behind.body', { n })).catch(err =>
+          log(`nodes: telling the owner of ${id}: ${err instanceof Error ? err.message : String(err)}`),
+        )
+      },
       log,
     })
     // An offline copy still due is written also on an exit that skips close().

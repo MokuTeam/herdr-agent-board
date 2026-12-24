@@ -84,6 +84,47 @@ describe('a node updates to its master’s commit', () => {
     expect(keys).toContain('@server-1:s-server-1')
   }, 120_000)
 
+  test("a master at work itself: its own sessions, on the node's page too, do not hold the node's update (#1454)", async () => {
+    const dir = await scratch()
+    const repo = pluginRepo(join(dir, 'repo'))
+    const checkout = (commit: string) => Bun.spawnSync(['git', '-C', repo.dir, 'checkout', '-q', commit])
+    checkout(repo.a)
+    const root = join(dir, 'node', 'agent-board')
+    nodePlugin(repo, root)
+    const pair = await nodePair({
+      env: { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux' },
+      masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
+      masterPanes: box => [
+        {
+          pane_id: 'm1',
+          agent: 'claude',
+          agent_session: { value: '9b2e4c1d-3a5f-4b6c-8d7e-0f1a2b3c4d5e' },
+          agent_status: 'working',
+          cwd: box.dir,
+        },
+      ],
+    })
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.sameCommit === true, 10_000)
+    // the node's payload has the master's session at work beside its own idle one
+    const working = async (): Promise<(string | undefined)[]> =>
+      (
+        (await (await fetch(`${node.url}/api/board`)).json()) as { items: { device?: string; status: string }[] }
+      ).items.flatMap(i => (i.status === 'working' ? [i.device] : []))
+    for (const deadline = Date.now() + 15_000; Date.now() < deadline; await Bun.sleep(50))
+      if ((await working()).length) break
+    expect(await working()).toEqual(['laptop'])
+    // the master updates itself: it is back on B, and its session is still in its turn
+    checkout(repo.b)
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    const ended = await Promise.race([node.proc.exited, Bun.sleep(30_000).then(() => null)])
+    expect(ended?.code).toBe(75)
+    expect(text(root, '.archive-commit')).toBe(`${repo.b}\n`)
+  }, 90_000)
+
   test('asked by `board nodes update`: a node on this commit is current; one whose update fails says so on its row', async () => {
     const dir = await scratch()
     const repo = pluginRepo(join(dir, 'repo'))
@@ -100,7 +141,12 @@ describe('a node updates to its master’s commit', () => {
     const node = pair.nodes[0]
     if (!node) throw new Error('no node')
     await pair.waitDevice('server-1', d => d.sameCommit === false, 10_000)
+    // its row says what the update waits for, and the log once (#1454)
+    const waits = await pair.waitDevice('server-1', d => d.updateWaits !== undefined)
+    expect(waits.updateWaits).toMatchObject({ turns: 1, starts: 0 })
     await Bun.sleep(500)
+    const said = pair.master.proc.messages.filter(m => (m as { log?: string }).log?.includes('waits for 1 session'))
+    expect(said).toHaveLength(1)
     expect(node.proxy.requests.filter(r => r.includes('/api/node/update'))).toEqual([])
     // asked: the node refuses the archive (the proxy answers for it), and the row says why
     node.proxy.intercept = async (method, path) =>
@@ -128,6 +174,7 @@ describe('a node updates to its master’s commit', () => {
       }),
     )
     const cli = (args: string[]) => pair.master.box.run('cli', { args, env: { CLAUDE_CODE_SESSION_ID: '' } }).exited
+    expect((await cli(['nodes'])).stdout).toContain('· another commit · its update waits for 1 session in a turn (')
     const r = await cli(['nodes', 'update', 'server-1'])
     expect(r.stdout).toBe(
       'not updated · server-1: bun install --production failed on the node (it needs the network); the old copy stays (no network)\n',
@@ -138,6 +185,7 @@ describe('a node updates to its master’s commit', () => {
     expect(usage.stdout + usage.stderr).toContain('no device local with a link')
     const failed = await pair.waitDevice('server-1', d => d.update?.state === 'failed')
     expect(failed.update).toMatchObject({ commit: repo.b, error: 'install' })
+    expect(failed.updateWaits).toBeUndefined()
     // the payload's device row carries it too, for the panel
     const board = (await (await fetch(`${pair.master.url}/api/board`)).json()) as {
       devices: { id: string; update?: { state: string } }[]

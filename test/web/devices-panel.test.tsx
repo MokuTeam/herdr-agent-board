@@ -685,6 +685,16 @@ describe('Update, on a node on another version (#590)', () => {
           translator('ru'),
         )?.text,
       ).not.toContain('{')
+    // it waits (#1454): what for, and Update sends it now
+    const waiting = { sameCommit: false, updateWaits: { turns: 2, names: ['docs', 'fix 100%'], starts: 1 } }
+    expect(updateLine(device('s', waiting), en)).toEqual({
+      state: 'waits',
+      text: 'Runs another version of the board than this computer. It updates by itself once nothing is under way there. Now: 2 sessions working (docs, fix 100%), 1 session starting',
+      offer: true,
+    })
+    expect(updateLine(device('s', waiting), translator('ru'))?.text).toEndWith(
+      'Сейчас: работают 2 сессии (docs, fix 100%), запускается 1 сессия',
+    )
     // offline: said, with no button; revoked: nothing; a node that knows no commit is behind
     const away = { state: 'offline' as const, since: NOW, heardAt: null }
     expect(updateLine(device('s', { sameCommit: false, link: away }), en)).toMatchObject({

@@ -262,6 +262,15 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.held': ['{n} entry held until it is back', '{n} entries held until it is back'],
     'node.dev.behind':
       'Runs another version of the board than this computer. It updates by itself while it is online and none of its sessions is working.',
+    'node.dev.waits':
+      'Runs another version of the board than this computer. It updates by itself once nothing is under way there. Now: {what}',
+    'node.dev.waitsTurns': ['{n} session working ({names})', '{n} sessions working ({names})'],
+    'node.dev.waitsStarts': ['{n} session starting', '{n} sessions starting'],
+    'node.behind.title': '{name}: another version of the board',
+    'node.behind.body': [
+      "It has not updated to this computer's version for {n} hour. Settings → Devices says why, and updates it now.",
+      "It has not updated to this computer's version for {n} hours. Settings → Devices says why, and updates it now.",
+    ],
     'node.dev.update': 'Update',
     'node.dev.updateWhy': "Send this computer's version to it now. Its sessions keep running; only its board restarts.",
     'node.dev.updating': "Updating to this computer's version",
@@ -827,6 +836,20 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     ],
     'node.dev.behind':
       'Версия доски не такая, как на этом компьютере. Обновится само, когда будет на связи и ни одна его сессия не будет работать.',
+    'node.dev.waits':
+      'Версия доски не такая, как на этом компьютере. Обновится само, когда там ничего не будет идти. Сейчас: {what}',
+    'node.dev.waitsTurns': [
+      'работает {n} сессия ({names})',
+      'работают {n} сессии ({names})',
+      'работают {n} сессий ({names})',
+    ],
+    'node.dev.waitsStarts': ['запускается {n} сессия', 'запускаются {n} сессии', 'запускаются {n} сессий'],
+    'node.behind.title': '{name}: другая версия доски',
+    'node.behind.body': [
+      'Не обновляется до версии этого компьютера уже {n} час. Почему, видно в Настройки → Устройства, там же можно обновить сейчас.',
+      'Не обновляется до версии этого компьютера уже {n} часа. Почему, видно в Настройки → Устройства, там же можно обновить сейчас.',
+      'Не обновляется до версии этого компьютера уже {n} часов. Почему, видно в Настройки → Устройства, там же можно обновить сейчас.',
+    ],
     'node.dev.update': 'Обновить',
     'node.dev.updateWhy':
       'Отправить ему версию этого компьютера сейчас. Сессии продолжат работать, перезапустится только его доска.',

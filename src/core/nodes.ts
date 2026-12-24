@@ -940,6 +940,8 @@ export interface DeviceView {
   revoked?: { told: boolean; kept: boolean }
   /** Only while this board's commit is on its way to the node, or the last try failed (#590). */
   update?: DeviceUpdate
+  /** Only while this board's commit waits to go to the node by itself (#1454). */
+  updateWaits?: UpdateWait
 }
 
 /**
@@ -955,6 +957,26 @@ export interface DeviceUpdate {
   error?: string
   detail?: string
   at: number
+}
+
+/**
+ * What an update waits for before it goes by itself (#1454): how many of the node's own sessions are
+ * in a turn, the names of the first few ("…" when there are more), and how many starts are on their
+ * way there. A field of its own and no `state` of DeviceUpdate: a node's `board nodes update` waits
+ * on while its master names one it does not know (entrypoints/node-remote-cli.ts verifyUpdateOnNode).
+ */
+export interface UpdateWait {
+  turns: number
+  names: string[]
+  starts: number
+}
+
+/** An update's wait in plain English, for the log and `board nodes`. */
+export function updateWaitWords(w: UpdateWait): string {
+  const parts: string[] = []
+  if (w.turns) parts.push(`${w.turns} ${w.turns === 1 ? 'session' : 'sessions'} in a turn (${w.names.join(', ')})`)
+  if (w.starts) parts.push(`${w.starts} ${w.starts === 1 ? 'start' : 'starts'} on the way there`)
+  return parts.join(', ').replace(/\p{Cc}+/gu, ' ')
 }
 
 // ---------------------------------------------------------------- the panel's edits (#510)
