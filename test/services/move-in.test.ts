@@ -5,11 +5,12 @@
 // changes nothing in a checkout; a file of the checkout's own that git does not show is never written over.
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { claudeProjects } from '../../src/adapters/known-folders.ts'
+import { transcriptPath } from '../../src/adapters/move-pack.ts'
 import { stateDir } from '../../src/adapters/paths.ts'
 import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { worktreePath } from '../../src/core/launch/names.ts'
@@ -284,7 +285,7 @@ test('a launch that failed says nothing while Claude is in its pane: it may wait
       const gone = await start(at, seen)
       await until(() => failed(gone))
     }
-    const none = await start({ state: 'failed', kind }, [nameless])
+    const none = await start({ state: 'failed', kind }, [{ ...nameless, cwd: home }])
     await until(() => failed(none))
   }
   // The board cannot read its sessions: it does not say that it failed before it can.
@@ -385,6 +386,67 @@ test('a start that a board before did not see to its end is watched again: up is
   await cut('move-5', 'wP:p9')
   const fifth = await started([asleep(1)])
   await until(async () => (await fifth.says('move-5')) === false)
+})
+
+test('a start whose pane is not known says nothing while a Claude with no session yet is in its folder (#1582)', async () => {
+  setEnv({ BOARD_TEST_PACE: '0.01', BOARD_DIALOG_WAIT_MS: '1' })
+  const up = { key: S, session: S, name: 'Atlas', agent: 'claude', pane: 'wP:p9', cwd: co } as Item
+  const nameless = { ...up, key: 'pane-wP:p9', session: null, cwd: `${co}/` } as Item
+  let items: Item[] = []
+  const look = async () => items
+  const says = async (m: MoveIn, move: string): Promise<unknown> => {
+    const r = await m.outcome(move, S)
+    return r.ok ? r.started : 'not known'
+  }
+  // [how the start is lost to the board that asks]
+  let n = 0
+  for (const lost of ['waved off', 'restarted'] as const)
+    for (const [then, started] of [
+      [[up], true],
+      [[], false],
+      [[{ ...up, key: 'other', session: '7c9e6679-7425-40de-944b-e07fc1f90ae7' } as Item], false],
+      [[{ ...nameless, cwd: home } as Item], false],
+    ] as const) {
+      writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+      const move = `move-${++n}`
+      items = [nameless]
+      let shown = true
+      // The launcher names its pane only when it ends: a restart in the middle of it leaves no launch either.
+      const first = moveIn(
+        lost === 'restarted'
+          ? { start: () => new Promise<never>(() => {}) }
+          : { look, launch: () => (shown ? { state: 'starting', pane: null } : null) },
+      )
+      const committed = first.commit(await pack(first, {}), move)
+      if (lost === 'waved off') expect((await committed).ok).toBe(true)
+      else await until(() => openStarts().some(s => s.move === move))
+      shown = false
+      const m = lost === 'restarted' ? moveIn({ look }) : first
+      await says(m, move)
+      await Bun.sleep(300)
+      expect({ lost, move, says: await says(m, move) }).toEqual({ lost, move, says: 'not known' })
+      items = [...then]
+      await until(async () => (await says(m, move)) !== 'not known')
+      expect({ lost, move, says: await says(m, move) }).toEqual({ lost, move, says: started })
+    }
+})
+
+test('a session that came up and was closed here before a board looked did run here: it wrote into its conversation (#1582)', async () => {
+  setEnv({ BOARD_TEST_PACE: '0.01', BOARD_DIALOG_WAIT_MS: '1' })
+  const conversation = transcriptPath(join(home, '.claude'), co, S)
+  for (const [move, line] of [
+    ['move-1', ''],
+    ['move-2', `${JSON.stringify({ type: 'user', sessionId: S })}\n`],
+  ] as const) {
+    writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+    const first = moveIn({ start: () => new Promise<never>(() => {}) })
+    void first.commit(await pack(first, {}), move)
+    await until(() => openStarts().some(s => s.move === move))
+    if (line) appendFileSync(conversation, line)
+    const m = moveIn({ look: async () => [] })
+    await until(async () => (await m.outcome(move, S)).ok)
+    expect(await m.outcome(move, S)).toMatchObject({ ok: true, started: !!line, ...(line && { cwd: co, launch: '' }) })
+  }
 })
 
 test('a reminder cancelled at the source is taken out again, and only from this session (#1582)', async () => {

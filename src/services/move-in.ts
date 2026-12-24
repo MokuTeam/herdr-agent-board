@@ -58,7 +58,7 @@ import { knobMs, pause } from '../adapters/pacing.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { getEntry, removeEntry, restoreEntry } from '../adapters/schedule-store.ts'
 import { sameIdentity } from '../core/git-access.ts'
-import { UNSAFE_CHARS, worktreePath } from '../core/launch/names.ts'
+import { sameDir, UNSAFE_CHARS, worktreePath } from '../core/launch/names.ts'
 import { claudeStateFile } from '../core/move.ts'
 import { MAX_PACK_FILE_BYTES, type MovePack, movePackOf } from '../core/move-device.ts'
 import type { NodeConfig, NodesConfig } from '../core/nodes.ts'
@@ -182,9 +182,13 @@ interface CommitRecord {
    * itself is forgotten after a while, and by a restart of this board (#1582). started: it came up.
    */
   state: 'starting' | 'started' | 'not'
-  /** While starting: whose start it is, and the pane it runs in, once known. */
+  /**
+   * While starting: whose start it is, the pane it runs in, once known, and the size its conversation came
+   * here with.
+   */
   session?: string
   pane?: string
+  transcript?: { file: string; size: number }
   cwd?: string
   launch?: string
   notes?: string[]
@@ -243,6 +247,9 @@ function isFile(p: string): boolean {
     return false
   }
 }
+
+/** A file's size, 0 with none there. */
+const sizeOf = (file: string): number => statSync(file, { throwIfNoEntry: false })?.size ?? 0
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -637,8 +644,11 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
         .slice(0, 60) || p.session.slice(0, 8)
     const category = d.lanes().has(p.category) ? p.category : 'other'
     let started: StartResult
+    const { transcript: file } = put
+    const starting = { state: 'starting', session: p.session, cwd } as const
+    const transcript = { file, size: sizeOf(file) }
     try {
-      if (move) saveCommit({ move, state: 'starting', session: p.session })
+      if (move) saveCommit({ move, ...starting, transcript })
       started = await d.start(
         {
           name,
@@ -660,7 +670,7 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     const done: MoveInCommit = { ok: true, cwd, launch: started.id, notes }
     try {
       if (move) {
-        saveCommit({ move, state: 'starting', session: p.session, cwd, launch: started.id, notes })
+        saveCommit({ move, ...starting, transcript, launch: started.id, notes })
         watch(move, p.session)
       }
     } catch (err) {
@@ -684,16 +694,17 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
 
   /**
    * What the board sees of a start that is over, by a fresh look: the session up here, or asleep again since
-   * `at`, or neither. Null: not to be said. The board could not read its sessions, or Claude is in the start's
-   * pane and herdr names no session yet: it may still load, or wait at a dialog that its owner answers later.
+   * its record's time, or neither. Null: not to be said. The board could not read its sessions, or Claude is in
+   * the start's pane (in its folder, while no pane is known) and herdr names no session yet: it may still
+   * load, or wait at a dialog that its owner answers later.
    */
-  async function seen(session: string, at: number, pane: string | undefined): Promise<Item | false | null> {
-    const here = (await d.look?.())?.filter(i => !i.launchOnly && (!i.sleeping || (i.activity ?? 0) > at))
+  async function seen(session: string, rec: CommitRecord, pane: string | undefined): Promise<Item | false | null> {
+    const here = (await d.look?.())?.filter(i => !i.launchOnly && (!i.sleeping || (i.activity ?? 0) > rec.at))
     if (!here) return null
     const up = here.find(i => i.session === session)
     if (up) return up.unnamed ? null : up
-    const there = pane && here.find(i => i.pane === pane && !i.sleeping && i.agent === 'claude')
-    return there && (!there.session || there.unnamed) ? null : false
+    const own = (i: Item): boolean => (pane ? i.pane === pane : sameDir(i.cwd, rec.cwd))
+    return here.some(i => own(i) && !i.sleeping && i.agent === 'claude' && (!i.session || i.unnamed)) ? null : false
   }
 
   /** The moves whose start is watched. */
@@ -714,7 +725,9 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       if (pane && pane !== rec.pane) saveCommit({ ...rec, pane })
       let up: Item | boolean | null = l?.state === 'done' || null
       if (!l || l.state === 'failed') {
-        up = await seen(session, rec.at, pane)
+        up = await seen(session, rec, pane)
+        // Closed again before this board looked: what it wrote into its conversation is here, so it goes on here.
+        if (up === false && rec.transcript) up = sizeOf(rec.transcript.file) > rec.transcript.size
         const now = up === null ? null : !!up
         // Twice the same: a tab just closed may still show its session, and herdr no agent in a pane for a moment.
         const said = now === before && (now || own || Date.now() > over)
@@ -722,7 +735,7 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
         if (!said) up = null
       }
       if (up !== null) {
-        const { session: _session, pane: _pane, ...now } = readCommit(move) ?? rec
+        const { session: _session, pane: _pane, transcript: _transcript, ...now } = readCommit(move) ?? rec
         const cwd = now.cwd ?? (typeof up === 'object' ? up.cwd : undefined)
         return saveCommit(
           up
