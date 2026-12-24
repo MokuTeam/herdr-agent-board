@@ -11,6 +11,7 @@ import {
   due,
   lastSlot,
   lockChanges,
+  notDone,
   parseCounts,
   parseTitles,
   planFor,
@@ -104,6 +105,26 @@ test('the titles of what came in: squashed subjects as they are, a merge commit 
   const titles = parseTitles(many)
   expect(titles).toHaveLength(31)
   expect(titles.at(-1)).toBe('+5')
+})
+
+test('what the installer could not do while it went on: its lines for the log, the rest left out (#711)', () => {
+  const failed = [
+    "herdr's Codex hook: not installed: herdr was not found. Run herdr integration install codex.",
+    'Codex: version unknown or untested, review hooks in /hooks.',
+    'Codex: herdr hook not trusted, review in /hooks',
+    'Codex: hook trust not recorded: config.toml is not valid. Review hooks in /hooks.',
+    'Codex: board MCP tools not registered: config.toml is not valid. Review hooks in /hooks.',
+    'Antigravity CLI skills: not changed: read-only',
+    'claude-tg: not refreshed: read-only',
+  ]
+  const went = [
+    'commands: board',
+    "herdr's hook: codex integration in /home/x/.codex",
+    'board MCP: not registered everywhere',
+    'skipped /home/x/.claude/skills/a/SKILL.md: a skill of that name that is not ours',
+    '',
+  ]
+  expect(notDone([...went, ...failed.map(l => `  ${l}`), ...went].join('\r\n'))).toEqual(failed)
 })
 
 test('the schedule: hourly an hour after the last check; daily once the time passed since the last', () => {

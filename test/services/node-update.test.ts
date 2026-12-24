@@ -901,7 +901,7 @@ describe('the installer, once for each commit the board starts on (#797)', () =>
     expect(JSON.parse(text(stampFile()))).toMatchObject({ commit: repo.a })
   })
 
-  test('installOnce logs ": not changed:" lines from the installer output without failing', async () => {
+  test('installOnce logs what the installer says it could not do, without failing', async () => {
     const { deps } = steps()
     const back = make({
       ...deps,
@@ -909,13 +909,14 @@ describe('the installer, once for each commit the board starts on (#797)', () =>
       installer: async () => ({
         ok: true,
         detail:
-          'commands: board\nboard MCP (agent-board) for Antigravity CLI: not changed: Antigravity CLI board hooks are missing\n',
+          "commands: board\nboard MCP (agent-board) for Antigravity CLI: not changed: Antigravity CLI board hooks are missing\nherdr's Codex hook: not installed: herdr was not found\n",
       }),
     })
     await back.update.started()
     expect(back.logs).toContain(
       'node: board MCP (agent-board) for Antigravity CLI: not changed: Antigravity CLI board hooks are missing',
     )
+    expect(back.logs).toContain("node: herdr's Codex hook: not installed: herdr was not found")
     expect(JSON.parse(text(stampFile()))).toMatchObject({ commit: repo.b })
   })
 

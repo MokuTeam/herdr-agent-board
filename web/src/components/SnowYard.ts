@@ -45,22 +45,29 @@ const SPEED_MS = 90
 const NEAR_PX = FLOOR_CAP_MAX * CELL + 60
 
 /** What a snowball picks up on the floor of a board for developers. */
-const LOST = [';', '}', '//', '=>', '?.', 'TODO', '()', '&&']
-const LOST_EVERY = 96
+const LOST = [';', '}', '//', '=>', '?.', 'TODO', '()', '{}']
+const LOST_EVERY = 170
 
 /** One grain on a ball, or now and then something that lay in the snow. */
 export function drawGrain(ctx: CanvasRenderingContext2D, angle: number, at: number, shade: number, nth: number): void {
   const mid = BALL_BOX / 2
   if (nth % LOST_EVERY === 50) {
-    const inside = Math.max(0, at - 6)
+    const text = LOST[(Math.floor(nth / LOST_EVERY) + shade) % LOST.length] as string
+    // As far out as its corners stay in the ball.
+    const inside = Math.sqrt(Math.max(0, (at - 1) ** 2 - (text.length * 3) ** 2)) - 4
     ctx.save()
     ctx.translate(mid + Math.cos(angle) * inside, mid + Math.sin(angle) * inside)
     ctx.rotate(angle + Math.PI / 2)
-    ctx.font = '700 7.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+    ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillStyle = 'rgba(48, 70, 110, 0.62)'
-    ctx.fillText(LOST[(Math.floor(nth / LOST_EVERY) + shade) % LOST.length] as string, 0, 0)
+    // Clean snow around it, or it reads as dirt.
+    ctx.lineWidth = 3
+    ctx.lineJoin = 'round'
+    ctx.strokeStyle = 'rgba(246, 250, 255, 0.9)'
+    ctx.strokeText(text, 0, 0)
+    ctx.fillStyle = 'rgba(34, 56, 100, 0.92)'
+    ctx.fillText(text, 0, 0)
     ctx.restore()
     return
   }
@@ -151,6 +158,8 @@ interface Press {
   ball: Ball | null
   man: Placed | null
   started: boolean
+  /** The finger rested on a snowman's head: it comes off in any direction now. */
+  held: boolean
   trail: { x: number; y: number; at: number }[]
   timer?: ReturnType<typeof setTimeout>
 }
@@ -260,6 +269,11 @@ export function snowYard(host: YardHost) {
     return null
   }
 
+  /** Whether it is his head there, and still one that comes off. */
+  function headAt({ man, figure }: Placed, py: number): boolean {
+    return man.melt < 0.35 && py < floorY() - (figure.at[2] - man.r[2] * 0.8) * figure.scale
+  }
+
   function hover(what: string): void {
     if (what === over) return
     over = what
@@ -332,9 +346,12 @@ export function snowYard(host: YardHost) {
   }
 
   const down = (e: PointerEvent): void => {
+    // A second finger: they are here to zoom.
+    if (press?.touch && !press.started && !e.isPrimary) letGo()
     if (press || yard.hold || !world.floor?.solid) return
     if (!e.isPrimary || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
-    const touch = e.pointerType === 'touch'
+    // A pen scrolls like a finger where the strip is, and is a mouse where there is none.
+    const touch = e.pointerType === 'touch' || (e.pointerType === 'pen' && e.target === strip)
     if (touch ? !strip || e.target !== strip : !host.free(e.target)) return
     const { px, py } = at(e)
     const ball = ballAt(yard, px, py, touch ? 14 : 4)
@@ -349,12 +366,19 @@ export function snowYard(host: YardHost) {
       ball,
       man,
       started: false,
+      held: false,
       trail: [{ x: px, y: py, at: performance.now() }],
     }
     press = p
     document.addEventListener('selectstart', noSelect)
     if (touch) {
-      if (!man) p.timer = setTimeout(() => press === p && start(p, p.x, p.y), HOLD_MS)
+      p.timer = setTimeout(() => {
+        if (!man) start(p, p.x, p.y)
+        else if (headAt(man, py)) {
+          p.held = true
+          navigator.vibrate?.(8)
+        }
+      }, HOLD_MS)
     } else if (ball) start(p, px, py)
     else if (!man) {
       puffSnow(world, px, py, 0, -30, 4)
@@ -395,14 +419,14 @@ export function snowYard(host: YardHost) {
     }
     const dx = px - p.x
     const dy = py - p.y
+    // Up and down is the page's, for him as for the snow, until the finger has held on for a moment.
+    const sideways = Math.abs(dx) > Math.abs(dy) * 1.3
     if (p.man) {
       if (Math.hypot(dx, dy) < HEAD_OFF_PX) return
-      const { man, figure } = p.man
-      const neck = floorY() - (figure.at[2] - man.r[2] * 0.8) * figure.scale
-      if (man.melt < 0.35 && p.y < neck) behead(p, p.man, px, py)
+      if (headAt(p.man, p.y) && (sideways || p.held || !p.touch)) behead(p, p.man, px, py)
       else letGo()
     } else if (p.touch) {
-      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.3) start(p, px, py)
+      if (Math.abs(dx) > 8 && sideways) start(p, px, py)
       else if (Math.hypot(dx, dy) > 14) letGo()
     } else if (Math.hypot(dx, dy) > SLOP_PX) start(p, px, py)
   }
@@ -427,7 +451,7 @@ export function snowYard(host: YardHost) {
 
   /** With the snow in the hand a swipe is the hand's, not the page's. */
   const touchMove = (e: TouchEvent): void => {
-    if (press?.started) e.preventDefault()
+    if (press?.started || press?.held) e.preventDefault()
   }
   const menu = (e: Event): void => {
     if (press) e.preventDefault()

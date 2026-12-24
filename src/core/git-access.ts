@@ -7,6 +7,17 @@
 // request of a device given its secrets (#604), and lives in memory and on the link: a record keeps
 // hosts, accounts and the token's SHA-256, never the token.
 
+/** What names git's repository, its index or its objects, past the folder git is started for (#1421). */
+export const GIT_PLACE: readonly string[] = [
+  'GIT_DIR',
+  'GIT_COMMON_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+]
+
 /** A git identity: `user.name` and `user.email`, the global ones (#609) or a checkout's (#611). */
 export interface GitIdentity {
   name: string

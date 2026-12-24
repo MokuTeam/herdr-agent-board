@@ -37,6 +37,7 @@ import {
   cardChecklist,
   cardMeter,
   cardPromptHeld,
+  cardStuck,
   cardWords,
   compact,
   dismissable,
@@ -473,6 +474,7 @@ function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefine
   const started = launchOf(item)
   const bgTask = cardBgTask(item, now, t)
   const promptHeld = cardPromptHeld(item, data?.schedules ?? [], t)
+  const stuck = cardStuck(item, data?.schedules ?? [], now, t)
   return (
     <>
       {words.said && <div className="said">{words.said}</div>}
@@ -480,6 +482,12 @@ function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefine
         <div className="now bg-task stuck prompt-held" title={promptHeld.tooltip}>
           <ClockGlyph />
           <span className="tool">{promptHeld.label}</span>
+        </div>
+      )}
+      {stuck && (
+        <div className="now bg-task stuck not-taken" title={stuck.tooltip}>
+          <ClockGlyph />
+          <span className="tool">{stuck.label}</span>
         </div>
       )}
       {item.column === 'work' ? (

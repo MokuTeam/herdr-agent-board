@@ -25,6 +25,7 @@ import { journalFile, openJournalDb } from '../../src/adapters/journal-store.ts'
 import { createNodeStore } from '../../src/adapters/node-store.ts'
 import { teamKeyFile } from '../../src/adapters/paths.ts'
 import { knownHostsFile } from '../../src/adapters/ssh.ts'
+import { changeWinter, readWinter, winterFile } from '../../src/adapters/winter-store.ts'
 import { createThread } from '../../src/adapters/work-thread-store.ts'
 import { HANDOVER_VERSION, type HandoverManifest } from '../../src/core/master-handover.ts'
 
@@ -266,6 +267,33 @@ describe('adapters/handover-store (#697)', () => {
     expect(nodeStore.verify(origMaster.token)?.id).toBe(origMaster.master.id)
   })
 
+  test('what was built in the winter goes along to the new master, and a rollback takes it away there again (#1414)', async () => {
+    makeEnv()
+    changeWinter({ op: 'snowman', id: 'man-one', x: 0.5, r: [30, 22, 15], look: 'senior' })
+    changeWinter({ op: 'tree-done', id: 'r-duck', won: ['duck'] })
+    changeWinter({ op: 'tree-hang', id: 'duck', x: 0.4, y: 0.5, from: 'phone' })
+    const built = readWinter().winter
+    expect(built.snowmen.map(s => s.id)).toEqual(['man-one'])
+    expect(built.tree?.hung).toMatchObject([{ id: 'duck', x: 0.4, y: 0.5, from: 'phone' }])
+    const { entries, bodies, summary } = collectMasterState({}, 'server-1', { pack: true })
+    expect(summary.map(s => s.category)).toContain('winter')
+    const key = makeEphemeralKey()
+    const files = { files: entries, credentials: [] }
+    const sealed = sealHandoverBundle(
+      { v: HANDOVER_VERSION, id: 'ho-winter', from: 'laptop', to: 'server-1', createdAt: 1000, ...files },
+      bodies,
+      key,
+    )
+
+    makeEnv()
+    takeLocalBackup('ho-winter', 1000)
+    const shipped = unsealHandoverBundle(sealed, key)
+    await applyHandoverFiles('ho-winter', shipped.manifest, shipped.bodies)
+    expect(readWinter().winter).toEqual(built)
+    await restoreLocalBackup('ho-winter')
+    expect(existsSync(winterFile())).toBe(false)
+  })
+
   test('checkBackupReadiness detects missing, self-pointing, and valid folder backups', () => {
     const env = makeEnv()
     expect(checkBackupReadiness({}, ['server-1']).ok).toBe(false)
@@ -420,12 +448,13 @@ describe('adapters/handover-store (#697)', () => {
       [join(calendarDir(), 'cache.json'), '[]'],
       [knownHostsFile(), 'relay.example.com ssh-ed25519 AAAA'],
       [keyFile(), '{"key":"backup"}'],
+      [winterFile(), '{"2026":{"built":1,"snowmen":[]}}'],
     ]
     for (const [p, body] of shipped) {
       mkdirSync(join(p, '..'), { recursive: true })
       writeFileSync(p, body)
     }
-    takeLocalBackup('ho-retire', 1000)
+    expect(takeLocalBackup('ho-retire', 1000).files.map(f => f.rel)).toContain('winter.json')
 
     retireShippedOldMasterState('ho-retire')
     for (const p of [dbFile(), journalFile(), ...shipped.map(([p]) => p)]) expect(existsSync(p)).toBe(false)
@@ -440,6 +469,7 @@ describe('adapters/handover-store (#697)', () => {
         'calendar/cache.json',
         'tunnel/known_hosts',
         'backup/backup-key.json',
+        'winter.json',
       ]),
     )
     expect(readFileSync(join(dir, 'retired', 'access.json'), 'utf8')).toBe('{"owner":"anna"}')

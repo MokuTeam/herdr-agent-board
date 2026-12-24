@@ -10,6 +10,7 @@ import type { Item } from '../../src/core/types.ts'
 import type { Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { dayWatchTick, TRIES } from '../../src/services/day-watches.ts'
+import { tellOwnerWatchers } from '../../src/services/owner-watch.ts'
 import { type EventSchedule, fileSchedule } from '../../src/services/work-threads.ts'
 import { isolatedHome } from '../support/env.ts'
 
@@ -133,15 +134,15 @@ test('a line pending for the old conversation goes to the new one, once; its own
   expect(lines(after).length).toBe(1)
 })
 
-test('lane and mine watches move; mine covers the threads the old conversation created; the owner watch stays', async () => {
+test('lane, mine and owner watches move; mine covers the threads the old conversation created', async () => {
   const { go, watches } = setUp()
   await run(before, ['new', '--lane', 'atlas', 'Its own thread'])
   await run(before, ['watch', '--lane', 'beta'])
   await run(before, ['watch', '--mine'])
   await run(before, ['watch', '--owner'])
   go([item(after, { day: true })], { [after.key]: [before.key] })
-  expect(watches(before)).toEqual(['owner:status'])
-  expect(watches(after).sort()).toEqual(['lane:beta:status', 'mine:status', 'thread:status'])
+  expect(watches(before)).toEqual([])
+  expect(watches(after).sort()).toEqual(['lane:beta:status', 'mine:status', 'owner:status', 'thread:status'])
 
   await run(anna, ['post', 'atlas-1', '--status', 'waiting', '--waiting', 'ben'])
   expect(lines(after).length).toBe(1)
@@ -300,4 +301,84 @@ test('mine covers the open threads the old conversation was given, not its close
   expect(lines(after)).toEqual([])
   await run(anna, ['post', 'atlas-1', '--status', 'waiting', '--waiting', 'ben'])
   expect(lines(after)[0]?.text).toContain('atlas-1')
+})
+
+// ------------------------------------------------------------------ the owner watch (#1375)
+
+/** What the web board does after the day's move: tells every owner watcher what changed (services/owner-watch.ts). */
+const tellOwner = (items: Item[], now: number): string[] => {
+  const db = openDb({ create: true })
+  assert.ok(db)
+  try {
+    return tellOwnerWatchers({ db, cfg: { gapSec: 60 }, items, cards: () => new Map(), now })
+  } finally {
+    db.close()
+  }
+}
+const waits = (p: S, question: string): Item => item(p, { attention: 'ask', question } as Partial<Item>)
+const asksFor = (p: S) => listEntries().filter(e => e.key === p.key && e.from?.key === 'asks')
+const older: S = { kind: 'session', key: 'bbbbbbbb-0000-4000-8000-00000000000b', name: 'day' }
+
+test('the owner watch alone goes to the next conversation, with the line it was not given yet; the ended ones hear no more', async () => {
+  const { go, watches } = setUp()
+  await run(older, ['watch', '--owner'])
+  await run(before, ['watch', '--owner', '--wake'])
+  tellOwner([item(before, { day: true }), item(anna)], NOW)
+  tellOwner([item(before, { day: true }), waits(anna, 'Ship it?')], NOW + 1000)
+  expect(asksFor(before).map(e => e.text)).toEqual(['anna asks the owner: Ship it?'])
+  expect(asksFor(older)).toHaveLength(1)
+
+  const items = [item(after, { day: true }), waits(anna, 'Ship it?')]
+  expect(go(items, { [after.key]: [older.key, before.key] })).toBe(2)
+  expect([watches(older), watches(before), watches(after)]).toEqual([[], [], ['owner:status']])
+  tellOwner(items, NOW + 2000)
+  // The newest one's watch and line; the older one's line is taken back.
+  expect([asksFor(older), asksFor(before)]).toEqual([[], []])
+  expect(asksFor(after).map(e => [e.text, e.noWake])).toEqual([['anna asks the owner: Ship it?', undefined]])
+
+  expect(tellOwner([item(after, { day: true }), item(anna)], NOW + 3000)).toEqual([after.key])
+  expect(asksFor(after).map(e => e.text)).toEqual(['anna asks the owner: Ship it?', 'anna: settled'])
+  expect([...asksFor(older), ...asksFor(before)]).toEqual([])
+})
+
+test('a conversation with an owner watch of its own keeps it; the ended one leaves no watch and no line', async () => {
+  const { go, watches } = setUp()
+  await run(before, ['watch', '--owner'])
+  tellOwner([item(before, { day: true })], NOW)
+  await run(after, ['watch', '--owner', '--idle'])
+  tellOwner([item(after, { day: true })], NOW + 500)
+  const items = [item(after, { day: true }), waits(anna, 'Ship it?')]
+  tellOwner(items, NOW + 1000)
+  expect([asksFor(before).length, asksFor(after).length]).toEqual([1, 1])
+  go(items, { [after.key]: [before.key] })
+  expect([watches(before), watches(after)]).toEqual([[], ['owner:status']])
+  expect(asksFor(before)).toEqual([])
+  expect(asksFor(after).map(e => [e.text, e.idle])).toEqual([['anna asks the owner: Ship it?', true]])
+  tellOwner([item(after, { day: true }), waits(anna, 'Ship v2?')], NOW + 2000)
+  expect(asksFor(before)).toEqual([])
+})
+
+test('an earlier conversation that is still a card of its own keeps its owner watch and its line', async () => {
+  const { go, watches } = setUp()
+  await run(before, ['watch', '--owner'])
+  tellOwner([item(before)], NOW)
+  const items = [item(after, { day: true }), item(before), waits(anna, 'Ship it?')]
+  tellOwner(items, NOW + 1000)
+  expect(go(items, { [after.key]: [before.key] })).toBe(0)
+  expect([watches(before), watches(after)]).toEqual([['owner:status'], []])
+  expect(asksFor(before)).toHaveLength(1)
+})
+
+test('a notice sent to the earlier conversation alone, not delivered yet, goes along (#1189)', async () => {
+  const { go } = setUp()
+  await run(before, ['new', '--lane', 'atlas', 'Import mapping'])
+  await run(anna, ['post', 'atlas-1', '--notify', 'day', 'which sheet?'], {
+    findNotify: async () => ({ key: before.key, name: 'day', agent: 'claude' }),
+  })
+  const [sent] = listEntries().filter(e => e.key === before.key)
+  assert.ok(sent)
+  go([item(after, { day: true })], { [after.key]: [before.key] })
+  expect(listEntries().filter(e => e.key === before.key)).toEqual([])
+  const now = listEntries().filter(e => e.key === after.key)
+  expect(now.map(e => [e.text, e.noWake])).toEqual([[sent.text, undefined]])
 })

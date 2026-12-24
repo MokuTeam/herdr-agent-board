@@ -11,7 +11,7 @@ import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { homedir, hostname, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { defaultAgyRoot } from '../adapters/agy-home.ts'
-import { repairAgyStatusLine } from '../adapters/agy-hooks.ts'
+import { agyConfigDir, repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { agyProcessIn } from '../adapters/agy-processes.ts'
 import { listArchive } from '../adapters/archive-store.ts'
@@ -277,7 +277,13 @@ import { createUplinkRunner, type UplinkRunner } from '../services/nodes/uplink.
 import { createNsSessionsNotify } from '../services/ns-sessions-notify.ts'
 import { tellOwnerWatchers } from '../services/owner-watch.ts'
 import { createPresence } from '../services/presence.ts'
-import { editProfile, installProfile, installThreadsSkill, wakeHooksInPlace } from '../services/profiles.ts'
+import {
+  editProfile,
+  installProfile,
+  installThreadsSkill,
+  nodeThreadsSkill,
+  wakeHooksInPlace,
+} from '../services/profiles.ts'
 import { createRemote } from '../services/remote.ts'
 import { createRemoteAccess } from '../services/remote-access.ts'
 import { startScheduler } from '../services/scheduler.ts'
@@ -1362,6 +1368,8 @@ export async function startServer({
   }
   // A node's copy of its master's feature flags (#775, services/node/master-flags.ts); null without `node`.
   let nodeFlags: NodeMasterFlags | null = null
+  /** On a node: the flags go once its last master is forgotten, from a shell too (#711). */
+  let flagsFollowMasters: () => void = () => {}
   // A node's copy of its master's payload parts (#780, services/node/master-slices.ts); null without `node`.
   let nodeSlices: NodeMasterSlices | null = null
   /** The questions this node's cards carry for its master, as masterDecisions last saw them (#784). */
@@ -1546,6 +1554,7 @@ export async function startServer({
   let onItemsRefreshed: (() => void) | null = null
   const refresh = (): void => {
     piTasks.tick()
+    flagsFollowMasters()
     void board.refresh().then(() => {
       ownerTick()
       onItemsRefreshed?.()
@@ -1826,7 +1835,7 @@ export async function startServer({
           return !parseNodeKey(key) ? itemLane({ category: readCard(key)?.category, categorySet: true }) : null
         },
         // Settings turned them on (#410): the skill where the install action puts it.
-        skill: () => installThreadsSkill(deps.profiles().list),
+        skill: () => installThreadsSkill(deps.profiles().list, agyConfigDir()),
         resolveSessionKey,
       },
       threadRevs,
@@ -2591,10 +2600,18 @@ export async function startServer({
             : entry.group === 'launch' && raw === '/api/launch/options'
               ? new URLSearchParams(search).get('device') === LOCAL
               : entry.group === 'launch' && /^\/api\/launch\/[\w-]+\//.test(raw)
-                ? launches.list().some(l => l.id === raw.split('/')[3])
+                ? launches.shown().some(l => l.id === raw.split('/')[3])
                 : false,
     })
-    const upFlags = createNodeMasterFlags({ cfg, log, changed: () => void runRefresh() })
+    const upFlags = createNodeMasterFlags({
+      cfg,
+      log,
+      changed: () => void runRefresh(),
+      // The master's threads are these sessions' too (#711): their skill comes with them.
+      threads: on => {
+        if (on || !threadsConfig(cfg.threads)) nodeThreadsSkill(on, deps.profiles().list, agyConfigDir())
+      },
+    })
     nodeFlags = upFlags
     upFlags.apply()
     // The master's time, calendar, journal and presence for this node's page (#780).
@@ -2657,6 +2674,11 @@ export async function startServer({
     })
     const nodeStore = createNodeStore({ log })
     doorStore = nodeStore
+    flagsFollowMasters = () => {
+      try {
+        if (upFlags.current() && !nodeStore.list().length) upFlags.forget()
+      } catch {} // masters.json does not read now: no master is forgotten for it.
+    }
     const nodeJoin = createNodeJoinStore()
     const nodeHandover = createNodeHandover({
       cfg,
@@ -2731,6 +2753,7 @@ export async function startServer({
             nodePilotBridge?.close()
             upRelay.drop()
             nodeStore.forget(master)
+            if (!nodeStore.list().length) upFlags.forget()
           }
         },
         update,
@@ -2742,6 +2765,7 @@ export async function startServer({
         masterFlags: {
           take(raw) {
             const answer = upFlags.take(raw)
+            flagsFollowMasters() // Forgotten from a shell while this post was on its way.
             upSlices.poke()
             browserView?.syncPolling()
             return answer
@@ -3566,6 +3590,7 @@ export async function startServer({
   }
 
   async function runRefresh(): Promise<void> {
+    flagsFollowMasters()
     // A node's master-owned card features (#775) back in the live config after a reload of config.json.
     nodeFlags?.apply()
     listener.configChanged()

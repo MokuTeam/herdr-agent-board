@@ -294,8 +294,8 @@ describe('removeAgyConversation', () => {
     const res = writeAgyConversation(root, ids, render(), { cwd: root })
     if (!res.ok) throw new Error(res.error)
     expect(res.steps).toBe(4)
-    readAgyStepRows(res.dbPath) // a read-only open leaves -wal and -shm beside it
-    expect(existsSync(`${res.dbPath}-shm`)).toBe(true)
+    // As a read by a version before #1130 left them beside it.
+    for (const end of ['-wal', '-shm']) writeFileSync(`${res.dbPath}${end}`, '')
     expect(removeAgyConversation(root, saved(res))).toEqual({ ok: true })
     expect(readdirSync(join(root, 'conversations'))).toEqual([`${SRC}.db`])
     expect(readdirSync(join(root, 'brain'))).toEqual([SRC])

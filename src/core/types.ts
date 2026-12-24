@@ -77,6 +77,8 @@ export interface Card {
   name?: string
   /** Explicit human-readable --name from launch (#1248): fallback above auto-slug, below card.name and native titles. */
   spawnName?: string
+  /** On a pane's own card: the terminal whose start left `spawnName` there, at the folder-trust dialog (#805). */
+  spawnTerminal?: string
   updatedAt?: number
   /** The id of the profile its hooks reported (absent when the folder is no known profile). */
   profile?: string
@@ -430,6 +432,8 @@ export interface Item {
   unnamed?: true
   /** A Codex with no session id yet: which one it is, by its process and terminal (core/codex.ts codexRunOf, #1342). */
   codexRun?: string
+  /** On a node, a starting Claude at its folder-trust dialog: what Yes trusts, and the pane's terminal (server only, #805). */
+  trustAsk?: TrustTarget & { terminal: string }
   /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */
   queued?: StartWait
   /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */

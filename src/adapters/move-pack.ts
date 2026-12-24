@@ -27,6 +27,7 @@ import {
   type PackFileKind,
 } from '../core/move-device.ts'
 import { projectFolderName } from '../core/resume.ts'
+import { gitEnv } from './git.ts'
 import { renameWithRetry } from './json-store.ts'
 import { findTranscript, isPrefixFile } from './move-files.ts'
 import { run } from './process.ts'
@@ -246,7 +247,7 @@ export function installSessionFiles(
 async function gitIn(root: string, args: string[]): Promise<{ ok: boolean; out: string }> {
   const r = await run('git', ['--no-pager', '--no-optional-locks', '-c', 'core.quotepath=false', '-C', root, ...args], {
     timeout: 30_000,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+    env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }),
   })
   return { ok: r.code === 0, out: r.stdout }
 }

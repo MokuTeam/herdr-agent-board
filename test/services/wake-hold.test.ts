@@ -614,6 +614,53 @@ test('an old session its owner resumed after the give-up, asleep again (#1172): 
   expect(existsSync(file)).toBe(false)
 })
 
+test('moved to another device (#681): from the moment it is written down it is not listed nor woken in its pane, no look between; moved back and asleep again, listed and woken as any', async () => {
+  const w = world(movedSleepers(Date.now() - 60 * MINUTE))
+  const file = join(dirname(w.file), 'wake-forget.json')
+  const unknown = (pane: string) =>
+    ({ ok: false, why: 'line', error: `no Claude session is known in ${pane}` }) as const
+  const asked = {
+    listed: async (e: ReturnType<typeof createWakeEngine>) =>
+      expect((await e.sleeping()).map(s => s.session)).toEqual([SID2]),
+    'listed with every agent': async (e: ReturnType<typeof createWakeEngine>) =>
+      expect((await e.sleepingAll()).map(s => s.session)).not.toContain(SID),
+    'woken in its pane': async (e: ReturnType<typeof createWakeEngine>) =>
+      expect(await e.wakePane('w1:p1')).toEqual(unknown('w1:p1')),
+    'woken by its id, its pane closed': async (e: ReturnType<typeof createWakeEngine>) =>
+      expect(await e.wakePane(SID)).toEqual(unknown(SID)),
+  }
+  const kept = readFileSync(w.file, 'utf8')
+  for (const ask of Object.values(asked)) {
+    writeFileSync(w.file, kept)
+    const engine = createWakeEngine(w.deps)
+    askWakeToForget(SID, w.clock.at, file)
+    await ask(engine)
+    expect(Object.values(readSessions(w.file)).map(s => s.session)).toEqual([SID2])
+    expect(existsSync(file)).toBe(false)
+  }
+  expect(touched(w.io)).toEqual([])
+
+  // Moved back: resumed in a pane here, then asleep again.
+  const engine = createWakeEngine(w.deps)
+  w.clock.at += MINUTE
+  const pane = claudePane('w1:p5', SID)
+  w.io.panes.push(pane)
+  w.io.inputBoxes['w1:p5'] = EMPTY_BOX
+  runningSession(w.claude, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+  exitsOnPrompt(w.io, pane, join(w.claude, 'sessions', '1.json'))
+  await engine.remember()
+  expect(await engine.sleep(SID)).toMatchObject({ ok: true })
+  expect((await engine.sleeping()).map(s => s.session)).toContain(SID)
+  w.io.on(is('pane', 'run', 'w1:p5'), () => {
+    Object.assign(pane, { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } })
+    runningSession(w.claude, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+  })
+  expect(await engine.wake(SID)).toMatchObject({ ok: true })
+  expect(w.io.calls.filter(c => c[1] === 'run').map(c => c[3])).toEqual([
+    expect.stringContaining(`board resume ${SID}`),
+  ])
+})
+
 test("wake's own file that cannot be saved (#1172): the old session stays written down until a later look saves it", async () => {
   const w = world(movedSleepers(Date.now() - 60 * MINUTE))
   const file = join(dirname(w.file), 'wake-forget.json')

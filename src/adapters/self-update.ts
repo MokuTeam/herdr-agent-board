@@ -16,9 +16,12 @@ import {
 } from '../core/self-update.ts'
 import { wakeConfig, wakeSwitch } from '../core/wake/config.ts'
 import type { AdoptResult, GitResult, StepResult } from '../services/self-update.ts'
+import { madeForMaster } from './codex-dedicated.ts'
+import { dedicatedCodexHome } from './codex-home.ts'
 import { configFile, readConfigFile } from './config-file.ts'
 import { ARCHIVE_COMMIT_FILE } from './git.ts'
 import { isRecord, readJson, renameWithRetry, replaceFile } from './json-store.ts'
+import { codexHasBoardHooks, harnessDirs } from './mcp-register.ts'
 import { quiet } from './node-repo.ts'
 import { stateDir } from './paths.ts'
 import { run } from './process.ts'
@@ -213,10 +216,34 @@ export async function bunInstall(root: string): Promise<StepResult> {
   return stepOf(await run(process.execPath, ['install', '--frozen-lockfile'], { cwd: root, timeout: INSTALL_MS }))
 }
 
-/** The installer of the code now in `root`, with this board's environment (its profiles). */
+/**
+ * The installer of the code now in `root`, with this board's environment (its profiles), for what is
+ * installed here already (#711): `--update` adds no agent, and Codex, which the plain install leaves
+ * alone, is refreshed in each home that has the board's hooks. A Codex home that cannot be is said
+ * in the output; the rest of the install stands.
+ */
 export async function runInstaller(root: string): Promise<StepResult> {
   const script = join(root, 'src', 'entrypoints', 'install.ts')
-  return stepOf(await run(process.execPath, [script], { cwd: root, timeout: INSTALLER_MS, env: { ...process.env } }))
+  const install = async (args: string[], env: Record<string, string> = {}): Promise<StepResult> =>
+    stepOf(
+      await run(process.execPath, [script, ...args], {
+        cwd: root,
+        timeout: INSTALLER_MS,
+        env: { ...process.env, ...env },
+      }),
+    )
+  const plain = await install(['--update'])
+  if (!plain.ok) return plain
+  const said = [plain.detail]
+  const dedicated = dedicatedCodexHome()
+  for (const dir of harnessDirs({ codexHome: dedicated }).codex.filter(codexHasBoardHooks)) {
+    const codex =
+      dir === dedicated
+        ? await install(['--codex', '--codex-home', dir, ...(madeForMaster(dir) ? ['--codex-master'] : [])])
+        : await install(['--codex'], { CODEX_HOME: dir })
+    said.push(codex.ok ? codex.detail : `Codex hooks in ${dir}: not changed: ${codex.detail.split(/\r?\n/).at(-1)}`)
+  }
+  return { ok: true, detail: said.join('\n') }
 }
 
 const stamp = (d: Date): string => {
