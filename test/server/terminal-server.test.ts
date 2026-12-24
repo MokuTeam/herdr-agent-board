@@ -276,7 +276,9 @@ test('x-term-order keeps pipelined HTTP input in order and ?timing=1 logs withou
 
 test('terminal: false in config.json turns the terminal off', async () => {
   const box = await sandbox()
-  const { url, post, payload } = await board(box, { terminal: false })
+  // `ask`: the board reads no idle pane's screen on its own, for Claude's question about a large session
+  // (services/resume-dialog.ts, terminal or not), so what herdr is asked below is the terminal's doing.
+  const { url, post, payload } = await board(box, { terminal: false, wake: { resumeLarge: 'ask' } })
   const data = await payload()
   assert.equal(data.terminal, false)
   assert.deepEqual(data.shells, [])
