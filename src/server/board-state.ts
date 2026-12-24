@@ -583,7 +583,6 @@ export function createBoardState({
       schedules: relayedEntries,
       ...fromSlices
     } = masterSlices?.() ?? {}
-    const entries = others ? [...schedules, ...others.schedules] : schedules
     // This board's own lanes (#923): its config's and its own cards', not those only another device's
     // cards bring; its row in `devices` carries them, and a node's payload for its master.
     const ownLanes =
@@ -635,8 +634,11 @@ export function createBoardState({
       ...(relayedLanes?.length && { ownLanes }),
       swatches: SWATCHES,
       columns: COLUMNS.map(({ id, title }) => ({ id, title })),
-      // On a node its master's and the other nodes' among them (#1574), the soonest first as its own are.
-      schedules: relayedEntries ? [...entries, ...relayedEntries].sort((a, b) => a.next - b.next) : entries,
+      // Everything the panel groups by day, in one order, the soonest first (#1596): the entries and the
+      // watches of this board, on a master its nodes', on a node its master's and the other nodes' (#1574).
+      schedules: [...schedules, ...(others?.schedules ?? []), ...(relayedEntries ?? [])].sort(
+        (a, b) => a.next - b.next,
+      ),
       scheduleLog: readLog(20),
       // terminal: whether the board offers one (config `terminal`); shells: sessions it opened one for.
       terminal: terminalOn(cfg),
