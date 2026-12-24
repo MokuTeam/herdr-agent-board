@@ -1455,7 +1455,8 @@ agy keeps the images its tools read or made in files of its own and only their p
 conversation. A move reads them from there: plain files in agy's `brain` folder only, PNG, JPEG, GIF or
 WebP by their own bytes, up to 3.75 MB each and 12 MB together, the newest first. An image that cannot be
 carried (its file is gone or has another size than agy recorded, say) does not stop the move: the
-outcome names it, its step and why, and a note stands in its place in the conversation.
+outcome names it, its step and why, and a note stands in its place in the conversation. When the move
+is undone, the next one reads it again.
 
 The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
 comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
