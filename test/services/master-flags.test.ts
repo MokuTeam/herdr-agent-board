@@ -62,6 +62,15 @@ describe("the master's flags", () => {
     expect(masterFlagsFor({} as Config, 'laptop', view).presence).toBeUndefined()
   })
 
+  test("the zone its config.json names (#1570), this computer's own too; none, or no zone at all: nothing", () => {
+    const zoneOf = (time: unknown) => masterFlagsFor({ time } as unknown as Config, 'laptop').zone
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone
+    expect(zoneOf({ zone: 'Asia/Tokyo' })).toBe('Asia/Tokyo')
+    expect(zoneOf({ zone: here })).toBe(here)
+    expect(zoneOf({ on: false, zone: 'Asia/Tokyo' })).toBe('Asia/Tokyo')
+    for (const time of [undefined, true, {}, { zone: 'Mars/Olympus' }]) expect(zoneOf(time)).toBeUndefined()
+  })
+
   test('a master with none of them on sends an empty list', () => {
     expect(masterFlagsFor({} as Config, 'laptop')).toEqual({ master: 'laptop', on: [] })
   })
@@ -100,6 +109,18 @@ describe("the node's copy", () => {
     holder.take({ master: 'laptop', on: ['todos'] })
     expect(cfg.watches).toBeUndefined()
     expect(cfg.todos).toEqual({ agents: false })
+  })
+
+  test("the master's zone is in the live config for the scheduler (#1570), and goes when the master sets none", () => {
+    isolatedHome()
+    const cfg = { node: NODE } as unknown as Config
+    const holder = createNodeMasterFlags({ cfg, log: () => {}, changed: () => {} })
+    holder.take({ ...FLAGS, zone: 'Asia/Tokyo' })
+    expect(cfg.time as unknown).toEqual({ on: false, zone: 'Asia/Tokyo' })
+    holder.take({ ...FLAGS, zone: 'Europe/Kyiv' })
+    expect(cfg.time as unknown).toEqual({ on: false, zone: 'Europe/Kyiv' })
+    holder.take(FLAGS)
+    expect('time' in cfg).toBe(false)
   })
 
   test('a reload of config.json: apply puts them back', () => {

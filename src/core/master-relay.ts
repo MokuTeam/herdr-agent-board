@@ -40,6 +40,7 @@
 import { MASTER_SCOPE_PREFIX } from './node-key.ts'
 import { keyedPath, nodePath, staysPath } from './node-proxy.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
+import { isOwnerServiceKey } from './owner-services.ts'
 import { hasUnprintable } from './team.ts'
 import { MAX_UPLOAD, TEAM_FILE_PATH, THREAD_FILE_PATH } from './upload-name.ts'
 
@@ -206,11 +207,13 @@ export const DECISIONS_PATH = '/api/decisions'
 
 /**
  * A key as the node's page names it, as the master names it (#781): the node's own session's bare
- * key gets the device's prefix; one with a prefix already (another machine's) stays. Null: not a key.
+ * key gets the device's prefix, the master's own (`@<selfId>:<key>` there, #904) loses its (#1569);
+ * any other machine's stays. Null: not a key.
  */
-export function relayedSessionKey(key: string, device: string): string | null {
+export function relayedSessionKey(key: string, device: string, selfId = ''): string | null {
   if (!key || key.length > 1024 || hasUnprintable(key)) return null
-  if (parseNodeKey(key)) return key
+  const at = parseNodeKey(key)
+  if (at) return at.device === selfId ? at.key : key
   try {
     return nodeKey(device, key)
   } catch {
@@ -228,19 +231,67 @@ export function relayedDecisions(
   url: URL,
   body: unknown,
   device: string,
+  selfId = '',
 ): { url: URL; body: unknown } | null {
   if (method === 'GET') {
     const session = url.searchParams.get('session')
     if (session === null) return { url, body }
-    const key = relayedSessionKey(session, device)
+    const key = relayedSessionKey(session, device, selfId)
     if (!key) return null
     const next = new URL(url)
     next.searchParams.set('session', key)
     return { url: next, body }
   }
   if (!isObject(body) || typeof body.key !== 'string') return { url, body }
-  const key = relayedSessionKey(body.key, device)
+  const key = relayedSessionKey(body.key, device, selfId)
   return key ? { url, body: { ...body, key } } : null
+}
+
+/** The threads' paths whose bodies and answers name sessions (#1569): the list and one thread, not its files or the stream. */
+export const relayThreadsPath = (rawPath: string): boolean =>
+  /^\/api\/threads(?:\/[^/]+)?$/.test(rawPath) && rawPath !== '/api/threads/events'
+
+/**
+ * A thread write from node `device`'s page as the master runs it (#1569): the session it is handed to
+ * (`to` of a new one, `assignee`) as the master names it. Every other field as it came.
+ */
+export function masterThreadBody(body: unknown, device: string, selfId: string): unknown {
+  if (!isObject(body)) return body
+  const out = { ...body }
+  for (const field of ['to', 'assignee']) {
+    const at = out[field]
+    if (!isObject(at) || typeof at.key !== 'string' || isOwnerServiceKey(at.key)) continue
+    out[field] = { ...at, key: relayedSessionKey(at.key, device, selfId) ?? at.key }
+  }
+  return out
+}
+
+/**
+ * The master's answer about threads as node `device`'s page names its sessions (#1569): the node's own
+ * by their bare keys, the master's own under its id, as its cards there have them (#904): who a thread
+ * is handed to, who wrote what, the sessions of a case.
+ */
+export function threadsAnswerForNode(raw: unknown, device: string, selfId: string): unknown {
+  const named = (key: unknown): unknown => {
+    if (typeof key !== 'string' || isOwnerServiceKey(key)) return key
+    const at = parseNodeKey(key)
+    if (at) return at.device === device ? at.key : key
+    try {
+      return nodeKey(selfId, key)
+    } catch {
+      return key // A key no machine's prefix can carry, or a master that knows no id of its own.
+    }
+  }
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk)
+    if (!isObject(v)) return v
+    const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]))
+    return v.kind === 'session' ? { ...out, key: named(v.key) } : out
+  }
+  const out = walk(raw)
+  if (!isObject(out) || !isObject(out.case) || !Array.isArray(out.case.sessions)) return out
+  const sessions = out.case.sessions.map(s => (isObject(s) ? { ...s, key: named(s.key) } : s))
+  return { ...out, case: { ...out.case, sessions } }
 }
 
 /** The relay-only paths (RelayEntry.relayOnly), as the master answers them. */

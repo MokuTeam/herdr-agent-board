@@ -6,8 +6,9 @@
 //
 // The card-level features the master has on (core/master-flags.ts NODE_GATED_KEYS) go into the live
 // config, in memory only, where the node's own config.json has them off: the scheduler, the routes
-// and the cards of this board read them as on via the master. `apply` puts them back after each
-// reload of config.json and takes out what it put there before.
+// and the cards of this board read them as on via the master. The owner's zone for the schedule goes
+// there too (#1570). `apply` puts them back after each reload of config.json and takes out what it
+// put there before.
 import { dropMasterFlags, readMasterFlags, writeMasterFlags } from '../../adapters/master-flags-store.ts'
 import { keepPresence } from '../../adapters/presence-store.ts'
 import {
@@ -55,7 +56,7 @@ export function createNodeMasterFlags(deps: NodeMasterFlagsDeps): NodeMasterFlag
     put.clear()
     if (nodeConfig(deps.cfg.node) === null) return
     const next = withMasterFlags(live, current)
-    for (const key of NODE_GATED_KEYS) {
+    for (const key of [...NODE_GATED_KEYS, 'time']) {
       if (next[key] === live[key]) continue
       live[key] = next[key]
       put.set(key, next[key])

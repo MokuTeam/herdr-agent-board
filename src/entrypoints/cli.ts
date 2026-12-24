@@ -419,8 +419,8 @@ const deps = defaultDeps(cfg)
  * sessions. Without `node` it is `cfg` itself and nothing more is read. Never written back.
  */
 const gate = withMasterFlags(cfg, nodeConfig(cfg.node) ? readMasterFlags() : null)
-/** The owner's zone for the schedule's times (#806, core/when.ts scheduleZone); undefined: this computer's. */
-const zone = scheduleZone(cfg.time)
+/** The owner's zone for the schedule's times (#806, core/when.ts scheduleZone), on a node its master's (#1570); undefined: this computer's. */
+const zone = scheduleZone(gate.time)
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

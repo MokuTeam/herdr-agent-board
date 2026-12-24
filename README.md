@@ -6078,7 +6078,7 @@ used to read every one of them as off. Now the master posts which of them are on
 fields the gates read (whether agents use threads or tasks, case files, whether a decision's default
 may answer), to each node's door when the relay's stream opens and again whenever its config.json
 changes (`POST /api/node/master-flags`). Names and switches only: no hub, key or calendar source
-leaves the master.
+leaves the master. The one value beside them is `time.zone`, when the master's config.json sets it.
 
 The node keeps them in `<state>/node/master-flags.json` with the time they came, never in
 config.json. While the master is away they stay as they last came: nothing turns off because the
@@ -6087,6 +6087,8 @@ link went.
 - Watches, tasks and decisions run on the node for its own sessions: its board (the scheduler, the
   routes, the cards) and its `board` command (`todo`, `wait --probe`, `ask --option`) read them
   as on via the master, unless the node's own config.json says otherwise.
+- Reminders and repeating entries of the node's sessions (`board remind`, `board every`) are read on
+  the master's `time.zone`, as on the master itself; without one there, on the node's own clock.
 - The master-run features are not started on the node; its sessions' briefs (Claude Code, Codex,
   Antigravity) tell of threads, the calendar, watches, decisions, tasks and presence again.
 - Settings on the node shows these features as set on the master and refuses to write them to
