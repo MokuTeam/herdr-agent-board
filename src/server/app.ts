@@ -374,6 +374,7 @@ import { revStream, threadOpenState, threadReveal, threadsRoutes } from './route
 import { keepTimeDb, timeRoutes, timeToday } from './routes/time.ts'
 import { todosRoutes } from './routes/todos.ts'
 import { wakeRoutes } from './routes/wake.ts'
+import { winterRoutes } from './routes/winter.ts'
 import { createBroadcaster } from './sse.ts'
 import { adminOpOf, decoded, remoteRefusal } from './streams.ts'
 import { createTunnelListener } from './tunnel.ts'
@@ -1880,6 +1881,7 @@ export async function startServer({
     // The calendar (#328): every source's events in a window, Sync, the board's own events; Settings → Calendar here only.
     ...calendarRoutes(cfg, calendar, { reminders, events, shown: eventsShown }),
     seasonsRoute(),
+    ...winterRoutes(),
     // Settings → Backup… (#233): the passphrase, the targets, the server's setup; this computer only.
     ...backupRoutes({
       cfg,

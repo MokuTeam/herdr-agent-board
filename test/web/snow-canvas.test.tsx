@@ -5,6 +5,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { act, useRef } from 'react'
+import { applyWinter, type Snowman, type Winter, type WinterOp } from '../../src/core/winter.ts'
 import { coldLevel, ICICLES_KEY, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
 import {
   FLAKE_VARIANTS,
@@ -15,6 +16,7 @@ import {
   SNOW_KEY,
 } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
+import { resetWinter } from '../../web/src/state/winter.ts'
 import { board, item, payload } from './support/board.tsx'
 
 describe('SnowCanvas and scrolling (#1058)', () => {
@@ -258,6 +260,195 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       },
     }
   }
+
+  /** The board's side of the winter (#1414): one state, and what was asked of it. */
+  function winterBoard(snowmen: Snowman[] = []) {
+    const was = g.fetch
+    const kept = { winter: { built: snowmen.length, snowmen } as Winter, ops: [] as WinterOp[] }
+    g.fetch = async (_path: string, init?: RequestInit) => {
+      if (init?.body) {
+        const op = JSON.parse(String(init.body)) as WinterOp
+        kept.ops.push(op)
+        kept.winter = applyWinter(kept.winter, op, Date.now())
+      }
+      return Response.json({ ok: true, winter: kept.winter })
+    }
+    resetWinter()
+    return Object.assign(kept, {
+      done() {
+        g.fetch = was
+        resetWinter()
+      },
+    })
+  }
+
+  /** A pointer event as the page gets it, and whether anything took it for its own. */
+  function point(type: string, target: Element, x: number, y: number, more: Record<string, unknown> = {}): boolean {
+    const e = new win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })
+    for (const [k, v] of Object.entries({ pointerId: 1, pointerType: 'mouse', isPrimary: true, ...more }))
+      Object.defineProperty(e, k, { value: v })
+    target.dispatchEvent(e)
+    return e.defaultPrevented
+  }
+
+  const FLOOR = 898
+  const ballsNow = () => win.document.querySelectorAll('.snow-balls .snow-ball').length
+  /** Presses and pulls sideways along the floor until some snow is under the press; where, or null. */
+  function pull(target: Element, more: Record<string, unknown> = {}): number | null {
+    for (let x = 60; x < 860; x += 24) {
+      point('pointerdown', target, x, FLOOR - 4, more)
+      for (const dx of [6, 12, 24, 40]) point('pointermove', target, x + dx, FLOOR - 4, more)
+      if (ballsNow()) return x
+      point('pointerup', target, x + 40, FLOOR - 4, more)
+    }
+    return null
+  }
+
+  test('a ball is rolled only from the free floor: cards, buttons, other keys and the page keep every press (#1414)', async () => {
+    const kept = winterBoard()
+    const { unmount } = await mount(0)
+    const boardEl = win.document.getElementById('board') as HTMLElement
+    const card = win.document.querySelector('.card') as HTMLElement
+    const frog = win.document.querySelector('.snow-frog') as HTMLElement
+    const clicks: string[] = []
+    const onClick = (e: Event) => clicks.push((e.target as Element).id || (e.target as Element).className)
+    win.document.addEventListener('click', onClick)
+    try {
+      await frames(5)
+      // Over the same snow, on something that is somebody else's, or not a plain press. A mouse over
+      // the floor ploughs it as ever: it settles between them, and the last pull shows it is all there.
+      for (const [target, more] of [
+        [card, {}],
+        [frog, {}],
+        [boardEl, { button: 2 }],
+        [boardEl, { ctrlKey: true }],
+        [boardEl, { isPrimary: false }],
+        // A finger scrolls the board: the ground itself never answers it.
+        [boardEl, { pointerType: 'touch' }],
+      ] as const) {
+        expect(pull(target, more)).toBeNull()
+        await frames(240)
+      }
+      // A click on the snow stays a click, and text is selected as before.
+      for (let x = 60; x < 860; x += 24) {
+        expect(point('pointerdown', boardEl, x, FLOOR - 4)).toBe(false)
+        point('pointerup', boardEl, x + 1, FLOOR - 4)
+      }
+      expect(ballsNow()).toBe(0)
+      expect(point('selectstart', boardEl, 0, 0)).toBe(false)
+      point('click', boardEl, 100, FLOOR - 4)
+      expect(clicks).toEqual(['board'])
+      await frames(240)
+
+      // The free floor gives a ball, and while it is in the hand no text is selected under it.
+      const x = pull(boardEl)
+      expect(x).not.toBeNull()
+      await frames(4)
+      expect(ballsNow()).toBe(1)
+      expect(point('selectstart', boardEl, 0, 0)).toBe(true)
+      point('pointerup', boardEl, (x ?? 0) + 40, FLOOR - 4)
+      // What the browser makes of the drag is no click on the board; the next one is.
+      point('click', boardEl, 140, FLOOR - 4)
+      expect(clicks).toEqual(['board'])
+      expect(point('selectstart', boardEl, 0, 0)).toBe(false)
+      point('click', card, 60, 200)
+      expect(clicks).toEqual(['board', 'card'])
+      expect(kept.ops).toEqual([])
+    } finally {
+      win.document.removeEventListener('click', onClick)
+      await unmount()
+      kept.done()
+    }
+  })
+
+  test('a finger rolls sideways from the strip over the free floor and scrolls up and down from it (#1414)', async () => {
+    const kept = winterBoard()
+    const { unmount } = await mount(0)
+    try {
+      await frames(5)
+      const strip = win.document.querySelector('.snow-hand') as HTMLElement
+      const css = readFileSync(join(import.meta.dir, '../../web/styles/snow.css'), 'utf8')
+      expect(css).toMatch(/\.snow-hand \{ pointer-events: auto; touch-action: pan-y pinch-zoom;/)
+      // Not over a card: the last one ends at 440.
+      expect(Number.parseInt(strip.style.height, 10)).toBeGreaterThan(0)
+      expect(Number.parseInt(strip.style.height, 10)).toBeLessThanOrEqual(96)
+      const touch = { pointerType: 'touch' }
+      for (let x = 60; x < 860; x += 24) {
+        point('pointerdown', strip, x, FLOOR - 4, touch)
+        for (const dy of [6, 14, 30, 60]) point('pointermove', strip, x + 3, FLOOR - 4 - dy, touch)
+        expect(point('touchmove', strip, x, FLOOR - 64)).toBe(false)
+        point('pointercancel', strip, x + 3, FLOOR - 64, touch)
+      }
+      expect(ballsNow()).toBe(0)
+      expect(pull(strip, touch)).not.toBeNull()
+      // Now the swipe is the hand's.
+      expect(point('touchmove', strip, 0, 0)).toBe(true)
+    } finally {
+      await unmount()
+      kept.done()
+    }
+  })
+
+  test('a snowman the board keeps stands there and asks for no frame; a ball that came to rest asks for none either (#1414)', async () => {
+    const man: Snowman = { id: 'man-one', x: 0.5, r: [26, 20, 15], look: 'senior', n: 1, at: 1, melt: 0 }
+    const kept = winterBoard([man])
+    const { settle, unmount } = await mount(0)
+    try {
+      await settle()
+      await frames(400)
+      const el = win.document.querySelector<HTMLElement>('.snowman')
+      expect(el?.dataset.man).toBe('man-one')
+      expect(el?.dataset.look).toBe('senior')
+      expect(el?.closest('[aria-hidden="true"]')).not.toBeNull()
+      expect(el?.dataset.fresh).toBeUndefined()
+      expect(pending.size).toBe(0)
+      const paints = seen.paints
+      const puts = seen.puts
+      await frames(120)
+      expect([pending.size, seen.paints, seen.puts]).toEqual([0, paints, puts])
+
+      const boardEl = win.document.getElementById('board') as HTMLElement
+      const x = pull(boardEl) ?? 0
+      expect(pending.size).toBe(1)
+      await frames(3)
+      point('pointerup', boardEl, x + 40, FLOOR - 4)
+      await frames(900)
+      expect(ballsNow()).toBe(1)
+      expect(pending.size).toBe(0)
+
+      // Somebody took him down on another device: he is gone here once the page is looked at again.
+      kept.winter = { built: 1, snowmen: [] }
+      const realNow = performance.now.bind(performance)
+      performance.now = () => realNow() + 11_000
+      try {
+        win.dispatchEvent(new win.Event('focus'))
+        await settle()
+      } finally {
+        performance.now = realNow
+      }
+      expect(win.document.querySelectorAll('.snowman').length).toBe(0)
+    } finally {
+      await unmount()
+      kept.done()
+    }
+  })
+
+  test('with reduced motion the snowmen stand and nothing can be rolled (#1414)', async () => {
+    page.reducedMotion = true
+    const kept = winterBoard([{ id: 'man-one', x: 0.5, r: [26, 20, 15], look: 'duck', n: 1, at: 1, melt: 0 }])
+    const { settle, unmount } = await mount()
+    try {
+      await settle()
+      await frames(60)
+      expect(win.document.querySelectorAll('.snowman').length).toBe(1)
+      expect(pull(win.document.getElementById('board') as HTMLElement)).toBeNull()
+      expect(pending.size).toBe(0)
+    } finally {
+      page.reducedMotion = false
+      await unmount()
+      kept.done()
+    }
+  })
 
   test('a column shift reads all card destinations before writing the transforms the snow follows (#1072)', async () => {
     const { useFlip } = await import('../../web/src/hooks/useFlip.ts')

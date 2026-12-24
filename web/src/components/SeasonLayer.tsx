@@ -9,6 +9,7 @@ import { crosswind, forecastKey, previewMoon, previewWeather, sceneAt, skyScene 
 import { stepFade } from '../models/snow.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useSeasons } from '../state/SeasonProvider.tsx'
+import { useThaw } from '../state/winter.ts'
 import { besideApp } from './files/viewers.ts'
 import type { RainLayout, RainMessage, RainView } from './rain-worker.ts'
 import { seasonPainter } from './SeasonPainter.ts'
@@ -33,6 +34,8 @@ export function SeasonLayer() {
   const [preview] = useState(() => (typeof window === 'undefined' ? undefined : previewWeather(window.location)))
   const [moonTime] = useState(() => (typeof window === 'undefined' ? undefined : previewMoon(window.location)))
   const key = settings.weather ? forecastKey(settings.home) : ''
+  // Only the real weather melts a snowman, never one looked at through ?weather=.
+  useThaw((!preview && key && forecasts.get(key)) || undefined)
   // Wait for the forecast before allocating the page-size winter buffers.
   // A failed lookup has a null result and falls through to the seasonal fallback.
   if (!preview && key && !forecasts.has(key)) return null

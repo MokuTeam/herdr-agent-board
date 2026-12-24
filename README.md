@@ -660,6 +660,8 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
 
 - Spring rain splashes on cards, summer brings fireflies, autumn leaves gather at the bottom
   and winter snow piles up on cards. Click the frog to clear leaves or snow from the floor.
+  Drag the snow on the floor to roll a ball. A small one can be thrown, three on one another make
+  a snowman, who stands on all your devices until a thaw.
   Phones start with lighter effects. A slow computer can switch to light effects and will try
   again after five minutes. A manual quality choice applies to all seasons until you select
   **Use automatic quality**. The system setting for reduced motion stops the animation.
