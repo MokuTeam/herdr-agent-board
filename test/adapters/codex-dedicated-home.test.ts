@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -187,6 +188,30 @@ test('a rules or skills folder linked whole becomes a real one with a link per e
   expect(filesOf(b.global)).toEqual(before)
   expect(out.unlinked.sort()).toEqual(['rules', 'skills'])
   expect(out.linked.sort()).toEqual([join('rules', 'default.rules'), join('skills', 'mine')])
+})
+
+test('a rules or skills folder linked whole to one that is gone becomes a real one, and the other keeps working (#1538)', () => {
+  for (const [gone, there] of [
+    ['rules', 'skills'],
+    ['skills', 'rules'],
+  ] as const) {
+    const b = boxWith(undefined)
+    put(join(b.global, 'rules/default.rules'), 'D')
+    put(join(b.global, 'skills/mine/SKILL.md'), 'M')
+    mkdirSync(b.own)
+    for (const folder of ['rules', 'skills']) symlinkSync(join(b.global, folder), join(b.own, folder))
+    rmSync(join(b.global, gone), { recursive: true })
+    const before = filesOf(b.global)
+    expect(install(b.own, b.global).unlinked.sort()).toEqual(['rules', 'skills'])
+    expect(filesOf(b.global)).toEqual(before)
+    expect(existsSync(join(b.global, gone))).toBe(false)
+    for (const folder of [gone, there]) expect(isLink(b.own, folder)).toBe(false)
+    expect(isLink(b.own, there, there === 'skills' ? 'mine' : 'default.rules')).toBe(true)
+    expect(readFileSync(join(b.own, RULES), 'utf8')).toContain('"board"')
+    for (const name of SKILLS)
+      expect(readFileSync(join(b.own, 'skills', name, 'SKILL.md'), 'utf8')).toBe(`${MARK}new ${name}\n`)
+    expect(install(b.own, b.global).unlinked).toEqual([])
+  }
 })
 
 test("someone else's skill of a board name stays linked and is left alone", () => {

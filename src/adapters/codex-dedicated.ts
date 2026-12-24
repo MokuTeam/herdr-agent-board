@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -70,6 +71,9 @@ const real = (path: string): string => {
   }
 }
 
+/** Whether two paths are one folder, however each is written: a slash at the end, a link. */
+export const sameFolder = (a: string, b: string): boolean => real(a) === real(b)
+
 /**
  * `dir` made ready: the shared files and folders of `source` linked in where `dir` has none, and
  * `skills/` and `rules/` real folders with a link per entry of `source`'s. The board's rules (`master`:
@@ -83,15 +87,23 @@ export function prepareCodexHome(
   source: string,
   { master = false }: { master?: boolean } = {},
 ): { linked: string[]; failed: string[]; unlinked: string[] } {
-  if (real(dir) === real(source)) throw new Error('the dedicated Codex home is the global one')
+  if (sameFolder(dir, source)) throw new Error('the dedicated Codex home is the global one')
   const unlinked: string[] = []
   const unlink = (name: string): void => {
-    if (!isLink(join(dir, name))) return
-    unlinkSync(join(dir, name))
+    const path = join(dir, name)
+    if (!isLink(path)) return
+    try {
+      unlinkSync(path)
+    } catch (err) {
+      // Windows may take a link to a folder (a junction) for the folder; this takes the link alone.
+      if (process.platform !== 'win32') throw err
+      rmdirSync(path)
+    }
     unlinked.push(name)
   }
   for (const folder of FOLDERS) {
-    if (real(join(dir, folder)) === real(join(source, folder))) unlink(folder)
+    // A link that leads nowhere too: no folder can be made in its place.
+    if (!existsSync(join(dir, folder)) || sameFolder(join(dir, folder), join(source, folder))) unlink(folder)
     mkdirSync(join(dir, folder), { recursive: true })
   }
   // The board's own come first: the links below go only where there is nothing.
