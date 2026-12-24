@@ -22,8 +22,12 @@ const card = (box: Sandbox, name = `${SESSION}.json`) => readJson(join(box.cards
 const paneCards = (box: Sandbox): string[] =>
   existsSync(box.cards) ? readdirSync(box.cards).filter(n => n.startsWith('pane-')) : []
 
-/** What herdr shows: the parent's pane, and the started one once it is there (agent null: its shell alone). */
-function show(box: Sandbox, started?: { agent: string | null; session?: string; terminal?: string }): void {
+/** What herdr shows: the parent's pane, and the started one once it is there (agent null: its shell alone); `more` beside them. */
+function show(
+  box: Sandbox,
+  started?: { agent: string | null; session?: string; terminal?: string } | null,
+  more: Record<string, unknown>[] = [],
+): void {
   const pane = started && {
     pane_id: 'wA:p9',
     tab_id: 'wA:t9',
@@ -46,7 +50,9 @@ function show(box: Sandbox, started?: { agent: string | null; session?: string; 
   }
   const workspaces = [{ workspace_id: 'wA', label: 'Alpha' }]
   box.state({
-    'api snapshot': { result: { snapshot: { panes: [parent, ...(pane ? [pane] : [])], tabs: [], workspaces } } },
+    'api snapshot': {
+      result: { snapshot: { panes: [parent, ...more, ...(pane ? [pane] : [])], tabs: [], workspaces } },
+    },
     'workspace list': { result: { workspaces } },
     'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
     'agent list': { result: { agents: [] } },
@@ -78,6 +84,7 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
   return {
     refresh,
     step: async () => (await payload()).launches[0]?.step,
+    pane: async () => (await payload()).launches[0]?.pane,
     /** Refreshes once the start under way has its pane. */
     async refreshOnPane() {
       await until(async () => !!(await payload()).launches[0]?.pane)
@@ -370,14 +377,55 @@ describe('a start whose session has no id yet (#1506)', () => {
   }, 40_000)
 })
 
+/** The limits' ledger of agent starts: the session each one became, and how deep it is. */
+const childrenIn = (box: Sandbox) =>
+  ((readJson(join(stateFolder(box), 'spawns.json'))?.entries ?? []) as { child: unknown; depth: number }[]).map(e => [
+    e.child,
+    e.depth,
+  ])
+const trail = { id: 'e1', depth: 2, root: `@laptop:${PARENT}` }
+
+test("the limits' ledger never gets a session the owner starts by hand while a launcher that says its pane at the end runs (#1561)", async () => {
+  const box = await sandbox()
+  const go = join(box.dir, 'go')
+  const script = join(box.dir, 'launcher.ts')
+  writeFileSync(
+    script,
+    `while (!(await Bun.file(${JSON.stringify(go)}).exists())) await Bun.sleep(20)\nconsole.log('pane=wA:p9')\n`,
+  )
+  show(box)
+  const only = await board(box, { command: [process.execPath, script, '{name}'] })
+  const byHand = {
+    pane_id: 'wA:p7',
+    tab_id: 'wA:t7',
+    workspace_id: 'wA',
+    terminal_id: 'term-7',
+    agent: 'claude',
+    agent_session: { value: OTHER },
+    agent_status: 'idle',
+    cwd: box.dir,
+  }
+  const workspace = { id: 'wA', label: 'Alpha' }
+  await only.start({ message: '', byHand: false, spawned: trail, workspace }, async () => {
+    await until(async () => (await only.step()) === 'command')
+    show(box, null, [byHand])
+    // The first look takes its pane for the start's, the second finds it by that pane.
+    await only.refresh()
+    expect(await only.pane()).toBe('wA:p7')
+    await only.refresh()
+    expect(childrenIn(box)).toEqual([])
+    show(box, { agent: 'claude', session: SESSION }, [byHand])
+    writeFileSync(go, '')
+  })
+  await only.refresh()
+  expect(childrenIn(box)).toEqual([[{ pane: 'wA:p9', session: SESSION }, 2]])
+  await only.stop()
+}, 40_000)
+
 test("the limits' ledger gets the id herdr shows for a Codex of another machine's session, and keeps it (#829)", async () => {
-  const trail = { id: 'e1', depth: 2, root: `@laptop:${PARENT}` }
   for (const prompted of ['with the start', 'once the start is off the board']) {
     const box = await withCodex()
-    const children = () =>
-      ((readJson(join(stateFolder(box), 'spawns.json'))?.entries ?? []) as { child: unknown; depth: number }[]).map(
-        e => [e.child, e.depth],
-      )
+    const children = () => childrenIn(box)
     show(box, { agent: 'codex' })
     const only = await board(box)
     await only.start({ agent: 'codex', message: '', byHand: false, spawned: trail })

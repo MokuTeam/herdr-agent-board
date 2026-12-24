@@ -745,8 +745,8 @@ export function createLaunches({
       // A launcher that says its pane only at the end: while it runs, a new agent pane in that
       // folder and workspace is taken for it, and the pane it prints settles it. herdr's own path
       // and launchers given {sessionId} need no guess: they are matched by the session id.
-      const guess = !it && !l.pane && !l.sessionId && l.step === 'command' && l.state === 'starting' && l.workspaceLabel
-      if (guess) {
+      const silent = !l.sessionId && l.step === 'command' && l.state === 'starting'
+      if (silent && !it && !l.pane && l.workspaceLabel) {
         it = items.find(
           i =>
             !l.knownPanes.has(i.pane) &&
@@ -774,7 +774,8 @@ export function createLaunches({
       // sleeper that this start resumes (#1520).
       const sleepers = !!it.unnamed && it.session?.toLowerCase() !== id?.toLowerCase()
       const its = !sleepers && l.state !== 'failed' && (l.agent === CLAUDE_AGENT || it.agent === l.agent)
-      if (its && it.session && !named.has(l)) linkCaller(l, it.session)
+      // Not while its pane is a guess: the session there may be the owner's, and the first one stays (#1561).
+      if (its && it.session && !silent && !named.has(l)) linkCaller(l, it.session)
       if (l.carded !== it.key && (it.session || it.agent !== 'claude') && !sleepers) {
         try {
           const before = l.carded
