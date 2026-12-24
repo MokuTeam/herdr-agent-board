@@ -50,6 +50,13 @@ export const TERMINAL_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'term.err.gone': 'The pane is gone',
     'term.err.herdr': 'herdr: {why}',
     'term.err.late': 'herdr took too long: these keys were not typed',
+    // Another computer's terminal (#830)
+    'term.err.noAnswer': 'No answer in time from the computer the session runs on: the link to it is slow or down',
+    'term.err.masterOld':
+      'The shared board is too old to open this terminal from this computer: update it, or open the terminal there',
+    'term.err.masterOff': 'The shared board takes no requests from this computer: its owner turned them off',
+    'term.err.hereOnly': "A terminal on another computer does not open from here: open it on the shared board's page",
+    'term.err.nodeApi': 'The computer the session runs on has another version of the board: update it',
     'term.waiting': 'Waiting for herdr…',
     'term.slow': 'herdr is slow: keys typed meanwhile were dropped',
   },
@@ -103,6 +110,13 @@ export const TERMINAL_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'term.err.gone': 'Панели больше нет',
     'term.err.herdr': 'herdr: {why}',
     'term.err.late': 'herdr ответил слишком поздно: эти клавиши не напечатаны',
+    // Another computer's terminal (#830)
+    'term.err.noAnswer': 'Компьютер, где идёт сессия, не ответил вовремя: связь с ним медленная или пропала',
+    'term.err.masterOld':
+      'Общая доска слишком старая, чтобы открыть этот терминал с этого компьютера: обновите её или откройте терминал там',
+    'term.err.masterOff': 'Общая доска не принимает запросы с этого компьютера: её владелец их отключил',
+    'term.err.hereOnly': 'Терминал другого компьютера отсюда не открывается: откройте его на странице общей доски',
+    'term.err.nodeApi': 'На компьютере, где идёт сессия, другая версия доски: обновите её',
     'term.waiting': 'Жду herdr…',
     'term.slow': 'herdr тормозит: набранное за это время отброшено',
   },

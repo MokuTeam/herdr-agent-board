@@ -13,6 +13,7 @@
 // The screen's rows are drawn here, by hand, as the diffs come (a row per line, kept while it
 // stays the same); components/terminal/Terminal.tsx draws the rest of the window from `view`.
 import { createRef, type RefObject, useEffect, useState } from 'react'
+import { parseNodeKey } from '../../../src/core/node-key.ts'
 import { keyStep, mergeSteps, type TermStep, textSteps } from '../../../src/core/terminal/term-keys.ts'
 import { applyDiff, caretSpot, fitFont, type LineDiff } from '../../../src/core/terminal/term-model.ts'
 import type { Item, Translator, Vars } from '../../../src/core/types.ts'
@@ -392,13 +393,16 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     }
     es.onerror = () => {
       if (seq !== s.seq) return es.close()
+      if (es.readyState !== STREAM_CLOSED) return setStatus('connecting')
       // Closed for good: the server said no (no shell any more, the session left, the token).
-      if (es.readyState === STREAM_CLOSED)
-        setStatus(
-          s.target === 'shell' && !hasShell(s.key) ? 'gone' : 'error',
-          tr('term.error', { why: '' }).replace(/:\s*$/, ''),
-        )
-      else setStatus('connecting')
+      const closed = tr('term.error', { why: '' }).replace(/:\s*$/, '')
+      // Another computer's session (#830): the way there may be down, so the server is asked why.
+      if (parseNodeKey(x.key)) {
+        setStatus('connecting')
+        void api.why(x.key, s.target, deps.token() ?? '').then(why => {
+          if (seq === s.seq) setStatus('error', why || closed)
+        })
+      } else setStatus(s.target === 'shell' && !hasShell(s.key) ? 'gone' : 'error', closed)
     }
   }
 

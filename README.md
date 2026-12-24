@@ -1928,6 +1928,16 @@ It runs commands on this computer, so:
 - `"terminal": false` in config.json turns it off: no button, and every terminal route answers
   404 (for a board opened from a phone through a tunnel, say).
 
+A session on another computer has the same two terminals: on the master's page for its nodes'
+sessions, and on a node's own page for the other nodes' and the master's (through the master, see
+"A node's board asks its master"). `"terminal": false` on any computer on the way turns them off.
+When the way there is down, slow or runs through an older master, the window says so and offers
+"Connect again"; a screen that got nothing for 45 seconds, not even the stream's ping, connects
+again by itself. A closed window stops the reading on the far computer. "Open in herdr" stays with
+the computer the shell is on. A program on a node that names no session counts as that node's page,
+as for everything the relay takes, so it can open a shell on the master and the other nodes too:
+`nodes.devices.<id>.owner: false` on the master turns it off for that node.
+
 `GET /api/term/<key>/<agent|shell>/stream?t=<fsToken>` (the screen, then line diffs),
 `POST /api/term/<key>/shell/open`, `/shell/close`, `/shell/focus`, and
 `POST /api/term/<key>/<agent|shell>/input` with `{ session, steps: [{ text } | { key }] }`.
@@ -5880,7 +5890,9 @@ What goes up is a declared list, one feature group at a time:
 - Moves, bulk requests and schedule cancellations (#786, #997): `POST /api/move` with a device other than `local` (or a profile move naming another machine's session), `POST /api/sleep` or `POST /api/archive` that name another machine's session, and `POST /api/schedule` (`cancel` or `cancel-all`) naming another machine's entry id or session. The node names its own sessions in bulk requests by `@<its id>:<key>` (and `local` by its id), so the master's node proxy hands them back; anything else stays with the node's own route.
 
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
-and the master hands it to its own node proxy. Everything else stays on the node as before. The
+and the master hands it to its own node proxy. So does one for its terminal
+(`/api/term/@<device>:<key>/...`, #830): the screen's stream, and opening, closing and typing, for a
+session of another node or of the master's own. Everything else stays on the node as before. The
 master checks the list again itself and never takes another path from a node.
 
 Three more paths are the master's answers for a node only, never routes of its own:
@@ -5931,7 +5943,8 @@ everything talks to everything. Who the request is only narrows that:
   reads (threads, and any machine's session) but does not write through the relay
   (`master-relay-session-write`): an HTTP write is recorded as the owner's, and a session writes
   with `board thread` and `board send`, which already go to the master as that session. A name
-  that is no session of the node is refused there (`master-relay-session`).
+  that is no session of the node is refused there (`master-relay-session`). Another machine's
+  terminal is not for a session at all, its screen included (`master-relay-session-terminal`).
 - **Never a Team peer**, and never a caller through the node's own remote listeners (its Tailscale
   or tunnel): 403 `master-relay-remote`.
 
@@ -5958,8 +5971,8 @@ session is and says whether it moved.
 A write carries an idempotency key: the caller's `Idempotency-Key` header, or one the node makes.
 The master remembers the answers per device by key (the last 500, small ones only), so a write
 retried with the same key runs once and gets the first answer again. Send your own key to retry
-safely after `master-relay-unknown`. A failure that may pass (5xx, 429) is not remembered, and the
-same key on another request is 422 `master-relay-idempotency-mismatch`.
+safely after `master-relay-unknown`. A failure that may pass (5xx, 429) is not remembered, nor are a
+terminal's requests, and the same key on another request is 422 `master-relay-idempotency-mismatch`.
 
 The master relay assumes one master per node: a node paired with two online masters serves the
 one whose stream came last.
