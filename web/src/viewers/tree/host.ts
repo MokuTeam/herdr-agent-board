@@ -1,12 +1,21 @@
 // What the tree's window gets from the page (components/TreeWindow.tsx), and what a task gets from
 // the window (viewers/tree.ts).
+import { fill } from '../../../../src/core/i18n/fill.ts'
+import { TREE_STRINGS } from '../../../../src/core/i18n/tree-strings.ts'
+import type { Lang, Vars } from '../../../../src/core/types.ts'
 import type { Tree, TreeOp } from '../../../../src/core/winter-tree.ts'
 
-export type Say = (key: string, vars?: Record<string, string | number>) => string
+export type Say = (key: string, vars?: Vars) => string
 
-export interface TreeHost {
-  t: Say
-  lang: string
+/** What the window says, from the words it brings along. */
+export const say =
+  (lang: Lang): Say =>
+  (key, vars) =>
+    fill(TREE_STRINGS[lang][key] ?? key, lang, vars)
+
+/** What the page gives. */
+export interface PageHost {
+  lang: Lang
   /** A picture the board serves beside app.js, and its address. */
   picture(name: string): Promise<HTMLImageElement>
   asset(name: string): string
@@ -19,6 +28,10 @@ export interface TreeHost {
   task(now: { title: string; back: () => void } | null): void
   /** Reduced motion. */
   still(): boolean
+}
+
+export interface TreeHost extends PageHost {
+  t: Say
 }
 
 export interface TaskHost extends TreeHost {

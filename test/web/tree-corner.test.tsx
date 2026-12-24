@@ -49,6 +49,8 @@ const DEC = new Date(2026, 11, 20, 12)
 
 let winter: Winter
 let status: number
+/** Whether the board says that it keeps a tree; one of the version before says nothing. */
+let knows: true | undefined = true
 let sent: WinterOp[]
 let frames: number
 let root: Root | undefined
@@ -71,7 +73,7 @@ beforeAll(() => {
       sent.push(op)
       winter = applyWinter(winter, op, Date.now())
     }
-    return Response.json({ ok: status === 200, winter }, { status })
+    return Response.json({ ok: status === 200, tree: knows, winter }, { status })
   })
 })
 afterEach(async () => {
@@ -136,6 +138,13 @@ test("the owner's page has the tree in its days, a guest's page and an older boa
     root = undefined
   }
   status = 200
+  // It keeps the snowmen, and would refuse what is hung on a tree.
+  knows = undefined
+  await show()
+  expect(small()).toBeNull()
+  knows = true
+  await act(async () => root?.unmount())
+  root = undefined
   await show(new Date(2026, 9, 5))
   expect(small()).toBeNull()
   expect(toggle().getAttribute('aria-checked')).toBe('false')

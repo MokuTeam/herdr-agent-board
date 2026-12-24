@@ -3,7 +3,7 @@
 // when the window is opened for the first time, so the board pays nothing for it until then.
 import { isDone, QUESTS, RIDDLE_TOYS, riddleId, riddlesOpen, tasksOpen } from '../models/tree.ts'
 import { button, make } from './tree/dom.ts'
-import type { Task, TaskHost, TreeHost } from './tree/host.ts'
+import { type PageHost, say, type Task, type TaskHost, type TreeHost } from './tree/host.ts'
 import { merge } from './tree/merge.ts'
 import { permits } from './tree/permits.ts'
 import { riddle } from './tree/riddle.ts'
@@ -28,8 +28,9 @@ function style(host: TreeHost): Promise<void> {
   })
 }
 
-export function mount(root: HTMLElement, host: TreeHost): TreeView {
-  const { t } = host
+export function mount(root: HTMLElement, page: PageHost): TreeView {
+  const t = say(page.lang)
+  const host: TreeHost = { ...page, t }
   const box = make('div', 'tree-box')
   const list = make('div', 'tree-list')
   const side = make(

@@ -24,6 +24,8 @@ export function permits(host: TaskHost): Task {
   const wait = timers()
   const pause = (ms: number) => new Promise<void>(done => wait.after(host.still() ? Math.min(ms, 500) : ms, done))
   let onKey: ((e: KeyboardEvent) => boolean) | null = null
+  /** The last key was an Esc. */
+  let escaped = false
   let mode = 0
   let asked = 0
   let wishes = 0
@@ -44,7 +46,16 @@ export function permits(host: TaskHost): Task {
   scene.append(frog, sprite(TOYS.carrot?.cell ?? 0, 'climb-hung'))
 
   const log = make('div', 'climb-log', { role: 'log' })
-  const talk = make('div', 'climb-talk')
+  const talk = make(
+    'div',
+    'climb-talk',
+    {},
+    {
+      pointerdown() {
+        escaped = false
+      },
+    },
+  )
   room.append(make('div', 'tree-permits', {}, {}, scene, make('div', 'climb-term', {}, {}, log, talk)))
 
   /** A step that is over, as a line of what was called and what came of it. */
@@ -86,20 +97,30 @@ export function permits(host: TaskHost): Task {
         // Long enough to see what was chosen.
         wait.after(host.still() ? 0 : 130, () => done((n + 1) as Choice))
       }
+      let options: HTMLButtonElement[] = []
+      const mark = (n: number) => {
+        if (answered) return
+        at = n
+        for (const [i, o] of options.entries()) {
+          if (i === n) o.dataset.at = '1'
+          else delete o.dataset.at
+          if (o.firstElementChild) o.firstElementChild.textContent = i === n ? '❯' : ''
+        }
+      }
       const draw = () => {
-        const options = q.options.map((label, n) => {
+        // Whoever is on another button, the mode's or one of the window's, stays there.
+        const held = document.activeElement
+        const onMode = !!held?.matches('.climb-mode')
+        const elsewhere = !!held?.matches('button') && !talk.contains(held) && !held.closest('[hidden]')
+        options = q.options.map((label, n) => {
           const el = button('', 'climb-option', () => pick(n))
           el.append(make('span', '', { 'aria-hidden': 'true' }, {}, n === at ? '❯' : ''), `${n + 1}. ${label}`)
           if (n === at) el.dataset.at = '1'
-          el.addEventListener('pointerenter', () => {
-            if (at === n || answered) return
-            at = n
-            for (const [i, o] of options.entries()) {
-              if (i === n) o.dataset.at = '1'
-              else delete o.dataset.at
-              if (o.firstChild) o.firstChild.textContent = i === n ? '❯' : ''
-            }
-          })
+          el.addEventListener('focus', () => mark(n))
+          // The mark and the focus are one thing, or Enter would take another one than is marked.
+          el.addEventListener('pointerenter', () =>
+            talk.contains(document.activeElement) ? el.focus({ preventScroll: true }) : mark(n),
+          )
           return el
         })
         talk.replaceChildren(
@@ -117,20 +138,20 @@ export function permits(host: TaskHost): Task {
           ),
           make('div', 'climb-foot', {}, {}, make('span', '', {}, {}, t('tree.p.keys')), footer(draw)),
         )
-        options[at]?.focus({ preventScroll: true })
+        if (elsewhere) return
+        const mine = onMode ? talk.querySelector<HTMLElement>('.climb-mode') : options[at]
+        mine?.focus({ preventScroll: true })
       }
+      // Enter is the browser's: it presses what has the focus, here and on the window's own buttons.
       onKey = e => {
-        if (e.key === 'Tab' && e.shiftKey) {
+        if (e.key === 'Tab' && e.shiftKey && document.activeElement?.matches('.climb-option, .climb-mode')) {
           mode = (mode + 1) % MODES
           draw()
         } else if (e.key === '1' || e.key === '2' || e.key === '3') pick(Number(e.key) - 1)
         else if (e.key === 'Escape') pick(2)
         else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          at = (at + (e.key === 'ArrowDown' ? 1 : 2)) % 3
-          draw()
-        } else if (e.key === 'Enter' && !(document.activeElement as HTMLElement | null)?.matches('.climb-mode'))
-          pick(at)
-        else return false
+          options[(at + (e.key === 'ArrowDown' ? 1 : 2)) % 3]?.focus({ preventScroll: true })
+        } else return false
         return true
       }
       draw()
@@ -294,7 +315,12 @@ export function permits(host: TaskHost): Task {
 
   void play()
   return {
-    key: e => onKey?.(e) ?? false,
+    key(e) {
+      // Esc says no, as one is used to. Twice in a row it means it: the window takes that one, and leaves.
+      const again = escaped && e.key === 'Escape'
+      escaped = e.key === 'Escape'
+      return again ? false : (onKey?.(e) ?? false)
+    },
     destroy() {
       onKey = null
       wait.clear()

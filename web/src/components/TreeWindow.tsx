@@ -44,7 +44,7 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
   const [tries, setTries] = useState(0)
   const task = useStore(treeTask)
   const focus = useModalFocus(refs.layer, refs.win)
-  const latest = useLatest({ focus, state, t, lang })
+  const latest = useLatest({ focus, state })
 
   const [motion] = useState(
     () =>
@@ -94,7 +94,6 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
         if (over || !body.current) return
         setAt('shown')
         view.current = mount(body.current, {
-          t: (key, vars) => latest.current.t(key, vars),
           lang,
           picture,
           asset: besideApp,

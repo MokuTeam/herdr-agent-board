@@ -12,10 +12,12 @@ import { Store, useStore } from './store.ts'
 const PATH = '/api/winter'
 /** Coming back to the page asks again, but not each time it is clicked. */
 const AGAIN_MS = 2_000
+/** One that hangs must not keep the ones behind it waiting. */
+const ANSWER_MS = 15_000
 
 const winter = new Store<Winter>(emptyWinter())
-/** The board has told this page its winter: an owner's page, and a board that knows the path. */
-const known = new Store(false)
+/** The board has told this page its winter and that it knows the tree in it; one of the version before does not. */
+const tree = new Store(false)
 let unsent: WinterOp[] = []
 let sending = Promise.resolve()
 let readAt = Number.NEGATIVE_INFINITY
@@ -23,8 +25,9 @@ let asked = 0
 
 /** The board's word, with what it has not heard from here yet on top. */
 function take(reply: unknown): void {
-  const got = winterFrom((reply as { winter?: unknown } | null)?.winter)
-  known.set(true)
+  const said = reply as { winter?: unknown; tree?: unknown } | null
+  const got = winterFrom(said?.winter)
+  tree.set(said?.tree === true)
   winter.set(unsent.reduce((w, op) => applyWinter(w, op, Date.now()), got))
 }
 
@@ -32,14 +35,14 @@ function take(reply: unknown): void {
 async function send(op: WinterOp): Promise<boolean> {
   const mine = ++asked
   try {
-    const res = await postJson(PATH, op)
+    const res = await postJson(PATH, op, { signal: AbortSignal.timeout(ANSWER_MS) })
     // Refused is an answer too, asking again would be refused again; a board that is down or a node
     // whose master is away is none.
     if (res.status < 500) unsent = unsent.filter(o => o !== op)
     if (res.ok && mine === asked) take(await res.json())
     return res.status < 500
   } catch {
-    // No connection: it goes with the next op or the next read.
+    // No connection, or nothing came back: it goes with the next op or the next read.
     return false
   }
 }
@@ -72,7 +75,7 @@ export async function readWinter(): Promise<void> {
   await flush()
   const mine = ++asked
   try {
-    const res = await fetch(PATH, { cache: 'no-store' })
+    const res = await fetch(PATH, { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_MS) })
     if (res.ok && mine === asked) take(await res.json())
   } catch {
     // The page shows what it has.
@@ -82,8 +85,8 @@ export async function readWinter(): Promise<void> {
 /** The winter as this page has it now. */
 export const peekWinter = (): Winter => winter.get()
 
-/** Whether the board shares its winter with this page. */
-export const useWinterKnown = (): boolean => useStore(known)
+/** Whether the board keeps a tree for this page. */
+export const useTreeKnown = (): boolean => useStore(tree)
 
 export const watchWinter = winter.subscribe
 
@@ -91,7 +94,7 @@ export const watchWinter = winter.subscribe
 export function resetWinter(): void {
   unsent = []
   sending = Promise.resolve()
-  known.set(false)
+  tree.set(false)
   readAt = Number.NEGATIVE_INFINITY
   winter.set(emptyWinter())
 }

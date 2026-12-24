@@ -9,7 +9,7 @@ import { BULB_COLORS, BULB_LAYERS, garland, garlandLit, hasNews, TREE_ASPECT } f
 import { useSeasons } from '../state/SeasonProvider.tsx'
 import { useStore } from '../state/store.ts'
 import { frogHere, openTree, useTreeStands } from '../state/tree.ts'
-import { useWinter, useWinterKnown } from '../state/winter.ts'
+import { useTreeKnown, useWinter } from '../state/winter.ts'
 import { besideApp } from './files/viewers.ts'
 import { paintTree, picture } from './tree-paint.ts'
 
@@ -18,7 +18,7 @@ export function TreeCorner() {
   const on = useTreeStands(now) && settings.choice !== 'off'
   const winter = useWinter(on)
   // Not this page's to see (a guest's, a teammate's), or a board that does not know of it yet.
-  const known = useWinterKnown()
+  const known = useTreeKnown()
   if (!on || !known) return null
   return <SmallTree tree={winter.tree ?? NOTHING} news={hasNews(winter.tree ?? NOTHING, now)} />
 }

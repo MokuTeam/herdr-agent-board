@@ -2,7 +2,7 @@
 // garland, and how a decoration swings.
 import { describe, expect, test } from 'bun:test'
 import { STRINGS } from '../../src/core/i18n/strings.ts'
-import { translator } from '../../src/core/i18n/translator.ts'
+import { TREE_STRINGS } from '../../src/core/i18n/tree-strings.ts'
 import { emptyTree, type Tree } from '../../src/core/winter-tree.ts'
 import { choices, judge, plain, RIDDLES } from '../../web/src/models/riddles.ts'
 import { crossings, LEVELS, squashed, type Tangle, tangle, type Wire } from '../../web/src/models/tangle.ts'
@@ -24,6 +24,7 @@ import {
   treeStands,
 } from '../../web/src/models/tree.ts'
 import { atRest, sagAt, stepSwing, swing } from '../../web/src/models/tree-swing.ts'
+import { say } from '../../web/src/viewers/tree/host.ts'
 
 const on = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h).getTime()
 const hung = (id: string, at = 1) => ({ id, x: 0.5, y: 0.5, at, from: 'desktop' as const })
@@ -129,7 +130,7 @@ describe('the riddles', () => {
     for (const r of RIDDLES) {
       for (const a of r.answers) expect([a, judge(r, `  ${a.toUpperCase()}! `)]).toEqual([a, 'right'])
       for (const lang of both) {
-        const pick = translator(lang)(`tree.r.${r.toy}.pick`)
+        const pick = say(lang)(`tree.r.${r.toy}.pick`)
         expect([pick, judge(r, pick)]).toEqual([pick, 'right'])
       }
       for (const n of r.near ?? []) expect([n, judge(r, n)]).toEqual([n, 'near'])
@@ -153,7 +154,7 @@ describe('the riddles', () => {
       for (const other of RIDDLES)
         if (r !== other)
           for (const lang of both) {
-            const pick = translator(lang)(`tree.r.${other.toy}.pick`)
+            const pick = say(lang)(`tree.r.${other.toy}.pick`)
             expect([r.toy, pick, judge(r, pick)]).not.toEqual([r.toy, pick, 'right'])
           }
   })
@@ -182,7 +183,15 @@ test('every decoration has its picture and its words, in both languages', () => 
     ...RIDDLES.flatMap(r => ['q', 'hint', 'yes', 'pick'].map(k => `tree.r.${r.toy}.${k}`)),
     ...RIDDLES.filter(r => r.near).map(r => `tree.r.${r.toy}.near`),
   ]
-  for (const lang of ['en', 'ru'] as const) expect(wanted.filter(k => !(k in STRINGS[lang]))).toEqual([])
+  for (const lang of ['en', 'ru'] as const) expect(wanted.filter(k => !(k in TREE_STRINGS[lang]))).toEqual([])
+})
+
+test("the window's words: the same ones in both languages, with the same values, and none of them on every page", () => {
+  const { en, ru } = TREE_STRINGS
+  expect(Object.keys(ru).sort()).toEqual(Object.keys(en).sort())
+  const values = (text: unknown) => [...new Set(String(text).match(/\{\w+\}/g) ?? [])].sort()
+  for (const key of Object.keys(en)) expect([key, values(ru[key])]).toEqual([key, values(en[key])])
+  for (const table of Object.values(STRINGS)) expect(Object.keys(en).filter(key => key in table)).toEqual([])
 })
 
 describe('the tangled garland', () => {
