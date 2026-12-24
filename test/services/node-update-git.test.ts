@@ -75,7 +75,8 @@ function make(over: Partial<NodeUpdateDeps> = {}, archive = false) {
 
 /** The plugin folder as a clone of the plugin's repository, its main branch at commit A. */
 function cloneAtA(): void {
-  g(dir, 'clone', '-q', repo.dir, root)
+  // In the clone's own settings: the update's git reads them, and Windows has autocrlf on for the system.
+  g(dir, 'clone', '-q', '-c', 'core.autocrlf=false', repo.dir, root)
   g(root, 'reset', '-q', '--hard', repo.a)
 }
 
