@@ -572,30 +572,64 @@ test("a door whose node.api is not this board's: refused (api)", async () => {
   ])
 })
 
+/** A node's status as its door says it. */
+const STATUS = {
+  api: 1,
+  id: 'server-1',
+  version: '0.1.0',
+  commit: 'abc',
+  platform: 'linux',
+  arch: 'x64',
+  cpus: 8,
+  memTotalMb: 32013,
+  memAvailableMb: 21480,
+  load: [0.42, 0.61, 0.58],
+  sessions: { awake: 2, working: 1, asleep: 5 },
+  launches: 0,
+  workRootFreeMb: 148000,
+  profiles: [{ id: 'default', loggedIn: true, bundle: null }],
+  agents: ['claude'],
+  at: 1,
+}
+
+test("a terminal's request says when it left, by the node's own clock (#1500); no other does", async () => {
+  const t = fakeClock()
+  const sent: (string | null)[] = []
+  let at: number | undefined = 5_000_000
+  const l = linkTo(
+    device('server-1', { kind: 'direct', url: 'http://127.0.0.1:9' }),
+    {
+      token: () => 'T'.repeat(43),
+      clock: t.clock,
+      fetch: async (url: string, init: RequestInit) => {
+        if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
+        if (url.endsWith('/api/node/status')) return Response.json({ ...STATUS, at })
+        if (url.endsWith('/api/events?delta=1'))
+          return new Response(new ReadableStream<Uint8Array>(), { headers: { 'content-type': 'text/event-stream' } })
+        sent.push(new Headers(init.headers).get('x-term-sent'))
+        return Response.json({ ok: true })
+      },
+    },
+    { deadMs: 900_000, statusMs: 30_000, pace: 1 },
+  )
+  const input = () => l.fetch('/api/term/s1/agent/input', { method: 'POST', body: '{}' })
+  await t.advance(0)
+  await input()
+  // Between two statuses its clock is counted on; the next one sets it right.
+  await t.advance(12_000)
+  await input()
+  at = 4_000_000
+  await t.advance(18_000)
+  await input()
+  await l.fetch('/api/term/s1/agent/stream')
+  await l.fetch('/api/session/s1/message', { method: 'POST', body: '{}' })
+  expect(sent).toEqual(['5000000', '5012000', '4000000', null, null])
+})
+
 test('a status tells the listeners only when its shown figures moved, not on every poll (#500)', async () => {
   const t = fakeClock()
   const enc = new TextEncoder()
-  const s = (more: Record<string, unknown>) => ({
-    ...{
-      api: 1,
-      id: 'server-1',
-      version: '0.1.0',
-      commit: 'abc',
-      platform: 'linux',
-      arch: 'x64',
-      cpus: 8,
-      memTotalMb: 32013,
-      memAvailableMb: 21480,
-      load: [0.42, 0.61, 0.58],
-      sessions: { awake: 2, working: 1, asleep: 5 },
-      launches: 0,
-      workRootFreeMb: 148000,
-      profiles: [{ id: 'default', loggedIn: true, bundle: null }],
-      agents: ['claude'],
-      at: 1,
-    },
-    ...more,
-  })
+  const s = (more: Record<string, unknown>) => ({ ...STATUS, ...more })
   // What the node says at each poll: the first, the same rounded twice, memory past its rounding,
   // memory gone, the same again, a session that woke.
   const said = [

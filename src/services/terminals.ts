@@ -31,7 +31,7 @@ const FURNITURE_MS = 10_000
 // request older than LATE_MS starts no call more. Together they stay under the page's own limit
 // (8 s, hooks/useTerminal.ts): once it gave up on a request, nothing of it is typed any more.
 const CALL_MS = 3000
-const LATE_MS = 4000
+export const LATE_MS = 4000
 // How long a shell identity or agent-pane session check stays valid across a burst of keys.
 const CHECK_TTL_MS = 3000
 const MAX_ORDER_STATES = 512
@@ -170,7 +170,8 @@ export interface Terminals {
   input(
     pane: string,
     steps: unknown,
-    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal },
+    /** `since`: when it was sent, before it came here (another machine's page); now unless given. */
+    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal; since?: number },
   ): Promise<TermResult>
   watch(pane: string, opts: { shell?: boolean; key?: string | null }, send: (msg: TermMessage) => void): () => void
   timingEnabled(): boolean
@@ -573,7 +574,7 @@ export function createTerminals({
   async function input(
     pane: string,
     steps: unknown,
-    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal },
+    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal; since?: number },
   ): Promise<TermResult> {
     const trace = opts?.trace
     const order = opts?.order
@@ -615,7 +616,7 @@ export function createTerminals({
       return { ok: false, error: 'term.err.input', why: checked.error }
     }
 
-    const received = now()
+    const received = opts?.since ?? now()
     if (state && order) {
       if (state.failed || order.seq < state.next || state.waiting.has(order.seq)) {
         if (trace) logTrace(pane, trace, 'term.err.late')

@@ -14,6 +14,9 @@ export const NODE_API = 1
 /** Header the master sends on authenticated door requests to advertise its public board URL (#744). */
 export const MASTER_BOARD_URL_HEADER = 'x-master-board-url'
 
+/** When the master sent a terminal's request, in ms on the node's own clock (#1500); a node of an older board does not read it. */
+export const TERM_SENT_HEADER = 'x-term-sent'
+
 export interface DoorRoute {
   method: 'GET' | 'POST' | 'PUT'
   /**

@@ -27,7 +27,7 @@ import { createPinnedFetch, isCertError, type PinnedFetch } from '../../adapters
 import type { PidRecord, SshChild } from '../../adapters/ssh.ts'
 import { applyBoardPatch } from '../../core/board-patch.ts'
 import { takeEvents } from '../../core/event-stream.ts'
-import { MASTER_BOARD_URL_HEADER, NODE_API } from '../../core/node-door.ts'
+import { MASTER_BOARD_URL_HEADER, NODE_API, TERM_SENT_HEADER } from '../../core/node-door.ts'
 import { staysPath } from '../../core/node-proxy.ts'
 import {
   type DeviceConfig,
@@ -387,6 +387,8 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   let payload: BoardPayload | null = null
   let payloadAt: number | null = null
   let nodeStatus: NodeStatus | null = null
+  /** The node's clock less this one's, by its last status: never more than it is, as the answer took a while. */
+  let ahead: number | null = null
   /** The door, once its hello said it is this device's; null before, while refused, and when the pipe fails. */
   let door: Door | null = null
   let pinnedClient: {
@@ -534,7 +536,10 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       )
       const got = res.ok ? nodeStatusOf(await res.json()) : null
       if (!res.ok) await res.body?.cancel()
-      if (got) nodeStatus = got
+      if (got) {
+        nodeStatus = got
+        ahead = got.at - clock.now()
+      }
       tellStatus(got)
       return got
     } catch (err) {
@@ -772,8 +777,12 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       if (!staysPath(path.split('?', 1)[0] ?? '')) return badPath()
       const o = door
       if (!o || closed || status.state === 'refused') return offline()
+      const headers = new Headers(init?.headers)
+      // A terminal's request that the link holds up is not done long after (#1500): the node is told when it left.
+      if (ahead !== null && init?.method === 'POST' && path.startsWith('/api/term/'))
+        headers.set(TERM_SENT_HEADER, String(Math.floor(clock.now() + ahead)))
       try {
-        return await call(o, path, init ?? {}, deps.token())
+        return await call(o, path, { ...init, headers }, deps.token())
       } catch (err) {
         if (o.tls && isCertError(err)) refuseCert()
         throw err

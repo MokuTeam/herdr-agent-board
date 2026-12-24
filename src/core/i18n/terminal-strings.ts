@@ -53,6 +53,7 @@ export const TERMINAL_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'term.err.herdr': 'herdr: {why}',
     'term.err.late': 'herdr took too long: these keys were not typed',
     // Another computer's terminal (#830)
+    'term.err.held': 'The link stood still for a while, and this came too late: nothing was done, try again',
     'term.err.noAnswer': 'No answer in time from the computer the session runs on: the link to it is slow or down',
     'term.err.masterOld':
       'The shared board is too old to open this terminal from this computer: update it, or open the terminal there',
@@ -115,6 +116,7 @@ export const TERMINAL_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'term.err.herdr': 'herdr: {why}',
     'term.err.late': 'herdr ответил слишком поздно: эти клавиши не напечатаны',
     // Another computer's terminal (#830)
+    'term.err.held': 'Связь на время встала, и запрос пришёл слишком поздно: ничего не сделано, попробуйте ещё раз',
     'term.err.noAnswer': 'Компьютер, где идёт сессия, не ответил вовремя: связь с ним медленная или пропала',
     'term.err.masterOld':
       'Общая доска слишком старая, чтобы открыть этот терминал с этого компьютера: обновите её или откройте терминал там',
