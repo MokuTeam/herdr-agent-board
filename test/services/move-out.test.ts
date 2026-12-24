@@ -488,7 +488,9 @@ test('a session is held from its pack on, on disk: no reminder, message or wake 
   expect(await send(none, asleep, 'hi')).toMatchObject(held)
   expect(await focus(none, asleep)).toMatchObject(held)
   expect(heldMove(readCard(S))).toMatchObject({ to: 'server-1', unsure: false })
-  expect(heldMove(readCard(S), Date.now() + 11 * 60_000)).toMatchObject({ unsure: true })
+  // A big one may be on its way for two hours; past that its master is gone.
+  expect(heldMove(readCard(S), Date.now() + 2 * 3600_000)).toMatchObject({ unsure: false })
+  expect(heldMove(readCard(S), Date.now() + 3 * 3600_000)).toMatchObject({ unsure: true })
   // On its way still: not even its owner's word, who has read nothing of it yet.
   ownerWakes(S)
   expect(awayRefusal(asleep)).not.toBeNull()

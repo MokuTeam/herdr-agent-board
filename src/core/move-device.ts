@@ -312,8 +312,12 @@ export function packPathOk(kind: PackFileKind, path: string): boolean {
   return kind === 'transcript' ? path === '' : path !== '' && subdirTravels(path)
 }
 
-/** How long a move may take before the card of its session says so by itself: its master may be gone. */
-const HELD_QUIET_MS = 10 * 60_000
+/**
+ * When the card of a move's session says by itself that nothing is heard, as its master may be gone: past the
+ * longest move there is (half an hour to pack, an hour to fetch the files, half an hour to commit). Said
+ * earlier, its owner would wake it here while it is still on its way there.
+ */
+const HELD_QUIET_MS = 150 * 60_000
 
 /**
  * A card whose session sleeps for a move to another device that may run it by now (#1529,
