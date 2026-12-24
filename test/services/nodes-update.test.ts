@@ -18,15 +18,15 @@ const SHA = new Bun.CryptoHasher('sha256').update(ARCHIVE).digest('hex')
 
 type Reply = { status: number; body: Record<string, unknown> }
 
-/** A start as a node's payload shows it. */
+/** A start as a node's payload shows it; `asked`: a pane at the folder-trust question that the board did not start (#805). */
 const launchOf = (id: string, state: string) => ({
   id,
   name: id,
   cwd: '/work',
   category: 'other',
   workspace: '',
-  workspaceId: null,
-  state,
+  workspaceId: state === 'asked' ? null : 'w1',
+  state: state === 'asked' ? 'trust' : state,
   step: 'tab',
   error: '',
   kind: '',
@@ -638,6 +638,13 @@ describe('the master ships its commit to a node by itself', () => {
     const asked = harness()
     asked.node().starts = ['starting']
     expect(await asked.updater.ship('server-1')).toMatchObject({ ok: true })
+  })
+
+  test('a pane at the folder-trust question that the node did not start does not hold it: nobody may ever answer (#805)', async () => {
+    const h = harness()
+    h.node().starts = ['asked']
+    await h.change()
+    expect(h.node().requests).toHaveLength(2)
   })
 
   test("a wait of a kind this version does not know, a newer master's, is something else (#1454)", () => {

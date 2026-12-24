@@ -230,7 +230,10 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     const link = o.links.link(id)
     const part = asked ? null : nodePart(link?.payload(), null)
     const busy = (part?.items ?? []).filter(i => i.status === 'working')
-    const shown = (part?.launches ?? []).filter(l => l.state !== 'done' && l.state !== 'failed').length
+    // One at the trust question with no workspace is a pane the node did not start (#805): nobody may ever answer it.
+    const shown = (part?.launches ?? []).filter(l =>
+      l.state === 'trust' ? l.workspaceId : l.state !== 'done' && l.state !== 'failed',
+    ).length
     const status = link?.view().status
     const starts = asked ? 0 : Math.max(status?.launches ?? 0, shown, o.handoffs?.(id) ?? 0)
     const call = !!status?.calls || o.inCall?.(id) === true

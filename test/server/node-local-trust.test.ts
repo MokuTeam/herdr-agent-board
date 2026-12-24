@@ -90,6 +90,8 @@ test('a session started on a node that asks to trust its folder: its name, Trust
     state: 'trust',
     step: 'trust',
     trustTarget: { scope: 'folder', folder: node.box.dir },
+    // by this the master knows it for no start of the node's, which would hold its update (nodes/update.ts)
+    workspaceId: null,
   })
   expect((await cardOf('pane-p1', () => true)).name).toBe('Atlas worker')
   // In the list too, where the page finds what a button is about.
