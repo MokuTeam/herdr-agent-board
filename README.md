@@ -50,10 +50,11 @@ notifications: Windows and macOS). Steps 1 and 2 are what the board needs; the r
    backup, puts the skills into each one's `skills` folder and has herdr put its hook there
    (`CLAUDE_CONFIG_DIR` set to that folder); a hidden profile is left alone,
    and a shown one whose folder is gone is skipped, saying so. One `settings.json` that does not
-   parse stops it before anything is written. It never touches credentials, `.claude.json` or
-   anything else in a profile folder beyond `settings.json`, its backup and
-   `skills/herdr-agents` and `skills/agent-board-team` (herdr writes its own
-   `hooks/herdr-agent-state.ps1` and its entry). A
+   parse stops it before anything is written. It never touches credentials or anything else in a
+   profile folder beyond `settings.json`, its backup, the skills `herdr-agents` and
+   `agent-board-team` (and `agent-board-threads` while threads are on) and the `agent-board` entry
+   of the profile's `.claude.json` ([the board's MCP](#the-boards-mcp-in-every-agent)); herdr
+   writes its own hook (`hooks/herdr-agent-state.ps1`, `.sh` on Linux and macOS) and its entry. A
    profile shown later in the Profiles panel gets its hooks, the skills and herdr's hook then and
    there; the install action run again, or Install in that panel, puts them in too.
 
@@ -120,16 +121,9 @@ in their pane, are herdr-sidebar's or something else, with the memory their proc
 how many of the sidebars and the others are a bare shell (a sidebar pane herdr restored without its
 sidebar, a terminal left open). While the board's sleep and wake runs, it names the panes labelled
 `💤` that wake has no record of: wake neither wakes them nor gives them back. The web board says it too, quietly:
-"Setup incomplete" in its toolbar while something the board needs does not work (see
-[Web board](#web-board)); the panes are counted by `board doctor` only.
-
-Back to `main` (the Node version): its install action does not know this one's entries and
-would leave them beside its own. First take them out of `~/.claude/settings.json`: the
-`SessionStart` and `UserPromptSubmit` hooks that run `src/entrypoints/hook.ts`, the
-`statusLine` that runs `src/entrypoints/statusline.ts`, and the notification hooks that run
-`src/integrations/toast.ps1` (on macOS `src/entrypoints/toast.ts`). Then put `main` in the
-plugin's folder and run its install action again, which writes its own `node "…/src/hook.mjs"`
-hooks, status line and commands.
+a warning on its toolbar's Status button, "Setup incomplete" in what that opens, while something
+the board needs does not work (see [Web board](#web-board)); the panes are counted by
+`board doctor` only.
 
 ## The board's MCP in every agent
 
@@ -343,9 +337,11 @@ from SessionStart, UserPromptSubmit and Stop in Codex's `hooks.json`. Remove an 
 only if it is then empty. Keep herdr's and other handlers. Do not restore the whole backup over
 hooks installed later. The shared `board` and `spawn-agent` commands can stay for Claude.
 
-Codex sessions now offer [Fork](#fork). Sleep, wake, restart, archive and other session actions
-follow separately under [#126](https://github.com/MokuTeam/herdr-agent-board/issues/126).
-Claude Code and pi keep their existing hooks, brief and readers.
+Codex sessions offer [Fork](#fork), the [archive](#archive) and Return and, with the board's own
+wake on, sleep, wake and [restart](#restart) (see [Sleep and wake](#sleep-and-wake)). What Claude
+Code sessions have and Codex ones still lack is followed under
+[#126](https://github.com/MokuTeam/herdr-agent-board/issues/126). Claude Code and pi keep their
+existing hooks, brief and readers.
 
 ## Antigravity CLI (`agy`)
 
@@ -375,7 +371,7 @@ Claude), run from this checkout (the ordinary `install.ts` also installs them au
 bun src/entrypoints/install.ts --agy
 ```
 
-This adds `SessionStart` and `PreInvocation` handlers under the `"agent-board"` key in
+This adds `SessionStart`, `PreInvocation` and `Stop` handlers under the `"agent-board"` key in
 `~/.gemini/config/hooks.json` (`ANTIGRAVITY_CONFIG_DIR` changes the config folder), preserving
 herdr's `"herdr"` hook group and any other hooks, with the first `hooks.json.bak-agent-board` kept
 beside it. It also registers the `"agent-board"` stdio MCP server in `~/.gemini/config/mcp_config.json`
@@ -389,8 +385,9 @@ leaves `~/.gemini` untouched on machines where `agy` is not installed.
 
 With `agy` on PATH or `launch.agy` set in `config.json`, the "New session" window and
 `spawn-agent --agent agy` offer Antigravity alongside Claude Code (and `"default": "agy"` in
-`launch` makes it the default). Antigravity sessions also support Stop (`Esc`), `/rename`, and
-Archive & Return (`agy --conversation <id>`). Without `--session`, `board` resolves the pane's
+`launch` makes it the default). Antigravity sessions also support Stop (`Esc`), `/rename`,
+Archive & Return (`agy --conversation <id>`) and, with the board's own wake on, sleep, wake and
+[restart](#restart). Without `--session`, `board` resolves the pane's
 reported root `agy` conversation via `ANTIGRAVITY_CONVERSATION_ID`, keeping mixed Claude/Antigravity
 environments and subagents separated.
 
@@ -416,26 +413,25 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
 - Lanes by category, columns by state, live over Server-Sent Events. A column with no card on
   show narrows to its head (name and count) and the others share its room, gliding as it fills
   or empties.
-- One toolbar row while the filters (the lanes, the profile switch, search) and every action fit
-  side by side, else two, never more and never a row that wraps: the actions on top, the filters
-  under them. There is no title: the page's name is there for screen readers, and on a wide
-  board the summary ("5 sessions · 1 working ...") stands at the start of the row. In two rows
-  the actions stay as long as the row holds them, in the order they are used: Next, the
-  presence switch, Tasks, New session, the schedule, the calendar, Time, usage, the archive,
-  categories, then the quiet notes (setup, backup, wake). On a phone that is Next first, with
-  presence beside it where the row holds both and in "More" where it does not.
-  What does not fit is in "More", one menu that lists it with its counts, and its button carries
-  a dot while something in it needs a look (a due reminder, a task to confirm, a note). Settings
-  (the gear) and the live dot always stay. Scrolling down the lanes folds the filters away on
-  the board's spring, from wherever it is and interruptible; scrolling up a little, reaching the
-  top, or tapping the funnel button brings them back, and a filter in use keeps them open. While they are
-  folded a funnel button stands for them, saying how many are on and which; with reduced motion
-  they cross-fade instead of sliding. Where the row has no room for all of the lanes, they fold
-  into one pill naming the lane on show with its count; it opens every lane, with its count, in a
-  menu. The profile switch folds the same way, on its own. On a phone the actions start at the
-  row's start with More and Settings at its end, and the filters go two to a line, search beside
-  the last or on a line of its own; a pill showing "All" names what it filters and leaves out
-  the count every pill would share.
+- The panels open from the rail on the left: Board, Decisions, Threads, Team, Tasks, Calendar,
+  Schedule, Time, Spend, Categories, Archive, and Settings (the gear) at its foot; one whose
+  feature is off is not there. An entry shows its count, and a dot while something in it needs a
+  look (a due reminder, a task to confirm). The rail is a strip of icons; the button at its top
+  widens it to names, and this browser keeps which. On a phone it is a drawer behind the toolbar's
+  menu button, which carries the dot.
+- The toolbar has two rows. In the top one: search, the profile and the machine switch (with more
+  than one of either), a call that is on or about to start, "Since 23:56" after you were away,
+  MokuPilot where it runs, the **Status button**, Next and New (a new session). The Status button
+  shows the live dot, whether you are here or away, one usage window (a hot one first) and how many
+  warnings there are; it opens the presence switch, the connection, the summary ("5 sessions ·
+  1 working ..."), the warnings (setup, backup, wake) and every usage window. Under it, the lanes,
+  with the summary at the end of the row on a wide board. There is no title: the page's name is
+  there for screen readers.
+- Scrolling down the lanes folds that second row away on the board's spring, from wherever it is and
+  interruptible; scrolling up a little, reaching the top, or pressing the funnel button that stands
+  for it brings it back, and a filter in use keeps it open. With reduced motion it cross-fades
+  instead of sliding. Lanes the row has no room for are in "+3 more" at its end, a menu; on a phone
+  the row scrolls sideways instead. There, search is behind its icon.
 - Settings (the gear): appearance (as the system has it, light or dark; kept in this browser),
   style (Classic, the board's own, or Terminal: a terminal-style look with a One Dark palette,
   One Light in the light theme, monospace and 1px outlines, and the terminal board's keys, see
@@ -488,11 +484,13 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   width and once for the wider one. In the wide, low layout the head is a column beside the
   conversation: its fold stays open there, and the chevron folds the helpers' strip, the question
   and the row of actions, which take the conversation's height.
-- "MokuPilot", a call (the sheet, a card's menu), when [MokuPilot](https://github.com/MokuTeam/MokuPilot)
+- "MokuPilot", a call (the sheet, a card's menu) with a Claude Code or Antigravity session, when
+  [MokuPilot](https://github.com/MokuTeam/MokuPilot)
   is on this computer: a MokuPilot call starts at once, its agent a fork of the session
-  (`claude --resume <id> --fork-session`, in the folder the session started in), so it knows what
-  the session knows while the session itself stays as it was. The board runs MokuPilot's launcher
-  with `call --claude-session <id> --cwd <folder>`; a running MokuPilot takes it over. Found by
+  (for Claude, `claude --resume <id> --fork-session` in the folder the session started in), so it
+  knows what the session knows while the session itself stays as it was. The board runs MokuPilot's
+  launcher with `call --claude-session <id> --cwd <folder>` (`call --harness agy --session <id>
+  --cwd <folder>` for an Antigravity session); a running MokuPilot takes it over. Found by
   itself (`MokuPilot.exe` where its installer puts it, else `meet` on PATH, `meet.cmd` standing
   for its checkout) or set in [Settings](#settings) as `mokupilot`. Once its protocol is ready,
   MokuPilot sends the call's results back with `board call-report`: the session gets them once it
@@ -579,14 +577,14 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   bottom), it shows the card on the left and the conversation on the right. "Categories" opens
   in the same place. On a phone it stays the full-height sheet.
 - `/` search, Esc closes. Light and dark, reduced motion and transparency respected.
-- "Setup incomplete" in the toolbar, quietly, while something the board needs does not work on
-  this computer (the checks of `board doctor`, run when the board starts and every 10 minutes).
-  It opens the list: what is set up, what is not, what each missing piece costs and how to fix
-  it, with the commands to copy. On a board with nodes the list names the computer it checks: the
-  page may be open on another. Optional parts that are off (sleep and wake turned off,
+- "Setup incomplete" among the Status button's warnings, quietly, while something the board needs
+  does not work on this computer (the checks of `board doctor`, run when the board starts and every
+  10 minutes). It opens the list: what is set up, what is not, what each missing piece costs and how
+  to fix it, with the commands to copy. On a board with nodes the list names the computer it checks:
+  the page may be open on another. Optional parts that are off (sleep and wake turned off,
   notifications) are listed but never raise it. "Hide until something changes" puts it away until
   the problems are other ones. Sleep and wake on but not running for more than a minute has a
-  quiet note of its own, "Wake stopped", which opens Settings → "Sleep and wake…".
+  warning of its own there, "Wake stopped", which opens Settings → "Sleep and wake…".
 - The sheet's thread renders Markdown (headings, lists, tables, code, quotes, links; escaped,
   links http(s) only). Files and screenshots go with a message: the clip, Ctrl+V, or a drop on
   the panel. They upload to `%LOCALAPPDATA%\herdr\plugins\agent-board\uploads\<day>\` (kept 14
@@ -645,11 +643,12 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   sort sessions into the lane, create, delete (two clicks; its sessions fall back to the folder
   guess), drag rows by the handle to reorder lanes. Written to config.json at once.
 - A clock on a card: the session has something scheduled, with the soonest time (orange while a
-  due one waits for the session to be free). The sheet lists its next three; "Schedule" on the
-  toolbar shows every entry by day, then what was sent or missed lately. The trash can cancels
+  due one waits for the session to be free). The sheet lists its next three; "Schedule" in
+  the rail shows every entry by day, then what was sent or missed lately. The trash can cancels
   an entry (two clicks). See [Schedule](#schedule).
-- "New session" (the toolbar, a lane's +, "New session here" in the sheet, the menus, Shift+N):
-  a window for a new Claude session in herdr. See [New sessions](#new-sessions).
+- "New session" ("New" in the toolbar, a lane's +, "New session here" in the sheet, the menus,
+  Shift+N): a window for a new session in herdr, of Claude Code or of pi, Antigravity or Codex where
+  the board offers them. See [New sessions](#new-sessions).
 - "Terminal" in the sheet (a card's menu, Ctrl+` with the sheet open): a live shell in the
   session's folder, or the session's own terminal, to type into from the board. See
   [Terminal](#terminal).
@@ -657,10 +656,10 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   sub-lanes. Click it again or click a count to expand. On a phone, use any Idle heading.
   This browser remembers your choice. Opening a session keeps the column narrow. Search and
   the Terminal style's Idle-only view temporarily show matching cards at full width.
-- "Archive" (a card's menu, the sheet; "More actions" on a phone) takes a session off the board:
-  its tab in herdr closes, Claude keeps the conversation, and Return brings it back. The menu of
-  the "Idle" column (or a lane's) takes the sleeping ones at once. "Archive" on the toolbar lists
-  them, with a search. See [Archive](#archive).
+- "Archive" (a card's menu, the sheet; "More actions" on a phone) takes a session of Claude
+  Code, Antigravity or Codex off the board: its tab in herdr closes, the agent keeps the
+  conversation, and Return brings it back. The menu of the "Idle" column (or a lane's) takes the
+  sleeping ones at once. "Archive" in the rail lists them, with a search. See [Archive](#archive).
 - Helpers and sessions working together: a card says when subagents, forks, workflow agents or
   teammates of its session are at work, and which session started it; the sheet lists the
   helpers, and each one's own conversation opens live. See
@@ -698,8 +697,8 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
   again after five minutes. A manual quality choice applies to all seasons until you select
   **Use automatic quality**. The system setting for reduced motion stops the animation.
 - From 15 December to 14 January a New Year tree stands by the frog. Click it to open the big one:
-  small tasks give decorations, and you hang them where you like. One more task opens each day until
-  31 December, and none of them closes. The tree is the same on all your devices. **Picture** in its
+  small tasks give decorations, and you hang them where you like. New ones open every day until
+  14 January, and none of them closes. The tree is the same on all your devices. **Picture** in its
   window draws one to copy or save, in your browser, and sends nothing. After 14 January you say
   whether it may stand a while longer, until March at most. **New Year tree** in the same settings
   puts it away and keeps what hangs on it.
@@ -786,10 +785,11 @@ and `"command": "cld"` on Default, `"command": "cld-work"` on Work (or their "St
 panel), a Work session from the board types `cld-work --session-id <id>`, so a flag added to the
 alias reaches it without touching the board. An alias that names another profile's folder runs its
 session there. The card's red "Wrong profile" tag and herdr's notification say so when the board
-knows which session the start made: by the session id the board passes, or `--session-id` to
-`spawn-agent`. A helper an agent starts without `--session-id` gets no tag, nor does a helper whose
-command picks its own session (`--resume`, `--continue`). A board start with such a command gets
-one only if herdr reports the new tab's session within two minutes of the start. A command that
+knows which session the start made: by the session id the board passes, by `--session-id` to
+`spawn-agent`, or by the id `spawn-agent` makes for a start with `--model` or in a lane (`--lane`,
+or the lane of the session that starts it). Any other helper an agent starts gets no tag, nor does
+one whose command picks its own session (`--resume`, `--continue`). A board start with such a
+command gets one once herdr reports the new tab's session. A command that
 breaks the rules is refused with the reason: on save in the panel, and at a start that types it,
 before anything runs.
 
@@ -838,18 +838,19 @@ warns again; the card route's `modelOk: false` takes it back). A model of no kno
 
 **On the web board**, with two or more profiles shown:
 
-- The profile switch in the toolbar, by the lanes: "All profiles" or one profile, each with the
+- The profile switch in the toolbar, by the search: "All profiles" or one profile, each with the
   sessions its pick shows. It filters the cards, those of sessions on their way included, as the
   lanes do; a session in the wrong profile or in a folder no profile has shows under every pick,
   so you always see it. This browser keeps the pick.
-- Usage per profile: the pill shows each profile with a reading of the last half hour, the popover
-  every shown profile's windows (5h, 7d) or "No session lately". With a reset time in the reading,
-  each window gets a forecast line: at the pace averaged since the window started, it runs out at
-  a given time before the reset (in orange) or lasts until the reset. The status line keeps each
-  profile's windows apart in the state folder (`claude-limits-latest.json` for `default`, as
-  before; `claude-limits-profile-<id>.json` for another), and without it the board reads the
-  usagebar cache in the profile's own folder (`herdr-usagebar/`). With one profile shown the pill
-  is as before: the board's own profile's windows.
+- Usage per profile: the toolbar's Status button shows one window (a hot one first) of the profiles
+  with a reading of the last half hour, what it opens every shown profile's windows (5h, 7d) or "No
+  session lately". With a reset time in the reading, each window gets a forecast line: at the pace
+  averaged since the window started, it runs out at a given time before the reset (in orange) or
+  lasts until the reset. The status line keeps each profile's windows apart in the state folder
+  (`claude-limits-latest.json` for `default`, as before; `claude-limits-profile-<id>.json` for
+  another), and without it the board reads the usagebar cache in the profile's own folder
+  (`herdr-usagebar/`). With one profile shown the pill is as before: the board's own profile's
+  windows.
 - A lane's usual profile: "Usual profile" on its row in Categories. A new session in that lane
   (its **+**, say) starts with it picked.
 
@@ -882,8 +883,10 @@ project folder (below). So a work session wakes in work however it was started: 
 session is put to sleep (by you, an agent or the reaper) only when it can be woken again that way:
 `board` is on PATH, its profile folder is known (its card, a listed profile, or the default
 folder), and its conversation is in that folder; else it stays up, and "Put to sleep" says why. A
-session's own ListAgents and SendMessage see and wake only the sleeping sessions of its profile, so
-a name used in two profiles never wakes the other one; the board shows and wakes all of them. See
+session's own ListAgents and SendMessage see and wake the sleeping sessions of its profile first, so
+a name used in two profiles never wakes the other one. With more than one profile shown, ListAgents
+also lists the sessions of the other shown ones, and a SendMessage to a name only they have is
+delivered by the board. The board shows and wakes all of them. See
 [Sleep and wake](#sleep-and-wake).
 
 **Moving a session to another profile** (a client's work runs in `~/.claude-work` from now on,
@@ -1059,11 +1062,11 @@ and `args` are Claude's, so they are left out, while the profile's env is kept (
 runs in that profile's account). The session id, the name, the first message, the lane and the card
 go as above. `spawn-agent --agent pi` does the same for an agent.
 
-Which one the window starts on is `launch.default`: `"pi"` or `"claude"` (Claude Code when unset,
-or when the board does not offer the agent it names). `GET /api/launch/options` answers it as
-`agent`, and a request that names no agent starts as it. A failed launch started again keeps its own
-agent. Return and Fork are Claude Code's whatever the default (pi resumes and forks no Claude
-session), and so is `spawn-agent` without `--agent`. What each agent is started with:
+Which one the window starts on is `launch.default`: `"claude"`, `"pi"`, `"agy"` or `"codex"` (Claude
+Code when unset, or when the board does not offer the agent it names). `GET /api/launch/options`
+answers it as `agent`, and a request that names no agent starts as it. A failed launch started again
+keeps its own agent. Return and Fork start the session's own agent whatever the default, and
+`spawn-agent` without `--agent` starts Claude Code. What each agent is started with:
 
 ```json
 "launch": {
@@ -1097,8 +1100,9 @@ own (an alias such as `opus`, `sonnet` or `haiku`, or a full name; pi's `provide
 goes on the agent's command line as `--model <id>`, so the profile's default stays as it is. Empty
 is the profile's default. The field shows when the launcher can pass a model on (`model` in
 `POST /api/launch`, `takesModel` in `GET /api/launch/options`): the board's own spawn-agent,
-`launch.agent` for Claude or pi, a `launch.command` with `{model}`; any other refuses a start that
-names one. The session sheet then says "this session only" beside the model. Ctrl+Enter starts.
+`launch.agent` for any of the four agents, a `launch.command` with `{model}`; any other refuses a
+start that names one. The session sheet then says "this session only" beside the model. Ctrl+Enter
+starts.
 
 The new card shows in its lane at once, under "Working" while it starts, and becomes the
 session's own card once herdr sees it. If it fails, it moves under "Needs me" with the reason
@@ -1184,16 +1188,18 @@ session started from another one ("New here") starts in that session's profile, 
 and in no other; when the board does not know that session's profile, or the session runs in
 another profile than its start asked for, choose one. The board's own
 profile, the one its own `CLAUDE_CONFIG_DIR` points to (unset is `~/.claude`, however the folder is
-spelled), keeps the env exactly as the board inherited it: no `--env`, nothing changes for a
-teammate. Any other profile gets `CLAUDE_CONFIG_DIR=<its folder>`: on the tab with
-`herdr tab create --env` (`herdr workspace create --env` for a new workspace) for spawn-agent and
-`launch.agent`, which needs herdr 0.9.5 or newer, or in the process env of a `launch.command`. The
-board records the panes it opened with a profile's env, so it knows they run in that profile (a
-launcher command's own panes are not recorded). The profile's `args` go to Claude after its other
-arguments, before `--session-id` (spawn-agent and `launch.agent`'s `claude`). The board never
-falls back to another profile: it refuses the start before anything runs when
+spelled), keeps the env as the board inherited it: no `--env` for the profile, nothing changes for a
+teammate (an [auto-compact](#auto-compact) limit or a node's env file still adds its own). Any other
+profile gets `CLAUDE_CONFIG_DIR=<its folder>`: on the tab with `herdr tab create --env` (`herdr
+workspace create --env` for a new workspace) for spawn-agent and `launch.agent`, which needs herdr
+0.9.5 or newer, or in the process env of a `launch.command`. The board records the panes it opened
+with a profile's env, so it knows they run in that profile (a launcher command's own panes are not
+recorded). The profile's `args` go to Claude after its other arguments, before `--session-id`
+(spawn-agent and `launch.agent`'s `claude`). The board never falls back to another profile: it
+refuses the start before anything runs when
 
-- more than one profile is shown and none is chosen;
+- more than one profile is shown and none is chosen (Codex needs none, and an Antigravity start no
+  session asked for takes the first one listed);
 - the profile chosen is hidden (show it in Settings → Profiles), or not listed;
 - another profile is chosen than the one of the session it was started from;
 - the board does not know the profile of that session, and none is chosen;
@@ -1209,12 +1215,14 @@ The command the board starts sessions with, and agents start other sessions with
 puts it on PATH; it is `bun src/entrypoints/spawn-agent.ts`):
 
 ```
-spawn-agent --name <Name> --cwd <folder> [--label <tab label>]
+spawn-agent --name <Name> --cwd <folder> [--new-folder] [--label <tab label>]
             [--brief-file <utf-8 file> | --brief <text>] [--workspace <herdr workspace id>]
             [--timeout-sec 120] [--session-id <uuid> | --resume <uuid>] [--fork <uuid>]
             [--pane <herdr pane id>] [--profile <id>] [--model <id or alias>]
-            [--agent claude|pi|codex] [--trust]
-            [--effort <level>] [--approval on-request|never] [--sandbox <mode>]   (codex only)
+            [--agent claude|pi|agy|codex] [--device <id|local>] [--lane <id>] [--trust]
+            [--workdesk-worker]
+            [--effort <level>] [--approval on-request|never]                      (codex only)
+            [--sandbox read-only|workspace-write|danger-full-access]              (codex only)
 ```
 
 PowerShell's spelling works too: `-Name`, `-Cwd`, `-Label`, `-BriefFile`, `-Brief`, `-Workspace`,
@@ -1226,14 +1234,15 @@ session, `--profile`, `--resume` and `--fork` alike; pi gets it in its own form,
 the profile's default: do not type `/model` into the new session for this, as Claude saves that as
 the default of every later session in the profile. A new session with `--model` and no
 `--session-id` gets an id of its own, so its card can say the model (`modelWant`). A resume
-without `--model` (Return, a wake, herdr's restore) goes on with the model the session last ran:
-Claude keeps it with the conversation. `--agent pi` types `launch.pi` (default `pi`) instead of the
-profile's `command` and `args` or `launch.claude`, for a new session only (no `--resume` or
-`--fork`); see [pi](#pi). It opens a tab in the workspace (inside herdr the current one, from
-`HERDR_WORKSPACE_ID`), labelled with `--label` or the name, and types the profile's `command`, or
-`launch.claude`, into it (with `--session-id` when given). Once herdr sees Claude ready, it gives
-the agent a herdr name to address it by (the name in `[a-z0-9_-]`, Cyrillic spelled in Latin, `-2`
-when taken), types `/rename <Name>`, then the brief. It prints
+without `--model` (Return, herdr's restore) goes on with the model the session last ran: Claude
+keeps it with the conversation. A wake (`board resume`) passes `--model` itself: the one pinned on
+the card, else the family the session last ran. `--agent pi` types `launch.pi` (default `pi`)
+instead of the profile's `command` and `args` or `launch.claude`, for a new session only (no
+`--resume` or `--fork`); see [pi](#pi). It opens a tab in the workspace (inside herdr the current
+one, from `HERDR_WORKSPACE_ID`), labelled with `--label` or the name, and types the profile's
+`command`, or `launch.claude`, into it (with `--session-id` when given). Once herdr sees Claude
+ready, it gives the agent a herdr name to address it by (the name in `[a-z0-9_-]`, Cyrillic spelled
+in Latin, `-2` when taken), types `/rename <Name>`, then the brief. It prints
 
 ```
 pane=<pane id> name=<Name> agent=<herdr name>
@@ -1270,9 +1279,9 @@ say, so a message for one that got its id meanwhile ends as missed there, and th
 Where herdr does not say which Codex runs there (herdr older than 0.9.5), `board send` refuses and
 says why.
 
-which is how the board knows who started whom. With `nodes` in config.json (a board with other
-devices to place sessions on) and the board answering on its port, a new session (no
-`--resume`, `--fork`, `--pane` or `--session-id`) is the board's to place: it posts the
+The line `spawn-agent` prints is how the board knows who started whom. With `nodes` in config.json
+(a board with other devices to place sessions on) and the board answering on its port, a new session
+(no `--resume`, `--fork`, `--pane` or `--session-id`) is the board's to place: it posts the
 start to `POST /api/launch` as an agent's (`byHand: false`) and prints the same line when the
 session runs here, `pane=@<device>:<pane> name=<Name> agent=@<device>:<session> device=<device>
 session=<id>` when it runs on a node, or `queued=<launch id> name=<Name> waiting=<device>:<kind>`
@@ -1337,12 +1346,12 @@ not take is only a warning, unless its line stays in Claude's input box: then th
 typed after it (the two would go as one, the name taking the brief) and the start fails as a brief
 that did not get through. `--pane` starts Claude in that
 pane instead of a new tab; it must be at a shell prompt, not running an agent. `--resume` brings
-back a session that ended (`launch.claude` with `--resume <uuid>`, run in the folder the session
-ran in): it keeps its name, so no `/rename` is typed; the board's [archive](#archive) uses it.
-`--fork <uuid>` starts a new session with a copy of that one's conversation
-(`launch.claude` with `--resume <uuid> --fork-session --session-id <its own id>`, the id given
-with `--session-id` or one of its own): named and briefed as any start, in the profile whose folder
-holds that conversation, as a resume is; the board's [Fork](#fork) uses it.
+back a session that ended (the profile's `command`, or `launch.claude`, with `--resume <uuid>`, run
+in the folder the session ran in): it keeps its name, so no `/rename` is typed; the board's
+[archive](#archive) uses it. `--fork <uuid>` starts a new session with a copy of that one's
+conversation (the same command with `--resume <uuid> --fork-session --session-id <its own id>`, the
+id given with `--session-id` or one of its own): named and briefed as any start, in the profile
+whose folder holds that conversation, as a resume is; the board's [Fork](#fork) uses it.
 
 With more than one Claude profile (`CLAUDE_CONFIG_DIR` folders such as `~/.claude-work`), a
 session an agent starts keeps that agent's profile, the one its own `CLAUDE_CONFIG_DIR` points to,
@@ -1353,13 +1362,14 @@ default profile (`~/.claude`) is the one herdr's own env is taken to be: a start
 own or `--profile default`, leaves the new tab's env as herdr makes it, as before profiles. For any
 other profile, the agent's own or the one `--profile` names, the new tab gets
 `herdr tab create --env CLAUDE_CONFIG_DIR=<folder>`, which needs herdr 0.9.5 or newer. spawn-agent
-then records the pane as opened in that profile, with the terminal herdr opened it with. With
-`--session-id`, every start, one that leaves the env alone included, writes the card as meant to
-run in its profile, so a session that reports another profile (herdr's own env pointing to another
-one, or an alias, say) shows the "wrong profile" warning. Without `--session-id` it writes no such
-card, and with a command that picks its own session (`--resume`, `--continue`) the card is not that
-session's: neither start shows the warning. spawn-agent never falls back to another profile: it
-refuses, before herdr opens, renames or types anything, when
+then records the pane as opened in that profile, with the terminal herdr opened it with. With a
+session id (`--session-id`, or the one it makes for a start with `--model` or in a lane), every
+start, one that leaves the env alone included, writes the card as meant to run in its profile, so a
+session that reports another profile (herdr's own env pointing to another one, or an alias, say)
+shows the "wrong profile" warning. Without one it writes no such card, and with a command that picks
+its own session (`--resume`, `--continue`) the card is not that session's: neither start shows the
+warning. spawn-agent never falls back to another profile: it refuses, before herdr opens, renames or
+types anything, when
 
 - the agent's own folder is not a profile the board knows (or is named relative to where it
   runs): pass `--profile <id>`;
@@ -1875,6 +1885,8 @@ Where the list comes from, by the session's agent:
 - pi: its prompt templates (`prompts/` in its folder, `PI_CODING_AGENT_DIR` or `~/.pi/agent`,
   and the session folder's `.pi/prompts`), its skills as `/skill:<name>` (its folder, `.pi/skills`,
   `~/.agents/skills`, `.agents/skills`), then its own commands.
+- Antigravity: its own commands and the skills of `.agents/skills` and `.agent/skills` in the
+  session's folder and of `~/.gemini/config/skills`.
 - Codex: its own commands. Any other agent: none, and the box is as it was.
 
 A message that does not start with `/` asks the server for nothing. `GET
@@ -1887,8 +1899,9 @@ board's own files gets no commands from its folder. Code: `src/core/slash-comman
 
 ## Stop and Send now
 
-Two keys of Claude Code's own, pressed into the session's pane through herdr (`herdr agent
-send-keys`), so the terminal does not have to be opened for them:
+Two keys of the agent's own, pressed into the session's pane through herdr (`herdr agent
+send-keys`), so the terminal does not have to be opened for them. Stop is for Claude Code and
+Antigravity sessions, Send now for Claude Code's alone:
 
 - **Stop**: Esc, which interrupts the running turn. The session stays open with its
   conversation. In the sheet it is the message box's send button, as in other chat apps: while the
@@ -1909,9 +1922,9 @@ send-keys`), so the terminal does not have to be opened for them:
   "Sending now…" until it leaves the queue, and settles into the conversation once it has; the
   board says so when it has not within a few seconds.
 
-Both only where the board knows the program's key and can reach its pane: a Claude session (keys
-checked on Claude Code 2.1.319) with a pane, awake, while its turn runs. pi, Codex and others get
-neither until their keys are known; a MokuPilot call agent or day session (no pane) and a sleeper
+Both only where the board knows the program's key (Claude Code's checked on 2.1.319) and can reach
+its pane: a session with a pane, awake, while its turn runs. pi, Codex and others get neither until
+their keys are known; a MokuPilot call agent or day session (no pane) and a sleeper
 get neither. Nothing is pressed into a pane that holds another session by now, waits in a dialog,
 or shows something over its input box; Send now also waits for an empty input box, where the same
 key would send the text typed there. One press at a time per pane.
@@ -2009,7 +2022,8 @@ window), `src/core/terminal/term-model.ts` (ANSI, line diffs, links, the caret),
 
 A session rarely works alone. Its helpers are what Claude Code runs for it: subagents (the Agent
 tool, in the background or while the session waits), forks, the agents of a workflow, and
-in-process teammates. Sessions in herdr also hand work to each other: one starts another with
+in-process teammates. An Antigravity session's subagents show too; Codex and pi sessions have none
+here. Sessions in herdr also hand work to each other: one starts another with
 `spawn-agent` and they write to each other with SendMessage.
 
 - On a card, only while it is so: "3 helpers at work" with a dot for each (a subagent blue, a fork
@@ -2056,6 +2070,8 @@ Where it comes from, all read, nothing written:
   session whose Claude process runs has helpers at work, and only those that process wrote to:
   what a process left half done before the session slept or restarted is stopped, and so is one
   that has not written for six hours.
+- An Antigravity session's subagents come from agy's own `conversation_summaries.db`, which says
+  whose they are and whether they run, and from their transcripts.
 - Who started whom: the `pane=<id> name=<name>` line spawn-agent prints, matched to the card in
   that pane under that name (a pane id comes back once its tab is gone). Messages: the session's
   SendMessage calls, and the messages that came in (Claude Code records the sender's name and the
@@ -2155,13 +2171,15 @@ This is what Claude Code's own CronCreate and ScheduleWakeup cannot do here: the
 the Claude process, and a sleep ends that process (wake's reaper puts a session that sat idle for
 an hour to sleep, when it is on). The board's entries are files, and the board keeps running.
 
-- Times are local: `in 30m`, `in 1h30m`, `at 15:30` (the next 15:30), `tomorrow 9:00`,
-  `fri 17:00`, `2026-10-20 14:00`, or an ISO time with a zone. A date alone means 9:00.
+- Times are this computer's, or those of `time.zone` in config.json when it is set: `in 30m`, `in
+  1h30m`, `at 15:30` (the next 15:30), `tomorrow 9:00`, `fri 17:00`, `2026-10-20 14:00`, or an ISO
+  time with a zone. A date alone means 9:00.
 - Cron has the usual 5 fields (minute, hour, day of month, month, day of week; names, ranges,
   lists and steps) or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. Day fields work as
   in Vixie cron: two restricted ones are either-or, one that starts with `*` narrows the other.
   Runs closer than 5 minutes apart are refused: each one is a turn of the session. On a DST
-  change, a time that does not exist that day is skipped and a repeated hour runs once.
+  change, a time that does not exist that day is skipped (in a `time.zone` that is not this
+  computer's it runs once the gap is over) and a repeated hour runs once.
 - On time by default: a session that works gets the text right away, and Claude Code queues it
   into the running turn the way your own mid-turn messages arrive. With `--idle` (or the switch
   on the entry in the panel or the sheet) it waits until the session is free instead.
@@ -2332,8 +2350,9 @@ whether the thing happened, and the board wakes the session only when it has.
 ```
 
 Settings → Watches writes `true` and takes the key out again (a section of fields of your own stays,
-with `"on": false`). The running board follows at once; sessions already running learn
-`board wait --probe` at their next start, from the brief. Off stops the checks: a watch already set
+with `"on": false`). The running board follows at once; Claude and Antigravity sessions already
+running learn `board wait --probe` at their next start, from the brief (Codex's brief does not name
+it). Off stops the checks: a watch already set
 stays, is not probed, and its session sleeps on until it is woken some other way or watches are on
 again. Off says first how many watches stop being checked, and the card, the sheet and the schedule
 say "not checked: watches are off" for each.
@@ -2403,8 +2422,8 @@ board wait "CI run 123456789" --every 5m --silence 1d --probe 's=$(gh run view 1
 - One file per watch in `%LOCALAPPDATA%\herdr\plugins\agent-board\schedule\watches\<id>.json`,
   beside the schedule's entries rather than among them: a board from before watches does not see
   them. When a probe fires, its watch becomes a plain reminder under the same id.
-- Turned off again, watches stay in their folder unrun (`board schedule` says so); the page shows
-  none, and `board wait --probe` takes the flags as words, as before.
+- Turned off again, watches stay in their folder unrun: `board schedule` and the page say "not
+  checked: watches are off", and `board wait --probe` takes the flags as words, as before.
 - With nodes (#500): a watch runs on the board of the computer its session is on, while that
   board's `watches` is on. The node's payload still carries its watch entries; the master drops
   them on receipt, so its page does not show them. A master on an older build shows them as plain
@@ -2420,7 +2439,9 @@ A Claude session that restarts stays the same session: Claude exits and resumes 
 session's profile; see [Sleep and wake](#sleep-and-wake)), with the same session id and
 conversation, and on the way it starts every MCP server again and reads settings.json, hooks,
 skills and CLAUDE.md anew. That is the reliable way to get a dropped MCP server back, which an
-agent cannot reconnect from inside its own turn (`/mcp` is a menu in its own terminal).
+agent cannot reconnect from inside its own turn (`/mcp` is a menu in its own terminal). With the
+board's own wake an Antigravity session (`agy --conversation <id>`) and a Codex one (`codex resume
+<id>`) restart the same way; a pi session does not.
 
 - An agent asks with `board restart ["<note for after>"]` during its turn, then ends the turn.
   You ask with "Restart" in the sheet or a card's menu, for a session that lost an MCP server or
@@ -2519,8 +2540,8 @@ board sleep --when-free Report-north --self                 # and this session, 
   the checks a restart makes: its turn over (for herdr and in Claude's own registry), no dialog,
   no text the user started typing, no background command or Monitor. The command prints a line
   for each: asleep, asleep already, or kept up and why (working, a dialog, unsent text in its
-  input box, background tasks, wake refused, not a Claude session, no such session on the
-  board, a name several sessions go by). A session id or a pane names one exactly; a name two
+  input box, background tasks, wake refused, an agent wake does not put to sleep, no such session on
+  the board, a name several sessions go by). A session id or a pane names one exactly; a name two
   sessions go by takes neither, and says so.
 - `--when-free`: one held by its turn, a dialog, a draft or background tasks (or that wake
   refused just now) gets a schedule entry of kind `sleep` instead, due at once, and goes to sleep
@@ -2594,7 +2615,7 @@ phone sees it read only):
   shows the end of `wake.log`), Not running (its pane was closed by hand, say; "Start"), "The
   separate herdr-wake plugin does this now" (below), or "Port 12421 is taken by another program"
   (set another `port` in the `wake` section). On but not running for more than a minute, the
-  toolbar has a quiet "Wake stopped" note that opens the panel.
+  toolbar's Status button has a quiet warning, "Wake stopped", that opens the panel.
 - **Put idle sessions to sleep** (the reaper), off by default, after 60 minutes, and the sessions
   never to put to sleep: names, workspace labels or titles, exact in any case, or `/regex/`, one
   per line.
@@ -2621,12 +2642,14 @@ not the focused one and its input box holds no draft; it is not in the list neve
 its conversation shows no CronCreate or ScheduleWakeup call in the last 7 days (such jobs live in
 the session and would stop with it); and it could be woken again in its profile
 ([Claude profiles](#claude-profiles)). When `/exit` asks whether to stop background tasks, wake
-cancels and leaves it running. At most `maxPerRound` (3) go to sleep a minute. Wake reads each
+cancels and leaves it running. At most `maxPerRound` (3) go to sleep a minute.
+Antigravity and Codex sessions idle that long go to sleep too, by the same list, focus and limit;
+pi's are left alone. Wake reads each
 conversation from where its last round stopped, 64 MB a round at most: one longer than that, new to
 wake, keeps its session up until it has been read through (a round for every 64 MB), and so does
 `--reap-dry`, which reads once, calling it a session with scheduled jobs.
 `bun src/entrypoints/wake.ts --reap-dry`, in the plugin's folder, prints the verdict for every
-Claude pane without putting anything to sleep.
+Claude and Antigravity pane without putting anything to sleep; Codex panes are not in it.
 
 **A session you `/exit` yourself**, or one that was killed, counts as asleep too while its pane
 stays open, reaper on or not: within 15 seconds its pane is marked `💤` and its card offers Wake,
@@ -2913,9 +2936,9 @@ the board and spawn-agent share it; a ticket whose process ended is dropped by t
 
 Sessions pile up: one-off jobs that are done, sessions asleep for days. "Archive" takes one off
 the board. The board mirrors herdr, so the session's pane closes (its tab, when nothing else is in
-it); Claude keeps the conversation on disk, so it can come back.
+it); the agent keeps the conversation on disk, so it can come back.
 
-- No confirmation, forgiveness instead: the card flies into the Archive button on the toolbar
+- No confirmation, forgiveness instead: the card flies into Archive in the rail on the left
   and a toast says "<name> archived · Return" for a few seconds. Its pane closes 8 seconds after
   the click (`archiveUndoSec` in config.json), so Return (or Ctrl+Z) in that time puts the card back as it was, nothing closed.
   That wait is kept in the archive's record on disk: a reload of the page or a restart of the
@@ -2959,7 +2982,7 @@ it); Claude keeps the conversation on disk, so it can come back.
   and a lane's menu offer "Archive the sleeping ones": asleep for over a day, 3 days, a week, or
   all of them, each with its count. Only sleeping sessions in "Idle": those that wait on you or
   on someone else stay, and so do [favorites](#favorites). One toast, one Return for all.
-- "Archive" on the toolbar opens the list, by the day each went, newest first, with a search over
+- "Archive" in the rail opens the list, by the day each went, newest first, with a search over
   the name, lane, folder, what the card said last and the day. While sleeping sessions have sat
   in "Idle" for over 3 days, it offers to take them along. Each row has Return and, two clicks,
   "Remove from the archive": the record, the card and the held reminders go; Claude's
@@ -3012,7 +3035,8 @@ On Windows and macOS, `herdr plugin action invoke agent-board.notifications` (`b
 The title is `<workspace> · <session>`. None comes for the pane you are looking at (focused in
 herdr, with the terminal in front), for a subagent, or for a `claude -p` run inside a session.
 While [presence](#presence) has you on a call (its `presence.json` says so and config.json still
-turns presence on), each goes to the notification center without popping up. A
+turns presence on), each goes to the notification center without popping up on Windows; on macOS
+they pop up as ever. A
 newer one replaces the pane's last one in the notification center. They make no sound (herdr
 plays its own). A click opens that session on the web board when the board runs and has it (as
 `src/entrypoints/web-open.ts --pane` does); else herdr goes to the pane and the terminal comes to
@@ -3076,7 +3100,8 @@ Settings → Presence turns it on, or `presence` in config.json:
 - `auto` (the default): the board switches by itself. You count as away after `idleMinutes`
   without keyboard or mouse input, or once the screen is locked. You count as here again on input,
   on unlocking, or on using the board's page on this computer.
-- `suggest`: the board only offers the switch, next to the toolbar's switch.
+- `suggest`: the board only offers the switch, under Here and Away in what the toolbar's Status
+  button opens.
 - `off`: the manual switch alone.
 
 A third state, "on a call", comes from [MokuPilot](https://github.com/MokuTeam/MokuPilot): while
@@ -3087,9 +3112,9 @@ before (here or away) once the call ends; under `auto`, away before it but plain
 nothing. Sessions read that you are on a call and slow to answer: they go on with what they can
 decide themselves, and their questions wait under "needs you" on the board. The Windows
 notifications (see [Notifications](#notifications)) go quietly to the notification center
-instead of popping up. You can set the call by hand too, for one MokuPilot does not see: the
-phone button next to the switch (shown where MokuPilot runs), `board presence call`, or the API.
-Pressing the switch while on a call ends it. Clearing it by hand while a MokuPilot call goes on
+instead of popping up. You can set the call by hand too, for one MokuPilot does not see: Call
+beside Here and Away (shown where MokuPilot runs), `board presence call`, or the API.
+Pressing Here or Away while on a call ends it. Clearing it by hand while a MokuPilot call goes on
 holds until the next call, across a restart of the board too.
 
 A switch by hand wins until the next clear change. Press "away" at the keyboard and the input right
@@ -3098,7 +3123,8 @@ for "here" while the screen still counts as idle.
 
 To switch it:
 
-- the board: the toolbar's Here / Away switch, which is also on the phone and in the PWA;
+- the board: Here and Away in what the toolbar's Status button opens, on the phone and in the PWA
+  too;
 - the command line: `board presence` prints the state, `board presence here|away|call` sets it,
   and `board away [on|off]` does the same;
 - HTTP: `GET /api/presence` gives `{ presence }`, which is null while presence is off.
@@ -3229,9 +3255,9 @@ the payload, no toolbar button, and `board journal` says it is off (`src/core/jo
 `src/entrypoints/journal-cli.ts`).
 
 The event store of the Workdesk coordinator (`board-events.db`, #447) is not reused for it: that one
-is on only with `boardEvents`, sees only panes with one unique Claude id and no sleepers, has no
-split between finished and waiting on someone else, keeps no line, and is pruned by its reader's
-acknowledgements. The journal follows its pattern (a file of its own) instead.
+is on only with `boardEvents`, sees only panes with one unique Claude or Codex id and no sleepers,
+has no split between finished and waiting on someone else, keeps no line, and is pruned by its
+reader's acknowledgements. The journal follows its pattern (a file of its own) instead.
 
 ## Tasks
 
@@ -3244,10 +3270,11 @@ Settings → Tasks turns it on, or `todos` in config.json:
 
 - **My pins only** (`"todos": { "agents": false }`): you pin points yourself; agents are told
   nothing and `board todo add` is refused. Nothing changes for the agents.
-- **Pins and agents** (`"todos": true`): also, Claude sessions are told in their brief to record
-  what they hand you to do, and (with `--mine`) a promise of their own they defer, with
-  `board todo add`. Nothing else: not their working steps, not questions (those are `board ask`).
-  When an agent sees one of your points done, it says so on the board and you confirm (below).
+- **Pins and agents** (`"todos": true`): also, Claude and Antigravity sessions are told in their
+  brief to record what they hand you to do, and (with `--mine`) a promise of their own they defer,
+  with `board todo add`. Nothing else: not their working steps, not questions (those are `board
+  ask`). When an agent sees one of your points done, it says so on the board and you confirm
+  (below).
 - **Pins and agents, agents close them** (`"todos": { "autoClose": true }`): the same, but an agent
   closes your point itself when it sees it done, saying why; you can open it again.
 - **Off** (no `todos`): no button, no 📌, no brief line. The points stay on the cards and show
@@ -3269,8 +3296,8 @@ and at the next change.
 **What a point is about.** `board todo add --ref <ticket, file or link> --why "<what it waits on>"`:
 the panel shows the ref (a link opens in a new tab) and the reason under the point's text.
 
-**The panel.** "Tasks" in the toolbar, with the count of your open points (and, apart, how many
-agents say are done), opens the list across sessions. First **Agents say these are done**: each
+**The panel.** "Tasks" in the rail on the left, with the count of your open points (and, apart, how
+many agents say are done), opens the list across sessions. First **Agents say these are done**: each
 with what the agent said settled it, Close and Keep open, and Close all for a session with more
 than one. Then the open points by lane, in the board's order, and by session, with its state
 (working, waiting...), the one with the oldest open point first. Mine, Agents' or All. Each point:
@@ -3282,11 +3309,12 @@ the 30 newest on a card.
 **Closing.** An agent closes its own promises (`board todo done <key> --why "<what settled it>"`).
 On one of yours the same command proposes it done: it stays open, under "Agents say these are
 done", until you close it or keep it open; with `autoClose` it is closed at once. You close any.
-An agent hears of its session's open points, with their keys, on its next prompt after they
-change (added, closed, proposed), and again when it starts or resumes (its context lost them): one
-line from the hook, read only for a card that has points. The points live on the cards (`todos`),
-changed under the card's lock, so the board and `board todo` writing at once never lose each
-other's change. Only sessions on the board count: an archived session's points come back with it.
+A Claude or Antigravity session hears of its open points, with their keys, on its next prompt after
+they change (added, closed, proposed), and again when it starts or resumes (its context lost them):
+one line from the hook, read only for a card that has points. The points live on the cards
+(`todos`), changed under the card's lock, so the board and `board todo` writing at once never lose
+each other's change. Only sessions on the board count: an archived session's points come back with
+it.
 
 Not yet (see #202): a jump to the message a point came from (1b), a badge on the card, the open
 points in the sheet.
@@ -3294,9 +3322,9 @@ points in the sheet.
 ## Threads
 
 Off unless you turn it on (#379, the design is [docs/design/threads](docs/design/threads/README.md);
-phases 1 and the board's side of 3 are built). A long-lived session that hands work out used to get every worker's full
-report in its own conversation. With threads a worker posts its result to a thread the board keeps,
-and the session that handed the work out gets one line:
+phases 1 to 4 are built on the board's side, 5 and 6 are not yet). A long-lived session that hands
+work out used to get every worker's full report in its own conversation. With threads a worker posts
+its result to a thread the board keeps, and the session that handed the work out gets one line:
 
 ```
 [board reminder from threads] atlas-13 done: 217 rows mapped, 3 flagged in the report. More: board thread changes
@@ -3332,7 +3360,8 @@ node goes by its config.json.
 
 `board thread --help` lists the commands: `new`, `post`, `done`, `ask` (the thread waits on you and
 the card goes under "Needs me", as `board ask` does), `set`, `show`, `list`, `changes`, `watch`,
-`unwatch`, `link`, `open`, `import`. Every write prints one line and works with the board stopped. Who
+`unwatch`, `link`, `open`, `import`, `share`, and, while case files or verified done are on, `brief`
+and `verdict`. Every write prints one line and works with the board stopped. Who
 wrote an entry is the session that ran the command (or the one `--session` names, MokuPilot's day
 session by its id); outside a session, you.
 
@@ -3376,9 +3405,12 @@ another device is followed too, once that device's board is of this version. The
 has one of its own: then the earlier one's is dropped (#1375).
 
 With the key absent nothing changes: no brief line, nothing in the payload, nothing in the hook that
-runs on every prompt, the tables in `board.db` stay empty, and no task board is read. Not yet:
-sharing a thread with a teammate (phase 4 of the design) and MokuPilot's own side of phase 3 (in its
-repository).
+runs on every prompt, the tables in `board.db` stay empty, and no task board is read.
+
+With [Team](#team) on, `board thread share <key> <name|team|channel> [--history]` asks you to share
+a thread with a teammate's board: from then on every entry that is not `--private` goes to them.
+Not yet: phases 5 and 6 of the design (to-do points as threads, a digest to an outside chat).
+MokuPilot's own side of phase 3 is in its repository.
 
 **Verified done** (#492). In **Settings → Features → Threads → Verified done** (shown while
 threads are on), the switch turns verification on (`"verify": true` when using defaults) and off
@@ -3530,11 +3562,12 @@ or that goes out to another person: those ask without it. `board thread ask` tak
 Options and a default are for a session's own question: `board ask --session <another>` with them is
 refused, since the default would be typed in with nobody asking.
 
-A **Decisions** pill in the toolbar counts what waits on you across lanes and opens the queue: each
-question with its options, the recommendation, how long ago it was asked and the time to its default,
-answered right there. A default that ran is never silent: until you open the panel again, its top says
-what went by default since you last looked (the question and what the session went with), and the pill
-carries a mark. The phone gets the same queue. `board decisions [--json]` prints it for a day assistant.
+**Decisions** in the rail on the left counts what waits on you across lanes and opens the queue:
+each question with its options, the recommendation, how long ago it was asked and the time to its
+default, answered right there. A default that ran is never silent: until you open the panel again,
+its top says what went by default since you last looked (the question and what the session went
+with), and Decisions in the rail carries a mark. The phone gets the same queue. `board decisions
+[--json]` prints it for a day assistant.
 
 Every decision is kept in the board's database (question, options, the answer, whether you or the
 default gave it, or the question was withdrawn, and when): the session's sheet lists its own, and
@@ -3560,16 +3593,16 @@ in the thread as a private entry, so on a shared thread the peers get none of it
 ```
 
 Settings → Decisions on the computer's own page turns them on and off, and under it allows a default
-answer or not, with no restart; sessions already running learn the options at their next start, from
-the brief. Off keeps `"defaults": false` aside as `"on": false`. A default already set does not run
-while decisions are off: at its time it is dropped (the log says so), and Off says first how many
-will not run. `board ask` with `--option`, `--recommend` or `--default-after` while they are off
-takes the flags as words of the question and says so. By hand, `"decisions": true`, or
-`"decisions": { "defaults": false }` for the options, the queue and the record without anything
-deciding by itself: `--default-after` is refused with one line. With the key absent nothing changes:
-`board ask` takes every word as the question, the brief, the payload and the hook are as before, and
-the table in `board.db` stays empty. Not yet: the queue in a messenger with buttons, and approvals an
-agent can check.
+answer or not, with no restart; Claude and Antigravity sessions already running learn the options at
+their next start, from the brief (Codex's brief does not name them). Off keeps `"defaults": false`
+aside as `"on": false`. A default already set does not run while decisions are off: at its time it
+is dropped (the log says so), and Off says first how many will not run. `board ask` with `--option`,
+`--recommend` or `--default-after` while they are off takes the flags as words of the question and
+says so. By hand, `"decisions": true`, or `"decisions": { "defaults": false }` for the options, the
+queue and the record without anything deciding by itself: `--default-after` is refused with one
+line. With the key absent nothing changes: `board ask` takes every word as the question, the brief,
+the payload and the hook are as before, and the table in `board.db` stays empty. Not yet: the queue
+in a messenger with buttons, and approvals an agent can check.
 
 ## Workdesk assignments
 
@@ -3751,8 +3784,8 @@ so an agent runs it in the background, and prints `ok · <id> · <where> · <tim
 `expired`; `--no-wait` returns at once, then `board secret status <id> [--wait]`. Also
 `board secret cancel <id>`, `list` and `sinks` (what each takes). A session has at most five
 requests waiting and asks at most ten times in ten minutes, cancelled ones counted, so a loop of
-asks cannot push the audit's lines out (#275). Claude sessions hear of it in their brief, only
-where config.json has sinks.
+asks cannot push the audit's lines out (#275). Claude and Antigravity sessions hear of it in their
+brief, only where config.json has sinks.
 
 **The form**, at the top of the session's sheet: what it is for, where the values go (the file and
 where in it, the vault's folder and item, the variables, the method and URL) with the request's
@@ -3785,9 +3818,12 @@ conversation, its transcripts and its provider.
 An experiment (#231), off unless a `team` key is in config.json. Boards of people you trust talk
 through one small hub that you or a teammate runs: a board asks a question of another person's
 board, the hub holds it while that board is away, and the answer to "did it arrive" is signed by
-the board that received it. Nothing else crosses: no sessions, no files, no herdr commands. What
-comes in is shown in Settings → Team… and kept in a thread; it never starts, types into or
-launches anything.
+the board that received it. What else crosses is what you send or share: files you attach; a
+[thread](#threads) you share, with its status and the text and file of every entry that is not
+`--private`; and, with agents on for a person, the names of the sessions in the lanes you share
+with them. No session's conversation crosses, and no herdr command. What comes in is shown in the
+Team panel and kept in a thread; it launches nothing, and only with agents on (below) does it reach
+a session, as a reminder typed into it.
 
 Step by step, for the hub's admin and for each member, with what to do when it does not work:
 [docs/team-quickstart.md](docs/team-quickstart.md) (English, then Russian).
@@ -3907,7 +3943,7 @@ read out (what lands after stays unread), and not at all while a message in it i
 changed key, which only you can accept. None of them sends anything; an agent that wants to answer writes a
 draft (`board team draft`) or, where you turned agents on, posts as below.
 
-**Away from the computer.** The Team panel and the head's button work on your own phone and through
+**Away from the computer.** The Team panel works on your own phone and through
 your own domain too: the tunnel's login, and a phone paired from this computer's own Tailscale
 login (not a desk, and not another Tailscale user that `remote.allow` lets in). There it reads the
 team, sends as you, starts a topic, sends or discards a draft, mutes a thread and marks read.
@@ -3920,13 +3956,15 @@ and counted on his roster row, marked "draft from an agent", with Send and Disca
 this board until you press Send; Discard drops it. There is no command that sends: at most 20
 drafts wait (a new one is refused until you settle some), each up to the same 4000 characters as a
 message. What you send from a draft goes out marked `via: "agent"` inside the signed message, which
-the hub relays and cannot strip: Roman sees "via Ana's agent" (the name is Roman's own roster entry for your key,
-never anything in the message), and you see "via your agent" on your own copy. A message you type in the panel carries no mark.
+the hub relays and cannot strip: Roman sees the agent's name with "Ana's board" (Ana is Roman's own
+roster entry for your key, never anything in the message), and you see it with "your board" on your
+own copy. A message you type in the panel carries no mark.
 
-Until #224 (below) the draft is a convenience, not a lock: an agent on the same machine can send on its
-own, either by creating a draft and sending it, or by calling the board's local `/api/team/send`
-directly, in which case the message carries no agent mark at all. The "via agent" mark only says the
-draft came from `board team draft`; it does not say that a person looked at it.
+Unless **Confirm with a passkey** is on (#224, below), the draft is a convenience, not a lock: an
+agent on the same machine can send on its own, either by creating a draft and sending it, or by
+calling the board's local `/api/team/send` directly, in which case the message carries no agent mark
+at all. The agent's mark only says the draft came from `board team draft`; it does not say that a
+person looked at it.
 
 **Threads and the team chat (#216).** Messages go in threads: each pair of members has its
 `general` thread (the flat thread from before) and topic threads with a title and an optional link
@@ -3971,7 +4009,7 @@ as above: an agent's post is a draft, and what comes in reaches no session. On f
   answers with `board team reply <thread> [--file <path>] "<text>"` (a thread's id or its first 8 characters, a
   person's name for your `general` with them, `team` for the team's). The board marks it as an
   agent's and names the session (`via: "agent"`, `agent: <session>` in the signed body), whatever the
-  request says: the receiving board shows "from Ana's agent board-216". `board team thread` prints
+  request says: the receiving board shows `board-216` with "Ana's board". `board team thread` prints
   each message with a ref after its time (`[2026-11-11 14:05 msg 9f8e7d6c]`) and says which message a
   reply answers; `board team reply <thread> --to <message> "<text>"` answers that one in particular
   (#373), as Reply does in the panel. Held as a draft, it still answers it when you press Send.
@@ -4053,7 +4091,7 @@ without asking for 30 minutes; a reload or a restart of the board ends that.
 
 A send from your phone (the app, the board in the phone's browser, or your domain), sending an
 agent's draft there, or a shared thread's entry cannot open that window: it lives on `localhost`
-of the computer. With the switch on it waits on the computer instead (#377): the head's Team button
+of the computer. With the switch on it waits on the computer instead (#377): Team in the rail
 counts it, the Team panel lists it at the top under **From your phone, waiting for your passkey**,
 and **Confirm…** opens the window. Each waits 2 minutes and is then not sent; the phone says it
 waits, not that it failed. The phone gets no 30 minutes of sending from it: each send waits for
@@ -4098,7 +4136,7 @@ its length and the limit. `board team thread` lists a file that came in by its n
 where it was saved. In the panel a file shows on its line with its name and size, a picture inline
 once it is here, and a draft that carries one says so, as the confirmation window does. A board
 fetches at most 100 MB a file and 1 GB a day from one member on its own; past that theirs wait on
-the hub. The panel's attach button comes with the composer of #370.
+the hub. The panel's message box has a button of its own to attach files.
 
 **Running the hub.** `bun hub/src/main.ts`: see [hub/README.md](hub/README.md) for the options,
 invites, revoking a member and what it keeps. It is not part of the plugin; run it on one machine
@@ -4108,14 +4146,15 @@ front of it, the boards' hub then being `wss://hub.example.com` and no Tailscale
 
 **What the MVP does not do.**
 
-- No offers, no replies to offers, no status or data: the only message is a `question`, text up
-  to 4000 characters. It reaches a person, and a session only where you turned agents on (above).
+- No offers and no replies to offers: the only message is a `question`, text up to 4000
+  characters, with a file beside it. An entry of a shared thread goes as one too, with the thread's
+  status. It reaches a person, and a session only where you turned agents on (above).
 - No end-to-end encryption of text: the hub sees the text of a message while it waits for its
   recipient (and deletes it after the ack or the expiry). Messages are signed, not sealed; files
   are sealed (above). Run a hub you trust.
 - The line between what a human may do and what an agent may do on the board is not enforced
-  (#224): anyone who can reach the board's local API can send as you. Use it on a computer you
-  alone use.
+  unless **Confirm with a passkey** is on (#224, above; off by default): without it, anyone who can
+  reach the board's local API can send as you. Use it on a computer you alone use.
 - The hub is trusted by the address given at join; it has no identity of its own yet. Over
   `wss://` the board checks the hub's certificate for that name, as a browser does.
 
@@ -4217,9 +4256,9 @@ logged too (closing a billed day is for later). The board knows no client's rule
 
 **Billable or not.** A client's entries are billable unless its `billable` is `false` (a lane
 never billed); `nonBillable` lists the projects of a billed client that are not (each one of its
-`projects`, or it is a problem; a client that takes any project has no list to hold them against,
-so there they are taken as written). An entry can be set the other way (`--billable`,
-`--non-billable`, the editor's switch, Toggl's own Billable on import with
+`projects` or its `retired` ones, or it is a problem; a client that takes any project has no list to
+hold them against, so there they are taken as written). An entry can be set the other way
+(`--billable`, `--non-billable`, the editor's switch, Toggl's own Billable on import with
 `--billable-from-toggl`), and `--default-billable` puts it back to what the config says; set the
 way the config has it already, an entry that follows the config stays so (no change). An entry
 that follows the config is billable as the config says when a day is read: a later change of
@@ -4296,7 +4335,8 @@ change of the duration shows the start kept.
   The journal row of the change names the master (`changedBy`); the entry keeps its writer in
   `by`. The owner changes any. `--expect <rev>` refuses a change to an entry changed since it was
   read. A session is known by Claude Code's session id,
-  which `/clear` changes: after a `/clear`, a session's earlier entries need `--force` too. Run
+  which `/clear` changes: after a `/clear`, a session's earlier entries need `--force` too (not for a
+  session marked as a project's master, whose `/clear` the board follows). Run
   outside a session, the command is the owner's.
 - **Move** keeps the start's wall clock in the client's zone on the new date, and the duration,
   across a DST change too.
@@ -4345,8 +4385,8 @@ null without `clients`. An error is `{ "ok": false, "error": "<code>", "message"
 text). **While `problems` is not empty, an agent stops:** the day's figures were worked out with
 what of config.json checks out, and are not to be billed from.
 
-**The Time panel.** "Time" in the toolbar, and a lane's total for today by its name, open the day
-by client as it will be billed, on today each time: the day before and after and Today, the
+**The Time panel.** "Time" in the rail on the left, and a lane's total for today by its name, open
+the day by client as it will be billed, on today each time: the day before and after and Today, the
 clients as chips with their billed hours, each client's lines with their entries (times on this
 browser's clock, the description, the project, the session that logged it: a tap opens its sheet),
 the held ones apart, and the totals. On a phone
@@ -4506,15 +4546,15 @@ Each source has a short `label` and a colour: its own `color`, else its `lane`'s
 so a call reads as that client's and matches its cards. `everyMin`, `pastDays` (35) and
 `futureDays` (90) set how often and how far a sync reaches.
 
-**The panel.** The toolbar's Calendar button opens it in the side panels' place (docked or
+**The panel.** Calendar in the rail on the left opens it in the side panels' place (docked or
 floating, resized like the others). Day, week, month and agenda, as Google Calendar has them;
 Today and the arrows; the time now as a red line; events of every source side by side where they
 overlap (in a narrow day, each a little further in); all-day events in a strip on top. An event
 shows its title, time and label; a tap opens its card (where, who is invited, your answer, the
 provider's page). Declined and cancelled events are struck and faded, unanswered ones outlined,
 past ones quieter. A call with a join link (Meet, Zoom, Teams, Webex…) has it one tap away on its
-block and its row; when a call is on or starts within fifteen minutes, the toolbar's button says
-so and its join link sits next to it. A tap on a source's mark hides or shows its events. On a
+block and its row; when a call is on or starts within fifteen minutes, the toolbar gets a button
+that says so, its join link next to it. A tap on a source's mark hides or shows its events. On a
 phone the week opens as the agenda.
 
 **Reminders** (#335). Ten minutes before each timed event of every source, a reminder comes on the
@@ -4573,7 +4613,8 @@ Because what goes in there can be the record a bill is made from, it is backed u
 computer from the first day: sealed with your passphrase, to your server, to a folder a sync
 client takes off the computer, or both (both is better: two copies in two places).
 
-**Settings → Backup…** (on the board on this computer only):
+**Settings → Backup…** (on the board on this computer only, unless
+[`remote.ownerAdmin`](#admin-panels-on-a-headless-master-remoteowneradmin) is on):
 
 - **Passphrase.** Every snapshot is sealed with it (AES-256-GCM, with a key made from it by
   scrypt). Keep it in your password manager: without it no snapshot opens on another computer.
@@ -4625,17 +4666,18 @@ removed while the newest is a month after the one before it, or the clock a mont
 (a clock that jumped would take the history; a board off for a month skips one rotation), except
 on the server when its folder is over its cap: then the rotation runs all the same.
 
-**What could be wrong** shows at the top of the panel, as a note in the board's toolbar on every
-page (a phone's too, in a few words, with no error text), and in `board doctor`: no target, no
-passphrase, a target that failed or is held, no good backup for more than a day, a snapshot
-dated ahead of the clock. A damaged
+**What could be wrong** shows at the top of the panel, among the warnings of the toolbar's Status
+button on every page (a phone's too, in a few words, with no error text), and in `board doctor`: no
+target, no passphrase, a target that failed or is held, no good backup for more than a day, a
+snapshot dated ahead of the clock. A damaged
 database is never sent: it would only push good snapshots out of the rotation. A database that
 holds fewer changes than its last backup (emptied, or an older copy put back by hand), or that is
 gone after a backup, is held too: nothing scheduled sends it, so the backups keep the better one;
 `board backup now` sends it on purpose (in the panel, Back up now asks a second click), or
 `board db restore` brings the better one back.
 
-**Restore.** `board db restore` lists the snapshots each target holds;
+**Restore.** `board db restore` says how many snapshots each target holds and lists the newest ten
+(`board backup list` lists them all);
 `board db restore --target server` (or `folder`) brings back the newest that opens whole: each
 newer one it passes over (cut short, changed, or a file that cannot be read) is named with why, so
 the hours it held are known to be missing; one dated more than a day ahead is left out; it looks at
@@ -4711,8 +4753,10 @@ it needs:
   (`remote-devices.json` in the state folder), and takes it from that device only. Unpair (two
   clicks) or `board remote revoke` ends it.
 - **Nothing on this computer's screen.** A phone cannot open files or links here, focus herdr or
-  raise windows; the board's page itself is not served to it. Everything else answers as for the
-  web board, with the same checks.
+  raise windows; the board's page itself is not served to it. Nor does it get the panels and routes
+  for the board on this computer only (Backup, Remote access, Devices and the like; see
+  [`remote.ownerAdmin`](#admin-panels-on-a-headless-master-remoteowneradmin)). Everything else
+  answers as for the web board, with the same checks.
 - **Unless it is your desk.** When the board runs on a server and you attach to its herdr from your
   own computer (`herdr --remote <host>`), the board in that computer's browser is a paired device
   too. `board remote desk <id>`, on the server only, marks it as your desk: from it **Go to herdr**
@@ -4725,7 +4769,8 @@ Linux with ufw: `sudo ufw allow in on tailscale0 to any port 12422 proto tcp`). 
 listens and Tailscale is never asked.
 
 `GET /api/hello` says what the board is (`{ board, api, version, host, name, dnsName, platform,
-remote }`, `api` 1). `GET /api/process` (this computer only, refused on every remote listener)
+remote }`, `api` 1). `GET /api/process` (this computer only, refused on every remote listener
+unless `remote.ownerAdmin` is on)
 says which process it is and where it is installed (`{ board, pid, root }`): the board command and
 `board doctor` tell this install's board from an old one on the port by it. On the Tailscale address also: `POST /api/remote/pair` with `{ name }` (202
 `{ id }`), `GET /api/remote/pair/<id>` (`pending`, `denied`, once `approved` with `token`, then
@@ -4836,16 +4881,17 @@ tunnel's user and Caddy can enter, so only Caddy reaches it, tunnel up or down.
 
 - **The board, as a phone has it**: cards, answers, messages, starting sessions, the terminal.
   Not what acts on this computer's screen (opening files, links or windows, focus), nor what
-  Settings → Remote access… and Phones… do: those routes answer this computer's own board only.
+  Settings → Remote access… and Phones… do: those routes answer this computer's own board only,
+  unless [`remote.ownerAdmin`](#admin-panels-on-a-headless-master-remoteowneradmin) is on.
 - **The terminal is a shell on this computer, with your rights.** Through it, or through a session
   it starts (an agent runs commands too), a login can read and change anything you can, the
   board's own files included: the password's hash, the code's secret, the tunnel's key,
   config.json. A login is full access to this computer.
 - **The board's own files are not served through the domain.** The routes that read a file by a
   path the request names (quick look, previews, the folder picker, a checkout's changes) refuse
-  the state folder (but its `uploads`, where attached pictures are), the config folder and the
-  folder of a key of your own. That is all they guarantee: they are fences on the board's routes,
-  not on the terminal.
+  the state folder (but its `uploads`, where attached pictures are, and `thread-files`, where the
+  threads' files are), the config folder and the folder of a key of your own. That is all they
+  guarantee: they are fences on the board's routes, not on the terminal.
 
 So treat a login like your own shell. That is why it is a passkey, or a password and a code from
 an authenticator app, with a lockout; why a login lasts 30 days at most; and why End and End all,
@@ -5219,7 +5265,9 @@ board does not set up, it stops before changing anything and says why.
 ### On this computer
 
 Settings → **Remote access…** on the web board: on this computer's own board only, never through
-the domain or Tailscale. It has three parts: Tunnel, Login and Active logins.
+the domain or Tailscale unless
+[`remote.ownerAdmin`](#admin-panels-on-a-headless-master-remoteowneradmin) is on. It has three
+parts: Tunnel, Login and Active logins.
 
 1. **The fields**: the server, the user (`boardtunnel`) and the domain; the SSH port (22), the
    key, the socket, the public port (443) and the local port have defaults (see
@@ -5346,7 +5394,7 @@ already authorised local or owner-admin session).
 
 ## Language
 
-English and Russian. Settings (the gear) on the web board's toolbar switches between them; the
+English and Russian. Settings (the gear) on the web board switches between them; the
 choice is `language` in config.json (`"auto"`, the default, follows the system's language,
 English when there is no dictionary for it). A switch reaches at once the web board, the
 terminal board, error messages, and the agents' next brief, which tells them the language to
@@ -5437,13 +5485,13 @@ to the board's own command when there is none (a status line someone else set st
 after every reply with the session's state; it keeps the account's 5h and 7d usage windows
 (`claude-limits-latest.json` in the state folder, the usagebar shape) and each session's context fill
 and effort level (`context/<session id>.json`), and prints a short line under the prompt:
-`ctx 34% · 5h 23% · 7d 41%`. The board shows the windows as a pill by the live dot (windows past
-their reset left out), and a Claude session's context fill and effort at the foot of its card
-(`85k / 200k (42%) · Effort high`) and in the sheet. The effort is the live one, a session-only
-`/effort` included (Claude Code runs the status line again for it); a model without effort, or a
-Claude Code that does not report it, shows none on the card. Without the status line the board
-falls back to the usagebar cache and to the tokens of the last request in the transcript, and the
-card shows no effort.
+`ctx 34% · 5h 23% · 7d 41%`. The board shows the windows on the toolbar's Status button and in what
+it opens (windows past their reset left out), and a Claude session's context fill and effort at the
+foot of its card (`85k / 200k (42%) · Effort high`) and in the sheet. The effort is the live one, a
+session-only `/effort` included (Claude Code runs the status line again for it); a model without
+effort, or a Claude Code that does not report it, shows none on the card. Without the status line
+the board falls back to the usagebar cache and to the tokens of the last request in the transcript,
+and the card shows no effort.
 
 Files (`src/adapters/files.ts`, `src/server/routes/fs.ts`, `web/src/components/files/`): `POST /api/fs/stat` (which of these paths exist),
 `POST /api/fs/preview`, `POST /api/fs/open` (`open` or `reveal`, through explorer.exe, `open`
@@ -5472,8 +5520,8 @@ board.
 
 New sessions (`src/services/launch/`, `web/src/components/launch/`): `GET /api/launch/options` (herdr's workspaces,
 recent folders, the launcher, and `agents`: the agents a start may name, `[{ id, title }]` with
-`claude` first and `pi` when it is offered, none with `launch.command` or `launch.agent`; `agent`:
-the one a start that names none starts as, `launch.default` when offered), `POST /api/fs/dirs` (the subfolders of a folder, or the drives),
+`claude` first, then `pi`, `agy` and `codex` when offered, none with `launch.command` or
+`launch.agent`; `agent`: the one a start that names none starts as, `launch.default` when offered), `POST /api/fs/dirs` (the subfolders of a folder, or the drives),
 `POST /api/launch` (starts one in the background; `agent`, optional, one of `agents`, else refused
 with `field: "agent"`; its progress is `launches` in the board payload, each with its `agent`), `POST /api/launch/<id>/dismiss` and `/focus`. `POST /api/launch` also needs the page's
 own `Origin` when the browser sends one, and fresh herdr data like every action through herdr.
@@ -5549,7 +5597,7 @@ board cats                known categories
 board remind <when> "<text>"   at that time, "[board reminder] <text>" goes into the session
 board every "<cron>" "<text>"  the same on a cron schedule
   --idle                  (remind, every) wait until the session is free, not on time
-board restart ["<note>"]  once this turn is over: Claude exits and resumes in its pane (MCP
+board restart ["<note>"]  once this turn is over: the agent exits and resumes in its pane (MCP
                           servers, settings, hooks, skills load anew), then gets
                           "[board reminder; restarted as you asked] <note>"; see Restart
 board schedule [--all]    this session's entries (every session's), those parked with an
@@ -5790,7 +5838,8 @@ raise, default `<COMPUTERNAME>:*`), `raiseTerminal`, `launch` (how new sessions 
 with a fork of a session: `false` turns them off; `{ "dir": "<MokuPilot checkout>" }` runs its
 `.venv` Python with `run.py` on Windows, its `meet` elsewhere; `{ "command": [...] }` a program
 and its first arguments, one per element, no shell, the board adding `call --claude-session <id>
---cwd <folder>`, or the whole line when it has `{session}` or `{cwd}` in it; `"mode"`:
+--cwd <folder>` (for an Antigravity session `call --harness agy --session <id> --cwd <folder>`), or
+the whole line when it has `{session}`, `{cwd}` or `{harness}` in it; `"mode"`:
 `"auto"`, `"local"` or `"link"`, where a call starts, set by Settings → MokuPilot…, the older
 `"link": true` read as `"link"`).
 
@@ -6119,12 +6168,14 @@ answer as before. The MokuPilot bridge (#700) keeps its own stream for now.
 ### A node reads its master's feature flags
 
 The handover takes the master-owned sections (threads, time, calendar, decisions, journal,
-presence, team, watches, todos, workdesk, remote, tunnel) out of a node's config.json, so a node
-used to read every one of them as off. Now the master posts which of them are on, with the few
-fields the gates read (whether agents use threads or tasks, case files, whether a decision's default
-may answer), to each node's door when the relay's stream opens and again whenever its config.json
-changes (`POST /api/node/master-flags`). Names and switches only: no hub, key or calendar source
-leaves the master. The one value beside them is `time.zone`, when the master's config.json sets it.
+presence, team, watches, todos, workdesk, remote) out of a node's config.json and turns its tunnel
+off, so a node used to read every one of them as off. Now the master posts which of them are on,
+with the few fields the gates read (whether agents use threads or tasks, case files, whether a
+decision's default may answer), to each node's door when the relay's stream opens and again whenever
+its config.json changes (`POST /api/node/master-flags`). Names and switches only: no hub, key or
+calendar source leaves the master. Beside them go `time.zone`, when the
+master's config.json sets it, and, with presence on, whether you are here, away or on a call, since
+when, by what and in which mode, and whether a page of the board is open.
 
 The node keeps them in `<state>/node/master-flags.json` with the time they came, never in
 config.json. While the master is away they stay as they last came: nothing turns off because the
@@ -6270,5 +6321,5 @@ variables `bun test` skips them and starts no container.
 
 `herdr-wake/` is the separate plugin, deprecated (the board does this now) and kept one release
 for those who still run it, on Node.js rather than Bun: `bun test`, `bun run check` and tsc leave
-it out (their roots are `test`, `src`, `web/src`), and its tests run with
-`node --test herdr-wake/test/*.test.mjs` (Node.js 20 or newer).
+it out (tsc's roots are `src`, `web/src`, `hub`, `assistant-bridge` and `test`), and its tests run
+with `node --test herdr-wake/test/*.test.mjs` (Node.js 20 or newer).
