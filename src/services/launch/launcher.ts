@@ -104,6 +104,8 @@ export interface LaunchContext {
   /** A new workspace's first pane and tab: herdr's launcher starts the agent there, not in a new tab. */
   readonly rootPane: string | null
   readonly rootTab: string | null
+  /** `rootPane` is in a tab opened for this launch under its name; `rootTab` is another, and keeps its own (#1588). */
+  readonly ownTab?: boolean
   /** As far as the board knows: it may match a pane to a launch whose launcher has not said one yet. */
   readonly sessionId: string | null
   /**
@@ -236,7 +238,8 @@ export async function openInProfile<T>(
 ): Promise<T> {
   const codex = codexEnv(l)
   try {
-    return await open(codex ?? profileEnv(l))
+    // With a home of its own a Codex gets the node's variables beside it, none of a Claude profile's (#1588).
+    return await open(codex ? { ...l.nodeEnv, ...codex } : profileEnv(l))
   } catch (err) {
     if (codex && envRejected(err))
       throw new LaunchError(t('launch.err.codexEnv', { dir: codex.CODEX_HOME ?? '' }), 'launcher')
@@ -332,7 +335,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
       let terminal: string | null = null
       if (l.rootPane) {
         pane = l.rootPane
-        if (l.rootTab) await herdr(['tab', 'rename', l.rootTab, l.label]).catch(() => {})
+        if (l.rootTab && !l.ownTab) await herdr(['tab', 'rename', l.rootTab, l.label]).catch(() => {})
       } else {
         const opened = await openInProfile({ ...l, codexFork }, env =>
           tabCreateRoot(l.workspaceId, l.cwd, l.label, env),
