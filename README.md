@@ -484,7 +484,11 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   an older running copy takes the call in its own profile, does not find the session there and
   starts nothing). The board refuses the call before anything starts when it does not know the
   session's profile folder, and when the call goes to the viewer's computer (below), whose
-  MokuPilot runs the fork over ssh in its login's profile.
+  MokuPilot runs the fork over ssh in its login's profile. A viewer on one of the board's nodes is
+  let through: the MokuPilot there reaches the session over the node's own link, in its profile. The
+  board knows such a viewer by the node's address, or, through your own domain, by the window: one
+  the node's own agent-board opened on that computer (its `web` action, a notification) marks its
+  sign-in as that node's. A page opened there by hand, or before, does not: close it and open it so.
   Where the call starts is Settings → MokuPilot… (shown while the board offers calls):
   - **Auto** (the default): looking at the board on its own computer, the call starts there;
     from any other computer (through `tailscale serve`, your own domain, the remote mode), on
@@ -838,7 +842,8 @@ profile and no other (from a card in the wrong profile, you choose). `spawn-agen
 agent, starts the new session in the agent's own profile, hidden or not; `--profile <id>` names
 another, shown one. See [spawn-agent](#spawn-agent). A MokuPilot call starts in the session's
 profile too, whichever one a running MokuPilot is in; by link (MokuPilot on the viewer's computer)
-it goes only from a session in the board's own profile (see [Web board](#web-board)).
+it goes only from a session in the board's own profile, or to a node of the board (see
+[Web board](#web-board)).
 
 **Waking stays in the profile.** Every wake, whoever asks for it (the Wake button, Enter on the
 terminal board, a message, a reminder, a restart, another session's SendMessage, a Telegram

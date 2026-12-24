@@ -3,7 +3,16 @@
 // `board node forget`: a master forgotten in either ends the other's watch.
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -134,7 +143,7 @@ describe('masters.json', () => {
         }
         expect(mastersDamaged(thrown)).toBe(true)
         expect(readFileSync(path, 'utf8')).toBe(bad)
-        expect(mastersFileState(dir)).toEqual({ file: path, reads: false, good: false, damaged: [] })
+        expect(mastersFileState(dir)).toEqual({ file: path, reads: false, heals: false, damaged: [] })
       }
       expect(readdirSync(dir).filter(n => n.startsWith(MASTERS_DAMAGED))).toEqual([])
     } finally {
@@ -166,7 +175,7 @@ describe('masters.json', () => {
       expect(board.verify(token)?.id).toBe(master.id)
       expect(store.list().map(m => m.id)).toEqual([master.id])
       expect(lines).toHaveLength(1)
-      expect(mastersFileState(dir)).toEqual({ file: path, reads: true, good: true, damaged: [aside] })
+      expect(mastersFileState(dir)).toEqual({ file: path, reads: true, heals: false, damaged: [aside] })
       if (process.platform !== 'win32') expect(statSync(path).mode & 0o777).toBe(0o600)
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -178,7 +187,10 @@ describe('masters.json', () => {
     try {
       const store = createNodeStore({ dir, log: () => {} })
       const a = store.add('laptop', 'hand')
-      writeFileSync(join(dir, 'masters.json'), '{ half')
+      const path = join(dir, 'masters.json')
+      // Half of the board's own write, as a crash can leave it.
+      writeFileSync(path, readFileSync(path).subarray(0, 100))
+      expect(mastersFileState(dir)).toEqual({ file: path, reads: false, heals: true, damaged: [] })
       const b = createNodeStore({ dir, log: () => {} }).add('standby', 'hand')
       expect(store.list().map(m => m.id)).toEqual([a.master.id, b.master.id])
       expect(readdirSync(dir).filter(n => n.startsWith(MASTERS_DAMAGED))).toHaveLength(1)
@@ -198,6 +210,112 @@ describe('masters.json', () => {
       const board = createNodeStore({ dir, log: () => {} })
       expect(board.verify(b.token)).toBeNull()
       expect(board.verify(a.token)?.id).toBe(a.master.id)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('what a crash leaves of a write heals: nothing at all, a part, a part and zeros (#1233)', () => {
+    const dir = folder()
+    try {
+      const store = createNodeStore({ dir, log: () => {} })
+      const a = store.add('Ноутбук', 'hand')
+      const b = store.add('standby', 'hand')
+      const path = join(dir, 'masters.json')
+      const good = readFileSync(path)
+      // 45: inside a letter of the name.
+      for (const left of [0, 1, 45, good.length - 3]
+        .map(n => good.subarray(0, n))
+        .concat([
+          Buffer.concat([good.subarray(0, 60), Buffer.alloc(good.length - 60)]),
+          Buffer.concat([Buffer.alloc(60), good.subarray(60)]),
+        ])) {
+        writeFileSync(path, left)
+        expect([left.length, store.verify(b.token)?.id, store.verify(a.token)?.id]).toEqual([
+          left.length,
+          b.master.id,
+          a.master.id,
+        ])
+        expect(readFileSync(path)).toEqual(good)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a hand edit that takes a master out and leaves a comma behind: read as meant, that master is out (#1416)', () => {
+    const dir = folder()
+    try {
+      const store = createNodeStore({ dir, log: () => {} })
+      const a = store.add('laptop', 'hand')
+      const b = store.add('standby', 'hand')
+      const path = join(dir, 'masters.json')
+      const kept = JSON.stringify(a.master, null, 2)
+      for (const edit of [`[${kept},]`, `[\n${kept.replace(/\n}$/, ',\n}')},\n]\n`]) {
+        writeFileSync(path, edit)
+        for (const board of [store, createNodeStore({ dir, log: () => {} })]) {
+          expect(board.verify(b.token)).toBeNull()
+          expect(board.verify(a.token)?.id).toBe(a.master.id)
+          expect(board.list().map(m => m.id)).toEqual([a.master.id])
+        }
+        expect(readFileSync(path, 'utf8')).toBe(edit)
+        expect(mastersFileState(dir)).toEqual({ file: path, reads: true, heals: false, damaged: [] })
+      }
+      // The next change writes it whole.
+      const c = store.add('third', 'hand')
+      expect((JSON.parse(readFileSync(path, 'utf8')) as { id: string }[]).map(m => m.id)).toEqual([
+        a.master.id,
+        c.master.id,
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('any other broken hand edit is never healed: every master is refused until it is fixed (#1416)', () => {
+    const dir = folder()
+    try {
+      const lines: string[] = []
+      const store = createNodeStore({ dir, log: line => lines.push(line) })
+      const a = store.add('laptop', 'hand')
+      const b = store.add('standby', 'hand')
+      const path = join(dir, 'masters.json')
+      const good = readFileSync(path, 'utf8')
+      const [one, two] = [JSON.stringify(a.master), JSON.stringify(b.master)]
+      const edits: (string | Buffer)[] = [
+        // The rest of the list cut out, its bracket too: the copy's own start, but not a cut write.
+        `[${one},`,
+        `[${one}`,
+        `[${one}, // ${two}\n]`,
+        `[${one}] ${two}`,
+        `[${one.slice(0, -1)}]`,
+        '{ half',
+        // Saved by an editor as UTF-16: zeros in it, but not a crash's.
+        Buffer.from(`\uFEFF[${one},`, 'utf16le'),
+      ]
+      for (const edit of edits) {
+        writeFileSync(path, edit)
+        for (const token of [a.token, b.token])
+          expect(() => createNodeStore({ dir, log: line => lines.push(line) }).verify(token)).toThrow(
+            'masters.json is not a list of masters: every master is refused',
+          )
+        expect(() => store.add('third', 'hand')).toThrow('masters.json is not a list of masters')
+        expect(readFileSync(path)).toEqual(Buffer.from(edit))
+        expect(readFileSync(`${path}.good`, 'utf8')).toBe(good)
+        expect(mastersFileState(dir)).toEqual({ file: path, reads: false, heals: false, damaged: [] })
+      }
+      // Even a start of the copy or zeros, once the board's own write is long past: another wrote it.
+      const later = new Date(statSync(`${path}.good`).mtimeMs + 60_000)
+      for (const left of ['', good.slice(0, 100), Buffer.alloc(120)]) {
+        writeFileSync(path, left)
+        utimesSync(path, later, later)
+        expect(() => store.verify(b.token)).toThrow('masters.json is not a list of masters')
+      }
+      expect(lines).toEqual([])
+      // Fixed: the masters it names get in again, the one taken out does not.
+      writeFileSync(path, `[${one}]`)
+      expect(store.verify(a.token)?.id).toBe(a.master.id)
+      expect(store.verify(b.token)).toBeNull()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -301,6 +419,24 @@ describe('watch', () => {
       await Bun.sleep(100)
       expect(told).toEqual(['a'])
       unwatchB()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a broken hand edit ends every stream: the master it took out does not watch on (#1416)', async () => {
+    const dir = folder()
+    try {
+      const board = createNodeStore({ dir, pollMs: 20 })
+      const a = board.add('laptop', 'hand')
+      const b = board.add('standby', 'hand')
+      const told: string[] = []
+      board.watch(a.master.id, () => told.push('a'))
+      board.watch(b.master.id, () => told.push('b'))
+      writeFileSync(join(dir, 'masters.json'), `[${JSON.stringify(a.master)}`)
+      const deadline = Date.now() + 2000
+      while (told.length < 2 && Date.now() < deadline) await Bun.sleep(10)
+      expect(told).toEqual(['a', 'b'])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

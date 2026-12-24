@@ -21,6 +21,7 @@ import {
   pairName,
   pollStep,
   standalone,
+  takeViewerTicket,
   UNPAIRED,
 } from '../../models/remote-page.ts'
 import { Store, useStore } from '../../state/store.ts'
@@ -67,6 +68,8 @@ export function gateFlow(deps: { follow(lang: string): void; credentials?: Login
   // the next check comes by itself (gateAfter, #108).
   let started = false
   let retry: ReturnType<typeof setTimeout> | undefined
+  // Kept until this browser is signed in, then shown once (#755): its login is marked as on that node.
+  let ticket: string | null = null
 
   const check = async (): Promise<void> => {
     let res: Response | null = null
@@ -94,6 +97,13 @@ export function gateFlow(deps: { follow(lang: string): void; credentials?: Login
     document.documentElement.toggleAttribute?.('data-owner-admin', h.ownerAdmin === true)
     if (h.device) document.documentElement.setAttribute?.('data-device', h.device)
     else document.documentElement.removeAttribute?.('data-device')
+    if (ticket && h.auth === 'login' && h.signedIn) {
+      const body = JSON.stringify({ ticket })
+      ticket = null
+      const headers = { 'content-type': 'application/json', 'x-board': '1' }
+      // Not marked (an old ticket, no answer): the page is as any other, and its calls as before.
+      void fetch('/api/login/node', { method: 'POST', headers, body }).catch(() => {})
+    }
     view.set({ gate: gateOf(h), hello: h })
   }
 
@@ -103,6 +113,7 @@ export function gateFlow(deps: { follow(lang: string): void; credentials?: Login
     check,
     start() {
       started = true
+      ticket ??= takeViewerTicket()
       void check()
       // Unpaired on the computer while the page was away, the stream said so, or Sign out: ask again.
       const visible = () => {
