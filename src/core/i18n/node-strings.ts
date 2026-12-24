@@ -592,6 +592,12 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     // An older master that does not know what this node asks (#846)
     'node.err.masterOld':
       'The shared board is too old to open a thread from this computer: update it, or open it there',
+    // What the relay said of another machine's card (#1573)
+    'node.card.masterOld':
+      'The shared board is too old to do this from this computer: update it, or do it on its own page',
+    'node.card.unsure':
+      'The link to the shared board went before its answer: look whether it was done before you try again',
+    'node.card.hereOnly': "This session is on another computer: do this on the shared board's own page",
   },
   ru: {
     'fnSync.doctor': 'Функции MokuTab синхронизируются между вашими машинами',
@@ -1193,5 +1199,10 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     // An older master that does not know what this node asks (#846)
     'node.err.masterOld':
       'Общая доска слишком старая, чтобы открыть тред с этого компьютера: обновите её или откройте тред там',
+    // What the relay said of another machine's card (#1573)
+    'node.card.masterOld':
+      'Общая доска слишком старая, чтобы сделать это с этого компьютера: обновите её или сделайте это на её странице',
+    'node.card.unsure': 'Связь с общей доской пропала до её ответа: проверьте, сделано ли это, прежде чем повторять',
+    'node.card.hereOnly': 'Эта сессия на другом компьютере: сделайте это на странице самой общей доски',
   },
 }

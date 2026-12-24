@@ -20,6 +20,7 @@ import {
   isRelayId,
   masterPath,
   plainPath,
+  queryKey,
   RELAY_ANSWER_HEADERS,
   RELAY_ANSWER_MAX,
   RELAY_CHUNK_MAX,
@@ -249,7 +250,10 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     if (!plainPath(raw)) return failure(400, RELAY_ERRORS.path)
     const match = relayMatch(req.method, raw, () => false)
     if (!match) return failure(404, RELAY_ERRORS.path)
-    if (match.kind === 'keyed' && match.device === device) return failure(400, RELAY_ERRORS.loop)
+    const named =
+      match.kind === 'table' && match.entry.when === 'key' ? queryKey(req.path.slice(raw.length)) : undefined
+    if (named === null) return failure(400, RELAY_ERRORS.path)
+    if ((match.kind === 'keyed' ? match.device : named?.device) === device) return failure(400, RELAY_ERRORS.loop)
     if (req.who.kind === 'session') {
       if (match.kind === 'keyed' && match.term) return failure(403, RELAY_ERRORS.sessionTerm)
       if (req.method !== 'GET') return failure(403, RELAY_ERRORS.sessionWrite)
