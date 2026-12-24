@@ -17,6 +17,7 @@ import { useLanguage } from '../i18n/I18nProvider.tsx'
 import { withEdits } from '../models/board-edits.ts'
 import { knowDevices } from '../models/devices.ts'
 import { lanesText } from '../models/lane-picks.ts'
+import { sayMissing } from '../parts.ts'
 import { type BoardAction, type BoardUi, boardUi, initialUi, type ToastOptions } from './board-ui.ts'
 import { storage } from './storage.ts'
 import { usePersisted } from './usePersisted.ts'
@@ -50,7 +51,7 @@ function useTick(ms: number): number {
 export function BoardProvider({ children }: { children: ReactNode }) {
   const live = useBoard()
   const [ui, dispatch] = useReducer(boardUi, storage.get, initialUi)
-  const { follow } = useLanguage()
+  const { t, follow, missing } = useLanguage()
   const tick = useTick(TICK_MS)
 
   // Every board settles the user's moves the server now shows, before it is drawn.
@@ -74,6 +75,10 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   const toast = useCallback((text: string, error = false, options: ToastOptions = {}) => {
     if (text) dispatch({ type: 'toast', text, error, ...options })
   }, [])
+  // A language that did not come: the page stays in the one it has, and says why.
+  useEffect(() => {
+    if (missing) sayMissing(missing, t, toast)
+  }, [missing, t, toast])
   // Read at every draw (a new board, the connection, the page state, the tick), as the old page's
   // render() read the clock.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are when to read the clock, not what it reads

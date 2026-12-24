@@ -7,7 +7,7 @@
 // The page names its script by build (app.js?v=…, core/pwa.ts), and each build is kept apart: a
 // new page waits for its own script rather than run the one kept from before while the new one is
 // slow to come (it is megabytes); only with no answer at all does the one from before stand in.
-// A part of the page and its texts (part-….js, texts-….js, server/page-parts.ts) run with the app.js
+// A part of the page and its texts (part-….js, texts-….json, server/page-parts.ts) run with the app.js
 // they were built with and no other, so nothing stands in for them: the page says it has none.
 const CACHE = 'board-shell'
 const PAGE = './'

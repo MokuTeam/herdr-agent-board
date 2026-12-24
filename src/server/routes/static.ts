@@ -14,6 +14,7 @@ const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.webp': 'image/webp',
@@ -34,7 +35,7 @@ const PAGE_CSP =
 // Text goes out compressed when the browser takes it: app.js is a megabyte, and a phone's link is
 // slow. Each file's compressed copy is kept until the file changes, so a build is compressed once,
 // by the first request that asks for it, not by every request.
-const TEXT = new Set(['.html', '.js', '.css', '.svg', '.webmanifest', '.map', '.wasm'])
+const TEXT = new Set(['.html', '.js', '.css', '.json', '.svg', '.webmanifest', '.map', '.wasm'])
 type Encoding = 'br' | 'gzip'
 type Body = string | Buffer<ArrayBuffer>
 // Brotli's quality 5: a tenth smaller than gzip in as little time; its best takes seconds.
@@ -124,6 +125,8 @@ export function staticRoute(
       // Two deep only for a package's folder in `dirs`.
       const packaged = inDirs(name, dirs)
       if ((!packaged && !/^(styles\/)?[\w.-]+$/.test(name)) || !type) return json(404, { error: 'not found' })
+      // A part of the page or its texts, by the address that names its build: never another file under it.
+      const ofBuild = query(req) ? bundle.file?.(name + query(req)) : undefined
       const file =
         name === 'app.js'
           ? bundle.js()
@@ -131,9 +134,7 @@ export function staticRoute(
             ? bundle.map()
             : name === 'theme.js'
               ? bundle.early()
-              : (bundle.file?.(name + query(req)) ??
-                bundle.file?.(name) ??
-                (await readFile(packaged ?? join(web, name)).catch(() => null)))
+              : (ofBuild ?? bundle.file?.(name) ?? (await readFile(packaged ?? join(web, name)).catch(() => null)))
       if (!file) return json(404, { error: 'not found' })
       const body = html && name.endsWith('.html') ? html(file.toString()) : file
       const text = TEXT.has(extname(name))
@@ -143,8 +144,10 @@ export function staticRoute(
       // open (a phone's service worker too, through the browser's cache); while the build is the
       // same, the answer is a 304 with no body instead of the whole file again.
       const etag = `"${keptFor(name, body).hash}${encoding ? `-${encoding}` : ''}"`
+      // A file of one build stays as it is: the browser asks for it once, so that a part the page has
+      // fetched is there for its import() whatever becomes of the connection (web/src/parts.ts).
       const headers: Record<string, string> = {
-        'cache-control': 'no-cache',
+        'cache-control': ofBuild ? 'private, max-age=31536000, immutable' : 'no-cache',
         etag,
         // Caches keep the compressed and the plain answer apart.
         ...(text ? { vary: 'accept-encoding' } : {}),

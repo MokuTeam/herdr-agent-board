@@ -1,17 +1,16 @@
 // The texts the page has (#1451). In the page's script this module stands in for
 // core/i18n/strings.ts, which has every text in every language (server/page-parts.ts): app.js comes
-// with the board's language, and of it the texts its own code asks for (BOARD_TEXTS). The rest comes
+// with the board's language, and of it the texts its own code asks for (BOARD_PAGE). The rest comes
 // with the first part of the page (parts.ts), another language when it is picked. Bundled in no
 // other way (the tests), the page has them all from the start, and nothing here loads.
 import type { Dictionary } from '../../../src/core/i18n/strings.ts'
 import type { Lang } from '../../../src/core/types.ts'
-import { besideApp } from '../components/files/viewers.ts'
 
 type Texts = Partial<Record<Lang, Dictionary>>
 
-/** What the server puts at the end of app.js. */
-declare const BOARD_TEXTS: () => { lang: Lang; build: string; texts: Texts }
-const came = typeof BOARD_TEXTS === 'function' ? BOARD_TEXTS() : null
+/** What the server puts at the end of app.js; `parts`: the files each part is made of, by address. */
+declare const BOARD_PAGE: () => { lang: Lang; build: string; texts: Texts; parts: Record<string, string[]> }
+const came = typeof BOARD_PAGE === 'function' ? BOARD_PAGE() : null
 
 export const STRINGS: Record<Lang, Dictionary> = { en: {}, ru: {} }
 
@@ -21,43 +20,63 @@ function add(texts: Texts): void {
 }
 if (came) add(came.texts)
 
+/** Whether the page came with some of its texts only: the server's, not one in a test. */
+export const inParts = came !== null
+
+/** Why a file of the page did not come: the board has another build by now, or it could not be reached. */
+export type PartMissing = 'updated' | 'offline'
+
+class Gone extends Error {}
+export const whyMissing = (err: unknown): PartMissing => (err instanceof Gone ? 'updated' : 'offline')
+
+/**
+ * A file of this page's build, whole, by the address the server gave it; a board of another build has
+ * none of them. By fetch(), which asks anew each time: a browser may keep a failed import() for as
+ * long as the page is open.
+ */
+export async function bring(address: string): Promise<string> {
+  const res = await fetch(new URL(address, import.meta.url))
+  if (res.status === 404) throw new Gone(address)
+  if (!res.ok) throw new Error(`${address}: ${res.status}`)
+  return res.text()
+}
+
 /** The files of texts that came, or are on their way; a failed one is asked for again next time. */
 const files = new Map<string, Promise<void>>()
-/** The languages the page can be drawn in now. */
-const drawn = new Set<string>(came ? [came.lang] : [])
+/** The languages the page has every text in. The one app.js came with is not one of them yet. */
+const whole = new Set<string>()
 
-type Load = (url: string) => Promise<{ default: Texts }>
-
-function file(name: string, load: Load): Promise<void> {
-  let coming = files.get(name)
+function file(address: string): Promise<void> {
+  let coming = files.get(address)
   if (!coming) {
-    coming = load(besideApp(`${name}.js`)).then(
-      m => add(m.default),
-      err => {
-        files.delete(name)
-        throw err
-      },
-    )
-    files.set(name, coming)
+    coming = bring(address).then(text => add(JSON.parse(text)))
+    coming.catch(() => files.delete(address))
+    files.set(address, coming)
   }
   return coming
 }
 
-/** Whether the page came with some of its texts only: the server's, not one in a test. */
-export const inParts = came !== null
+/** Whether the page has every text in `lang`, those of its parts too. */
+export const hasLanguage = (lang: string): boolean => !came || whole.has(lang)
 
-/** Whether the page can be drawn in `lang` at once. */
-export const hasLanguage = (lang: string): boolean => !came || drawn.has(lang)
-
-/** `lang`, or the language app.js came with while the page has no texts in that one. */
-export const languageNow = (lang: string): string => (!came || drawn.has(lang) ? lang : came.lang)
+/** `lang`, or the language app.js came with while the page has not all its texts in that one. */
+export const languageNow = (lang: string): string => (!came || whole.has(lang) ? lang : came.lang)
 
 /** Every text in `lang`: what a part of the page needs before it is drawn, and a page that changes its language. */
-export async function wholeLanguage(lang: string, load: Load = url => import(url)): Promise<void> {
-  if (!came) return
-  await Promise.all([file(`texts-rest-${lang}`, load), drawn.has(lang) || file(`texts-first-${lang}`, load)])
-  drawn.add(lang)
+export async function wholeLanguage(lang: string): Promise<PartMissing | null> {
+  if (!came || whole.has(lang)) return null
+  const sets = lang === came.lang ? ['rest'] : ['first', 'rest']
+  try {
+    await Promise.all(sets.map(set => file(`texts-${set}-${lang}.json?v=${came.build}`)))
+    whole.add(lang)
+    return null
+  } catch (err) {
+    return whyMissing(err)
+  }
 }
+
+/** The files the part `name` is made of; none where the page is bundled whole. */
+export const partFiles = (name: string): readonly string[] => came?.parts[name] ?? []
 
 /**
  * Whether this page can still get its parts: app.js runs under the address they import it by. Not
@@ -65,10 +84,3 @@ export async function wholeLanguage(lang: string, load: Load = url => import(url
  */
 export const ownBuild = (script: string = import.meta.url): boolean =>
   !came || new URL(script).searchParams.get('v') === came.build
-
-/** Whether the board has another build by now, which has none of this page's files. */
-export const buildGone = (lang: string): Promise<boolean> =>
-  fetch(besideApp(`texts-first-${lang}.js`), { cache: 'no-store' }).then(
-    res => res.status === 404,
-    () => false,
-  )

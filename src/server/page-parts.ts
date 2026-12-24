@@ -8,7 +8,8 @@
 // address or not at all (web-bundle.ts file).
 //
 // The texts are a third of what the page used to load, so app.js carries one language, and of it the
-// texts its own code asks for. The rest comes with the first part, another language when it is picked.
+// texts its own code asks for and those the board names to it. The rest comes with the first part,
+// another language when it is picked.
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -32,7 +33,7 @@ export interface PageBuild {
   build: string
   /** The parts and the texts by address, the parts' source maps by name. */
   files: Map<string, string>
-  /** For each language: the line that gives app.js its texts, and the addresses the page loads later. */
+  /** For each language: the line that gives app.js its texts and its parts' files, and the addresses the page loads later. */
   langs: Partial<Record<Lang, { line: string; later: string[] }>>
 }
 
@@ -59,6 +60,13 @@ export function keysIn(js: string, keys: readonly string[]): Set<string> {
   const heads = new Set(Array.from(js.matchAll(/([\w-]+\.[\w.-]*)\$\{/g), m => m[1] ?? ''))
   return new Set(keys.filter(k => whole.has(k) || [...heads].some(head => k.startsWith(head))))
 }
+
+/**
+ * The texts the board names to the page by their key, which app.js's own code does not have: why a
+ * session stays out of the archive, off the archive's log (services/archive.ts, models/archive-view.ts).
+ * Everything else the board says comes in words.
+ */
+const SENT = ['archive.why.', 'archive.err.noTranscript']
 
 /** `keys` in `lang`, and in English the ones it has no text for (translator.ts falls back to it). */
 function textsOf(texts: Texts, lang: Lang, keys: readonly string[]): Partial<Texts> {
@@ -91,6 +99,16 @@ async function reactDom(root: string): Promise<{ path: string; js: string } | nu
     shortened.set(path, js)
   }
   return { path, js: await js }
+}
+
+/** part-settings.js?v=… is the part "settings". */
+const partName = (address: string): string => address.replace(/^part-|\.js\?.*$/g, '')
+
+/** A part's own file and the ones it imports, those of its imports too; app.js, which the page runs, is none of them. */
+function filesOf(address: string, parts: readonly string[], files: ReadonlyMap<string, string>): string[] {
+  const own = new Set([address])
+  for (const one of own) for (const other of parts) if (files.get(one)?.includes(`"./${other}"`)) own.add(other)
+  return [...own]
 }
 
 /** The page's entry bundled in memory, its parts apart. Null when it did not build (logged). */
@@ -160,6 +178,8 @@ export async function buildPage(
   if (texts) {
     const keys = [...new Set([...Object.keys(texts.en), ...Object.keys(texts.ru)])]
     const first = keysIn(js, keys)
+    for (const k of keys) if (SENT.some(head => k.startsWith(head))) first.add(k)
+    const made = Object.fromEntries(parts.map(address => [partName(address), filesOf(address, parts, files)]))
     for (const lang of Object.keys(texts) as Lang[]) {
       const now = textsOf(texts, lang, [...first])
       const rest = textsOf(
@@ -167,12 +187,12 @@ export async function buildPage(
         lang,
         keys.filter(k => !first.has(k)),
       )
-      const file = (when: string) => `texts-${when}-${lang}.js?v=${build}`
-      files.set(file('first'), `export default ${JSON.stringify(now)}\n`)
-      files.set(file('rest'), `export default ${JSON.stringify(rest)}\n`)
+      const file = (when: string) => `texts-${when}-${lang}.json?v=${build}`
+      files.set(file('first'), JSON.stringify(now))
+      files.set(file('rest'), JSON.stringify(rest))
       // A function, so that app.js finds it from its first line though it stands after the last one:
       // the source map keeps its lines.
-      const line = `\nfunction BOARD_TEXTS(){return ${JSON.stringify({ lang, build, texts: now })}}`
+      const line = `\nfunction BOARD_PAGE(){return ${JSON.stringify({ lang, build, texts: now, parts: made })}}`
       langs[lang] = { line, later: [...parts, file('rest')] }
     }
   }

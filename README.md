@@ -5286,11 +5286,13 @@ opened rarely is a part of its own (`src/server/page-parts.ts`, `web/src/parts.t
 pages (`web/src/parts/settings.ts`), the other side panels (`web/src/parts/panels.ts`). The page
 fetches the parts once the board is drawn and it has nothing else to do, or when one of their panels
 is opened before that; a phone's service worker keeps them for when there is no connection. app.js
-carries the texts its own code asks for, in the board's language; the rest of them
-(`texts-rest-<lang>.js`) come with the first part, another language when it is picked. A part runs only
-with the app.js it was built with: every address names its build (`?v=`), a page of another build gets
-a 404 and says that it has to be reloaded. A new panel goes into one of the two files under
-`web/src/parts/`; `test/server/page-parts.test.ts` holds the size of the first load.
+carries the texts its own code asks for, in the board's language, and those the board names to it by
+key (`SENT` in page-parts.ts); the rest of them (`texts-rest-<lang>.json`) come with the first part,
+another language when it is picked. A part runs only with the app.js it was built with: every address
+names its build (`?v=`), a page of another build gets a 404 and says that it has to be reloaded. What
+did not come for want of a connection is asked for again at the next opening. A new panel goes into one
+of the two files under `web/src/parts/`; `test/server/page-parts.test.ts` holds the size of the first
+load.
 
 The web API (`GET /api/board` and SSE `/api/events`) includes `stale` and
 `lastSuccessfulRefreshAt` (Unix milliseconds, or `null` before the first successful refresh).

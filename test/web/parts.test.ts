@@ -28,34 +28,40 @@ afterEach(() => {
 
 test('a part comes once, however many ask for it', async () => {
   let asked = 0
-  const part = new Part(async () => ({ n: ++asked }))
+  const part = new Part([], async () => ({ n: ++asked }))
   expect(await Promise.all([part.load('en'), part.load('en')])).toEqual([null, null])
   expect(await part.load('ru')).toBe(null)
   expect([asked, part.module.get()]).toEqual([1, { n: 1 }])
 })
 
-test('one that does not come says why, and is asked for again next time', async () => {
-  let there = false
-  const part = new Part(async () => {
-    if (!there) throw new TypeError('Failed to fetch dynamically imported module')
-    return 'here'
-  })
+test('one that does not come says why, and is asked for again next time: import() only once its files are here', async () => {
+  // A browser may keep a failed import() for as long as the page is open, so none may fail for want of a connection.
+  let imported = 0
+  const part = new Part(['part-one.js?v=1', 'part-main.js?v=1'], async () => ++imported)
   const asked: string[] = []
-  const board = (answer: () => Promise<Response>) =>
-    put('fetch', (url: string) => {
-      asked.push(url)
-      return answer()
+  const board = (answer: (url: string) => Promise<Response>) =>
+    put('fetch', (url: unknown) => {
+      asked.push(String(url).replace(/^.*\//, ''))
+      return answer(String(url))
     })
-  board(async () => new Response('', { status: 404 }))
-  expect(await part.load('en')).toBe('updated')
-  board(async () => new Response(''))
-  expect(await part.load('en')).toBe('offline')
+  const load = async () => [await part.load('en'), imported, part.module.get()]
   board(() => Promise.reject(new TypeError('Failed to fetch')))
-  expect(await part.load('en')).toBe('offline')
-  expect(asked.every(url => url.includes('texts-first-en.js'))).toBe(true)
-  expect(part.module.get()).toBe(null)
-  there = true
-  expect([await part.load('en'), part.module.get()]).toEqual([null, 'here'])
+  expect(await load()).toEqual(['offline', 0, null])
+  // The part itself came, what it imports did not.
+  board(url =>
+    url.includes('main') ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response('')),
+  )
+  expect(await load()).toEqual(['offline', 0, null])
+  board(async () => new Response('', { status: 502 }))
+  expect(await load()).toEqual(['offline', 0, null])
+  board(async () => new Response('', { status: 404 }))
+  expect(await load()).toEqual(['updated', 0, null])
+  board(async () => new Response(''))
+  expect(await load()).toEqual([null, 1, 1])
+  expect(asked).toEqual(Array.from({ length: 5 }, () => ['part-one.js?v=1', 'part-main.js?v=1']).flat())
+  // Here now: nothing is asked for again.
+  expect(await load()).toEqual([null, 1, 1])
+  expect(asked.length).toBe(10)
 })
 
 test('app.js under another address than its build has no parts', () => {
@@ -66,7 +72,7 @@ test('app.js under another address than its build has no parts', () => {
 describe('ahead of the first opening', () => {
   const parts = () => {
     const came: string[] = []
-    const one = (name: string) => new Part(async () => void came.push(name))
+    const one = (name: string) => new Part([], async () => void came.push(name))
     return { came, list: [one('panels'), one('settings')] }
   }
   const settle = () => Bun.sleep(5)
@@ -146,6 +152,25 @@ describe('the page as a browser gets it', () => {
       // No key on show in place of its text, and one board: the parts run with the app.js the page runs.
       expect([page.raw, page.lang, page.boards]).toEqual([[], other, 1])
     }, 30_000)
+
+  test('there and back: a language left before the parts came has every text when it is on show again', async () => {
+    const page = await run('en', 'back')
+    expect([page.raw, page.lang, page.boards]).toEqual([[], 'en', 1])
+    expect((page.seen as string[]).length).toBeGreaterThan(8)
+  }, 30_000)
+
+  test('the language on show picked again while another is on its way: it stays, and the board keeps it', async () => {
+    const page = await run('en', 'picked')
+    expect(page.picked).toEqual({ shows: ['ru', 'en'], posted: ['ru', 'en'], notes: [] })
+    expect(page.lang).toBe('en')
+  }, 30_000)
+
+  test('no connection for a moment: a note for the panel and one for the language, and both come later', async () => {
+    const page = await run('en', 'dropped')
+    const note = `${STRINGS.en['error.partOffline']}${STRINGS.en['error.reload']}`
+    expect(page.dropped).toEqual({ notes: [note, note], lang: 'en', settings: false })
+    expect([page.lang, page.raw, page.boards]).toEqual(['ru', [], 1])
+  }, 30_000)
 
   test('a page from before an update says so with a way out, opens nothing empty and keeps a draft', async () => {
     const page = await run('en', 'gone')

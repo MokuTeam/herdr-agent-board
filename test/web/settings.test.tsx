@@ -950,13 +950,14 @@ describe('the language', () => {
     return { said, set, posted }
   }
 
-  async function newChoose(t: Translator, next: string, canEdit: boolean) {
+  async function newChoose(t: Translator, next: string, canEdit: boolean, picked: string = t.lang) {
     const said: [string, boolean][] = []
     const set: string[] = []
     const posted: unknown[] = []
     await chooseLanguage(next, {
       t,
       canEdit,
+      picked,
       choose: lang => void set.push(lang),
       save: async body => void posted.push(body),
       toast: (text, error = false) => void said.push([text, error]),
@@ -973,6 +974,12 @@ describe('the language', () => {
       const t = translator(lang)
       expect(await newChoose(t, next, canEdit)).toEqual(await oldChoose(t, next, canEdit))
     }
+  })
+
+  test('the one on show while another picked before it is on its way (#1451): picked again, for the board too', async () => {
+    const t = translator('en')
+    expect(await newChoose(t, 'en', true, 'ru')).toEqual({ said: [], set: ['en'], posted: [{ language: 'en' }] })
+    expect(await newChoose(t, 'ru', true, 'ru')).toEqual({ said: [], set: [], posted: [] })
   })
 })
 

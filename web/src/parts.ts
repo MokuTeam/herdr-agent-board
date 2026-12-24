@@ -4,20 +4,35 @@
 // drawn in its place meanwhile: the panel comes in as it always does, once it can be whole. One that
 // does not come says so with a way out (components/SidePanels.tsx).
 import { useEffect } from 'react'
+import type { Translator } from '../../src/core/types.ts'
 import { useLatest } from './hooks/useLatest.ts'
 import { useT } from './i18n/I18nProvider.tsx'
-import { buildGone, ownBuild, wholeLanguage } from './i18n/texts.ts'
+import { bring, ownBuild, type PartMissing, partFiles, wholeLanguage, whyMissing } from './i18n/texts.ts'
+import type { Board } from './state/BoardProvider.tsx'
 import { Store, useStore } from './state/store.ts'
 
-/** Why a part did not come: the board has another build by now, or it could not be reached. */
-export type PartMissing = 'updated' | 'offline'
+export type { PartMissing }
+
+/** How long the note that something did not come stays: its button is the way out. */
+const MISSING_MS = 15_000
+
+/** Says that a part of the page or a language did not come, with a reload as the way out. */
+export function sayMissing(why: PartMissing, t: Translator, toast: Board['toast']): void {
+  // What is typed in a message box is kept as it is typed (models/drafts.ts): a reload loses none of it.
+  const action = { label: t('error.reload'), run: () => location.reload() }
+  toast(t(why === 'updated' ? 'error.partUpdated' : 'error.partOffline'), true, { action, ms: MISSING_MS })
+}
 
 export class Part<M> {
   /** The part once it is here. */
   readonly module = new Store<M | null>(null)
   private coming: Promise<PartMissing | null> | null = null
 
-  constructor(private readonly get: () => Promise<M>) {}
+  /** `files`: what it is made of, by address; `get` imports it. */
+  constructor(
+    private readonly files: readonly string[],
+    private readonly get: () => Promise<M>,
+  ) {}
 
   /** Loads the part with its texts in `lang`, once; null when it is here. A failed one is tried again next time. */
   load(lang: string): Promise<PartMissing | null> {
@@ -30,20 +45,23 @@ export class Part<M> {
 
   private async fetch(lang: string): Promise<PartMissing | null> {
     if (!ownBuild()) return 'updated'
+    const texts = wholeLanguage(lang)
     try {
-      const [module] = await Promise.all([this.get(), wholeLanguage(lang)])
-      this.module.set(module)
-      return null
-    } catch {
-      return (await buildGone(lang)) ? 'updated' : 'offline'
+      // Imported only once its files are here (bring): a dropped line then never fails an import().
+      await Promise.all(this.files.map(bring))
+      const [module, why] = await Promise.all([this.get(), texts])
+      if (!why) this.module.set(module)
+      return why
+    } catch (err) {
+      return whyMissing(err)
     }
   }
 }
 
 /** Settings and the pages it opens. */
-export const settingsPart = new Part(() => import('./parts/settings.ts'))
+export const settingsPart = new Part(partFiles('settings'), () => import('./parts/settings.ts'))
 /** The other side panels, and the owner's confirmation window, which shares its words with Team. */
-export const panelsPart = new Part(() => import('./parts/panels.ts'))
+export const panelsPart = new Part(partFiles('panels'), () => import('./parts/panels.ts'))
 
 /** The part while the page has it; `wanted` loads it, and `onMissing` hears when it did not come. */
 export function usePart<M>(part: Part<M>, wanted: boolean, onMissing: (why: PartMissing) => void): M | null {

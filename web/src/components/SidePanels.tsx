@@ -15,7 +15,7 @@ import { offersProfiles } from '../models/profiles.ts'
 import { remotePage } from '../models/remote-page.ts'
 import { offersTeam } from '../models/team.ts'
 import { isWakeView } from '../models/wake.ts'
-import { type PartMissing, panelsPart, settingsPart, usePart } from '../parts.ts'
+import { type PartMissing, panelsPart, sayMissing, settingsPart, usePart } from '../parts.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import type { AccessPanelProps } from './access/AccessPanel.tsx'
 import type { BackupPanelProps } from './backup/BackupPanel.tsx'
@@ -94,9 +94,6 @@ export interface SidePanelsProps {
   settings?: SettingsPanelProps
 }
 
-/** How long the note that a part did not come stays: its button is the way out. */
-const MISSING_MS = 15_000
-
 export function SidePanels({
   categories,
   schedule,
@@ -153,9 +150,7 @@ export function SidePanels({
   ]
   const missing = (panels: typeof late | typeof inSettings) => (why: PartMissing) => {
     for (const p of panels) if (p?.open) p.onClose()
-    // What is typed in a message box is kept as it is typed (models/drafts.ts): a reload loses none of it.
-    const action = { label: t('error.reload'), run: () => location.reload() }
-    toast(t(why === 'updated' ? 'error.partUpdated' : 'error.partOffline'), true, { action, ms: MISSING_MS })
+    sayMissing(why, t, toast)
   }
   const P = usePart(
     panelsPart,

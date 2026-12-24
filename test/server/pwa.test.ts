@@ -146,7 +146,7 @@ describe("the board in a phone's browser, through tailscale serve", () => {
       'part-main.js',
       'part-panels.js',
       'part-settings.js',
-      'texts-rest-en.js',
+      'texts-rest-en.json',
     ])
     for (const address of [app, ...later])
       expect([address, (await phone(`/${address}`)).status]).toEqual([address, 200])
