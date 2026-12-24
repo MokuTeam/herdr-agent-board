@@ -1206,12 +1206,12 @@ test.each([
 const HANDED =
   'atlas-1 (handed to you) doing: verification failed twice: row 4 still missing. Reasons: board thread show atlas-1. More: board thread changes'
 test.each([
-  ['the creator', master, 'an assignee', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
-  ['the creator', master, 'no assignee', ['new', '--verify', 'Map the price columns']],
-  ['the owner', owner, 'an assignee', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
+  ['the creator', 'an assignee', master, ['new', '--to', 'ben', '--verify', 'Map the price columns']],
+  ['the creator', 'no assignee', master, ['new', '--verify', 'Map the price columns']],
+  ['the owner', 'an assignee', owner, ['new', '--to', 'ben', '--verify', 'Map the price columns']],
 ])(
   'handed to another session by %s, on a thread with %s: that one alone goes on with it',
-  async (_who, by, _what, args) => {
+  async (_who, _what, by, args) => {
     const s = setUp()
     await s.run(master, args)
     await asks(s, 'second fail', onBoard(master))
@@ -1321,11 +1321,11 @@ test('verification turned off while the creator asks the owner: the question sta
 
 const KEEP = 'Do NOT delete the old rows until the May export is in'
 test.each([
-  ['the creator', master, 'master', 'the assignee', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
-  ['the creator', master, 'master', 'a worker that is not', ['new', '--verify', 'Map the price columns']],
-  ['the owner', owner, 'the owner', 'the assignee', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
-  ['the owner', owner, 'the owner', 'a worker that is not', ['new', '--verify', 'Map the price columns']],
-])('the words of %s to %s go in whole, and where they cannot the line says so', async (...[, by, name, , args]) => {
+  ['the creator', 'the assignee', master, 'master', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
+  ['the creator', 'a worker that is not', master, 'master', ['new', '--verify', 'Map the price columns']],
+  ['the owner', 'the assignee', owner, 'the owner', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
+  ['the owner', 'a worker that is not', owner, 'the owner', ['new', '--verify', 'Map the price columns']],
+])('the words of %s to %s go in whole, and where they cannot the line says so', async (_who, _what, by, name, args) => {
   const s = setUp()
   await s.run(master, args)
   await asks(s, 'second fail', onBoard(master))
