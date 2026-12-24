@@ -87,9 +87,10 @@ export function workdeskStore(db: BoardDb) {
           return
         const { key, title, project, description, acceptance, url, executor_model } = task
         const label = oneLine(key ? `${key} ${title}` : title, TITLE_MAX) || `Workdesk ${task.id}`
+        // Only what spawn-agent takes as written: --effort is Codex's alone (#1111).
         const launcher =
           executor_model === 'claude-opus'
-            ? 'spawn-agent --agent claude --model opus --effort low'
+            ? 'spawn-agent --agent claude --model opus'
             : 'spawn-agent --agent codex --effort low'
         const assignee = { kind: 'session', key: master.key, name: saved.executor } as const
         const link = URL.parse(url)
