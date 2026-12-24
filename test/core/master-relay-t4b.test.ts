@@ -257,6 +257,16 @@ test("Devices from a node's page: its ids read the master's way, the answer in t
     noToken: ['cleo', 'local'],
     next: 'local',
   })
+  expect('ownUpdate' in answer).toBe(false)
+  // How the master's update of this node stands (#1400): beside the rows, not in its own.
+  const update = { state: 'failed', commit: 'c'.repeat(40), error: 'install', at: 5 } as const
+  const updating = nodesAnswerForNode(
+    { devices: [dev('local', { selfId: 'atlas' }), dev('ben', { update }), dev('cleo')] },
+    'ben',
+    'atlas',
+  ) as { devices: BoardDevice[]; ownUpdate: unknown }
+  expect(updating.ownUpdate).toEqual(update)
+  expect(updating.devices.some(d => 'update' in d)).toBe(false)
   expect(nodesAnswerForNode({ ok: true }, 'ben', 'atlas')).toEqual({ ok: true, master: 'atlas' })
   expect(nodesAnswerForNode('odd', 'ben', 'atlas')).toBe('odd')
 })

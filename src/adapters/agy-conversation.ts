@@ -1,5 +1,5 @@
 // agy's conversation databases for the session log (#1108, #1116): read the steps of a conversation
-// (read only, as agy-home does), read the fingerprint the gate checks, and write a new conversation
+// (agy-db.ts, as agy-home does), read the fingerprint the gate checks, and write a new conversation
 // from a render: `conversations/<id>.db` made from agy's schema (core/agy-conversation.ts), never a
 // copy of another conversation, and `brain/<id>/` with the transcript.jsonl lines agy does not write
 // for steps it did not run. Only a new id is written; another conversation and conversation_summaries.db
@@ -36,6 +36,7 @@ import {
 import { type AgyStepRow, STEP_COLUMNS, type StepIds } from '../core/agy-steps.ts'
 import { decodeFields, messageOf, stringOf } from '../core/protobuf.ts'
 import { type AgyRender, importAgy } from '../core/session-log-agy.ts'
+import { readAgyDb } from './agy-db.ts'
 import { cleanupAgyClone } from './agy-fork.ts'
 import { renameWithRetry } from './json-store.ts'
 
@@ -55,12 +56,7 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** The steps of the conversation database at `dbPath` from index `fromIdx` on, read only. */
 export function readAgyStepRows(dbPath: string, fromIdx = 0): AgyStepRow[] {
-  const db = new Database(dbPath, { readonly: true })
-  try {
-    return db.query(SELECT_STEPS).all(fromIdx) as AgyStepRow[]
-  } finally {
-    db.close(false)
-  }
+  return readAgyDb(dbPath, db => db.query(SELECT_STEPS).all(fromIdx) as AgyStepRow[])
 }
 
 function fingerprintOf(db: Database): AgyFingerprint {
@@ -83,12 +79,7 @@ function fingerprintOf(db: Database): AgyFingerprint {
 
 /** The fingerprint the gate checks of the conversation database at `dbPath`, read only. */
 export function readAgyFingerprint(dbPath: string): AgyFingerprint {
-  const db = new Database(dbPath, { readonly: true })
-  try {
-    return fingerprintOf(db)
-  } finally {
-    db.close(false)
-  }
+  return readAgyDb(dbPath, fingerprintOf)
 }
 
 /** Fresh ids for a conversation the board writes. */
@@ -249,15 +240,10 @@ function checkWritten(
  * has no row in conversation_summaries.db for agy-home's sessionCwd to read.
  */
 export function readAgyWorkspace(dbPath: string): string {
-  let data: Uint8Array | undefined
-  const db = new Database(dbPath, { readonly: true })
-  try {
-    data = (
-      db.query("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get() as { data: Uint8Array } | null
-    )?.data
-  } finally {
-    db.close(false)
-  }
+  const data = readAgyDb(
+    dbPath,
+    db => db.query("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get() as { data: Uint8Array } | null,
+  )?.data
   if (!data) return ''
   try {
     const fields = decodeFields(data)
@@ -300,15 +286,10 @@ export function removeAgyConversation(
   let requests: number
   let executor: number
   try {
-    const db = new Database(dbPath, { readonly: true })
-    try {
+    ;[steps, requests, executor] = readAgyDb(dbPath, db => {
       const count = (table: string) => (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n
-      steps = count('steps')
-      requests = count('gen_metadata')
-      executor = count('executor_metadata')
-    } finally {
-      db.close(false)
-    }
+      return [count('steps'), count('gen_metadata'), count('executor_metadata')]
+    })
   } catch (err) {
     return { ok: false, error: `conversation ${id} could not be read: ${errorText(err)}` }
   }

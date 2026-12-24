@@ -100,6 +100,8 @@ describe('T4a groups (#780): time, calendar, journal, presence, their settings a
       ['POST', '/api/journal', 'journal'],
       ['GET', '/api/presence', 'presence'],
       ['POST', '/api/presence', 'presence'],
+      ['GET', '/api/winter', 'winter'],
+      ['POST', '/api/winter', 'winter'],
       ['POST', '/api/feature-settings', 'settings'],
       ['GET', '/api/threads-settings', 'settings'],
       ['POST', '/api/threads-settings', 'settings'],

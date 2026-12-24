@@ -244,7 +244,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST ^\\/api\\/launch\\/([\\w-]+)\\/(focus|trust|close)$': [
     ['POST', '/api/launch/l1/trust', 'door'],
     ['POST', '/api/launch/l1/focus', 'refused'],
-    ['POST', '/api/launch/l1/close', 'refused'],
+    ['POST', '/api/launch/l1/close', 'door'],
   ],
   'POST ^\\/api\\/launch': [['POST', '/api/launch/l1', 'refused']],
   'ANY ^\\/api\\/term\\/': [
@@ -403,6 +403,9 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET /api/calendar-settings': [['GET', '/api/calendar-settings', 'refused']],
   'POST /api/calendar-settings': [['POST', '/api/calendar-settings', 'refused']],
   'POST /api/seasons': [['POST', '/api/seasons', 'refused']],
+  // the winter (#1414) is the master's own, as presence is: nothing of it goes through a node's door
+  'GET /api/winter': [['GET', '/api/winter', 'refused']],
+  'POST /api/winter': [['POST', '/api/winter', 'refused']],
   'GET /api/backup': [['GET', '/api/backup', 'refused']],
   'POST /api/backup': [['POST', '/api/backup', 'refused']],
   'GET /api/self-update': [['GET', '/api/self-update', 'refused']],

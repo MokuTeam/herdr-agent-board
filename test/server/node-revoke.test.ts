@@ -71,6 +71,25 @@ function sleepable(node: PairNode): void {
   node.proc.send('refresh')
 }
 
+const agyOf = (box: Sandbox): string => join(box.env.HOME as string, '.gemini', 'config')
+
+/** Claude and agy on the node with the board's hooks in both. */
+function agentsInstalled(box: Sandbox): void {
+  mkdirSync(agyOf(box), { recursive: true })
+  writeFileSync(join(agyOf(box), 'hooks.json'), JSON.stringify({ 'agent-board': {} }))
+  const claude = join(box.env.HOME as string, '.claude')
+  mkdirSync(claude, { recursive: true })
+  const hook = { type: 'command', command: '"bun" "/x/agent-board/src/entrypoints/hook.ts"' }
+  writeFileSync(join(claude, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [hook] }] } }))
+}
+
+/** Whether the threads skill is there: for Claude, for agy. */
+const threadsSkills = (node: PairNode): boolean[] =>
+  [join(node.box.env.HOME as string, '.claude'), agyOf(node.box)].map(dir =>
+    existsSync(join(dir, 'skills', 'agent-board-threads', 'SKILL.md')),
+  )
+const flagsFile = (node: PairNode): string => join(stateFolder(node.box), 'node', 'master-flags.json')
+
 /** A request to the node's door through its proxy with the master's token. */
 const door = (node: PairNode, path: string): Promise<Response> =>
   fetch(`http://127.0.0.1:${node.proxy.port}${path}`, { headers: { authorization: `Bearer ${node.token}` } })
@@ -151,6 +170,28 @@ describe('revoke from the master', () => {
     await pair.waitDevice('server-1', d => d.link === null)
     const listed = await cli(['nodes'])
     expect(listed.stdout).toContain('server-1 · revoked · the node was told\n')
+  }, 60_000)
+
+  test("the master's threads bring the node their skill for Claude and agy; leaving takes the board's copy out (#711)", async () => {
+    const wake = await fakeWake()
+    const pair = await nodePair({
+      count: 2,
+      masterCfg: { threads: true },
+      nodeCfg: id => ({ wakeUrl: wake.url, ...(id === 'server-2' && { threads: true }) }),
+      masterSetup: box => masterOnDisk(box, 2),
+      nodeSetup: (_, box) => agentsInstalled(box),
+    })
+    const [one, two] = pair.nodes as [PairNode, PairNode]
+    for (const node of pair.nodes)
+      await waitFor(() => threadsSkills(node).every(Boolean), 15_000, `the skill comes with the flags to ${node.id}`)
+    for (const node of pair.nodes) {
+      const res = await post(pair.master.url, { op: 'revoke', id: node.id, sleep: false })
+      expect(await res.json()).toMatchObject({ ok: true, told: true })
+    }
+    expect(threadsSkills(one)).toEqual([false, false])
+    expect(existsSync(flagsFile(one))).toBe(false)
+    // Its own config.json has threads on: the skill is its own.
+    expect(threadsSkills(two)).toEqual([true, true])
   }, 60_000)
 
   test('a node that does not take leave keeps its credentials and is not called again while its link stays up', async () => {
@@ -240,6 +281,45 @@ describe('leave on the node', () => {
     expect([none.code, none.stderr]).toEqual([1, 'board: no master to leave\n'])
     const wrong = await node.box.run('cli', { args: ['node', 'leave', 'abc'], env: {} }).exited
     expect([wrong.code, wrong.stderr]).toEqual([1, 'board: no master abc: `board node` lists them\n'])
+  }, 60_000)
+
+  test('the last master gone from a shell takes its threads with it: the flags, the skill, and what the running board held of them (#711)', async () => {
+    const pair = await nodePair({
+      count: 2,
+      masterCfg: { threads: true },
+      nodeCfg: id => (id === 'server-2' ? { threads: true } : {}),
+      masterSetup: box => masterOnDisk(box, 2),
+      nodeSetup: (id, box) => {
+        agentsInstalled(box)
+        mkdirSync(dirname(configPath(box)), { recursive: true })
+        const threads = id === 'server-2' ? { threads: true } : {}
+        writeFileSync(
+          configPath(box),
+          JSON.stringify({ language: 'en', wakeUrl: '', port: 9, node: { id, port: 1 }, ...threads }),
+        )
+      },
+    })
+    const shown = async (node: PairNode): Promise<boolean> =>
+      'masterFlags' in ((await (await fetch(`${node.url}/api/board`)).json()) as object)
+    const [one, two] = pair.nodes as [PairNode, PairNode]
+    for (const node of pair.nodes) {
+      await waitFor(() => threadsSkills(node).every(Boolean), 15_000, `the skill comes with the flags to ${node.id}`)
+      await waitFor(() => shown(node), 5_000, `the flags on the board of ${node.id}`)
+    }
+    const left = await one.box.run('cli', { args: ['node', 'leave'], env: {} }).exited
+    expect([left.code, left.stderr]).toEqual([0, ''])
+    const id = mastersOn(two)[0]?.id as string
+    const forgot = await two.box.run('cli', { args: ['node', 'forget', id], env: {} }).exited
+    expect([forgot.code, forgot.stderr]).toEqual([0, ''])
+    expect(threadsSkills(one)).toEqual([false, false])
+    // Its own config.json has threads on: the skill is its own.
+    expect(threadsSkills(two)).toEqual([true, true])
+    for (const node of pair.nodes) {
+      node.proc.send('refresh')
+      await waitFor(async () => !(await shown(node)), 5_000, `the board of ${node.id} lets go of the flags`)
+      expect(existsSync(flagsFile(node))).toBe(false)
+    }
+    expect(threadsSkills(one)).toEqual([false, false])
   }, 60_000)
 
   test('with two masters a name is needed', async () => {

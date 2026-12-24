@@ -15,7 +15,7 @@ import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { readCard, writeCard } from '../../adapters/cards.ts'
 import { SLOW, statOf, within } from '../../adapters/folders.ts'
-import { gitInfo, headCommit, repoRoot } from '../../adapters/git.ts'
+import { gitEnv, gitInfo, headCommit, repoRoot } from '../../adapters/git.ts'
 import {
   agentGet,
   type HerdrAgent,
@@ -178,6 +178,8 @@ export interface LaunchRunner {
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+/** How long the trust dialog has to go after its Enter, before the card asks again (#805). */
+const TRUST_TAKES_MS = 10_000
 /** How long a launch waits for a dialog to be answered in its terminal, as for any dialog on the way up. */
 const DIALOG_WAIT_MS = 15 * 60_000
 /** How long continuous idle without an input box (or resume question) is waited out before counting as ready (#1295). */
@@ -391,7 +393,7 @@ export function launchRunner({
         // Another dialog holds it: the user answers it in herdr, the board waits and goes on.
         l.state = 'waiting'
         step(l, 'dialog')
-        dialogAgent = await untilReady(l, DIALOG_WAIT_MS)
+        dialogAgent = await untilReady(l, knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS))
         kind = dialogAgent?.kind || kind
         l.state = 'starting'
       }
@@ -516,7 +518,10 @@ export function launchRunner({
       // As before: a plain git worktree beside the repo; the workspace is made after it.
       if (await statOf(path)) throw new LaunchError(t('launch.err.worktreeExists', { path }), 'worktree')
       if (policy) mkdirSync(join(path, '..'), { recursive: true })
-      const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], { timeout: 60_000 })
+      const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], {
+        timeout: 60_000,
+        env: gitEnv(),
+      })
       if (r.code !== 0) {
         const why = launcherError(r.stdout, r.stderr).message || r.error?.message || ''
         throw new LaunchError(t('launch.err.worktreeGit', { why }), 'worktree')
@@ -543,7 +548,10 @@ export function launchRunner({
     try {
       if (policy && !existing) {
         mkdirSync(join(path, '..'), { recursive: true })
-        const made = await run('git', ['-C', root, 'worktree', 'add', '-b', branch, path, base], { timeout: 60_000 })
+        const made = await run('git', ['-C', root, 'worktree', 'add', '-b', branch, path, base], {
+          timeout: 60_000,
+          env: gitEnv(),
+        })
         if (made.code !== 0)
           throw new Error(
             launcherError(made.stdout, made.stderr).message || made.error?.message || 'git worktree add failed',
@@ -655,11 +663,18 @@ export function launchRunner({
     const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
     let idleAgent: HerdrAgent | null = null
     let idleSince: number | null = null
+    let unread = false
     const large = resumeOf(l)
     while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      // herdr could not show the screen (#1433): not known, so neither idle nor a dialog; looked at again.
+      unread = held === 'unread'
+      if (unread) {
+        idleAgent = null
+        continue
+      }
       if (held === 'waiting') {
         idleAgent = agent
         if (idleSince === null) idleSince = Date.now()
@@ -691,8 +706,12 @@ export function launchRunner({
       }
     }
     if (!stopped(l) && idleAgent) return idleAgent
-    throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    throw new LaunchError(t(waitEnd(l, unread)), 'dialog')
   }
+
+  /** Why a wait for the launch's agent ended without it; `unread`: herdr could not show its screen at the last look. */
+  const waitEnd = (l: Launch, unread: boolean) =>
+    stopped(l) ? 'launch.err.dismissed' : unread ? 'launch.err.screenUnread' : 'launch.err.dialogTimeout'
 
   /** A resumed or forked session's large-session question, answered by `wake.resumeLarge` (#1226). */
   function resumeOf(l: Launch): ReturnType<typeof largeResume> | null {
@@ -793,12 +812,19 @@ export function launchRunner({
     const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
     let idleAgent: HerdrAgent | null = null
     let idleSince: number | null = null
+    let unread = false
     const large = resumeOf(l)
     while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
       // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      // Not known, as in untilReady (#1433).
+      unread = held === 'unread'
+      if (unread) {
+        idleAgent = null
+        continue
+      }
       if (held === 'waiting') {
         idleAgent = agent
         if (idleSince === null) idleSince = Date.now()
@@ -833,7 +859,7 @@ export function launchRunner({
       l.state = 'starting'
       return idleAgent
     }
-    throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    throw new LaunchError(t(waitEnd(l, unread)), 'dialog')
   }
 
   /**
@@ -925,6 +951,7 @@ export function launchRunner({
         if (key === '') {
           await herdr(['pane', 'send-keys', l.pane, 'enter'])
           step(l, 'trusting')
+          void askAgain(l)
           return { ok: true }
         }
         await herdr(['pane', 'send-keys', l.pane, key])
@@ -935,6 +962,15 @@ export function launchRunner({
       return { ok: false, error: t('err.send', { name: l.name, why: messageOf(err) }) }
     } finally {
       l.trusting = false
+    }
+  }
+
+  /** An Enter that did not take: with the same dialog still there, the card has its buttons again. */
+  async function askAgain(l: Launch): Promise<void> {
+    const waits = (): boolean => l.state === 'trust' && l.step === 'trusting' && !stopped(l)
+    while (waits()) {
+      await pause(TRUST_TAKES_MS)
+      if (waits() && (await trustShown(l)) && waits()) step(l, 'trust')
     }
   }
 

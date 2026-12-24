@@ -224,7 +224,7 @@ Existing routes, served unchanged:
 | `/api/fs/(stat, preview, raw, download, dirs)`, `/uploads/...`, the upload route | File chips, quick look, a file sent with a message. Not `/api/fs/open`, `/api/reveal`, `/api/open-url`. |
 | `/api/schedule...` | Entries of the node's sessions. |
 | `POST /api/secret/<id>` | The owner's answer to a secret form of a node session. |
-| `GET /api/launch/options`, `POST /api/launch/<id>/...` | A launch's card: trust, dismiss. |
+| `GET /api/launch/options`, `POST /api/launch/<id>/...` | A launch's card: trust, close its tab, dismiss. |
 
 New routes, on this door only:
 

@@ -177,7 +177,7 @@ export function editCodexToml(file: string, url: string | null): McpRegistered {
 }
 
 /** Whether a Codex home has the board's hooks (install.ts --codex). */
-const codexHasBoardHooks = (dir: string): boolean =>
+export const codexHasBoardHooks = (dir: string): boolean =>
   /entrypoints[\\/]+codex-hook\.ts/.test(readText(join(dir, 'hooks.json')) ?? '')
 
 /** The folders each harness keeps its config in, as the board finds them elsewhere. */

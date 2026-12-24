@@ -114,3 +114,42 @@ test('launchRunner untilReady answers a late resume question drawn after empty i
   ])
   expect(wakeLogOf(box)).toMatch(/answered the large-session resume question in BigRun \(wA:p9\): summary/)
 }, 30_000)
+
+test('launchRunner untilReady reads a screen herdr could not show again, and says so when it never could (#1433)', async () => {
+  const blockedPane = { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'blocked' }
+  const failed = { error: 'timed out', code: 'timeout' }
+  const box60 = `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}`
+  const start = async (read: unknown, extraEnv: Record<string, string> = {}) => {
+    const box = await sandbox()
+    const dir = join(box.dir, 'proj')
+    mkdirSync(dir, { recursive: true })
+    seedTranscript(box, dir)
+    box.state({
+      'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
+      'pane run': { result: null },
+      'pane get': { seq: [{ result: { pane: { pane_id: 'wA:p9', agent: null } } }, { result: { pane: blockedPane } }] },
+      'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } } } },
+      'pane read': read,
+      'agent list': { result: { agents: [] } },
+      'agent rename': { result: null },
+    })
+    const r = await runResumeLaunch(box, dir, extraEnv)
+    return { ...r, typed: box.calls().filter(c => c[1] === 'send-keys' || c[1] === 'send-text' || c[1] === 'prompt') }
+  }
+  // Not the trust dialog in the launcher's reads; then two that fail, then the input box.
+  const again = await start({
+    seq: [{ text: '' }, { text: '' }, { text: '' }, { text: '' }, failed, failed, { text: box60 }],
+  })
+  expect(again.code, again.stderr).toBe(0)
+  expect(again.typed).toEqual([])
+  const never = await start(
+    { seq: [{ text: '' }, { text: '' }, { text: '' }, { text: '' }, failed] },
+    {
+      BOARD_DIALOG_WAIT_MS: '400',
+      BOARD_RESUME_IDLE_WAIT_MS: '100',
+    },
+  )
+  expect(never.code).not.toBe(0)
+  expect(never.stderr).toContain('herdr could not show the session’s screen')
+  expect(never.typed).toEqual([])
+}, 30_000)

@@ -97,6 +97,8 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'calendar', method: 'POST', path: /^\/api\/calendar-reminders$/ },
   { group: 'journal', method: 'GET', path: /^\/api\/journal$/ },
   { group: 'journal', method: 'POST', path: /^\/api\/journal$/ },
+  { group: 'winter', method: 'GET', path: /^\/api\/winter$/ },
+  { group: 'winter', method: 'POST', path: /^\/api\/winter$/ },
   { group: 'presence', method: 'GET', path: /^\/api\/presence$/ },
   { group: 'presence', method: 'POST', path: /^\/api\/presence$/ },
   { group: 'decisions', method: 'GET', path: /^\/api\/decisions$/ },

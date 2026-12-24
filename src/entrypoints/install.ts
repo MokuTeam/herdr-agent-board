@@ -28,6 +28,9 @@
 //                                               ~/.codex for auth and config; ~/.codex is not written
 //                                               but for the board's MCP table and hook trust, which
 //                                               goes in through that link (#814)
+//   bun src/entrypoints/install.ts --update     the first one as an update runs it (adapters/self-update.ts
+//                                               runInstaller, #711): what is installed is refreshed, and
+//                                               no agent is added that the board was not installed for
 //   bun src/entrypoints/install.ts --no-mcp     takes the board's MCP server out of every harness and
 //                                               keeps it out (config.json "boardMcp": false)
 //   bun src/entrypoints/install.ts --mcp        puts it back in (the default; #814)
@@ -65,9 +68,10 @@ import {
   withConfigFile,
 } from '../adapters/config-file.ts'
 import { agyIntegrationInstall, claudeIntegrationInstall, codexIntegrationInstall } from '../adapters/herdr.ts'
-import { installInto, readSettings } from '../adapters/hook-settings.ts'
+import { hasBoardHooks, installInto, readSettings } from '../adapters/hook-settings.ts'
 import { installLaunchers } from '../adapters/launchers.ts'
-import { editCodexConfig, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
+import { threadsOnHere } from '../adapters/master-flags-store.ts'
+import { boardMcpRegistered, editCodexConfig, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
 import { ROOT } from '../adapters/paths.ts'
 import { runTree } from '../adapters/process.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
@@ -82,7 +86,6 @@ import { shQuote } from '../core/server-shell.ts'
 import { boardFiles, checkSetup, report, SKILL, TEAM_SKILL, THREADS_SKILL, tomlValue } from '../core/setup.ts'
 import type { LaunchSpec } from '../core/types.ts'
 import { wakeSwitch } from '../core/wake/config.ts'
-import { threadsConfig } from '../core/work-threads.ts'
 import { ensureToastApp, toastAppState } from '../integrations/toast-mac.ts'
 
 const argv = process.argv.slice(2)
@@ -92,11 +95,12 @@ const homeValue = homeAt >= 0 && argv[homeAt + 1] && !argv[homeAt + 1]?.startsWi
 const args = argv.filter((_, i) => i !== homeAt && !(homeValue !== undefined && i === homeAt + 1))
 const master = args.includes('--codex-master')
 for (const a of args.filter(
-  a => !['--toast', '--no-toast', '--codex', '--codex-master', '--agy', '--mcp', '--no-mcp'].includes(a),
+  a => !['--toast', '--no-toast', '--codex', '--codex-master', '--agy', '--update', '--mcp', '--no-mcp'].includes(a),
 ))
   console.log(
-    `ignored ${a}: the options are --toast, --no-toast, --codex, --codex --codex-home [dir] [--codex-master], --agy, --mcp and --no-mcp`,
+    `ignored ${a}: the options are --toast, --no-toast, --codex, --codex --codex-home [dir] [--codex-master], --agy, --update, --mcp and --no-mcp`,
   )
+const update = args.includes('--update')
 let toast = args.includes('--toast') ? true : args.includes('--no-toast') ? false : undefined
 const toasts = process.platform === 'win32' || process.platform === 'darwin'
 if (toast && !toasts) {
@@ -204,7 +208,7 @@ if (args.includes('--agy')) {
     const agySkills = [
       { name: SKILL, from: files.skill },
       { name: TEAM_SKILL, from: files.teamSkill },
-      ...(threadsConfig(loadConfig().threads) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
+      ...(threadsOnHere(loadConfig()) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
     ].map(s => ({ ...s, text: readText(s.from) }))
     writeAgySkills(dir, agySkills)
     console.log(`Antigravity CLI hooks: SessionStart, PreInvocation, Stop -> ${script} in ${plan.file}`)
@@ -387,13 +391,17 @@ try {
   const skills = [
     { name: SKILL, from: files.skill },
     { name: TEAM_SKILL, from: files.teamSkill },
-    // threads' (#379), only while config.json turns them on
-    ...(threadsConfig(loadConfig().threads) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
+    // threads' (#379), only while they are on here (config.json, or a node's master)
+    ...(threadsOnHere(loadConfig()) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
   ].map(s => ({ ...s, text: readText(s.from) }))
   for (const s of skills) if (s.text === null) console.log(`skill: ${s.from} is missing from this copy of the board`)
   // --- per profile: the skill, then hooks, status line, notifications; the default folder is made when it is not there
   let toastOn = false
-  for (const profile of profiles) {
+  // An update leaves Claude alone where the board was only installed for another agent (#711).
+  const claude = update && !profiles.some(p => hasBoardHooks(p.dir)) ? [] : profiles
+  if (claude.length < profiles.length)
+    console.log('Claude hooks: not changed: not installed here (run bun src/entrypoints/install.ts)')
+  for (const profile of claude) {
     const create = profile.id === DEFAULT_PROFILE
     if (!create && !isFolder(profile.dir)) {
       console.log(`skipped ${profile.dir}: the folder is not there`)
@@ -439,13 +447,15 @@ try {
         "wake hooks: not added: the separate herdr-wake plugin's are there (Settings → Sleep and wake… → Switch over…)",
       )
   }
-  // Antigravity CLI hooks, status line, skills and herdr integration: automatically when agy is found.
+  // Antigravity CLI hooks, status line, skills and herdr integration: automatically when agy is found;
+  // by an update (#711) only where the board's hooks are in already.
   // When ~/.gemini/config (or ANTIGRAVITY_CONFIG_DIR) exists without agy on PATH/user dirs, report
   // why hooks were not installed instead of skipping silently; without either, leave ~/.gemini untouched.
   const agyOpts = { launch: rawLaunch(), env: process.env, home: homedir(), platform: agyPlatform }
   const hasAgyBinary = detectAgyBinary(agyOpts)
   const hasAgyDir = hasAgyConfigDir(agyOpts)
-  if (hasAgyBinary) {
+  const hasAgyHooks = agyHasBoardHooks(agyConfigDir())
+  if (update ? hasAgyHooks : hasAgyBinary) {
     const dir = agyConfigDir()
     const settingsDir = agySettingsDir()
     const script = join(ROOT, 'src', 'entrypoints', 'agy-hook.ts')
@@ -487,7 +497,9 @@ try {
     }
   } else {
     repairAgyStatusLine({ root: ROOT, log: msg => console.log(msg) })
-    if (hasAgyDir && !agyHasBoardHooks(agyConfigDir())) {
+    if (update && hasAgyBinary) {
+      console.log('Antigravity CLI hooks: not changed: not installed here (run bun src/entrypoints/install.ts --agy)')
+    } else if (hasAgyDir && !hasAgyHooks) {
       console.log(
         `Antigravity CLI hooks: not changed: ${agyConfigDir()} exists, but agy was not found on PATH (run bun src/entrypoints/install.ts --agy)`,
       )
@@ -501,9 +513,10 @@ try {
         port: loadConfig().port,
         bun: paths.bun,
         cli: paths.cli,
-        profiles,
+        profiles: claude,
         codexHome: dedicatedCodexHome(),
         agyInstalled: hasAgyBinary || hasAgyDir,
+        ...(update && !boardMcpRegistered('pi') && { only: ['claude', 'codex', 'agy'] }),
       }),
     )
   if (toasts) {

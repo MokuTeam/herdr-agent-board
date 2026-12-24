@@ -283,18 +283,28 @@ export function saveAgySleepers(sleepers: AgySleepers, file = wakeAgyFile()): vo
   saveKept(file, sleepers)
 }
 
-/** The board's read of wake's session file: {} for a missing or broken one; never renames, copies, writes or logs. */
+/**
+ * The board's read of wake's session file: {} for a missing or broken one; never renames, copies, writes
+ * or logs. The sessions wake has still to forget (wake-forget.json beside it) are left out: while wake is
+ * off or does not answer, the board lists and wakes from here, and a moved one is not its to wake (#681).
+ */
 export function peekWakeSessions(file = wakeSessionsFile()): WakeSessions {
   try {
-    return asWakeSessions(parsed(readText(file) ?? '{}')) ?? {}
+    const sessions = asWakeSessions(parsed(readText(file) ?? '{}')) ?? {}
+    const asked = peekWakeForget(join(dirname(file), 'wake-forget.json'))
+    if (!asked.size) return sessions
+    return Object.fromEntries(
+      Object.entries(sessions).filter(([, s]) => !isToForget(asked, s.session, s.slept_at ?? s.seen_at)),
+    )
   } catch {
     return {}
   }
 }
 
 /**
- * A moved sleeper's old session wake did not forget when it was asked (#1172), written down with the
- * time: wake drops it at its next look or start. Throws when it cannot be written.
+ * A moved sleeper's old session wake did not forget when it was asked (#1172), or one moved to another
+ * device (#681), written down with the time: wake drops it at its next look or start, and before it
+ * lists or wakes a sleeper. Throws when it cannot be written.
  */
 export function askWakeToForget(session: string, at: number, file = wakeForgetFile()): void {
   mkdirSync(dirname(file), { recursive: true })

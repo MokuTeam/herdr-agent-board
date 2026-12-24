@@ -127,6 +127,19 @@ test('rekeyColumnValue handles every ColumnRekeyKind', () => {
   )
   expect(verify.changed).toBe(true)
   expect(JSON.parse(verify.value ?? '').run.key).toBe(UUID)
+  // A verdict left to the creator (#1189) keeps who said the done it was about, with no verifier running.
+  const asked = { on: true, accept: [], run: null, fails: 0, last: 'fail' }
+  const left = rekeyColumnValue(
+    'json-verify',
+    JSON.stringify({ ...asked, asked: { kind: 'session', key: UUID, name: 'Anna' } }),
+    'laptop',
+    'server-1',
+  )
+  expect(JSON.parse(left.value ?? '')).toEqual({
+    ...asked,
+    asked: { kind: 'session', key: `@laptop:${UUID}`, name: 'Anna' },
+  })
+  expect(rekeyColumnValue('json-verify', JSON.stringify(asked), 'laptop', 'server-1').changed).toBe(false)
 
   const entrySet = rekeyColumnValue(
     'json-entry-set',
