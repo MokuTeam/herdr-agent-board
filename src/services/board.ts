@@ -94,6 +94,8 @@ const paneTime = (value: unknown): number | null => {
 /** MokuPilot's call agents (#326), read only where it is not turned off and has run here (looked up once a minute). */
 const callAgentsHere = callAgentsGate()
 const daySessionHere = dayGate()
+/** The name the day's Claude process ran under: its card keeps it while the day is away and the process gone (#1498). */
+let dayNamed = { session: '', name: '' }
 
 /** The owner's answer a node's hook noted on the card (#784, core/decisions.ts DecisionAnswer); only a node's hook writes it. */
 const decisionAnswerField = (card: Card): { decisionAnswer?: DecisionAnswer } => {
@@ -994,16 +996,20 @@ export async function collect(
 
   // MokuPilot's day session (#331), while its Claude process runs. The pane MokuPilot runs in is
   // where herdr sees it; typing there reaches MokuPilot's console, not the session, so that pane's
-  // card is the day's, with no pane: its messages go to the day's inbox.
+  // card is the day's, with no pane: its messages go to the day's inbox. A day that is `away` (#1498)
+  // keeps its card, process or not, and says that it does not run; one that herdr names in a pane of
+  // its own (the owner's terminal day) is that pane's session meanwhile.
   const day = daySessionHere(cfg)
   const dayReg = day?.provider === 'claude' ? live.get(day.session)?.session : undefined
-  const dayActive = day?.provider === 'claude' ? !!dayReg : day?.provider === CODEX_AGENT
+  const dayProcess = day?.provider === 'claude' ? !!dayReg : day?.provider === CODEX_AGENT
+  const dayActive = dayProcess || !!day?.away
+  if (day && dayReg?.name) dayNamed = { session: day.session, name: dayReg.name }
   const sameSessionId = (a: string | null | undefined, b: string | null | undefined): boolean =>
     !!a && !!b && a.toLowerCase() === b.toLowerCase()
   const dayPane = (p: (typeof snap.panes)[number], session: string | null): boolean =>
     day?.provider === 'claude' &&
-    dayActive &&
-    (sameSessionId(session, day.session) || (!session && !!day.pane && p.pane_id === day.pane))
+    dayProcess &&
+    ((!day.away && sameSessionId(session, day.session)) || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
   // A node says what its day follows on from (#1358): its master has the threads, not the day folder.
   const dayFrom = isNode && day && dayActive ? dayPredecessors(day.session)?.slice(-MAX_DAY_FROM) : null
@@ -1046,7 +1052,7 @@ export async function collect(
     const s = asleepByPane.get(p.pane_id)
     const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
     // MokuPilot's own console holds no dialog of Claude's: no look at it, here or by `observed` (#1364).
-    if (dayActive && !waking && day?.pane && p.pane_id === day.pane) {
+    if (dayProcess && !waking && day?.pane && p.pane_id === day.pane) {
       startupResume.set(p.pane_id, null)
       continue
     }
@@ -1178,33 +1184,39 @@ export async function collect(
         agent: CODEX_AGENT,
         name: day.name || day.session.slice(0, 8),
         cwd: day.cwd || deps.codex.sessionMeta?.(day.session)?.cwd || '',
-        status: working ? 'working' : 'idle',
+        status: working && !day.away ? 'working' : 'idle',
         sleeping: false,
         focused: false,
         activity: Math.max(saved?.lastPromptAt ?? 0, saved?.lastStopAt ?? 0, saved?.updatedAt ?? 0),
-        alive: true,
+        alive: !day.away,
         since: null,
         pipe: '',
         day: true,
+        ...(day.away && { dayAway: true as const }),
         ...(dayFrom && { dayFrom }),
       })
-    } else if (dayReg) {
+    } else {
       add({
         key: day.session,
         session: day.session,
         pane: null,
         workspace: dayWorkspace,
         agent: 'claude',
-        name: dayReg.name || day.session.slice(0, 8),
-        cwd: dayReg.cwd ?? '',
-        status: dayReg.status === 'busy' ? 'working' : 'idle',
+        name:
+          dayReg?.name ||
+          (dayNamed.session === day.session && dayNamed.name) ||
+          (!dayReg && day.name) ||
+          day.session.slice(0, 8),
+        cwd: dayReg ? (dayReg.cwd ?? '') : day.cwd,
+        status: dayReg?.status === 'busy' && !day.away ? 'working' : 'idle',
         sleeping: false,
         focused: false,
-        activity: numberOf(dayReg.statusUpdatedAt) ?? 0,
-        alive: true,
-        since: numberOf(dayReg.startedAt) ?? null,
-        pipe: typeof dayReg.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
+        activity: numberOf(dayReg?.statusUpdatedAt) ?? 0,
+        alive: !!dayReg,
+        since: numberOf(dayReg?.startedAt) ?? null,
+        pipe: typeof dayReg?.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
         day: true,
+        ...(day.away && { dayAway: true as const }),
         ...(dayFrom && { dayFrom }),
       })
     }

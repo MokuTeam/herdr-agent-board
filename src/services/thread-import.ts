@@ -21,7 +21,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { type BoardDb, DbError, openDb, type Tx } from '../adapters/db.ts'
 import { mokupilotHere, taskBoardsFolder } from '../adapters/mokupilot-call.ts'
-import { type PiDay, runningPiDay } from '../adapters/mokupilot-day.ts'
+import { currentPiDay, type PiDay } from '../adapters/mokupilot-day.ts'
 import {
   appendEntry,
   childrenOf,
@@ -355,7 +355,7 @@ export interface MirrorOptions {
  */
 export function piDayMirror(o: MirrorOptions) {
   const here = o.here ?? mokupilotHere
-  const day = o.day ?? (() => runningPiDay())
+  const day = o.day ?? (() => currentPiDay())
   const folder = o.folder ?? (() => taskBoardsFolder())
   const now = o.now ?? Date.now
   let seen = { at: Number.NEGATIVE_INFINITY, on: false }

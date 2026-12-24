@@ -521,6 +521,8 @@ export interface Item {
   call?: CallView | null
   /** A MokuPilot day session (#331, core/mokupilot-day.ts): it has no pane, messages go to its day's inbox. */
   day?: true
+  /** That day does not run now but is not over (#1498): its MokuPilot is closed or crashed, or its computer has just been asleep. What is sent to it waits. */
+  dayAway?: true
   /** On a node's day card (#1358): the conversations that day had before this one, oldest first; its master follows them (services/day-watches.ts). */
   dayFrom?: string[]
   /**

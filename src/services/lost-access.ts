@@ -12,6 +12,7 @@ import { addEntry } from '../adapters/schedule-store.ts'
 import { t } from '../core/lang.ts'
 import { inPane } from '../core/links.ts'
 import { lostAccessLine, lostAccessSignature } from '../core/lost-access.ts'
+import { isRunningDay } from '../core/mokupilot-day.ts'
 import { parseNodeKey } from '../core/nodes.ts'
 import type { Card, Item } from '../core/types.ts'
 
@@ -155,7 +156,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
           }
 
           const notified = new Set<string>()
-          const day = items.find(i => i.day && i.key !== item.key && !i.lostAccess)
+          const day = items.find(i => isRunningDay(i) && i.key !== item.key && !i.lostAccess)
           if (day) {
             try {
               deliverToSession(day, msg, now, from)

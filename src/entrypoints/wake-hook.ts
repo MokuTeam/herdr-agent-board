@@ -168,11 +168,11 @@ function othersContext(sleeping: Entry[], running: Entry[] | null, others: Profi
   )
 }
 
-/** The Claude session id of MokuPilot's day running now (#331), null for none. */
+/** The Claude session id of MokuPilot's day (#331), also one that is away: the board keeps what is for it. null for none. */
 async function daySession(): Promise<string | null> {
   try {
-    const { runningDay } = await import('../adapters/mokupilot-day.ts')
-    const day = runningDay()
+    const { currentDay } = await import('../adapters/mokupilot-day.ts')
+    const day = currentDay()
     return day?.provider === 'claude' ? day.session : null
   } catch {
     return null

@@ -662,7 +662,8 @@ export function startScheduler({
         // sleeping session gets it once it is awake again, however long that takes. It waits
         // without taking the session's turn, so another entry of it (a reminder that wakes it)
         // goes as it would.
-        if (entry.noWake === true && item?.sleeping) {
+        // One for a MokuPilot day that is away (#1498) waits the same way, until the day goes on or is over.
+        if ((entry.noWake === true && item?.sleeping) || item?.dayAway) {
           untilAwake(entry, now)
           continue
         }

@@ -58,6 +58,14 @@ function herdrState(box: Sandbox): void {
   box.state({ 'api snapshot': { result: { snapshot } } })
 }
 
+/** The same with nothing but a shell in MokuPilot's pane: it is closed. */
+function herdrPlain(box: Sandbox): void {
+  herdrState(box)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  delete state['api snapshot'].result.snapshot.panes[0].agent
+  box.state(state)
+}
+
 /** The day session in a profile's registry (the default one's), as Claude writes it; this test's pid: alive. */
 function registry(box: Sandbox, status = 'idle', profile = '.claude', cwd = 'C:\\Work'): void {
   put(join(home(box), profile, 'settings.json'), {})
@@ -227,6 +235,78 @@ test('a day that runs past midnight (#1373): its card stays, and what is sent to
     expect.stringContaining('The totals are in'),
   ])
   expect(readdirSync(join(home(box), '.meeting-copilot', 'day'))).toEqual([date])
+})
+
+test('a day whose heartbeat stopped (#1498): its card says so, what is sent to it waits, however long, and goes in once when it is back', async () => {
+  const box = await sandbox()
+  const beat = (sec: number) => ({ alive_at: sec && Date.now() / 1000 - sec })
+  const cwd = join(box.dir, 'day')
+  herdrState(box)
+  registry(box, 'busy', '.claude', cwd)
+  dayState(box, { cwd, ...beat(1) })
+  const { url, items } = await board(box, { scheduleTickSec: 0.2, scheduleWaitMin: 0.01, refreshSec: 1 })
+  expect(items.find(i => i.key === DAY)).toMatchObject({ status: 'working', day: true })
+  expect(items.find(i => i.key === DAY)).not.toHaveProperty('dayAway')
+  put(join(configDir(box), 'config.json'), { language: 'en', port: Number(new URL(url).port) })
+  const day = async (ok: (i: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> => {
+    for (let tries = 0; ; tries++) {
+      const all = await itemsOf(url)
+      const i = all.find(x => x.key === DAY)
+      // Never another card for it, or for MokuPilot's pane.
+      expect(all.map(x => x.key).filter(k => k !== DAY && k !== OTHER)).toEqual([])
+      if (i && ok(i)) return i
+      if (tries > 200) throw new Error(`the day's card did not change: ${JSON.stringify(i)}`)
+      await Bun.sleep(50)
+    }
+  }
+
+  // The computer slept: Claude's process is there, MokuPilot has not written yet.
+  dayState(box, { cwd, ...beat(600) })
+  expect(await day(i => i.dayAway === true)).toMatchObject({ name: 'work-a7', pane: null, day: true, status: 'idle' })
+  // MokuPilot closed or crashed, its Claude with it: the card stays, under its name.
+  dayState(box, { cwd, ...beat(0) })
+  put(join(home(box), '.claude', 'sessions', `${process.pid}.json`), '')
+  herdrPlain(box)
+  await Bun.sleep(2500) // two refreshes
+  expect(await day(i => i.dayAway === true)).toMatchObject({ name: 'work-a7', cwd, day: true })
+
+  const sent = await cli(box, ['send', 'work-a7', 'The totals are in'], { CLAUDE_CODE_SESSION_ID: OTHER })
+  expect(sent).toContain('ok · queued for work-a7')
+  expect(await cli(box, ['agents'], { CLAUDE_CODE_SESSION_ID: OTHER })).toMatch(/^\s*work-a7 .*· {2}away$/m)
+  const direct = await post(url, DAY, 'message', { session: DAY, text: 'Are you there?' })
+  expect([direct.status, ((await direct.json()) as { error?: string }).error]).toEqual([
+    409,
+    'work-a7: MokuPilot is not running now, nothing was sent',
+  ])
+  // Longer than scheduleWaitMin (0.01 min = 600 ms): held, not given up.
+  await Bun.sleep(1500)
+  const dir = join(stateDir(box), 'schedule')
+  const waiting = readdirSync(dir).filter(f => /^[0-9a-f]{6}\.json$/.test(f))
+  expect(waiting).toHaveLength(1)
+  expect(inbox(box)).toEqual([])
+
+  // The same day goes on after the start.
+  registry(box, 'idle', '.claude', cwd)
+  herdrState(box)
+  dayState(box, { cwd, ...beat(1) })
+  await day(i => !i.dayAway)
+  for (let tries = 0; !inbox(box).length; tries++) {
+    if (tries > 200) throw new Error('the message did not reach the inbox')
+    await Bun.sleep(50)
+  }
+  await Bun.sleep(600)
+  expect(inbox(box).map(m => m.text)).toEqual([expect.stringContaining('The totals are in')])
+  expect(readdirSync(dir).filter(f => /^[0-9a-f]{6}\.json$/.test(f))).toEqual([])
+})
+
+test("a terminal day whose MokuPilot is away (#1498): the owner's session is in its own pane meanwhile", async () => {
+  const box = await sandbox()
+  herdrState(box)
+  registry(box)
+  dayState(box, { mode: 'terminal', fork_session: OTHER, herdr_pane: undefined, alive_at: 0 })
+  const { items } = await board(box)
+  expect(items.find(i => i.key === OTHER)).toMatchObject({ pane: 'w1:p1' })
+  expect(items.some(i => i.day)).toBe(false)
 })
 
 test('a day in another profile than the default one: its card says that profile, as its hooks would', async () => {

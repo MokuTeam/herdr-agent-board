@@ -3295,7 +3295,11 @@ after `scheduleWaitMin`, still gets the thread and its line (#1446). A session h
 about its own change, also after it moved to another device or agent (#1418), and several changes before
 a line goes out are one line. A sleeping session is
 not woken for a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A
-MokuPilot day session gets it through its inbox, past midnight too, until the day ends. Its watches
+MokuPilot day session gets it through its inbox, past midnight too, until the day ends. A day whose
+MokuPilot is closed or crashed, or whose computer has just been asleep (its heartbeat, `alive_at` in the
+day's `state.json`, is 0 or over 2 minutes old; an older MokuPilot writes none), does not run but is not
+over (#1498): its card stays and says "Not running", its watches and threads stay its own, and what is
+sent to it waits, however long, and goes out once the day goes on. Its watches
 and its open threads follow the day (#403, #1358): when the day goes on in a new conversation
 (MokuPilot rotated a long one, or a new day started), the web board moves the watches of the earlier
 ones to it, with a line still pending for them, and makes it the creator or the assignee of the open threads they made or hold. The earlier
