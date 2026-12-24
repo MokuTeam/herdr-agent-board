@@ -111,6 +111,7 @@ import { openThreadKeys, rekeySession } from '../adapters/work-thread-store.ts'
 import { connectWorkdeskEvents } from '../adapters/workdesk-events.ts'
 import { boardPatcher } from '../core/board-patch.ts'
 import {
+  archiveForNode,
   nodeSlicesView,
   nodesAnswerForNode,
   withNodeDecisions,
@@ -317,6 +318,7 @@ import {
 } from '../services/session-switch.ts'
 import { createSetupChecks } from '../services/setup-check.ts'
 import { sleepMany } from '../services/sleep.ts'
+import type { SpendNodesSource } from '../services/spend.ts'
 import { createSwitchFollow, followSwitch } from '../services/switch-follow.ts'
 import { readTeamAttachment } from '../services/team-attachment-read.ts'
 import { createTeamConfirm } from '../services/team-confirm.ts'
@@ -1373,6 +1375,12 @@ export async function startServer({
   let ownFns: NodeFunctions | null = null
   const ownFunctions = (): NodeFunctions => (ownFns ??= createNodeFunctions({ dir: functionsDir(), log }))
 
+  /** This master's nodes and their links, for what is read from every machine; null without `nodes`. */
+  function linkedNodes(): SpendNodesSource | null {
+    const conf = nodesConfig(cfg.nodes, hostname())
+    return nodeLinks && conf ? { conf, links: nodeLinks } : null
+  }
+
   /** A pure node's master as its page shows it (#744); null on any other board. */
   function nodeMasterNow(): NodeMasterPayload | null {
     const n = nodeConfig(cfg.node)
@@ -2015,11 +2023,7 @@ export async function startServer({
       cfg,
       deps,
       items: board.items,
-      nodes: () => {
-        if (!nodeLinks) return null
-        const conf = nodesConfig(cfg.nodes, hostname())
-        return conf ? { conf, links: nodeLinks } : null
-      },
+      nodes: linkedNodes,
     }),
     // The calendar (#328): every source's events in a window, Sync, the board's own events; Settings → Calendar here only.
     ...calendarRoutes(cfg, calendar, { reminders, events, shown: eventsShown }),
@@ -2073,7 +2077,7 @@ export async function startServer({
     // Settings → Sleep and wake… (services/wake/control.ts), for this computer only.
     ...wakeRoutes(wake),
     // The archive: its list, and archiving, bringing back or removing sessions (services/archive.ts).
-    ...archiveRoutes({ deps, launches, items: board.items, find: board.find, refresh }),
+    ...archiveRoutes({ deps, launches, items: board.items, find: board.find, refresh, nodes: linkedNodes }),
     categoriesRoute(),
     // The Profiles panel: Install, and its edits, a show installing too (services/profiles.ts).
     profilesRoute(
@@ -2458,11 +2462,14 @@ export async function startServer({
     const device = from?.device ?? 'unknown'
     if (team) return replayAdmin(req, url, path, table, device, req.method !== 'GET' && !ownerTeam(raw))
     const res = await replayAdmin(req, url, path, table, device, setting && req.method !== 'GET')
-    // Threads on a node's page (#1569): the sessions in them as its cards name them.
-    if (!from || !owner || !relayThreadsPath(raw)) return res
+    // On a node's page the sessions go by the names its cards have: those of threads (#1569) and of the
+    // archive of every machine (#1576).
+    const archive = req.method === 'GET' && raw === '/api/archive'
+    if (!from || !(archive || (owner && relayThreadsPath(raw)))) return res
     if (!(res.headers.get('content-type') ?? '').includes('application/json')) return res
     const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
-    return json(res.status, threadsAnswerForNode(await res.json().catch(() => null), device, selfId))
+    const body = await res.json().catch(() => null)
+    return json(res.status, (archive ? archiveForNode : threadsAnswerForNode)(body, device, selfId))
   }
 
   /**
@@ -2701,11 +2708,11 @@ export async function startServer({
       log,
       // What this node answers itself (#786): a Team of its own config.json, `GET /api/launch/options?device=local`
       // for its own new-session window (#948), `GET /api/spend?...&local=1` for local fallback (#1003),
-      // and a start the master placed here.
+      // `GET /api/archive?local=1` for its own records (#1576), and a start the master placed here.
       stays: (entry, raw, search) =>
         entry.group === 'team'
           ? teamConfig(cfg.team) !== null
-          : entry.group === 'spend' && raw === '/api/spend'
+          : entry.group === 'archive' || (entry.group === 'spend' && raw === '/api/spend')
             ? new URLSearchParams(search).get('local') === '1'
             : entry.group === 'launch' && raw === '/api/launch/options'
               ? new URLSearchParams(search).get('device') === LOCAL

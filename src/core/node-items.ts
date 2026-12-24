@@ -12,6 +12,7 @@
 //   `@<device>:` prefix (core/nodes.ts nodeKey), and each item, launch and entry the device. The
 //   node's own `device` field is never read, so a node cannot make an item claim another device.
 // - Without one: the same check, keys as the node has them. That is what the offline copy keeps.
+import type { PublicArchiveRecord } from './archive.ts'
 import { type BgTaskSummary, MAX_BG_TASK_DETAIL } from './bg-task.ts'
 import { checklistActive, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT } from './checklist.ts'
 import { decisionAnswerOf } from './decisions.ts'
@@ -495,6 +496,52 @@ const ITEM: Record<string, Check> = {
   switching,
   switchEnd,
   browser,
+}
+
+/**
+ * A record of a node's archive (#1576), as the archive's panel shows one.
+ * shortcut: its held entries are a count here, without the entries themselves, as
+ * `POST /api/archive/held` acts on this computer's archive only; list them once it goes to the node.
+ */
+const archived = shape(
+  {
+    key: (v, k) => (typeof v === 'string' && parseNodeKey(v) ? undefined : ref(v, k)),
+    session: str(LEN.id),
+    name: nonEmpty(LEN.name),
+    autoName: str(LEN.name),
+    category: str(LEN.lane),
+    subLane,
+    cwd: str(LEN.path),
+    workspace: str(LEN.id),
+    workspaceId: str(LEN.id),
+    pane: str(LEN.id),
+    tab: str(LEN.id),
+    note: str(LEN.text),
+    title: str(LEN.text),
+    sleeping: bool,
+    activity: num,
+    archivedAt: num,
+    by: oneOf('user', 'agent'),
+    from: shape({ key: ref, name: str(LEN.name) }, ['key', 'name']),
+    state: oneOf('closing', 'archived', 'restoring'),
+    closeAt: num,
+    closedAt: num,
+    agent: str(32),
+    profile: orNull(str(LEN.id)),
+    profileFolder: str(LEN.path),
+    profileWanted: str(LEN.id),
+    handoffTo: shape({ key: ref, name: str(LEN.name), agent: str(32), at: num }, ['key', 'name', 'agent', 'at']),
+    held: num,
+    returning: bool,
+  },
+  ['key', 'name', 'category', 'cwd', 'archivedAt', 'state', 'held', 'returning'],
+)
+
+/** The records of node `device`'s archive (its GET /api/archive), checked and keyed as the master names them; null when it is no such answer. */
+export function nodeArchive(raw: unknown, device: string): PublicArchiveRecord[] | null {
+  if (!isObject(raw) || !Array.isArray(raw.records)) return null
+  const records = list(archived, MOST.items)(raw.records, key => nodeKey(device, key)) as PublicArchiveRecord[]
+  return records.map(r => ({ ...r, device }))
 }
 
 /** One item of a node, or null when it has no usable key or name, or is not the node's own. */

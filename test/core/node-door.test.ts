@@ -44,6 +44,7 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', '/api/sleep'],
       ['POST', '/api/move'],
       ['POST', '/api/archive'],
+      ['GET', '/api/archive'],
       ['POST', '/api/todos'],
       ['GET', '/api/term/s1/agent/stream'],
       ['GET', '/api/term/s1/shell/stream'],
@@ -280,7 +281,7 @@ describe('everything else is 404, whatever the spelling', () => {
       ['GET', '/api/team'],
       ['GET', '/api/threads'],
       ['POST', '/api/launch'],
-      ['GET', '/api/archive'],
+      ['POST', '/api/archive/held'],
       ['GET', '/api/session/s1/helper/h1'],
       ['POST', '/api/session/s1/mokupilot'],
       // A node's own `board thread` hands its call here: this computer's, never the master's (#508).

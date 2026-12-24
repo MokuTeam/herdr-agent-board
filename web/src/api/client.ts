@@ -4,6 +4,7 @@ import type {
   ArchiveDoneOf,
   ArchivedOne,
   ArchiveFailure,
+  ArchiveMissing,
   ArchiveOp,
   ArchiveRequest,
   PublicArchiveRecord,
@@ -296,13 +297,19 @@ export interface ArchiveListing {
   records: PublicArchiveRecord[]
   /** Absent from a board that did not say. */
   undoMs?: number
+  /** The machines whose archive is not in it (#1576); absent while every one's is. */
+  missing?: ArchiveMissing[]
 }
+
+const isArchiveMissing: Guard<ArchiveMissing> = (value): value is ArchiveMissing =>
+  isReply(value) && typeof value.device === 'string'
 
 const isArchiveListing: Guard<ArchiveListing> = (value): value is ArchiveListing =>
   isReply(value) &&
   Array.isArray(value.records) &&
   value.records.every(isArchiveRecord) &&
-  (value.undoMs === undefined || typeof value.undoMs === 'number')
+  (value.undoMs === undefined || typeof value.undoMs === 'number') &&
+  (value.missing === undefined || (Array.isArray(value.missing) && value.missing.every(isArchiveMissing)))
 
 /** A session a POST /api/archive did, by its op (src/core/archive.ts ArchiveDoneOf), or did not do. */
 const isNamed = (value: unknown): value is Reply & { key: string; name: string } =>
@@ -333,9 +340,9 @@ function archiveLists<O extends ArchiveOp>(op: O, reply: Reply): Pick<ArchiveRep
   }
 }
 
-/** GET /api/archive, uncached. */
-function archiveList(): Promise<ArchiveListing> {
-  return get('/api/archive', isArchiveListing, { cache: 'no-store' })
+/** GET /api/archive, uncached; `own`: this computer's part of it only. */
+function archiveList(own = false): Promise<ArchiveListing> {
+  return get(own ? '/api/archive?local=1' : '/api/archive', isArchiveListing, { cache: 'no-store' })
 }
 
 /**

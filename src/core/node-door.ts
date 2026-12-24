@@ -63,6 +63,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: '/api/sleep' },
   { method: 'POST', path: '/api/move' },
   { method: 'POST', path: '/api/archive' },
+  // The node's own archive, for the list of every machine's (#1576).
+  { method: 'GET', path: '/api/archive' },
   { method: 'POST', path: '/api/todos' },
   // The terminal: its stream is a GET, the rest are POSTs.
   { method: 'GET', path: new RegExp(`^/api/term/${KEY}/(agent|shell)/stream$`) },

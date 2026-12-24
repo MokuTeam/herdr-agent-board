@@ -223,7 +223,7 @@ const RESTING: Archive = {
   tidyItems: () => [],
   canUndo: () => false,
   undo() {},
-  panel: { open: false, records: [], returning: new Set(), armed: null, query: '', opened: 0 },
+  panel: { open: false, records: [], missing: [], returning: new Set(), armed: null, query: '', opened: 0 },
   openPanel() {},
   closePanel() {},
   togglePanel() {},

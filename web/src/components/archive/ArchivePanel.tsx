@@ -6,10 +6,12 @@
 // rows that come in while it is open materialize. With more than one profile shown, a row carries
 // its session's profile tag, as its card did. A session that took reminders with it lists them
 // under its row (#295): when each is due once Return puts it back, Move (to a session on the
-// board, a native picker) and Unschedule (two clicks, as the trash can).
+// board, a native picker) and Unschedule (two clicks, as the trash can). On a board with nodes the
+// list is every machine's (#1576): a row names its machine, and a line above names those that did
+// not answer.
 import { Fragment, type KeyboardEvent, useLayoutEffect, useMemo, useRef } from 'react'
-import { type PublicArchiveRecord, searchArchive } from '../../../../src/core/archive.ts'
-import type { BoardCategory } from '../../../../src/core/payload.ts'
+import { type ArchiveMissing, type PublicArchiveRecord, searchArchive } from '../../../../src/core/archive.ts'
+import type { BoardCategory, BoardDevice } from '../../../../src/core/payload.ts'
 import type { Translator } from '../../../../src/core/types.ts'
 import type { Archive } from '../../hooks/useArchive.ts'
 import { appear } from '../../hooks/useFlip.ts'
@@ -18,13 +20,16 @@ import {
   archiveDayText,
   archiveGroups,
   archiveRowView,
+  missingLines,
   moveTargets,
   type ParkedView,
   parkedViews,
 } from '../../models/archive-view.ts'
 import { categoryInfo, catOf } from '../../models/board-view.ts'
+import { nodeLook } from '../../models/devices.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
+import { DeviceChip } from '../devices/DeviceChip.tsx'
 import {
   ArchiveGlyph,
   ArrowIcon,
@@ -119,6 +124,8 @@ export function ArchivePanel({ archive }: { archive: Archive }) {
         {drawn && (
           <ArchiveBody
             records={panel.records}
+            missing={panel.missing}
+            devices={data?.devices}
             query={panel.query}
             sleepy={sleepy}
             returning={panel.returning}
@@ -147,6 +154,9 @@ export function ArchivePanel({ archive }: { archive: Archive }) {
 
 export interface ArchiveBodyProps {
   records: readonly PublicArchiveRecord[]
+  /** The machines whose archive is not among them (#1576), and the board's machines: a row names its own. */
+  missing?: readonly ArchiveMissing[]
+  devices?: BoardDevice[] | undefined
   query: string
   /** Sleeping sessions in "Idle" the offer's tidy-up takes (none while searching). */
   sleepy: number
@@ -194,6 +204,11 @@ export function ArchiveBody(props: ArchiveBodyProps) {
           </button>
         </div>
       )}
+      {missingLines(props.missing ?? [], props.devices, t).map(line => (
+        <p key={line} className="access-hint" role="status">
+          {line}
+        </p>
+      ))}
       {!records.length ? (
         <div className="sched-empty arch-empty">
           <ArchiveGlyph />
@@ -232,6 +247,7 @@ function ArchiveRow({ record, ...props }: ArchiveBodyProps & { record: PublicArc
     canEdit: props.canEdit,
   })
   const parked = parkedViews(record, t, props.now)
+  const node = nodeLook(record, props.devices, props.now ?? Date.now(), t)
   return (
     <div className={row.returning ? 'arch-row returning' : 'arch-row'} data-key={row.key}>
       <div className="arch-main">
@@ -246,6 +262,7 @@ function ArchiveRow({ record, ...props }: ArchiveBodyProps & { record: PublicArc
         </div>
         {row.note && <div className="arch-note">{row.note}</div>}
         <div className="arch-meta">
+          {node && <DeviceChip node={node} />}
           <span className="arch-where" title={row.cwd}>
             {row.where}
           </span>

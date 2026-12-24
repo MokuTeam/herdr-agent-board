@@ -129,6 +129,7 @@ describe('T4a groups (#780): time, calendar, journal, presence, their settings a
       ['GET', '/api/threads-settings', 'settings'],
       ['POST', '/api/threads-settings', 'settings'],
       ['POST', '/api/categories', 'settings'],
+      ['GET', '/api/archive', 'archive'],
     ] as const) {
       const m = relayMatch(method, path, none)
       expect(m?.kind === 'table' && m.entry.group).toBe(group)
