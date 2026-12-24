@@ -3,7 +3,15 @@
 // /api/remote, and event streams that end the moment the caller's pairing or login does.
 import { isRecord } from '../adapters/json-store.ts'
 import { DICTATION_PATH } from '../core/dictation.ts'
-import { DESK_REMOTE_OPS, deskFocus, desktopOnly, localOnly, ownerTeam, ownerThreads } from '../core/remote.ts'
+import {
+  DESK_REMOTE_OPS,
+  deskFocus,
+  desktopOnly,
+  localOnly,
+  ownerTeam,
+  ownerThreads,
+  ownerWinter,
+} from '../core/remote.ts'
 import { json, readBody } from './http.ts'
 import { namedEvent } from './sse.ts'
 
@@ -41,9 +49,11 @@ export function remoteRefusal(
   const pairing = desk && raw === '/api/remote' && path === '/api/remote'
   // The owner's own login, with the team on, reads and writes the team as on the computer (#355).
   const team = teamOwner && ownerTeam(raw) && ownerTeam(path)
-  // The owner's own login reads and writes threads as on the computer (#392).
+  // The owner's own login reads and writes threads as on the computer (#392), and the winter (#1414).
   const threads = owner && ownerThreads(raw) && ownerThreads(path)
-  if (!pairing && !team && !threads && (localOnly(raw) || localOnly(path))) return json(403, { error: 'local' })
+  const winter = owner && ownerWinter(raw) && ownerWinter(path)
+  if (!pairing && !team && !threads && !winter && (localOnly(raw) || localOnly(path)))
+    return json(403, { error: 'local' })
   return null
 }
 

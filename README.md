@@ -666,6 +666,8 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
 
 - Spring rain splashes on cards, summer brings fireflies, autumn leaves gather at the bottom
   and winter snow piles up on cards. Click the frog to clear leaves or snow from the floor.
+  Drag the snow on the floor to roll a ball. A small one can be thrown, three on one another make
+  a snowman, who stands on all your devices until a thaw.
   Phones start with lighter effects. A slow computer can switch to light effects and will try
   again after five minutes. A manual quality choice applies to all seasons until you select
   **Use automatic quality**. The system setting for reduced motion stops the animation.
@@ -5728,11 +5730,11 @@ The same flow is available in Settings -> Devices -> "Move master role…".
    backups on both devices.
 3. **Encrypted transfer and rekeying**: seals `board.db`, `thread-files/`, `journal.db`, `access*`
    (passwords, passkeys, logins), `team*` keys and files, `calendar/secret/` and cache, `tunnel/`
-   config and key, `schedule/` and `owner-watch.json`, and `nodes/` records (including relay keys)
-   in `ABK1` (gzip + AES-256-GCM) and ships them over the existing node link. On the target,
-   session keys across `board.db`, `journal.db`, `schedule/`, and `owner-watch.json` are rekeyed
-   (`local <-> @<device>:`), `nodes` and `node` roles are flipped on both sides, and any third-party
-   nodes are re-paired with fresh tokens.
+   config and key, `schedule/` and `owner-watch.json`, `nodes/` records (including relay keys), and
+   `winter.json` in `ABK1` (gzip + AES-256-GCM) and ships them over the existing node link. On the
+   target, session keys across `board.db`, `journal.db`, `schedule/`, and `owner-watch.json` are
+   rekeyed (`local <-> @<device>:`), `nodes` and `node` roles are flipped on both sides, and any
+   third-party nodes are re-paired with fresh tokens.
 4. **Verify and commit (or auto-rollback)**: starts the new master role and verifies that nodes are
    linked, tunnel and Team connect (when enabled), and threads, time, access, and schedule are
    readable before closing the old master's master role. If any check fails, both devices roll back
