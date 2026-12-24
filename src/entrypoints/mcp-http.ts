@@ -711,6 +711,8 @@ export function childRunner(o: {
    * needs one); undefined when herdr does not say.
    */
   workspaceOf?: (pane: string) => Promise<string | undefined>
+  /** The caller of a `spawn` once the board has read herdr (routes/mcp.ts); null when it could not. */
+  readCaller?: (caller: Caller) => Promise<Caller | null>
   serviceWorkspace?: () => Promise<string | undefined>
   fallbackWorkspace?: (caller: Caller) => Promise<string | undefined>
   runMs?: Partial<Record<BoardRun['program'], number>>
@@ -718,6 +720,19 @@ export function childRunner(o: {
   return async (run, given) => {
     let caller = given
     if (run.program === 'spawn-agent') {
+      if (caller && !caller.ownerService && o.readCaller) {
+        const read = await o.readCaller(caller)
+        // Never quietly in another Claude account: only a start that names its profile goes on (#1552).
+        if (!read && !run.argv.includes('--profile'))
+          return {
+            code: 1,
+            out: [],
+            err: [
+              'spawn-agent: herdr does not answer the board, so the profile this session runs in is not known: nothing was started. Try again in a moment, or name the profile',
+            ],
+          }
+        caller = read ?? caller
+      }
       if (caller?.pane && o.workspaceOf) {
         const workspace = await o.workspaceOf(caller.pane).catch(() => undefined)
         if (workspace) caller = { ...caller, workspace }

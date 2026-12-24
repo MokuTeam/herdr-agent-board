@@ -359,7 +359,7 @@ import { journalRoutes } from './routes/journal.ts'
 import { launchRoutes } from './routes/launch.ts'
 import { linksRoutes } from './routes/links.ts'
 import { dictationCommand, dictationLoopback, localDictation } from './routes/local-dictation.ts'
-import { mcpRoutes } from './routes/mcp.ts'
+import { type FindCaller, mcpRoutes, readCaller } from './routes/mcp.ts'
 import { mokupilotRoutes } from './routes/mokupilot.ts'
 import { moveRoute } from './routes/move.ts'
 import { masterRelayRoute, nodeCallRoutes, nodeDoorRoutes } from './routes/node.ts'
@@ -1776,6 +1776,38 @@ export async function startServer({
 
   const htmlTickets = createHtmlTickets()
 
+  /** Who calls /mcp, as the board knows the session now. */
+  const findCaller: FindCaller = ref => {
+    const items = board.items()
+    const sameRef = (i: (typeof items)[number], s: string): boolean =>
+      i.key === s || i.session === s || (i.agent === CODEX_AGENT && !!i.day && i.key.toLowerCase() === s.toLowerCase())
+    let it =
+      (ref.pane && items.find(i => i.pane === ref.pane)) ||
+      (ref.session &&
+        (items.find(i => !i.device && sameRef(i, ref.session as string)) ??
+          items.find(i => sameRef(i, ref.session as string)))) ||
+      null
+    let resolvedSession: string | undefined
+    if (!it && !ref.pane && !ref.session && ref.workspace) {
+      const days = items.filter(i => i.day && i.agent !== CODEX_AGENT && !i.pane && !i.device && !i.sleeping)
+      if (days.length === 1) {
+        it = days[0] ?? null
+        if (it) resolvedSession = it.key
+      }
+    }
+    // Its Claude folder as its hooks reported it, or as the day's registry reported it: the profile a session's own command runs in.
+    const dir = readCard(it?.key ?? ref.session ?? '')?.profileDir ?? it?.claudeRoot
+    const configDir = typeof dir === 'string' && isAbsolute(dir) ? dir : undefined
+    if (!it && !configDir) return null
+    return {
+      ...(it?.pane && { pane: it.pane }),
+      ...(resolvedSession && { session: resolvedSession }),
+      ...(it?.agent === CODEX_AGENT && it.day && !it.pane && { agent: CODEX_AGENT, day: true }),
+      ...(it?.cwd && { cwd: it.cwd }),
+      ...(configDir && { configDir }),
+    }
+  }
+
   // The order of main's `if` chain: the first route that answers wins.
   routes.push(
     setupRoute(setup, {
@@ -2091,6 +2123,7 @@ export async function startServer({
           cwd: ROOT,
           exists: existsSync,
           workspaceOf: async pane => (await snapshot()).panes.find(p => p.pane_id === pane)?.workspace_id ?? undefined,
+          readCaller: caller => readCaller(caller, { find: findCaller, stale: board.stale, refresh: board.refresh }),
           fallbackWorkspace: async caller => {
             const workspaces = await workspaceList()
             if (!workspaces.length) return undefined
@@ -2118,38 +2151,7 @@ export async function startServer({
           },
         }),
       }),
-      find: ref => {
-        const items = board.items()
-        const sameRef = (i: (typeof items)[number], s: string): boolean =>
-          i.key === s ||
-          i.session === s ||
-          (i.agent === CODEX_AGENT && !!i.day && i.key.toLowerCase() === s.toLowerCase())
-        let it =
-          (ref.pane && items.find(i => i.pane === ref.pane)) ||
-          (ref.session &&
-            (items.find(i => !i.device && sameRef(i, ref.session as string)) ??
-              items.find(i => sameRef(i, ref.session as string)))) ||
-          null
-        let resolvedSession: string | undefined
-        if (!it && !ref.pane && !ref.session && ref.workspace) {
-          const days = items.filter(i => i.day && i.agent !== CODEX_AGENT && !i.pane && !i.device && !i.sleeping)
-          if (days.length === 1) {
-            it = days[0] ?? null
-            if (it) resolvedSession = it.key
-          }
-        }
-        // Its Claude folder as its hooks reported it, or as the day's registry reported it: the profile a session's own command runs in.
-        const dir = readCard(it?.key ?? ref.session ?? '')?.profileDir ?? it?.claudeRoot
-        const configDir = typeof dir === 'string' && isAbsolute(dir) ? dir : undefined
-        if (!it && !configDir) return null
-        return {
-          ...(it?.pane && { pane: it.pane }),
-          ...(resolvedSession && { session: resolvedSession }),
-          ...(it?.agent === CODEX_AGENT && it.day && !it.pane && { agent: CODEX_AGENT, day: true }),
-          ...(it?.cwd && { cwd: it.cwd }),
-          ...(configDir && { configDir }),
-        }
-      },
+      find: findCaller,
     }),
     // The Omarchy theme's colors for the Terminal style, on a computer with Omarchy.
     {

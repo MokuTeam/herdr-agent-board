@@ -428,6 +428,28 @@ describe('the child', () => {
       expect((await run(spawn, { session: 'ben-1' })).out).toEqual(['|||--name cleo'])
       expect((await run(spawn, null)).out).toEqual(['|||--name cleo'])
       expect(asked).toEqual(['p1', 'p1', 'p2'])
+
+      // The caller is read again for spawn only (#1552); one nobody knows goes on only with a profile named.
+      const reads: unknown[] = []
+      const early = childRunner({
+        root,
+        env: () => ({ PATH: process.env.PATH }),
+        cwd: root,
+        exists: () => false,
+        readCaller: async c => {
+          reads.push(c)
+          return c.pane === 'p1' ? { ...c, configDir: '/home/anna/.claude-work' } : null
+        },
+      })
+      expect((await early(spawn, { pane: 'p1' })).out).toEqual(['p1||/home/anna/.claude-work|--name cleo'])
+      const refused = await early(spawn, { pane: 'p2' })
+      expect([refused.code, refused.out]).toEqual([1, []])
+      expect(refused.err[0]).toContain('nothing was started')
+      const named = { ...spawn, argv: [...spawn.argv, '--profile', 'work'] }
+      expect((await early(named, { pane: 'p2' })).out).toEqual(['p2|||--name cleo --profile work'])
+      expect((await early({ program: 'board', argv: ['agents'] }, { pane: 'p2' })).out).toEqual(['p2|||agents'])
+      expect((await early(spawn, null)).out).toEqual(['|||--name cleo'])
+      expect(reads).toEqual([{ pane: 'p1' }, { pane: 'p2' }, { pane: 'p2' }])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
