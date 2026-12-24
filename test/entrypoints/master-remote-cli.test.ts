@@ -225,6 +225,33 @@ function standInMaster(
   return { port: server.port as number, requests, stop: () => server.stop(true) }
 }
 
+/** A web board that works for `ms` before it answers a move, a sync or its own update. */
+function slowMaster(ms: number) {
+  const asked: string[] = []
+  const ended: string[] = []
+  const answers: Record<string, unknown> = {
+    '/api/move': { ok: true, results: [{ target: NODE_SID, name: 'Node Worker', result: 'moved' }] },
+    '/api/nodes': { ok: true, profile: 'default', nodeProfile: 'default', seq: 7, sent: 300, lines: [] },
+    '/api/self-update': { ok: true, result: { outcome: 'current' }, view: { standing: { text: 'up to date' } } },
+  }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    idleTimeout: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/api/board') return Response.json({ items: payloadItems, schedules: [], devices: [], profiles: [] })
+      const answer = req.method === 'POST' ? answers[path] : undefined
+      if (!answer) return new Response(null, { status: 404 })
+      asked.push(path)
+      req.signal.addEventListener('abort', () => ended.push(path))
+      await Bun.sleep(ms)
+      return Response.json(answer)
+    },
+  })
+  return { port: server.port as number, asked, ended, stop: () => server.stop(true) }
+}
+
 async function runCli(
   box: Sandbox,
   port: number,
@@ -592,4 +619,53 @@ describe('master CLI acting on node sessions (#930)', () => {
     expect(existsSync(join(stateFolder(master.box), 'archive', `${NODE_SID}.json`))).toBe(false)
     expect(node.box.calls().some(c => (c[0] === 'tab' || c[0] === 'pane') && c[1] === 'close')).toBe(true)
   }, 30_000)
+})
+
+describe('a command waits for its board as long as it says itself (#1521)', () => {
+  const COMMANDS = [['move', 'Node Worker', '--device', 'local'], ['nodes', 'sync', LAPTOP], ['update']]
+
+  test("board move, board nodes sync and board update: not cut by Bun's own limit while the board works", async () => {
+    const box = await sandbox()
+    const board = slowMaster(10_000)
+    try {
+      // Bun's own limit without a byte, 5 minutes unless this says less: at 1 it ends a request within 8 s.
+      const env = { BUN_CONFIG_HTTP_IDLE_TIMEOUT: '1' }
+      const said = await Promise.all(COMMANDS.map(args => runCli(box, board.port, args, undefined, env)))
+      expect(said).toEqual([
+        { code: 0, out: 'ok · 1 moved to this computer\nNode Worker: moved to this computer' },
+        { code: 0, out: 'ok · laptop default is current: bundle 7, 300 file(s) sent' },
+        { code: 0, out: 'ok · up to date' },
+      ])
+    } finally {
+      board.stop()
+    }
+  }, 60_000)
+
+  test('a command that is stopped ends its request at once', async () => {
+    const box = await sandbox()
+    const board = slowMaster(60_000)
+    try {
+      // Writes config.json with this board's port, which the commands below read.
+      await runCli(box, board.port, ['show', '--session', 'Node Worker'])
+      const running = COMMANDS.map(args =>
+        Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), ...args], {
+          cwd: root,
+          env: { ...box.env, CLAUDE_CODE_SESSION_ID: ME },
+          stdout: 'ignore',
+          stderr: 'ignore',
+        }),
+      )
+      const paths = ['/api/move', '/api/nodes', '/api/self-update']
+      const all = async (seen: string[]) => {
+        for (const end = Date.now() + 15_000; seen.length < 3 && Date.now() < end; ) await Bun.sleep(20)
+        return seen.toSorted()
+      }
+      expect(await all(board.asked)).toEqual(paths)
+      expect(board.ended).toEqual([])
+      for (const p of running) p.kill()
+      expect(await all(board.ended)).toEqual(paths)
+    } finally {
+      board.stop()
+    }
+  }, 60_000)
 })

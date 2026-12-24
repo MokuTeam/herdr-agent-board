@@ -570,6 +570,12 @@ test('a new session through herdr (launch.agent): a tab in the chosen workspace,
   ])
   // The card existed before Claude did, so its first brief already names the lane.
   assert.equal(cardOf(box.cards, sid).category, 'acme')
+  // Its id is known from the start: no card waits on its pane, and herdr is not asked about it (#1506).
+  assert.equal(existsSync(join(box.cards, 'pane-wA_p9.json')), false)
+  assert.equal(
+    calls.some(a => a[0] === 'pane' && a[1] === 'get'),
+    false,
+  )
   assert.equal((await board()).launches.length, 1)
   noEnv(box)
 }, 30_000)

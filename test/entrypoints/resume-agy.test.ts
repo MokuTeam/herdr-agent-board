@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { delimiter, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { AGY_SCHEMA, trajectoryMetadataBlob } from '../../src/core/agy-conversation.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { inTerminal, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -110,7 +110,7 @@ async function resumeAgy(
   args: string[],
   s: Set,
 ): Promise<{ code: number; out: string; agy: { args: string[]; cwd: string } | null }> {
-  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
+  const proc = Bun.spawn([process.execPath, ...inTerminal, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
     cwd: box.dir,
     env: {
       ...box.env,

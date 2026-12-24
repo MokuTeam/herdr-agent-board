@@ -84,7 +84,9 @@ async function post(port: number, path: string, body: unknown, ms = 30_000): Pro
     headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(ms),
-  }).catch(() => null)
+    // Bun's own limit, 5 minutes without a byte, would end it before a node's move does (#1522).
+    timeout: false,
+  } as RequestInit).catch(() => null)
   if (!res) return null
   const answer: unknown = await res.json().catch(() => null)
   return isRecord(answer) ? answer : { ok: false, error: `the web board answered ${res.status}` }

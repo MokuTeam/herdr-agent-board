@@ -4,6 +4,7 @@
 // written on their own, not one from the other, as in winter-strings.ts.
 import type { Lang } from '../types.ts'
 import type { Entry } from './strings.ts'
+import { SUITCASE_STRINGS } from './suitcase-strings.ts'
 
 export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
   en: {
@@ -449,6 +450,8 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.dry.away': 'Put it away until December',
     'tree.dry.stay.say': 'Until March, then. There is something for you in the box.',
     'tree.dry.away.say': 'Packed and labelled “production, do not turn over”. See you in December.',
+
+    ...SUITCASE_STRINGS.en,
 
     'tree.shot': 'Picture',
     'tree.shot.title': 'A picture of the tree',
@@ -901,6 +904,8 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.dry.away': 'Убрать до декабря',
     'tree.dry.stay.say': 'Ладно, до марта. В коробке кое-что для тебя.',
     'tree.dry.away.say': 'Коробку подписала: «прод, не кантовать». До декабря.',
+
+    ...SUITCASE_STRINGS.ru,
 
     'tree.shot': 'Снимок',
     'tree.shot.title': 'Снимок ёлки',

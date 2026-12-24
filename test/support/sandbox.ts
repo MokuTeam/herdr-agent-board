@@ -11,6 +11,19 @@ export type { RunnerMode }
 
 export const root = fileURLToPath(new URL('../../', import.meta.url))
 const runner = fileURLToPath(new URL('./runner.ts', import.meta.url))
+/** Bun's arguments for a `board resume` that is to find a terminal here, as in a pane (#1496). */
+export const inTerminal = ['--preload', fileURLToPath(new URL('./in-terminal.ts', import.meta.url))]
+
+/**
+ * Claude's registry in the profile folder `dir` says `session` runs in a terminal, as this test's own
+ * process. `more`: another process, or `claude -p` (`entrypoint: 'sdk-cli'`). One process runs one
+ * session: naming another moves it there, as /clear does.
+ */
+export function registerClaude(dir: string, session: string, more: { pid?: number; entrypoint?: string } = {}): void {
+  const entry = { pid: process.pid, sessionId: session, kind: 'interactive', entrypoint: 'cli', ...more }
+  mkdirSync(join(dir, 'sessions'), { recursive: true })
+  writeFileSync(join(dir, 'sessions', `${entry.pid}.json`), JSON.stringify(entry))
+}
 
 export type ChildResult = { code: number | null; stdout: string; stderr: string }
 export type Child = {

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { root, sandbox } from '../support/sandbox.ts'
+import { inTerminal, root, sandbox } from '../support/sandbox.ts'
 
 const ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
 
@@ -36,7 +36,7 @@ test('board resume --codex passes the exact UUID, rollout cwd and home to Codex'
     }),
   )
   const child = Bun.spawn(
-    [process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', '--codex', ID.toUpperCase()],
+    [process.execPath, ...inTerminal, join(root, 'src/entrypoints/cli.ts'), 'resume', '--codex', ID.toUpperCase()],
     {
       cwd: box.dir,
       env: { ...box.env, CODEX_HOME: join(box.dir, 'other home') },

@@ -279,6 +279,8 @@ describe('a node card through the master', () => {
               .split('\n')
               .map(l => JSON.parse(l))
           : []
+      /** The entry is gone and its line is in the log, which the board writes after it (#1501). */
+      const logged = (file: string): Promise<void> => until(() => !existsSync(file) && log().length > 0, 15_000)
       /** The lines the board wrote to the sender. */
       const told = (): string[] =>
         readdirSync(schedule)
@@ -286,7 +288,7 @@ describe('a node card through the master', () => {
           .map(f => JSON.parse(readFileSync(join(schedule, f), 'utf8')))
           .filter(e => e.key === from.key)
           .map(e => e.text)
-      return { node, queue, said, log, told }
+      return { node, queue, said, log, logged, told }
     }
 
     test.each([
@@ -295,7 +297,7 @@ describe('a node card through the master', () => {
     ])(
       'goes on to the session that same Codex got since%s',
       async (_name, state) => {
-        const { node, queue, said, log, told } = await named()
+        const { node, queue, said, log, logged, told } = await named()
         const file = queue({ codexRun: '7,11@term_1', ...state })
         await until(() => prompts(node.box).length === 1, 15_000)
         const text = String(prompts(node.box)[0]?.[3])
@@ -305,7 +307,7 @@ describe('a node card through the master', () => {
         expect(followed.key).toBe(`@server-1:${SID}`)
         expect(followed).not.toHaveProperty('codexRun')
         said(text)
-        await until(() => !existsSync(file), 15_000)
+        await logged(file)
         expect(log()).toMatchObject([{ id: 'e1e2e3', key: `@server-1:${SID}`, result: 'sent' }])
         expect(prompts(node.box)).toHaveLength(1)
         expect(told()).toEqual([])
@@ -314,9 +316,9 @@ describe('a node card through the master', () => {
     )
 
     test('is not typed into another Codex that has the pane now, and its sender is told', async () => {
-      const { node, queue, log, told } = await named()
+      const { node, queue, log, logged, told } = await named()
       const file = queue({ codexRun: '7@term_1' })
-      await until(() => !existsSync(file), 15_000)
+      await logged(file)
       await until(() => told().length === 1)
       expect(told()[0]).toStartWith('Your message to Fresh was not delivered')
       expect(log()).toMatchObject([{ id: 'e1e2e3', result: 'missed', why: 'gone' }])
@@ -340,12 +342,12 @@ describe('a node card through the master', () => {
     }, 40_000)
 
     test('typed as its first prompt and not seen in time, it is found in the session that prompt opened', async () => {
-      const { node, queue, said, log, told } = await named()
+      const { node, queue, said, log, logged, told } = await named()
       const text = '[board reminder from atlas] go on'
       const codexTyped = { digest: createHash('sha256').update(text).digest('hex'), at: Date.now() - 5000 }
       said(text)
       const file = queue({ codexRun: '11@term_1', why: 'delivery-unknown', pendingSince: codexTyped.at, codexTyped })
-      await until(() => !existsSync(file), 15_000)
+      await logged(file)
       expect(log()).toMatchObject([{ id: 'e1e2e3', key: `@server-1:${SID}`, result: 'sent' }])
       expect(prompts(node.box)).toEqual([])
       expect(told()).toEqual([])

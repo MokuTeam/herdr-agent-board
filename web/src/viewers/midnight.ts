@@ -91,6 +91,7 @@ export function mount({ by, line, still }: Midnight): { destroy(): void } {
     dusk.className = 'midnight-dusk'
     dusk.setAttribute('aria-hidden', 'true')
     document.body.append(dusk, canvas)
+    document.documentElement.dataset.dusk = '1'
     const [w, h] = [canvas.clientWidth || window.innerWidth, canvas.clientHeight || 300]
     const scale = Math.min(1.5, window.devicePixelRatio || 1)
     canvas.width = Math.round(w * scale)
@@ -172,6 +173,7 @@ export function mount({ by, line, still }: Midnight): { destroy(): void } {
   function clear(): void {
     canvas.remove()
     dusk.remove()
+    delete document.documentElement.dataset.dusk
   }
 
   return {

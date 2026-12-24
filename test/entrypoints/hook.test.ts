@@ -10,7 +10,7 @@ import { promptOf } from '../../src/core/schedule-rules.ts'
 import { WAKE_SHIPPED } from '../../src/core/wake/config.ts'
 import { threadsBrief, threadsConfig } from '../../src/core/work-threads.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { notification } from '../support/task-notification.ts'
 
 setDefaultTimeout(15_000)
@@ -523,6 +523,7 @@ test('hook records lastPromptAt on UserPromptSubmit and lastStopAt on Stop/StopF
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const claudeIn = (session: string) => ({
   'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } } },
+  'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } },
   'pane report-agent-session': { result: null },
 })
 
@@ -572,6 +573,7 @@ test('SessionStart of a work session in herdr: herdr is told to resume it with b
   const box = await sandbox()
   englishConfig(box)
   const work = profileFolder(box, '.claude-work')
+  registerClaude(work, SID)
   box.state(claudeIn(SID))
   const before = Date.now()
   const out = await runInHerdr(box, { CLAUDE_CONFIG_DIR: work, PATH: boardOnPath(box) })
@@ -599,6 +601,7 @@ test("herdr-wake with its default wakeCommand reports nothing, so the board's re
   const box = await sandbox()
   const work = profileFolder(box, '.claude-work')
   herdrWake(box, work, 'claude --resume {session}')
+  registerClaude(work, SID)
   box.state(claudeIn(SID))
   await runInHerdr(box, { CLAUDE_CONFIG_DIR: work, PATH: boardOnPath(box) })
   await until(() => reported(box), 8000)
@@ -647,6 +650,7 @@ test('SessionStart in ~/.claude with claude-tg and Telegram on: the reporter sta
   const box = await sandbox()
   const port = await unusedPort()
   writeConfig(box, { language: 'en', launch: LAUNCHER, wake: { enabled: true, port, telegram: 'auto' } })
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state(claudeIn(SID))
   const before = Date.now()
   const out = await runInHerdr(box, { PATH: boardOnPath(box) })
@@ -706,6 +710,7 @@ test("in ~/.claude, Telegram off, plain claude or herdr-wake's own hook: herdr's
 test('a wake section with Telegram on but no enabled: reported as wake is by default', async () => {
   const box = await sandbox()
   writeConfig(box, { language: 'en', launch: LAUNCHER, wake: { port: await unusedPort(), telegram: 'auto' } })
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state(claudeIn(SID))
   await runInHerdr(box, { PATH: boardOnPath(box) })
   if (WAKE_SHIPPED) {

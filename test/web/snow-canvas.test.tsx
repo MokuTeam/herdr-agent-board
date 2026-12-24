@@ -431,6 +431,92 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
+  const eggs = (kept: { ops: WinterOp[] }) => kept.ops.flatMap(op => (op.op === 'tree-done' ? [op.id] : []))
+  const keyOn = (el: Element, key: string) =>
+    act(async () => void el.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })))
+
+  test('the frog is stroked to and fro, by hand or with the arrows; a hand passing by is no stroke, and she is not sent to work (#1495)', async () => {
+    const kept = winterBoard()
+    const { settle, unmount } = await mount(0)
+    try {
+      await frames(400)
+      const frog = win.document.querySelector('.snow-frog') as HTMLElement
+      const over = (xs: number[], buttons = 0) =>
+        act(async () => {
+          for (const x of xs) point('pointermove', frog, x, FLOOR, { buttons })
+        })
+      await over([900, 910, 920, 930, 940, 950])
+      await over([948, 951, 949, 950])
+      expect(eggs(kept)).toEqual([])
+      await over([930, 910, 930, 950, 930, 910, 930, 950], 1)
+      await settle()
+      expect([eggs(kept), frog.dataset.mood]).toEqual([['egg-pet'], 'purr'])
+      // A finger's stroke ends as a click, and that is part of it.
+      await act(async () => void point('click', frog, 950, FLOOR))
+      expect(frog.dataset.clearing).toBeUndefined()
+      await frames(400)
+      expect(pending.size).toBe(0)
+      await act(async () => void point('click', frog, 950, FLOOR))
+      expect(frog.dataset.clearing).toBe('1')
+      await frames(400)
+      kept.ops.length = 0
+      resetWinter()
+      kept.winter = { built: 0, snowmen: [] }
+      for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'ArrowLeft']) await keyOn(frog, key)
+      await settle()
+      expect(eggs(kept)).toEqual(['egg-pet'])
+    } finally {
+      await unmount()
+      kept.done()
+    }
+  })
+
+  test('a snowman sneezes at the third press on his nose, and stands the other way after a while alone (#1495)', async () => {
+    const man: Snowman = { id: 'man-one', x: 0.5, r: [26, 20, 15], look: 'senior', n: 1, at: 1, melt: 0 }
+    const kept = winterBoard([man])
+    const { settle, unmount } = await mount(0)
+    const realNow = performance.now.bind(performance)
+    let hidden = false
+    Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => hidden })
+    const away = async (ms: number) => {
+      hidden = true
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+      const from = performance.now()
+      performance.now = () => Math.max(realNow(), from + ms)
+      hidden = false
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+      performance.now = realNow
+      await settle()
+    }
+    try {
+      await settle()
+      await frames(400)
+      const frog = win.document.querySelector('.snow-frog') as HTMLElement
+      const track = win.document.querySelector('.snow-frog-track') as HTMLElement
+      const el = win.document.querySelector('.snowman') as HTMLElement
+      await keyOn(frog, 'ArrowUp')
+      await keyOn(frog, 'ArrowUp')
+      expect([eggs(kept), el.dataset.sneeze]).toEqual([[], undefined])
+      await keyOn(frog, 'ArrowUp')
+      expect([eggs(kept), el.dataset.sneeze]).toEqual([['egg-nose'], '1'])
+      // A glance at another tab is no while.
+      await away(3000)
+      expect(track.dataset.turned).toBeUndefined()
+      await away(25_000)
+      expect([track.dataset.turned, eggs(kept)]).toEqual(['1', ['egg-nose']])
+      await keyOn(frog, 'ArrowUp')
+      expect([track.dataset.turned, eggs(kept)]).toEqual([undefined, ['egg-nose', 'egg-turned']])
+      await frames(400)
+      expect(pending.size).toBe(0)
+      expect(kept.winter.snowmen).toEqual([man])
+    } finally {
+      performance.now = realNow
+      Reflect.deleteProperty(win.document, 'hidden')
+      await unmount()
+      kept.done()
+    }
+  })
+
   test('a snowman the board keeps stands there when the snow comes late to the page, and after it was off and on (#1460)', async () => {
     const { createRoot } = await import('react-dom/client')
     const { SeasonLayer } = await import('../../web/src/components/SeasonLayer.tsx')

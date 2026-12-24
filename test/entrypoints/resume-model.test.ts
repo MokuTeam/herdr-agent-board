@@ -4,7 +4,7 @@ import { expect, setDefaultTimeout, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { inTerminal, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -65,7 +65,7 @@ async function boardResume(
   env: Record<string, string>,
   args: string[],
 ): Promise<{ code: number; out: string }> {
-  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
+  const proc = Bun.spawn([process.execPath, ...inTerminal, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
     cwd: box.dir,
     env: { ...box.env, ...env },
     stdout: 'pipe',

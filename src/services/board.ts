@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { quotaOnPane } from '../adapters/agy-quota.ts'
 import { allCards, readCard, rewriteCard, writeCard } from '../adapters/cards.ts'
-import type { ClaudeHome } from '../adapters/claude-home.ts'
+import { type ClaudeHome, runsInTerminal } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
 import { commandLineSession, herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -682,7 +682,7 @@ export async function collect(
   const isNode = nodeConfig(cfg.node) !== null
   // The model rule (#429): null while config.json has none, and then nothing below reads it.
   const models = modelsConfig(cfg.models)
-  const [snap, asleep] = await Promise.all([ask(), deps.wake.sleepers()])
+  const [native, asleep] = await Promise.all([ask(), deps.wake.sleepers()])
   // The registries of every profile, hidden ones too (their running sessions keep their names and
   // titles), and of the folder the board's own env points to.
   const profiles = deps.profiles()
@@ -690,6 +690,7 @@ export async function collect(
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
+  const snap = deps.panes?.own(native, live) ?? native
   const cards = readCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)
@@ -740,6 +741,17 @@ export async function collect(
   }
   const callWaitTtl = knobMs('BOARD_CALL_WAIT_TTL_MS', CALL_WAIT_TTL_MS)
 
+  /**
+   * Whether a Claude session herdr names in a pane does not run in it (#1496): it ended right after its
+   * start hooks, or it is a `claude -p`. By its own profile's registry; false when that is none the
+   * board can find (CLAUDE_CONFIG_DIR in a folder it does not know), as it may well run then.
+   */
+  const startedOnly = (base: Base, card: Card): boolean => {
+    if (base.agent !== 'claude' || !base.pane || !base.session || base.sleeping) return false
+    const hit = live.get(base.session)
+    const { home } = recordsOf(deps, card, base.session, base.cwd, hit, searched)
+    return !!home && !runsInTerminal(hit?.session ?? home.liveSessions().get(base.session))
+  }
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
   const add = (
@@ -757,7 +769,7 @@ export async function collect(
       // MokuPilot going on in it for a call (#326) is no return: it shows while the call lasts.
       if (record && !call) {
         try {
-          settleReturned(base, scheduleZone(cfg.time))
+          settleReturned(base, scheduleZone(cfg.time), startedOnly(base, rawSaved))
         } catch {} // its record is locked: the next refresh settles it
       }
     }

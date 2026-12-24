@@ -1049,7 +1049,17 @@ export async function send(
     // must say which Codex it is for (#1342).
     if (!expectedSession && !codexRun) return { ok: false, error: t('err.codexDeliveryUnavailable') }
   }
+  /** Whether herdr names a session in the pane that is not the one which runs there (#1496, pane-keeper.ts). */
+  const misnamed = (agent: HerdrAgent | null): boolean => {
+    if (!pane || agent?.kind !== CLAUDE_AGENT || !agent.session) return false
+    return !!deps.panes?.holder(pane, agent.session, () => {
+      const { inheritedDir, list } = deps.profiles()
+      return deps.homes.liveSessions([inheritedDir, ...list.map(p => p.dir)])
+    })
+  }
   const refused = (agent: HerdrAgent | null): Extract<ActionResult, { ok: false }> | null => {
+    // Until herdr has been put right nothing is typed there: it waits as for a session at work.
+    if (misnamed(agent)) return { ...changed(), busy: true }
     const actualSession =
       agent?.kind === AGY_AGENT && agent.session && agent.session !== expectedSession
         ? (deps.agy.rootSession(agent.session, true) ?? agent.session)

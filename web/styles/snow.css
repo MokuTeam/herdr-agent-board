@@ -370,6 +370,19 @@
 .snowman[data-hat="frog"] .snowman-hat { animation: snowman-hat-thrown 640ms linear both; }
 .snowman[data-hat="sky"] .snowman-hat { animation: snowman-hat-falls 1300ms linear both; }
 .snowman-knock[data-knock] { animation: snowman-knock 720ms ease-out; }
+/* Turned the other way while nobody looked (#1495); what is written on him stays readable. */
+[data-turned] .snowman-lean { scale: -1 1; }
+[data-turned] .snowman text { transform-box: fill-box; transform-origin: center; transform: scaleX(-1); }
+.snowman[data-sneeze] [data-thing="nose"] { animation: snowman-sneeze 2.4s linear both; }
+@keyframes snowman-sneeze {
+  0% { transform: none; animation-timing-function: ease-in; }
+  8% { transform: translate(-3px, -2px) scale(0.8); animation-timing-function: cubic-bezier(0.1, 0.8, 0.5, 1); }
+  26% { transform: translate(62px, -16px) rotate(420deg); animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.7); }
+  38% { transform: translate(88px, 46px) rotate(660deg); }
+  72% { transform: translate(88px, 46px) rotate(660deg); animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1); }
+  92% { transform: translate(0, -3px) rotate(720deg); animation-timing-function: ease-out; }
+  100% { transform: rotate(720deg); }
+}
 @keyframes snowman-put {
   from { opacity: 0; transform: translateY(-9px) scale(0.3); }
   45% { opacity: 1; }
@@ -407,7 +420,9 @@
   to { opacity: 0; }
 }
 .snow-frog-lids { display: none; }
-.snow-frog[data-mood="sulk"] .snow-frog-lids { display: inline; }
+.snow-frog[data-mood] .snow-frog-lids { display: inline; }
+/* A hand to and fro over her strokes her; up and down is the page's. */
+.snow-frog { touch-action: pan-y pinch-zoom; }
 /* On a computer too slow for it the snow rests (models/season-pace.ts, tooSlow): no heaps and no frost
    either, so the board is drawn as it is without snow (#1065). */
 :root[data-snow-rest] .snow-heaps { opacity: 0; }
@@ -525,9 +540,10 @@
 :root[data-tree-asks] .snow-frog-gift { display: block; left: 20px; top: -4px; width: 13px; height: 41px; background: var(--tree-broom) center / contain no-repeat; transform: rotate(9deg); }
 /* New Year's midnight (components/midnight.ts) */
 .midnight-sky { position: fixed; left: 0; right: 0; bottom: 0; z-index: 17; width: 100%; height: min(360px, 46vh); pointer-events: none; }
-/* Over the cards, under the tree, the snow and the frog, which glow in it. */
-.midnight-dusk { position: fixed; left: 0; right: 0; bottom: 0; z-index: 13; height: min(480px, 60vh); background: var(--midnight-dusk); pointer-events: none; opacity: 0; animation: midnight-dusk 10s ease-in-out; }
+/* Behind the cards, which are read as ever (#1495); what stands on the bare page gets its own ground for that long. */
+.midnight-dusk { position: fixed; left: 0; right: 0; bottom: 0; z-index: -1; height: min(480px, 60vh); background: var(--midnight-dusk); pointer-events: none; opacity: 0; animation: midnight-dusk 10s ease-in-out; }
 @keyframes midnight-dusk { 14%, 82% { opacity: 1; } }
+:root[data-dusk] :is(.lane-head, .sub-head) { background: var(--bg); }
 .midnight-say { position: fixed; z-index: 18; width: max-content; max-width: min(320px, calc(100vw - 16px)); text-wrap: pretty; animation-duration: 14s; }
 /* Above the frog's stage, whose strip takes the snow from under a finger: no tap would reach the tree. */
 @media (any-pointer: coarse) {

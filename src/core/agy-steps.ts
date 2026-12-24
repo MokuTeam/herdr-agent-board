@@ -20,6 +20,7 @@ import {
   tryDecodeFields,
   varintField,
 } from './protobuf.ts'
+import { oneLine } from './session-log.ts'
 
 /** The step types agy writes (`step_type`, also field 1 of the payload). */
 export const STEP = {
@@ -257,8 +258,7 @@ function fileName(from: string): string {
     try {
       name = decodeURIComponent(name)
     } catch {}
-  const line = name.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ').trim()
-  return [...line].slice(0, 80).join('') || 'image'
+  return oneLine(name) || 'image'
 }
 
 const callOf = (fields: readonly Field[]): AgyCall => ({

@@ -856,7 +856,7 @@ function updating(post: () => Response | Promise<Response>, answers: (() => Resp
     const answer = answers[Math.min(asked.get++, answers.length - 1)]
     return answer ? answer() : new Response(null, { status: 404 })
   }
-  let server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch })
+  let server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, fetch })
   const port = server.port as number
   return {
     port,
@@ -933,6 +933,21 @@ test('board update on a node: a lost answer to an update that failed, never came
   expect([other.code, other.get]).toEqual([1, 0])
   expect(other.out).toContain('not updated · server-2: ')
 }, 60_000)
+
+test("board nodes update waits for its own limit, not Bun's, for a board that works that long before it answers (#1522)", async () => {
+  const box = await sandbox()
+  const board = updating(() => Bun.sleep(10_000).then(() => Response.json({ ok: true, commit: NEW })), [])
+  try {
+    // Bun's own limit without a byte, 5 minutes unless this says less: at 1 it ends a request within 8 s.
+    const r = await nodeCli(box, board.port, ['nodes', 'update', 'server-2'], { BUN_CONFIG_HTTP_IDLE_TIMEOUT: '1' })
+    expect(r).toEqual({
+      code: 0,
+      out: 'ok · server-2 took abcdef012345: its board restarts on it, its sessions keep running',
+    })
+  } finally {
+    board.stop()
+  }
+}, 40_000)
 
 test('board update on a node: an answer that came is told as before, and no board at all is said at once', async () => {
   const box = await sandbox()

@@ -601,13 +601,39 @@ export function relayChunkOf(raw: unknown): RelayChunk | null {
   }
 }
 
-/** The path without its query, as the table tests it. */
+/** A session or its terminal, the master's own by the bare key masterPath leaves too. */
+const ONE_SESSION = /^\/api\/(session|term)\/([^/]+)(\/.*)?$/
+
+/** A Windows file from its drive on, each name one that Windows keeps as it is: none of dots, none that ends in a dot or a space. */
+const WINDOWS_FILE = /^[A-Za-z]:(?:\\[^\\/:*?"<>|]*[^\\/:*?"<>|. ])+$/
+
 /**
- * Whether a path (as it came, no query) is dispatched as it reads: no backslash, no "." or ".."
- * segment in any spelling, nothing a URL parser would fold into another path. The master holds a
- * node's path to the table only once it is plain, so the path it checks is the path it runs.
+ * Whether a key's segment names a pi session of a Windows computer, whose key is its file (#1485): the
+ * one key with backslashes. In the one spelling the page and nodePath write it, with every one encoded.
+ */
+function windowsPi(segment: string): boolean {
+  let key: string
+  try {
+    key = decodeURIComponent(segment)
+  } catch {
+    return false
+  }
+  const file = parseNodeKey(key)?.key ?? key
+  return (
+    encodeURIComponent(key) === segment && /\.jsonl$/i.test(file) && WINDOWS_FILE.test(file) && !hasUnprintable(file)
+  )
+}
+
+/**
+ * Whether a path (as it came, no query) is dispatched as it reads: no backslash but in the key of a
+ * Windows pi session, no "." or ".." segment in any spelling, nothing a URL parser would fold into
+ * another path. The master holds a node's path to the table only once it is plain, so the path it
+ * checks is the path it runs.
  */
 export function plainPath(raw: string): boolean {
+  const one = ONE_SESSION.exec(raw)
+  // Such a key is looked at by itself, the rest of its path as every other.
+  if (one && windowsPi(one[2] ?? '')) return staysPath(raw) && plainPath(`/api/${one[1]}/key${one[3] ?? ''}`)
   if (raw.includes('\\') || /%5c/i.test(raw)) return false
   // A letter, digit or -._~ spelled as %XX reads as another path to a string route
   // (`/api/threads/%65vents` is `/api/threads/events`): one spelling only.
@@ -625,6 +651,7 @@ export function plainPath(raw: string): boolean {
   return staysPath(raw)
 }
 
+/** The path without its query, as the table tests it. */
 export const rawPathOf = (path: string): string => {
   const q = path.indexOf('?')
   return q < 0 ? path : path.slice(0, q)
@@ -641,9 +668,6 @@ export function masterPath(path: string, selfId: string): string {
   return `${nodePath(keyed)}${path.slice(raw.length)}`
 }
 
-/** A session or its terminal, the master's own by the bare key masterPath leaves too. */
-const ONE_SESSION = /^\/api\/(session|term)\/[^/]+(\/.*)?$/
-
 /**
  * Whether the master runs a relayed request at this path (no query), masterPath's: the last look before
  * its routes. `term`: what the relay matched it as; a terminal's path is for that alone.
@@ -651,7 +675,7 @@ const ONE_SESSION = /^\/api\/(session|term)\/[^/]+(\/.*)?$/
 export function relayRuns(method: string, rawPath: string, term?: RelayTerm): boolean {
   if (!plainPath(rawPath)) return false
   const one = ONE_SESSION.exec(rawPath)
-  if (term || one?.[1] === 'term') return one?.[1] === 'term' && termRest(method, one[2] ?? '') === term
+  if (term || one?.[1] === 'term') return one?.[1] === 'term' && termRest(method, one[3] ?? '') === term
   return one !== null || relayMatch(method, rawPath, () => false) !== null
 }
 

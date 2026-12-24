@@ -79,8 +79,13 @@ export interface Card {
   spawnName?: string
   /** On a MokuPilot day's card: the name its Claude process ran under, for while the day is away and the process gone (#1498). */
   dayName?: string
-  /** On a pane's own card: the terminal whose start left `spawnName` there, at the folder-trust dialog (#805). */
+  /**
+   * On a pane's own card: the terminal whose start left it there until its session has an id, `spawnName`
+   * at the folder-trust dialog (#805) or a launch's lane and the rest (#1506).
+   */
   spawnTerminal?: string
+  /** Beside `spawnTerminal`: the agent that launch started, the only one its card goes to (#1506). */
+  spawnAgent?: string
   updatedAt?: number
   /** The id of the profile its hooks reported (absent when the folder is no known profile). */
   profile?: string

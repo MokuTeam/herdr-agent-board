@@ -42,8 +42,9 @@ export type SessionEvent =
   | (Base & { kind: 'user'; parts: Part[] })
   | (Base & { kind: 'assistant'; model?: string; text: string; calls: Call[] })
   | (Base & { kind: 'tool_result'; call: string; parts: Part[]; error?: boolean })
-  // A compaction: covers every event up to and including upTo (without it, every event before it).
-  | (Base & { kind: 'summary'; text: string; upTo?: string })
+  // A compaction: covers every event up to and including upTo (without it, every event before it). `before`:
+  // what the harness showed the model again ahead of the summary, cut and picked by it (#1502).
+  | (Base & { kind: 'summary'; text: string; upTo?: string; before?: SessionEvent[] })
   // Text the harness showed the model that the work depends on (a skill's body, a command's output).
   | (Base & { kind: 'note'; text: string; source: string })
 
@@ -65,6 +66,8 @@ export interface ImportResult {
   blobs: Map<string, Uint8Array>
   upTo: string | null
   left: Record<string, number>
+  /** An event an earlier import gave, with what the source holds of it only now (mendedBy). */
+  mended?: SessionEvent
 }
 
 /**
@@ -119,6 +122,10 @@ export const leave = (left: Record<string, number>, kind: string, n = 1): void =
   left[kind] = (left[kind] ?? 0) + n
 }
 
+/** A name from a session (a file's, a document's title) as one line of at most `max` characters, without control or invisible ones, so a line that quotes it stays one. */
+export const oneLine = (name: string, max = 80): string =>
+  [...name.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ').trim()].slice(0, max).join('')
+
 /** An event's id, derived from its native record: the same record always gives the same id. `n`: the record's nth event after its first. */
 export const eventId = (origin: Origin, n = 0): string =>
   `${origin.provider}:${origin.session}:${origin.ref}${n ? `#${n}` : ''}`
@@ -131,9 +138,12 @@ export const lostImages = (e: SessionEvent): LostImage[] =>
 
 /**
  * `held` with what `again`, the same record read once more, has in place of each note of a lost image
- * (#1491): the image, or a note with today's reason. What `held` carries already stays as it is.
+ * (#1491): the image, or a note with today's reason; and a summary with what stood ahead of it, when it has
+ * none (#1502). What `held` carries already stays as it is.
  */
-export function withImagesOf(held: SessionEvent, again: SessionEvent): SessionEvent {
+export function mendedBy(held: SessionEvent, again: SessionEvent): SessionEvent {
+  if (held.kind === 'summary' && again.kind === 'summary' && !held.before && again.before)
+    return { ...held, before: again.before }
   if (!('parts' in held) || !('parts' in again) || held.parts.length !== again.parts.length) return held
   const parts = held.parts.map((p, i) => (p.type === 'text' && p.lost ? (again.parts[i] ?? p) : p))
   return { ...held, parts }
@@ -180,7 +190,11 @@ export function isSessionEvent(v: unknown): v is SessionEvent {
     case 'tool_result':
       return isText(v.call, 1) && isParts(v.parts) && (v.error === undefined || typeof v.error === 'boolean')
     case 'summary':
-      return isStr(v.text) && (v.upTo === undefined || isText(v.upTo, 1))
+      return (
+        isStr(v.text) &&
+        (v.upTo === undefined || isText(v.upTo, 1)) &&
+        (v.before === undefined || (Array.isArray(v.before) && v.before.every(isSessionEvent)))
+      )
     case 'note':
       return isStr(v.text) && isStr(v.source)
     default:
@@ -214,9 +228,9 @@ export function readEventLines(text: string): { events: SessionEvent[]; bad: num
 }
 
 /**
- * What the model sees of a log: its last summary, then every event after that summary's upTo (the
- * events the compaction kept verbatim and those after it), or every event when there is no
- * summary. A summary whose upTo is not in the log covers the events before it. The raw events
+ * What the model sees of a log: its last summary, with what the harness showed ahead of it
+ * (`before`), then every event after that summary's upTo (the events the compaction kept verbatim
+ * and those after it), or every event when there is no summary. A summary whose upTo is not in the log covers the events before it. The raw events
  * before a summary stay in the log; they are only left out of the view.
  */
 export function modelView(events: readonly SessionEvent[]): SessionEvent[] {
@@ -224,5 +238,5 @@ export function modelView(events: readonly SessionEvent[]): SessionEvent[] {
   const summary = events[at]
   if (summary?.kind !== 'summary') return [...events]
   const upTo = summary.upTo === undefined ? -1 : events.findIndex(e => e.id === summary.upTo)
-  return [summary, ...events.slice(upTo >= 0 ? upTo + 1 : at + 1).filter(e => e !== summary)]
+  return [...(summary.before ?? []), summary, ...events.slice(upTo >= 0 ? upTo + 1 : at + 1).filter(e => e !== summary)]
 }
