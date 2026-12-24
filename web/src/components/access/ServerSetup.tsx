@@ -368,7 +368,7 @@ export function ServerSetupBody({
         aria-label={label}
         // Uncontrolled: the typed password never becomes an attribute of the page.
         defaultValue=""
-        // Chrome takes "off" on a password for "offer to save it"; this it never fills in or saves.
+        // Keeps the browser from filling a saved password in; it may still offer to save the typed one.
         autoComplete="new-password"
         spellCheck={false}
         disabled={!canEdit}

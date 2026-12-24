@@ -38,6 +38,8 @@ export interface RouteContext {
    * listener does not read (GuardState.ownFiles): asked with the very path the route then reads.
    */
   ownFile(target: string): boolean
+  /** That check itself, only where the listener has one: for a route that does more work with it. */
+  ownFiles?: (target: string) => boolean
   /** Whether this request arrived through a remote listener (Tailscale, serve, tunnel). */
   remote: boolean
   /** The device whose board relayed this request up to this master (#764), as the relay names it; unset for any other. */
@@ -196,6 +198,7 @@ export async function dispatch(
       body: async () => fieldsOf(await rawBody()),
       refuse: guard => check(guard, req, url, state),
       ownFile: target => !!state.ownFiles?.(target),
+      ...(state.ownFiles && { ownFiles: state.ownFiles }),
       remote: state.remote === true,
       ...(state.relayFrom && { relayFrom: state.relayFrom }),
       ...(state.relayFrom && state.masterScope && { masterScope: true as const }),

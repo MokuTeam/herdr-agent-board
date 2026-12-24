@@ -72,9 +72,9 @@ function git(cwd: string, args: string[]): Promise<GitOutput> {
 }
 
 /**
- * A bounded, read-only view of the checkout containing the session's cwd. `own` (through the tunnel
- * only): whether a path is one of the board's own files; a checkout that is one, or that shows a
- * change to one, is not shown.
+ * A bounded, read-only view of the checkout containing the session's cwd. `own` (only for a
+ * listener that keeps them back): whether a path is one of the board's own files; a checkout that is
+ * one, or that shows a change to one, is not shown.
  */
 export async function checkoutChanges(cwd: unknown, own?: (path: string) => boolean): Promise<CheckoutChanges> {
   if (!cwd || typeof cwd !== 'string') return { available: false }

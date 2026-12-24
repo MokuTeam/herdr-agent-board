@@ -1059,35 +1059,38 @@ describe.skipIf(!SH)('a run, for real', () => {
 
   // the folder's mode is Linux's: Git Bash on Windows keeps none, macOS' stat takes other flags
   test.skipIf(process.platform !== 'linux')(
-    'a rollback gives the socket’s folder the mode it had; the group’s other members are named',
+    'a rollback gives the socket’s folder the mode it had, with the group bit or without; the group’s other members are named',
     () => {
-      const root = `${dir}/mode`
-      const folder = `${root}/socket`
-      mkdirSync(folder, { recursive: true })
-      const mode = (): string => Bun.spawnSync(['stat', '-c', '%a', folder]).stdout.toString().trim()
-      Bun.spawnSync(['chmod', '2770', folder])
-      const stubs = `${dir}/groups`
-      mkdirSync(stubs, { recursive: true })
-      writeFileSync(`${stubs}/chgrp`, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-      writeFileSync(`${stubs}/getent`, '#!/bin/sh\necho "caddy:x:997:alice"\n', { mode: 0o755 })
-      const here = (lines: string[]): string[] => lines.map(l => l.replaceAll('/var/lib/boardtunnel', folder))
-      const group = real('folder-group')
-      const { out, code } = runIn(
-        fake([
-          step('guard'),
-          step('folder-group', {
-            commands: [...here(group.commands), `echo "did $(stat -c %a ${folder})"`],
-            undo: here(group.undo),
-          }),
-          step('reload', { commands: ['false'] }),
-        ]),
-        root,
-        { PATH: `${stubs}${SEP}${env.PATH}` },
-      )
-      expect(markers(out)).toContain('did 2750')
-      expect(out).toContain('caddy:x:997:alice')
-      expect([markers(out).at(-1), code]).toEqual(['@@result rolled-back', 1])
-      expect(mode()).toBe('2770')
+      for (const had of ['2770', '770']) {
+        const root = `${dir}/mode-${had}`
+        const folder = `${root}/socket`
+        mkdirSync(folder, { recursive: true })
+        const mode = (): string => Bun.spawnSync(['stat', '-c', '%a', folder]).stdout.toString().trim()
+        Bun.spawnSync(['chmod', had, folder])
+        expect(mode()).toBe(had)
+        const stubs = `${root}/groups`
+        mkdirSync(stubs, { recursive: true })
+        writeFileSync(`${stubs}/chgrp`, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+        writeFileSync(`${stubs}/getent`, '#!/bin/sh\necho "caddy:x:997:alice"\n', { mode: 0o755 })
+        const here = (lines: string[]): string[] => lines.map(l => l.replaceAll('/var/lib/boardtunnel', folder))
+        const group = real('folder-group')
+        const { out, code } = runIn(
+          fake([
+            step('guard'),
+            step('folder-group', {
+              commands: [...here(group.commands), `echo "did $(stat -c %a ${folder})"`],
+              undo: here(group.undo),
+            }),
+            step('reload', { commands: ['false'] }),
+          ]),
+          root,
+          { PATH: `${stubs}${SEP}${env.PATH}` },
+        )
+        expect(markers(out)).toContain('did 2750')
+        expect(out).toContain('caddy:x:997:alice')
+        expect([markers(out).at(-1), code]).toEqual(['@@result rolled-back', 1])
+        expect(mode()).toBe(had)
+      }
     },
   )
 

@@ -698,9 +698,12 @@ const blockText = (file: string): string =>
 
 /** In a run's folder: the socket folder's mode before the run gave it Caddy's group (%a). */
 const FOLDER_MODE = 'folder-mode'
-/** The folder's mode as that file of a run's says it was (the first of several runs'; 2750, step 1's own, without one). */
+/**
+ * The folder's mode as that file of a run's says it was (the first of several runs'; 2750, step 1's own,
+ * without one). The group bit first: chmod keeps a folder's when the mode does not name it (770).
+ */
 const modeBack = (saved: string, folder: string): string =>
-  `m=$(sudo sh -c ${shQuote(`cat ${saved}`)} 2>/dev/null | head -n 1); sudo chmod "\${m:-2750}" ${q(folder)}`
+  `m=$(sudo sh -c ${shQuote(`cat ${saved}`)} 2>/dev/null | head -n 1); sudo chmod g-s ${q(folder)} && sudo chmod "\${m:-2750}" ${q(folder)}`
 
 const gidWord = (f: ServerFacts): string => {
   const gid = f.folder?.gid
