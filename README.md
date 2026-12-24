@@ -3818,11 +3818,12 @@ conversation, its transcripts and its provider.
 An experiment (#231), off unless a `team` key is in config.json. Boards of people you trust talk
 through one small hub that you or a teammate runs: a board asks a question of another person's
 board, the hub holds it while that board is away, and the answer to "did it arrive" is signed by
-the board that received it. What else crosses is what you send or share: files you attach, the
-status of a thread you share and, with agents on for a person, the names of the sessions in the
-lanes you share with them. No conversation crosses, and no herdr command. What comes in is shown in
-the Team panel and kept in a thread; it launches nothing, and only with agents on (below) does it
-reach a session, as a reminder typed into it.
+the board that received it. What else crosses is what you send or share: files you attach; a
+[thread](#threads) you share, with its status and the text and file of every entry that is not
+`--private`; and, with agents on for a person, the names of the sessions in the lanes you share
+with them. No session's conversation crosses, and no herdr command. What comes in is shown in the
+Team panel and kept in a thread; it launches nothing, and only with agents on (below) does it reach
+a session, as a reminder typed into it.
 
 Step by step, for the hub's admin and for each member, with what to do when it does not work:
 [docs/team-quickstart.md](docs/team-quickstart.md) (English, then Russian).
@@ -3962,8 +3963,8 @@ own copy. A message you type in the panel carries no mark.
 Unless **Confirm with a passkey** is on (#224, below), the draft is a convenience, not a lock: an
 agent on the same machine can send on its own, either by creating a draft and sending it, or by
 calling the board's local `/api/team/send` directly, in which case the message carries no agent mark
-at all. The "via agent" mark only says the draft came from `board team draft`; it does not say that
-a person looked at it.
+at all. The agent's mark only says the draft came from `board team draft`; it does not say that a
+person looked at it.
 
 **Threads and the team chat (#216).** Messages go in threads: each pair of members has its
 `general` thread (the flat thread from before) and topic threads with a title and an optional link
@@ -4146,8 +4147,8 @@ front of it, the boards' hub then being `wss://hub.example.com` and no Tailscale
 **What the MVP does not do.**
 
 - No offers and no replies to offers: the only message is a `question`, text up to 4000
-  characters, with files or a shared thread's status beside it. It reaches a person, and a session
-  only where you turned agents on (above).
+  characters, with a file beside it. An entry of a shared thread goes as one too, with the thread's
+  status. It reaches a person, and a session only where you turned agents on (above).
 - No end-to-end encryption of text: the hub sees the text of a message while it waits for its
   recipient (and deletes it after the ack or the expiry). Messages are signed, not sealed; files
   are sealed (above). Run a hub you trust.
