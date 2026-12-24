@@ -1,6 +1,15 @@
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -111,6 +120,32 @@ describe('startScheduler', () => {
     assert.deepEqual(prompts(box), ['[board reminder] check the CI run'])
     assert.equal(read(box, 'aaaaa1'), null)
     assert.equal(runs(box)[0]?.result, 'sent')
+  })
+
+  test('a message or a reminder written right after a look at the schedule goes at the next one (#1450)', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    // As every program of the board writes an entry: a file beside it, renamed over it.
+    const replace = (entry: Record<string, unknown>): void => {
+      put(box, { ...entry, id: 'write' })
+      const text = JSON.stringify({ ...JSON.parse(readFileSync(join(dirOf(box), 'write.json'), 'utf8')), id: entry.id })
+      writeFileSync(join(dirOf(box), 'write.tmp'), text)
+      rmSync(join(dirOf(box), 'write.json'))
+      renameSync(join(dirOf(box), 'write.tmp'), join(dirOf(box), `${entry.id}.json`))
+    }
+    const later = Date.now() + HOUR
+    replace({ id: 'aaaab0', text: 'moved up', at: later, next: later })
+    await scheduler(box)
+    for (let i = 1; i <= 3; i++) {
+      await sleep(250) // a look that finds nothing due
+      const from = { key: 's2', name: 'Sender' }
+      replace({ id: `aaaab${i}`, text: `message ${i}`, from, at: Date.now(), next: Date.now() })
+      await until(() => prompts(box).length === i, 5000)
+      assert.match(prompts(box)[i - 1] ?? '', new RegExp(`message ${i}$`))
+    }
+    replace({ id: 'aaaab0', text: 'moved up', at: Date.now(), next: Date.now() })
+    await until(() => prompts(box).length === 4, 5000)
+    assert.equal(prompts(box)[3], '[board reminder] moved up')
   })
 
   test.each(['', 'half a sentence'])(

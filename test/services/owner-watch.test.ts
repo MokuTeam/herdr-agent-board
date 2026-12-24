@@ -303,6 +303,19 @@ test("its own card is never told; a thread set to the owner by a session it does
   expect(lines(dayKey).map(e => e.text)).toEqual(['atlas-1 asks the owner: Which mapping, v2 or v3?'])
 })
 
+test("another session's watches, on the thread or on the owner too, take nothing from its own line (#1450)", async () => {
+  const { run, tick } = setUp()
+  await run(day, ['watch', '--owner'])
+  await run(ben, ['watch', '--owner'])
+  await run(ben, ['watch', '--lane', 'atlas'])
+  tick()
+  await run(anna, ['new', '--lane', 'atlas', 'Import mapping'])
+  await run(anna, ['ask', 'atlas-1', '--', 'Which mapping, v2 or v3?'])
+  // ben hears of the lane's threads as it is: only the day session is told here.
+  assert.deepEqual(tick(NOW + 1000), [day.key])
+  expect(lines(day.key).map(e => e.text)).toEqual(['atlas-1 asks the owner: Which mapping, v2 or v3?'])
+})
+
 test("a thread it was told of that the day's move makes its own: settled only when it is (#1358)", async () => {
   const { run, tick } = setUp()
   const before = { kind: 'session', key: 'dddddddd-0000-4000-8000-00000000000c', name: 'day before' } as const

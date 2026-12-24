@@ -1,7 +1,9 @@
 // The rules of the schedule that need no files: what an entry may hold, what the session is told
 // when one is due, and which session an entry is for. Storage is src/adapters/schedule-store.ts, sending is
 // src/services/scheduler.ts.
+
 import { CALL_END_KIND, CALL_START_KIND, CALL_START_UPDATE_KIND } from './call-start.ts'
+import { DECISIONS_FROM, SERVICE_TAG } from './decisions.ts'
 import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
 import { CALL_NOTE, CALL_START_NOTE } from './notices.ts'
@@ -101,6 +103,11 @@ export type ScheduleEntry = {
    */
   codexRun?: string
   /**
+   * A thread's line for a session that goes by its pane (#1446): the terminal the pane held. It goes into
+   * no other one, and to the session's id once it has one (services/pane-threads.ts).
+   */
+  terminal?: string
+  /**
    * A sleeping session is not woken for it: it waits until the session is awake (a thread's event,
    * services/work-threads.ts; services/scheduler.ts).
    */
@@ -178,6 +185,9 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
     return entry.text
   }
   if (entry.kind === 'restart') return restartPrompt(entry)
+  // An owner service's answer that waited (#1402): under its own tag, which names its question.
+  if (entry.from?.key === DECISIONS_FROM.key && entry.text.startsWith('answer to question '))
+    return `${SERVICE_TAG} ${entry.text}`
   const notes: string[] = []
   if (entry.cron) {
     const runs = countRuns(entry.cron, entry.next, now)
@@ -243,6 +253,13 @@ const folder = (p: unknown): string =>
     .replace(/\/$/, '')
     .toLowerCase()
 
+/** A card that goes by a sleeper's id only because it has the sleeper's pane, as the pane's session `entry` is for. */
+function inPane(item: Item, entry: ScheduleEntry): Item {
+  if (!item.unnamed || item.terminal !== entry.terminal) return item
+  const { unnamed, ...rest } = item
+  return { ...rest, key: entry.key, session: null }
+}
+
 /**
  * The session an entry is for (`item`): by its id, else the Claude session now in its pane and
  * folder, when that one runs in the profile the entry's session ran in (`profileOf`: a session's
@@ -254,13 +271,18 @@ const folder = (p: unknown): string =>
  * turn-resume continue (`turn-resume`), a restart or a sleep never follows: the session after
  * /clear, or another one started in that pane, is not the one it was asked for. An entry bound to one Codex
  * (`codexRun`) follows it to the session id its first prompt gave it: whether the Codex now in that pane is
- * the same one is the scheduler's to ask before anything is typed (#1342).
+ * the same one is the scheduler's to ask before anything is typed (#1342). One for a session in a
+ * terminal (`terminal`) is for none in another (#1446), and for the one there while its card goes by the
+ * id of the sleeper that had the pane (`unnamed`): a Codex has no id of its own before its first prompt.
  */
 export function targetOf(
   entry: ScheduleEntry,
-  items: Item[],
+  all: Item[],
   profileOf: (key: string) => string | undefined,
 ): { item?: Item; other?: Item } {
+  const items = entry.terminal
+    ? all.filter(i => !i.terminal || i.terminal === entry.terminal).map(i => inPane(i, entry))
+    : all
   const own = items.find(i => i.key === entry.key)
   if (own) return { item: own }
   if (entry.codexRun) {

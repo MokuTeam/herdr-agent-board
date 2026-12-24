@@ -56,6 +56,17 @@ test('the index reads each transcript once, then only what it gained', async () 
   assert.equal(changes, 2)
 })
 
+test('a path that cannot be looked at keeps no other transcript from being read (#1450)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-links-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 's 50%.jsonl')
+  writeFileSync(file, `${main(line.call(1, 'sm', 'SendMessage', { to: 'a', message: 'one' }))}\n`)
+  const links = createLinks()
+  links.update([join(file, 'under-a-file.jsonl'), `${'x'.repeat(5000)}.jsonl`, file])
+  for (let i = 0; i < 200 && !links.idle(); i++) await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(toOf(links.events(file)), ['a'])
+})
+
 test('#280: each new event comes with where it was read, across reads; none without onEvents', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'board-links-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))

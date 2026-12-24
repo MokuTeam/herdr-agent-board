@@ -3,7 +3,7 @@
 // `decisions` key: absent, nothing here runs. Pure: the config, the flags and their refusals, the
 // lines, the queue's order, whose prompt answers a question.
 import { switchedOff } from './feature-switch.ts'
-import { codeModeEvent, isNotice, reminderNotice } from './notices.ts'
+import { codeModeEvent, isNotice } from './notices.ts'
 import { oneLine } from './work-threads.ts'
 
 export interface DecisionsConfig {
@@ -289,17 +289,18 @@ export function decisionAnswerOf(raw: unknown): DecisionAnswer | null {
 }
 
 // An owner service's answer as the session gets it (#1402): a board reminder, so no hook takes it for
-// the owner's own words, that names the questions it answers.
-const ANSWERS = /^answer to question ([\w,-]+):/
+// the owner's own words, that names the questions it answers. Its tag is its own: what another session
+// sends or schedules always starts "[board reminder from …", "[board reminder]" or "[board reminder;",
+// whatever its name and its words, so none of it can read as this.
+export const SERVICE_TAG = '[board reminder: owner service]'
+const ANSWERS = /^\[board reminder: owner service\] answer to question ([\w-]+(?:,[\w-]+)*): /
 
 export const answerLine = (ids: readonly string[], words: string): string =>
   `answer to question ${ids.join(',')}: ${words}`
 
 /** The questions such a line answers; none for any other prompt. */
-export function answeredQuestions(prompt: unknown): string[] {
-  const n = reminderNotice(prompt)
-  return n?.from === DECISIONS_FROM.name ? (ANSWERS.exec(n.name)?.[1]?.split(',') ?? []) : []
-}
+export const answeredQuestions = (prompt: unknown): string[] =>
+  ANSWERS.exec(String(prompt ?? '').trim())?.[1]?.split(',') ?? []
 
 /** A card's decision as kept, when it reads as one. */
 export function cardDecisionOf(raw: unknown): CardDecision | null {

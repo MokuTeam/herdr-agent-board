@@ -14,22 +14,22 @@
 // told to the owner once, until it runs this board's commit.
 //
 // At once when asked (`board nodes update <id>`, the Devices row's Update), a session in a turn or
-// not. Once a try for a pair of commits (this board's, the node's) failed, it is not made again by
-// itself until either commit changes; asked, it is. While it runs, and until the node's status names
-// the new commit, the device's view says so; a node that does not come back on it within BACK_MS is
-// a failure.
+// not; a call or a move refuses an asked one too (#1024). It is remembered, over this board's restart
+// too, and goes once the call or the move is over, a session in a turn or not, or now with --force.
+// Once a try for a pair of commits (this board's, the node's) failed, it is not made again by itself
+// until either commit changes; asked, it is. While it runs, and until the node's status names the new
+// commit, the device's view says so; a node that does not come back on it within BACK_MS is a failure.
 import { createHash } from 'node:crypto'
-import type { DeviceBehind, DeviceStore } from '../../adapters/node-store.ts'
+import type { DeviceAsk, DeviceBehind, DeviceStore } from '../../adapters/node-store.ts'
 import { nodePart } from '../../core/node-items.ts'
 import { type DeviceUpdate, type UpdateWait, updateWaitWords } from '../../core/nodes.ts'
+import { BEHIND_MS } from '../../core/self-update.ts'
 import { MAX_ARCHIVE_BYTES } from '../node/update.ts'
 import { type Clock, realClock } from '../tunnel.ts'
 import type { NodeLinks } from './links.ts'
 
 /** The node answers on the new commit within this long after it said it restarts (paced in tests by the clock). */
 export const BACK_MS = 3 * 60_000
-/** A node online and behind for this long is told to the owner. */
-export const BEHIND_MS = 3 * 60 * 60_000
 /** `seen` of a stretch behind is written this often while the device is looked at. */
 const SEEN_MS = 5 * 60_000
 /** A stretch last seen longer ago than this when this board starts: the board was off, the time starts again. */
@@ -51,6 +51,14 @@ export interface ShipAnswer {
   detail?: string
 }
 
+/** How an update is asked for. */
+export interface ShipAsk {
+  /** A call or a move does not hold it (`--force`). */
+  force?: boolean
+  /** Who asked, in the log's words (server/routes/asked-by.ts). */
+  by?: string
+}
+
 export interface NodeUpdater {
   /** The device's update as its view shows it; null when none runs and none failed. */
   view(id: string): DeviceUpdate | null
@@ -58,8 +66,8 @@ export interface NodeUpdater {
   waits(id: string): UpdateWait | null
   /** An update to the device is on its way (sent, or the node restarting on it). */
   updating(id: string): boolean
-  /** Ships this board's commit to the device now (asked): a session in a turn or not. */
-  ship(id: string): Promise<ShipAnswer>
+  /** Ships this board's commit to the device now (asked): a session in a turn or not, a call or a move only by force. */
+  ship(id: string, ask?: ShipAsk): Promise<ShipAnswer>
   close(): void
 }
 
@@ -80,7 +88,7 @@ export interface NodeUpdaterOptions {
   /** A session is on the move to or from the device (services/nodes/move-device.ts). */
   inMove?: (id: string) => boolean
   /** Where a device's stretch behind this board is kept: this board may restart many times in it. */
-  store: Pick<DeviceStore, 'behind' | 'setBehind'>
+  store: Pick<DeviceStore, 'behind' | 'setBehind' | 'asked' | 'setAsked'>
   /** Tells the owner that a device has been behind for `ms`. */
   tellBehind(id: string, ms: number): void
   log(text: string): void
@@ -102,6 +110,8 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
   const logged = new Map<string, string>()
   /** Per device, its stretch behind as the store has it, read once. */
   const stretches = new Map<string, DeviceBehind | null>()
+  /** Per device, the update asked for that a call or a move holds, as the store has it, read once. */
+  const asks = new Map<string, DeviceAsk | null>()
   /** The last archive made, kept for the next node: one commit at a time. */
   let made: { commit: string; bytes: Uint8Array; sha256: string } | null = null
   let closed = false
@@ -152,11 +162,12 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
         ? 'not-built'
         : 'node'
 
-  async function send(id: string, commit: string): Promise<ShipAnswer> {
+  async function send(id: string, commit: string, ask: ShipAsk = {}): Promise<ShipAnswer> {
     const link = o.links.link(id)
     if (link?.state().state !== 'online') return fail(id, commit, 'offline')
     set(id, { state: 'updating', commit, at: clock.now() })
-    o.log(`nodes: updating ${id} to ${short(commit)}`)
+    const asked = ask.by ? ` (${ask.by}${ask.force ? ', --force' : ''})` : ''
+    o.log(`nodes: updating ${id} to ${short(commit)}${asked}`)
     const archive = await archiveOf(commit)
     if (!archive) return fail(id, commit, 'git-archive')
     if (archive.bytes.length > MAX_ARCHIVE_BYTES) return fail(id, commit, 'too-big')
@@ -208,13 +219,13 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
    * What holds the device's update: its own sessions in a turn, as this board shows them (nodePart
    * leaves out the other machines' its payload has too), the starts on their way there (a clone or a
    * bundle the board's restart would cut), a call and a move. The node counts the calls it runs, for
-   * one this board has no grant of: another master's.
+   * one this board has no grant of: another master's. Asked for, only a call and a move hold it.
    */
-  function waitOf(id: string): UpdateWait | null {
+  function waitOf(id: string, asked: boolean): UpdateWait | null {
     const link = o.links.link(id)
-    const busy = (nodePart(link?.payload(), null)?.items ?? []).filter(i => i.status === 'working')
+    const busy = asked ? [] : (nodePart(link?.payload(), null)?.items ?? []).filter(i => i.status === 'working')
     const status = link?.view().status
-    const starts = status?.launches ?? 0
+    const starts = asked ? 0 : (status?.launches ?? 0)
     const call = !!status?.calls || o.inCall?.(id) === true
     const move = o.inMove?.(id) === true
     if (!busy.length && starts <= 0 && !call && !move) return null
@@ -234,6 +245,16 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     if (next) waiting.set(id, next)
     else waiting.delete(id)
     o.onChange()
+  }
+
+  function askOf(id: string): DeviceAsk | null {
+    if (!asks.has(id)) asks.set(id, o.store.asked(id))
+    return asks.get(id) ?? null
+  }
+  function setAsk(id: string, next: DeviceAsk | null): void {
+    if (!next && !askOf(id)) return
+    asks.set(id, next)
+    o.store.setAsked(id, next)
   }
 
   function stretchOf(id: string): DeviceBehind | null {
@@ -294,6 +315,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
       if (now && now.state !== 'updating') set(id, null)
       setWait(id, null)
       setStretch(id, null)
+      setAsk(id, null)
       return
     }
     if (link !== 'online') {
@@ -305,7 +327,8 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     if (theirs === null || now?.state === 'updating' || now?.state === 'restarting') return
     const pair = `${ours}>${theirs}`
     if (tried.get(id) === pair) return staysBehind(id)
-    const wait = waitOf(id)
+    const ask = askOf(id)
+    const wait = waitOf(id, !!ask)
     setWait(id, wait)
     if (wait) {
       if (logged.get(id) !== pair)
@@ -315,16 +338,17 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     }
     const can = await o.canShip()
     // What began while git was asked holds it as well: looked at again at once.
-    if (waitOf(id)) {
+    if (waitOf(id, !!ask)) {
       again.add(id)
       return
     }
     tried.set(id, pair)
+    setAsk(id, null)
     if (!can) {
       fail(id, ours, 'no-checkout')
       return
     }
-    await send(id, ours)
+    await send(id, ours, ask ?? {})
   }
 
   const off = o.links.onChange(id => {
@@ -338,7 +362,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
       const s = states.get(id)?.state
       return s === 'updating' || s === 'restarting'
     },
-    async ship(id) {
+    async ship(id, ask = {}) {
       const now = states.get(id)
       if (pending.has(id) || now?.state === 'updating' || now?.state === 'restarting')
         return { ok: false, commit: now?.commit ?? '', error: 'busy' }
@@ -352,8 +376,19 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
           if (states.has(id)) set(id, null)
           return { ok: true, current: true, commit: ours }
         }
+        const wait = waitOf(id, true)
+        // Offline is said as before: what the device last said of its calls may be over.
+        if (wait && !ask.force && o.links.link(id)?.state().state === 'online') {
+          // Asked for, so it goes by itself after this, a pair that failed before too.
+          tried.delete(id)
+          setAsk(id, ask.by ? { by: ask.by } : {})
+          setWait(id, wait)
+          if (ask.by) o.log(`nodes: not updating ${id} to ${short(ours)} yet (${ask.by}): ${updateWaitWords(wait)}`)
+          return { ok: false, commit: ours, error: wait.call ? 'busy-call' : 'busy-move' }
+        }
         if (theirs !== null) tried.set(id, `${ours}>${theirs}`)
-        return await send(id, ours)
+        setAsk(id, null)
+        return await send(id, ours, ask)
       } finally {
         pending.delete(id)
       }

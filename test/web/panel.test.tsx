@@ -3,7 +3,7 @@
 // data-dock) and app.js filled the texts — run by the old code itself in a fake DOM
 // (support/panel-sides.tsx) — and what <Panel>, <SidePanels> and <App> render with
 // react-dom/server, in English and Russian.
-import { describe, expect, test } from 'bun:test'
+import { beforeAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ReactNode } from 'react'
@@ -30,7 +30,10 @@ import {
 } from './support/markup.ts'
 import { oldScheduleBody } from './support/old-schedule.ts'
 import { KINDS, oldSide, titleOf } from './support/panel-sides.tsx'
+import { partsHere } from './support/parts.ts'
 import { clone } from './support/react-commit.ts'
+
+beforeAll(partsHere)
 
 const VP = { w: 1600, h: 1000 }
 const IDS = ['sheet', 'cats-sheet', 'sched-sheet']

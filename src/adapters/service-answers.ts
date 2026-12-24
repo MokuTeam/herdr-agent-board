@@ -15,7 +15,7 @@ export interface ServiceAnswer {
   hash: string
   at: number
   /** The line its session has not had yet: a repeat of the answer delivers it. */
-  pending?: { session: string; name: string; line: string }
+  pending?: { session: string; name: string; line: string; thread?: string; result?: string }
 }
 
 interface Stored {

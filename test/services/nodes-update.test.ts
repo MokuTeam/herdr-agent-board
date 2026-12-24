@@ -5,9 +5,10 @@
 // does not come back on the commit is a failure. The other machines' sessions in the node's payload
 // hold nothing, a wait says what for, and a node behind for hours is told to the owner once (#1454).
 import { describe, expect, test } from 'bun:test'
-import type { DeviceBehind } from '../../src/adapters/node-store.ts'
+import type { DeviceAsk, DeviceBehind } from '../../src/adapters/node-store.ts'
 import { type DeviceUpdate, type UpdateWait, updateWaitWords } from '../../src/core/nodes.ts'
-import { BEHIND_MS, createNodeUpdater, type NodeUpdaterOptions } from '../../src/services/nodes/update.ts'
+import { BEHIND_MS } from '../../src/core/self-update.ts'
+import { createNodeUpdater, type NodeUpdaterOptions } from '../../src/services/nodes/update.ts'
 import { fakeClock } from '../support/fake-tunnel.ts'
 
 const OURS = 'b'.repeat(40)
@@ -59,6 +60,7 @@ function harness(over: Partial<NodeUpdaterOptions> = {}, ids = ['server-1']) {
   let archives = 0
   let published = 0
   const behind = new Map<string, DeviceBehind>()
+  const asks = new Map<string, DeviceAsk>()
   const told: [string, number][] = []
   const updater = createNodeUpdater({
     links: {
@@ -81,6 +83,8 @@ function harness(over: Partial<NodeUpdaterOptions> = {}, ids = ['server-1']) {
     store: {
       behind: id => behind.get(id) ?? null,
       setBehind: (id, v) => void (v ? behind.set(id, v) : behind.delete(id)),
+      asked: id => asks.get(id) ?? null,
+      setAsked: (id, v) => void (v ? asks.set(id, v) : asks.delete(id)),
     },
     tellBehind: (id, ms) => told.push([id, ms]),
     log: t => logs.push(t),
@@ -101,6 +105,7 @@ function harness(over: Partial<NodeUpdaterOptions> = {}, ids = ['server-1']) {
     logs,
     node: (id = 'server-1') => nodes.get(id) as ReturnType<typeof fakeNode>,
     behind,
+    asks,
     told,
     archives: () => archives,
     published: () => published,
@@ -245,6 +250,8 @@ describe('the master ships its commit to a node by itself', () => {
     const store = {
       behind: (id: string) => h.behind.get(id) ?? null,
       setBehind: (id: string, v: DeviceBehind | null) => void (v ? h.behind.set(id, v) : h.behind.delete(id)),
+      asked: () => null,
+      setAsked: () => {},
     }
     const next = harness({ commit: async () => 'd'.repeat(40), store, clock: h.time.clock })
     next.node().items = working
@@ -461,7 +468,7 @@ describe('the master ships its commit to a node by itself', () => {
     expect(h.node().requests).toHaveLength(2)
   })
 
-  test('a call holds it, one the node says it runs and one this board knows of; so does a move; asked, it goes (#1454)', async () => {
+  test('a call holds it, one the node says it runs and one this board knows of; so does a move (#1454)', async () => {
     const held = { call: false, move: false }
     const h = harness({ inCall: () => held.call, inMove: () => held.move })
     const waits = async (): Promise<string | null> => {
@@ -484,8 +491,72 @@ describe('the master ships its commit to a node by itself', () => {
     await h.change()
     expect(h.updater.waits('server-1')).toBeNull()
     expect(h.node().requests).toHaveLength(2)
-    const g = harness({ inCall: () => true })
-    expect((await g.updater.ship('server-1')).ok).toBe(true)
+  })
+
+  test('asked during a call or a move: refused with what holds it, and it goes by itself after; by force it goes now (#1024)', async () => {
+    const held = { call: true, move: true }
+    const h = harness({ inCall: () => held.call, inMove: () => held.move })
+    // a session in a turn is no reason of its own, and a pair that failed before is asked for again
+    h.node().items = [{ key: 's-1', status: 'working' }]
+    const works = h.node().update
+    h.node().update = { status: 500, body: { ok: false, error: 'install' } }
+    expect(await h.updater.ship('server-1', { force: true, by: 'asked by the command line, server-1' })).toMatchObject({
+      error: 'install',
+    })
+    expect(h.logs[0]).toBe(
+      `nodes: updating server-1 to ${OURS.slice(0, 12)} (asked by the command line, server-1, --force)`,
+    )
+    h.node().update = works
+    const sent = h.node().requests.length
+    expect(await h.updater.ship('server-1')).toEqual({ ok: false, commit: OURS, error: 'busy-call' })
+    held.call = false
+    expect(await h.updater.ship('server-1')).toEqual({ ok: false, commit: OURS, error: 'busy-move' })
+    expect(h.updater.waits('server-1')).toMatchObject({ turns: 0, move: true })
+    expect(h.node().requests).toHaveLength(sent)
+    // the node's own word for a call counts the same
+    held.move = false
+    h.node().calls = 1
+    expect((await h.updater.ship('server-1')).error).toBe('busy-call')
+    h.node().calls = 0
+    await h.change()
+    expect(h.node().requests.length).toBeGreaterThan(sent)
+    expect(h.logs.at(-1)).toBe(`nodes: updating server-1 to ${OURS.slice(0, 12)}`)
+    // on this commit already, or away: said as before
+    const c = harness({ inCall: () => true })
+    c.node().commit = OURS
+    expect(await c.updater.ship('server-1')).toMatchObject({ ok: true, current: true })
+    const away = harness({ inCall: () => true })
+    away.node().state = 'offline'
+    expect((await away.updater.ship('server-1')).error).toBe('offline')
+  })
+
+  test('asked and refused: it goes once the call or the move is over, with a session still in its turn and a start on its way, over a restart too (#1024)', async () => {
+    const by = 'asked by the page, this computer'
+    for (const what of ['call', 'move'] as const)
+      for (const restarted of [false, true]) {
+        const held = { call: what === 'call', move: what === 'move' }
+        const over = { inCall: () => held.call, inMove: () => held.move }
+        const first = harness(over)
+        first.node().items = [{ key: 's-1', status: 'working' }]
+        expect((await first.updater.ship('server-1', { by })).error).toBe(`busy-${what}`)
+        const h = restarted ? harness(over) : first
+        for (const [id, ask] of first.asks) h.asks.set(id, ask)
+        h.node().items = [{ key: 's-1', status: 'working' }]
+        h.node().launches = 1
+        await h.change()
+        expect(h.updater.waits('server-1')).toMatchObject({ turns: 0, names: [], starts: 0, [what]: true })
+        expect(h.node().requests).toEqual([])
+        held.call = held.move = false
+        await h.change()
+        expect(h.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
+        expect(h.logs.at(-1)).toBe(`nodes: updating server-1 to ${OURS.slice(0, 12)} (${by})`)
+        expect(h.asks.size).toBe(0)
+      }
+    // one nobody asked for still waits for the turn
+    const h = harness()
+    h.node().items = [{ key: 's-1', status: 'working' }]
+    await h.change()
+    expect(h.node().requests).toEqual([])
   })
 
   test('a move that begins while git is asked holds it: nothing is sent until it is over (#1454)', async () => {

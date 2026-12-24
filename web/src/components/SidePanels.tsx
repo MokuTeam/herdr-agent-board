@@ -5,38 +5,42 @@
 // the payload carries teamRev (#231, local page only); Remote access, Backup, Time tracking and Calendar
 // settings once each was first opened, on the local board; the paths on this computer once first opened, on
 // the board seen from another device. A session sheet that fails to draw says so on its own and leaves the
-// board; opening another session tries again.
+// board; opening another session tries again. All but the sheet and the threads are parts of the page that
+// come later (parts.ts): one opened before its part is here comes in with it, and a part that does not come
+// closes what was asked of it and says why.
+import { useEffect, useRef } from 'react'
 import type { Archive } from '../hooks/useArchive.ts'
+import { useT } from '../i18n/I18nProvider.tsx'
 import { offersProfiles } from '../models/profiles.ts'
 import { remotePage } from '../models/remote-page.ts'
 import { offersTeam } from '../models/team.ts'
 import { isWakeView } from '../models/wake.ts'
+import { type PartMissing, panelsPart, sayMissing, settingsPart, usePart } from '../parts.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
-import { AccessPanel, type AccessPanelProps } from './access/AccessPanel.tsx'
-import { ArchivePanel } from './archive/ArchivePanel.tsx'
-import { BackupPanel, type BackupPanelProps } from './backup/BackupPanel.tsx'
-import { CalendarPanel, type CalendarPanelProps } from './calendar/CalendarPanel.tsx'
-import { CalendarSettingsPanel, type CalendarSettingsPanelProps } from './calendar/CalendarSettingsPanel.tsx'
-import { CategoriesPanel, type CategoriesPanelProps } from './categories/CategoriesPanel.tsx'
-import { DecisionsPanel, type DecisionsPanelProps } from './decisions/DecisionsPanel.tsx'
-import { DevicesPanel, type DevicesPanelProps } from './devices/DevicesPanel.tsx'
+import type { AccessPanelProps } from './access/AccessPanel.tsx'
+import type { BackupPanelProps } from './backup/BackupPanel.tsx'
+import type { CalendarPanelProps } from './calendar/CalendarPanel.tsx'
+import type { CalendarSettingsPanelProps } from './calendar/CalendarSettingsPanel.tsx'
+import type { CategoriesPanelProps } from './categories/CategoriesPanel.tsx'
+import type { DecisionsPanelProps } from './decisions/DecisionsPanel.tsx'
+import type { DevicesPanelProps } from './devices/DevicesPanel.tsx'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
-import { HousekeepingPanel, type HousekeepingPanelProps } from './housekeeping/HousekeepingPanel.tsx'
-import { MokupilotPanel, type MokupilotPanelProps } from './mokupilot/MokupilotPanel.tsx'
-import { LocalPathsPanel, type LocalPathsPanelProps } from './phones/LocalPathsPanel.tsx'
-import { PhonesPanel, type PhonesPanelProps } from './phones/PhonesPanel.tsx'
-import { ProfilesPanel, type ProfilesPanelProps } from './profiles/ProfilesPanel.tsx'
-import { SchedulePanel, type SchedulePanelProps } from './schedule/SchedulePanel.tsx'
-import { SettingsPanel, type SettingsPanelProps } from './settings/SettingsPanel.tsx'
+import type { HousekeepingPanelProps } from './housekeeping/HousekeepingPanel.tsx'
+import type { MokupilotPanelProps } from './mokupilot/MokupilotPanel.tsx'
+import type { LocalPathsPanelProps } from './phones/LocalPathsPanel.tsx'
+import type { PhonesPanelProps } from './phones/PhonesPanel.tsx'
+import type { ProfilesPanelProps } from './profiles/ProfilesPanel.tsx'
+import type { SchedulePanelProps } from './schedule/SchedulePanel.tsx'
+import type { SettingsPanelProps } from './settings/SettingsPanel.tsx'
 import { Sheet, type SheetSlots } from './sheet/Sheet.tsx'
-import { SpendPanel, type SpendPanelProps } from './spend/SpendPanel.tsx'
-import { TeamPanel, type TeamPanelProps } from './team/TeamPanel.tsx'
+import type { SpendPanelProps } from './spend/SpendPanel.tsx'
+import type { TeamPanelProps } from './team/TeamPanel.tsx'
 import { ThreadsPanel, type ThreadsPanelProps } from './threads/ThreadsPanel.tsx'
-import { TimePanel, type TimePanelProps } from './time/TimePanel.tsx'
-import { TimeSettingsPanel, type TimeSettingsPanelProps } from './time/TimeSettingsPanel.tsx'
-import { TodosPanel, type TodosPanelProps } from './todos/TodosPanel.tsx'
-import { UpdatesPanel, type UpdatesPanelProps } from './updates/UpdatesPanel.tsx'
-import { WakePanel, type WakePanelProps } from './wake/WakePanel.tsx'
+import type { TimePanelProps } from './time/TimePanel.tsx'
+import type { TimeSettingsPanelProps } from './time/TimeSettingsPanel.tsx'
+import type { TodosPanelProps } from './todos/TodosPanel.tsx'
+import type { UpdatesPanelProps } from './updates/UpdatesPanel.tsx'
+import type { WakePanelProps } from './wake/WakePanel.tsx'
 
 export interface SidePanelsProps {
   categories: CategoriesPanelProps
@@ -116,35 +120,86 @@ export function SidePanels({
   devices,
   settings,
 }: SidePanelsProps) {
-  const { data, ui, dispatch } = useBoardContext()
+  const t = useT()
+  const { data, ui, dispatch, toast } = useBoardContext()
+  const late = [
+    categories,
+    schedule,
+    todos,
+    decisions,
+    time,
+    spend,
+    calendar,
+    team,
+    archive && { open: archive.panel.open, onClose: archive.closePanel },
+  ]
+  const inSettings = [
+    settings,
+    profiles,
+    wake,
+    phones,
+    mokupilot,
+    access,
+    backup,
+    updates,
+    housekeeping,
+    timeSettings,
+    calendarSettings,
+    localPaths,
+    devices,
+  ]
+  const missing = (panels: typeof late | typeof inSettings) => (why: PartMissing) => {
+    for (const p of panels) if (p?.open) p.onClose()
+    sayMissing(why, t, toast)
+  }
+  const P = usePart(
+    panelsPart,
+    late.some(p => p?.open),
+    missing(late),
+  )
+  const S = usePart(
+    settingsPart,
+    inSettings.some(p => p?.open),
+    missing(inSettings),
+  )
+  // One panel at a time (panel/place.ts), one still on its way included: what is opened after it takes its place.
+  const before = useRef<readonly unknown[]>([])
+  useEffect(() => {
+    const waiting = [...(P ? [] : late), ...(S ? [] : inSettings)]
+    const now = [ui.open, threads?.open, ...late.map(p => p?.open), ...inSettings.map(p => p?.open)]
+    const opened = now.some((open, i) => open && open !== before.current[i])
+    const last = [...late, ...inSettings].find((p, i) => p?.open && !before.current[i + 2])
+    before.current = now
+    if (opened) for (const p of waiting) if (p?.open && p !== last) p.onClose()
+  })
   return (
     <>
       <ErrorBoundary scope="panel" resetKey={ui.open} onClose={() => dispatch({ type: 'open', key: null })}>
         <Sheet {...sheet} />
       </ErrorBoundary>
-      <CategoriesPanel {...categories} />
-      <SchedulePanel {...schedule} />
-      {archive && <ArchivePanel archive={archive} />}
-      {profiles && offersProfiles(data?.profiles) && <ProfilesPanel {...profiles} />}
-      {wake && isWakeView(data?.wake) && <WakePanel {...wake} />}
-      {phones && data?.remote && <PhonesPanel {...phones} />}
-      {mokupilot && <MokupilotPanel {...mokupilot} />}
-      {access && <AccessPanel {...access} />}
-      {todos && data?.todos && <TodosPanel {...todos} />}
+      {P && <P.CategoriesPanel {...categories} />}
+      {P && <P.SchedulePanel {...schedule} />}
+      {P && archive && <P.ArchivePanel archive={archive} />}
+      {S && profiles && offersProfiles(data?.profiles) && <S.ProfilesPanel {...profiles} />}
+      {S && wake && isWakeView(data?.wake) && <S.WakePanel {...wake} />}
+      {S && phones && data?.remote && <S.PhonesPanel {...phones} />}
+      {S && mokupilot && <S.MokupilotPanel {...mokupilot} />}
+      {S && access && <S.AccessPanel {...access} />}
+      {P && todos && data?.todos && <P.TodosPanel {...todos} />}
       {threads && data?.threads && <ThreadsPanel {...threads} />}
-      {decisions && data?.decisions && <DecisionsPanel {...decisions} />}
-      {backup && <BackupPanel {...backup} />}
-      {updates && <UpdatesPanel {...updates} />}
-      {housekeeping && <HousekeepingPanel {...housekeeping} />}
-      {time && data?.time && <TimePanel {...time} />}
-      {spend && <SpendPanel {...spend} />}
-      {timeSettings && <TimeSettingsPanel {...timeSettings} />}
-      {calendar && data?.calendar && <CalendarPanel {...calendar} />}
-      {calendarSettings && <CalendarSettingsPanel {...calendarSettings} />}
-      {localPaths && remotePage() && <LocalPathsPanel {...localPaths} />}
-      {team && offersTeam(data) && <TeamPanel {...team} />}
-      {devices && <DevicesPanel {...devices} />}
-      {settings && <SettingsPanel {...settings} />}
+      {P && decisions && data?.decisions && <P.DecisionsPanel {...decisions} />}
+      {S && backup && <S.BackupPanel {...backup} />}
+      {S && updates && <S.UpdatesPanel {...updates} />}
+      {S && housekeeping && <S.HousekeepingPanel {...housekeeping} />}
+      {P && time && data?.time && <P.TimePanel {...time} />}
+      {P && spend && <P.SpendPanel {...spend} />}
+      {S && timeSettings && <S.TimeSettingsPanel {...timeSettings} />}
+      {P && calendar && data?.calendar && <P.CalendarPanel {...calendar} />}
+      {S && calendarSettings && <S.CalendarSettingsPanel {...calendarSettings} />}
+      {S && localPaths && remotePage() && <S.LocalPathsPanel {...localPaths} />}
+      {P && team && offersTeam(data) && <P.TeamPanel {...team} />}
+      {S && devices && <S.DevicesPanel {...devices} />}
+      {S && settings && <S.SettingsPanel {...settings} />}
     </>
   )
 }

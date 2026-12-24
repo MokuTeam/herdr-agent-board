@@ -30,7 +30,7 @@ import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
-import { pace } from '../../adapters/pacing.ts'
+import { pace, pause } from '../../adapters/pacing.ts'
 import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
 import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
 import { postUpload } from '../../adapters/send-files.ts'
@@ -49,6 +49,7 @@ import { takeEvents } from '../../core/event-stream.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { OWNER_THREAD_SUBS } from '../../core/master-relay.ts'
+import { keyName, paneOfKey } from '../../core/node-key.ts'
 import {
   fileTooBig,
   isCallId,
@@ -91,7 +92,16 @@ import type { Actor } from '../../core/time.ts'
 import type { Config, Item } from '../../core/types.ts'
 import { MAX_UPLOAD, safeName } from '../../core/upload-name.ts'
 import { scheduleZone } from '../../core/when.ts'
-import { FILE_MAX_BYTES, FILES_MAX, type Party, type ThreadFile, threadsConfig } from '../../core/work-threads.ts'
+import {
+  FILE_MAX_BYTES,
+  FILES_MAX,
+  handedParty,
+  itemInPane,
+  type Party,
+  paneTerminal,
+  type ThreadFile,
+  threadsConfig,
+} from '../../core/work-threads.ts'
 import type { CalCmdContext } from '../../entrypoints/cal-cli.ts'
 import type { ThreadCmdContext } from '../../entrypoints/thread-cli.ts'
 import type { TimeCmdContext } from '../../entrypoints/time-cli.ts'
@@ -661,7 +671,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         }
       const out: string[] = []
       const err: string[] = []
-      const actor: Party = { kind: 'session', key, name }
+      const actor: Party = { kind: 'session', key, name, ...paneTerminal(key, who.item?.terminal) }
       // Case files (#488): a case's sessions as this board's cards have them, when it has cases on.
       const cases = await casesNow()
       const verdictSelf =
@@ -707,7 +717,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         ...(decided?.ctx ?? {}),
         ...(!nodeAnswers(id) && { noServiceOk: true }),
         ...settleCtx,
-        findSession: async word => findSession(word),
+        findSession: word => findSession(word, id),
         findNotify: async word => findNotify(word),
         sessionAgent: async key => {
           const item = o.find(key) ?? o.items().find(i => i.key === key)
@@ -824,7 +834,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const decision = heldDecision(who.key, r.id)
       return {
         code: 0,
-        out: [` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.hint ? ` · note: ${t('svc.marked')}` : ''}`],
+        out: [
+          ` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.hint && nodeAnswers(id) ? ` · note: ${t('svc.marked')}` : ''}`,
+        ],
         err: [],
         ...(decision && { decision }),
       }
@@ -1388,8 +1400,23 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return { code: 0, out, err: [] }
   }
 
-  /** A session on the board by its name, pane or key, as `board thread` finds one on this computer. */
-  function findSession(word: string): Party | null {
+  /**
+   * A session on the board by its name, pane or key, as `board thread` finds one on this computer. A
+   * `pane-<id>` is the calling `device`'s own (#1446). Right after `spawn-agent` there its card may not be
+   * here yet, so one not known is looked for again for 5 s; one with no agent in it stays unknown.
+   */
+  async function findSession(word: string, device: string): Promise<Party | null> {
+    let found = sessionNow(word, device)
+    for (let i = 0; !found && i < 20 && paneOfKey(word) !== null; i++) {
+      await pause(250)
+      found = sessionNow(word, device)
+    }
+    return found
+  }
+
+  function sessionNow(word: string, device: string): Party | null {
+    const inPane = itemInPane(o.items(), word, device)
+    if (inPane) return handedParty(inPane, word)
     const w = word.toLowerCase()
     const items = o
       .items()
@@ -1399,8 +1426,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         `"${word}" names ${items.length} sessions (${items.map(i => i.pane || i.key).join(', ')}): give its pane`,
       )
     const [item] = items
-    if (item) return { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) }
-    return UUID.test(word) || /^pane-\S+$/.test(word) ? { kind: 'session', key: word, name: word.slice(0, 8) } : null
+    if (item) return handedParty(item, word)
+    return UUID.test(word) ? { kind: 'session', key: word, name: keyName(word) } : null
   }
 
   /** Resolves a `--notify` session reference across master and nodes using the same rules as `board send`. */
@@ -1487,7 +1514,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             actor: { kind: 'owner' },
             lane: null,
             idle: false,
-            findSession: async word => findSession(word),
+            findSession: word => findSession(word, id),
             findNotify: async word => findNotify(word),
             out: l => out.push(l),
             err: l => err.push(l),

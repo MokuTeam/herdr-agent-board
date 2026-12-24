@@ -18,6 +18,7 @@ import {
   createThread,
   cursorOf,
   entriesOf,
+  formerKeys,
   getThread,
   moveCursor,
   putWatch,
@@ -188,6 +189,10 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
       )
       moveCursor(tx, S1, { seq: 10, at: 220, asked: 9, given: 11 })
       moveCursor(tx, `@server-1:${S1}`, { seq: 20, at: 221, asked: 19, given: 21 })
+      // It moved twice before (#1418): the keys it had are keys too.
+      tx.db
+        .query('UPDATE thread_cursor SET was = ? WHERE session = ?')
+        .run(JSON.stringify({ [S2]: 3, [`@server-1:${WIN_PI}`]: 5 }), S1)
       return created.head.id
     })
 
@@ -283,6 +288,11 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
     expect(watchesOf(db, `@box-2:${S1}`).map(w => w.what)).toEqual(['asks'])
     expect(cursorOf(db, `@laptop:${S1}`)).toEqual({ seq: 10, at: 220, asked: 9, given: 11 })
     expect(cursorOf(db, S1)).toEqual({ seq: 20, at: 221, asked: 19, given: 21 })
+    expect([...formerKeys(db, `@laptop:${S1}`)]).toEqual([
+      [`@laptop:${S2}`, 3],
+      [WIN_PI, 5],
+    ])
+    expect(formerKeys(db, S1).size).toBe(0)
 
     expect(getDecision(db, 'dec1')?.session).toBe(`@laptop:${S1}`)
     expect(getDecision(db, 'dec2')?.session).toBe(S2)
@@ -313,6 +323,10 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
     expect(wd.find(42)?.session_key).toBe(S1)
     expect(cursorOf(db, S1)?.seq).toBe(10)
     expect(cursorOf(db, `@server-1:${S1}`)?.seq).toBe(20)
+    expect([...formerKeys(db, S1)]).toEqual([
+      [S2, 3],
+      [`@server-1:${WIN_PI}`, 5],
+    ])
     expect(getThread(db, t1)?.verify?.run?.key).toBe(`@server-1:${PANE}`)
     expect(getThread(db, t1)?.assignee).toEqual({ kind: 'session', key: WIN_PI, name: 'Cleo' })
     expect(entriesOf(db, t1)[1]?.notified).toEqual([

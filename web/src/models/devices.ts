@@ -239,6 +239,10 @@ export function refusedText(status: number, error: unknown, t: Translator): stri
   return t('node.dev.refusedStale')
 }
 
+/** Why an asked update did not go now but will by itself (#1024): a call or a move holds it; null for any other answer. */
+export const updateHeldText = (error: unknown, t: Translator): string | null =>
+  error === 'busy-call' || error === 'busy-move' ? t(`node.dev.updateHeld.${error}`) : null
+
 /** The thresholds the panel edits, in the order its fields show. */
 export const THRESHOLDS = ['maxSessions', 'minFreeMemMb', 'maxLoad'] as const
 export type Threshold = (typeof THRESHOLDS)[number]

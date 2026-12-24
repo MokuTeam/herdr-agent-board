@@ -517,6 +517,10 @@ export interface DeviceStore {
   behind(id: string): DeviceBehind | null
   /** Keeps it, or forgets it (null). */
   setBehind(id: string, value: DeviceBehind | null): void
+  /** An update of the device asked for while a call or a move held it (#1024, `asked.json`); null: none, or unreadable. */
+  asked(id: string): DeviceAsk | null
+  /** Keeps it, or forgets it (null). */
+  setAsked(id: string, value: DeviceAsk | null): void
   /** Deletes the device's token and its link key with the public half: nothing of it opens the node any more. */
   dropCredentials(id: string): void
 }
@@ -530,6 +534,13 @@ export interface DeviceBehind {
 
 const isBehind = (v: unknown): v is DeviceBehind =>
   isRecord(v) && typeof v.since === 'number' && typeof v.told === 'boolean' && typeof v.seen === 'number'
+
+/** An update asked for, to go once what holds it is over: who asked, in the log's words. */
+export interface DeviceAsk {
+  by?: string
+}
+
+const isAsk = (v: unknown): v is DeviceAsk => isRecord(v) && (v.by === undefined || typeof v.by === 'string')
 
 /** A device's revocation as `revoke.json` keeps it. */
 export interface Revocation {
@@ -640,6 +651,13 @@ export function createDeviceStore({ dir = nodesDir() }: { dir?: string } = {}): 
       if (!value) return rmSync(join(at, 'behind.json'), { force: true })
       mkdirSync(at, { recursive: true })
       replaceFile(join(at, 'behind.json'), JSON.stringify(value), undefined, 0o600)
+    },
+    asked: id => readJson(join(folder(id), 'asked.json'), isAsk),
+    setAsked(id, value) {
+      const at = folder(id)
+      if (!value) return rmSync(join(at, 'asked.json'), { force: true })
+      mkdirSync(at, { recursive: true })
+      replaceFile(join(at, 'asked.json'), JSON.stringify(value), undefined, 0o600)
     },
     dropCredentials(id) {
       const at = folder(id)

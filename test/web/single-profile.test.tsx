@@ -3,7 +3,7 @@
 // sessions), and the two markups held equal. The phase-1 render is pinned to upstream's page by
 // those parity tests, so this pins the one-profile page to it. Later surfaces join here. The one
 // difference allowed: with more than one profile folder found, Settings has Profiles… and its panel.
-import { expect, test } from 'bun:test'
+import { beforeAll, expect, test } from 'bun:test'
 import { createRef } from 'react'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardCategory, BoardLimits, BoardPayload, BoardProfile } from '../../src/core/payload.ts'
@@ -26,6 +26,9 @@ import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board as boardContext, item, payload, renderInBoard } from './support/board.tsx'
 import { type LaunchScene, type LaunchSide, reactLaunchSide } from './support/launch-sides.tsx'
 import { canonical, findAll, type Node } from './support/markup.ts'
+import { partsHere } from './support/parts.ts'
+
+beforeAll(partsHere)
 
 const MIN = 60_000
 const NOW = Date.now()

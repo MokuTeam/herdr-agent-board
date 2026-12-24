@@ -75,7 +75,7 @@
 //                            node's half of a revoke (#510): one master forgotten, or the only one.
 //                            Until the install exists, for a node set up by hand; a board without
 //                            `node` in config.json says it is none
-//   board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]   this board as a
+//   board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]   this board as a
 //                            master (#499): its devices in order with their link's state, read from
 //                            the running board; token stores a device's token read from stdin (never
 //                            an argument, never echoed); key makes the device's ssh link key when
@@ -84,12 +84,14 @@
 //                            values, each read from the terminal without echo (#507); revoke marks
 //                            the device revoked and tells the node to sleep its sessions and forget
 //                            this board, now or when it is back; --forget drops its token and key
-//                            now without telling it (#510)
+//                            now without telling it (#510); update ships this board's commit to the
+//                            device now, a call or a move there holds it without --force (#1024)
 //   board doctor             what is set up on this computer, and what is missing (core/setup.ts)
-//   board update             the board's update of itself from git (#617) now, through the running
+//   board update [--force]   the board's update of itself from git (#617) now, through the running
 //                            web board, whether or not Settings → Updates… turns it on: says what it
 //                            did or why it skipped, and after an update waits for the board to come
-//                            back on the new commit
+//                            back on the new commit; a MokuPilot call the restart would cut holds it
+//                            until it ends, --force does not wait (#1024)
 //   board presence [here|away|call]   whether the user is at the computer, away or on a call
 //                            (core/presence.ts), the line every session's context has; with a
 //                            state, the user's switch
@@ -236,6 +238,7 @@ import { agyCommand, CLAUDE_AGENT, codexCommand } from '../core/launch/agents.ts
 import { withMasterFlags } from '../core/master-flags.ts'
 import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
+import { keyName } from '../core/node-key.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
 import {
   isNodeOnly,
@@ -285,6 +288,7 @@ import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
 import { type WatchEntry, watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
+import type { Party } from '../core/work-threads.ts'
 import { checkWake, wakeAnswers, wakeSleepsAgy } from '../services/actions.ts'
 import {
   askArchive,
@@ -314,7 +318,7 @@ import { compactCli } from './compact-cli.ts'
 import type { NodeUpdateFound } from './node-remote-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] [--service-ok] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d> | --month <YYYY-MM> | --from <d> [--to <d>]] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] [--service-ok] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update [--force] | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d> | --month <YYYY-MM> | --from <d> [--to <d>]] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -645,7 +649,7 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
 }
 
 /** The session running this command, { key, name }, or null outside one. */
-function ownSession(): Promise<SessionRef | null> {
+function ownSession(): Promise<(SessionRef & { terminal?: string }) | null> {
   return ownSessionOf({
     env: process.env,
     paneOf,
@@ -1689,7 +1693,10 @@ async function main(): Promise<void> {
     return
   }
 
-  if (cmd === 'update') return isNodeOnly(cfg) ? updateFromMaster() : selfUpdateNow()
+  if (cmd === 'update') {
+    const force = words.includes('--force')
+    return isNodeOnly(cfg) ? updateFromMaster(force) : selfUpdateNow(force)
+  }
 
   if (cmd === 'housekeeping') {
     const usageErr =
@@ -4441,7 +4448,7 @@ async function masterCmd(): Promise<void> {
 async function nodesCmd(): Promise<void> {
   const [op = 'status', id = ''] = words
   const usage =
-    'usage: board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]'
+    'usage: board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]'
   const { nodesConfig } = await import('../core/nodes.ts')
   const nodes = nodesConfig(cfg.nodes, (await import('node:os')).hostname())
   // On a node (#786): the master's devices, read through the relay; update and sync asked of it.
@@ -4494,10 +4501,11 @@ async function nodesCmd(): Promise<void> {
     return nodesSecret(webPort, id, sink, nodes.devices[id]?.sinks)
   }
   if (op === 'update') {
-    if (!id || words.length > 2) throw new Error(usage)
+    const force = words[2] === '--force'
+    if (!id || words.length > (force ? 3 : 2)) throw new Error(usage)
     if (id === 'local' || !nodes.devices[id]?.link)
       throw new Error(`no device ${id} with a link: \`board nodes\` lists them`)
-    return nodesUpdate(webPort, id)
+    return nodesUpdate(webPort, id, force)
   }
   if (op === 'revoke') {
     const flags = words.slice(2)
@@ -4551,6 +4559,9 @@ async function nodesCmd(): Promise<void> {
 const UPDATE_WHY: Record<string, string> = {
   offline: 'the node is not reachable',
   busy: 'an update of it is under way already',
+  'busy-call':
+    'the restart would cut off a MokuPilot call; it updates by itself once the call ends, or now with --force',
+  'busy-move': 'a session is on the move to or from it; it updates by itself once the move ends, or now with --force',
   revoked: 'the device is revoked',
   'too-big': 'the archive is larger than the node takes',
   token: "the node did not take this board's token",
@@ -4582,8 +4593,9 @@ const UPDATE_WHY: Record<string, string> = {
 }
 
 /**
- * `board nodes update <id>` (#590, docs/design/nodes 6.5): the running board ships its commit to
- * the device now, a session there in a turn or not, and says how it went.
+ * `board nodes update <id> [--force]` (#590, docs/design/nodes 6.5): the running board ships its commit
+ * to the device now, a session there in a turn or not, and says how it went, or that a call or a move
+ * holds it (#1024), which --force does not wait for.
  */
 /**
  * `board nodes` on a node (#786): the master's devices, read through the relay, and Update and
@@ -4592,14 +4604,15 @@ const UPDATE_WHY: Record<string, string> = {
 async function nodesOnNode(op: string, id: string): Promise<void> {
   const webPort = Number(cfg.port) || 12422
   const usage =
-    'usage on a node: board nodes [update <id> | sync <id> [<profile>] | sync-functions [--dry-run]]; the rest runs on the master'
+    'usage on a node: board nodes [update <id> [--force] | sync <id> [<profile>] | sync-functions [--dry-run]]; the rest runs on the master'
   if (op === 'sync-functions') {
     if (words.length > 2 || (id && id !== '--dry-run')) throw new Error(usage)
     return nodesSyncFunctions(webPort, id === '--dry-run')
   }
   if (op === 'update') {
-    if (!id || words.length > 2) throw new Error(usage)
-    return nodesUpdate(webPort, id)
+    const force = words[2] === '--force'
+    if (!id || words.length > (force ? 3 : 2)) throw new Error(usage)
+    return nodesUpdate(webPort, id, force)
   }
   if (op === 'sync') {
     if (!id || words.length > 3) throw new Error(usage)
@@ -4630,7 +4643,7 @@ async function nodesOnNode(op: string, id: string): Promise<void> {
   )
 }
 
-async function nodesUpdate(webPort: number, id: string): Promise<void> {
+async function nodesUpdate(webPort: number, id: string, force: boolean): Promise<void> {
   // On a node, its own update restarts the board the answer comes back through (#1400): an answer
   // lost with it is looked for after. Loaded before the update puts other files in place.
   const own =
@@ -4642,7 +4655,7 @@ async function nodesUpdate(webPort: number, id: string): Promise<void> {
     res = await fetch(`http://127.0.0.1:${webPort}/api/nodes`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-board': '1' },
-      body: JSON.stringify({ op: 'update', id }),
+      body: JSON.stringify({ op: 'update', id, by: 'cli', ...(force && { force }) }),
       // The board's own limits for the upload and the node's install, and a minute over.
       signal: AbortSignal.timeout(18 * 60_000),
     })
@@ -5161,7 +5174,7 @@ async function mcpCommand(): Promise<void> {
 
 /** What `board thread` runs with: who writes (the session, --session's, or the owner), its lane, and how it finds sessions. */
 async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
-  let s: { key: string; name?: string | undefined; cwd?: string } | null = target
+  let s: { key: string; name?: string | undefined; cwd?: string; terminal?: string } | null = target
     ? await resolveSession()
     : await ownSession()
   // The board's sessions, asked of herdr once, and only by what needs them.
@@ -5173,7 +5186,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   // --session by the id of MokuPilot's running day session, which has no pane (#393): its card on
   // the board gives its name and folder, so its lane is the day's, not the folder MokuPilot runs the
   // command in. Any other session goes as before.
-  const { threadsConfig } = await import('../core/work-threads.ts')
+  const { handedParty, itemInPane, itemParty, paneTerminal, threadsConfig } = await import('../core/work-threads.ts')
   if (s && target && UUID.test(target) && !s.cwd && threadsConfig(c.threads)) {
     const { runningDay } = await import('../adapters/mokupilot-day.ts')
     if (runningDay()?.session.toLowerCase() === s.key.toLowerCase()) {
@@ -5182,7 +5195,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     }
   }
   const key = s?.key
-  const name = s ? s.name || (target ? liveSessions().get(s.key)?.session.name : '') || s.key.slice(0, 8) : ''
+  const name = s ? s.name || (target ? liveSessions().get(s.key)?.session.name : '') || keyName(s.key) : ''
   const card = key ? readCard(key) : null
   const cwd = s && typeof s.cwd === 'string' && s.cwd ? s.cwd : process.cwd()
   const lane = key ? (typeof card?.category === 'string' && card.category) || categoryFor(c, cwd) || null : null
@@ -5191,7 +5204,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   const foundLanes = new Map<string, string | null>()
   return {
     cfg: c,
-    actor: key ? { kind: 'session', key, name } : { kind: 'owner' },
+    actor: key ? { kind: 'session', key, name, ...paneTerminal(key, s?.terminal) } : { kind: 'owner' },
     lane,
     idle,
     // The session that runs it, for a verdict (#492): its own, never the one --session names; asked only then.
@@ -5206,23 +5219,30 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       })
     },
     findSession: async word => {
-      const localFind = async () => {
+      // One no item goes by: a Claude session id as given; a pane of this computer with no agent in it
+      // yet, by the terminal it holds, so that the session that starts there is the one (#1446).
+      const byKey = async (): Promise<Party | null> => {
+        if (UUID.test(word)) return { kind: 'session', key: word, name: keyName(word) }
+        const pane = word.startsWith('pane-') ? await paneOf(word.slice('pane-'.length)) : undefined
+        return pane
+          ? { kind: 'session', key: word, name: keyName(word), ...paneTerminal(word, pane.terminal_id) }
+          : null
+      }
+      const localFind = async (): Promise<Party | null> => {
         const w = word.toLowerCase()
-        const items = (await sessions()).filter(i =>
+        const all = await sessions()
+        const items = all.filter(i =>
           [i.name, i.autoName, i.pane, i.session, i.key].some(v => v && v.toLowerCase() === w),
         )
         if (items.length > 1)
           throw new Error(
             `"${word}" names ${items.length} sessions (${items.map(i => i.pane || i.key).join(', ')}): give its pane`,
           )
-        const [item] = items
-        if (item) {
-          foundLanes.set(item.key, itemLane(item, c))
-          return { kind: 'session' as const, key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) }
-        }
-        return UUID.test(word) || /^pane-\S+$/.test(word)
-          ? { kind: 'session' as const, key: word, name: word.slice(0, 8) }
-          : null
+        const item = items[0] ?? itemInPane(all, word)
+        if (!item) return byKey()
+        const party = handedParty(item, word)
+        if (party.key === item.key) foundLanes.set(item.key, itemLane(item, c))
+        return party
       }
       if (!c.nodes) return localFind()
       const { LOCAL, nodesConfig, parseNodeKey } = await import('../core/nodes.ts')
@@ -5260,14 +5280,23 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       }
       if (hit) {
         const raw = allItems.find(i => isRecord(i) && i.key === hit.target.key)
-        foundLanes.set(hit.target.key, itemLane(isRecord(raw) ? raw : null, c))
-        return { kind: 'session', key: hit.target.key, name: hit.target.name }
+        const item = isRecord(raw) ? raw : null
+        const party = item && handedParty(item as unknown as Item, word)
+        if (party && party.key !== hit.target.key) return party
+        foundLanes.set(hit.target.key, itemLane(item, c))
+        const { key, name } = hit.target
+        return { kind: 'session', key, name, ...paneTerminal(key, item?.terminal) }
       }
-      if (UUID.test(word) || /^pane-\S+$/.test(word)) return { kind: 'session', key: word, name: word.slice(0, 8) }
+      const inPane = itemInPane(allItems.filter(isRecord) as unknown as Item[], word)
+      if (inPane) {
+        const party = handedParty(inPane, word)
+        if (party.key === inPane.key) foundLanes.set(inPane.key, itemLane(inPane, c))
+        return party
+      }
       const at = parseNodeKey(word)
-      if (at && Object.hasOwn(nodesCfg.devices, at.device) && (UUID.test(at.key) || /^pane-\S+$/.test(at.key)))
-        return { kind: 'session', key: word, name: at.key.slice(0, 8) }
-      return null
+      if (at && Object.hasOwn(nodesCfg.devices, at.device) && UUID.test(at.key))
+        return { kind: 'session', key: word, name: keyName(word) }
+      return byKey()
     },
     findNotify: async word => {
       const A = await import('../core/agent-send.ts')
@@ -5321,7 +5350,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     },
     sessionByKey: async word => {
       const item = (await sessions()).find(i => i.key === word || i.session === word)
-      return item ? { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) } : null
+      return item ? itemParty(item) : null
     },
     setAsk: async (question, decision) => {
       if (!key) return undefined
@@ -6141,19 +6170,19 @@ async function callReport(): Promise<void> {
  * `board update` on a node (#786): a node runs its master's commit, so the master ships it here
  * (Settings, Devices' Update; POST /api/nodes { op: 'update' } through the relay).
  */
-async function updateFromMaster(): Promise<void> {
+async function updateFromMaster(force: boolean): Promise<void> {
   const node = nodeConfig(cfg.node)
-  if (!node) return selfUpdateNow()
-  return nodesUpdate(Number(cfg.port) || 12422, node.id)
+  if (!node) return selfUpdateNow(force)
+  return nodesUpdate(Number(cfg.port) || 12422, node.id, force)
 }
 
-async function selfUpdateNow(): Promise<void> {
+async function selfUpdateNow(force: boolean): Promise<void> {
   if (cfg.web === false) throw new Error('board update goes through the web board, and config.json turns it off')
   const url = `http://127.0.0.1:${cfg.port ?? 12422}/api/self-update`
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ op: 'check' }),
+    body: JSON.stringify({ op: 'check', by: 'cli', ...(force && { force }) }),
     signal: AbortSignal.timeout(15 * 60_000),
   }).catch(() => null)
   if (!res) throw new Error('the web board does not answer, and board update goes through it (board doctor)')
@@ -6168,7 +6197,8 @@ async function selfUpdateNow(): Promise<void> {
   }
   if (r.restarting !== true) {
     const bad = r.outcome === 'failed' || (r.outcome === 'skipped' && r.reason !== 'node')
-    console.log(`${r.outcome === 'failed' ? 'failed' : 'ok'} · ${says(body.view)}`)
+    const how = r.outcome === 'failed' ? 'failed' : r.reason === 'call' ? 'not updated' : 'ok'
+    console.log(`${how} · ${says(body.view)}`)
     if (r.outcome === 'updated') came(r)
     if (bad) process.exitCode = 1
     return

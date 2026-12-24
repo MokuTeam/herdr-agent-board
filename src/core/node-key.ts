@@ -47,6 +47,15 @@ export function resolveBoardKey(key: string, items: readonly { key: string }[]):
   return matchNodeKey(key, items) ?? key
 }
 
+/** The pane a session goes by until herdr gives it an id (`pane-<id>`, another device's too), or null for any other key. */
+export function paneOfKey(key: string): string | null {
+  const own = parseNodeKey(key)?.key ?? key
+  return own.startsWith('pane-') ? own.slice('pane-'.length) : null
+}
+
+/** What a session with no name is called: its whole pane, or the start of its id. */
+export const keyName = (key: string): string => paneOfKey(key) ?? (parseNodeKey(key)?.key ?? key).slice(0, 8)
+
 const UNPRINTABLE = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u
 
 /**

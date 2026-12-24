@@ -47,6 +47,22 @@ test('since when a device is behind (#1454): kept over a restart, forgotten once
   expect(existsSync(join(dir, 'server-1', 'behind.json'))).toBe(false)
 })
 
+test('an update asked for that a call holds (#1024): kept over a restart, forgotten once it went, a broken file is none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-nodes-'))
+  const store = createDeviceStore({ dir })
+  expect(store.asked('server-1')).toBeNull()
+  store.setAsked('server-1', null)
+  expect(existsSync(join(dir, 'server-1'))).toBe(false)
+  for (const ask of [{}, { by: 'asked by the page, 203.0.113.7' }]) {
+    store.setAsked('server-1', ask)
+    expect(createDeviceStore({ dir }).asked('server-1')).toEqual(ask)
+  }
+  writeFileSync(join(dir, 'server-1', 'asked.json'), '{"by":1}')
+  expect(store.asked('server-1')).toBeNull()
+  store.setAsked('server-1', null)
+  expect(existsSync(join(dir, 'server-1', 'asked.json'))).toBe(false)
+})
+
 test('only device ids make paths', () => {
   const dir = mkdtempSync(join(tmpdir(), 'board-nodes-'))
   const store = createDeviceStore({ dir })

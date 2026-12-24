@@ -25,7 +25,15 @@ import {
 } from '../adapters/service-answers.ts'
 import { audit } from '../adapters/team-store.ts'
 import { entriesOf, getThread, listThreads, threadByKey } from '../adapters/work-thread-store.ts'
-import { answerLine, type CardDecision, cardDecisionOf, DECISIONS_FROM, decisionsConfig } from '../core/decisions.ts'
+import {
+  answeredQuestions,
+  answerLine,
+  type CardDecision,
+  cardDecisionOf,
+  DECISIONS_FROM,
+  decisionsConfig,
+  SERVICE_TAG,
+} from '../core/decisions.ts'
 import { t } from '../core/lang.ts'
 import { isOwnerServiceKey, type OwnerService, ownerServiceBy } from '../core/owner-services.ts'
 import type { Config } from '../core/types.ts'
@@ -41,6 +49,7 @@ import { answeringOf } from './decisions.ts'
 import { answerAsk, openAsk, withThreadsDb } from './work-threads.ts'
 
 const ANSWER_MAX = 2000
+const QUOTE_MAX = 200
 
 export interface ServiceAnswersApp {
   cfg: Pick<Config, 'decisions' | 'threads'>
@@ -90,6 +99,7 @@ const ERRORS = {
   answered: 'that question already has another answer',
   busy: 'another answer to that question is on its way',
   old_node: 'that session runs on a node with an older board: answer on the board',
+  stale: 'the session never got that answer, and has withdrawn the question or asked another since: nothing typed',
   board_only: 'that question is answered on the board only',
   shared: 'a shared thread is answered on the board only',
   closed: 'the thread waits for Confirm or Keep open on the board',
@@ -239,16 +249,48 @@ function words(req: AnswerRequest, options: readonly string[]): string {
   return text
 }
 
+const resultOf = (card: ReturnType<typeof readCard>): string => String(card?.result ?? '')
+
+/**
+ * Whether the session has moved on from the answered question `id` since `at`: finished, closed the
+ * thread, or asked again, anywhere. A line typed now could read as the answer to that other question.
+ */
+function movedOn(db: BoardDb, to: NonNullable<ServiceAnswer['pending']>, id: string, at: number): boolean {
+  const card = readCard(to.session)
+  if (card?.ask && Number(card.askSince) >= at) return true
+  // `board done` since: its result is another than when the answer was taken.
+  if (resultOf(card) !== (to.result ?? '')) return true
+  const rows = [...openDecisions(db), ...closedDecisions(db, { limit: 200 })]
+  if (rows.some(r => r.session === to.session && r.id !== id && r.askedAt >= at)) return true
+  const head = to.thread ? getThread(db, to.thread) : null
+  if (head && (head.status === 'done' || head.status === 'dropped')) return true
+  if (head && entriesOf(db, head.id).some(e => e.type === 'ask' && e.id !== id && e.at >= at)) return true
+  return listThreads(db, { status: 'owner' }).some(h => {
+    const ask = openAsk(h, entriesOf(db, h.id))
+    return ask?.author.kind === 'session' && ask.author.key === to.session && ask.id !== id && ask.at >= at
+  })
+}
+
 /**
  * A repeat of an answer this service already gave writes nothing; while its session has not had the
- * line, it is delivered. Null for a question no service answered.
+ * line, it is delivered, unless the session has moved on. Null for a question no service answered.
  */
-function repeated(service: OwnerService, req: AnswerRequest, id: string, options: readonly string[]): Repeat | null {
+function repeated(
+  db: BoardDb,
+  service: OwnerService,
+  req: AnswerRequest,
+  id: string,
+  options: readonly string[],
+): Repeat | null {
   const done = serviceAnswer(id)
   if (!done) return null
   if (done.service !== service.key || done.hash !== answerHash(words(req, options))) throw new Refusal('answered')
+  if (done.pending && !sending.has(id) && movedOn(db, done.pending, id, done.at)) throw new Refusal('stale')
   return { repeat: id, pending: done.pending }
 }
+
+/** The question itself in every line, so an answer cannot read as one to another question. */
+const quoted = (question: string): string => `«${serviceWords(oneLine(question, QUOTE_MAX))}»`
 
 interface Repeat {
   repeat: string
@@ -283,9 +325,10 @@ function claim(
   if (!id || !session === !thread) throw new Refusal('bad')
   const signed = (text: string): string => t('svc.through', { name: service.name, text })
   // The line is kept with the answer until its session has it.
-  const done = (to: { session: string; name: string }, ids: string[], text: string, said: string) => {
+  const done = (to: { session: string; name: string; thread?: string }, ids: string[], text: string, said: string) => {
     const line = answerLine(ids, said)
-    const pending = { session: to.session, name: to.name, line }
+    const result = resultOf(readCard(to.session))
+    const pending = { session: to.session, name: to.name, line, ...(to.thread && { thread: to.thread }), result }
     for (const one of ids) noteAnswer(one, { service: service.key, hash: answerHash(text), at: now, pending })
     return { session: to.session, name: to.name, line, ids }
   }
@@ -303,15 +346,15 @@ function claim(
     // A card's own question, with no thread.
     if (!head) {
       if (!row || row.thread) throw new Refusal('gone')
-      const again = repeated(service, req, row.id, row.options)
+      const again = repeated(db, service, req, row.id, row.options)
       if (again) return again
       if (!decisionsConfig(app.cfg.decisions) || row.answeredAt !== null) throw new Refusal('gone')
       if (cardOpen(row.session)?.id !== row.id) throw new Refusal('gone')
       mayTake(row.session, row.id)
       const text = words(req, row.options)
       if (!takeOff(db, row, signed(text), now)) throw new Refusal('gone')
-      const about = serviceWords(oneLine(row.question, 80))
-      return { ...done(row, [row.id], text, `«${about}» — ${signed(text)}`), defaults: [row.entry] }
+      const to = { session: row.session, name: row.name }
+      return { ...done(to, [row.id], text, `${quoted(row.question)} — ${signed(text)}`), defaults: [row.entry] }
     }
 
     const threads = threadsConfig(app.cfg.threads)
@@ -322,7 +365,7 @@ function claim(
     const ask = threadAsk(db, head)
     const open = ask && ask.id === askId ? ask : null
     const options = (open ? decisionOfAsk(db, head, open) : row)?.options ?? []
-    const again = repeated(service, req, askId ?? id, options)
+    const again = repeated(db, service, req, askId ?? id, options)
     if (again) return again
     if (head.status === 'owner' && head.proposed) throw new Refusal('closed')
     if (open?.author.kind !== 'session') throw new Refusal('gone')
@@ -340,9 +383,10 @@ function claim(
       const { ask: _, askSince, ...rest } = c
       return rest
     })
-    const to = { session: open.author.key, name: open.author.name }
+    const to = { session: open.author.key, name: open.author.name, thread: head.id }
     const ids = [open.id, ...decisions.map(r => r.id)]
-    return { ...done(to, ids, text, `thread ${head.key}: ${written.text}`), defaults: decisions.map(r => r.entry) }
+    const said = `thread ${head.key}: ${quoted(open.text)} — ${written.text}`
+    return { ...done(to, ids, text, said), defaults: decisions.map(r => r.entry) }
   })
 }
 
@@ -381,7 +425,7 @@ async function deliver(
 ): Promise<AnswerResult> {
   for (const id of ids) sending.add(id)
   try {
-    const typed = `[board reminder from ${DECISIONS_FROM.name}] ${line}`
+    const typed = `${SERVICE_TAG} ${line}`
     const told = await app.tell(session, typed).catch(err => ({ ok: false as const, error: String(err) }))
     app.changed()
     if (!told.ok)
@@ -431,7 +475,7 @@ export async function answerForOwner(
     if (pending && sending.has(repeat)) return refuse('busy')
     auditAnswer(service, req, { repeated: true })
     if (!pending) return { ok: true, repeated: true }
-    const ids = /^answer to question ([\w,-]+):/.exec(pending.line)?.[1]?.split(',') ?? [repeat]
+    const ids = answeredQuestions(`${SERVICE_TAG} ${pending.line}`)
     return { ...(await deliver(app, ids, pending, now)), repeated: true } as AnswerResult
   }
   auditAnswer(service, req, null)

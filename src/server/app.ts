@@ -27,6 +27,7 @@ import {
 } from '../adapters/config-file.ts'
 import { dbFile } from '../adapters/db.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
+import { folderTouched } from '../adapters/folder-records.ts'
 import { archiveCommit, archiveStamp, headCommit } from '../adapters/git.ts'
 import { gitTools, masterGit } from '../adapters/git-access.ts'
 import {
@@ -121,7 +122,7 @@ import { CODEX_AGENT } from '../core/codex.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { DICTATION_PATH } from '../core/dictation.ts'
 import { journalConfig } from '../core/journal.ts'
-import { t } from '../core/lang.ts'
+import { lang, t } from '../core/lang.ts'
 import { agyCommand } from '../core/launch/agents.ts'
 import {
   BOARD_SLICES_PATH,
@@ -176,7 +177,7 @@ import { pageWithLook } from '../core/omarchy-theme.ts'
 import type { BackupPayload, CalendarPayload, TimePayload } from '../core/payload.ts'
 import type { Observation } from '../core/presence.ts'
 import { shownProfiles } from '../core/profiles.ts'
-import { pwaPage } from '../core/pwa.ts'
+import { pwaPage, scriptByBuild } from '../core/pwa.ts'
 import { ownerTeam } from '../core/remote.ts'
 import { heldByDevice } from '../core/schedule-rules.ts'
 import type { SetupFacts } from '../core/setup.ts'
@@ -196,7 +197,7 @@ import {
 import type { Config, Item } from '../core/types.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
-import { threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
+import { itemParty, threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { workdeskEventsConfig } from '../core/workdesk-events.ts'
 import { childRunner, createHttpMcp } from '../entrypoints/mcp-http.ts'
@@ -279,6 +280,7 @@ import { createNodeUpdater, type NodeUpdater } from '../services/nodes/update.ts
 import { createUplinkRunner, type UplinkRunner } from '../services/nodes/uplink.ts'
 import { createNsSessionsNotify } from '../services/ns-sessions-notify.ts'
 import { tellOwnerWatchers } from '../services/owner-watch.ts'
+import { paneThreadTick } from '../services/pane-threads.ts'
 import { createPresence } from '../services/presence.ts'
 import {
   editProfile,
@@ -443,6 +445,7 @@ function watchFolder(dir: string, ms: number, onChange: () => void, log: Deps['l
   try {
     mkdirSync(dir, { recursive: true })
     watcher = watch(dir, { recursive }, () => {
+      folderTouched(dir)
       clearTimeout(timer)
       timer = setTimeout(onChange, ms)
     })
@@ -632,6 +635,11 @@ export async function startServer({
     early: join(WEB, 'src', 'theme.ts'),
     viewers: viewerEntries(WEB),
     copies: VIEWER_COPIES,
+    texts: {
+      all: join(ROOT, 'src', 'core', 'i18n', 'strings.ts'),
+      page: join(WEB, 'src', 'i18n', 'texts.ts'),
+      lang,
+    },
     log,
   })
   const viewerExtras = { dirs: viewerDirs(ROOT), policies: WORKER_POLICIES }
@@ -660,6 +668,7 @@ export async function startServer({
       const n = launches.list().filter(l => l.state !== 'done' && l.state !== 'failed').length
       return n ? `${n} session start${n === 1 ? '' : 's'} in flight` : null
     },
+    inCall: () => !!nodePilotCall?.running().length,
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
@@ -680,6 +689,12 @@ export async function startServer({
     wakeBack: since => wakeBack(since),
     load: () => readSelfUpdate(),
     save: s => saveSelfUpdate(s),
+    tellBehind: ms => {
+      const n = Math.floor(ms / 3_600_000)
+      void notify(t('selfUpdate.behind.title'), t('selfUpdate.behind.body', { n })).catch(err =>
+        log(`self-update: telling the owner: ${messageOf(err)}`),
+      )
+    },
     log,
     now: Date.now,
     changed: () => board.publish(),
@@ -755,7 +770,10 @@ export async function startServer({
   const page = (html: string): string => pageWithLook(html, { look: cfg.look, omarchy: !!omarchy })
   // The page for a phone's browser through `tailscale serve`, while remote.pwa is on, and through
   // the owner's domain: marked remote, with what installs it.
-  const remotePage = staticRoute(WEB, bundle, html => pwaPage(page(html), bundle.version()), viewerExtras)
+  const remotePage = staticRoute(WEB, bundle, html => pwaPage(page(html), bundle.build(), bundle.later()), viewerExtras)
+  // The page on this computer, with its master on a node (core/node-master-page.ts).
+  const ownPage = (html: string): string =>
+    pageWithNodeMaster(scriptByBuild(page(html), bundle.build()), nodeMasterNow())
   // Headless master admin (#694): resolved lazily once board, localNodeRoutes and localSetupRoutes
   // are set up below (never called before start() wires routes and begins listening).
   const remoteAdminRoutes = (path: string): Route[] | null =>
@@ -1527,14 +1545,16 @@ export async function startServer({
     log,
     sessionOf: key => {
       const item = board.items().find(i => i.key === key || i.session === key)
-      return item ? { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) } : null
+      return item ? itemParty(item) : null
     },
   })
   // A MokuPilot day's watches and open threads carried to its new conversation (#403, #1358,
   // services/day-watches.ts), then `board thread watch --owner` (#434, services/owner-watch.ts):
   // after each refresh, what waits on the owner told to the sessions that watch it. Threads off:
-  // nothing; no day card and no such watch: one query.
+  // nothing; no day card and no such watch: one query. Between them, a thread handed to a pane goes to the
+  // session that started there (#1446, services/pane-threads.ts): one query while there is none.
   const dayWatches = dayWatchTick()
+  const paneThreads = paneThreadTick()
   const ownerTick = (): void => {
     const c = threadsConfig(cfg.threads)
     if (!c) return
@@ -1543,6 +1563,15 @@ export async function startServer({
       withThreadsDb(false, db => {
         if (!db) return
         dayWatches({ db, cfg: c, items: items && allItems(), now: Date.now(), log })
+        paneThreads({
+          db,
+          cfg: c,
+          items: items && allItems(),
+          now: Date.now(),
+          waitMin: Number(cfg.scheduleWaitMin) > 0 ? Number(cfg.scheduleWaitMin) : 240,
+          online: id => nodeLinks?.link(id)?.state().state === 'online',
+          log,
+        })
         tellOwnerWatchers({
           db,
           cfg: c,
@@ -1860,6 +1889,7 @@ export async function startServer({
           if (fromItem) return fromItem
           return !parseNodeKey(key) ? itemLane({ category: readCard(key)?.category, categorySet: true }) : null
         },
+        sessionTerminal: key => allItems().find(i => i.key === key)?.terminal,
         // Settings turned them on (#410): the skill where the install action puts it.
         skill: () => installThreadsSkill(deps.profiles().list, agyConfigDir()),
         resolveSessionKey,
@@ -2132,7 +2162,7 @@ export async function startServer({
     },
     // A pure node's page carries its master (#797): a tab in the background goes to it too. Any
     // other board's page goes out as it was.
-    staticRoute(WEB, bundle, html => pageWithNodeMaster(page(html), nodeMasterNow()), viewerExtras),
+    staticRoute(WEB, bundle, ownPage, viewerExtras),
   )
   // The board's own routes, as they are without `nodes`: the master door serves these (a node
   // passes nothing on to nodes of its own), and the node proxy hands them a bulk request's local part.
@@ -2153,7 +2183,7 @@ export async function startServer({
       WEB,
       bundle,
       html =>
-        pageWithNodeMaster(page(html), nodeMasterNow()).replace(
+        ownPage(html).replace(
           '</head>',
           '<meta name="board-local-dictation"><link rel="stylesheet" href="styles/dictation.css"></head>',
         ),

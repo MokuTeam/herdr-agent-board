@@ -888,7 +888,9 @@ class Run {
         const spec = decisions
           ? askSpec(question, a.all('--option'), a.one('--recommend'), a.one('--default-after'), decisions)
           : null
-        const serviceOk = a.has(SERVICE_OK) && !this.ctx.noServiceOk
+        // Nor on a question asked for another session, with --session.
+        const marked = a.has(SERVICE_OK) && !this.ctx.noServiceOk
+        const serviceOk = marked && (!this.ctx.own || (await this.ctx.own()))
         if (spec) spec.serviceOk = serviceOk
         const head = this.thread(key)
         const session = this.ctx.actor.kind === 'session'
@@ -919,7 +921,8 @@ class Run {
         // A service may answer it only when marked (#1402); the decision, when there is one, is noted with it.
         let hint = false
         try {
-          hint = session && noteAsk([w.entry.id], serviceOk, w.entry.at) && !serviceOk
+          const granted = session && noteAsk([w.entry.id], serviceOk, w.entry.at)
+          hint = granted && !serviceOk && !this.ctx.noServiceOk
         } catch {}
         return this.wrote(w, [
           ...(typeof extra === 'string' && extra ? [extra] : []),

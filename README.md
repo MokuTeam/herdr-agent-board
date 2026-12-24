@@ -250,9 +250,11 @@ A granted service sees one more tool on `/mcp`, `owner_questions`; its token is 
   line yet; the schedule types it later.
 
 The record, the thread and the session say "The owner through service <name>: …". The text goes on
-one line, and nothing in it reads as a line of the board's. The session gets it as a board reminder,
-`answer to question <ids>: …`, so its hook does not take it for your own words and clears only the
-question named.
+one line, and nothing in it reads as a line of the board's. The session gets it as a board reminder of its own tag,
+`[board reminder: owner service] answer to question <ids>: «the question» …`, so its hook does not take
+it for your own words and clears only the question named; a message from another session cannot start
+with that tag. A repeat after a failure types nothing once the session has asked another question,
+run `board done` with a result or closed the thread: the service is told so.
 
 **Only what its author marked.** A service answers a question only when it was asked with
 `--service-ok` (`board ask … --service-ok`, `board thread ask … --service-ok`, `service_ok: true` on the
@@ -3289,8 +3291,14 @@ MokuPilot, or with `"mokupilot": false`, nothing of it is read.
 
 The session that creates a thread hears of its status changes. The session a thread is given to
 (`new --to`, `set --assignee`) hears that once, `atlas-13 (handed to you) doing: <title>`, and from
-then on what the creator and you write in it: notes, files, a status (#1314). A session hears no line
-about its own change, and several changes before a line goes out are one line. A sleeping session is
+then on what the creator and you write in it: notes, files, a status (#1314). It may be given to a pane
+where a session is about to start (`--assignee pane-<id>`, as `spawn-agent` prints it): the thread and its
+line go to the session that starts in that terminal, never to another one that has the pane later, nor to
+a sleeping one that had it before. When none has started after 10 minutes, or one that is there still has
+no session id after 30, whoever gave the thread away hears so once; one that starts later than that, also
+after `scheduleWaitMin`, still gets the thread and its line (#1446). A session hears no line
+about its own change, also after it moved to another device or agent (#1418), and several changes before
+a line goes out are one line. A sleeping session is
 not woken for a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A
 MokuPilot day session gets it through its inbox, past midnight too, until the day ends. Its watches
 and its open threads follow the day (#403, #1358): when the day goes on in a new conversation
@@ -5301,20 +5309,40 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   fast-forwards: it never switches branches, merges or resets. Changed tracked files, a detached
   HEAD, no upstream, a failed fetch or a branch with commits of its own are skipped, with the reason
   in the panel and in `board doctor`, and tried again at the next check; so is a session that is
-  being started (again in 5 minutes). When `package.json` or `bun.lock` changed, `bun install`
-  runs before the merge, while the old code still runs; after it the board and wake restart as on
-  any code change, and the new board runs the install again when hooks, skills or launchers changed
-  (a dated copy of each `settings.json` first, in `self-update/settings` in the state folder). A
-  board that does not come back within 3 minutes is a red line in the panel and in `board doctor`.
+  being started (again in 5 minutes). A MokuPilot call whose agent runs on this board, which the
+  restart would cut off, holds the update until it ends, `board update` too: it says so and goes in
+  within a minute after the call, over a restart of the board too, and `board update --force` does not
+  wait. When calls one after another have held it for 3 hours, the panel and `board doctor` warn and
+  the owner gets one herdr notification. A call whose agent runs on a node does not hold it: the node
+  keeps the agent and what it says while the board restarts. When
+  `package.json` or `bun.lock` changed, `bun install` runs before the merge, while the old code still
+  runs; after it the board and wake restart as on any code change, and the new board runs the install
+  again when hooks, skills or launchers changed (a dated copy of each `settings.json` first, in
+  `self-update/settings` in the state folder). A board that does not come back within 3 minutes is a
+  red line in the panel and in `board doctor`.
   A board installed from an archive (no `.git`, its commit in `.archive-commit`) has the same
   controls: its first check turns the folder into a git checkout.
   A node follows its master's version. Settings → Updates on a paired node manages that master's
-  schedule. Each update is a line in `web.log`.
+  schedule. Each update is a line in `web.log`, with who asked for it: the command line or the page,
+  and on which device.
 
 Code: `src/server/`, `web/src/` (React; no build step: the server bundles `web/src/main.tsx` in
 memory with Bun; springs in `web/src/models/spring.ts`, the sheet's place in
 `web/src/components/panel/` with its geometry in `web/src/models/panel-layout.ts`), styles in
 `web/styles/`.
+
+app.js holds what every page needs at once: the board, its cards, a card's chat, the threads. What is
+opened rarely is a part of its own (`src/server/page-parts.ts`, `web/src/parts.ts`): Settings and its
+pages (`web/src/parts/settings.ts`), the other side panels (`web/src/parts/panels.ts`). The page
+fetches the parts once the board is drawn and it has nothing else to do, or when one of their panels
+is opened before that; a phone's service worker keeps them for when there is no connection. app.js
+carries the texts its own code asks for, in the board's language, and those the board names to it by
+key (`SENT` in page-parts.ts); the rest of them (`texts-rest-<lang>.json`) come with the first part,
+another language when it is picked. A part runs only with the app.js it was built with: every address
+names its build (`?v=`), a page of another build gets a 404 and says that it has to be reloaded. What
+did not come for want of a connection is asked for again at the next opening. A new panel goes into one
+of the two files under `web/src/parts/`; `test/server/page-parts.test.ts` holds the size of the first
+load.
 
 The web API (`GET /api/board` and SSE `/api/events`) includes `stale` and
 `lastSuccessfulRefreshAt` (Unix milliseconds, or `null` before the first successful refresh).
@@ -5906,7 +5934,9 @@ Three more paths are the master's answers for a node only, never routes of its o
 Since #786 a terminal on a node also has `board nodes` (the master's devices; `update <id>` and
 `sync <id>` asked of the master), `board update` (the master ships its commit to this node; the
 update restarts the board its answer comes back through, so a lost answer is looked for after, and it
-says whether the node runs the master's commit now, #1400), and
+says whether the node runs the master's commit now, #1400; both updates are refused during a
+MokuPilot call or a session's move there, and go by themselves right after it, a session in a turn or
+not, or now with `--force`, #1024), and
 `board sleep`, `board archive --session`, `board unschedule` (`@<device>:<id>` or `all --session <target>`) and `board fork --session` resolving sessions board-wide by bare id, 8-hex ref, pane, name, `"Name [ref]"`, or `@<device>:<key>`, which go through the node's own board and its relay (#997). The node's own page shows
 the master's devices with this computer as the row with no link (`relayedDevices`), and the Team
 panel while the master runs Team.
