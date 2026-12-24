@@ -117,6 +117,7 @@ import {
   withNodeDecisions,
   withNodeItems,
   withNodeLanes,
+  withNodeMasters,
   withNodeWork,
 } from '../core/board-slices.ts'
 import { NODE_PROGRAMS } from '../core/bundle.ts'
@@ -129,11 +130,13 @@ import { journalConfig } from '../core/journal.ts'
 import { lang, t } from '../core/lang.ts'
 import { agyCommand } from '../core/launch/agents.ts'
 import {
+  agentsAnswerForNode,
   BOARD_SLICES_PATH,
   BULK_FIELD,
   DECISIONS_PATH,
   MASTER_CONFIRM_PATH,
   MASTER_SCOPE_PREFIX,
+  masterAgentsBody,
   masterBulkBody,
   masterCardBody,
   masterDeviceId,
@@ -160,6 +163,7 @@ import {
   relayOwnerTeam,
   relayRuns,
   relayThreadsPath,
+  TEAM_AGENTS_PATH,
   threadsAnswerForNode,
 } from '../core/master-relay.ts'
 import { messageGate } from '../core/message-gate.ts'
@@ -2357,7 +2361,10 @@ export async function startServer({
         board.shownCategories(),
       )
       const shown = withNodeItems(slices, board.shownItems(), from.device, selfId)
-      return json(200, { ok: true, slices: withNodeWork(shown, board.shownWork(), from.device, selfId) })
+      const all = withNodeWork(shown, board.shownWork(), from.device, selfId)
+      // With Team on, the marks this board has of that node's own sessions too (#1579).
+      const marks = teamConfig(cfg.team) !== null
+      return json(200, { ok: true, slices: marks ? withNodeMasters(all, board.shownItems(), from.device) : all })
     }
     if (req.method === 'POST' && raw === NODE_CLI_PATH) {
       if (from?.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
@@ -2415,10 +2422,12 @@ export async function startServer({
       const body = masterCardBody(await req.json().catch(() => null), selfId)
       req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
     }
-    // A thread handed to a session from a node's page (#1569): that session as this board names it.
-    if (from && req.method === 'POST' && relayThreadsPath(raw)) {
+    // A thread handed to a session from a node's page (#1569), or a session named in Team's agent
+    // switches there (#1579): that session as this board names it.
+    if (from && req.method === 'POST' && (relayThreadsPath(raw) || raw === TEAM_AGENTS_PATH)) {
       const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
-      const body = masterThreadBody(await req.json().catch(() => null), from.device, selfId)
+      const forMaster = raw === TEAM_AGENTS_PATH ? masterAgentsBody : masterThreadBody
+      const body = forMaster(await req.json().catch(() => null), from.device, selfId)
       req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
     }
     // A node's New session options / dirs / launch (#948): `local` becomes `from.device`, this master's `selfId` becomes `local`.
@@ -2479,16 +2488,18 @@ export async function startServer({
     if (refused) return refused
     const table = masterRelayFirst ? routes.filter(r => r !== masterRelayFirst) : routes
     const device = from?.device ?? 'unknown'
-    if (team) return replayAdmin(req, url, path, table, device, req.method !== 'GET' && !ownerTeam(raw))
-    const res = await replayAdmin(req, url, path, table, device, setting && req.method !== 'GET')
-    // On a node's page the sessions go by the names its cards have: those of threads (#1569) and of the
-    // archive of every machine (#1576).
+    const logged = req.method !== 'GET' && (team ? !ownerTeam(raw) : setting)
+    const res = await replayAdmin(req, url, path, table, device, logged)
+    // On a node's page the sessions go by the names its cards have: those of threads (#1569), of the
+    // archive of every machine (#1576) and of Team's agent switches (#1579).
     const archive = req.method === 'GET' && raw === '/api/archive'
-    if (!from || !(archive || (owner && relayThreadsPath(raw)))) return res
+    const agents = team && raw === TEAM_AGENTS_PATH
+    if (!from || !(archive || agents || (owner && relayThreadsPath(raw)))) return res
     if (!(res.headers.get('content-type') ?? '').includes('application/json')) return res
     const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
     const body = await res.json().catch(() => null)
-    return json(res.status, (archive ? archiveForNode : threadsAnswerForNode)(body, device, selfId))
+    const forNode = archive ? archiveForNode : agents ? agentsAnswerForNode : threadsAnswerForNode
+    return json(res.status, forNode(body, device, selfId))
   }
 
   /**

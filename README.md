@@ -6016,7 +6016,9 @@ Three more paths are the master's answers for a node only, never routes of its o
   also what the other machines have under way: their questions (`otherDecisions`) and their starts
   (`launches`: waiting for room, starting, failed), each only while there is any, and their schedule
   entries (`schedules`, an empty list too, so `board schedule --session` on the node can tell nothing
-  scheduled from a master that gave none), never the asking node's own. The node's page shows them beside its own, and
+  scheduled from a master that gave none), never the asking node's own. Since #1579, with Team on, also
+  which of the asking node's sessions the owner marked as masters (`teamMasters`): the node's cards show
+  those marks, as the Team panel there marks a session on the master. The node's page shows them beside its own, and
   their buttons go up the relay; a start the master sent to this node shows as the node's own. A node or
   a master before #1574 goes as before. The node
   asks again at once when the questions its cards carry for the master change, and when an answer, a

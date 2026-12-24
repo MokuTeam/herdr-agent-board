@@ -4,6 +4,8 @@
 import { expect, test } from 'bun:test'
 import { devicesForNode, nodeSlicesView, nodesAnswerForNode, slicesOf } from '../../src/core/board-slices.ts'
 import {
+  agentsAnswerForNode,
+  masterAgentsBody,
   masterBulkBody,
   masterCardBody,
   masterNodesBody,
@@ -192,6 +194,42 @@ test("threads between a node's page and the master (#1569): each names the sessi
   expect(threadsAnswerForNode({ by: { kind: 'session', key: 'k9' } }, 'ben', '')).toEqual({
     by: { kind: 'session', key: 'k9' },
   })
+})
+
+test("Team's agent switches between a node's page and the master (#1579): each names the sessions its own way", () => {
+  const service = 'owner-service-0f3c2a1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b'
+  // [on ben's page, on the master atlas]
+  for (const [page, master] of [
+    ['k1', '@ben:k1'],
+    ['pane-w1:p2', '@ben:pane-w1:p2'],
+    ['@atlas:C:\\Users\\Анна Мария 100%', 'C:\\Users\\Анна Мария 100%'],
+    ['@atlas:service-report', 'service-report'],
+    ['@cleo:k2', '@cleo:k2'],
+    [service, service],
+  ] as const) {
+    const bodies = (key: string) => [
+      { master: { key, on: true } },
+      { publishAlias: { key, name: 'Desk' } },
+      { listener: { key, name: 'N' } },
+    ]
+    expect(bodies(page).map(b => masterAgentsBody(b, 'ben', 'atlas'))).toEqual(bodies(master))
+    const view = (key: string) => ({
+      off: false,
+      listener: { key, name: 'N' },
+      // A peer's id, a lane's and a service's own key are no card's.
+      peers: { k1: { on: true, lanes: ['k1'] } },
+      services: [{ key: 'service-report', name: 'Report', lane: 'k1' }],
+      exposed: [{ code: 'desk', session: { key, name: 'N' }, lane: 'k1', reaches: ['k1'] }],
+    })
+    expect(agentsAnswerForNode(view(master), 'ben', 'atlas')).toEqual(view(page))
+  }
+  // No session in it, or not a body at all: as it came.
+  for (const body of [{ off: true }, { listener: null }, { peer: 'k1', on: true }, { master: 'k1' }, null, 'odd'])
+    expect(masterAgentsBody(body, 'ben', 'atlas')).toEqual(body)
+  for (const answer of [{ ok: false, error: 'session' }, { listener: null, peers: {} }, null, 'odd'])
+    expect(agentsAnswerForNode(answer, 'ben', 'atlas')).toEqual(answer)
+  // A master that knows no id of its own leaves its sessions' keys bare.
+  expect(agentsAnswerForNode({ listener: { key: 'k9' } }, 'ben', '')).toEqual({ listener: { key: 'k9' } })
 })
 
 test("Team for a relayed owner: all of it but the passkey's window and its list's changes; Devices' paths", () => {

@@ -19,7 +19,13 @@ import { readStartTickets, startGateDir } from '../adapters/start-gate.ts'
 import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
-import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slices.ts'
+import {
+  type BoardSlices,
+  lanesWithMaster,
+  type NodeSlicesView,
+  slicesOf,
+  withTeamMasters,
+} from '../core/board-slices.ts'
 import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
 import { categoryInfo, colorHex, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
@@ -206,7 +212,7 @@ interface Options {
    * A node's master-run parts of the payload (time, calendar, journal, presence) as its master last
    * gave them (#780); null elsewhere. They stand for the node's own, which its config.json no longer has.
    */
-  masterSlices?: () => Partial<BoardPayload> | null
+  masterSlices?: () => NodeSlicesView | null
   /**
    * A node's decisions as its master holds them (#784, core/node-decisions.ts withMasterDecisions):
    * its own cards' and its queue; null elsewhere, and on a node before its master gave them.
@@ -581,8 +587,11 @@ export function createBoardState({
       categories: relayedLanes,
       launches: relayedLaunches,
       schedules: relayedEntries,
+      teamMasters,
       ...fromSlices
     } = masterSlices?.() ?? {}
+    // With Team on at a node's master, its own cards show the marks the master has of them (#1579).
+    const cards = teamMasters ? withTeamMasters(combined, teamMasters) : combined
     // This board's own lanes (#923): its config's and its own cards', not those only another device's
     // cards bring; its row in `devices` carries them, and a node's payload for its master.
     const ownLanes =
@@ -622,7 +631,7 @@ export function createBoardState({
       limits: own?.limits ?? null,
       ...(agyLimits !== undefined && { agyLimits }),
       ...(codexLimits.length > 0 && { codexLimits }),
-      items: combined,
+      items: cards,
       // On a node its master's and the other nodes' too (#1574): one its master sent here is its own by now.
       launches: [
         ...launches.shown(),
@@ -739,7 +748,7 @@ export function createBoardState({
       // The master's time, calendar, journal and presence: only on a node whose master gave them (#780).
       ...fromSlices,
       // The other machines' sessions beside this computer's (#904): only on a node whose master gave them.
-      ...(relayedItems?.length ? { items: [...combined, ...relayedItems.map(endInTime)] } : {}),
+      ...(relayedItems?.length ? { items: [...cards, ...relayedItems.map(endInTime)] } : {}),
     }
   }
 

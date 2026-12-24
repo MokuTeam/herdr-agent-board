@@ -55,6 +55,11 @@ export type BoardSlices = Partial<
    */
   items?: Item[]
   /**
+   * The asking node's own sessions its owner marked as masters in Team (#1579), by their bare keys: the
+   * mark is the master's, on its cards of them. Only in the answer to a node, and only while Team is on.
+   */
+  teamMasters?: string[]
+  /**
    * The master's lanes as its payload has them (#923): the node's page draws them, so the other
    * machines' cards have their lanes, titles and colours there too. Only in the answer to a node.
    */
@@ -98,6 +103,8 @@ export function boardSlicesOf(raw: unknown): BoardSlices | null {
   const otherDecisions = rest === undefined ? null : decisionsSliceOf(rest)
   const launches = nodeRowsOf<LaunchView>(raw.slices.launches)
   const schedules = nodeRowsOf<ScheduleEntry>(raw.slices.schedules)
+  // A master since #1579 with Team on gives its marks of this node's sessions; an older one none.
+  const teamMasters = nodeKeysOf(raw.slices.teamMasters)
   return {
     ...out,
     ...(decisions && { decisions }),
@@ -106,7 +113,13 @@ export function boardSlicesOf(raw: unknown): BoardSlices | null {
     ...(categories && { categories }),
     ...(launches && { launches }),
     ...(schedules && { schedules }),
+    ...(teamMasters && { teamMasters }),
   }
+}
+
+/** Session keys as a master's answer carries them, an empty list too; null when it is no such list. */
+function nodeKeysOf(raw: unknown): string[] | null {
+  return Array.isArray(raw) && raw.length <= ITEMS_MAX && raw.every(k => typeof k === 'string') ? raw : null
 }
 
 /**
@@ -248,6 +261,28 @@ export function withNodeWork(
   }
 }
 
+/** The master's answer to node `device`'s GET /api/board-slices with the marks of that node's sessions in Team (#1579). */
+export function withNodeMasters(slices: BoardSlices, items: readonly Item[], device: string): BoardSlices {
+  const teamMasters = items.flatMap(i => {
+    const at = i.teamMaster ? parseNodeKey(i.key) : null
+    return at?.device === device ? [at.key] : []
+  })
+  return { ...slices, teamMasters }
+}
+
+/**
+ * A node's own cards with the marks its master gave (#1579), in place of their own as on the master's
+ * page: the Team panel there marks a session on the master. Another machine's card stays as it came.
+ */
+export function withTeamMasters<T extends Item>(items: readonly T[], marked: readonly string[]): T[] {
+  const keys = new Set(marked)
+  return items.map(i => {
+    if (i.device) return i
+    const { teamMaster: _own, ...rest } = i
+    return (keys.has(i.key) ? { ...rest, teamMaster: true } : rest) as T
+  })
+}
+
 /** The master's answer to a node's GET /api/board-slices with its lanes (#923); none while it has none. */
 export function withNodeLanes(slices: BoardSlices, categories: readonly BoardCategory[]): BoardSlices {
   return categories.length ? { ...slices, categories: [...categories] } : slices
@@ -316,6 +351,9 @@ export function devicesForNode<T extends DeviceRow>(devices: readonly T[], self:
   })
 }
 
+/** The parts of a node's payload, and what its own cards take from its master (withTeamMasters). */
+export type NodeSlicesView = Partial<BoardPayload> & Pick<BoardSlices, 'teamMasters'>
+
 /**
  * The parts as they go into node `self`'s payload (#786): Team's numbers only while this board
  * runs no Team of its own, the devices only on a node that is no master itself (its own devices
@@ -325,7 +363,7 @@ export function devicesForNode<T extends DeviceRow>(devices: readonly T[], self:
 export function nodeSlicesView(
   slices: BoardSlices,
   o: { self: string; ownTeam: boolean; ownDevices: boolean; online: boolean },
-): Partial<BoardPayload> {
+): NodeSlicesView {
   // Decisions (#784) go with the node's own queue and cards (core/node-decisions.ts withMasterDecisions).
   const {
     devices,
@@ -338,9 +376,10 @@ export function nodeSlicesView(
     categories,
     launches,
     schedules,
+    teamMasters,
     ...rest
   } = slices
-  const out: Partial<BoardPayload> = { ...rest }
+  const out: NodeSlicesView = { ...rest }
   // The other machines' sessions (#904): beside the node's own, on a node that is no master itself.
   if (!o.ownDevices && items) out.items = items
   // And the master's lanes for them (#923), on the same terms.
@@ -351,6 +390,7 @@ export function nodeSlicesView(
   if (!o.ownTeam) {
     if (teamRev !== undefined) out.teamRev = teamRev
     if (teamUnread !== undefined) out.teamUnread = teamUnread
+    if (teamMasters) out.teamMasters = teamMasters
   }
   if (!o.ownDevices && devices) {
     const mine = devicesForNode(devices, o.self, o.online)
