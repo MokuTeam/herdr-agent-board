@@ -6,7 +6,7 @@ import { expect, test } from 'bun:test'
 import { dirname } from 'node:path'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import { STARTING_MS, type WakeStatusFile } from '../../src/core/wake/status.ts'
-import { type StartDeps, startWake } from '../../src/services/wake/start.ts'
+import { oldPluginInstalled, type StartDeps, startWake } from '../../src/services/wake/start.ts'
 
 /** The plugin's folder, with spaces, Cyrillic and %. */
 const ROOT = process.platform === 'win32' ? 'C:\\Users\\Иван Петров\\agent-board 100%' : '/home/иван/agent-board 100%'
@@ -129,6 +129,16 @@ test('the new pane’s supervisor writes its record while the start opens the pa
   expect(out.result).toBe('opened')
   expect(out.written).toEqual([])
   expect(out.file).toEqual(running)
+})
+
+test('the old plugin is known by its id, in an answer without a list too, not by its name in another’s text', async () => {
+  const installed = (answer: unknown) => oldPluginInstalled({ herdr: async <T>() => answer as T })
+  const note = 'takes the place of herdr-wake'
+  expect(await installed({ plugins: [{ plugin_id: 'agent-board', note }] })).toBe(false)
+  expect(await installed({ plugins: [{ plugin_id: 'herdr-wake' }] })).toBe(true)
+  expect(await installed([{ plugin_id: 'agent-board', note }])).toBe(false)
+  expect(await installed([{ plugin_id: 'agent-board' }, { plugin_id: 'herdr-wake' }])).toBe(true)
+  expect(await installed(null)).toBe(false)
 })
 
 test('the supervisor’s record not there yet: the start records the new pane as starting', async () => {

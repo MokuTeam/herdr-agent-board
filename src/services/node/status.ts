@@ -24,6 +24,8 @@ export interface StatusSources {
   node: () => NodeConfig | null
   items: () => Item[]
   launches: () => LaunchView[]
+  /** MokuPilot calls whose agent this board runs (#1454, services/node/pilot-call.ts); no `calls` without it. */
+  calls?: () => number
   /** The profiles shown on this board. */
   profiles: () => Profile[]
   /** A profile's applied bundle (services/node/bundle.ts); null before its first. */
@@ -157,6 +159,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
           asleep: items.length - awake.length,
         },
         launches: src.launches().filter(l => LIVE.has(l.state)).length,
+        ...(src.calls && { calls: src.calls() }),
         workRootFreeMb: (src.freeMb ?? freeMbUnder)(expandHome(node.workRoot, src.home ?? homedir())),
         profiles: src
           .profiles()

@@ -72,6 +72,8 @@ export interface NodePilotCall {
   deliverReport(body: unknown): Promise<Answer>
   deliverCallStart(body: unknown): Promise<Answer>
   deliverCallEnd(body: unknown): Promise<Answer>
+  /** The runs whose process has not exited: a restart of this board kills them. */
+  running(): string[]
   closeAll(): void
 }
 
@@ -1170,6 +1172,8 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
         }
       }
     },
+
+    running: () => [...runs.values()].flatMap(run => (run.exited ? [] : [run.id])),
 
     closeAll() {
       for (const run of [...runs.values()]) {

@@ -513,9 +513,23 @@ export interface DeviceStore {
    */
   revocation(id: string): Revocation | null
   setRevocation(id: string, value: Revocation): void
+  /** Since when the device is behind this board's commit (#1454, `behind.json`); null: it is not, or unreadable. */
+  behind(id: string): DeviceBehind | null
+  /** Keeps it, or forgets it (null). */
+  setBehind(id: string, value: DeviceBehind | null): void
   /** Deletes the device's token and its link key with the public half: nothing of it opens the node any more. */
   dropCredentials(id: string): void
 }
+
+/** A stretch a device is behind this board's commit, whether the owner was told of it, and when it was last looked at. */
+export interface DeviceBehind {
+  since: number
+  told: boolean
+  seen: number
+}
+
+const isBehind = (v: unknown): v is DeviceBehind =>
+  isRecord(v) && typeof v.since === 'number' && typeof v.told === 'boolean' && typeof v.seen === 'number'
 
 /** A device's revocation as `revoke.json` keeps it. */
 export interface Revocation {
@@ -619,6 +633,13 @@ export function createDeviceStore({ dir = nodesDir() }: { dir?: string } = {}): 
       const at = folder(id)
       mkdirSync(at, { recursive: true })
       replaceFile(join(at, 'revoke.json'), JSON.stringify(value), undefined, 0o600)
+    },
+    behind: id => readJson(join(folder(id), 'behind.json'), isBehind),
+    setBehind(id, value) {
+      const at = folder(id)
+      if (!value) return rmSync(join(at, 'behind.json'), { force: true })
+      mkdirSync(at, { recursive: true })
+      replaceFile(join(at, 'behind.json'), JSON.stringify(value), undefined, 0o600)
     },
     dropCredentials(id) {
       const at = folder(id)

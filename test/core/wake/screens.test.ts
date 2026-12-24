@@ -56,6 +56,7 @@ test('the folder trust question is recognised and is not the channels warning', 
   assert.equal(isTrustDialog(claudeTrustScreen('folder')), true)
   assert.equal(isTrustDialog(claudeTrustScreen('repository')), true)
   assert.equal(isChannelsWarning(s), false)
+  assert.equal(isTrustDialog('● Yes, I trust the folder is right. Do you want to go on?\n❯ 1. Yes'), false)
 })
 
 test('the exit dialog for background tasks is recognised', () => {

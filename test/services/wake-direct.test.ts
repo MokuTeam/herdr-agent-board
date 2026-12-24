@@ -117,6 +117,22 @@ test('a POSIX shell gets Ctrl+U before the line, the profile folder spelled anot
   ])
 })
 
+test('a session with no card: the profile id its folder has now, not the one wake’s file kept from before a rename', async () => {
+  const box = await sandbox()
+  const { work, list } = twoProfiles(box)
+  const cwd = projectDir(box)
+  transcript(work, cwd)
+  asleepInFile(box, { cwd, profileDir: work, profile: 'office' })
+  herdrAsleep(box, cwd)
+  const { post } = await board(box, { wake: false, wakeUrl: null, profiles: list }, boardOnPath(box))
+  const r = await post(`/api/session/${SID}/wake`)
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  assert.deepEqual(
+    paneCalls(box).filter(c => c[1] === 'run'),
+    [['pane', 'run', 'p1', RESUME]],
+  )
+})
+
 test('the board’s own wake resets the keyboard modes of an exited session’s POSIX shell (#1209)', async () => {
   const box = await sandbox()
   const { work, list } = twoProfiles(box)

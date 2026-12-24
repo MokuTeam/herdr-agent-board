@@ -4,7 +4,7 @@
 // 3. openForNode security: caller cwd ignored, bare-UUID local fallback blocked, grant isolation between nodes.
 // 4. startForItem link mode returns mokupilot:// link for any viewer (including NAT) while keeping node probe; auto/local unchanged (#754).
 // 5. Longer timeouts for start/files RPCs and cleanup close(kill:true) when start finishes after 504.
-import { describe, expect, onTestFinished, test } from 'bun:test'
+import { describe, expect, onTestFinished, setSystemTime, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -68,6 +68,7 @@ function makeBridge(over: Partial<Parameters<typeof createNodePilotBridge>[0]> =
     deliverReport: async () => ({ status: 404, body: { ok: false } }),
     deliverCallStart: async () => ({ status: 404, body: { ok: false } }),
     deliverCallEnd: async () => ({ status: 404, body: { ok: false } }),
+    running: () => [],
     closeAll: () => {},
   }
   const bridge = createNodePilotBridge({
@@ -457,6 +458,7 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
 
@@ -759,6 +761,7 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
     const cfg = {
@@ -881,6 +884,7 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
 
@@ -1264,6 +1268,7 @@ describe('bridge grant persistence across restart (#1025)', () => {
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
 
@@ -1457,6 +1462,111 @@ describe('bridge grant persistence across restart (#1025)', () => {
   })
 })
 
+describe('a call that a restart of a device would break (#1454)', () => {
+  /** The master's side with a session here and one on server-2; `calls`: what server-2's status says it runs. */
+  function world() {
+    const dir = scratchDir()
+    const w = { running: [] as string[], calls: undefined as number | undefined }
+    const answer = (body: unknown) => async () => ({ status: 200, body })
+    const link = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      view: () => ({ status: { calls: w.calls } }),
+      fetch: async (path: string) =>
+        Response.json(path.endsWith('/start') ? { ok: true, id: RUN_ID } : { ok: true, cwd: '/w/atlas', profile: '' }),
+    } as unknown as Link
+    const make = () =>
+      createNodePilotCalls({
+        cfg: {
+          nodes: {
+            id: 'laptop',
+            devices: Object.fromEntries(
+              ['server-1', 'server-2'].map(id => [
+                id,
+                { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+              ]),
+            ),
+          },
+        } as unknown as Config,
+        links: { link: () => link, onChange: () => () => {} },
+        port: () => 12422,
+        log: () => {},
+        stateDir: dir,
+        localPilotCall: {
+          check: answer({ ok: true, cwd: '/w/atlas', profile: '' }),
+          start: async () => {
+            w.running.push(RUN_ID)
+            return { status: 200, body: { ok: true, id: RUN_ID } }
+          },
+          running: () => w.running,
+          close: () => ({ status: 200, body: { ok: true } }),
+        } as unknown as NodePilotCall,
+        ownItems: () => [makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: '/w/atlas' })],
+        remoteItems: () => [
+          makeItem({ key: `@server-2:${SID_SERVER2}`, device: 'server-2', session: SID_SERVER2, cwd: '/w/atlas' }),
+        ],
+        masterId: () => 'laptop',
+      })
+    /** server-1's MokuPilot opens a call with `session`. */
+    const open = async (calls: ReturnType<typeof make>, session: string) => {
+      const r = await calls.openForNode('server-1', { session })
+      const grant = calls.authorizeForNode('server-1', (r.body as { grantId: string }).grantId)
+      if (!grant) throw new Error('no grant')
+      return grant
+    }
+    const touched = (calls: ReturnType<typeof make>) => ['server-1', 'server-2'].filter(id => calls.inCall(id))
+    return { w, make, open, touched }
+  }
+  const MIN = 60_000
+  const HOUR = 60 * MIN
+  const later = (ms: number) => setSystemTime(new Date(Date.now() + ms))
+
+  test("a run here for a node's MokuPilot: that node's, while the run lives; an open grant without a run is nobody's", async () => {
+    const { w, make, open, touched } = world()
+    const calls = make()
+    onTestFinished(() => calls.close())
+    const grant = await open(calls, SID_MASTER)
+    expect(touched(calls)).toEqual([])
+    await calls.startRun(grant, { fork: true })
+    expect(touched(calls)).toEqual(['server-1'])
+    w.running = []
+    expect(touched(calls)).toEqual([])
+  })
+
+  test("a run on a node: that node's and the caller's, over this board's restart, until the node runs none or the grant ends", async () => {
+    onTestFinished(() => void setSystemTime())
+    const { w, make, open, touched } = world()
+    const before = make()
+    w.calls = 0
+    const grant = await open(before, SID_SERVER2)
+    expect(touched(before)).toEqual([])
+    await before.startRun(grant, { fork: true })
+    // the node's last status is from before the run
+    expect(touched(before)).toEqual(['server-1', 'server-2'])
+    w.calls = 1
+    later(5 * MIN)
+    // not closed: its process ended with the update, and the file has the grant
+    const calls = make()
+    onTestFinished(() => calls.close())
+    expect(touched(calls)).toEqual(['server-1', 'server-2'])
+    // MokuPilot went away without an end, and the node closed the run
+    w.calls = 0
+    expect(touched(calls)).toEqual([])
+    // a node of an older board does not say: until the call's end
+    w.calls = undefined
+    expect(touched(calls)).toEqual(['server-1', 'server-2'])
+    const kept = calls.authorizeForNode('server-1', grant.id)
+    if (!kept) throw new Error('no grant after the restart')
+    await calls.end(kept)
+    expect(touched(calls)).toEqual([])
+    // or, with no end, until the grant expires
+    await calls.startRun(await open(calls, SID_SERVER2), { fork: true })
+    later(5 * HOUR)
+    expect(touched(calls)).toEqual(['server-1', 'server-2'])
+    later(HOUR)
+    expect(touched(calls)).toEqual([])
+  })
+})
+
 describe('Pilot bridge streaming events and non-blocking RPC replies (#1029)', () => {
   test('events of one stream are not held behind an in-flight POST on a delayed fake door and keep order', async () => {
     const dir = scratchDir()
@@ -1483,6 +1593,7 @@ describe('Pilot bridge streaming events and non-blocking RPC replies (#1029)', (
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
 
@@ -1662,6 +1773,7 @@ describe('Pilot bridge streaming events and non-blocking RPC replies (#1029)', (
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
 
@@ -1958,6 +2070,7 @@ describe('Pilot bridge streaming events and non-blocking RPC replies (#1029)', (
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
 
@@ -2068,6 +2181,7 @@ describe('Pilot bridge streaming events and non-blocking RPC replies (#1029)', (
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
 
@@ -2199,6 +2313,7 @@ describe('new grant resumes earlier call fork for same origin and device (#1031)
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     }
 
@@ -2349,6 +2464,7 @@ describe('new grant resumes earlier call fork for same origin and device (#1031)
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      running: () => [],
       closeAll: () => {},
     })
 

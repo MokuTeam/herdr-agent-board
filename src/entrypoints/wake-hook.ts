@@ -72,6 +72,7 @@ async function api(port: number, path: string, body: unknown, timeoutMs: number)
 
 function ago(iso: unknown): string {
   const min = Math.round((Date.now() - Date.parse(String(iso))) / 60_000)
+  if (Number.isNaN(min)) return 'an unknown time'
   return min < 90 ? `${min} min` : min < 48 * 60 ? `${Math.round(min / 60)} h` : `${Math.round(min / 1440)} d`
 }
 
