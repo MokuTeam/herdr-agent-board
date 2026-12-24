@@ -12,8 +12,8 @@ import { addEntry } from '../adapters/schedule-store.ts'
 import { t } from '../core/lang.ts'
 import { inPane } from '../core/links.ts'
 import { lostAccessLine, lostAccessSignature } from '../core/lost-access.ts'
-import { isRunningDay } from '../core/mokupilot-day.ts'
 import { parseNodeKey } from '../core/nodes.ts'
+import { isRunningDay } from '../core/running-day.ts'
 import type { Card, Item } from '../core/types.ts'
 
 export const lostAccessFile = (): string => join(stateDir(), 'lost-access.json')

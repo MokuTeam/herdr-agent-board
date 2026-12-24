@@ -70,9 +70,9 @@ import {
   profileHeldByAwakeSession,
   type ThreadHold,
 } from '../core/housekeeping.ts'
-import { isRunningDay } from '../core/mokupilot-day.ts'
 import { localMinFreeMb, parseNodeKey } from '../core/nodes.ts'
 import { SESSION_ID } from '../core/resume.ts'
+import { isRunningDay } from '../core/running-day.ts'
 import type { Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'

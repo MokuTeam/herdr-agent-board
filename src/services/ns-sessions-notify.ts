@@ -5,10 +5,10 @@
 // the store has no live/dying entries.
 import { addEntry } from '../adapters/schedule-store.ts'
 import { t as boardT } from '../core/lang.ts'
-import { isRunningDay } from '../core/mokupilot-day.ts'
 import { parseNodeKey } from '../core/nodes.ts'
 import type { NsStore } from '../core/ns-sessions.ts'
 import { type NsNotifyPrefs, planNsNotices } from '../core/ns-sessions-notify.ts'
+import { isRunningDay } from '../core/running-day.ts'
 import { localZone } from '../core/time.ts'
 import type { Item, Translator } from '../core/types.ts'
 import type { NoticeDesktop } from '../integrations/notice-toast.ts'
