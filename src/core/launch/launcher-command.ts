@@ -89,8 +89,19 @@ export function parseLauncherOutput(stdout: unknown): {
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g
 
 /**
+ * The message of Bun's report of an uncaught error (spawn-agent runs on Bun): the line under the
+ * `^` that marks the place in the code, or with no code shown the first line. Its last line, after
+ * the stack, is only Bun's version (#1421). '' for any other text.
+ */
+function bunMessage(err: readonly string[]): string {
+  if (!/^Bun v\d\S* \(.+\)$/.test(err.at(-1) ?? '')) return ''
+  return err[err.lastIndexOf('^') + 1] ?? ''
+}
+
+/**
  * Why a launcher failed, from what it printed: PowerShell's error view puts the message on the
- * last "| " line, other tools on their last line. The pane, when the text names one.
+ * last "| " line, Bun's above the stack, other tools on their last line. The pane, when the text
+ * names one.
  */
 export function launcherError(stdout: unknown, stderr: unknown): { message: string; pane: string | null } {
   const lines = `${stderr ?? ''}\n${stdout ?? ''}`
@@ -127,7 +138,7 @@ export function launcherError(stdout: unknown, stderr: unknown): { message: stri
           .trim()
       : ''
   const plain = err.filter(l => !/^(At |Line \||\+ |\| |CategoryInfo|FullyQualifiedErrorId|~)/.test(l)).at(-1)
-  const message = (barred || legacy || plain || lines.filter(Boolean).at(-1) || '')
+  const message = (barred || legacy || bunMessage(err) || plain || lines.filter(Boolean).at(-1) || '')
     .replace(/^\S+\.ps1\s*:\s*/i, '')
     .replace(/^(Exception|Error|Write-Error|spawn-agent):\s*/i, '')
     .trim()
