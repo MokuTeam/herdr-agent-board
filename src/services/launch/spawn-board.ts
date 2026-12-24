@@ -33,6 +33,7 @@ import {
 import { LOCAL, nodesConfig } from '../../core/nodes.ts'
 import { isOwnerServiceKey } from '../../core/owner-services.ts'
 import { type Profile, spawnEnv } from '../../core/profiles.ts'
+import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import type { Config, Item } from '../../core/types.ts'
 import { absoluteDir, profileRefusal } from './spawn-agent.ts'
 
@@ -61,6 +62,8 @@ export interface AskBoardDeps {
   profiles: Profile[]
   env: Env
   home: string
+  /** What the caller's limits say of the start (#829), for the board that runs it. */
+  trail?: SpawnTrail
   fetch?: typeof fetch
 }
 
@@ -153,6 +156,7 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
       headers: { 'content-type': 'application/json', 'x-board': '1' },
       body: JSON.stringify({
         ...body,
+        ...(d.trail && { spawned: d.trail }),
         ...(isOwnerServiceKey(d.env.CLAUDE_CODE_SESSION_ID) && { ownerService: d.env.CLAUDE_CODE_SESSION_ID }),
       }),
       signal: AbortSignal.timeout(15_000),

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HerdrPane } from '../../src/adapters/herdr.ts'
-import { readSpawns } from '../../src/adapters/spawn-ledger.ts'
+import { linkSpawn, readSpawns, settleSpawn } from '../../src/adapters/spawn-ledger.ts'
 import { parseArgs, type SpawnOptions } from '../../src/core/launch/spawn-args.ts'
 import type { Config } from '../../src/core/types.ts'
 import { callerEnv } from '../../src/entrypoints/mcp-http.ts'
@@ -195,6 +195,134 @@ test('a plain terminal is the owner: let through with nothing written and herdr 
   }
 })
 
+test('on a board with other machines a start takes its depth and its root along (#829); on any other nothing', async () => {
+  const plain = box()
+  try {
+    expect((await gateSpawn(opts(), plain.deps()))?.trail).toBeUndefined()
+  } finally {
+    plain.done()
+  }
+  const b = box({ nodes: { id: 'laptop' } } as Partial<Config>)
+  try {
+    const first = await gateSpawn(opts(), b.deps())
+    const id = readSpawns(b.file)[0]?.id ?? ''
+    expect(first?.trail).toEqual({ id, depth: 1, root: `@laptop:${SID}` })
+    // Nobody in the ledger started it: herdr is not asked.
+    expect(b.herdrCalls).toEqual([])
+    first?.settle('pane=wA:p9 name=Acme agent=a', { session: 'ben-sid' })
+    // Its child: one level more while the parent runs, a chain of its own once it is gone.
+    const ben: GateDeps = { ...b.deps(NOW + 1000), env: { CLAUDE_CODE_SESSION_ID: 'ben-sid', HERDR_PANE_ID: 'wA:p9' } }
+    b.setPanes([{ pane_id: 'w1:p1', agent: 'claude' }])
+    expect((await gateSpawn(opts(), ben))?.trail).toMatchObject({ depth: 2, root: `@laptop:${SID}` })
+    b.setPanes([])
+    expect((await gateSpawn(opts(), ben))?.trail).toMatchObject({ depth: 1, root: '@laptop:ben-sid' })
+  } finally {
+    b.done()
+  }
+})
+
+test('a session started from another machine counts on from there: its root stays the first one (#829)', async () => {
+  const b = box({ node: { id: 'server-1' }, spawnLimits: { depth: 3 } } as Partial<Config>)
+  try {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    linkSpawn({ id, depth: 2, root: '@laptop:lead-sid' }, 'Atlas', { pane: 'w1:p1', session: SID }, NOW, b.file)
+    expect(readSpawns(b.file)).toEqual([
+      {
+        id,
+        at: NOW,
+        by: { pane: '@laptop:lead-sid' },
+        name: 'Atlas',
+        child: { pane: 'w1:p1', session: SID },
+        depth: 2,
+      },
+    ])
+    expect((await gateSpawn(opts(), b.deps()))?.trail).toMatchObject({ depth: 3, root: '@laptop:lead-sid' })
+    const ben: GateDeps = { ...b.deps(NOW + 1000), env: { CLAUDE_CODE_SESSION_ID: 'ben-sid' } }
+    settleSpawn(readSpawns(b.file)[1]?.id ?? '', { session: 'ben-sid' }, b.file)
+    b.setPanes([{ pane_id: 'w1:p1', agent: 'claude' }])
+    await expect(gateSpawn(opts(), ben)).rejects.toThrow('4 levels of agent starts deep, the limit is 3')
+  } finally {
+    b.done()
+  }
+})
+
+test('a start that waited is linked by the board that ran it, and spawn-agent’s own line takes nothing back (#829)', async () => {
+  const b = box({ nodes: { id: 'laptop' } } as Partial<Config>)
+  const child = () => readSpawns(b.file).map(e => e.child)
+  try {
+    const gate = await gateSpawn(opts(), b.deps())
+    gate?.settle('queued=abcd1234 name=Acme waiting=server-1:sessions')
+    expect(child()).toEqual([{}])
+    linkSpawn(gate?.trail as never, 'Acme', { pane: 'wA:p9', session: 'ben-sid' }, NOW, b.file)
+    expect(child()).toEqual([{ pane: 'wA:p9', session: 'ben-sid' }])
+    // Not a second entry, and one that says less or names the pane as another board does changes nothing.
+    gate?.settle('queued=abcd1234 name=Acme waiting=server-1:sessions')
+    gate?.settle('pane=@server-1:wA:p9 name=Acme agent=@server-1:ben-sid device=server-1 session=ben-sid')
+    expect(child()).toEqual([{ pane: 'wA:p9', session: 'ben-sid' }])
+  } finally {
+    b.done()
+  }
+})
+
+test('a start given up at a dialog and finished later is the one it was: one level below a parent that runs here (#829)', async () => {
+  const b = box({ nodes: { id: 'laptop' }, spawnLimits: { perHour: 1 } } as Partial<Config>)
+  try {
+    const gate = await gateSpawn(opts(), b.deps())
+    const [asked] = readSpawns(b.file)
+    // The board said its id at once, spawn-agent then stopped at the folder-trust dialog.
+    linkSpawn(gate?.trail as never, 'Acme', { session: 'ben-sid' }, NOW, b.file)
+    gate?.settle(null)
+    expect(readSpawns(b.file)).toEqual([{ ...asked, failed: true }] as never)
+    // Not counted meanwhile: the next start is the first of the hour.
+    const next = await gateSpawn(opts(), b.deps())
+    settleSpawn(next?.trail?.id ?? '', null, b.file)
+    linkSpawn(gate?.trail as never, 'Acme', { pane: 'wA:p9', session: 'ben-sid' }, NOW, b.file)
+    expect(readSpawns(b.file)).toEqual([{ ...asked, child: { pane: 'wA:p9', session: 'ben-sid' } }] as never)
+    await expect(gateSpawn(opts(), b.deps())).rejects.toThrow('started 1 session in the last hour')
+    // Its parent gone, it is at the top of its chain.
+    const ben: GateDeps = { ...b.deps(NOW + 1000), env: { CLAUDE_CODE_SESSION_ID: 'ben-sid', HERDR_PANE_ID: 'wA:p9' } }
+    b.setPanes([{ pane_id: 'wA:p9', agent: 'claude' }])
+    expect((await gateSpawn(opts(), ben))?.trail).toMatchObject({ depth: 1, root: '@laptop:ben-sid' })
+  } finally {
+    b.done()
+  }
+})
+
+test("the owner's session in a pane that a start from another machine had is not held to its chain (#829)", async () => {
+  const at = { node: { id: 'server-1' }, spawnLimits: { depth: 3 } } as Partial<Config>
+  const trail = { id: '0f8fad5b-d9cb-469f-a165-70867728950e', depth: 3, root: '@laptop:lead-sid' }
+  const codex = { pane: 'w1:p1', session: 'codex-sid' }
+  const pi = { PI_CODING_AGENT: 'true', HERDR_PANE_ID: 'w1:p1' }
+  const shows = (value?: string): HerdrPane[] => [
+    { pane_id: 'w1:p1', agent: 'pi', ...(value && { agent_session: { value } }) },
+  ]
+  for (const child of [{ pane: 'w1:p1' }, codex])
+    for (const [env, panes] of [
+      [SESSION_ENV, shows(SID)],
+      [pi, shows('/home/a/.pi/two.jsonl')],
+      [pi, shows()],
+    ] as const) {
+      const b = box(at, env)
+      try {
+        linkSpawn(trail, 'Codex job', child, NOW, b.file)
+        b.setPanes(panes)
+        expect((await gateSpawn(opts(), b.deps()))?.trail).toMatchObject({ depth: 1 })
+        expect(b.asks).toEqual([])
+      } finally {
+        b.done()
+      }
+    }
+  // The session itself is, pi too, which says only its pane.
+  const b = box(at, pi)
+  try {
+    linkSpawn(trail, 'pi job', { pane: 'w1:p1', session: '/home/a/.pi/one.jsonl' }, NOW, b.file)
+    b.setPanes(shows('/home/a/.pi/one.jsonl'))
+    await expect(gateSpawn(opts(), b.deps())).rejects.toThrow('4 levels of agent starts deep, the limit is 3')
+  } finally {
+    b.done()
+  }
+})
+
 test('a ledger that cannot be written lets the start through, saying so', async () => {
   const b = box()
   const lines: string[] = []
@@ -241,6 +369,25 @@ test("the board's MCP: a caller named by its pane alone is a session, refused by
     await expect(gateSpawn(opts(), b.deps())).rejects.toThrow('may not start sessions')
     expect(b.asks).toHaveLength(1)
     expect(b.herdrCalls).toEqual([])
+  } finally {
+    b.done()
+  }
+})
+
+test("the board's MCP and the caller's own shell are one caller, by the session herdr shows in the pane (#829)", async () => {
+  const noCard = () => null
+  const board = { PATH: '/bin', HERDR_PANE_ID: 'w0:p0', CLAUDE_CODE_SESSION_ID: 'board-own' }
+  const mcp = callerEnv(board, { pane: 'w1:p7', paneSession: SID })
+  expect(callerParty(mcp, noCard)).toEqual({ session: SID, pane: 'w1:p7' })
+  // Not as the session's own id in its env: the board command there goes by the pane, as before.
+  expect(mcp.CLAUDE_CODE_SESSION_ID).toBeUndefined()
+  const b = box({ spawnLimits: { perHour: 2 } })
+  try {
+    // Once in its shell, once through the MCP after its pane moved: the third is refused either way.
+    await gateSpawn(opts(), b.deps())
+    await gateSpawn(opts(), { ...b.deps(), env: mcp })
+    for (const env of [SESSION_ENV, mcp])
+      await expect(gateSpawn(opts(), { ...b.deps(), env })).rejects.toThrow('started 2 sessions in the last hour')
   } finally {
     b.done()
   }

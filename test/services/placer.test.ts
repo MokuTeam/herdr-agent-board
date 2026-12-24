@@ -196,6 +196,8 @@ async function placing(o: {
   disk?: boolean
   /** More of the master board's environment. */
   masterEnv?: Record<string, string>
+  /** config.json's `launch` on every board. */
+  launch?: Record<string, unknown>
 }): Promise<Pair & { checkout: string; bare: string }> {
   const { checkout, bare, nodeEnv } = repos(o.branch)
   const pair = await nodePair({
@@ -220,7 +222,8 @@ async function placing(o: {
         writeFileSync(file, JSON.stringify({ language: 'en', nodes: { id: 'laptop', devices } }))
       }
     },
-    masterCfg: { categories: LANES },
+    masterCfg: { categories: LANES, ...(o.launch && { launch: o.launch }) },
+    ...(o.launch && { nodeCfg: () => ({ launch: o.launch }) }),
     nodesCfg: { lanes: ['atlas'], ...o.nodes },
     deviceCfg: id => ({ maxSessions: 3, ...ROOM, ...o.device?.(id) }),
   })
@@ -521,7 +524,7 @@ test('a start a node acknowledged is the node’s: a lost answer is sent again w
 }, 60_000)
 
 /** A node session asleep: its pane gone from herdr, wake's file holding it, as herdr-wake leaves it. */
-function sleepOn(node: Pair['nodes'][0], id: string): void {
+function sleepOn(node: Pick<Pair['nodes'][0], 'box' | 'proc'>, id: string): void {
   node.box.state(startable([]))
   const state = join(stateFolder(node.box))
   mkdirSync(state, { recursive: true })
@@ -729,24 +732,34 @@ const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
 
 /**
  * spawn-agent as an agent runs it beside the master: the master's herdr and home, a config.json of
- * its own with the master's port and `nodes` (the master's on-disk one names no port), no caller.
+ * its own with the master's port and `nodes` (the master's on-disk one names no port), no caller
+ * unless `env` names one; `cfg`: more of that config. Beside a node with `node`.
  */
-async function agentSpawn(pair: Pair, args: string[]) {
+async function agentSpawn(
+  pair: Pair,
+  args: string[],
+  o: { env?: Record<string, string>; cfg?: Record<string, unknown>; node?: Pair['nodes'][0] } = {},
+) {
+  const board = o.node ?? pair.master
   const appData = mkdtempSync(join(tmpdir(), 'placer-agent-'))
   scratch.push(appData)
   const dir = join(appData, 'herdr', 'plugins', 'config', 'agent-board')
   mkdirSync(dir, { recursive: true })
-  const port = Number(new URL(pair.master.url).port)
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({ language: 'en', port, nodes: { lanes: 'all' } }))
+  const port = Number(new URL(board.url).port)
+  const side = o.node
+    ? { node: { id: o.node.id, port: o.node.doorPort, workRoot: o.node.box.dir } }
+    : { nodes: { id: 'laptop', lanes: 'all' } }
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ language: 'en', port, ...side, ...o.cfg }))
   const proc = Bun.spawn([process.execPath, SPAWN, ...args], {
     cwd: root,
     env: {
-      ...pair.master.box.env,
+      ...board.box.env,
       APPDATA: appData,
       BOARD_TEST_PACE: '0.02',
       HERDR_WORKSPACE_ID: 'wA',
       CLAUDE_CODE_SESSION_ID: '',
       HERDR_PANE_ID: '',
+      ...o.env,
     },
     stdout: 'pipe',
     stderr: 'pipe',
@@ -781,6 +794,197 @@ test('spawn-agent with nodes and the board up: the start is the board’s, it ru
   // This computer's herdr started nothing.
   assert.deepEqual(started(pair.master.box), [])
   await settled(pair.master.url)
+}, 60_000)
+
+/** Who started whom, as a board's computer has it (spawns.json), without the times. */
+const spawnsOf = (box: Sandbox): Record<string, unknown>[] => {
+  const file = join(stateFolder(box), 'spawns.json')
+  if (!existsSync(file)) return []
+  const { entries } = JSON.parse(readFileSync(file, 'utf8')) as { entries: Record<string, unknown>[] }
+  return entries.map(({ at: _, ...e }) => e)
+}
+/** The board's herdr shows the session it was asked to start. */
+function showStarted(board: { box: Sandbox; proc: Pair['master']['proc'] }, sid: string): void {
+  board.box.state(startable([{ ...awake(sid, board.box.dir), pane_id: 'wA:p9' }]))
+  board.proc.send('refresh')
+}
+const LEAD = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+
+test('agents that start agents across two machines: the depth and the root go along, both ways (#829)', async () => {
+  const pair = await placing({
+    count: 1,
+    nodes: { order: ['server-1', 'local'], lanes: 'all', devices: { local: { maxSessions: 3, ...ROOM } } },
+  })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  // The owner's session on the master starts one on the node.
+  const out = agentSpawn(pair, ['--name', 'atlas 1', '--cwd', pair.checkout, '--device', 'server-1'], {
+    env: { CLAUDE_CODE_SESSION_ID: LEAD },
+  })
+  await until(() => started(node.box).length === 1, 20_000)
+  const there = started(node.box)[0] ?? ''
+  showStarted(node, there)
+  const first = await out
+  assert.equal(first.code, 0, first.stderr)
+  const [mine] = spawnsOf(pair.master.box)
+  assert.deepEqual(mine, {
+    id: mine?.id,
+    by: { session: LEAD },
+    name: 'atlas 1',
+    child: { pane: `@server-1:${there}`, session: there },
+  })
+  const root = `@laptop:${LEAD}`
+  const cameThere = {
+    id: mine?.id,
+    by: { pane: root },
+    name: 'atlas 1',
+    child: { pane: 'wA:p9', session: there },
+    depth: 1,
+  }
+  assert.deepEqual(spawnsOf(node.box), [cameThere])
+
+  // With one level allowed that session starts none; with more its own goes back to the master.
+  const asThere = { node, env: { CLAUDE_CODE_SESSION_ID: there, HERDR_PANE_ID: 'wA:p9', PATH } }
+  const clone = join(node.box.dir, 'example.test', 'acme', 'atlas')
+  const back = ['--name', 'atlas 2', '--cwd', clone, '--device', 'laptop']
+  const refused = await agentSpawn(pair, back, { ...asThere, cfg: { spawnLimits: { depth: 1 } } })
+  assert.equal(refused.code, 1, refused.stdout)
+  assert.match(refused.stderr, /2 levels of agent starts deep, the limit is 1/)
+  assert.deepEqual(started(pair.master.box), [])
+  // The master runs it in a checkout of its own: its git finds the repository from here on.
+  const home = pair.master.box.env.HOME ?? ''
+  writeFileSync(join(home, '.gitconfig'), `[url "${pair.bare.replace(/\\/g, '/')}"]\n\tinsteadOf = ${ADDRESS}\n`)
+  const again = agentSpawn(pair, back, asThere)
+  await until(() => started(pair.master.box).length === 1, 20_000)
+  const here = started(pair.master.box)[0] ?? ''
+  showStarted(pair.master, here)
+  const second = await again
+  assert.equal(second.code, 0, second.stderr)
+  const cameHere = spawnsOf(pair.master.box)[1]
+  assert.deepEqual(cameHere, {
+    id: spawnsOf(node.box)[1]?.id,
+    by: { pane: root },
+    name: 'atlas 2',
+    child: { pane: 'wA:p9', session: here },
+    depth: 2,
+  })
+  // One more would be the third level, whichever computers the first two are on.
+  const third = await agentSpawn(pair, ['--name', 'atlas 3', '--cwd', pair.checkout], {
+    env: { CLAUDE_CODE_SESSION_ID: here, HERDR_PANE_ID: 'wA:p9' },
+    cfg: { spawnLimits: { depth: 2 } },
+  })
+  assert.equal(third.code, 1, third.stdout)
+  assert.match(third.stderr, /3 levels of agent starts deep, the limit is 2/)
+
+  // A person's start from the page is nobody's, whatever its request says.
+  const spawned = { id: 'x1', depth: 9, root }
+  const person = await startAt(pair.master.url, pair.checkout, 'atlas 4', { category: 'other', spawned })
+  await launchWhere(pair.master.url, person, l => l?.state === 'done' || l === undefined, 20_000)
+  assert.equal(spawnsOf(pair.master.box).length, 2)
+  await settled(pair.master.url)
+}, 90_000)
+
+test('an agent’s start that waited, over a restart of the board too, is linked to its caller once it runs (#829)', async () => {
+  const pair = await placing({
+    count: 1,
+    nodes: { order: ['server-1', 'local'], lanes: 'all', devices: { local: { maxSessions: 1, ...ROOM } } },
+    device: () => ({ maxSessions: 1 }),
+    nodePanes: (_id, box) => [awake('s-node', box.dir)],
+    masterPanes: box => [awake('s-here', box.dir)],
+  })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  const agent = await agentSpawn(pair, ['--name', 'atlas 1', '--cwd', pair.checkout, '--timeout-sec', '20'], {
+    env: { CLAUDE_CODE_SESSION_ID: LEAD },
+  })
+  assert.match(agent.stdout, /^queued=/, agent.stderr)
+  const [waits] = spawnsOf(pair.master.box)
+  assert.deepEqual(waits, { id: waits?.id, by: { session: LEAD }, name: 'atlas 1', child: {} })
+  pair.master.proc.kill()
+  await pair.master.proc.exited
+  const again = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+  again.proc.send('refresh')
+  await fresh(again.url)
+  sleepOn(node, 's-node')
+  await until(() => started(node.box).length === 1, 20_000)
+  const there = started(node.box)[0] ?? ''
+  await settled(again.url)
+  assert.deepEqual(spawnsOf(pair.master.box), [{ ...waits, child: { pane: `@server-1:${there}`, session: there } }])
+  const [came] = spawnsOf(node.box)
+  assert.deepEqual([came?.id, came?.depth, came?.by], [waits?.id, 1, { pane: `@laptop:${LEAD}` }])
+  again.proc.kill()
+  await again.proc.exited
+}, 90_000)
+
+test('two agents’ starts that wait in the queue at once are each linked to their own caller (#829)', async () => {
+  const pair = await placing({
+    count: 1,
+    nodes: { order: ['server-1', 'local'], lanes: 'all', devices: { local: { maxSessions: 1, ...ROOM } } },
+    device: () => ({ maxSessions: 1 }),
+    nodePanes: (_id, box) => [awake('s-node', box.dir)],
+    masterPanes: box => [awake('s-here', box.dir)],
+  })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  const callers = [LEAD, '7c9e6679-7425-40de-944b-e07fc1f90ae8']
+  for (const [i, sid] of callers.entries()) {
+    const args = ['--name', `atlas ${i + 1}`, '--cwd', pair.checkout, '--timeout-sec', '20']
+    const r = await agentSpawn(pair, args, { env: { CLAUDE_CODE_SESSION_ID: sid } })
+    assert.match(r.stdout, /^queued=/, r.stderr)
+  }
+  const waits = spawnsOf(pair.master.box)
+  const asked = callers.map((session, i) => ({ by: { session }, name: `atlas ${i + 1}`, child: {} }))
+  assert.deepEqual(
+    waits.map(({ id: _, ...e }) => e),
+    asked,
+  )
+  // One of them goes to the node, the other comes here.
+  sleepOn(node, 's-node')
+  sleepOn(pair.master, 's-here')
+  const all = () => [...started(node.box), ...started(pair.master.box)]
+  await until(() => all().length === 2, 20_000)
+  await settled(pair.master.url)
+  const [there = '', here = ''] = [started(node.box)[0], started(pair.master.box)[0]]
+  const linked = spawnsOf(pair.master.box)
+  assert.deepEqual(
+    linked.map(({ child: _, ...e }) => e),
+    waits.map(({ child: _, ...e }) => e),
+  )
+  const [came] = spawnsOf(node.box)
+  for (const e of linked)
+    assert.deepEqual(
+      e.child,
+      e.id === came?.id ? { pane: `@server-1:${there}`, session: there } : { pane: 'wA:p9', session: here },
+    )
+  assert.deepEqual([came?.child, came?.depth], [{ pane: 'wA:p9', session: there }, 1])
+}, 90_000)
+
+test('Antigravity on a node goes by the id it gives itself, never by the one the start had (#829)', async () => {
+  const AGY = '01a1e9a1-0037-4510-b480-5ee1c3f01e5a'
+  const pair = await placing({
+    count: 1,
+    nodes: { order: ['server-1', 'local'], lanes: 'all', devices: { local: { maxSessions: 1, ...ROOM } } },
+    device: () => ({ maxSessions: 1 }),
+    nodePanes: (_id, box) => [awake('s-node', box.dir)],
+    masterPanes: box => [awake('s-here', box.dir)],
+    launch: { agy: ['agy'] },
+  })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  const args = ['--name', 'atlas 1', '--cwd', pair.checkout, '--agent', 'agy', '--timeout-sec', '20']
+  const r = await agentSpawn(pair, args, { env: { CLAUDE_CODE_SESSION_ID: LEAD } })
+  assert.match(r.stdout, /^queued=/, r.stderr)
+  const pane = { pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', agent: 'agy', agent_status: 'idle' }
+  const its = { ...pane, cwd: node.box.dir, agent_session: { value: AGY } }
+  sleepOn(node, 's-node')
+  node.box.state({ ...startable(), 'pane get': { result: { pane } } })
+  await until(() => spawnsOf(node.box).length === 1, 20_000)
+  await settled(pair.master.url)
+  // The node's own ledger has it once herdr there shows it; here nobody can say which session it is.
+  node.box.state(startable([its]))
+  node.proc.send('refresh')
+  await until(() => JSON.stringify(spawnsOf(node.box)).includes(AGY), 20_000)
+  assert.deepEqual(spawnsOf(node.box)[0]?.child, { pane: 'wA:p9', session: AGY })
+  assert.deepEqual(
+    spawnsOf(pair.master.box).map(e => e.child),
+    [{}],
+  )
 }, 60_000)
 
 test('an agent’s start waits when every device is full, where a person’s comes here (whenFull local)', async () => {

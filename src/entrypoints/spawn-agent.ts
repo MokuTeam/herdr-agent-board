@@ -77,7 +77,7 @@ import {
   withConvertedPaths,
 } from '../core/launch/spawn-args.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
-import type { SpawnParty } from '../core/spawn-limits.ts'
+import type { SpawnParty, SpawnTrail } from '../core/spawn-limits.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import type { Config } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
@@ -224,14 +224,18 @@ async function gateOf(o: SpawnOptions, cfg: Config): Promise<SpawnGate | null> {
   return gateSpawn(o, { env, cfg, log: line => console.error(`spawn-agent: ${line}`) })
 }
 
-/** Start it: here, placed by the board, or up to a node's master; the line to print. */
-async function start(o: SpawnOptions, cfg: Config): Promise<{ line: string; child?: SpawnParty }> {
+/** Start it: here, placed by the board, or up to a node's master, with its `trail` (#829); the line to print. */
+async function start(
+  o: SpawnOptions,
+  cfg: Config,
+  trail: SpawnTrail | undefined,
+): Promise<{ line: string; child?: SpawnParty }> {
   // Case files (#488): --thread starts here, never placed, from the case's brief.
   if (o.thread) return startCase(o, cfg)
   const hasNodes = cfg.nodes !== undefined && cfg.nodes !== null && cfg.nodes !== false
   const hasNode = cfg.node !== undefined && cfg.node !== null && cfg.node !== false
   // On a node (#760) the master places a new session; nothing of that is loaded elsewhere.
-  const node = hasNode && !hasNodes && !launcherChild ? await nodeStart(o, cfg) : undefined
+  const node = hasNode && !hasNodes && !launcherChild ? await nodeStart(o, cfg, trail) : undefined
   if (node !== undefined) return node !== null ? { line: node } : startHere(o, cfg)
   // With `nodes` the board places a new session (#505); without it, nothing of that is loaded.
   const placed =
@@ -240,6 +244,7 @@ async function start(o: SpawnOptions, cfg: Config): Promise<{ line: string; chil
           profiles: loadProfiles({ home: homedir() }),
           env: process.env,
           home: homedir(),
+          ...(trail && { trail }),
         })
       : null
   if (placed !== null) return { line: placed }
@@ -262,7 +267,7 @@ try {
     const gate = await gateOf(o, cfg)
     let started: { line: string; child?: SpawnParty }
     try {
-      started = await start(o, cfg)
+      started = await start(o, cfg, gate?.trail)
     } catch (err) {
       // Failed after herdr reported the agent (a dialog, a brief that did not reach): it runs, so it counts.
       gate?.settle(opened === null ? null : '', opened === null ? undefined : { pane: opened })
@@ -280,7 +285,11 @@ try {
  * On a node (#760): the start the master made (its line), null to start it here, or undefined when
  * the master is not asked at all: not a node board after all, or a start the placer does not take.
  */
-async function nodeStart(o: SpawnOptions, cfg: Config): Promise<string | null | undefined> {
+async function nodeStart(
+  o: SpawnOptions,
+  cfg: Config,
+  trail: SpawnTrail | undefined,
+): Promise<string | null | undefined> {
   const [{ askMaster, boardHere, pureNode }, { placeable }] = await Promise.all([
     import('../services/launch/spawn-node.ts'),
     import('../core/launch/spawn-board.ts'),
@@ -300,6 +309,7 @@ async function nodeStart(o: SpawnOptions, cfg: Config): Promise<string | null | 
     herdrName,
     log: line => console.error(`spawn-agent: ${line}`),
     ownLauncher: !!(cfg.launch?.command || cfg.launch?.agent),
+    ...(trail && { trail }),
   })
 }
 

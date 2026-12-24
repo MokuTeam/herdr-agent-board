@@ -271,6 +271,8 @@ test('on a node the start goes up to the master as the call spawn, and the maste
       profile: 'default',
       device: 'server-2',
       facts: { checkout: null, identity: null, localPath: null },
+      // How deep the start is and whose, for the limits of the board that runs it (#829).
+      spawned: { id: sent.spawned?.id, depth: 1, root: `@laptop:${CALLER}` },
     },
   )
 }, 30_000)

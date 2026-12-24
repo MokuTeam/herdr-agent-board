@@ -181,6 +181,7 @@ export async function spawnFrom(
       ...(req.newFolder && pin && pin !== LOCAL && { remote: pin }),
       ...(req.facts !== null && { origin: { device, facts: req.facts, ...(nodeProfile && { nodeProfile: true }) } }),
       ...(req.trust && { trust: true }),
+      ...(req.spawned && { spawned: req.spawned }),
     })
   } catch (err) {
     return failed(

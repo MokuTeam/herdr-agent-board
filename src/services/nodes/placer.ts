@@ -45,9 +45,11 @@ import {
 import { createNodeQueue, type NodeQueue, type NodeSource, type QueueEntry } from '../../adapters/node-queue.ts'
 import { knobMs, pace } from '../../adapters/pacing.ts'
 import { ROOT } from '../../adapters/paths.ts'
+import { settleSpawn } from '../../adapters/spawn-ledger.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { checkBranch } from '../../core/launch/names.ts'
 import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { NODE_API } from '../../core/node-door.ts'
@@ -70,6 +72,7 @@ import {
   type Verdict,
 } from '../../core/placement.ts'
 import { everyMachineHas, laneLeaves, type Portable, portable, subdirTravels } from '../../core/portable.ts'
+import { spawnTrailOf } from '../../core/spawn-limits.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { Launches, LaunchPlacer } from '../launch/launches.ts'
 import type { LaunchRequest } from '../launch/request.ts'
@@ -413,6 +416,7 @@ export function createPlacer(o: PlacerOptions): Placer {
       ...(l.exactSession && { exactSession: true as const }),
       ...(l.by && { by: l.by }),
       ...(l.trust && { trust: true as const }),
+      ...(l.spawned && { spawned: l.spawned }),
     }
   }
 
@@ -438,7 +442,23 @@ export function createPlacer(o: PlacerOptions): Placer {
     } catch (err) {
       o.log(`placer: the queue: ${messageOf(err)}`)
     }
+    linkCaller(h.l)
     timerFollows()
+  }
+
+  /**
+   * A session's start that is a node's now: its caller's entry here says which session it is there
+   * (#829), also after a wait in the queue. One a node's session asked for has no entry here.
+   */
+  function linkCaller(l: Launch): void {
+    const device = l.place?.device
+    // Another agent than Claude does not go by the id given: spawn-agent's line says its own.
+    if (!l.spawned || l.state !== 'done' || !device || !l.sessionGiven || l.agent !== CLAUDE_AGENT) return
+    try {
+      settleSpawn(l.spawned.id, { pane: nodeKey(device, l.sessionGiven), session: l.sessionGiven })
+    } catch (err) {
+      o.log(`placer: the limits' ledger: ${messageOf(err)}`)
+    }
   }
 
   async function runHere(h: Held, v: Extract<Verdict, { on: string }>): Promise<'ran' | 'turned'> {
@@ -560,6 +580,8 @@ export function createPlacer(o: PlacerOptions): Placer {
       ...(l.by && { by: l.by }),
       // spawn-agent --trust (#798): the node answers the folder-trust dialog for its folder.
       ...(l.trust && { trust: true }),
+      // The node's limits count on from here (#829); an older node does not read it.
+      ...(l.spawned && { spawned: l.spawned }),
     }
   }
 
@@ -1022,6 +1044,8 @@ export function createPlacer(o: PlacerOptions): Placer {
     if (e.exactSession) l.exactSession = true
     if (e.by) l.by = e.by
     if (e.trust) l.trust = true
+    const spawned = spawnTrailOf(e.spawned)
+    if (spawned) l.spawned = spawned
     l.startedAt = e.at
     l.state = 'queued'
     l.step = 'placing'

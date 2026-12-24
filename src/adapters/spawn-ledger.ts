@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { kept, type SpawnEntry, type SpawnParty } from '../core/spawn-limits.ts'
+import { kept, type SpawnEntry, type SpawnParty, type SpawnTrail } from '../core/spawn-limits.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 
@@ -24,7 +24,9 @@ const isEntry = (v: unknown): v is SpawnEntry =>
   Number.isFinite(v.at) &&
   isParty(v.by) &&
   typeof v.name === 'string' &&
-  (v.child === undefined || isParty(v.child))
+  (v.child === undefined || isParty(v.child)) &&
+  (v.failed === undefined || v.failed === true) &&
+  (v.depth === undefined || (typeof v.depth === 'number' && Number.isInteger(v.depth) && v.depth > 0))
 
 /** The ledger as it is on disk; an entry that is not one is left out. */
 const isLedger = (v: unknown): v is SpawnLedger => isRecord(v) && Array.isArray(v.entries)
@@ -82,18 +84,57 @@ export function changeSpawns(fn: (entries: SpawnEntry[]) => SpawnEntry[] | undef
 }
 
 /**
- * What became of a start written by reserveSpawn: the session it is (`{}` when the start did not
- * say), or null when it did not start, which takes the entry out.
+ * The session a start became on this computer, told by the board that ran it (#829): its caller's
+ * entry says it, however long the start waited in the queue. A start from another machine has no entry
+ * here: it gets one, which counts on from the depth it came with.
  */
-export function settleSpawn(id: string, child: SpawnParty | null, file = spawnLedgerFile()): void {
+export function linkSpawn(
+  trail: SpawnTrail,
+  name: string,
+  child: SpawnParty,
+  now = Date.now(),
+  file = spawnLedgerFile(),
+): void {
+  mkdirSync(join(file, '..'), { recursive: true })
+  updateJson(
+    file,
+    (cur: SpawnLedger | null): SpawnLedger => {
+      const entries = kept(entriesOf(cur), now)
+      if (entries.some(e => e.id === trail.id))
+        return {
+          entries: entries.map(e => {
+            if (e.id !== trail.id) return e
+            const { failed: _, ...start } = e
+            return { ...start, child: { ...e.child, ...child } }
+          }),
+        }
+      const { id, depth, root } = trail
+      // `by` has no session of its own: here it is nobody's caller, not even back on the root's machine.
+      return { entries: [...entries, { id, at: now, by: { pane: root }, name: name.slice(0, 200), child, depth }] }
+    },
+    isLedger,
+  )
+}
+
+/**
+ * What became of a start written by reserveSpawn: the session it is (`{}` when the start did not
+ * say), or null when it did not start, which takes the entry out; 'failed' when a board has it and may
+ * still finish it (SpawnEntry.failed). What the board that ran it said already (linkSpawn) stays: its
+ * pane is the one here.
+ */
+export function settleSpawn(id: string, child: SpawnParty | null | 'failed', file = spawnLedgerFile()): void {
   updateJson(
     file,
     (cur: SpawnLedger | null): SpawnLedger | undefined => {
       const entries = entriesOf(cur)
       if (!entries.some(e => e.id === id)) return undefined
       return {
-        entries:
-          child === null ? entries.filter(e => e.id !== id) : entries.map(e => (e.id === id ? { ...e, child } : e)),
+        entries: entries.flatMap((e): SpawnEntry[] => {
+          if (e.id !== id) return [e]
+          if (child === null) return []
+          const { failed: _, child: had, ...start } = e
+          return [child === 'failed' ? { ...start, failed: true } : { ...start, child: { ...child, ...had } }]
+        }),
       }
     },
     isLedger,

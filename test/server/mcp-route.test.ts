@@ -105,11 +105,11 @@ describe('/mcp', () => {
 describe('the caller of a start, on a board that has not read herdr yet (#1552)', () => {
   const anna = { pane: 'p1', cwd: '/work/anna', configDir: '/home/anna/.claude-work' }
   /** A board that knows its sessions once `read`; `answers`: herdr answers it. */
-  function board(o: { read: boolean; answers?: boolean; stale?: boolean }) {
+  function board(o: { read: boolean; answers?: boolean; stale?: boolean; card?: { configDir: string } }) {
     let { read, stale = !read } = o
     let refreshes = 0
     const find: FindCaller = ref => {
-      if (!read) return null
+      if (!read) return (ref.session && o.card) || null
       if (ref.pane === 'p1' || ref.session === 'anna-1') return anna
       return ref.workspace === 'w12' ? { session: 'day-1', configDir: '/home/day/.claude' } : null
     }
@@ -153,6 +153,15 @@ describe('the caller of a start, on a board that has not read herdr yet (#1552)'
     const fresh = board({ read: true })
     expect(await fresh.of({ pane: 'p9' })).toEqual({ pane: 'p9' })
     expect([old.asked(), fresh.asked()]).toEqual([0, 0])
+  })
+
+  test('a key whose card says the profile alone: herdr is read for its pane and folder, and goes on without them when it fails', async () => {
+    const card = { configDir: anna.configDir }
+    const read = board({ read: false, answers: true, card })
+    expect(await read.of({ session: 'anna-1', ...card })).toEqual({ ...anna, session: 'anna-1' })
+    const failed = board({ read: false, answers: false, card })
+    expect(await failed.of({ session: 'anna-1', ...card })).toEqual({ session: 'anna-1', ...card })
+    expect([read.asked(), failed.asked()]).toEqual([1, 1])
   })
 
   test('herdr that fails, or is not done in time: null', async () => {
