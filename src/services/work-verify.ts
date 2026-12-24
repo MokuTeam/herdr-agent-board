@@ -7,7 +7,9 @@
 // hands to due(): past the limit with no verdict, the thread goes to the owner; after the verdict (board thread verdict moves the entry to now) the verifier
 // is archived once it is free. Everything the thread says is an entry, so a board that restarts in
 // the middle finds it all again: a running verifier keeps its entry (the sweep puts back one that
-// went), a held done with none is started on the next tick.
+// went), a held done with none is started on the next tick. In the quiet window (#1102) none is
+// started: held dones keep their place until it ends, and a time limit starts with its verifier. One whose
+// worker is on a node that is away when the window ends waits for the node, twelve hours at most.
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
@@ -29,6 +31,7 @@ import { categoryInfo } from '../core/categories.ts'
 import { sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
 import { type NodeStatus, nodeKey, parseNodeKey } from '../core/nodes.ts'
 import { DEFAULT_PROFILE } from '../core/profiles.ts'
+import { inQuietWindow, type QuietWindow, quietWindowEndAfter, quietWindowOf } from '../core/quiet-window.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Config, Item } from '../core/types.ts'
 import {
@@ -78,6 +81,8 @@ const ARCHIVE_TRIES = 30
  * just started gives a node it has not heard from the same time (#1479).
  */
 const LOST_GRACE_MS = 3 * 60_000
+/** A held done that waited through the quiet window waits this long after it for its worker's node (#1102). */
+const NODE_AFTER_QUIET_MS = 12 * 60 * 60_000
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -226,14 +231,34 @@ export function createVerifier(host: VerifyHost): Verifier {
     return record ? { item: null, cwd: record.cwd, record } : null
   }
 
+  /** The node the worker of a held done runs on; null for this computer. */
+  function workerNode(head: ThreadHead): string | null {
+    const by = head.proposed?.by
+    return by?.kind === 'session' ? (parseNodeKey(by.key)?.device ?? null) : null
+  }
+
   /**
    * Whether the worker is on a node that this board, just started, has not heard from yet (#1479). Looked at
    * again at the next tick; past the grace startOne says what is wrong with the node.
    */
   function unheard(head: ThreadHead): boolean {
-    const by = head.proposed?.by
-    const device = by?.kind === 'session' && parseNodeKey(by.key)?.device
+    const device = workerNode(head)
     return !!device && now() - since < LOST_GRACE_MS && host.node?.(device)?.connecting === true
+  }
+
+  /**
+   * Whether a done held through the quiet window (#1102) still waits for its worker's node, one that is not
+   * reachable or has not reported yet: a laptop closed for the night would have run the verifier the evening
+   * before. Counted from the first end of the window after the done was held, so a board that restarts goes on
+   * waiting, and past it startOne says what is wrong. Any other trouble of the node it says at once.
+   */
+  function awaitsNode(head: ThreadHead, window: QuietWindow): boolean {
+    const device = workerNode(head)
+    const info = device ? host.node?.(device) : null
+    if (!head.proposed || !info?.configured || info.revoked || info.paused || info.drain) return false
+    if (info.online && info.status) return false
+    const end = quietWindowEndAfter(window, head.proposed.at)
+    return end !== null && now() >= end && now() < end + NODE_AFTER_QUIET_MS
   }
 
   async function startOne(db: BoardDb, cfg: ThreadsConfig, held: ThreadHead, items: Item[]): Promise<void> {
@@ -241,7 +266,7 @@ export function createVerifier(host: VerifyHost): Verifier {
     const v = cfg.verify as VerifyConfig
     const rawId = randomUUID()
     const by = head.proposed?.by
-    const byDevice = by?.kind === 'session' ? (parseNodeKey(by.key)?.device ?? null) : null
+    const byDevice = workerNode(head)
     const worker = by ? workerOf(by, items) : null
     const device = worker?.item?.device ?? byDevice
     const key = device ? nodeKey(device, rawId) : rawId
@@ -559,8 +584,17 @@ export function createVerifier(host: VerifyHost): Verifier {
       }
       // Held dones with no verifier, the oldest first, while fewer than verify.max run.
       let count = running.length
-      const waiting = heldThreads(db).filter(h => !h.verify?.run)
+      let waiting = heldThreads(db).filter(h => !h.verify?.run)
       if (!waiting.length || count >= v.max) return
+      // None in the quiet window (#1102): each is a new session. A window that cannot be read is none,
+      // as for the scheduler, which logs it. After it, one whose node is away takes no place.
+      const quiet = quietWindowOf(host.cfg.quietWindow)
+      if (quiet && 'window' in quiet) {
+        const { window } = quiet
+        if (inQuietWindow(window, now())) return
+        waiting = waiting.filter(h => !awaitsNode(h, window))
+        if (!waiting.length) return
+      }
       const board = await items()
       for (const h of waiting) {
         if (count >= v.max) break
