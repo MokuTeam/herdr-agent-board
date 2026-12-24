@@ -9,6 +9,7 @@ import {
   agentGet,
   asAgent,
   type HerdrAgent,
+  type HerdrSnapshot,
   herdr,
   herdrText,
   nativeBoardSid,
@@ -146,6 +147,16 @@ function canWakeAgy(deps: Deps, item: Pick<Item, 'name'> & Partial<Pick<Item, 's
 }
 
 /**
+ * The pane the session runs in already, as `snap` shows it: woken while this wake waited for its turn (by
+ * the other board, by wake, by hand). It is not started a second time on its file then.
+ */
+const upIn = (snap: HerdrSnapshot, agent: string, session: Item['session']): string | undefined =>
+  session
+    ? snap.panes.find(p => p.agent === agent && p.agent_session?.value?.toLowerCase() === session.toLowerCase())
+        ?.pane_id
+    : undefined
+
+/**
  * The board wakes a sleeping `agy` session itself, as wake does (`services/wake/agy.ts`), while
  * wake does not answer: from `wake-agy.json` (read only), in its own pane or a new tab.
  */
@@ -159,10 +170,14 @@ async function wakeAgyHereNow(deps: Deps, item: Item): Promise<ActionResult> {
   if (!sleeper) return { ok: false, error: t('err.wake', { name: item.name, why: t('err.sleep.unknownToWake') }) }
   const timeoutMs = wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000
   try {
+    const snap = await snapshot()
+    // A Codex that is up already is found by wakeAgy itself, by its session too.
+    const up = codex ? undefined : upIn(snap, AGY_AGENT, item.session)
+    if (up) return { ok: true, pane: up }
     const outcome = await wakeAgy(
       codex ? defaultCodexOps(cliWakeHerdr, deps.codex) : defaultAgyOps(cliWakeHerdr, deps.agy),
       sleeper,
-      await snapshot(),
+      snap,
       {
         timeoutMs,
         log: text => deps.log(`wake: ${text}`),
@@ -206,7 +221,10 @@ async function wakePiHereNow(deps: Deps, item: Item): Promise<ActionResult> {
   if (!sleeper) return { ok: false, error: t('err.wake', { name: item.name, why: t('err.sleep.unknownToWake') }) }
   const timeoutMs = wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000
   try {
-    const outcome = await wakePi(defaultPiOps(cliWakeHerdr), sleeper, await snapshot(), {
+    const snap = await snapshot()
+    const up = upIn(snap, PI_AGENT, item.session)
+    if (up) return { ok: true, pane: up }
+    const outcome = await wakePi(defaultPiOps(cliWakeHerdr), sleeper, snap, {
       timeoutMs,
       log: text => deps.log(`wake: ${text}`),
     })
@@ -343,8 +361,8 @@ async function wakeHereNow(
     if (freed) {
       const snap = await snapshot()
       // Up already (woken by hand, or by wake meanwhile): there.
-      const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === item.session)
-      if (up) return { ok: true, pane: up.pane_id }
+      const up = upIn(snap, 'claude', item.session)
+      if (up) return { ok: true, pane: up }
       if (moved()) return { ok: false, error: t('err.noPane') }
       pane = await openTab(
         defaultTabOps(path => existsSync(path)),

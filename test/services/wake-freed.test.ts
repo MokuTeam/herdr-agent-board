@@ -460,6 +460,39 @@ test('two wakes at once (the board and a SendMessage): one new tab, both told wh
   expect(typed(w.io).filter(c => c[1] === 'run')).toHaveLength(1)
 })
 
+test('Telegram: the board woke the freed sleeper while the message waited for its turn: there, no second tab', async () => {
+  const at = Date.now() - HOUR
+  const w = world({
+    sessions: work => ({
+      [SID]: {
+        session: SID,
+        name: 'Billing',
+        cwd: PROJECT,
+        seen_at: at,
+        slept_at: at,
+        profileDir: work,
+        profile: 'work',
+        freed: { pane: 'w1:p2', workspace: 'w1', tabLabel: 'Billing', topic: 'topic:Main / Billing', at },
+      },
+    }),
+  })
+  const engine = createWakeEngine(w.deps)
+  expect((await engine.seen()).sessions[SID]?.freed?.pane).toBe('w1:p2')
+  w.io.panes.push({
+    pane_id: 'w1:p7',
+    tab_id: 't7',
+    workspace_id: 'w1',
+    cwd: PROJECT,
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: SID },
+  })
+
+  expect(await engine.wakePane(SID)).toEqual({ ok: true, pane: 'w1:p7', already: true })
+  expect(w.opened).toEqual([])
+  expect(typed(w.io)).toEqual([])
+})
+
 /** A sleep of `pane`'s session, Claude leaving on /exit, its registry entry in Work. */
 async function sleepIn(w: ReturnType<typeof world>, pane: FakePane, session: string, name: string, n: number) {
   runningSession(w.work, { id: session, name, cwd: PROJECT, n })

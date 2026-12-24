@@ -95,6 +95,9 @@ if (mode === 'open') {
   const probeMs = Number(process.env.TEST_PROBE_MS) || undefined
   const { gatherFacts } = await import('../../src/adapters/setup-facts.ts')
   const deps = defaultDeps(cfg, text => send({ log: text }))
+  // TEST_START_GATE: starts and wakes take their turn, as entrypoints/server.ts has it.
+  if (process.env.TEST_START_GATE)
+    deps.startGate = (await import('../../src/services/start-gate.ts')).startGateFor(() => deps.cfg)
   const server = await startServer({
     deps,
     ...(live && { port: Number(given.port) }),
