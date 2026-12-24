@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { useLanguage } from '../../src/core/lang.ts'
 import { sameDir } from '../../src/core/launch/names.ts'
@@ -2651,6 +2651,86 @@ test('Codex from the window with codexHome in config.json: the tab gets CODEX_HO
       .at(-1) ?? []
   assert.equal(claudeTab.join(' ').includes('CODEX_HOME'), false)
 }, 60_000)
+
+test('#1571: a new Codex in a worktree or a linked workspace herdr has just opened gets codexHome in a tab of its own; without it, and for Claude, the first pane is taken as before', async () => {
+  const S = '01a1e9a1-0037-7510-b480-5ee1c3f01e5d'
+  for (const [what, place, agent, dedicated] of [
+    ['worktree', 'worktree', 'codex', true],
+    ['linked workspace', 'open', 'codex', true],
+    ['no codexHome', 'worktree', 'codex', false],
+    ['no codexHome, linked workspace', 'open', 'codex', false],
+    ['Claude', 'worktree', 'claude', true],
+  ] as const) {
+    const homeIn = (box: Sandbox) => join(box.dir, 'herdr codex 100%')
+    // With launch.agent the board offers no Codex.
+    const launch = agent === 'claude' ? LINKED.launch : { linkedWorkspaces: true }
+    const cfg = (box: Sandbox) => ({ launch, ...(dedicated && { codexHome: homeIn(box) }) })
+    let usual = ''
+    const { box, started, launched } = await boardServer(cfg, b => {
+      const env = codexOnPath(b)
+      usual = codexHome(env.CODEX_HOME)
+      return { ...env, PATH: `${env.PATH}${delimiter}${process.env.PATH ?? ''}` }
+    })
+    writeConfig(box, cfg(box))
+    codexHome(homeIn(box))
+    const repo = join(box.dir, 'Repo проект')
+    mkdirSync(repo)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: repo,
+        stdio: 'pipe',
+      })
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    const opened = {
+      result: {
+        already_open: false,
+        workspace: { workspace_id: 'wN', label: 'EA-1' },
+        tab: { tab_id: 'wN:t1' },
+        root_pane: { pane_id: 'wN:p1', terminal_id: 'term-1' },
+      },
+    }
+    box.state({
+      ...HERDR,
+      'worktree create': opened,
+      'worktree open': opened,
+      'pane list': { result: { panes: [{ pane_id: 'wN:p1', agent: null, tab_id: 'wN:t1', terminal_id: 'term-1' }] } },
+      ...(agent === 'codex' && {
+        'agent get': { result: { agent: { agent, agent_session: { value: S }, agent_status: 'idle' } } },
+        'agent read': { text: '› ' },
+      }),
+    })
+    const l = await launched(
+      await started({
+        name: 'EA-1',
+        cwd: repo,
+        category: 'acme',
+        ...(agent === 'codex' && { agent }),
+        ...(place === 'worktree'
+          ? { workspace: { id: 'wA' }, worktree: { branch: 'EA-1' } }
+          : { workspace: { create: 'EA-1' } }),
+      }),
+    )
+    assert.equal(l.state, 'done', `${what}: ${l.error}`)
+    assert.equal(l.workspaceId, 'wN', what)
+    const start = callOf(box, 'agent', 'start')
+    const pane = start[start.indexOf('--pane') + 1]
+    const tabs = box.calls().filter(a => a[0] === 'tab' && a[1] === 'create')
+    const closed = box.calls().some(a => a.join(' ') === 'tab close wN:t1')
+    const trusted = (dir: string) => existsSync(join(dir, 'config.toml')) && Object.keys(trustIn(dir)).length === 3
+    const own = agent === 'codex' && dedicated
+    if (own) {
+      assert.equal(pane, 'wA:p9', what)
+      assert.equal(tabs.length, 1, what)
+      assert.equal(tabs[0]?.[tabs[0].indexOf('--workspace') + 1], 'wN', what)
+      assert.deepEqual(tabs[0]?.slice(-3), ['--env', `CODEX_HOME=${homeIn(box)}`, '--no-focus'], what)
+      // The tab it came with goes as after a profile's start: a linked workspace's only on Windows (#888).
+      assert.equal(closed, place === 'worktree' || process.platform === 'win32', what)
+    } else assert.deepEqual([pane, tabs, closed], ['wN:p1', [], false], what)
+    // Our hooks are trusted in the home the session runs in, and in no other.
+    assert.deepEqual([trusted(homeIn(box)), trusted(usual)], [own, agent === 'codex' && !dedicated], what)
+  }
+}, 120_000)
 
 test('the new-session window is told the board’s default: launch.default when the board offers that agent, else Claude Code', async () => {
   const claude = { id: 'claude', title: 'Claude Code' }

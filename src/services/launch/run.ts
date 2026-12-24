@@ -69,7 +69,7 @@ import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
 import { largeResume } from '../wake/resume-large.ts'
-import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
+import { codexEnv, LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
 import type { LaunchRequest } from './request.ts'
@@ -122,8 +122,6 @@ export interface Launch extends LaunchRequest {
   /** The terminal of `rootPane` when herdr said, else null. */
   rootTerminal: string | null
   rootTab: string | null
-  /** `rootPane` came with its workspace, in the env herdr gives it. */
-  bareTab?: boolean
   /** A tab the worktree came with, left over once the profile's own tab was opened. */
   spareTab: string | null
   /** The pane `spareTab` came with and its terminal, as herdr said when it opened the tab. */
@@ -432,17 +430,16 @@ export function launchRunner({
   /**
    * The launch's own tab in a workspace herdr opened: the first one when it leaves the env alone,
    * else a tab of its own with the profile's env (worktree open/create take no --env), a node's env
-   * file's variables too (#507). A workspace that was already open keeps its first tab: its pane may
-   * hold a session already.
+   * file's variables too (#507), or a Codex home of its own (#1571). A workspace that was already open
+   * keeps its first tab: its pane may hold a session already.
    */
   async function openLaunchTab(l: Launch, ws: HerdrWorktree, spareRootTab: boolean): Promise<void> {
     l.rootTab = ws.alreadyOpen ? null : ws.tab
     const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
     const hasCompact = l.agent === CLAUDE_AGENT && l.compactWindow != null
-    if (l.configDir === null && !vars && !hasCompact && !ws.alreadyOpen && !(l.agent === CODEX_AGENT && l.resume)) {
+    if (l.configDir === null && !vars && !hasCompact && !ws.alreadyOpen && !codexEnv(l)) {
       l.rootPane = ws.pane
       l.rootTerminal = ws.terminal
-      l.bareTab = true
       if (ws.pane) notePane(l, ws.pane, ws.terminal)
       return
     }

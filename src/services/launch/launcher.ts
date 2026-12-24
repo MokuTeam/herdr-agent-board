@@ -104,8 +104,6 @@ export interface LaunchContext {
   /** A new workspace's first pane and tab: herdr's launcher starts the agent there, not in a new tab. */
   readonly rootPane: string | null
   readonly rootTab: string | null
-  /** `rootPane` came with its workspace, in the env herdr gives it. */
-  readonly bareTab?: boolean
   /** As far as the board knows: it may match a pane to a launch whose launcher has not said one yet. */
   readonly sessionId: string | null
   /**
@@ -215,7 +213,7 @@ export function withoutValues(err: unknown, vars: Readonly<Record<string, string
  */
 type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null }
 
-function codexEnv(l: CodexLaunch): Env | undefined {
+export function codexEnv(l: CodexLaunch): Env | undefined {
   if (l.agent !== CODEX_AGENT || l.codexFork) return undefined
   if (l.resume) {
     const rollout = createCodexHome().transcriptPath(l.resume)
@@ -226,9 +224,9 @@ function codexEnv(l: CodexLaunch): Env | undefined {
   return home ? { CODEX_HOME: home } : undefined
 }
 
-/** The Codex home a launch runs in: the one openInProfile gives its tab, else Codex's own (`bareTab`: opened without it). */
-const codexHomeOfLaunch = (l: CodexLaunch & Pick<LaunchContext, 'nodeEnv'> & { bareTab?: boolean }): string =>
-  (l.bareTab ? undefined : (codexEnv(l)?.CODEX_HOME ?? l.nodeEnv?.CODEX_HOME)) || codexRoot()
+/** The Codex home a launch runs in: the one openInProfile gives its tab, else Codex's own. */
+const codexHomeOfLaunch = (l: CodexLaunch & Pick<LaunchContext, 'nodeEnv'>): string =>
+  (codexEnv(l)?.CODEX_HOME ?? l.nodeEnv?.CODEX_HOME) || codexRoot()
 
 /**
  * Open a tab or a workspace for a launch, with its profile's env when it sets one. herdr that does
