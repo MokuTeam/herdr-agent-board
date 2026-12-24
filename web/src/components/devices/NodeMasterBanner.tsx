@@ -30,7 +30,8 @@ export interface NodeMasterBannerProps {
  * board is in (hooks/useReveal.ts, hooks/useThreadLinks.ts), which may be before the redirect.
  */
 function openedAt(): OpenedAt | null {
-  return typeof location === 'undefined' ? null : { pathname: location.pathname, hash: location.hash }
+  if (typeof location === 'undefined') return null
+  return { pathname: location.pathname, hash: location.hash, search: location.search }
 }
 
 /** The master a node put in its page (#797), or null: any other board's page has none. */

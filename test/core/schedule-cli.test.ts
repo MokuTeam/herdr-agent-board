@@ -74,5 +74,9 @@ test('#806 without a zone: the lines are the local ones, field for field', () =>
   expect(scheduleParts({ ...once, idle: false }, NOW).slice(2)).toEqual(['once', 'on time'])
   expect(waitsPart(e)).toBe('')
   expect(waitsPart({ ...e, pendingSince: NOW } as ScheduleEntry)).toBe(`due, waits for the session since ${stamp(NOW)}`)
+  // Typed into Codex and not seen there yet (#1151): it waits for no session.
+  expect(waitsPart({ ...e, pendingSince: NOW, why: 'delivery-unknown' } as ScheduleEntry)).toBe(
+    `delivery not confirmed since ${stamp(NOW)}`,
+  )
   expect(stamp(NOW, undefined)).toBe(stamp(NOW))
 })

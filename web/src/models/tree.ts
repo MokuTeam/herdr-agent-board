@@ -24,21 +24,28 @@ const LAST_ASKED = 48
  * otherwise. The switch counts for its own winter ("2026:0"): put away in one year, the tree is back
  * the next December. A tree that something hangs on stays when its time is over, dry, until the
  * owner says what to do with it (`later`), or to the end of January; one that may stand a bit longer
- * stands to the end of February.
+ * stands to the end of February. An "on" from before the end of its time ("2026:1") changes nothing of
+ * that; one from after it ("2026:2") keeps the tree up until it is put away.
  */
 export function treeStands(raw: string | null, now: number, tree?: Tree): boolean {
   const winter = winterOf(now)
-  if (raw === `${winter}:1`) return true
   if (raw === `${winter}:0`) return false
   const day = treeDay(now)
-  if (day <= LAST_GREEN) return day >= 1
-  if (!tree?.hung.length || tree.later === 'away') return false
+  if (day <= LAST_GREEN) return day >= 1 || raw === `${winter}:1`
+  if (tree?.later === 'away') return false
+  if (raw === `${winter}:2`) return true
+  if (!tree?.hung.length) return false
   return tree.later === 'stay' ? new Date(now).getMonth() < 2 : day <= LAST_ASKED
 }
 
-/** Whether it takes the shared state to say so: only in the weeks after its time. */
+/** What the switch leaves behind for `treeStands`. */
+export const treeSwitch = (on: boolean, now: number): string =>
+  `${winterOf(now)}:${on ? (treeDay(now) > LAST_GREEN ? 2 : 1) : 0}`
+
+/** Whether it takes the shared state to say so: in the weeks after its time, and for one switched on later. */
 export const treeAsks = (raw: string | null, now: number): boolean =>
-  treeDay(now) > LAST_GREEN && new Date(now).getMonth() < 2 && raw !== `${winterOf(now)}:0`
+  treeDay(now) > LAST_GREEN &&
+  (raw === `${winterOf(now)}:2` || (new Date(now).getMonth() < 2 && raw !== `${winterOf(now)}:0`))
 
 /** How dry it is, 0 to 1: it starts on 15 January and takes two weeks. */
 export const dryness = (now: number): number => {

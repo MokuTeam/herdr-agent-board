@@ -96,14 +96,15 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
     const repository = l.trustTarget?.scope === 'repository'
     const folder = l.trustTarget?.folder ?? l.cwd
     const busy = l.step === 'trusting'
+    const agent = dialogAgent(l.agent)
     const trusting = repository ? 'launch.trust.trustingRepository' : 'launch.step.trusting'
     return (
       <div className="launch-note waiting trust">
-        <Why text={t(repository ? 'launch.trust.repository' : 'launch.trust.title')} />
+        <Why text={t(repository ? 'launch.trust.repository' : 'launch.trust.title', { agent })} />
         <div className="ln-folder" title={folder}>
           {folder}
         </div>
-        <div className="ln-hint">{t(repository ? 'launch.trust.repositoryHint' : 'launch.trust.hint')}</div>
+        <div className="ln-hint">{t(repository ? 'launch.trust.repositoryHint' : 'launch.trust.hint', { agent })}</div>
         <div className="ln-actions">
           <button
             type="button"
@@ -147,7 +148,12 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
     return (
       <div className="launch-note waiting">
         <Why text={t('launch.step.dialog')} />
-        <div className="ln-hint">{t('launch.hint.dialog', { agent: dialogAgent(l.agent) })}</div>
+        <div className="ln-hint">
+          {t(l.dialog ? 'launch.hint.dialogNamed' : 'launch.hint.dialog', {
+            agent: dialogAgent(l.agent),
+            dialog: l.dialog ?? '',
+          })}
+        </div>
         <div className="ln-actions">{go}</div>
       </div>
     )

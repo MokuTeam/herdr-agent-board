@@ -247,7 +247,7 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
       url = new URL(req.url)
       const raw = url.pathname
       if (req.method === 'GET' && raw === '/api/hello') {
-        // masters.json that does not read and has no good copy (#1232): claimed, as the door counts
+        // masters.json that does not read and is not put back (#1232): claimed, as the door counts
         // it, and `damaged` tells the master why no token works, instead of a plain 500.
         let claimed = true
         let damaged = false

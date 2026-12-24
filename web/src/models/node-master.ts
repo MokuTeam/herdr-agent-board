@@ -1,5 +1,5 @@
 // Local board redirect and banner decisions for a node (#744): pure, browser-safe logic.
-import { isDevice, validMasterUrl } from '../../../src/core/node-key.ts'
+import { isDevice, VIEWER_TICKET, validMasterUrl } from '../../../src/core/node-key.ts'
 import type { NodeMasterPayload } from '../../../src/core/payload.ts'
 import { sessionInHash } from './reveal.ts'
 import { threadInHash } from './work-threads.ts'
@@ -64,6 +64,8 @@ export interface NodeMasterOptions {
 export interface OpenedAt {
   pathname: string
   hash: string
+  /** With the ticket this node's own board opened the page with (#755, src/services/web-open.ts). */
+  search?: string
 }
 
 const UNPRINTABLE = /\p{Cc}/u
@@ -83,6 +85,13 @@ export function masterDeepLink(opened: OpenedAt | null | undefined, nodeId: stri
   if (!session || session.startsWith('@') || session.length > 512 || UNPRINTABLE.test(session) || !isDevice(nodeId))
     return ''
   return `#session=${encodeURIComponent(`@${nodeId}:${session}`)}`
+}
+
+/** The deep link with the page's ticket for the master beside it (#755): models/remote-page.ts takes it there. */
+function withTicket(link: string, search: string): string {
+  const ticket = new URLSearchParams(search).get('viewer') ?? ''
+  if (!VIEWER_TICKET.test(ticket)) return link
+  return `${link ? `${link}&` : '#'}viewer=${ticket}`
 }
 
 /** The master's board URL with the opened page's deep link (#837); the URL as it was without one. */
@@ -117,7 +126,8 @@ export function nodeMasterAction(
     }
   }
   if (nodeMaster.online && target && !options.stayLocal) {
-    return { kind: 'redirect', url: withDeepLink(target, masterDeepLink(options.opened, nodeMaster.nodeId)) }
+    const link = withTicket(masterDeepLink(options.opened, nodeMaster.nodeId), options.opened?.search ?? '')
+    return { kind: 'redirect', url: withDeepLink(target, link) }
   }
   return {
     kind: 'banner',

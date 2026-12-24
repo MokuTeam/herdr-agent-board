@@ -64,3 +64,12 @@ test("the log: a watch's probe that fired is a run that did its job, not a misse
   assert.equal(missed.icon, '!')
   assert.equal(missed.iconTitle, en('sched.missed'))
 })
+
+test('the log: a delivery to Codex nothing showed is not called missed (#1151)', () => {
+  const r = { key: 's1', name: 'anna', text: 'Run it', by: '', due: T0 - 1000, at: T0, why: '', n: undefined }
+  const v = logView({ ...r, kind: '', result: 'delivery-unknown' }, () => undefined, T0, en)
+  assert.equal(v.icon, '!')
+  assert.equal(v.result, 'missed')
+  assert.equal(v.iconTitle, 'Not confirmed')
+  assert.equal(v.note, 'not seen in the conversation; look there before you send it again')
+})

@@ -38,6 +38,7 @@
   --snow-snowman-twig: #6e5544;
   --snow-ball-dusk: rgba(84, 118, 174, 0.44);
   --snow-puddle: rgba(126, 170, 222, 0.55);
+  --midnight-dusk: linear-gradient(to top, rgba(18, 26, 66, 0.84), rgba(22, 31, 76, 0.76) 40%, rgba(32, 42, 92, 0.46) 70%, rgba(48, 60, 112, 0.14) 90%, rgba(56, 70, 122, 0));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -69,6 +70,7 @@
     --snow-snowman-twig: #8c6e58;
     --snow-ball-dusk: rgba(48, 72, 120, 0.5);
     --snow-puddle: rgba(110, 158, 216, 0.5);
+    --midnight-dusk: none;
   }
 }
 
@@ -100,6 +102,7 @@
   --snow-snowman-twig: #8c6e58;
   --snow-ball-dusk: rgba(48, 72, 120, 0.5);
   --snow-puddle: rgba(110, 158, 216, 0.5);
+  --midnight-dusk: none;
 }
 
 :root[data-snow="1"] .card {
@@ -509,6 +512,9 @@
 :root[data-tree-asks] .snow-frog-gift { display: block; left: 20px; top: -4px; width: 13px; height: 41px; background: var(--tree-broom) center / contain no-repeat; transform: rotate(9deg); }
 /* New Year's midnight (components/midnight.ts) */
 .midnight-sky { position: fixed; left: 0; right: 0; bottom: 0; z-index: 17; width: 100%; height: min(360px, 46vh); pointer-events: none; }
+/* Over the cards, under the tree, the snow and the frog, which glow in it. */
+.midnight-dusk { position: fixed; left: 0; right: 0; bottom: 0; z-index: 13; height: min(480px, 60vh); background: var(--midnight-dusk); pointer-events: none; opacity: 0; animation: midnight-dusk 10s ease-in-out; }
+@keyframes midnight-dusk { 14%, 82% { opacity: 1; } }
 .midnight-say { position: fixed; z-index: 18; width: max-content; max-width: min(320px, calc(100vw - 16px)); text-wrap: pretty; animation-duration: 14s; }
 /* Above the frog's stage, whose strip takes the snow from under a finger: no tap would reach the tree. */
 @media (any-pointer: coarse) {
@@ -518,4 +524,5 @@
   .tree-small { right: 84px; width: calc(108px * 0.6989); height: 108px; margin-top: -110px; }
   /* Lower: here the cards go down to the floor. */
   .midnight-sky { height: 32vh; }
+  .midnight-dusk { height: 46vh; }
 }

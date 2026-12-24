@@ -56,7 +56,7 @@ export function endStretch(key: string): void {
 }
 
 /** The session that sent an entry. The board's own (a thread's news, a watch) is none, though one may have its name. */
-const sentBy = (e: ScheduleEntry): SessionRef | undefined =>
+export const sentBy = (e: ScheduleEntry): SessionRef | undefined =>
   e.by === 'user' || !e.from || SYNTHETIC_FROM_KEYS.has(e.from.key) ? undefined : e.from
 
 /**

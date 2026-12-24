@@ -60,6 +60,8 @@ const DEC = new Date(2026, 11, 20, 12)
 
 let winter: Winter
 let status: number
+/** Whether the board says that it keeps a tree; one of the version before says nothing. */
+let knows: true | undefined = true
 let sent: WinterOp[]
 let frames: number
 let root: Root | undefined
@@ -82,7 +84,7 @@ beforeAll(() => {
       sent.push(op)
       winter = applyWinter(winter, op, Date.now())
     }
-    return Response.json({ ok: status === 200, winter }, { status })
+    return Response.json({ ok: status === 200, tree: knows, winter }, { status })
   })
 })
 afterEach(async () => {
@@ -147,6 +149,13 @@ test("the owner's page has the tree in its days, a guest's page and an older boa
     root = undefined
   }
   status = 200
+  // It keeps the snowmen, and would refuse what is hung on a tree.
+  knows = undefined
+  await show()
+  expect(small()).toBeNull()
+  knows = true
+  await act(async () => root?.unmount())
+  root = undefined
   await show(new Date(2026, 9, 5))
   expect(small()).toBeNull()
   expect(toggle().getAttribute('aria-checked')).toBe('false')
@@ -290,10 +299,18 @@ test('past its time the frog asks about a tree with something on it, on every de
   expect([!!small(), win.document.documentElement.dataset.treeAsks]).toEqual([true, undefined])
   await act(async () => changeWinter({ op: 'tree-later', to: 'away' }))
   expect(small()).toBeNull()
-  // Put away for everybody; the switch of this browser can still have it back.
+  // Put away for everybody. That somebody had it on in December changes nothing of that.
   win.localStorage.setItem(TREE_KEY, '2026:1')
   await act(async () => void win.dispatchEvent(new win.StorageEvent('storage', { key: TREE_KEY })))
-  expect(small()).not.toBeNull()
+  expect([small(), toggle().getAttribute('aria-checked')]).toEqual([null, 'false'])
+  // The switch can still have it back, with everything on it and the question open again.
+  await act(async () => toggle().click())
+  await act(async () => void (await new Promise(r => setTimeout(r, 20))))
+  expect([!!small(), win.document.documentElement.dataset.treeAsks]).toEqual([true, '1'])
+  expect(winter.tree).toMatchObject({ later: '', hung: [{ id: 'duck' }] })
+  // And put away once more it is gone, whatever the switch says.
+  await act(async () => changeWinter({ op: 'tree-later', to: 'away' }))
+  expect([small(), toggle().getAttribute('aria-checked')]).toEqual([null, 'false'])
 })
 
 test("New Year's midnight is once in this browser, also for who looks a little later, and not in January's days", async () => {

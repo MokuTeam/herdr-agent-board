@@ -2,7 +2,13 @@
 // grows out of (models/grow.ts draws it), the folder field's list and columns, and the cards of
 // sessions on their way. What the form starts with and lacks is models/launch-form.ts.
 import { baseName, completions, type folderSuggestions } from '../../../src/core/launch/names.ts'
-import { blockerText, type DeviceTitles, deviceName, refusalText } from '../../../src/core/launch/place-text.ts'
+import {
+  blockerText,
+  type DeviceTitles,
+  deviceName,
+  dialogAgent,
+  refusalText,
+} from '../../../src/core/launch/place-text.ts'
 import { turnText } from '../../../src/core/start-gate.ts'
 import type { ColumnId, Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { FROM_BELOW, type GrowFrom } from './grow.ts'
@@ -233,7 +239,7 @@ export function stepText(l: LaunchView, t: Translator, launcher: string, devices
   }
   if (l.state === 'done') return t('launch.step.done')
   if (l.resume && l.step === 'agent') return t('archive.step')
-  return t(`launch.step.${l.step}`, { name: launcher })
+  return t(`launch.step.${l.step}`, { name: launcher, agent: dialogAgent(l.agent) })
 }
 
 /** What to do about a failure, by its kind. */

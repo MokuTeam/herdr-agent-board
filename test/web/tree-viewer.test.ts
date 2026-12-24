@@ -2,10 +2,10 @@
 // pictures and without motion: hanging, taking off, the box, and each task to its end.
 import { afterAll, afterEach, beforeAll, expect, setSystemTime, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
-import { translator } from '../../src/core/i18n/translator.ts'
 import { applyTree, emptyTree, type Tree, type TreeOp } from '../../src/core/winter-tree.ts'
 import { RIDDLES } from '../../web/src/models/riddles.ts'
 import { QUESTS, RIDDLE_TOYS, riddleId, STAR_TOYS, TOYS, tasksOpen } from '../../web/src/models/tree.ts'
+import { say } from '../../web/src/viewers/tree/host.ts'
 import { mount, type TreeView } from '../../web/src/viewers/tree.ts'
 
 const dom = new JSDOM('<!doctype html><body><div id="room"></div></body>', {
@@ -58,7 +58,7 @@ afterAll(() => {
   win.close()
 })
 
-const t = translator('en')
+const t = say('en')
 const room = () => win.document.getElementById('room') as HTMLElement
 const all = (selector: string) => [...room().querySelectorAll<HTMLElement>(selector)]
 const one = (selector: string): HTMLElement => {
@@ -92,7 +92,6 @@ async function open(from: Partial<Tree> = {}): Promise<void> {
   room().replaceChildren()
   win.document.head.replaceChildren()
   view = mount(room(), {
-    t,
     lang: 'en',
     picture: async () => win.document.createElement('img') as unknown as HTMLImageElement,
     asset: name => `/${name}`,
@@ -279,6 +278,69 @@ test('Shift+Tab goes through the modes, and none of them stops the questions', a
   }
   // Tab alone stays the browser's.
   expect(press('Tab')).toBe(false)
+})
+
+const marked = () => all('.climb-option').findIndex(o => o.dataset.at === '1')
+const focused = () => win.document.activeElement as HTMLElement
+/** What the browser makes of Enter: the button in focus is pressed, unless somebody took the key. */
+const enter = () => {
+  expect(press('Enter')).toBe(false)
+  focused().click()
+}
+
+test('permissions by keyboard: Enter takes the one in focus, and the window keeps its own buttons', async () => {
+  await open()
+  task(t('tree.quest.permits')).click()
+  expect([focused().textContent, marked()]).toEqual([one('.climb-option').textContent, 0])
+  // As Tab does it.
+  all('.climb-option')[1]?.focus()
+  expect(marked()).toBe(1)
+  expect(all('.climb-option').map(o => o.textContent?.replace(/[^❯]/g, ''))).toEqual(['', '❯', ''])
+  expect(press('ArrowDown')).toBe(true)
+  expect([marked(), focused() === all('.climb-option')[2]]).toEqual([2, true])
+  expect(press('ArrowDown')).toBe(true)
+  expect(press('ArrowUp')).toBe(true)
+  expect(marked()).toBe(2)
+  all('.climb-option')[1]?.focus()
+  enter()
+  await until(() => one('.climb-log').textContent?.includes(t('tree.p.rung1.after2')))
+
+  // On a button of the window's own nothing is taken, and the next question does not take the focus.
+  const back = win.document.body.appendChild(win.document.createElement('button'))
+  try {
+    back.focus()
+    await until(() => all('.climb-option').length)
+    expect(focused()).toBe(back)
+    expect([press('Enter'), press('Tab', { shiftKey: true })]).toEqual([false, false])
+    expect(one('.climb-mode').textContent).toContain(t('tree.p.mode.0'))
+    expect(all('.climb-option')).toHaveLength(3)
+  } finally {
+    back.remove()
+  }
+})
+
+test('permissions: drawn again while she waits, the focus stays where it was', () =>
+  hurried(async () => {
+    await open()
+    task(t('tree.quest.permits')).click()
+    one('.climb-mode').focus()
+    await until(() => all('.climb-waited').length)
+    expect(focused()).toBe(one('.climb-mode'))
+    expect(marked()).toBe(0)
+  }))
+
+test('permissions: Esc says no once, twice in a row it leaves', async () => {
+  await open()
+  task(t('tree.quest.permits')).click()
+  expect(press('Escape')).toBe(true)
+  await until(() => all('.climb-talk form').length)
+  // Something else in between, and it is a no again: she is asked to go on as she was.
+  press('x')
+  expect(press('Escape')).toBe(true)
+  await until(() => all('.climb-dialog .climb-option').length)
+  expect(head).not.toBeNull()
+  expect(press('Escape')).toBe(true)
+  expect([head, all('.climb-dialog').length, tree.won]).toEqual([null, 0, []])
 })
 
 test('thinking: any move breaks it off, twenty quiet seconds are the prize', async () => {

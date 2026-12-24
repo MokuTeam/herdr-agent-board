@@ -20,10 +20,10 @@ const ROCKETS = [
 ] as const
 const RISE_S = 0.95
 const COLORS = [
-  ['#eda727', '#f9cd6b'],
-  ['#ff6482', '#ffa3b5'],
-  ['#43a6ef', '#93d0ff'],
-  ['#4cbd82', '#98e2b8'],
+  ['#ffbd42', '#ffe6ad'],
+  ['#ff7892', '#ffc6d1'],
+  ['#5cb8ff', '#c0e5ff'],
+  ['#58d392', '#bdf2d4'],
 ] as const
 
 interface Spark {
@@ -81,12 +81,16 @@ export function mount({ by, line, still }: Midnight): { destroy(): void } {
   const over = setTimeout(() => bubble.remove(), LINE_MS)
   let frame = 0
   const canvas = document.createElement('canvas')
+  // On a light page it gets dark for those ten seconds (snow.css): on white a firework is only confetti.
+  const dusk = document.createElement('div')
   if (!still) burst()
 
   function burst(): void {
     canvas.className = 'midnight-sky'
     canvas.setAttribute('aria-hidden', 'true')
-    document.body.append(canvas)
+    dusk.className = 'midnight-dusk'
+    dusk.setAttribute('aria-hidden', 'true')
+    document.body.append(dusk, canvas)
     const [w, h] = [canvas.clientWidth || window.innerWidth, canvas.clientHeight || 300]
     const scale = Math.min(1.5, window.devicePixelRatio || 1)
     canvas.width = Math.round(w * scale)
@@ -134,17 +138,19 @@ export function mount({ by, line, still }: Midnight): { destroy(): void } {
         const place = (one: Spark, back: number): [number, number] => {
           const v = Math.max(0, u - back)
           const reach = (1 - Math.exp(-v * 3)) / 3
-          return [x + one.vx * reach, top + one.vy * reach + (last ? 7 : 24) * v ** 2]
+          // They sink like embers, at one slow speed: falling faster and faster they looked like rain.
+          return [x + one.vx * reach, top + one.vy * reach + (last ? 6 : 16) * (v - reach)]
         }
         for (const one of sparks[n] ?? []) {
           const left = 1 - u / one.long
           if (left <= 0) continue
           ctx.strokeStyle = one.pale ? pale : main
           let from = place(one, 0)
-          // A short tail of three pieces. In with a short fade, out with a long one.
+          // A short tail of three pieces and a bright head. In with a short fade, out with a long one.
+          const glow = Math.min(1, u * 5) * left ** 0.6
           for (let k = 1; k <= 3; k++) {
             const to = place(one, k * 0.06)
-            ctx.globalAlpha = Math.min(1, u * 5) * left ** 1.2 * (1.2 - k * 0.32)
+            ctx.globalAlpha = glow * (1.1 - k * 0.3)
             ctx.lineWidth = (last ? 2.6 : 2.1) * (1.15 - k * 0.25) * (0.5 + left / 2)
             ctx.beginPath()
             ctx.moveTo(...from)
@@ -152,20 +158,27 @@ export function mount({ by, line, still }: Midnight): { destroy(): void } {
             ctx.stroke()
             from = to
           }
+          const [hx, hy] = place(one, 0)
+          dot(hx, hy, (last ? 1.9 : 1.8) * (0.6 + left * 0.4), glow, one.pale ? pale : main)
         }
       }
       ctx.globalAlpha = 1
       if (s * 1000 < LONG_MS) frame = requestAnimationFrame(draw)
-      else canvas.remove()
+      else clear()
     }
     frame = requestAnimationFrame(draw)
+  }
+
+  function clear(): void {
+    canvas.remove()
+    dusk.remove()
   }
 
   return {
     destroy() {
       cancelAnimationFrame(frame)
       clearTimeout(over)
-      canvas.remove()
+      clear()
       bubble.remove()
     },
   }

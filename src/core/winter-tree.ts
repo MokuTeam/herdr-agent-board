@@ -35,7 +35,7 @@ export interface Tree {
   seen: number
   /** When its star was pulled up; 0 while it has none. */
   star: number
-  /** What the owner said once it had dried: let it stand, or put it away until the next December. */
+  /** What the owner said once it had dried: let it stand, or put it away until the next December. '': nothing, or that it is to come back. */
   later: 'stay' | 'away' | ''
 }
 
@@ -45,7 +45,7 @@ export type TreeOp =
   | { op: 'tree-off'; id: string }
   | { op: 'tree-seen'; n: number }
   | { op: 'tree-star' }
-  | { op: 'tree-later'; to: 'stay' | 'away' }
+  | { op: 'tree-later'; to: Tree['later'] }
 
 /** More of either than any tree has: a file that grew past it is not read further. */
 const MAX_NAMES = 100
@@ -91,7 +91,7 @@ export function treeOpOf(raw: Record<string, unknown>): TreeOp | null {
   if (raw.op === 'tree-star') return { op: 'tree-star' }
   if (raw.op === 'tree-later') {
     const to = laterOf(raw.to)
-    return to ? { op: 'tree-later', to } : null
+    return to === raw.to ? { op: 'tree-later', to } : null
   }
   const { id } = raw
   if (!isName(id)) return null

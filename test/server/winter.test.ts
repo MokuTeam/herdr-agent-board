@@ -16,8 +16,13 @@ test('one op in, the whole winter out; the guards of every board write', async (
   expect((await post(op, {})).status).toBe(403)
   expect((await post(op, { 'x-board': '1', origin: 'https://example.com' })).status).toBe(403)
   expect((await post({ op: 'everything' })).status).toBe(400)
-  expect(await (await ask()).json()).toMatchObject({ ok: true, winter: { snowmen: [] } })
-  expect(await (await post(op)).json()).toMatchObject({ ok: true, winter: { built: 1, snowmen: [{ id: 'left' }] } })
+  // Both answers say that this board keeps a tree as well: the page puts none up without it.
+  expect(await (await ask()).json()).toMatchObject({ ok: true, tree: true, winter: { snowmen: [] } })
+  expect(await (await post(op)).json()).toMatchObject({
+    ok: true,
+    tree: true,
+    winter: { built: 1, snowmen: [{ id: 'left' }] },
+  })
   expect(await (await ask()).json()).toMatchObject({ winter: { snowmen: [{ id: 'left', melt: 0 }] } })
 })
 

@@ -1,8 +1,7 @@
 // What the later tasks of the New Year tree reckon with (#1415): the dead lamp can always be found, the
 // evening's commits always start out of order, and the bug can be hit.
 import { describe, expect, test } from 'bun:test'
-import { STRINGS } from '../../src/core/i18n/strings.ts'
-import { translator } from '../../src/core/i18n/translator.ts'
+import { TREE_STRINGS } from '../../src/core/i18n/tree-strings.ts'
 import { edgeAt } from '../../web/src/models/tree.ts'
 import {
   bisect,
@@ -19,6 +18,7 @@ import {
   suspects,
   WAY_END,
 } from '../../web/src/models/tree-quests.ts'
+import { say } from '../../web/src/viewers/tree/host.ts'
 
 describe('bisect', () => {
   test('halving finds every lamp with the checks there are, and with one less it would not', () => {
@@ -57,11 +57,11 @@ describe('the evening of commits', () => {
 
   test('each story has its eight lines, no two of them alike, and an ending', () => {
     for (const lang of ['en', 'ru'] as const) {
-      const t = translator(lang)
+      const t = say(lang)
       for (let story = 1; story <= 5; story++) {
         const lines = t(`tree.h.story.${story}`).split('|')
         expect([lang, story, lines.length, new Set(lines).size]).toEqual([lang, story, 8, 8])
-        expect(`tree.h.story.${story}.end` in STRINGS[lang]).toBe(true)
+        expect(`tree.h.story.${story}.end` in TREE_STRINGS[lang]).toBe(true)
       }
     }
   })

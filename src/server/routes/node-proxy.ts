@@ -33,7 +33,7 @@ import { browserViewOn } from '../../core/browser-view.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
-import { AGY_CONTINUATION_RECEIPT } from '../../core/node-door.ts'
+import { AGY_CONTINUATION_RECEIPT, CODEX_DELIVERY_RECEIPT } from '../../core/node-door.ts'
 import {
   type Asked,
   answerHeaders,
@@ -745,6 +745,26 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       )
       const answer = await answerOf(res)
       return res.ok && isRecord(answer) ? answer.found === true : undefined
+    },
+    async codexReceipt(key, { session, digest, at: typedAt, until }) {
+      const at = parseNodeKey(key)
+      const state = at && deviceState(at.device)
+      if (state === 'offline') return undefined
+      const link = at && app.links.link(at.device)
+      if (!at || state !== 'online' || !link) return false
+      const now = Date.now()
+      const res = await forward(
+        at.device,
+        link,
+        CODEX_DELIVERY_RECEIPT,
+        // As long ago, not when: the node's clock may differ from this one's.
+        jsonInit({ session, digest, age: now - typedAt, ...(until !== undefined && { until: now - until }) }),
+        undefined,
+        AbortSignal.timeout(sendMs()),
+      )
+      if (isOffline(res)) return undefined
+      const answer = await answerOf(res)
+      return res.ok && isRecord(answer) && answer.found === true
     },
     async send(key, text, o): Promise<RemoteSent> {
       const beforeSend = o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}

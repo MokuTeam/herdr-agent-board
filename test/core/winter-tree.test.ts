@@ -115,6 +115,7 @@ describe('reading', () => {
       { op: 'tree-seen', n: 4 },
       { op: 'tree-star' },
       { op: 'tree-later', to: 'away' },
+      { op: 'tree-later', to: '' },
     ])
       expect(winterOpOf(good)).toEqual(good as WinterOp)
     for (const bad of [

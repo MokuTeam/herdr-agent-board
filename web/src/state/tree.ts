@@ -2,11 +2,10 @@
 // seasonal effects, and its window: open, what it grew out of, and whether it is folding away. What
 // hangs on the tree is shared by all the devices (state/winter.ts).
 import { useEffect } from 'react'
-import { winterOf } from '../../../src/core/winter.ts'
-import { TREE_KEY, treeAsks, treeStands } from '../models/tree.ts'
+import { TREE_KEY, treeAsks, treeStands, treeSwitch } from '../models/tree.ts'
 import { storage } from './storage.ts'
 import { Store, useStore } from './store.ts'
-import { useWinter } from './winter.ts'
+import { changeWinter, peekWinter, useWinter } from './winter.ts'
 
 const changed = new Store(0)
 
@@ -26,7 +25,9 @@ export function useTreeStands(now: number): boolean {
 }
 
 export function setTreeStands(on: boolean, now: number): void {
-  storage.set(TREE_KEY, `${winterOf(now)}:${on ? 1 : 0}`)
+  storage.set(TREE_KEY, treeSwitch(on, now))
+  // Put away for good, and wanted back all the same: the word on it is open again.
+  if (on && peekWinter().tree?.later === 'away') changeWinter({ op: 'tree-later', to: '' })
   changed.set(changed.get() + 1)
 }
 

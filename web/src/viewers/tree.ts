@@ -17,7 +17,7 @@ import {
 import { lamps } from './tree/bisect.ts'
 import { button, make } from './tree/dom.ts'
 import { history } from './tree/history.ts'
-import type { Task, TaskHost, TreeHost } from './tree/host.ts'
+import { type PageHost, say, type Task, type TaskHost, type TreeHost } from './tree/host.ts'
 import { hunt } from './tree/hunt.ts'
 import { merge } from './tree/merge.ts'
 import { permits } from './tree/permits.ts'
@@ -51,8 +51,9 @@ function style(host: TreeHost): Promise<void> {
   })
 }
 
-export function mount(root: HTMLElement, host: TreeHost): TreeView {
-  const { t } = host
+export function mount(root: HTMLElement, page: PageHost): TreeView {
+  const t = say(page.lang)
+  const host: TreeHost = { ...page, t }
   const box = make('div', 'tree-box')
   const list = make('div', 'tree-list')
   const side = make(
@@ -182,7 +183,7 @@ export function mount(root: HTMLElement, host: TreeHost): TreeView {
 
   /** The tree is past its time, and nobody has said yet what becomes of it. */
   function fate(): HTMLElement {
-    const say = (to: 'stay' | 'away') => {
+    const answer = (to: 'stay' | 'away') => {
       host.change({ op: 'tree-later', to })
       if (to === 'stay') host.change({ op: 'tree-done', id: 'stay', won: ['cactus'] })
       big?.say(t(`tree.dry.${to}.say`), 7000)
@@ -195,8 +196,8 @@ export function mount(root: HTMLElement, host: TreeHost): TreeView {
       {},
       make('b', '', {}, {}, t('tree.dry.title')),
       make('small', '', {}, {}, t('tree.dry.note')),
-      button(t('tree.dry.stay'), 'button primary', () => say('stay')),
-      button(t('tree.dry.away'), 'button', () => say('away')),
+      button(t('tree.dry.stay'), 'button primary', () => answer('stay')),
+      button(t('tree.dry.away'), 'button', () => answer('away')),
     )
   }
   let leaving: ReturnType<typeof setTimeout> | undefined

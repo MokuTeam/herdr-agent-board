@@ -65,6 +65,19 @@ export const SEASON_STRINGS: Record<Lang, Record<string, string>> = {
     'season.calendar': 'Calendar zones',
     'season.zones': 'All time zones',
     'season.source': 'Weather and city data © Open-Meteo, GeoNames. Holidays © Nager.Date.',
+
+    // The New Year tree as the page has it (#1415). What is said in its window is in tree-strings.ts.
+    'set.tree': 'New Year tree',
+    'set.tree.note':
+      'Stands by the frog from 15 December to 14 January. Switched off, it keeps everything that hangs on it.',
+
+    'tree.title': 'The tree',
+    'tree.open': 'Open the tree',
+    'tree.loading': 'Fetching the tree…',
+    'tree.failed': 'The tree got lost on the way.',
+    'tree.retry': 'Send for it again',
+    'tree.back': 'Back to the tree',
+    'tree.midnight': '{old} is deprecated. Please move to {next}. It is not backwards compatible.',
   },
   ru: {
     'season.title': 'Времена года',
@@ -130,5 +143,17 @@ export const SEASON_STRINGS: Record<Lang, Record<string, string>> = {
     'season.calendar': 'Часовые пояса календаря',
     'season.zones': 'Все часовые пояса',
     'season.source': 'Погода и города © Open-Meteo, GeoNames. Праздники © Nager.Date.',
+
+    'set.tree': 'Новогодняя ёлка',
+    'set.tree.note':
+      'Стоит возле лягушки с 15 декабря по 14 января. Если выключить, всё, что на ней висит, сохранится.',
+
+    'tree.title': 'Ёлка',
+    'tree.open': 'Открыть ёлку',
+    'tree.loading': 'Несу ёлку…',
+    'tree.failed': 'Ёлка не доехала.',
+    'tree.retry': 'Послать за ней ещё раз',
+    'tree.back': 'К ёлке',
+    'tree.midnight': '{old} год объявлен устаревшим. Переходим на {next}, обратной совместимости нет.',
   },
 }

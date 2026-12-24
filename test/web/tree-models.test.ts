@@ -2,7 +2,7 @@
 // garland, and how a decoration swings.
 import { describe, expect, test } from 'bun:test'
 import { STRINGS } from '../../src/core/i18n/strings.ts'
-import { translator } from '../../src/core/i18n/translator.ts'
+import { TREE_STRINGS } from '../../src/core/i18n/tree-strings.ts'
 import { emptyTree, type Tree } from '../../src/core/winter-tree.ts'
 import { choices, judge, plain, RIDDLES } from '../../web/src/models/riddles.ts'
 import { crossings, LEVELS, squashed, type Tangle, tangle, type Wire } from '../../web/src/models/tangle.ts'
@@ -28,8 +28,10 @@ import {
   tasksOpen,
   treeAsks,
   treeStands,
+  treeSwitch,
 } from '../../web/src/models/tree.ts'
 import { atRest, sagAt, stepSwing, swing } from '../../web/src/models/tree-swing.ts'
+import { say } from '../../web/src/viewers/tree/host.ts'
 
 const on = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h).getTime()
 const hung = (id: string, at = 1) => ({ id, x: 0.5, y: 0.5, at, from: 'desktop' as const })
@@ -96,9 +98,36 @@ describe('its days', () => {
     ]
     expect([treeStands(null, jan, away), treeStands(null, on(2027, 2, 28), stays)]).toEqual([false, true])
     expect(treeStands(null, on(2027, 3, 1, 0), stays)).toBe(false)
-    // What was said in January is nothing to December, and the switch has the last word.
+    // What was said in January is nothing to December, and one switched off is off.
     expect(treeStands(null, on(2027, 12, 20))).toBe(true)
-    expect([treeStands('2026:0', jan, stays), treeStands('2026:1', jan, away)]).toEqual([false, true])
+    expect(treeStands('2026:0', jan, stays)).toBe(false)
+  })
+
+  test('switched on before the end of its time it only stands in its time; switched on after it, until it is put away', () => {
+    const [jan, june] = [on(2027, 1, 20), on(2027, 6, 10)]
+    const tree = (later: Tree['later']) => with_({ hung: [hung('duck')], later })
+    const early = [on(2026, 11, 20), on(2026, 12, 20), on(2027, 1, 14)].map(at => treeSwitch(true, at))
+    expect(early).toEqual(['2026:1', '2026:1', '2026:1'])
+    expect(treeStands('2026:1', on(2026, 11, 20))).toBe(true)
+    // As if nobody had touched the switch: it dries, it is asked about, and what is said counts.
+    for (const later of ['', 'stay', 'away'] as const)
+      for (const at of [jan, on(2027, 2, 20), june])
+        expect(treeStands('2026:1', at, tree(later))).toBe(treeStands(null, at, tree(later)))
+    expect(treeStands('2026:1', jan, tree(''))).toBe(true)
+    expect(treeStands('2026:1', june, tree('stay'))).toBe(false)
+    expect(treeAsks('2026:1', jan)).toBe(true)
+
+    const late = treeSwitch(true, jan)
+    expect([late, treeSwitch(true, june)]).toEqual(['2026:2', '2026:2'])
+    for (const at of [jan, june]) {
+      expect([tree(''), tree('stay'), emptyTree()].map(t => treeStands(late, at, t))).toEqual([true, true, true])
+      expect(treeStands(late, at, tree('away'))).toBe(false)
+      // So what the owner's other devices say of it is heard in June too.
+      expect(treeAsks(late, at)).toBe(true)
+      expect(treeStands(treeSwitch(false, at), at, tree(''))).toBe(false)
+    }
+    // Neither says anything of the next winter.
+    expect([treeStands('2026:1', on(2027, 11, 20)), treeStands(late, on(2027, 11, 20))]).toEqual([false, false])
   })
 
   test('the shared tree is asked about its end only in the weeks after its time', () => {
@@ -212,7 +241,7 @@ describe('the riddles', () => {
     for (const r of RIDDLES) {
       for (const a of r.answers) expect([a, judge(r, `  ${a.toUpperCase()}! `)]).toEqual([a, 'right'])
       for (const lang of both) {
-        const pick = translator(lang)(`tree.r.${r.toy}.pick`)
+        const pick = say(lang)(`tree.r.${r.toy}.pick`)
         expect([pick, judge(r, pick)]).toEqual([pick, 'right'])
       }
       for (const n of r.near ?? []) expect([n, judge(r, n)]).toEqual([n, 'near'])
@@ -236,7 +265,7 @@ describe('the riddles', () => {
       for (const other of RIDDLES)
         if (r !== other)
           for (const lang of both) {
-            const pick = translator(lang)(`tree.r.${other.toy}.pick`)
+            const pick = say(lang)(`tree.r.${other.toy}.pick`)
             expect([r.toy, pick, judge(r, pick)]).not.toEqual([r.toy, pick, 'right'])
           }
   })
@@ -267,7 +296,15 @@ test('every decoration has its picture and its words, in both languages', () => 
     ...RIDDLES.flatMap(r => ['q', 'hint', 'yes', 'pick'].map(k => `tree.r.${r.toy}.${k}`)),
     ...RIDDLES.filter(r => r.near).map(r => `tree.r.${r.toy}.near`),
   ]
-  for (const lang of ['en', 'ru'] as const) expect(wanted.filter(k => !(k in STRINGS[lang]))).toEqual([])
+  for (const lang of ['en', 'ru'] as const) expect(wanted.filter(k => !(k in TREE_STRINGS[lang]))).toEqual([])
+})
+
+test("the window's words: the same ones in both languages, with the same values, and none of them on every page", () => {
+  const { en, ru } = TREE_STRINGS
+  expect(Object.keys(ru).sort()).toEqual(Object.keys(en).sort())
+  const values = (text: unknown) => [...new Set(String(text).match(/\{\w+\}/g) ?? [])].sort()
+  for (const key of Object.keys(en)) expect([key, values(ru[key])]).toEqual([key, values(en[key])])
+  for (const table of Object.values(STRINGS)) expect(Object.keys(en).filter(key => key in table)).toEqual([])
 })
 
 describe('the tangled garland', () => {

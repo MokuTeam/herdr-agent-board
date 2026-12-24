@@ -1253,57 +1253,306 @@ describe('browserViewEngine + BrowserViewWindow', () => {
     }
   })
 
-  test('releaseTab awaits mouse-ups before release, and pagehide releases immediately with keepalive', async () => {
-    let releaseMouseUp!: (r: BrowserInputResult) => void
-    let holdNextUp = false
-    const rig = fakeRig([makeTab({ tab_id: 11, title: 'Tab 1' })], {
+  /** A viewer open on the first tab, holding it, whose next mouse-up (or what `slow` names) is answered only by `answerUp`. */
+  async function heldRig(tabs: BrowserTab[], hiddenReleaseMs?: number) {
+    let answer: (r: BrowserInputResult) => void = () => {}
+    let held: [type: string, event: string] | null = null
+    const rig = fakeRig(tabs, {
+      ...(hiddenReleaseMs !== undefined && { hiddenReleaseMs }),
       onSend(_key, body) {
-        if (holdNextUp && body.type === 'mouse' && body.event === 'up') {
-          holdNextUp = false
-          return new Promise<BrowserInputResult>(resolve => {
-            releaseMouseUp = resolve
-          })
-        }
-        return undefined
+        if (!held || !('event' in body) || body.type !== held[0] || body.event !== held[1]) return undefined
+        return new Promise<BrowserInputResult>(resolve => {
+          answer = resolve
+        })
       },
     })
     await rig.render()
+    await act(async () => {
+      rig.engine.open('s1')
+      await new Promise(r => setTimeout(r, 15))
+    })
+    const canvas = rig.engine.refs.canvas.current as HTMLCanvasElement
+    canvas.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON() {} }) as DOMRect
+    await rig.emit({ type: 'frame', data: 'frame1', width: 1280, height: 800, device_scale: 1, ts: 1 })
+    return {
+      ...rig,
+      /** Takes over and keeps these mouse buttons down. */
+      async holdButtons(...buttons: number[]) {
+        await act(async () => {
+          await rig.engine.takeOver()
+          for (const button of buttons) {
+            rig.engine.onPointerDown({ clientX: 320, clientY: 200, button, pointerId: button + 1 })
+          }
+          await new Promise(r => setTimeout(r, 10))
+        })
+        held = ['mouse', 'up']
+      },
+      /** No answer to this input from now on; `fast`: all are answered again. */
+      slow(type: 'mouse' | 'key', event: 'down' | 'up' | 'move') {
+        held = [type, event]
+      },
+      fast() {
+        held = null
+      },
+      async answerUp() {
+        held = null
+        await act(async () => {
+          answer({ ok: true, status: 200 })
+          await new Promise(r => setTimeout(r, 10))
+        })
+      },
+    }
+  }
 
+  test('pagehide with buttons down sends the mouse-ups and the release at once, in order (#1193)', async () => {
+    const rig = await heldRig([makeTab({ tab_id: 11 })])
     try {
-      await act(async () => {
-        rig.engine.open('s1')
-        await new Promise(r => setTimeout(r, 15))
-      })
-      const canvas = rig.engine.refs.canvas.current as HTMLCanvasElement
-      canvas.getBoundingClientRect = () =>
-        ({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON() {} }) as DOMRect
-      await rig.emit({ type: 'frame', data: 'frame1', width: 1280, height: 800, device_scale: 1, ts: 1 })
-      await act(async () => {
-        await rig.engine.takeOver()
-      })
-
-      // Hold a button, then pagehide with keepalive: mouse-up must finish before release is even posted.
-      await act(async () => {
-        rig.engine.onPointerDown({ clientX: 320, clientY: 200, button: 0, pointerId: 1 })
-        await new Promise(r => setTimeout(r, 10))
-      })
-      holdNextUp = true
-      const beforePagehide = rig.inputs.length
-      await act(async () => {
-        dom.window.dispatchEvent(new dom.window.Event('pagehide'))
-        await Promise.resolve()
-      })
-      expect(rig.inputs.slice(beforePagehide).map(i => [i.body.type, i.keepalive])).toEqual([['mouse', true]])
-
-      releaseMouseUp({ ok: true, status: 200 })
-      await act(async () => {
-        await new Promise(r => setTimeout(r, 10))
-      })
-      expect(rig.inputs.slice(beforePagehide).map(i => [i.body.type, i.keepalive])).toEqual([
+      await rig.holdButtons(0, 2)
+      const before = rig.inputs.length
+      // No answer comes before the page is gone, so nothing may wait for one.
+      dom.window.dispatchEvent(new dom.window.Event('pagehide'))
+      const sent = rig.inputs.slice(before)
+      expect(sent.map(i => [i.body.type, i.keepalive])).toEqual([
+        ['mouse', true],
         ['mouse', true],
         ['release', true],
       ])
+      const [client] = (sent[0]?.order ?? '').split(':')
+      expect(client).toBeTruthy()
+      expect(sent.map(i => i.order)).toEqual([`${client}:1`, `${client}:2`, `${client}:3`])
+      // An order of its own: the numbers of the input before it may still have a gap.
+      expect(rig.inputs.slice(0, before).some(i => i.order?.startsWith(`${client}:`))).toBe(false)
     } finally {
+      await rig.dispose()
+    }
+  })
+
+  const LEAVE: [string, (rig: Awaited<ReturnType<typeof heldRig>>) => void][] = [
+    ['close', rig => rig.engine.close()],
+    ['another tab', rig => rig.engine.selectTab('work', 22)],
+    ['pagehide', () => void dom.window.dispatchEvent(new dom.window.Event('pagehide'))],
+  ]
+  const told = (i: { body: BrowserInputRequest }) => {
+    const b = i.body
+    if (b.type === 'mouse') return `${b.button} ${b.event} ${b.x},${b.y}`
+    return b.type === 'key' ? `${b.key} ${b.event}` : b.type
+  }
+  const pause = () => act(async () => void (await new Promise(r => setTimeout(r, 10))))
+
+  test('a mouse-up that waits behind a slow answer is not lost with the queue (#1193)', async () => {
+    for (const [how, leave] of LEAVE) {
+      const rig = await heldRig([makeTab({ tab_id: 11 }), makeTab({ tab_id: 22 })])
+      try {
+        await rig.holdButtons()
+        const before = rig.inputs.length
+        rig.slow('mouse', 'down')
+        rig.engine.onPointerDown({ clientX: 320, clientY: 200, button: 0, pointerId: 1 })
+        await pause()
+        // Let go somewhere else: that is where the button goes up, not where it went down.
+        rig.engine.onPointerUp({ clientX: 100, clientY: 50, button: 0, pointerId: 1 })
+        await pause()
+        expect([how, rig.inputs.slice(before).map(told)]).toEqual([how, ['left down 640,400']])
+        await act(async () => leave(rig))
+        await pause()
+        expect([how, rig.inputs.slice(before).map(told)]).toEqual([
+          how,
+          ['left down 640,400', 'left up 200,100', 'release'],
+        ])
+      } finally {
+        await rig.dispose()
+      }
+    }
+  })
+
+  test('a mouse-up that was answered is not sent again, one that was not is (#1193)', async () => {
+    for (const [how, leave] of LEAVE) {
+      const rig = await heldRig([makeTab({ tab_id: 11 }), makeTab({ tab_id: 22 })])
+      try {
+        await rig.holdButtons(0, 2)
+        rig.slow('mouse', 'move')
+        rig.engine.onPointerUp({ clientX: 320, clientY: 200, button: 0, pointerId: 1 })
+        await pause()
+        rig.slow('mouse', 'up')
+        rig.engine.onPointerUp({ clientX: 320, clientY: 200, button: 2, pointerId: 3 })
+        await pause()
+        const before = rig.inputs.length
+        rig.fast()
+        await act(async () => leave(rig))
+        await pause()
+        expect([how, rig.inputs.slice(before).map(told)]).toEqual([how, ['right up 640,400', 'release']])
+      } finally {
+        await rig.dispose()
+      }
+    }
+  })
+
+  test('a key that is down on the tab goes up once before the release (#1193)', async () => {
+    const key = (type: string, code: string, ctrlKey = false) =>
+      dom.window.document.activeElement?.dispatchEvent(
+        new dom.window.KeyboardEvent(type, { key: code, code, ctrlKey, bubbles: true, cancelable: true }),
+      )
+    for (const [how, leave] of LEAVE) {
+      const rig = await heldRig([makeTab({ tab_id: 11 }), makeTab({ tab_id: 22 })])
+      const sent = async () => {
+        const before = rig.inputs.length
+        await act(async () => leave(rig))
+        await pause()
+        return [how, rig.inputs.slice(before).map(told)]
+      }
+      try {
+        await rig.holdButtons()
+        rig.engine.refs.input.current?.focus()
+        // One let go and answered, one still held, one let go behind a slow answer, one the server never heard of.
+        key('keydown', 'Tab')
+        key('keyup', 'Tab')
+        key('keydown', 'Home')
+        key('keydown', 'End')
+        await pause()
+        rig.slow('mouse', 'move')
+        rig.engine.onPointerMove({ clientX: 10, clientY: 10 })
+        key('keyup', 'End')
+        key('keydown', 'Enter')
+        key('keyup', 'Enter')
+        await pause()
+        expect(await sent()).toEqual([how, ['Home up', 'End up', 'release']])
+      } finally {
+        await rig.dispose()
+      }
+
+      const out = await heldRig([makeTab({ tab_id: 11 }), makeTab({ tab_id: 22 })])
+      try {
+        await out.holdButtons()
+        out.engine.refs.input.current?.focus()
+        key('keydown', 'Enter')
+        await pause()
+        out.slow('key', 'up')
+        key('keyup', 'Enter')
+        await pause()
+        // It went out, only its answer did not come: a second one could submit a form twice.
+        const before = out.inputs.length
+        await act(async () => leave(out))
+        await pause()
+        expect([how, out.inputs.slice(before).map(told)]).toEqual([how, ['release']])
+      } finally {
+        await out.dispose()
+      }
+    }
+  })
+
+  test('Hand back lifts the keys too, and leaving before it is answered loses no mouse-up (#1193)', async () => {
+    const rig = await heldRig([makeTab({ tab_id: 11 })])
+    try {
+      await rig.holdButtons(0)
+      rig.engine.refs.input.current?.focus()
+      const before = rig.inputs.length
+      const press = (key: string, code: string) =>
+        rig.engine.refs.input.current?.dispatchEvent(
+          new dom.window.KeyboardEvent('keydown', { key, code, ctrlKey: true, bubbles: true, cancelable: true }),
+        )
+      rig.fast()
+      press('Control', 'ControlLeft')
+      await pause()
+      rig.slow('mouse', 'up')
+      press(']', 'BracketRight')
+      await pause()
+      expect(rig.inputs.slice(before).map(told)).toEqual(['Control down', 'left up 640,400'])
+      rig.fast()
+      await act(async () => rig.engine.close())
+      await pause()
+      expect(rig.inputs.slice(before + 2).map(told)).toEqual(['left up 640,400', 'Control up', 'release'])
+    } finally {
+      await rig.dispose()
+    }
+  })
+
+  test('close keeps the stream until the mouse-up and the release are answered (#1193)', async () => {
+    const rig = await heldRig([makeTab({ tab_id: 11 })])
+    try {
+      await rig.holdButtons(0)
+      const before = rig.inputs.length
+      await act(async () => {
+        rig.engine.close()
+        await new Promise(r => setTimeout(r, 10))
+      })
+      expect(rig.engine.isOpen()).toBe(false)
+      expect(rig.inputs.slice(before).map(i => i.body.type)).toEqual(['mouse'])
+      expect(rig.streams[0]?.closed).toBe(false)
+
+      await rig.answerUp()
+      expect(rig.inputs.slice(before).map(i => i.body.type)).toEqual(['mouse', 'release'])
+      expect(rig.streams[0]?.closed).toBe(true)
+    } finally {
+      await rig.dispose()
+    }
+  })
+
+  test('another tab opens at once while the old stream waits for its release, unheard (#1193)', async () => {
+    const rig = await heldRig([makeTab({ tab_id: 11, title: 'One' }), makeTab({ tab_id: 22, title: 'Two' })])
+    try {
+      await rig.holdButtons(0)
+      await act(async () => {
+        rig.engine.selectTab('work', 22)
+        await new Promise(r => setTimeout(r, 10))
+      })
+      expect(rig.streams.map(s => [s.params.tab_id, s.closed])).toEqual([
+        [11, false],
+        [22, false],
+      ])
+
+      // What the old stream still says is not about the tab on screen.
+      const drawn = rig.framesDrawn.length
+      await rig.emit({ type: 'frame', data: 'old', width: 1280, height: 800, device_scale: 1, ts: 2 }, 0)
+      await rig.emit({ type: 'control', holder: 'person' }, 0)
+      expect(rig.framesDrawn.length).toBe(drawn)
+      expect(rig.engine.view.get().holder).toBe('agent')
+
+      // Back to the first tab before the answer: its old stream closes first, or the server would give it the input.
+      await act(async () => {
+        rig.engine.selectTab('work', 11)
+        await new Promise(r => setTimeout(r, 10))
+      })
+      expect(rig.streams.map(s => [s.params.tab_id, s.closed])).toEqual([
+        [11, true],
+        [22, true],
+        [11, false],
+      ])
+      await rig.answerUp()
+      expect(rig.streams[2]?.closed).toBe(false)
+    } finally {
+      await rig.dispose()
+    }
+  })
+
+  test('a hold that arrives while the page is hidden is released after the same wait (#1193)', async () => {
+    const rig = await heldRig([makeTab({ tab_id: 11 })], 40)
+    const doc = dom.window.document
+    const origDesc = Object.getOwnPropertyDescriptor(doc, 'visibilityState')
+    const releases = () => rig.inputs.filter(i => i.body.type === 'release').length
+    try {
+      Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => 'hidden' })
+      doc.dispatchEvent(new dom.window.Event('visibilitychange'))
+
+      // From the answer to a take, and from the stream.
+      for (const [n, hold] of [
+        () => rig.engine.takeOver(),
+        () => rig.emit({ type: 'control', holder: 'person' }),
+      ].entries()) {
+        await act(async () => {
+          await hold()
+        })
+        expect(rig.engine.view.get().holder).toBe('person')
+        expect(releases()).toBe(n)
+        await act(async () => {
+          await new Promise(r => setTimeout(r, 65))
+        })
+        expect(rig.engine.view.get().holder).toBe('agent')
+        expect(releases()).toBe(n + 1)
+        expect(rig.inputs.at(-1)).toMatchObject({ body: { type: 'release' }, keepalive: true })
+      }
+    } finally {
+      if (origDesc) Object.defineProperty(doc, 'visibilityState', origDesc)
+      else delete (doc as { visibilityState?: unknown }).visibilityState
       await rig.dispose()
     }
   })

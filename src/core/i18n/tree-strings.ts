@@ -1,20 +1,12 @@
-// The New Year tree (#1415): the frog, the decorations, the tasks and the riddles. Spoilers.
-// Both languages are written on their own, not one from the other, as in winter-strings.ts.
+// What is said in the window of the New Year tree (#1415): the frog, the decorations, the tasks and the
+// riddles. Spoilers. It comes with the window's own script (viewers/tree.ts) and is no part of the
+// board's table; the few words of the page around it are in season-strings.ts. Both languages are
+// written on their own, not one from the other, as in winter-strings.ts.
 import type { Lang } from '../types.ts'
 import type { Entry } from './strings.ts'
 
 export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
   en: {
-    'set.tree': 'New Year tree',
-    'set.tree.note':
-      'Stands by the frog from 15 December to 14 January. Switched off, it keeps everything that hangs on it.',
-
-    'tree.title': 'The tree',
-    'tree.open': 'Open the tree',
-    'tree.loading': 'Fetching the tree…',
-    'tree.failed': 'The tree got lost on the way.',
-    'tree.retry': 'Send for it again',
-    'tree.back': 'Back to the tree',
     'tree.box': 'The box',
     'tree.box.empty': 'Empty so far. The frog has the toys, and she drives a bargain.',
     'tree.box.out': 'Everything is on the tree.',
@@ -466,20 +458,8 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.shot.failed': 'That did not work. Screenshots are still legal.',
     'tree.shot.line': 'Toys: {n}. Frogs: 1. Incidents: 0.',
     'tree.shot.file': 'tree',
-
-    'tree.midnight': '{old} is deprecated. Please move to {next}. It is not backwards compatible.',
   },
   ru: {
-    'set.tree': 'Новогодняя ёлка',
-    'set.tree.note':
-      'Стоит возле лягушки с 15 декабря по 14 января. Если выключить, всё, что на ней висит, сохранится.',
-
-    'tree.title': 'Ёлка',
-    'tree.open': 'Открыть ёлку',
-    'tree.loading': 'Несу ёлку…',
-    'tree.failed': 'Ёлка не доехала.',
-    'tree.retry': 'Послать за ней ещё раз',
-    'tree.back': 'К ёлке',
     'tree.box': 'Коробка',
     'tree.box.empty': 'Пока пусто. Игрушки у лягушки, она торгуется.',
     'tree.box.out': 'Всё на ёлке.',
@@ -929,7 +909,5 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.shot.failed': 'Не вышло. Скриншоты пока никто не отменял.',
     'tree.shot.line': 'Игрушек: {n}. Лягушек: 1. Инцидентов: 0.',
     'tree.shot.file': 'ёлка',
-
-    'tree.midnight': '{old} год объявлен устаревшим. Переходим на {next}, обратной совместимости нет.',
   },
 }

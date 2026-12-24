@@ -1,6 +1,6 @@
 // Pure parsing and formatting for `board remind` and `board every`, shared between
 // `entrypoints/cli.ts` and `services/nodes/uplink.ts`.
-import type { ScheduleEntry } from './schedule-rules.ts'
+import { CODEX_DELIVERY_UNKNOWN, type ScheduleEntry } from './schedule-rules.ts'
 import { clockIn, dateIn } from './time.ts'
 import { type Cron, nextRun, parseCron, parseWhen, shortestGap } from './when.ts'
 
@@ -145,6 +145,11 @@ export const scheduleParts = (e: ScheduleEntry, now: number, zone?: string): str
   e.idle ? 'when free' : 'on time',
 ]
 
-/** That a due entry waits for its session, and since when, for `board schedule`; '' when it does not. */
+/**
+ * That a due entry waits for its session, or went to Codex and was not seen there yet (#1151), and since when,
+ * for `board schedule`; '' when it does not.
+ */
 export const waitsPart = (e: ScheduleEntry, zone?: string): string =>
-  e.pendingSince ? `due, waits for the session since ${stamp(Number(e.pendingSince), zone)}` : ''
+  e.pendingSince
+    ? `${e.why === CODEX_DELIVERY_UNKNOWN ? 'delivery not confirmed' : 'due, waits for the session'} since ${stamp(Number(e.pendingSince), zone)}`
+    : ''
