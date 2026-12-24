@@ -148,6 +148,16 @@ test('a Default session’s ListAgents never shows a Work sleeper, nor the other
   expect(work).not.toContain('herdr-wake')
 })
 
+test('a time wake does not know is said as that, never as NaN', async () => {
+  const w = await world()
+  const all = twoProfiles(w)
+  const fake = await fakeWake({ ...all, awake: all.awake.map(s => ({ ...s, since: '' })) })
+  writeBoardConfig(w.box, wakeOnConfig(fake.port))
+  const text = contextOf(await runHook(w, 'post-list', LIST))
+  expect(text).toContain('  Api  ·  idle an unknown time')
+  expect(text).not.toContain('NaN')
+})
+
 test('SendMessage from Default to a name both profiles use wakes only Default’s, by its session id', async () => {
   const w = await world()
   const fake = await fakeWake(twoProfiles(w))

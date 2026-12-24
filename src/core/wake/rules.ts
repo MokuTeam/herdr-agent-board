@@ -8,7 +8,7 @@
 // Pure: the adapters find the shell, the folders and the transcripts, and hand them in.
 import { sameDir } from '../launch/names.ts'
 import { absoluteProfileDir, defaultProfileDir, resolveProfileDir } from '../profiles.ts'
-import { plainModel, SESSION_ID } from '../resume.ts'
+import { PLAIN, plainModel, SESSION_ID } from '../resume.ts'
 
 /** A sleeping session's profile, as wake's answers carry it: its folder, and its id when listed. */
 export interface WakeProfile {
@@ -40,8 +40,6 @@ export function canWake(f: {
   if (!f.transcript) return 'transcript'
   return null
 }
-
-const PLAIN = /^[A-Za-z0-9_.-]+$/
 
 /** A profile id the wake line may carry as it is (herdr and every shell take it without quotes); '' is not one. */
 export function plainProfile(id: string): boolean {

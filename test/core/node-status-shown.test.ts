@@ -77,3 +77,9 @@ test('how it takes an update (#793): a status without it keys as before; git aga
   expect(git).not.toBe(before)
   expect(statusShown(status({ updates: 'archive' }))).not.toBe(git)
 })
+
+test("the calls its board runs (#1454): one's start and end move the key; none, or a status without it, keys as before", () => {
+  const before = statusShown(status())
+  expect(statusShown(status({ calls: 1 }))).not.toBe(before)
+  expect(statusShown(status({ calls: 0 }))).toBe(before)
+})

@@ -711,6 +711,8 @@ export function statusShown(s: NodeStatus | null): string {
     ...(s.updates ? [s.updates] : []),
     // Only from a node with its own profiles (#802): a status without it keys as before.
     ...(s.ownProfiles ? ['own-profiles'] : []),
+    // Only while it runs a call (#1454): the call's end is told, a status without one keys as before.
+    ...(s.calls ? [['calls', s.calls]] : []),
   ])
 }
 
@@ -730,6 +732,8 @@ export interface NodeStatus {
   sessions: { awake: number; working: number; asleep: number }
   /** Launches still on their way (starting, waiting, a trust dialog). */
   launches: number
+  /** MokuPilot calls whose agent its board runs (#1454): a restart kills it. Absent from a node of an older board. */
+  calls?: number
   /** null when the folder, or every folder above it, cannot be read. */
   workRootFreeMb: number | null
   /** loggedIn: null where a folder cannot tell (macOS keeps Claude's login in the Keychain). bundle: the applied one, null before the first. */
@@ -834,6 +838,7 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
     load: s.load === null ? null : ([...(s.load as number[])] as [number, number, number]),
     sessions: { awake: counts.awake as number, working: counts.working as number, asleep: counts.asleep as number },
     launches: s.launches as number,
+    ...(isCount(s.calls) && { calls: s.calls as number }),
     workRootFreeMb: s.workRootFreeMb as number | null,
     profiles: (s.profiles as Record<string, unknown>[]).map(p => ({
       id: p.id as string,
@@ -943,6 +948,8 @@ export interface DeviceView {
   revoked?: { told: boolean; kept: boolean }
   /** Only while this board's commit is on its way to the node, or the last try failed (#590). */
   update?: DeviceUpdate
+  /** Only while this board's commit waits to go to the node by itself (#1454). */
+  updateWaits?: UpdateWait
 }
 
 /**
@@ -958,6 +965,32 @@ export interface DeviceUpdate {
   error?: string
   detail?: string
   at: number
+}
+
+/**
+ * What an update waits for before it goes by itself (#1454): how many of the node's own sessions are
+ * in a turn, the names of the first few ("…" when there are more), how many starts are on their way
+ * there, a MokuPilot call its restart would break, a session on the move to or from it. A wait with
+ * none of these is a newer master's: it reads as "something else", not as nothing. A field of its own
+ * and no `state` of DeviceUpdate: a node's `board nodes update` waits on while its master names one
+ * it does not know (entrypoints/node-remote-cli.ts verifyUpdateOnNode).
+ */
+export interface UpdateWait {
+  turns: number
+  names: string[]
+  starts: number
+  call?: true
+  move?: true
+}
+
+/** An update's wait in plain English, for the log and `board nodes`. */
+export function updateWaitWords(w: UpdateWait): string {
+  const parts: string[] = []
+  if (w.turns) parts.push(`${w.turns} ${w.turns === 1 ? 'session' : 'sessions'} in a turn (${w.names.join(', ')})`)
+  if (w.starts) parts.push(`${w.starts} ${w.starts === 1 ? 'start' : 'starts'} on the way there`)
+  if (w.call) parts.push('a MokuPilot call')
+  if (w.move) parts.push('a session on the move to or from it')
+  return (parts.join(', ') || 'something else').replace(/\p{Cc}+/gu, ' ')
 }
 
 // ---------------------------------------------------------------- the panel's edits (#510)

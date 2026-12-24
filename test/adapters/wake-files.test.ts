@@ -4,8 +4,10 @@ import { afterEach, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { withLock } from '../../src/adapters/json-store.ts'
 import {
   askWakeToForget,
+  changeWakeStatus,
   peekWakeSessions,
   readAgySleepers,
   readPiSleepers,
@@ -400,6 +402,31 @@ test('the status file: none or one that does not read is null; written atomicall
   expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ newer: { x: 1 }, state: 'stopped', at: 7 })
   expect(readdirSync(join(dir, 'state'))).toEqual(['wake-status.json'])
   expect(wakeStatusFile()).toMatch(/[\\/]wake-status\.json$/)
+})
+
+test('a change of the status is made under the file’s lock: what another process writes meanwhile is not lost', () => {
+  const file = join(folder(), 'wake-status.json')
+  changeWakeStatus(now => ({ ...now, error: 'x' }), file)
+  expect(existsSync(file)).toBe(false) // none there: nothing to change
+  writeWakeStatus({ state: 'starting', at: 5 }, file)
+  changeWakeStatus(now => {
+    // The supervisor's write waits for this one, so none can come between the read and the write.
+    expect(() => withLock(file, () => {}, 50)).toThrow()
+    return { ...now, port: 40000 }
+  }, file)
+  changeWakeStatus(() => null, file)
+  expect(readWakeStatus(file)).toEqual({ state: 'starting', at: 5, port: 40000 })
+  // Its lock left held (its holder killed): the write goes on without it, after its wait.
+  mkdirSync(`${file}.lock`)
+  const before = process.env.BOARD_LOCK_TIMEOUT_MS
+  process.env.BOARD_LOCK_TIMEOUT_MS = '30'
+  try {
+    writeWakeStatus({ state: 'running', at: 6 }, file)
+  } finally {
+    if (before === undefined) delete process.env.BOARD_LOCK_TIMEOUT_MS
+    else process.env.BOARD_LOCK_TIMEOUT_MS = before
+  }
+  expect(readWakeStatus(file)).toEqual({ state: 'running', at: 6 })
 })
 
 test('wake’s start lock: one holder at a time; taken over when its process is gone or past the deadline; given back once, only while it is its own', () => {

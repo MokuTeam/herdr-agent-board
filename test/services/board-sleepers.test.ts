@@ -181,6 +181,31 @@ test('a file sleeper whose pane runs Claude again, or is gone, is not shown', as
   assert.equal(items.find(i => i.key === 's-bill')?.workspace, 'Work stuff')
 })
 
+test('a file sleeper whose pane id herdr gave to another shell is not shown: the pane is its own by its folder or its 💤 label', async () => {
+  for (const [cwd, label, shown] of [
+    ['its own', undefined, true],
+    ['another', '💤 Billing 50%', true],
+    ['another', 'server', false],
+    ['another', undefined, false],
+  ] as const) {
+    const box = await sandbox()
+    const own = join(box.dir, 'Проект x 50%')
+    const pane = { pane_id: 'w1:p2', tab_id: 't1', workspace_id: 'w1', cwd: cwd === 'another' ? box.dir : `${own}/` }
+    const snapshot = {
+      workspaces: [{ workspace_id: 'w1', label: 'Work stuff' }],
+      tabs: [{ tab_id: 't1', workspace_id: 'w1' }],
+      panes: [{ ...pane, ...(label && { label }) }],
+    }
+    box.state({ 'api snapshot': { result: { snapshot } } })
+    const old = await fakeWake({ sleeping: [] })
+    wakeFile(box, {
+      'w1:p2': { session: 's-bill', name: 'Billing 50%', cwd: own, seen_at: SLEPT - 60_000, slept_at: SLEPT },
+    })
+    const items = await boardItems(box, { language: 'en', wakeUrl: old.url, wake: false })
+    assert.deepEqual([cwd, label, items.map(i => i.key)], [cwd, label, shown ? ['s-bill'] : []])
+  }
+})
+
 test('#204: a file sleeper whose pane wake closed is shown without a pane, its workspace and folder the file’s', async () => {
   const box = await sandbox()
   herdrState(box)

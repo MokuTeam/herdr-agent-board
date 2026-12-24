@@ -401,6 +401,15 @@ test('turned off in config.json while it runs: its API closes and it ends with 0
   expect(await listening(wake.url)).toBe(false)
 })
 
+test('wake.port changed in config.json: it ends with 75, for its supervisor to start it on the new one', async () => {
+  const box = await wakeSandbox()
+  idleAndAsleep(box)
+  const wake = await startWakeProcess(box, { port: await unusedPort() })
+  writeBoardConfig(box, wakeOnConfig(await unusedPort()))
+  expect(await exitWithin(wake.proc, 10_000)).toBe(75)
+  expect(await listening(wake.url)).toBe(false)
+})
+
 test('the reaper’s switch is followed live: its loop starts and stops without a restart', async () => {
   const box = await wakeSandbox()
   idleAndAsleep(box)
@@ -545,6 +554,24 @@ test('turned off while the reaper’s sleep is under way: it keeps its port and 
   writeFileSync(gate, '')
   expect(await exitWithin(wake.proc, 10_000)).toBe(0)
   expect(paneGets(box)).toEqual(['w1:p1'])
+})
+
+test('turned off and on again while a sleep is under way: it ends with 75 once that one is done, not 0', async () => {
+  const box = await wakeSandbox()
+  const gate = join(box.dir, 'gate')
+  runningSession(claudeDir(box), { id: SID, name: 'Billing', cwd: PROJECT })
+  herdrShows(box, [claudePane('w1:p1', SID)], {
+    'pane get': { waitFor: gate, result: { pane: claudePane('w1:p1', SID, 'working') } },
+  })
+  const port = await unusedPort()
+  const reaper = { enabled: true, idleMinutes: 1 }
+  const wake = await startWakeProcess(box, { port, wake: { reaper }, env: { PATH: withBoard(box) } })
+  await until(() => paneGets(box).includes('w1:p1'), 10_000)
+  writeBoardConfig(box, wakeOnConfig(port, { wake: { enabled: false, reaper } }))
+  await until(() => wakeLogText(box).includes(' wake turned off in config.json'))
+  writeBoardConfig(box, wakeOnConfig(port, { wake: { reaper } }))
+  writeFileSync(gate, '')
+  expect(await exitWithin(wake.proc, 10_000)).toBe(75)
 })
 
 test('asked to restart (a code change): new sleeps and wakes get 503, the sleep under way finishes, no other starts, then it ends with 75', async () => {
