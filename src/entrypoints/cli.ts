@@ -5242,13 +5242,13 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     board ??= collect(deps)
     return board
   }
-  // --session by the id of MokuPilot's running day session, which has no pane (#393): its card on
+  // --session by the id of MokuPilot's day session, which has no pane (#393): its card on
   // the board gives its name and folder, so its lane is the day's, not the folder MokuPilot runs the
   // command in. Any other session goes as before.
   const { handedParty, itemInPane, itemParty, paneTerminal, threadsConfig } = await import('../core/work-threads.ts')
   if (s && target && UUID.test(target) && !s.cwd && threadsConfig(c.threads)) {
-    const { runningDay } = await import('../adapters/mokupilot-day.ts')
-    if (runningDay()?.session.toLowerCase() === s.key.toLowerCase()) {
+    const { currentDay } = await import('../adapters/mokupilot-day.ts')
+    if (currentDay()?.session.toLowerCase() === s.key.toLowerCase()) {
       const item = (await sessions().catch(() => [])).find(i => i.key.toLowerCase() === s?.key.toLowerCase() && i.day)
       if (item) s = { key: item.key, name: item.name || s.name, cwd: item.cwd }
     }

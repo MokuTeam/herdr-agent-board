@@ -77,6 +77,8 @@ export interface Card {
   name?: string
   /** Explicit human-readable --name from launch (#1248): fallback above auto-slug, below card.name and native titles. */
   spawnName?: string
+  /** On a MokuPilot day's card: the name its Claude process ran under, for while the day is away and the process gone (#1498). */
+  dayName?: string
   /**
    * On a pane's own card: the terminal whose start left it there until its session has an id, `spawnName`
    * at the folder-trust dialog (#805) or a launch's lane and the rest (#1506).
@@ -526,6 +528,8 @@ export interface Item {
   call?: CallView | null
   /** A MokuPilot day session (#331, core/mokupilot-day.ts): it has no pane, messages go to its day's inbox. */
   day?: true
+  /** That day does not run now but is not over (#1498): its MokuPilot is closed or crashed, or its computer has just been asleep. What is sent to it waits. */
+  dayAway?: true
   /** On a node's day card (#1358): the conversations that day had before this one, oldest first; its master follows them (services/day-watches.ts). */
   dayFrom?: string[]
   /**

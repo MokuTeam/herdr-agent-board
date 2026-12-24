@@ -459,6 +459,7 @@ const ITEM: Record<string, Check> = {
   fork: orNull(shape({ of: ref, at: num }, ['of', 'at'])),
   call: orNull(call),
   day: yes,
+  dayAway: yes,
   // Oldest first: a list too long loses the oldest.
   dayFrom: (v, k) => list(ref, MAX_DAY_FROM)(Array.isArray(v) ? v.slice(-MAX_DAY_FROM) : v, k),
   profile: orNull(str(LEN.id)),

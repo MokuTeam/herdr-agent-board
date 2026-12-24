@@ -50,6 +50,7 @@ const WAITS: Record<string, string> = {
   // A sleep waits for them too, as a restart does.
   tasks: 'sched.tasks',
   'node-offline': 'sched.nodeOffline',
+  'day-away': 'sched.dayAway',
 }
 
 /** Why a due entry has not gone out yet; nothing while it is not waiting. A restart: how it stands. */

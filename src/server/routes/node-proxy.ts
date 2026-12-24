@@ -843,6 +843,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           error: `${agy ? 'Antigravity' : claude ? 'Claude Code' : 'Codex'} continuation session changed`,
         }
       // As the scheduler holds a session of its own: one that sleeps waits for a noWake entry, one that works for an idle one.
+      // A MokuPilot day that is away there (#1498) gets it once it goes on.
+      if (item.dayAway) return { ok: false, asleep: true, dayAway: true, error: 'asleep' }
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
       if (o.idle && busyForIdle(item)) return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)

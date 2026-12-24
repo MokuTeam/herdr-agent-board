@@ -163,7 +163,7 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
       pane: str(i.pane) || null,
       cwd: str(i.cwd),
       sleeping: !noPane && i.sleeping === true,
-      status: noPane ? 'no-pane' : str(i.status),
+      status: noPane ? 'no-pane' : i.dayAway === true ? 'away' : str(i.status),
       day: i.day === true,
       activity: Math.max(num(i.activity), num(i.lastAt)),
       movedTo: str(i.movedTo) || null,

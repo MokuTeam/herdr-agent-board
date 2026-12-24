@@ -16,7 +16,7 @@ import {
   paneTerminals,
   snapshot,
 } from '../adapters/herdr.ts'
-import { reportToDay, runningDay } from '../adapters/mokupilot-day.ts'
+import { currentDay, reportToDay } from '../adapters/mokupilot-day.ts'
 import { pause } from '../adapters/pacing.ts'
 import { possibleProfilePanes, provenProfilePanes } from '../adapters/profile-panes.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
@@ -878,9 +878,11 @@ async function sendAnyway(pane: string, kind: string, text: string, name: string
  * this session's.
  */
 function toDay(item: Item, text: string): ActionResult {
-  const day = runningDay()
+  const day = currentDay()
   if (!day || !item.session || day.session.toLowerCase() !== item.session.toLowerCase())
     return { ok: false, error: t('err.dayOver', { name: item.name }) }
+  // Its heartbeat stopped (#1498), maybe since the last refresh: an entry waits for it, none is given up.
+  if (day.away) return { ok: false, busy: true, error: t('err.dayAway', { name: item.name }) }
   try {
     reportToDay(day.folder, boardNotice(text) ? 'agent board' : 'the user, on the agent board', text)
     return { ok: true }

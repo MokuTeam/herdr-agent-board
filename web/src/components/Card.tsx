@@ -225,7 +225,11 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
   const age = cardAge(item, now, t)
   const renamed = item.name !== item.autoName && !!item.autoName
   const was = renamed ? t('rename.was', { name: item.autoName }) : undefined
-  const status = item.projectMasterOffline ? t('status.no-pane') : t(`col.${item.column}`)
+  const status = item.projectMasterOffline
+    ? t('status.no-pane')
+    : item.dayAway
+      ? t('status.dayAway')
+      : t(`col.${item.column}`)
   return (
     <div className="card-top">
       {item.sleeping ? (
@@ -248,7 +252,9 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
       <span
         className="card-status"
         style={{ '--c': COLUMN_COLORS[item.column] }}
-        title={item.projectMasterOffline ? t('projectMaster.offline') : status}
+        title={
+          item.projectMasterOffline ? t('projectMaster.offline') : item.dayAway ? t('status.dayAway.title') : status
+        }
       >
         {status}
       </span>

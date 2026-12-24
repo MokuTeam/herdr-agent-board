@@ -61,6 +61,7 @@ import { type FSWatcher, mkdirSync, watch } from 'node:fs'
 import { beginReport, deferReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
 import { readCard } from '../adapters/cards.ts'
 import { codexRunIn, type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
+import { dayPredecessors } from '../adapters/mokupilot-day.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
@@ -81,6 +82,7 @@ import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
+import { rekeyMovedEntry } from '../core/move-device.ts'
 import { matchNodeKey, nodeConfig, nodeKey, parseNodeKey } from '../core/nodes.ts'
 import { callTitle } from '../core/notices.ts'
 import { profileLabel, sessionProfile } from '../core/profiles.ts'
@@ -88,6 +90,7 @@ import { inQuietWindow, quietWindowOf } from '../core/quiet-window.ts'
 import {
   CODEX_DELIVERY_UNKNOWN,
   cleanText,
+  DAY_AWAY_WHY,
   HELD_PROMPT_MS,
   NODE_OFFLINE_WHY,
   promptOf,
@@ -106,6 +109,7 @@ import {
   withLimit,
   withoutStretch,
 } from '../core/stuck.ts'
+import { TURN_RESUME_KIND } from '../core/turn-resume.ts'
 import type { Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
@@ -148,7 +152,7 @@ import {
 } from './thread-continuation.ts'
 import { currentWakeMode } from './wake/mode.ts'
 import { watchPass } from './watches.ts'
-import { lineMissed, recordOwnerPostFailure } from './work-threads.ts'
+import { CARRIED_BY, lineMissed, recordOwnerPostFailure } from './work-threads.ts'
 import { type Verifier, verdictMissed } from './work-verify.ts'
 import { passScopedWorkdeskReminders } from './workdesk-node-reminders.ts'
 import {
@@ -203,6 +207,28 @@ type StuckAs = { why?: string; atOnce?: boolean }
 
 /** A plain one-off reminder, which goes in one prompt with others due beside it (#306). */
 const joins = (e: ScheduleEntry): boolean => !e.kind && !e.cron && !e.receipt && e.decision === undefined
+/** What only the session it is for can take, so it does not follow a MokuPilot day to its next conversation (#1498). */
+const OWN_KINDS: ReadonlySet<unknown> = new Set(['restart', 'sleep', 'verify', TURN_RESUME_KIND, CONTINUATION_KIND])
+const followsDay = (e: ScheduleEntry): boolean =>
+  !OWN_KINDS.has(e.kind) && !e.receipt && !e.codexRun && !e.terminal && e.decision === undefined
+
+/**
+ * Whether something older that waited while the MokuPilot day `item` was away (#1498) still has to go before
+ * `e`; not what waits for the day to be free. `going`: what goes now, with `e` behind it.
+ */
+const olderHeld = (e: ScheduleEntry, item: Item | undefined, ready: ScheduleEntry[], going: ScheduleEntry[] = []) =>
+  !!item?.day &&
+  ready.some(
+    h =>
+      h.why === DAY_AWAY_WHY &&
+      h.key === e.key &&
+      isBefore(h, e) &&
+      !going.includes(h) &&
+      (!h.idle || !!e.idle || !busyForIdle(item)),
+  )
+/** The order entries of one session go in: by when they are due, then by when they were made. */
+const isBefore = (a: ScheduleEntry, b: ScheduleEntry): boolean =>
+  a.next < b.next || (a.next === b.next && (a.created ?? 0) < (b.created ?? 0))
 // The texts of a joined prompt, at most: herdr gets the prompt as one argument, and Windows refuses
 // a long one. What is left over goes on the next tick, as the next prompt.
 const JOINED_MAX = 8000
@@ -218,6 +244,8 @@ export type RemoteSent =
       error: string
       gone?: boolean
       asleep?: boolean
+      /** With `asleep`: a MokuPilot day there that does not run now (#1498). */
+      dayAway?: true
       busy?: boolean
       dialog?: boolean
       draft?: boolean
@@ -318,6 +346,8 @@ export function startScheduler({
   const settleMs = (): number => Math.min(60, Number(cfg.restartSettleSec ?? 8) || 0) * 1000
   /** The sessions of the last tick, other devices' among them: who is to hear of an entry given up (#1389). */
   let onBoard: readonly Item[] = []
+  /** The conversations seen as a MokuPilot day: one that is gone may go on in another (followDay). */
+  const days = new Set<string>()
   const flying = new Set<string>() // sessions with a run on its way: one at a time per session
   const looking = new Set<string>() // entries whose delivery to Codex is being looked for (#1151)
   // Runs that went out but whose entry could not be updated (its lock was taken): the next
@@ -442,11 +472,7 @@ export function startScheduler({
       const headBlocked = (e: ScheduleEntry): boolean =>
         ready.some(
           earlier =>
-            earlier !== e &&
-            earlier.key === e.key &&
-            (earlier.next < e.next || (earlier.next === e.next && (earlier.created ?? 0) < (e.created ?? 0))) &&
-            earlier.why !== 'asleep' &&
-            (!earlier.idle || !!e.idle),
+            earlier.key === e.key && isBefore(earlier, e) && earlier.why !== 'asleep' && (!earlier.idle || !!e.idle),
         )
       // Fresh: whether a session sleeps or works decides what happens now.
       let native: HerdrSnapshot | undefined
@@ -481,6 +507,11 @@ export function startScheduler({
         }
       }
       onBoard = withRemote(items)
+      // They go on the next tick, in their order with what is there for that conversation already.
+      if (!paused && !stopped && followDay(all)) {
+        onChange()
+        return
+      }
       // Sessions that do not take what is due (#1389), said before the next try of each.
       if (!paused && !stopped && all.some(e => e.stuckSince !== undefined || e.about !== undefined)) {
         const said = tellStuck({
@@ -502,6 +533,7 @@ export function startScheduler({
       let changed = false
       const dispatchRemote = (entry: ScheduleEntry, via: RemoteDelivery, device: string): void => {
         if (flying.has(entry.key)) return
+        const remoteItem = remoteItems?.().find(i => i.key === entry.key)
         if ((!entry.kind || entry.kind === 'telegram') && !entry.receipt) {
           const devState = via.deviceState?.(device)
           if (devState === 'revoked' || devState === 'forgotten') {
@@ -516,11 +548,14 @@ export function startScheduler({
             heldDevices.add(device)
             return
           }
+          if (devState === 'online' && remoteItem?.dayAway) {
+            holdForDay(entry, now)
+            return
+          }
         }
-        if (headBlocked(entry)) return
+        if (headBlocked(entry) || olderHeld(entry, remoteItem, ready)) return
         flying.add(entry.key)
         let settled = false
-        const remoteItem = remoteItems?.().find(i => i.key === entry.key)
         viaNode(entry, via, device, !!remoteItem && isCodexItem(remoteItem) && !remoteItem.day, remoteItem)
           .then(done => {
             settled = done
@@ -666,6 +701,13 @@ export function startScheduler({
           untilAwake(entry, now)
           continue
         }
+        // One for a MokuPilot day that is away (#1498) waits the same way, until the day goes on or is over,
+        // and then goes before what came after it.
+        if (item?.dayAway) {
+          holdForDay(entry, now)
+          continue
+        }
+        if (olderHeld(entry, item, ready)) continue
         if (flying.has(entry.key) || (item && flying.has(item.key)) || (item?.sleeping && waking >= MAX_WAKING))
           continue
         // Other plain reminders due for this session in the same minute go with it, one prompt
@@ -723,7 +765,8 @@ export function startScheduler({
         !flying.has(e.key) &&
         delivered.get(e.id) !== e.next &&
         workdeskDue(e) &&
-        targetOf(e, items, profileIdOf).item?.key === item.key
+        targetOf(e, items, profileIdOf).item?.key === item.key &&
+        !olderHeld(e, item, ready, [entry, ...more])
       if (!joined) continue
       size += String(e.text).length + 1
       if (size > JOINED_MAX) break
@@ -1161,13 +1204,15 @@ export function startScheduler({
       if (named !== undefined) return true
     }
     // One for a pane's terminal (#1446) waits on: a session may still start there, and else its giver is told.
-    if (r.gone && entry.why === NODE_OFFLINE_WHY && !entry.terminal) {
+    // One for a MokuPilot day (#1498) waits too: the day may go on there in a new conversation.
+    if (r.gone && entry.why === NODE_OFFLINE_WHY && !entry.terminal && !days.has(entry.key)) {
       if (entry.codexRun) lost(entry, now)
       else endRemote(entry, now, 'gone')
       return true
     }
     if (r.asleep) {
-      untilAwake(entry, now)
+      if (r.dayAway) holdForDay(entry, now)
+      else untilAwake(entry, now)
       return false
     }
     // Offline hold time never counts against scheduleWaitMin once the node is back.
@@ -1725,18 +1770,62 @@ export function startScheduler({
   }
 
   /**
-   * A `noWake` entry for a sleeping session: tried again on the next tick, the wait not counted,
-   * so it is never missed for this; it goes once the session is awake.
+   * What waits for a conversation a MokuPilot day had before goes to the one it has now (#1498), as the
+   * day's watches and threads do (services/day-watches.ts), with threads on or off. Each keeps its id, so
+   * it goes once. What a session that is still on the board waits for stays its own. How many went.
    */
-  function untilAwake(entry: ScheduleEntry, now: number): void {
+  function followDay(all: readonly ScheduleEntry[]): number {
+    for (const i of onBoard) if (i.day) days.add(i.key)
+    const there = new Set(onBoard.flatMap(i => [i.key, i.session ?? '']))
+    const threads = !!threadsConfig(cfg.threads)
+    // A line on what waits for the owner goes with its watch, or not at all (work-threads.ts carryWatches).
+    const left = all.filter(e => !there.has(e.key) && followsDay(e) && !(threads && e.by === 'asks'))
+    if (!left.length) return 0
+    const now = Date.now()
+    let moved = 0
+    for (const day of onBoard) {
+      if (!day.day || !day.session) continue
+      const before = moved
+      const from = new Set(day.device ? day.dayFrom : dayPredecessors(day.session))
+      for (const { id, key } of left) {
+        if (!from.has(key)) continue
+        const went = updateEntry(id, e => {
+          const next = e.claim ? undefined : rekeyMovedEntry(e, key, day.key, { name: day.name })
+          return (
+            next && {
+              ...next,
+              // Not the conversation's own pending line, which its next event replaces.
+              ...((e.by === 'threads' || e.by === 'asks') && { by: CARRIED_BY }),
+              ...(e.next <= now && { why: DAY_AWAY_WHY, pendingSince: e.pendingSince ?? now }),
+            }
+          )
+        })
+        if (went) moved++
+      }
+      if (moved > before)
+        log(`schedule: ${moved - before} entries of the day's earlier conversations go to ${day.name || day.key}`)
+    }
+    return moved
+  }
+
+  /**
+   * A `noWake` entry for a sleeping session: tried again on the next tick, the wait not counted,
+   * so it is never missed for this; it goes once the session is awake. `why`: another wait of that kind.
+   */
+  function untilAwake(entry: ScheduleEntry, now: number, why = 'asleep'): void {
     updateEntry(entry.id, e => ({
       ...e,
       ...NO_STRETCH,
       pendingSince: e.pendingSince ?? now,
       tried: now,
-      why: 'asleep',
+      why,
       claim: undefined,
     }))
+  }
+
+  /** One for a MokuPilot day that is away (#1498): written once, and due at every tick until the day is back. */
+  function holdForDay(entry: ScheduleEntry, now: number): void {
+    if (entry.why !== DAY_AWAY_WHY || entry.claim) untilAwake(entry, now, DAY_AWAY_WHY)
   }
 
   /** A cron entry after a run: its next time, the waiting fields cleared. */

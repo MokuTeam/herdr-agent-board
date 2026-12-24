@@ -5,6 +5,7 @@
 // the store has no live/dying entries.
 import { addEntry } from '../adapters/schedule-store.ts'
 import { t as boardT } from '../core/lang.ts'
+import { isRunningDay } from '../core/mokupilot-day.ts'
 import { parseNodeKey } from '../core/nodes.ts'
 import type { NsStore } from '../core/ns-sessions.ts'
 import { type NsNotifyPrefs, planNsNotices } from '../core/ns-sessions-notify.ts'
@@ -79,7 +80,7 @@ export function createNsSessionsNotify(o: NsSessionsNotifyOptions): NsSessionsNo
       }
       if (notices.length > 0) {
         const at = now()
-        const day = o.items().find(i => i.day && !i.lostAccess)
+        const day = o.items().find(i => isRunningDay(i) && !i.lostAccess)
         for (const n of notices) {
           notified.add(n.key)
           while (notified.size > MAX_NOTIFIED) {
