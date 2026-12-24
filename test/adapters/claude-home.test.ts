@@ -8,6 +8,7 @@ import {
   cwdOf,
   defaultClaudeHome,
   lastCwdOf,
+  projectCwd,
   readUsageCache,
   sessionCwd,
   transcriptCwd,
@@ -592,6 +593,38 @@ describe('transcriptCwd (#621)', () => {
       { type: 'user', cwd: 'C:\\Work\\atlas' },
     ])
     assert.equal(await transcriptCwd(movedDeleted, deletedTarget), deletedTarget)
+  })
+
+  test('a moved session that ran on in a subfolder: the project folder above it, not the other computer’s (#1448)', async () => {
+    const root = newRoot()
+    // The other computer's folder is there on this one too: the case that took the wrong one.
+    const source = join(root, 'atlas')
+    const here = join(root, 'проект 100%')
+    const web = join(here, 'web', 'src')
+    const beside = join(root, 'elsewhere')
+    for (const dir of [source, web, beside]) mkdirSync(dir, { recursive: true })
+    const under = projectFolderName(here)
+    const ran = putTranscript(root, under, 'ran', [{ cwd: source }, { cwd: here }, { cwd: web }])
+    assert.equal(await transcriptCwd(ran), here)
+    assert.equal(await projectCwd(ran), here)
+    // The card's folder says it too, before any turn here; one outside the project says nothing.
+    const fresh = putTranscript(root, under, 'fresh', [{ cwd: source }])
+    assert.equal(await transcriptCwd(fresh, web), here)
+    assert.equal(await transcriptCwd(ran, beside), here)
+    assert.equal(await transcriptCwd(fresh, beside), source)
+    // The project gone from this computer: still its path here, so the caller names it.
+    const gone = join(root, 'gone')
+    const lost = putTranscript(root, projectFolderName(gone), 'lost', [{ cwd: source }, { cwd: join(gone, 'web') }])
+    assert.equal(await transcriptCwd(lost), gone)
+    // Windows: its own separators, and a drive's letter in either case.
+    const win = putTranscript(root, projectFolderName('C:\\Work\\atlas'), 'win', [
+      { cwd: '/srv/atlas' },
+      { cwd: 'c:\\Work\\atlas\\web' },
+    ])
+    assert.equal(await transcriptCwd(win, '', { platform: 'win32', isDir: () => true }), 'c:\\Work\\atlas')
+    // One that never moved keeps the folder it began in, whatever folder it is in now.
+    const stayed = putTranscript(root, under, 'stayed', [{ cwd: here }, { cwd: web }])
+    assert.equal(await transcriptCwd(stayed, web), here)
   })
 
   test('handles project-folder encoding collisions, custom folder layouts, and missing transcripts', async () => {
