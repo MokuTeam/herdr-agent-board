@@ -102,7 +102,7 @@ import {
   type Written,
   watch,
 } from '../services/work-threads.ts'
-import { giveVerdict, type SelfAnswer, verdictGate } from '../services/work-verify.ts'
+import { asksOut, giveVerdict, type SelfAnswer, verdictGate } from '../services/work-verify.ts'
 import { callBoard, forwardNodeCall, type NodeCall, type NodeCallAnswer, type OwnerCallBody } from './node-call.ts'
 
 export type { NodeCall, NodeCallAnswer }
@@ -141,7 +141,10 @@ board thread post <key> --accept "<check>"
 board thread set <key> --verify on|off
 board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
   On a thread with --verify, a session's done is held until a verifier the board starts checks it
-  against the --accept lines; only that verifier gives the verdict, a pass with its report as --file.`
+  against the --accept lines; only that verifier gives the verdict, a pass with its report as --file.
+  The second fail in a row and an unsure are for the session that made the thread (the owner when it
+  is not there): it accepts the work with board thread done <key> "<summary>", or sends it back with
+  board thread post <key> --status doing "<what to fix>".`
 
 /** What the usage says more while case files are on (#488). */
 export const CASES_USAGE = `case files (#488):
@@ -1001,11 +1004,16 @@ class Run {
         const self = await this.ctx.self?.().catch((err: unknown) => ({
           why: err instanceof Error ? err.message : String(err),
         }))
+        // Who made the thread settles it in the owner's place, while it is on the board (#1189).
+        const by = head.createdBy
+        const creator =
+          by.kind === 'session' && asksOut(head, outcome) ? await this.ctx.findNotify?.(by.key).catch(() => null) : null
         const w = giveVerdict(this.write, head, {
           outcome,
           line: words.join(' '),
           files: a.all('--file'),
           self: self ?? null,
+          creator: creator ?? null,
         })
         return this.wrote(w, [`verdict ${outcome}`])
       }

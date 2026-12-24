@@ -3213,8 +3213,9 @@ the board missed is made up for later; a day in your own terminal takes nothing 
 all for the next agent day. So the new one hears the same threads
 without watching them again, and whoever works on a thread the day handed out hears what it writes
 there. Each entry keeps the conversation that wrote it; a closed thread stays as it ended. A day on
-another device is followed too, once that device's board is of this version. The owner watch is
-MokuPilot's to move.
+another device is followed too, once that device's board is of this version. The owner watch
+(`watch --owner`) goes along as well, with a line still pending for it, unless the new conversation
+has one of its own: then the earlier one's is dropped (#1375).
 
 With the key absent nothing changes: no brief line, nothing in the payload, nothing in the hook that
 runs on every prompt, the tables in `board.db` stay empty, and no task board is read. Not yet:
@@ -3250,9 +3251,26 @@ entries), a checklist (`docs/agents/verify-checklist.md`, general; `"brief"` nam
 or one per lane, such as `docs/agents/verify-checklist-code.md` for code), and the rule that it
 changes nothing and ends with one verdict. Only that session, from itself, runs
 `board thread verdict <key> pass --file <report> "<line>"` (a pass needs its report),
-`fail "<line>"` (back to the worker, who hears one line; the second fail in a row goes to you) or
-`unsure "<what it could not check>"` (to you, no fail). A pass closes the thread and its watchers
-hear "done (verified)". No verdict within `"limitMin"` (30), or a verifier that could not start
+`fail "<line>"` (back to the worker, who hears one line) or `unsure "<what it could not check>"` (no
+fail). A pass closes the thread and its watchers hear "done (verified)". The second fail in a row and
+an `unsure` go to whoever handed the work out (#1189). When a session made the thread, that session
+is asked, not you: the thread is `waiting`, with its name and the verifier's line in what it waits on,
+and it gets one line at once, which wakes it if it sleeps. It settles it one of two ways:
+`board thread done <key> "<summary>"` accepts the work (that done is not verified again, also in a
+lane that always verifies), `board thread post <key> --status doing "<what to fix>"` sends it back to
+whoever said it was done and to the thread's assignee, with those words in their line (longer than a
+line takes, it says where the rest is). Giving the thread to another session settles it as well, by that
+session or by you on the panel (`board thread set <key> --assignee <session>`): that one goes on with it
+and hears what the verifier found, the worker before it hears nothing; so does `--verify off`, which
+sends the work back unverified. Until then the worker's line says whom the thread waits on, and a
+`done`, another status or a new assignee from anyone but that session and you is refused, so no second
+verifier starts over the question. Only when it cannot decide does it ask you, with
+`board thread ask <key>`; your answer goes back to it. You are asked as before when you made the thread, when it is shared, when the
+session that made it is the worker itself, and when that session is not on the board (archived, gone,
+or a new conversation after `/clear`). The thread comes to you later when that session goes away after
+it was asked, or its device is offline, for three minutes; when its line could not be typed in for
+`scheduleWaitMin` (four hours; a dialog, unsent text); and when verified done is switched off. A
+MokuPilot day's next conversation takes its place, and gets the line again if it is not settled yet. No verdict within `"limitMin"` (30), or a verifier that could not start
 (including a node that is offline, cannot start Claude, or has no usable profile), and
 the thread comes to you with the reason. Two verifiers run at once at most (`"max"`); the others wait
 their turn. After its verdict the verifier is archived once it is free. You can confirm a held done

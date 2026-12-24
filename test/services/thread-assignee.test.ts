@@ -24,6 +24,7 @@ import {
   type WatchWhat,
 } from '../../src/core/work-threads.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
+import { scheduleFollows } from '../../src/services/session-switch.ts'
 import { CONTINUATION_KIND, isThreadNews, recoverContinuations } from '../../src/services/thread-continuation.ts'
 import { beginThreadTurn, stopThreadTurn } from '../../src/services/thread-stop.ts'
 import {
@@ -492,6 +493,28 @@ describe('what a session waits for', () => {
       expect(entriesOf(db, head.id).at(-1)?.set?.back).toEqual(to)
     }
   })
+
+  test.each(sentBack)(
+    '%s, not delivered yet when the session moves: a later note keeps it (#1365)',
+    (_what, write, line) => {
+      const head = started()
+      write(head)
+      for (const to of [session('pane-wP:p9', 'бен 100%'), session(`@laptop:${ben.key}`, 'ben')]) {
+        const from = live(head).assignee as Session
+        db.write('test', tx => rekeySession(tx, from.key, to.key, to.name))
+        scheduleFollows(from.key, to.key)
+        expect(lines(to)).toEqual([line + MORE])
+        post(lead, head, { text: 'the second sheet too' })
+        expect(lines(to)).toEqual([line + MORE])
+        expect(lines(from)).toEqual([])
+      }
+      // Delivered, it is said: the next note is only that.
+      const last = live(head).assignee as Session
+      deliver(last)
+      post(lead, head, { text: 'and the third' })
+      expect(lines(last)).toEqual([`atlas-1 +1${MORE}`])
+    },
+  )
 
   test.each(sentBack)('%s after a move there and back: as if it never moved', (_what, write, line) => {
     const head = started()
