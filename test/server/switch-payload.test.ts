@@ -54,6 +54,12 @@ const MOVES = ${JSON.stringify(moves)}
 const RECORDS = ${JSON.stringify(records)}
 // How moves asked through the page ended (#1119, server/routes/switch.ts createSwitchEnds), by card key.
 const ENDS = new Map(${JSON.stringify(ENDS)})
+const minutesAgo = (key, min) => ({
+  key, session: key, pane: 'n1:p1', workspace: null, cwd: '/srv/Проект 50%', status: 'idle', name: key, autoName: '',
+  category: 'other', categorySet: false, column: 'idle', attention: '', device: 'server-1',
+  switchEnd: { ok: false, to: 'agy', at: Date.now() - min * 60_000, lines: ['Not moved: 50%'] },
+})
+const AWAY = [minutesAgo('@server-1:in-time', 9), minutesAgo('@server-1:over', 11)]
 let listed = 0
 // The web board's look at moves (services/session-switch.ts): down (no folder seen, no move begun), or up.
 const FILES = RECORDS.map((rec, i) => ({ file: 'r' + i + '.json', rec }))
@@ -72,6 +78,9 @@ const boards = {
   records: make('records', { moves: up.read }),
   ended: make('ended', { switchEnds: () => ENDS }),
   endsNone: make('endsNone', { switchEnds: () => new Map() }),
+  // Another device's cards (#1171): on its master, and as the master gives them to a node's page.
+  away: make('away', { nodes: () => ({ part: () => ({ items: AWAY, launches: [], schedules: [], devices: [] }), find: () => undefined }) }),
+  relayed: make('relayed', { masterSlices: () => ({ items: AWAY }) }),
 }
 for (const b of Object.values(boards)) await b.refresh()
 const payload = b => {
@@ -85,7 +94,19 @@ process.exit(0)
 
 type Payload = Record<string, unknown>
 type Boards = Record<
-  'now' | 'agy' | 'noClaude' | 'nullMoves' | 'none' | 'down' | 'throws' | 'moving' | 'records' | 'ended' | 'endsNone',
+  | 'now'
+  | 'agy'
+  | 'noClaude'
+  | 'nullMoves'
+  | 'none'
+  | 'down'
+  | 'throws'
+  | 'moving'
+  | 'records'
+  | 'ended'
+  | 'endsNone'
+  | 'away'
+  | 'relayed',
   Payload
 >
 type Got = { boards: Boards; looked: Record<string, number>; listed: number; logs: string[] }
@@ -191,13 +212,29 @@ test('how a move asked through the page ended (#1119): on the card of that key, 
   expect(without(boards.ended, 'items')).toEqual(without(boards.now, 'items'))
 }, 30_000)
 
+test("another device's card, its copy here no newer (#1171): how its move ended goes after ten minutes by this board's clock, the card stays as it is", async () => {
+  const box = await sandbox()
+  const { boards } = await payloads(box, PANES(box.dir))
+  for (const b of [boards.away, boards.relayed]) {
+    const cards = keyed(b)
+    expect(cards.get('@server-1:in-time')?.switchEnd).toMatchObject({ ok: false, lines: ['Not moved: 50%'] })
+    const over = cards.get('@server-1:over') ?? {}
+    expect(over).toEqual({
+      ...without(cards.get('@server-1:in-time') ?? {}, 'switchEnd'),
+      key: '@server-1:over',
+      session: '@server-1:over',
+      name: '@server-1:over',
+    })
+  }
+}, 30_000)
+
 test('an agy card: Claude Code is looked for, and switchTo says where it can go; nothing else changes', async () => {
   const box = await sandbox()
   const agyPane = { pane_id: '5', agent: 'agy', agent_session: { value: AGY }, agent_status: 'idle', cwd: box.dir }
   const { boards, looked } = await payloads(box, [...PANES(box.dir), agyPane])
   expect(boards.now.items).toHaveLength(5)
-  expect(boards.now.switchTo).toEqual({ claude: true })
-  expect(boards.agy.switchTo).toEqual({ agy: true, claude: true })
+  expect(boards.now.switchTo).toEqual({ claude: true, back: true })
+  expect(boards.agy.switchTo).toEqual({ agy: true, claude: true, back: true })
   expect(boards.noClaude).not.toHaveProperty('switchTo')
   expect(without(boards.now, 'switchTo')).toEqual(boards.noClaude)
   expect(looked.now).toBeGreaterThan(0)

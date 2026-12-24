@@ -31,6 +31,7 @@ import {
   readMoveRecord,
   saveMoveRecord,
   switchesDir,
+  wantOfMove,
 } from '../../src/adapters/switch-records.ts'
 import {
   peekWakeForget,
@@ -121,10 +122,10 @@ const rec = (uuid: string, parentUuid: string | null, extra: Rec): string =>
   })
 const user = (uuid: string, parent: string | null, content: unknown): string =>
   rec(uuid, parent, { type: 'user', message: { role: 'user', content } })
-const asst = (uuid: string, parent: string | null, id: string, text: string): string =>
+const asst = (uuid: string, parent: string | null, id: string, text: string, model = 'claude-x'): string =>
   rec(uuid, parent, {
     type: 'assistant',
-    message: { id, type: 'message', role: 'assistant', model: 'claude-x', content: [{ type: 'text', text }] },
+    message: { id, type: 'message', role: 'assistant', model, content: [{ type: 'text', text }] },
   })
 /** A short Claude Code session: two turns, Cyrillic and % in them. */
 const CLAUDE_LINES = [
@@ -162,6 +163,8 @@ interface World {
   item(): SwitchItem
   /** Whether a line typed into the pane starts its agent. */
   starts: boolean
+  /** What `board resume` would read of the move's record as the last target started (#1178). */
+  pinned?: string | undefined
 }
 
 /**
@@ -240,6 +243,7 @@ function world(from: 'claude' | 'agy', session: string): World {
     a => {
       const m = /^board resume (--agy )?(\S+)/.exec(a[3] ?? '')
       if (!m || !w.starts) return
+      w.pinned = wantOfMove(m[2] as string)?.modelWant
       const agent = m[1] ? 'agy' : 'claude'
       pane.agent = agent
       pane.agent_status = 'idle'
@@ -294,6 +298,7 @@ function world(from: 'claude' | 'agy', session: string): World {
       transcriptPath: () => null,
     }),
     profiles: () => [{ id: 'default', title: 'Default', dir: claudeDir, color: '', hidden: false }],
+    claudeProgram: () => ['claude'],
     ready: async () => ({ ok: true }),
     schedule: () => listEntries(),
     leaving: async () => false,
@@ -346,6 +351,9 @@ const agySource = (w: World): void => {
   })
   if (!r.ok) throw new Error(r.error)
 }
+/** The answer's line of the model the target starts on (#1178): `model`, or the target's default. */
+const startsOn = (target: string, model?: string): string =>
+  t('switch.startsOn', { model: model ?? t('switch.modelDefault', { target }) })
 const runs = (w: World): string[] => w.io.calls.filter(c => c[0] === 'pane' && c[1] === 'run').map(c => c[3] ?? '')
 /** One more step in an agy conversation, as agy adds when it takes a turn: the last one again, one further. */
 function addStep(dbPath: string): void {
@@ -691,7 +699,7 @@ describe('a move that goes through', () => {
     expect(existsSync(claudeSessionFile(w.claudeDir, PROJECT, out.session))).toBe(true)
   })
 
-  test('agy to Claude pins only a full --model on the new card for the next wake', async () => {
+  test('agy to Claude with --model: typed as asked, named in the answer, kept on the new card as what was asked for', async () => {
     for (const model of ['claude-opus-5-5', 'opus']) {
       const w = world('agy', AGY)
       agySource(w)
@@ -704,8 +712,154 @@ describe('a move that goes through', () => {
       })
       if (!out.ok) throw new Error(out.error)
       expect(runs(w)).toEqual([`board resume ${out.session} --profile default --model ${model}`])
-      expect(readCard(out.session)?.modelWant).toBe(model === 'opus' ? undefined : model)
+      expect(out.text.split('\n')[1]).toBe(startsOn('Claude Code', model))
+      expect(readCard(out.session)?.modelWant).toBe(model)
     }
+  })
+
+  test('to agy: the answer names the model asked for, or its default; the card keeps the one asked for (#1178, #1179)', async () => {
+    for (const model of ['gemini-4-carbon-low', undefined]) {
+      const w = world('claude', SID)
+      claudeSource(w)
+      writeCard(SID, { modelWant: 'haiku' })
+      const out = await switchSession(w.ports, {
+        item: w.item(),
+        to: { agent: 'agy' },
+        model,
+        trust: false,
+        caller: {},
+      })
+      if (!out.ok) throw new Error(out.error)
+      expect(runs(w)).toEqual([`board resume --agy ${out.session}${model ? ` --model ${model}` : ''}`])
+      expect(out.text.split('\n')[1]).toBe(startsOn('agy', model))
+      expect(readCard(out.session)?.modelWant).toBe(model)
+    }
+  })
+
+  describe('back in Claude Code with no --model (#1178)', () => {
+    interface Way {
+      settings?: Record<string, unknown>
+      program?: string[]
+      args?: string[]
+      want?: string
+      model?: string
+      /** Its first question is longer than what counts as fitting any window. */
+      long?: boolean
+      /** agy takes no turn. */
+      idle?: boolean
+    }
+    /** A session whose Claude Code turns ran on `models`, moved to agy, which takes a turn, and back. */
+    const back = async (models: string[], o: Way = {}) => {
+      const w = world('claude', SID)
+      const lines = models.flatMap((m, i) => [
+        user(`u${i}`, i ? `a${i - 1}` : null, o.long && !i ? 'Вопрос 50% '.repeat(12_000) : `Вопрос ${i}, 50%`),
+        asst(`a${i}`, `u${i}`, `m${i}`, `Ответ ${i}`, m),
+      ])
+      claudeSource(w, lines)
+      if (o.settings) writeFileSync(join(w.claudeDir, 'settings.json'), JSON.stringify(o.settings))
+      if (o.program) w.ports.claudeProgram = () => o.program ?? []
+      const { args } = o
+      const profiles = w.ports.profiles()
+      if (args) w.ports.profiles = () => profiles.map(x => ({ ...x, args }))
+      if (o.want) writeCard(SID, { modelWant: o.want })
+      const there = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+      if (!there.ok) throw new Error(there.error)
+      if (!o.idle) addStep(join(w.agyRoot, 'conversations', `${there.session}.db`))
+      const out = await switchSession(w.ports, {
+        item: w.item(),
+        to: { agent: 'claude' },
+        model: o.model,
+        trust: false,
+        caller: {},
+      })
+      if (!out.ok) throw new Error(out.error)
+      const typed = runs(w).at(-1)?.replace(`board resume ${out.session} --profile default`, '').trim()
+      const [, said, next] = out.text.split('\n')
+      const [start = ''] = t('switch.notBack', { last: '\n' }).split('\n')
+      return {
+        typed,
+        said,
+        want: readCard(out.session)?.modelWant,
+        ...(next?.startsWith(start) && { notBack: next }),
+        ...(w.pinned !== readCard(out.session)?.modelWant && { pinned: w.pinned }),
+      }
+    }
+    /** The answer when nothing is typed: the profile's default, with the profile's own setting when it has one. */
+    const byDefault = (own?: string): string => {
+      const words = t('switch.modelDefault', { target: 'Claude Code (default)' })
+      return startsOn('', own ? `${own}, ${words}` : words)
+    }
+
+    test('another family than the profile starts: its alias typed and named; the last Claude Code turn decides', async () => {
+      const haiku = { typed: '--model haiku', said: startsOn('Claude Code', 'haiku'), want: undefined }
+      expect(await back(['claude-haiku-5-5'])).toEqual(haiku)
+      expect(await back(['claude-opus-5-5', 'claude-haiku-5-5'], { settings: { model: 'opus[1m]' } })).toEqual(haiku)
+      // A line Claude Code made up itself ran on no model.
+      expect(await back(['claude-haiku-5-5-20261001', '<synthetic>'], { settings: { model: 'opus' } })).toEqual(haiku)
+    })
+
+    test('the family the profile starts anyway: nothing typed, so its own setting stays ([1m] too), and it is named', async () => {
+      const stays = async (models: string[], own: string, o: Way) =>
+        expect(await back(models, o)).toEqual({ typed: '', said: byDefault(own), want: undefined })
+      await stays(['claude-haiku-5-5', 'claude-opus-5-5'], 'opus[1m]', { settings: { model: 'opus[1m]' } })
+      await stays(['claude-haiku-5-5'], 'haiku', {
+        settings: { model: 'opus' },
+        program: ['claude', '--model', 'haiku'],
+      })
+      await stays(['claude-sonnet-5-5'], 'sonnet', { program: ['claude', '--model=opus'], args: ['--model', 'sonnet'] })
+    })
+
+    test('what its start asked for comes back to the card; a full name is what it starts on', async () => {
+      expect(await back(['claude-haiku-5-5'], { settings: { model: 'opus' }, want: 'haiku' })).toEqual({
+        typed: '--model haiku',
+        said: startsOn('Claude Code', 'haiku'),
+        want: 'haiku',
+      })
+      const pin = 'claude-opus-5-5'
+      expect(await back(['claude-haiku-5-5'], { settings: { model: 'opus' }, want: pin })).toEqual({
+        typed: `--model ${pin}`,
+        said: startsOn('Claude Code', pin),
+        want: pin,
+      })
+      // [1m] does not go through the pane's shell: `board resume` reads it from the move's record.
+      for (const model of ['sonnet', 'opus[1m]'])
+        expect(await back(['claude-opus-5-5'], { settings: { model }, want: `${pin}[1m]`, long: true })).toEqual({
+          typed: '',
+          said: startsOn('Claude Code', `${pin}[1m]`),
+          want: `${pin}[1m]`,
+        })
+    })
+
+    test('a long conversation agy went on with, and a [1m] profile: its default stays, the last model is named and not kept on the card', async () => {
+      const long = { settings: { model: 'opus[1m]' }, long: true }
+      const stays = (last: string) => ({
+        typed: '',
+        said: byDefault('opus[1m]'),
+        want: undefined,
+        notBack: t('switch.notBack', { last }),
+      })
+      expect(await back(['claude-haiku-5-5'], long)).toEqual(stays('haiku'))
+      expect(await back(['claude-haiku-5-5'], { ...long, want: 'haiku' })).toEqual(stays('haiku'))
+      expect(await back(['claude-haiku-4-5'], { ...long, want: 'claude-haiku-4-5' })).toEqual(stays('claude-haiku-4-5'))
+      // No larger window to lose, or the very conversation that model had: it goes back.
+      const haiku = { typed: '--model haiku', said: startsOn('Claude Code', 'haiku'), want: undefined }
+      expect(await back(['claude-haiku-5-5'], { ...long, settings: { model: 'opus' } })).toEqual(haiku)
+      expect(await back(['claude-haiku-5-5'], { ...long, idle: true })).toEqual(haiku)
+    })
+
+    test("no Claude model known of it (another provider's): the profile's default, as before, and said; --model wins over all", async () => {
+      expect(await back(['claude-haiku-5-5', 'glm-5'])).toEqual({ typed: '', said: byDefault(), want: undefined })
+      expect(await back(['glm-5'], { settings: { model: 'glm-5' } })).toEqual({
+        typed: '',
+        said: byDefault('glm-5'),
+        want: undefined,
+      })
+      expect(await back(['claude-haiku-5-5'], { want: 'haiku', model: 'sonnet' })).toEqual({
+        typed: '--model sonnet',
+        said: startsOn('Claude Code', 'sonnet'),
+        want: 'sonnet',
+      })
+    })
   })
 
   test("agy to Claude: the card's name goes along as Claude Code's own records of it, at the file's end; a card without a name gets none", async () => {
@@ -1869,6 +2023,28 @@ describe('the web board takes the card along (POST /api/switch/commit)', () => {
   })
 })
 
+test('a move begun before an update, its record without what was asked for (#1178): a full Claude name its line had is what the card keeps', async () => {
+  const to = '22222222-2222-4333-8444-555555555555'
+  const kept = async (target: Partial<MoveRecord['target']>) => {
+    const w = world('agy', AGY)
+    writeCard(AGY, { name: NAME })
+    const source = { agent: 'agy', session: AGY } as const
+    createMoveRecord(
+      stale(w, 'committing', {
+        key: AGY,
+        source,
+        target: { agent: 'claude', session: to, profile: 'default', dir: w.claudeDir, ...target },
+      }),
+    )
+    expect(commitRecorded({}, AGY, to, Date.now())).toEqual({ ok: true })
+    return readCard(to)?.modelWant
+  }
+  expect(await kept({ model: 'claude-opus-5-5' })).toBe('claude-opus-5-5')
+  expect(await kept({ model: 'haiku' })).toBeUndefined()
+  expect(await kept({})).toBeUndefined()
+  expect(await kept({ model: 'haiku', want: 'claude-haiku-4-5' })).toBe('claude-haiku-4-5')
+})
+
 describe("a node's session moved: the master's schedule follows it", () => {
   test('entries and watches of the old key go to the new one; others stay', async () => {
     isolatedHome()
@@ -2184,7 +2360,9 @@ describe('a sleeper moved without waking it (#1129)', () => {
     // The line as it is in a tab just opened, its shell maybe still starting: nothing pressed first.
     expect(typedIn(w, 'w1:p7')).toEqual([['pane', 'run', 'w1:p7', `board resume --agy ${out.session}`]])
     expect(w.wakeCalls).toEqual([`hold ${SID} ${SID}`, `moved ${SID} ${SID}`])
-    expect(out.text).toBe(t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p7', session: out.session }))
+    expect(out.text).toBe(
+      `${t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p7', session: out.session })}\n${startsOn('agy')}`,
+    )
     expect(readCard(SID)).toBeNull()
     expect(readCard(out.session)?.sessionLog).toBe(`claude-${SID}`)
     expect(listMoveRecords()).toEqual([])
@@ -2424,7 +2602,9 @@ describe('a sleeper moved without waking it (#1129)', () => {
       caller: {},
     })
     if (!out.ok) throw new Error(out.error)
-    expect(out.text).toBe(t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session: out.session }))
+    expect(out.text).toBe(
+      `${t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session: out.session })}\n${startsOn('agy')}`,
+    )
     expect(w.wakeCalls).toEqual([`hold w1:p1 ${SID}`, `moved w1:p1 ${SID}`, `moved w1:p1 ${SID}`])
     expect(listMoveRecords()).toEqual([])
   })
@@ -2433,7 +2613,8 @@ describe('a sleeper moved without waking it (#1129)', () => {
     const w = world('claude', SID)
     const { session, text, wake } = await doneButWake(w)
     const unforgotten = t('switch.wakeUnforgotten', { name: NAME, target: 'agy', why: 'wake is busy' })
-    expect(text).toBe(`${t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session })}\n${unforgotten}`)
+    const ok = t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session })
+    expect(text).toBe(`${ok}\n${startsOn('agy')}\n${unforgotten}`)
     // Asked three times; then the pane's hold let go of, and the old session held by its id.
     const asked = `moved w1:p1 ${SID}`
     expect(wake.calls).toEqual([`hold w1:p1 ${SID}`, asked, asked, asked, `release w1:p1 ${SID}`, `hold ${SID} ${SID}`])

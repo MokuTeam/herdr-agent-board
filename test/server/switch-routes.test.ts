@@ -352,6 +352,27 @@ describe('how the page’s move ended, for its card (#1119)', () => {
     expect(early.seq).toEqual([])
   })
 
+  test('a new move asked drops how the last one ended (#1171), before it runs: refused with nothing changed, the card says nothing old; asked wrong or given up, it stays', async () => {
+    const ends = createSwitchEnds(SWITCH_END_MS)
+    const old = { ok: false, to: 'agy' as const, at: Date.now(), lines: ['Not moved: x'] }
+    const other = { ...old, lines: ['Not moved: another card'] }
+    const during: boolean[] = []
+    const f = fake(() => {
+      during.push(ends.read().has(KEY))
+      return { code: 1, out: JSON.stringify({ ok: false, error: 'Refused: it works' }), err: '' }
+    })
+    f.app.ended = ends.note
+    f.app.asked = ends.drop
+    ends.note(KEY, old)
+    ends.note('pane-w1:p1', other)
+    await call(f, path, { to: 'codex' })
+    await call(f, path, { giveUp: true })
+    expect(ends.read().get(KEY)).toBe(old)
+    expect((await call(f, path, { to: 'agy' })).status).toBe(409)
+    expect(during).toEqual([false])
+    expect([...ends.read()]).toEqual([['pane-w1:p1', other]])
+  })
+
   test('its lines cut as a node’s are: a child’s last stderr line of any length, an error of many lines', async () => {
     const broken = noting({ code: 2, out: '', err: `board: ${'x'.repeat(3 * LEN.text)}\n` })
     const answer = await call(broken.f, path, { to: 'agy' })

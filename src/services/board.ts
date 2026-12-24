@@ -19,7 +19,7 @@ import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, agyDisplayName, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, agyDisplayName, agyEffortOf, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
@@ -457,6 +457,19 @@ interface ContextFill {
   modelAt: number | null
 }
 
+/**
+ * What a session's records say, without the model of a turn it did not run (#1179): one that moved
+ * from another agent (board switch) holds the source's turns, so until its own first turn its card
+ * shows the model the move asked for, or none.
+ */
+function withoutCarriedModel(info: TranscriptInfo, card: Card): TranscriptInfo {
+  const [before, head] = chainOf(card)?.slice(-2) ?? []
+  if (!info.model || !head?.from || before?.provider === head.provider || (info.modelAt ?? 0) >= head.from) return info
+  const { model: _model, modelAt: _at, effort: _effort, ...rest } = info
+  const want = card.modelWant
+  return { ...rest, ...(want && { model: want, ...(head.provider === AGY_AGENT && { effort: agyEffortOf(want) }) }) }
+}
+
 const effortCache = new Map<string, { mtimeMs: number; effort: string | null }>()
 
 /** The effort the session's profile settings give its model now (a /effort writes it there). */
@@ -755,7 +768,7 @@ export async function collect(
       base.projectMasterOffline || pi || codex || agy
         ? { home: null, path: null }
         : recordsOf(deps, card, base.session, base.cwd, hit, searched)
-    const info = agy ?? codex ?? pi ?? home?.transcriptInfo(path) ?? {}
+    const info = withoutCarriedModel(agy ?? codex ?? pi ?? home?.transcriptInfo(path) ?? {}, card)
     // The name given to a pi session (/name) is what herdr and pi know it by, as a Claude's /rename.
     const rawName = pi?.name || base.name
     const autoName = master ? masterName(rawName, base.session, base.pane) : rawName

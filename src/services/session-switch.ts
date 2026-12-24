@@ -26,6 +26,7 @@ import { readCard, updateCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { type FileLinesOptions, fileLines } from '../adapters/file-lines.ts'
 import type { HerdrPane } from '../adapters/herdr.ts'
+import { isRecord, readJson } from '../adapters/json-store.ts'
 import { createNodeStore } from '../adapters/node-store.ts'
 import { knobMs, pause } from '../adapters/pacing.ts'
 import { asMove, moveRunsIn } from '../adapters/pane-guard.ts'
@@ -79,9 +80,16 @@ import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { LEN } from '../core/node-items.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import type { Profile } from '../core/profiles.ts'
-import { pinnedClaudeModel, SESSION_ID } from '../core/resume.ts'
+import { modelBack, pinnedClaudeModel, SESSION_ID } from '../core/resume.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
-import { ChangedWhileReadError, type ImportResult, type LogHead, markKey, RewoundError } from '../core/session-log.ts'
+import {
+  ChangedWhileReadError,
+  type ImportResult,
+  type LogHead,
+  markKey,
+  RewoundError,
+  type SessionEvent,
+} from '../core/session-log.ts'
 import { AGY_VIEW_LIMIT, agyViewSize, importAgy, renderAgy } from '../core/session-log-agy.ts'
 import { claudeNameLines, importClaude, renderClaude } from '../core/session-log-claude.ts'
 import {
@@ -173,6 +181,8 @@ export interface SwitchPorts extends SwitchBase {
   /** The Claude home of a profile folder: its running sessions and where a session's file is. */
   claudeHome(dir: string): Pick<ClaudeHome, 'liveSessions' | 'transcriptPath'>
   profiles(): readonly Profile[]
+  /** What the board starts Claude Code with (launch.claude, launch.args): a --model in it is the default of every profile. */
+  claudeProgram(): readonly string[]
   /** readyToSleep (services/actions.ts): the session idle in its pane, nothing in its input box. Not asked of a sleeper. */
   ready(item: SwitchItem): Promise<{ ok: true } | { ok: false; why: string }>
   schedule(): readonly ScheduleEntry[]
@@ -488,12 +498,15 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
 
   // The target's id is chosen now, so a write cut short can be found from the record.
   const ids = r.to.agent === AGY_AGENT ? newAgyIds() : undefined
+  const lastClaude = r.to.agent === CLAUDE_AGENT ? chainOf(card)?.findLast(l => l.provider === CLAUDE_AGENT) : undefined
+  const want = r.model ?? lastClaude?.card?.modelWant
   const target: MoveRecord['target'] = {
     agent: r.to.agent,
     session: ids?.cascade ?? randomUUID(),
     ...(targetProfile && { profile: targetProfile }),
     ...(targetDir && { dir: targetDir }),
     ...(r.model !== undefined && { model: r.model }),
+    ...(want && { want }),
     ...(ids && { ids }),
   }
   const label = at?.label ?? null
@@ -718,6 +731,13 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     }
     const text = [
       t('switch.ok', { name, target: targetName(target), pane, session: target.session }),
+      t('switch.startsOn', {
+        model:
+          target.model ??
+          written.back?.pin ??
+          [written.back?.setting, t('switch.modelDefault', { target: targetName(target) })].filter(Boolean).join(', '),
+      }),
+      ...(written.back?.last !== undefined ? [t('switch.notBack', { last: written.back.last })] : []),
       ...(done.unforgotten !== undefined
         ? [t(UNFORGOTTEN, { name, target: targetName(target), why: done.unforgotten })]
         : []),
@@ -871,15 +891,27 @@ async function stillAsleep(p: SwitchPorts, s: MoveSide, pane: string): Promise<'
   return (await atPrompt(p.io, pane).catch(() => null)) ? 'asleep' : 'pane'
 }
 
-/** The log rendered as the target's files, written and recorded. */
+/**
+ * What a session file may hold, in bytes, to fit any Claude model's window (200k tokens the smallest)
+ * beside Claude Code's own prompt and tools: half of it, at 2 bytes a token (a token is about 2.5
+ * characters). shortcut: a longer conversation that would still fit counts as one that may not, so it
+ * stays on the profile's default; count tokens when that turns out too strict.
+ */
+const ANY_WINDOW_BYTES = 200_000
+
+/**
+ * The log rendered as the target's files, written and recorded; for Claude Code with no model asked
+ * for, also what it starts on (#1178, modelBack).
+ */
 function writeTarget(
   p: SwitchPorts,
   rec: MoveRecord,
   left: Record<string, number>,
-): { ok: true } | { ok: false; error: string } {
+): { ok: true; back?: ReturnType<typeof modelBack> } | { ok: false; error: string } {
   const { events } = readSessionLog(rec.log)
   const blob = (sha: string) => readSessionBlob(rec.log, sha)
   const target = rec.target
+  let back: ReturnType<typeof modelBack> | undefined
   if (target.agent === CLAUDE_AGENT) {
     if (!target.dir) return { ok: false, error: 'no profile folder' }
     const out = renderClaude(events, {
@@ -893,7 +925,23 @@ function writeTarget(
     // resumed session gets a name derived from its folder, and the card would show that one. A
     // card without a name (the record holds its key's start then) leaves the naming to Claude Code.
     const named = rec.name && rec.name !== rec.key.slice(0, 8) ? claudeNameLines(target.session, rec.name) : []
-    const w = writeClaudeSession(claudeSessionFile(target.dir, rec.cwd, target.session), [...out.lines, ...named])
+    const lines = [...out.lines, ...named]
+    if (target.model === undefined) {
+      back = modelBack({
+        program: [...p.claudeProgram(), ...(p.profiles().find(x => x.id === target.profile)?.args ?? [])],
+        profileModel: readJson(join(target.dir, 'settings.json'), isRecord)?.model,
+        want: target.want,
+        ran: lastClaudeModel(events),
+        // With no turn in agy it is the conversation that model had.
+        fits:
+          events.findLast(e => e.kind === 'assistant')?.origin.provider === CLAUDE_AGENT ||
+          lines.reduce((n, l) => n + Buffer.byteLength(l), 0) <= ANY_WINDOW_BYTES,
+      })
+      if (back.model !== undefined) target.model = back.model
+      // Not gone back to: the card does not hold it either, or the next wake would start it.
+      if (back.last !== undefined) delete target.want
+    }
+    const w = writeClaudeSession(claudeSessionFile(target.dir, rec.cwd, target.session), lines)
     if (!w.ok) return w
     addLeft(left, out.left)
     rec.written = { claude: w.written, upTo: out.upTo }
@@ -912,7 +960,15 @@ function writeTarget(
     rec.written = { agy: w, upTo: render.upTo }
   }
   step(rec, 'written')
-  return { ok: true }
+  return { ok: true, ...(back && { back }) }
+}
+
+/** The model of the log's last turn in Claude Code; a turn agy took names none there, a line Claude Code made up no model. */
+const lastClaudeModel = (events: readonly SessionEvent[]): string | undefined => {
+  const last = events.findLast(
+    e => e.kind === 'assistant' && e.origin.provider === CLAUDE_AGENT && !!e.model && e.model !== '<synthetic>',
+  )
+  return last?.kind === 'assistant' ? last.model : undefined
 }
 
 /**
@@ -1617,18 +1673,22 @@ export async function giveUpMove(c: RecoverPorts, word: string): Promise<{ ok: b
   return { ok: true, lines: [...looked.lines, line] }
 }
 
-/** The move as the web board's card store takes it, from its record. */
-const commitOf = (rec: MoveRecord, at: number): SwitchCommit => ({
-  from: rec.key,
-  to: rec.target.session,
-  source: sideOf(rec.source),
-  target: {
-    ...sideOf(rec.target),
-    ...(rec.target.agent === CLAUDE_AGENT && pinnedClaudeModel(rec.target.model) && { modelWant: rec.target.model }),
-  },
-  at,
-  log: rec.log,
-})
+/**
+ * The move as the web board's card store takes it, from its record. One begun before an update of the
+ * board has no `want` in it: a full Claude name its line had is what was asked for.
+ */
+const commitOf = (rec: MoveRecord, at: number): SwitchCommit => {
+  const { agent, model, want } = rec.target
+  const modelWant = want ?? (agent === CLAUDE_AGENT && pinnedClaudeModel(model) ? model : undefined)
+  return {
+    from: rec.key,
+    to: rec.target.session,
+    source: sideOf(rec.source),
+    target: { ...sideOf(rec.target), ...(modelWant && { modelWant }) },
+    at,
+    log: rec.log,
+  }
+}
 
 /** The card under `to` now, its chain naming `from`, and nothing under `from`: the move went through. */
 const alreadyMoved = (from: string, to: string): boolean =>

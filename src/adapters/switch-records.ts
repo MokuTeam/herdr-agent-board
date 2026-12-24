@@ -46,7 +46,13 @@ export interface MoveRecord {
   log: string
   source: MoveSide
   /** The target's session id is chosen before anything is written, so a write cut short can be found. */
-  target: MoveSide & { model?: string; ids?: StepIds }
+  target: MoveSide & {
+    /** What its line names: the model asked for, or the one a session goes back to in Claude Code (#1178). */
+    model?: string
+    /** What its card keeps as asked for (modelWant): `model` as asked, or what the card's last Claude Code session was started with. */
+    want?: string
+    ids?: StepIds
+  }
   /** When the target's line was about to be typed (phase starting). */
   typedAt?: number
   /** How far the log has read the source, once it stopped. */
@@ -164,6 +170,12 @@ export function moveRecordFiles(): { file: string; rec: MoveRecord | null }[] {
 /** Every record there is, read one small file at a time. */
 export function listMoveRecords(): MoveRecord[] {
   return moveRecordFiles().flatMap(f => (f.rec ? [f.rec] : []))
+}
+
+/** What the card of a move's target will keep as asked for, while the target's first start has no card to read it from. */
+export function wantOfMove(session: string): { modelWant: string } | null {
+  const want = listMoveRecords().find(r => r.target.session === session)?.target.want
+  return want ? { modelWant: want } : null
 }
 
 /** Starts the record of a move; false when the card has one already (another move, or one cut short). */

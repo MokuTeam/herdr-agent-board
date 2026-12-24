@@ -107,7 +107,7 @@ function SwitchForm({ view, switcher }: { view: SwitchView; switcher: Switcher }
             name="model"
             defaultValue=""
             maxLength={MODEL_MAX}
-            placeholder={t('switch.modelDefault', { target })}
+            placeholder={t(view.back ? 'switch.modelBack' : 'switch.modelDefault', { target })}
             spellCheck={false}
             autoComplete="off"
             // biome-ignore lint/a11y/noAutofocus: the window opens to review the move; the profile comes first when there is one
