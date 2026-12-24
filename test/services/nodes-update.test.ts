@@ -573,6 +573,24 @@ describe('the master ships its commit to a node by itself', () => {
     expect(h.updater.waits('server-1')).toEqual({ turns: 0, names: [], starts: 0, move: true })
   })
 
+  test('a handoff this board forwards holds it while the status still says no start, asked it goes (#1499)', async () => {
+    let handoffs = 1
+    const h = harness({ handoffs: () => handoffs })
+    await h.change()
+    expect(h.node().requests).toEqual([])
+    expect(h.updater.waits('server-1')).toEqual({ turns: 0, names: [], starts: 1 })
+    // the status counts it too, later: one start all the same
+    h.node().launches = 1
+    await h.change()
+    expect(h.updater.waits('server-1')).toMatchObject({ starts: 1 })
+    h.node().launches = handoffs = 0
+    await h.change()
+    expect(h.node().requests).toHaveLength(2)
+    handoffs = 1
+    const asked = harness({ handoffs: () => handoffs })
+    expect(await asked.updater.ship('server-1')).toMatchObject({ ok: true })
+  })
+
   test("a wait of a kind this version does not know, a newer master's, is something else (#1454)", () => {
     expect(updateWaitWords({ turns: 0, names: [], starts: 0, later: 2 } as UpdateWait)).toBe('something else')
   })

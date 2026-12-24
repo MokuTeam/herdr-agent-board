@@ -3146,6 +3146,7 @@ export async function startServer({
       revoked: id => nodesConfig(cfg.nodes)?.devices[id]?.revoked === true,
       inCall: id => nodePilotCalls?.inCall(id) ?? false,
       inMove: id => [...deviceMoves].some(pair => pair.includes(id)),
+      handoffs: id => [...handoffs].filter(h => parseNodeKey(h)?.device === id).length,
       store: createDeviceStore(),
       tellBehind: (id, ms) => {
         const name = nodesConfig(cfg.nodes)?.devices[id]?.title || id

@@ -25,6 +25,7 @@
 // - A device that is not reachable: 503 `{ error: 'node-offline', device }`; one refused for its
 //   link's version: 503 `node-api`. A device config.json does not have: 404, as a session that is gone.
 
+import { randomUUID } from 'node:crypto'
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
@@ -84,7 +85,10 @@ export interface NodeProxyApp {
   onNodeSwitch?(from: string, to: string, name: string): void
   /** Open thread keys on the master assigned to `key`, forwarded into the node's handoff brief (#634). */
   openThreads?(key: string): string[]
-  /** The handoffs under way: this board's update waits for one a node makes too, whose threads and time it moves (#1499). */
+  /**
+   * The handoffs under way: this board's update waits for one a node makes too, whose threads and time
+   * it moves (#1499). Such a one is in it as the session's `@<device>:<key>` and an id of the request's own.
+   */
   handoffs?: Set<string>
   /** This board restarts in a moment, at the end of its own update. */
   restarts?(): boolean
@@ -292,7 +296,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       }
       // The threads and the time move here only once the node has answered.
       if (app.restarts?.()) return json(503, { ok: false, error: t('launch.err.updating') })
-      app.handoffs?.add(oldMasterKey)
+      const hold = `${oldMasterKey} ${randomUUID()}`
+      app.handoffs?.add(hold)
       let res: Response
       let answer: unknown
       try {
@@ -305,7 +310,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         )
         answer = await answerOf(res)
       } finally {
-        app.handoffs?.delete(oldMasterKey)
+        app.handoffs?.delete(hold)
       }
       if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.key === 'string') {
         const newMasterKey = nodeKey(p.device, answer.key)
