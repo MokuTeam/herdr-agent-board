@@ -19,6 +19,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -53,7 +54,7 @@ import {
   setRepoIdentity,
   worktreeWith,
 } from '../adapters/node-repo.ts'
-import { pause } from '../adapters/pacing.ts'
+import { knobMs, pause } from '../adapters/pacing.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { getEntry, removeEntry, restoreEntry } from '../adapters/schedule-store.ts'
 import { sameIdentity } from '../core/git-access.ts'
@@ -65,6 +66,7 @@ import type { ProfileSet } from '../core/profiles.ts'
 import type { Card, Item, LaunchView } from '../core/types.ts'
 import type { StartResult } from './launch/launches.ts'
 import { type FolderFacts, projectFolders } from './launch/project-folders.ts'
+import { DIALOG_WAIT_MS } from './launch/run.ts'
 import { cloneUrl, findOwnCheckout, folderName } from './node/checkout.ts'
 import { expandHome, loggedIn } from './node/status.ts'
 
@@ -99,7 +101,8 @@ export interface MoveInDeps {
   profiles(): ProfileSet
   /** The board's own launches.start for a resume of `session` (the archive's Return path). */
   start(body: unknown, session: string): Promise<StartResult>
-  launch(id: string): LaunchView | undefined
+  /** A launch of this board by its id, dismissed or not; null once it is gone. */
+  launch(id: string): { state: LaunchView['state']; pane?: string | null | undefined } | null | undefined
   /** This board's sessions as they are now; null when they could not be read. */
   look?(): Promise<Item[] | null>
   workspaces(): Promise<{ id: string; label: string | undefined }[]>
@@ -179,6 +182,9 @@ interface CommitRecord {
    * itself is forgotten after a while, and by a restart of this board (#1582). started: it came up.
    */
   state: 'starting' | 'started' | 'not'
+  /** While starting: whose start it is, and the pane it runs in, once known. */
+  session?: string
+  pane?: string
   cwd?: string
   launch?: string
   notes?: string[]
@@ -195,6 +201,20 @@ const readCommit = (move: string): CommitRecord | null => readJson(commitFile(mo
 function saveCommit(rec: Omit<CommitRecord, 'at'>): void {
   mkdirSync(dirname(commitFile(rec.move)), { recursive: true, mode: 0o700 })
   replaceFile(commitFile(rec.move), JSON.stringify({ ...rec, at: Date.now() }), undefined, 0o600)
+}
+
+/** The moves to here, and their sessions, whose start was not seen to its end yet: asked for its `outcome`, it is watched. */
+export function openStarts(): { move: string; session: string }[] {
+  try {
+    return readdirSync(dirname(commitFile('')))
+      .filter(f => f.endsWith('.json'))
+      .flatMap(f => {
+        const { state, move, session } = readCommit(f.slice(0, -5)) ?? {}
+        return state === 'starting' && move && session ? [{ move, session }] : []
+      })
+  } catch {
+    return [] // no session ever moved to here
+  }
 }
 
 /** A path of the checkout at `at` on this computer. */
@@ -618,7 +638,7 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     const category = d.lanes().has(p.category) ? p.category : 'other'
     let started: StartResult
     try {
-      if (move) saveCommit({ move, state: 'starting' })
+      if (move) saveCommit({ move, state: 'starting', session: p.session })
       started = await d.start(
         {
           name,
@@ -640,10 +660,8 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     const done: MoveInCommit = { ok: true, cwd, launch: started.id, notes }
     try {
       if (move) {
-        saveCommit({ move, state: 'starting', cwd, launch: started.id, notes })
-        void follow(move, p.session, started.id).catch((err: unknown) =>
-          d.log(`move: how the start of ${p.session} ended could not be written down: ${messageOf(err)}`),
-        )
+        saveCommit({ move, state: 'starting', session: p.session, cwd, launch: started.id, notes })
+        watch(move, p.session)
       }
     } catch (err) {
       d.log(`move: the start of ${p.session} could not be written down: ${messageOf(err)}`)
@@ -664,29 +682,66 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     return done
   }
 
-  /** Whether the session runs here, by a fresh look; null: the board could not read its sessions. */
-  async function runsHere(session: string): Promise<Item | false | null> {
-    const items = await d.look?.()
-    if (items === null) return null
-    return items?.find(i => i.session === session && !i.sleeping && !i.launchOnly) ?? false
+  /**
+   * What the board sees of a start that is over, by a fresh look: the session up here, or asleep again since
+   * `at`, or neither. Null: not to be said. The board could not read its sessions, or Claude is in the start's
+   * pane and herdr names no session yet: it may still load, or wait at a dialog that its owner answers later.
+   */
+  async function seen(session: string, at: number, pane: string | undefined): Promise<Item | false | null> {
+    const here = (await d.look?.())?.filter(i => !i.launchOnly && (!i.sleeping || (i.activity ?? 0) > at))
+    if (!here) return null
+    const up = here.find(i => i.session === session)
+    if (up) return up.unnamed ? null : up
+    const there = pane && here.find(i => i.pane === pane && !i.sleeping && i.agent === 'claude')
+    return there && (!there.session || there.unnamed) ? null : false
   }
 
-  /** The move's start watched to its end, which is written down. One not shown any more is left open (outcome). */
-  async function follow(move: string, session: string, launch: string): Promise<void> {
+  /** The moves whose start is watched. */
+  const watched = new Set<string>()
+
+  /** The move's start watched to its end, which is written down, however its launch goes off the board (#1582). */
+  async function follow(move: string, session: string): Promise<void> {
+    // A launch that a board before had is not known to be over: it gets the time a start has, from this look on.
+    const over = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
+    let own = false
+    let before: boolean | null = null
     for (;;) {
-      const l = d.launch(launch)
-      if (!l) return
-      // Failed, it may be up all the same: its launch gives up on a dialog that its owner answers later.
-      const up = l.state === 'done' || (l.state === 'failed' && (await runsHere(session)))
-      if (up || (l.state === 'failed' && up === false && l.kind !== 'dialog')) {
-        const rec = readCommit(move)
-        if (rec?.state !== 'starting') return
+      const rec = readCommit(move)
+      if (rec?.state !== 'starting') return
+      const l = rec.launch ? d.launch(rec.launch) : null
+      own ||= !!l
+      const pane = l?.pane ?? rec.pane
+      if (pane && pane !== rec.pane) saveCommit({ ...rec, pane })
+      let up: Item | boolean | null = l?.state === 'done' || null
+      if (!l || l.state === 'failed') {
+        up = await seen(session, rec.at, pane)
+        const now = up === null ? null : !!up
+        // Twice the same: a tab just closed may still show its session, and herdr no agent in a pane for a moment.
+        const said = now === before && (now || own || Date.now() > over)
+        before = now
+        if (!said) up = null
+      }
+      if (up !== null) {
+        const { session: _session, pane: _pane, ...now } = readCommit(move) ?? rec
+        const cwd = now.cwd ?? (typeof up === 'object' ? up.cwd : undefined)
         return saveCommit(
-          up ? { ...rec, state: 'started', launch: '' } : { ...rec, state: 'not', why: 'its resume failed there' },
+          up
+            ? { ...now, state: 'started', launch: '', ...(cwd && { cwd }) }
+            : { ...now, state: 'not', why: 'its resume failed there' },
         )
       }
-      await pause(l.state === 'failed' ? 5000 : 500)
+      await pause(l && l.state !== 'failed' ? 500 : 5000)
     }
+  }
+
+  function watch(move: string, session: string): void {
+    if (watched.has(move)) return
+    watched.add(move)
+    void follow(move, session)
+      .catch((err: unknown) =>
+        d.log(`move: how the start of ${session} ended could not be written down: ${messageOf(err)}`),
+      )
+      .finally(() => watched.delete(move))
   }
 
   async function commitNow(raw: unknown, move?: string): Promise<MoveInCommit> {
@@ -743,11 +798,9 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       if (rec.state === 'not') return { ok: true, started: false, why: rec.why ?? '' }
       if (rec.state === 'started' || (rec.launch && d.launch(rec.launch)))
         return { ok: true, started: true, cwd: rec.cwd ?? '', launch: rec.launch ?? '', notes: rec.notes ?? [] }
-      // This board stopped before the start came up: only the session, up here, tells that it came to it.
-      const up = await runsHere(session)
-      return up
-        ? { ok: true, started: true, cwd: up.cwd ?? '', launch: '', notes: [] }
-        : { ok: false, why: 'how its start there ended is not known' }
+      // Its launch is gone, and how it ended is not written down yet. A record of a board before names no session.
+      watch(move, session)
+      return { ok: false, why: 'how its start there ended is not known' }
     },
 
     settle(raw, move, cancelled = []) {

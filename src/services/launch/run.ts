@@ -197,7 +197,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 /** How long the trust dialog has to go after its Enter, before the card asks again (#805). */
 const TRUST_TAKES_MS = 10_000
 /** How long a launch waits for a dialog to be answered in its terminal, as for any dialog on the way up. */
-const DIALOG_WAIT_MS = 15 * 60_000
+export const DIALOG_WAIT_MS = 15 * 60_000
 /** How long continuous idle without an input box (or resume question) is waited out before counting as ready (#1295). */
 const RESUME_IDLE_WAIT_MS = 60_000
 const ready = (agent: HerdrAgent | null): boolean => agent?.status === 'idle' || agent?.status === 'done'

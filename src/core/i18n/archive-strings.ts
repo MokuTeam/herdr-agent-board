@@ -35,6 +35,7 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.why.shellBusy': 'Something else runs in its pane now',
     'archive.why.herdr': 'herdr did not answer ({why})',
     'archive.why.moving': 'It is being moved to the other agent; it can go once the move ends',
+    'archive.why.leaving': 'It is on its way to another computer; it can go once the move ends or you wake it here',
     'archive.why.already': 'It is in the archive already',
 
     // toasts
@@ -156,6 +157,8 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.why.shellBusy': 'В её панели теперь работает что-то другое',
     'archive.why.herdr': 'herdr не ответил ({why})',
     'archive.why.moving': 'Переносится в другой агент; убрать можно, когда перенос закончится',
+    'archive.why.leaving':
+      'Переносится на другой компьютер; убрать можно, когда перенос закончится или если разбудить её здесь',
     'archive.why.already': 'Она уже в архиве',
 
     'archive.done': '«{name}» в архиве',

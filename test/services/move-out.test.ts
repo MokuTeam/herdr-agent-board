@@ -5,6 +5,7 @@
 import { beforeEach, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { getArchived, updateArchived } from '../../src/adapters/archive-store.ts'
 import { readCard } from '../../src/adapters/cards.ts'
 import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { createMoveRecord, dropMoveRecord, type MoveRecord } from '../../src/adapters/switch-records.ts'
@@ -21,6 +22,7 @@ import { heldMove } from '../../src/core/move-device.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import type { Item } from '../../src/core/types.ts'
 import { focus, send, wake } from '../../src/services/actions.ts'
+import { askArchive, closeDue } from '../../src/services/archive.ts'
 import { collect } from '../../src/services/board.ts'
 import { type Deps, defaultDeps } from '../../src/services/deps.ts'
 import { createMoveOut } from '../../src/services/move-out.ts'
@@ -516,6 +518,28 @@ test('a session is held from its pack on, on disk: no reminder, message or wake 
   expect(awayRefusal(asleep)).toBeNull()
   await now.hold(S, 'move-3', 'server-1')
   expect(awayRefusal(asleep)).toBeNull()
+})
+
+test('a session a move holds is not archived, nor one that was put in the archive as its move began: its reminders are not cancelled (#1582)', async () => {
+  const { out } = await awakeSession()
+  const entry = addEntry({ key: S, text: 'check the map', next: Date.now() + 86_400_000, name: 'Atlas', by: 'agent' })
+  const now = Date.now()
+  const record = {
+    ...{ key: S, session: S, name: 'Atlas', autoName: '', category: 'atlas', cwd: '', workspace: '', workspaceId: '' },
+    ...{ pane: '', tab: '', note: '', title: '', sleeping: true, activity: 0, archivedAt: now, closeAt: now, held: [] },
+  }
+  updateArchived(S, () => ({ ...record, by: 'user', state: 'closing' }))
+  const made = await out.pack(S, 'laptop', false, 'move-1', 'server-1')
+  if (!made.ok) throw new Error(made.why)
+  const deps = { cfg: {} } as Deps
+  expect(await closeDue(deps)).toEqual({ closed: 0, kept: 1 })
+  expect(getArchived(S)).toBeNull()
+  const asleep = { key: S, session: S, name: 'Atlas', agent: 'claude', sleeping: true } as Item
+  for (const explicit of [false, true])
+    expect(await askArchive(deps, asleep, { explicit })).toEqual({ ok: false, why: 'archive.why.leaving' })
+  expect(listEntries()).toMatchObject([{ id: entry.id, key: S }])
+  const done = await out.finish(S, 'server-1', made.pack)
+  expect([done.ok, (done as { cancelled?: string[] }).cancelled ?? []]).toEqual([true, []])
 })
 
 test('one that slept before its move is held too, and let go asleep; one that cannot be packed at once (#1529)', async () => {

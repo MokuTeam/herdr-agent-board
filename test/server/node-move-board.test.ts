@@ -108,8 +108,11 @@ async function fakeWake(
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, wakes, close: () => server.close() }
 }
 
-/** herdr ready to resume `session` in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9; `tabs` false: it makes no tab. */
-function resumable(box: Sandbox, cwd: string, session = S, tabs = true): void {
+/**
+ * herdr ready to resume `session` in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9;
+ * `tabs` false: it makes no tab. `up` false: Claude is not up in it yet.
+ */
+function resumable(box: Sandbox, cwd: string, session = S, tabs = true, up = true): void {
   const fresh = {
     pane_id: 'wP:p9',
     tab_id: 'wP:t9',
@@ -128,7 +131,9 @@ function resumable(box: Sandbox, cwd: string, session = S, tabs = true): void {
       'tab create': { result: { tab: { tab_id: 'wP:t9' }, root_pane: { pane_id: 'wP:p9', terminal_id: 'term-9' } } },
     }),
     'pane run': { result: null },
-    'pane get': { seq: [{ result: { pane: { ...fresh, agent: null } } }, { result: { pane: fresh } }] },
+    'pane get': {
+      seq: [{ result: { pane: { ...fresh, agent: null } } }, ...(up ? [{ result: { pane: fresh } }] : [])],
+    },
     'pane list': { result: { panes: [shell] } },
     // Claude's empty input box: a resume that herdr calls idle waits for it (#1295).
     'pane read': { text: `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}` },
@@ -606,6 +611,46 @@ test('a session whose start failed on the node goes on here, however long the no
       true,
       false,
     ])
+  } finally {
+    close()
+  }
+}, 60_000)
+
+test('while its start waits on the node the source card is not archived, and a start waved off there is seen to its end all the same: its reminder goes there (#1582)', async () => {
+  const { pair, close } = await pairWithSession({ startWaitMs: 300 })
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    const there = join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web')
+    resumable(node.box, there, S, true, false)
+    const moved = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((moved.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'refused' })
+    const ask = (url: string, body: unknown): Promise<Response> =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(body),
+      })
+    const archived = await ask(`${pair.master.url}/api/archive`, { op: 'archive', keys: [S] })
+    expect(await archived.json()).toMatchObject({ ok: false, failed: [{ key: S, why: 'archive.why.leaving' }] })
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(true)
+    // The page knows it too: no Archive on its card, and a tidy-up leaves it.
+    await waitFor(
+      async () => (await items(pair.master.url)).some(i => i.key === S && i.movingTo === 'server-1'),
+      () => pair.master.proc.send('refresh'),
+    )
+
+    const shown = (await (await fetch(`${node.url}/api/board`)).json()) as { launches: { id: string }[] }
+    expect(shown.launches.length).toBe(1)
+    expect((await ask(`${node.url}/api/launch/${shown.launches[0]?.id}/dismiss`, {})).status).toBe(200)
+    await Bun.sleep(500)
+    expect(cardOf(pair.master.box).moved).toBeUndefined()
+    resumable(node.box, there)
+    await waitFor(
+      async () => !!cardOf(pair.master.box).moved && tookReminder(node.box),
+      () => {},
+    )
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(false)
   } finally {
     close()
   }

@@ -26,6 +26,8 @@ test('what may go to the archive, and why not', () => {
   assert.equal(archiveBlock({ ...it, helpers: { running: 2 } }), 'archive.why.helpers')
   assert.equal(archiveBlock({ ...it, launch: { state: 'starting' } }), 'archive.why.starting')
   assert.equal(archiveBlock({ ...it, launchOnly: true }), 'archive.why.starting')
+  // On its way to another device (#1582): its reminders are to go with it.
+  assert.equal(archiveBlock({ ...it, sleeping: true, status: 'sleeping', movingTo: 'server-1' }), 'archive.why.leaving')
   // Return resumes Claude, agy and Codex by their session id; pane-only ones close without Return.
   assert.equal(archiveBlock({ ...it, agent: 'codex' }), '')
   assert.equal(archiveBlock({ ...it, agent: 'pi' }), 'archive.why.notClaude')
@@ -77,6 +79,7 @@ test('a tidy-up takes the sessions asleep in "Idle" long enough, and the archive
     sleeper('d', 9),
     sleeper('e', 9, { column: 'me' }),
     { ...sleeper('f', 9), sleeping: false, status: 'idle' },
+    { ...sleeper('g', 9), movingTo: 'server-1' },
   ]
   assert.deepEqual(
     tidyList(items, 0, [], now).map(i => i.key),
