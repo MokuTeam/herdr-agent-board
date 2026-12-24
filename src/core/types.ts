@@ -77,6 +77,8 @@ export interface Card {
   name?: string
   /** Explicit human-readable --name from launch (#1248): fallback above auto-slug, below card.name and native titles. */
   spawnName?: string
+  /** On a MokuPilot day's card: the name its Claude process ran under, for while the day is away and the process gone (#1498). */
+  dayName?: string
   /** On a pane's own card: the terminal whose start left `spawnName` there, at the folder-trust dialog (#805). */
   spawnTerminal?: string
   updatedAt?: number

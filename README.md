@@ -2224,7 +2224,7 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   `"max"` at once. A verifier that already runs goes on. A done held through the window whose worker is
   on a computer that is not reachable when it ends (a laptop closed for the night) waits for that
   computer up to twelve hours more, taking no place meanwhile, and then comes to you.
-- At most 30 entries per session.
+- At most 30 entries per session; what waits for a MokuPilot day that is not running is not among them (at most 1000).
 - The terminal board shows `⏰` (`⏳` for one that waits until the session is free) and the soonest
   time by a card's age, the count in its header.
 - A restart (`board restart`, "Restart" on the web board) is an entry too: see [Restart](#restart).
@@ -3299,7 +3299,8 @@ MokuPilot day session gets it through its inbox, past midnight too, until the da
 MokuPilot is closed or crashed, or whose computer has just been asleep (its heartbeat, `alive_at` in the
 day's `state.json`, is 0 or over 2 minutes old; an older MokuPilot writes none), does not run but is not
 over (#1498): its card stays and says "Not running", its watches and threads stay its own, and what is
-sent to it waits, however long, and goes out once the day goes on. Its watches
+sent to it waits, however long, and goes out once the day goes on, oldest first, also when it goes on in
+a new conversation. Its watches
 and its open threads follow the day (#403, #1358): when the day goes on in a new conversation
 (MokuPilot rotated a long one, or a new day started), the web board moves the watches of the earlier
 ones to it, with a line still pending for them, and makes it the creator or the assignee of the open threads they made or hold. The earlier

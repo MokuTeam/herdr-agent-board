@@ -28,6 +28,8 @@ import {
   cleanName,
   cleanTelegramItems,
   cleanText,
+  DAY_AWAY_WHY,
+  MAX_FOR_AWAY_DAY,
   MAX_PER_SESSION,
   MAX_REPORT,
   MAX_TEXT,
@@ -114,8 +116,12 @@ export function addEntry(fields: NewEntry, { overCap = false }: { overCap?: bool
   // A watch is made only by addWatch (`board wait --probe` on this computer): never as a reminder.
   if (fields.kind === 'watch' || 'probe' in fields) throw new Error('a watch is set with board wait --probe only')
   mkdirSync(scheduleDir(), { recursive: true })
-  if (!overCap && listEntries().filter(e => e.key === fields.key).length >= MAX_PER_SESSION) {
-    throw new Error(`this session has ${MAX_PER_SESSION} entries already; remove some first (board unschedule <id>)`)
+  if (!overCap) {
+    // What waits for a MokuPilot day that is away (#1498) has a cap of its own: it is not the sender's to clear.
+    const mine = listEntries().filter(e => e.key === fields.key)
+    const held = mine.filter(e => e.why === DAY_AWAY_WHY).length
+    if (mine.length - held >= MAX_PER_SESSION || held >= MAX_FOR_AWAY_DAY)
+      throw new Error(`this session has ${mine.length} entries already; remove some first (board unschedule <id>)`)
   }
   const clean = {
     ...fields,

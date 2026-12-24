@@ -13,6 +13,8 @@ import { longWhen, span } from './when-format.ts'
 
 // Enough for any real use; an agent stuck in a loop cannot fill the disk.
 export const MAX_PER_SESSION = 30
+/** The same for what waits for a MokuPilot day that is away (#1498): reports for it pass 30 in a few hours. */
+export const MAX_FOR_AWAY_DAY = 1000
 export const MAX_TEXT = 2000
 // A call's results (kind 'call') are a short report, not a one-line reminder.
 export const MAX_REPORT = 16_000
@@ -21,6 +23,8 @@ const LATE_MS = 2 * 60_000
 /** Why a master entry for a node session is held without expiring (#695). */
 export const NODE_OFFLINE_WHY = 'node-offline'
 export const CODEX_DELIVERY_UNKNOWN = 'delivery-unknown'
+/** Why an entry for a MokuPilot day that does not run now is held without expiring (#1498). */
+export const DAY_AWAY_WHY = 'day-away'
 /**
  * How long the same unsent text must sit in a session's input box, with entries waiting behind it,
  * before the board says so (#1327): the card shows it and the senders are told.

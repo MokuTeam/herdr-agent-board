@@ -299,6 +299,154 @@ test('a day whose heartbeat stopped (#1498): its card says so, what is sent to i
   expect(readdirSync(dir).filter(f => /^[0-9a-f]{6}\.json$/.test(f))).toEqual([])
 })
 
+/** Entries in the schedule folder, by id. */
+function putEntries(box: Sandbox, entries: Record<string, unknown>[]): void {
+  for (const e of entries)
+    put(join(stateDir(box), 'schedule', `${e.id}.json`), {
+      key: DAY,
+      name: 'work-a7',
+      created: e.next,
+      at: e.next,
+      ...e,
+    })
+}
+function schedule(box: Sandbox): Record<string, unknown>[] {
+  const dir = join(stateDir(box), 'schedule')
+  const files = existsSync(dir) ? readdirSync(dir).filter(f => /^[0-9a-f]{6}\.json$/.test(f)) : []
+  return files.flatMap(f => {
+    try {
+      return [JSON.parse(readFileSync(join(dir, f), 'utf8')) as Record<string, unknown>]
+    } catch {
+      return [] // sent a moment ago
+    }
+  })
+}
+async function until(what: string, ok: () => boolean | Promise<boolean>): Promise<void> {
+  for (let tries = 0; !(await ok()); tries++) {
+    if (tries > 300) throw new Error(`not in time: ${what}`)
+    await Bun.sleep(50)
+  }
+}
+const NEXT = '3dbb2396-0000-4000-8000-000000000332'
+const nowSec = (): number => Date.now() / 1000
+/** The day's process ended, and with it the session in Claude's registry and in MokuPilot's pane. */
+function closed(box: Sandbox): void {
+  put(join(home(box), '.claude', 'sessions', `${process.pid}.json`), '')
+  herdrPlain(box)
+}
+/** MokuPilot started again and the day went on in a new conversation. */
+function rotated(box: Sandbox, cwd: string): void {
+  const file = join(home(box), '.claude', 'sessions', `${process.pid}.json`)
+  registry(box, 'idle', '.claude', cwd)
+  put(file, { ...JSON.parse(readFileSync(file, 'utf8')), sessionId: NEXT, name: 'work-b8' })
+  dayState(box, { cwd, fork_session: NEXT, rotated_from: [DAY], alive_at: nowSec() })
+}
+/** The places of `texts` in the day's inbox, each there once. */
+function placesOf(box: Sandbox, texts: string[]): number[] {
+  const all = inbox(box)
+    .map(m => m.text)
+    .join('\n')
+  expect(texts.map(text => [text, all.split(text).length - 1])).toEqual(texts.map(text => [text, 1]))
+  return texts.map(text => all.indexOf(text))
+}
+
+test('a day that goes on in a new conversation after it was away (#1498): what waited goes there, over 30 of them, oldest first, each once', async () => {
+  const box = await sandbox()
+  const cwd = join(box.dir, 'day')
+  herdrPlain(box)
+  put(join(home(box), '.claude', 'settings.json'), {})
+  dayState(box, { cwd, name: 'work-a7', alive_at: 0 })
+  // A wait of one try is over the limit here (0.01 min = 600 ms).
+  const { url } = await board(box, { scheduleTickSec: 2, scheduleWaitMin: 0.01, refreshSec: 1 })
+  put(join(configDir(box), 'config.json'), { language: 'en', port: Number(new URL(url).port) })
+
+  const from = { key: OTHER, name: 'Invoices' }
+  const minute = Math.floor(Date.now() / 60_000) * 60_000 - 60_000
+  const reports = Array.from({ length: 31 }, (_, i) => `report ${String(i + 1).padStart(2, '0')};`)
+  putEntries(box, [
+    ...reports.map((text, i) => ({ id: `a000${String(i).padStart(2, '0')}`, text, next: minute + i, from })),
+    { id: 'b00001', text: 'from the phone;', kind: 'telegram', next: minute + 100 },
+    {
+      id: 'b00002',
+      text: 'atlas-1 done;',
+      by: 'threads',
+      from: { key: 'threads', name: 'threads' },
+      next: minute + 200,
+    },
+    { id: 'b00003', text: 'the evening list;', next: Date.now() + 3_600_000 },
+  ])
+  const due = () => schedule(box).filter(e => e.id !== 'b00003')
+  await until('all held', () => due().length === 33 && due().every(e => e.why === 'day-away'))
+  // One more than a session's 30 entries: taken too.
+  expect(await cli(box, ['send', 'work-a7', 'one more report;'], { CLAUDE_CODE_SESSION_ID: OTHER })).toContain(
+    'ok · queued',
+  )
+  await until('that one held', () => due().length === 34 && due().every(e => e.why === 'day-away'))
+  expect(inbox(box)).toEqual([])
+
+  rotated(box, cwd)
+  await until('the new conversation', async () => (await itemsOf(url)).some(i => i.key === NEXT && i.day === true))
+  putEntries(box, [{ id: 'c00001', key: NEXT, name: 'work-b8', text: 'after the start;', next: Date.now() }])
+  await until('the inbox', () => due().length === 0)
+  const places = placesOf(box, [...reports, 'from the phone;', 'atlas-1 done;', 'one more report;', 'after the start;'])
+  expect(places).toEqual([...places].sort((a, b) => a - b))
+  // Not due yet: it is the new conversation's now.
+  expect(schedule(box)).toEqual([expect.objectContaining({ id: 'b00003', key: NEXT, name: 'work-b8' })])
+})
+
+test('threads and a new conversation after the day was away (#1498): a pending line goes there once, one sent to the day alone too', async () => {
+  const box = await sandbox()
+  const cwd = join(box.dir, 'day')
+  herdrState(box)
+  registry(box, 'idle', '.claude', cwd)
+  dayState(box, { cwd, alive_at: nowSec() })
+  const cfg = { language: 'en', threads: true, scheduleTickSec: 0.2, scheduleWaitMin: 0.01, refreshSec: 1 }
+  const { url } = await board(box, cfg)
+  put(join(configDir(box), 'config.json'), { ...cfg, port: Number(new URL(url).port) })
+  await cli(box, ['thread', 'new', '--session', 'work-a7', '--lane', 'atlas', 'Collect the invoices'])
+  closed(box)
+  dayState(box, { cwd, alive_at: 0 })
+  await until('the day away', async () => (await itemsOf(url)).some(i => i.key === DAY && i.dayAway === true))
+  const other = { CLAUDE_CODE_SESSION_ID: OTHER }
+  await cli(box, ['thread', 'done', 'atlas-1', '12 invoices collected'], other)
+  await until('the line held', () => schedule(box).some(e => e.why === 'day-away'))
+  rotated(box, cwd)
+  await until('the inbox', () => inbox(box).length > 0 && schedule(box).length === 0)
+  await Bun.sleep(2500) // two refreshes more: nothing is told again
+  placesOf(box, ['12 invoices collected'])
+})
+
+test('a day away over a restart of the board (#1498): it keeps its name, and what waited goes before what comes once it is back', async () => {
+  const box = await sandbox()
+  const cwd = join(box.dir, 'day')
+  herdrState(box)
+  registry(box, 'idle', '.claude', cwd)
+  dayState(box, { cwd, alive_at: nowSec() })
+  const cfg = { language: 'en', wakeUrl: (await fakeWake({ sleeping: [] })).url, scheduleTickSec: 3, refreshSec: 1 }
+  const first = await serveBoard(box, cfg)
+  expect((await itemsOf(first.url)).find(i => i.key === DAY)).toMatchObject({ name: 'work-a7' })
+  first.proc.kill()
+  await first.proc.exited
+
+  closed(box)
+  dayState(box, { cwd, alive_at: 0 })
+  const { url } = await serveBoard(box, cfg)
+  expect((await itemsOf(url)).find(i => i.key === DAY)).toMatchObject({ name: 'work-a7', dayAway: true })
+  put(join(configDir(box), 'config.json'), { ...cfg, port: Number(new URL(url).port) })
+  expect(await cli(box, ['send', 'work-a7', 'sent first;'], { CLAUDE_CODE_SESSION_ID: OTHER })).toContain(
+    'queued for work-a7',
+  )
+  await until('held', () => schedule(box).every(e => typeof e.why === 'string'))
+
+  registry(box, 'idle', '.claude', cwd)
+  herdrState(box)
+  dayState(box, { cwd, alive_at: nowSec() })
+  putEntries(box, [{ id: 'c00001', text: 'sent second;', next: Date.now() }])
+  await until('the inbox', () => schedule(box).length === 0)
+  const [one = 0, two = 0] = placesOf(box, ['sent first;', 'sent second;'])
+  expect(one).toBeLessThan(two)
+})
+
 test("a terminal day whose MokuPilot is away (#1498): the owner's session is in its own pane meanwhile", async () => {
   const box = await sandbox()
   herdrState(box)

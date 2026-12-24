@@ -94,8 +94,6 @@ const paneTime = (value: unknown): number | null => {
 /** MokuPilot's call agents (#326), read only where it is not turned off and has run here (looked up once a minute). */
 const callAgentsHere = callAgentsGate()
 const daySessionHere = dayGate()
-/** The name the day's Claude process ran under: its card keeps it while the day is away and the process gone (#1498). */
-let dayNamed = { session: '', name: '' }
 
 /** The owner's answer a node's hook noted on the card (#784, core/decisions.ts DecisionAnswer); only a node's hook writes it. */
 const decisionAnswerField = (card: Card): { decisionAnswer?: DecisionAnswer } => {
@@ -1003,7 +1001,12 @@ export async function collect(
   const dayReg = day?.provider === 'claude' ? live.get(day.session)?.session : undefined
   const dayProcess = day?.provider === 'claude' ? !!dayReg : day?.provider === CODEX_AGENT
   const dayActive = dayProcess || !!day?.away
-  if (day && dayReg?.name) dayNamed = { session: day.session, name: dayReg.name }
+  const dayNamed = day && cards.get(day.session)?.dayName
+  if (day && dayReg?.name && dayReg.name !== dayNamed) {
+    try {
+      writeCard(day.session, { dayName: dayReg.name })
+    } catch {} // its card is locked: the next refresh writes it
+  }
   const sameSessionId = (a: string | null | undefined, b: string | null | undefined): boolean =>
     !!a && !!b && a.toLowerCase() === b.toLowerCase()
   const dayPane = (p: (typeof snap.panes)[number], session: string | null): boolean =>
@@ -1202,11 +1205,7 @@ export async function collect(
         pane: null,
         workspace: dayWorkspace,
         agent: 'claude',
-        name:
-          dayReg?.name ||
-          (dayNamed.session === day.session && dayNamed.name) ||
-          (!dayReg && day.name) ||
-          day.session.slice(0, 8),
+        name: dayReg?.name || dayNamed || (!dayReg && day.name) || day.session.slice(0, 8),
         cwd: dayReg ? (dayReg.cwd ?? '') : day.cwd,
         status: dayReg?.status === 'busy' && !day.away ? 'working' : 'idle',
         sleeping: false,
