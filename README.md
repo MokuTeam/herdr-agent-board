@@ -1455,7 +1455,8 @@ agy keeps the images its tools read or made in files of its own and only their p
 conversation. A move reads them from there: plain files in agy's `brain` folder only, PNG, JPEG, GIF or
 WebP by their own bytes, up to 3.75 MB each and 12 MB together, the newest first. An image that cannot be
 carried (its file is gone or has another size than agy recorded, say) does not stop the move: the
-outcome names it, its step and why, and a note stands in its place in the conversation.
+outcome names it, its step and why, and a note stands in its place in the conversation. When the move
+is undone, the next one reads it again.
 
 The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
 comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
@@ -5287,8 +5288,8 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   wait. A session's move to or from a device holds it the same way. When calls or moves one after
   another have held it for 3 hours, the panel and `board doctor` warn and the owner gets one herdr
   notification. A call whose agent runs on a node does not hold it: the node keeps the agent and what
-  it says while the board restarts. A call or a move that would begin in the seconds before the
-  restart is refused with "try again in a minute". When
+  it says while the board restarts. A session start, a call or a move that would begin in the seconds
+  before the restart is refused with "try again in a minute". When
   `package.json` or `bun.lock` changed, `bun install` runs before the merge, while the old code still
   runs; after it the board and wake restart as on any code change, and the new board runs the install
   again when hooks, skills or launchers changed (a dated copy of each `settings.json` first, in
@@ -5305,18 +5306,22 @@ memory with Bun; springs in `web/src/models/spring.ts`, the sheet's place in
 `web/src/components/panel/` with its geometry in `web/src/models/panel-layout.ts`), styles in
 `web/styles/`.
 
-app.js holds what every page needs at once: the board, its cards, a card's chat, the threads. What is
-opened rarely is a part of its own (`src/server/page-parts.ts`, `web/src/parts.ts`): Settings and its
-pages (`web/src/parts/settings.ts`), the other side panels (`web/src/parts/panels.ts`). The page
-fetches the parts once the board is drawn and it has nothing else to do, or when one of their panels
-is opened before that; a phone's service worker keeps them for when there is no connection. app.js
-carries the texts its own code asks for, in the board's language, and those the board names to it by
-key (`SENT` in page-parts.ts); the rest of them (`texts-rest-<lang>.json`) come with the first part,
-another language when it is picked. A part runs only with the app.js it was built with: every address
-names its build (`?v=`), a page of another build gets a 404 and says that it has to be reloaded. What
-did not come for want of a connection is asked for again at the next opening. A new panel goes into one
-of the two files under `web/src/parts/`; `test/server/page-parts.test.ts` holds the size of the first
-load.
+app.js holds what every page needs at once: the board, its cards, a card's chat, the threads. What
+is opened rarely is a part of its own (`src/server/page-parts.ts`, `web/src/parts.ts`): Settings and
+its pages (`web/src/parts/settings.ts`), the other side panels (`web/src/parts/panels.ts`). The page
+fetches these two once the board is drawn and it has nothing else to do, or when one of their panels
+is opened before that; a phone's service worker keeps them for when there is no connection. The
+scenes of the seasons are parts too, the winter (`web/src/parts/winter.ts`) and the others with the
+sky (`web/src/parts/seasons.ts`), and only a page with one of them on asks for it, once the board is
+drawn: app.js decides which one that is (`web/src/components/SeasonLayer.tsx`). A file two parts
+share has a name of its own. app.js carries the texts its own code asks for, in the board's
+language, and those the board names to it by key (`SENT` in page-parts.ts); the rest of them
+(`texts-rest-<lang>.json`) come with the first part, another language when it is picked. A part runs
+only with the app.js it was built with: every address names its build (`?v=`), a page of another
+build gets a 404 and says that it has to be reloaded. What did not come for want of a connection is
+asked for again at the next opening; a scene says nothing, and is asked for again when the
+connection is back or half a minute later. A new panel goes into `settings.ts` or `panels.ts` under
+`web/src/parts/`; `test/server/page-parts.test.ts` holds the size of the first load.
 
 The web API (`GET /api/board` and SSE `/api/events`) includes `stale` and
 `lastSuccessfulRefreshAt` (Unix milliseconds, or `null` before the first successful refresh).

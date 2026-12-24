@@ -1,7 +1,7 @@
 // One clock for the board's effects. Sample real display frames, not the slower paint cadence.
 // Scroll anchoring moves the document under a folding toolbar too. Like a gesture, it shouldn't
 // enter a five-minute power saving mode (#1215, #1216).
-import { LIGHT_AFTER, LIGHT_FRAME_MS, SLOW_REST_MS, type SnowPace, tooSlow } from './snow.ts'
+import { LIGHT_AFTER, LIGHT_FRAME_MS, SLOW_REST_MS, type SnowPace, tooSlow } from './season-pace.ts'
 
 const WARMUP_MS = 10_000
 const PAINT_MS = 1000 / 30

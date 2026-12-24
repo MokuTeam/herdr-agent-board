@@ -657,6 +657,7 @@ export async function startServer({
     onChange: () => board.publish(),
     placer: () => (nodePlacer && nodesConfig(cfg.nodes) ? nodePlacer : null),
     frozen: () => handoverFrozen,
+    restarts: () => selfUpdate.restarts(),
   })
   // The board's update of itself from git (#617, services/self-update.ts): checked by the schedule
   // below while config.json's `autoUpdate` is on, or asked (Settings, `board update`). A restart
@@ -3544,10 +3545,12 @@ export async function startServer({
       const n = nodesConfig(cfg.nodes)?.devices[device]
       if (!n?.link) return null
       const link = nodeLinks?.link(device)
+      const at = link?.state()
       const st = link?.view().status ?? null
       return {
         configured: true,
-        online: link?.state().state === 'online',
+        online: at?.state === 'online',
+        connecting: at?.state !== 'refused' && (at?.state === 'connecting' || !at?.heardAt || !st),
         status: st,
         profiles: n.profiles,
         paused: n.paused,

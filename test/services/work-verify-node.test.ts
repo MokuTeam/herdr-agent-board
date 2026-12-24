@@ -1309,6 +1309,55 @@ test('node failures send the thread to the owner with the reason: offline, no cl
   assert.match(restarted.head('atlas-1').waitingOn, /server-1 is revoked/)
 })
 
+test('a board that has just started waits for a node it has not heard from yet; past the grace it is not reachable (#1479)', async () => {
+  const worker = {
+    key: benNode.key,
+    session: BEN_UUID,
+    pane: 'wA:p2',
+    workspace: 'Atlas',
+    cwd: '/srv/atlas',
+    status: 'idle',
+    name: 'ben',
+    category: 'atlas',
+    agent: 'claude',
+    profile: 'default',
+    device: 'server-1',
+  } as Item
+  const connecting: VerifyNodeInfo = { configured: true, online: false, connecting: true, status: null }
+  const held = async () => {
+    const node = { info: connecting }
+    const s = setupHarness({ workerItem: worker, nodeInfo: () => node.info })
+    await s.run(master, ['new', '--to', 'ben', '--verify', 'Map the columns'])
+    await s.run(benNode, ['done', 'atlas-1', 'mapped'])
+    const v = s.verifier()
+    await v.sweep(async () => s.items)
+    expect(s.head('atlas-1')).toMatchObject({ status: 'doing', proposed: { verify: true }, verify: { run: null } })
+    return { s, v, node }
+  }
+  // The link comes up: the next tick starts the verifier there.
+  const up = await held()
+  up.node.info = { configured: true, online: true, connecting: false, status: nodeStatus() }
+  await up.v.sweep(async () => up.s.items)
+  assert.equal(up.s.started[0]?.options.sessionId, up.s.head('atlas-1').verify?.run?.key.replace('@server-1:', ''))
+  // It does not: the owner hears it after three minutes, not before.
+  const down = await held()
+  down.s.at(NOW + 3 * 60_000 - 1)
+  await down.v.sweep(async () => down.s.items)
+  assert.equal(down.s.head('atlas-1').status, 'doing')
+  down.s.at(NOW + 3 * 60_000)
+  await down.v.sweep(async () => down.s.items)
+  expect(down.s.head('atlas-1')).toMatchObject({
+    status: 'owner',
+    waitingOn: 'no verifier: server-1 is not reachable',
+  })
+  assert.deepEqual(down.s.started, [])
+  // Known to be there, then gone: no wait.
+  const gone = await held()
+  gone.node.info = { configured: true, online: false, connecting: false, status: nodeStatus() }
+  await gone.v.sweep(async () => gone.s.items)
+  assert.equal(gone.s.head('atlas-1').status, 'owner')
+})
+
 test('master worker with nodes configured goes down the exact same local code as before', async () => {
   const dir = isolatedHome()
   const workDir = join(dir, 'local-work')

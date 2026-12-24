@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Place, Weather } from '../../src/core/seasons.ts'
 import { SeasonClock } from '../../web/src/models/season-clock.ts'
+import { LIGHT_AFTER, SLOW_REST_MS, viewScale } from '../../web/src/models/season-pace.ts'
 import { particleCount, SeasonParticles } from '../../web/src/models/season-particles.ts'
 import {
   crosswind,
@@ -15,15 +16,12 @@ import {
 } from '../../web/src/models/seasons.ts'
 import {
   createSnowWorld,
-  LIGHT_AFTER,
   MAX_ROWS,
   SCALE,
-  SLOW_REST_MS,
   snowBandHeight,
   snowBandTop,
   stepSnow,
   TILE,
-  viewScale,
 } from '../../web/src/models/snow.ts'
 
 const north: Place = { label: 'Berlin', zone: 'Europe/Berlin', point: { lat: 52.52, lon: 13.41 }, country: 'DE' }

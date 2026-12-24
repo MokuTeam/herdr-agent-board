@@ -7,12 +7,14 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type BoardDb, openDb } from '../../src/adapters/db.ts'
+import { createDeviceStore } from '../../src/adapters/node-store.ts'
 import { listEntries } from '../../src/adapters/schedule-store.ts'
 import { threadByKey } from '../../src/adapters/work-thread-store.ts'
 import type { Party, ThreadHead } from '../../src/core/work-threads.ts'
 import { threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { unusedPort } from '../support/board-server.ts'
 import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const worker: Party = { kind: 'session', key: S, name: 'atlas-mapper' }
@@ -199,3 +201,40 @@ test('a held done gets one verifier, started by the board with the brief, model,
   await new Promise(resolve => setTimeout(resolve, 1500))
   assert.equal(calls(box).filter(c => c.startsWith('tab create')).length, 1)
 }, 60_000)
+
+test('a held done of a session on a node waits while the link of a board that has just started still connects (#1479)', async () => {
+  const box = await sandbox()
+  const dir = join(box.dir, 'work')
+  mkdirSync(dir, { recursive: true })
+  herdrWith(box, dir)
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(join(box.cards, `${S}.json`), JSON.stringify({ key: S, name: 'atlas-mapper', category: 'atlas' }))
+  createDeviceStore({ dir: join(stateFolder(box), 'nodes') }).setToken(
+    'server-1',
+    'a-token-of-the-node-for-this-test-only',
+  )
+  // The one on the node is the older: looked at first.
+  const away: Party = { kind: 'session', key: '@server-1:6f0c1d52-3f0e-4b7a-9a55-2f6d1c7e8b90', name: 'away' }
+  for (const [actor, key] of [
+    [away, 'atlas-1'],
+    [worker, 'atlas-2'],
+  ] as const) {
+    await thread(box, actor, ['new', '--doing', '--verify', 'Map the price columns'])
+    await thread(box, actor, ['done', key, 'all rows mapped'])
+  }
+  const proc: Child = box.run('server', {
+    port: await unusedPort(),
+    categories: [{ id: 'atlas', title: 'Atlas', color: 'blue' }],
+    wakeUrl: null,
+    refreshSec: 3600,
+    scheduleTickSec: 0.2,
+    language: 'en',
+    launch: { claude: ['claude-tg'] },
+    threads: { verify: { ...THREADS.verify, max: 1 } },
+    nodes: { devices: { 'server-1': { link: { kind: 'direct', url: `http://127.0.0.1:${await unusedPort()}` } } } },
+  })
+  await until(() => proc.messages.some(m => (m as { ready?: boolean }).ready), 10_000)
+  // It takes no place of the one verifier at a time: the other thread's starts.
+  await until(() => !!headOf(box, 'atlas-2').verify?.run, 20_000)
+  expect(headOf(box, 'atlas-1')).toMatchObject({ status: 'doing', proposed: { verify: true }, verify: { run: null } })
+}, 40_000)

@@ -58,7 +58,10 @@ export interface LaunchOptions {
 
 export type LaunchActionResult = { ok: true } | { ok: false; error: string }
 /** `session`: the session id a start the placer took will have (#505), so spawn-agent can find it on a node. */
-export type StartResult = { ok: true; id: string; session?: string } | { ok: false; field: string; error: string }
+export type StartResult =
+  | { ok: true; id: string; session?: string }
+  /** `again`: refused only because the board restarts in a moment (#1479); the same start goes after it. */
+  | { ok: false; field: string; error: string; again?: true }
 
 /**
  * A start the server makes, never the page: `resume`, the id of a session to bring back from the
@@ -247,6 +250,7 @@ export function createLaunches({
   onChange = () => {},
   placer = () => null,
   frozen = () => false,
+  restarts = () => false,
 }: {
   deps: Deps
   onChange?: () => void
@@ -254,6 +258,8 @@ export function createLaunches({
   placer?: () => LaunchPlacer | null
   /** True while a master handover freeze is active (#697). */
   frozen?: () => boolean
+  /** The board restarts in a moment, at the end of its own update: a start begun now would be cut (#1479). */
+  restarts?: () => boolean
 }): Launches {
   const launches = new Map<string, Launch>()
   /**
@@ -397,6 +403,8 @@ export function createLaunches({
       l.sessionGiven = sessionId
       l.exactSession = true
     }
+    // Asked here, with no wait before the launch is in the list: from the next line on the update sees it (`busy`).
+    if (restarts()) return { ok: false, field: '', error: t('launch.err.updating'), again: true }
     launches.set(l.id, l)
     if (placing) placing.take(l, byHand)
     else runLocal(l)

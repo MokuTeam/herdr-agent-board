@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { sessionLogsDir } from '../../src/adapters/paths.ts'
 import {
   appendSessionLog,
+  mendSessionLog,
   putSessionBlobs,
   readSessionBlob,
   readSessionHead,
@@ -14,7 +15,7 @@ import {
   sessionLogDir,
   updateSessionHead,
 } from '../../src/adapters/session-log-store.ts'
-import { blobName, eventId, type SessionEvent } from '../../src/core/session-log.ts'
+import { blobName, eventId, type Part, type SessionEvent } from '../../src/core/session-log.ts'
 
 const saved = process.env.LOCALAPPDATA
 let root = ''
@@ -92,6 +93,30 @@ describe('events', () => {
     const { events, bad } = readSessionLog('log-1')
     expect(events.map(e => e.id)).toEqual(['claude:s1:1', 'claude:s1:3'])
     expect(bad).toBe(1)
+  })
+
+  test('a record read again gives its images where the log holds a note of a lost one, and changes nothing else (#1491)', () => {
+    const image = (n: number): Part => ({ type: 'image', mime: 'image/png', blob: String(n).repeat(64) })
+    const lost = (why: string): Part => ({ type: 'text', text: `[lost: ${why}]`, lost: { name: 'a.png', why } })
+    const say = (text: string): Part => ({ type: 'text', text })
+    const shown = (ref: string, ...parts: Part[]): SessionEvent => ({ ...user(ref, ''), kind: 'user', parts })
+    appendSessionLog('log-1', [
+      user('1', 'a'),
+      shown('2', say('b'), lost('unread'), image(2)),
+      shown('3', lost('gone')),
+    ])
+    const file = join(sessionLogsDir(), 'log-1', 'events.jsonl')
+    writeFileSync(file, `${readFileSync(file, 'utf8')}{"id":"claude:s1:4","at"\n`)
+    const before = readFileSync(file, 'utf8').split('\n')
+    // Of 2 the first image is there now and the second, in the log already, no more; 9 is no event of the log.
+    mendSessionLog('log-1', [user('1', 'other'), shown('2', say('b'), image(1), lost('gone')), user('9', 'new')])
+    const { events, bad } = readSessionLog('log-1')
+    expect(events).toEqual([user('1', 'a'), shown('2', say('b'), image(1), image(2)), shown('3', lost('gone'))])
+    expect(bad).toBe(1)
+    const after = readFileSync(file, 'utf8').split('\n')
+    expect(after.filter((line, i) => line !== before[i])).toHaveLength(1)
+    expect(after).toHaveLength(before.length)
+    if (posix) expect(mode(file)).toBe(0o600)
   })
 
   test("a log id is the board's own: no path in it", () => {
