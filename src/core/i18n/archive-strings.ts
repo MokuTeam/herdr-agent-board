@@ -95,6 +95,7 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.by': 'by {name}',
     'archive.missing': 'Not shown: the archive on {names} (no answer)',
     'archive.missingOld': 'Not shown: the archive on {names} (the board there is too old)',
+    'archive.missingUnread': 'Not shown: the archive on {names} (could not be read)',
 
     // tidying up the sleeping ones
     'archive.tidy.menu': 'Archive the sleeping ones',
@@ -222,6 +223,7 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.by': 'убрала {name}',
     'archive.missing': 'Не показан архив с {names} (нет ответа)',
     'archive.missingOld': 'Не показан архив с {names} (доска там старой версии)',
+    'archive.missingUnread': 'Не показан архив с {names} (не удалось прочитать)',
 
     'archive.tidy.menu': 'Убрать спящие в архив',
     'archive.tidy.days': ['Спят больше {n} дня', 'Спят больше {n} дней', 'Спят больше {n} дней'],

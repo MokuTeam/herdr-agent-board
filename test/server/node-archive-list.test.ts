@@ -119,16 +119,14 @@ test('the archive lists every machine on the master and on a node, and Return br
   expect(all.records[0]?.from).toEqual({ key: '@server-1:helper', name: 'Helper' })
   expect(all.records[1]?.handoffTo?.key).toBe('@server-2:next-session')
 
-  // A node's own page: the same sessions in its own terms.
+  // A node's own page: the other machines' in its own terms, beside its own from its own board.
   await until(async () => (await fetch(`${n1.url}/api/archive`)).ok, 10_000)
   const fromNode = await list(n1.url)
   expect(seen(fromNode)).toEqual([
-    [S_NODE1, undefined, 'On server-1'],
     [`@server-2:${S_NODE2}`, 'server-2', 'On server-2'],
     [`@laptop:${S_MASTER}`, 'laptop', 'On the master'],
   ])
-  expect(fromNode.records[0]?.from?.key).toBe('helper')
-  expect(fromNode.records[2]?.handoffTo?.key).toBe('@laptop:next-session')
+  expect(fromNode.records[1]?.handoffTo?.key).toBe('@laptop:next-session')
   // Each computer's own part, its reminders with it.
   expect(seen(await list(pair.master.url, '?local=1'))).toEqual([[S_MASTER, undefined, 'On the master']])
   const own = await list(n1.url, '?local=1')
@@ -142,7 +140,7 @@ test('the archive lists every machine on the master and on a node, and Return br
   expect(back.body.done?.map(d => d.key)).toEqual([`@server-1:${S_NODE1}`])
   expect(await resumed(n1.box)).toEqual(['-Name', 'On server-1', '-Resume', S_NODE1])
   // And from another node's page.
-  const across = await bringBack(n1.url, fromNode.records[1]?.key ?? '')
+  const across = await bringBack(n1.url, fromNode.records[0]?.key ?? '')
   expect(across.status, JSON.stringify(across.body)).toBe(200)
   expect(await resumed(n2.box)).toEqual(['-Name', 'On server-2', '-Resume', S_NODE2])
   expect(existsSync(started(pair.master.box))).toBe(false)
@@ -171,6 +169,19 @@ test('a machine that is silent, away or too old is named, and the list does not 
   expect(Date.now() - since).toBeLessThan(3000)
   expect(got.records.map(r => r.name)).toEqual(['On server-3', 'On the master'])
   expect(got.missing).toEqual([{ device: 'server-1', old: true }, { device: 'server-2' }])
+
+  // The silent one's own page: its records come from its own board, so its slow link hides nothing of its.
+  await until(async () => (await fetch(`${silent.url}/api/archive`)).ok, 10_000)
+  const own = await list(silent.url)
+  expect(own.records.map(r => r.name)).toEqual(['On server-3', 'On the master'])
+  expect(own.missing).toEqual([{ device: 'server-1', old: true }])
+
+  // An answer that is no archive is not silence.
+  old.proxy.intercept = async (method, path) =>
+    method === 'GET' && path === '/api/archive' ? Response.json({ error: 'boom' }, { status: 500 }) : null
+  expect((await list(pair.master.url)).missing).toEqual([{ device: 'server-1', unread: true }, { device: 'server-2' }])
+  old.proxy.intercept = async (method, path) =>
+    method === 'GET' && path === '/api/archive' ? Response.json({ error: 'not found' }, { status: 404 }) : null
 
   await away.proxy.cut('drop')
   await pair.waitDevice('server-3', d => d.link?.state !== 'online', 10_000)

@@ -63,7 +63,7 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
         }
         const nodes = ctx.url.searchParams.get('local') === '1' ? null : (app.nodes?.() ?? null)
         if (!nodes) return json(200, own)
-        const { records, missing } = await nodeArchives(nodes)
+        const { records, missing } = await nodeArchives(nodes, ctx.relayFrom)
         return json(200, {
           ...own,
           records: newestFirst([...own.records, ...records]),

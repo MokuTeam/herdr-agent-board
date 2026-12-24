@@ -13,6 +13,7 @@ import { baseName } from '../../../src/core/launch/names.ts'
 import type { BoardCategory, BoardPayload } from '../../../src/core/payload.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { capital, dayLabel, longWhen, shortWhen, timeOf } from '../../../src/core/when-format.ts'
+import { ApiError } from '../api/client.ts'
 import { categoryInfo } from './board-view.ts'
 import { plain } from './card.ts'
 import { deviceOf, deviceTitle } from './devices.ts'
@@ -199,7 +200,7 @@ export const archiveDayText =
 
 // ---------------------------------------------------------------- the other machines (#1576)
 
-/** What the panel says of the machines whose archive it is without: one line for those that did not answer, one for those too old. */
+/** What the panel says of the machines whose archive it is without: one line for each reason. */
 export function missingLines(
   missing: readonly ArchiveMissing[],
   devices: BoardPayload['devices'],
@@ -215,7 +216,11 @@ export function missingLines(
   return [
     ...line(
       'archive.missing',
-      missing.filter(m => !m.old),
+      missing.filter(m => !m.old && !m.unread),
+    ),
+    ...line(
+      'archive.missingUnread',
+      missing.filter(m => m.unread),
     ),
     ...line(
       'archive.missingOld',
@@ -224,16 +229,27 @@ export function missingLines(
   ]
 }
 
-/** Every other machine, when a node's page got no list from its master: by name while the page knows only the master's. */
+/** The relay's words for a master that was not reached or did not answer (core/master-relay.ts RELAY_ERRORS). */
+const SILENT: ReadonlySet<unknown> = new Set(['node-master-offline', 'master-relay-timeout', 'master-relay-unknown'])
+
+/**
+ * Every other machine, when the page got no list of theirs (`err`): by name while a node's page knows
+ * only its master's. A refusal that is neither silence nor an old master's is a list that could not be read.
+ */
 export function othersMissing(
   data: Pick<BoardPayload, 'devices' | 'masterFlags' | 'nodeMaster'>,
-  old: boolean,
+  err: unknown,
 ): ArchiveMissing[] {
+  // Not an answer at all (the connection dropped) is silence too.
+  const why = err instanceof ApiError ? err.reply.error : 'node-master-offline'
+  const old = why === 'master-relay-path'
+  const unread = !old && !SILENT.has(why)
   const others = (data.devices ?? []).filter(d => d.id !== 'local' && !d.revoked).map(d => d.id)
   const master = data.masterFlags?.master || data.nodeMaster?.name
   return (others.length ? others : master ? [master] : []).map(device => ({
     device,
     ...(old && { old: true as const }),
+    ...(unread && { unread: true as const }),
   }))
 }
 

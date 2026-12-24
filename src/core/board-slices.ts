@@ -225,9 +225,10 @@ export function nodeSlicesView(
 }
 
 /**
- * The archive's list (GET /api/archive) as node `device`'s page reads it (#1576): the node's own
- * records by their bare keys, the master's under its id `selfId`, the other nodes' as the master has
- * them. Anything that is no such answer as it came.
+ * The archive's list (GET /api/archive) as node `device`'s page reads it (#1576): the master's records
+ * under its id `selfId`, the other nodes' as the master has them; the node's own are not among them
+ * (services/nodes/archive.ts), but a link to one of its sessions goes by its bare key. Anything that is
+ * no such answer as it came.
  */
 export function archiveForNode(raw: unknown, device: string, selfId: string): unknown {
   if (!isObject(raw) || !Array.isArray(raw.records) || !device || !selfId) return raw
@@ -245,7 +246,7 @@ export function archiveForNode(raw: unknown, device: string, selfId: string): un
       key: named(r.key),
       ...(from && { from: link(from) }),
       ...(handoffTo && { handoffTo: link(handoffTo) }),
-      ...(at !== device && { device: at ?? selfId }),
+      device: at ?? selfId,
     }
   })
   return { ...raw, records }

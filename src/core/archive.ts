@@ -305,10 +305,11 @@ export interface ArchiveLogEntry {
   [extra: string]: unknown
 }
 
-/** A machine whose archive is not in the list: it did not answer, or its board is too old to be asked (`old`). */
+/** A machine whose archive is not in the list: it did not answer, its board is too old to be asked (`old`), or what it said was no archive (`unread`). */
 export interface ArchiveMissing {
   device: string
   old?: true
+  unread?: true
 }
 
 /**

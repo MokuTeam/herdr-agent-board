@@ -5,7 +5,9 @@
 // as it was. Later, Return in the archive's panel resumes it in a new tab: its launch card says
 // "back" and comes out of the button (the page's `flyBack`). A tidy-up takes the sleeping sessions
 // in "Idle" at once. The panel is read from the server when it opens and again whenever the board
-// changes while it is open; a close the server called off is said once (models/archive-view.ts).
+// changes while it is open; the other machines' part (#1576) when it opens, when the owner acts there
+// and every OTHERS_MS. What the owner does here is never undone on the page by an older read. A close
+// the server called off is said once (models/archive-view.ts).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ArchiveMissing,
@@ -14,8 +16,9 @@ import {
   type PublicArchiveRecord,
   tidyList,
 } from '../../../src/core/archive.ts'
+import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { Item } from '../../../src/core/types.ts'
-import { ApiError, type ArchiveReply, archiveApi } from '../api/client.ts'
+import { type ArchiveReply, archiveApi } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import {
   archivedManyText,
@@ -153,7 +156,7 @@ export interface ArchivePanelState {
   records: readonly PublicArchiveRecord[]
   /** The machines whose archive is not among them (#1576). */
   missing: readonly ArchiveMissing[]
-  /** Keys whose Return is on its way from this page. */
+  /** Keys whose Return is on its way from this page, or is through and not in the list read last yet. */
   returning: ReadonlySet<string>
   /**
    * The row whose trash can asks "Remove?" (its key), the parked entry that asks "Unschedule?"
@@ -205,6 +208,20 @@ interface LastArchived {
 }
 
 const ARMED_MS = 4000
+/** The other machines' archives are read again this long after the last time, while the panel is open. */
+const OTHERS_MS = 30_000
+
+/** One part of the list with reads of its own: this computer's records, or the other machines' (#1576). */
+interface Part {
+  /** A read on its way, and whether another is wanted after it. */
+  loading: boolean
+  again: boolean
+  /** Counts what the owner did to its records here: a read that began before the last of it is old. */
+  acts: number
+}
+const newPart = (): Part => ({ loading: false, again: false, acts: 0 })
+/** Whether a record is another machine's, by its key. */
+const elsewhere = (key: string): boolean => parseNodeKey(key) !== null
 
 /** What the page keeps of the archive outside React's state. */
 interface Own {
@@ -216,9 +233,14 @@ interface Own {
   armTimer: ReturnType<typeof setTimeout> | undefined
   /** Rows on their way out: the panel reads the archive again once they are gone. */
   collapsing: number
-  /** A read on its way, and whether another is wanted after it. */
-  loading: boolean
-  again: boolean
+  here: Part
+  others: Part
+  /** The other machines' next read, while the panel is open. */
+  othersTimer: ReturnType<typeof setTimeout> | undefined
+  /** Keys whose Return has no answer yet. */
+  asked: Set<string>
+  /** Whether the page still has this hook: nothing is read on a timer after it. */
+  mounted: boolean
   /** The archive log's lines seen; null before the first board. */
   seen: Set<string> | null
 }
@@ -243,8 +265,11 @@ export function useArchive(): Archive {
     going: new Set(),
     armTimer: undefined,
     collapsing: 0,
-    loading: false,
-    again: false,
+    here: newPart(),
+    others: newPart(),
+    othersTimer: undefined,
+    asked: new Set(),
+    mounted: true,
     seen: null,
   })
 
@@ -261,39 +286,103 @@ export function useArchive(): Archive {
       if (open && keys.includes(open)) dispatch({ type: 'open', key: null })
     }
 
+    const several = (): boolean => {
+      const { data } = page().board
+      return hasNodes(data?.devices) || onNodePage(data)
+    }
+    // A Return that is through shows as on its way until a read made after it is here.
+    const stillReturning = (p: ArchivePanelState, far: boolean): ReadonlySet<string> =>
+      new Set([...p.returning].filter(k => elsewhere(k) !== far || own.current.asked.has(k)))
+
+    /** This computer's records; the other machines' are beside them on their own (loadOthers). */
     async function load(): Promise<void> {
       const o = own.current
-      if (o.loading || o.collapsing) {
-        o.again = true
+      const part = o.here
+      if (part.loading || o.collapsing) {
+        part.again = true
         return
       }
-      o.loading = true
+      part.loading = true
+      const { acts } = part
       try {
-        const { data } = page().board
-        const several = hasNodes(data?.devices) || onNodePage(data)
-        const mine = await archiveApi.list(several)
+        const beside = several()
+        const mine = await archiveApi.list(beside)
         o.undoMs = mine.undoMs ?? o.undoMs
-        const show = (others: readonly PublicArchiveRecord[], missing: readonly ArchiveMissing[]) =>
-          setPanel(p => ({ ...p, records: newestFirst([...mine.records, ...others]), missing }))
-        if (!data || !several) return setPanel(p => ({ ...p, records: mine.records, missing: [] }))
-        // This computer's sessions show at once (#1576): another machine may take its time to answer.
-        const far = (list: readonly PublicArchiveRecord[]) => list.filter(r => r.device)
-        show(far(page().panel.records), page().panel.missing)
-        try {
-          const all = await archiveApi.list()
-          show(far(all.records), all.missing ?? [])
-        } catch (err) {
-          show([], othersMissing(data, err instanceof ApiError && err.reply.error === 'master-relay-path'))
-        }
+        if (part.acts !== acts) part.again = true
+        else
+          setPanel(p => ({
+            ...p,
+            records: beside ? newestFirst([...mine.records, ...p.records.filter(r => r.device)]) : mine.records,
+            missing: beside ? p.missing : [],
+            returning: stillReturning(p, false),
+          }))
       } catch {
         // The next board reads it again.
       } finally {
-        o.loading = false
-        if (o.again) {
-          o.again = false
+        part.loading = false
+        if (part.again) {
+          part.again = false
           void load()
         }
       }
+    }
+
+    /**
+     * The other machines' records (#1576), while the panel is open: one read at a time, again every
+     * OTHERS_MS, and `now` when the owner acted there. A slow machine holds up nothing but these.
+     */
+    async function loadOthers(now = false): Promise<void> {
+      const o = own.current
+      const part = o.others
+      const { data } = page().board
+      if (!data || !several() || !page().panel.open) return
+      if (part.loading) {
+        part.again ||= now
+        return
+      }
+      if (o.othersTimer && !now) return
+      clearTimeout(o.othersTimer)
+      o.othersTimer = undefined
+      part.loading = true
+      const { acts } = part
+      let records: readonly PublicArchiveRecord[] = []
+      let missing: readonly ArchiveMissing[] = []
+      try {
+        const all = await archiveApi.list()
+        records = all.records.filter(r => r.device)
+        missing = all.missing ?? []
+      } catch (err) {
+        missing = othersMissing(data, err)
+      }
+      part.loading = false
+      const old = part.acts !== acts
+      if (!old)
+        setPanel(p => ({
+          ...p,
+          records: newestFirst([...p.records.filter(r => !r.device), ...records]),
+          missing,
+          returning: stillReturning(p, true),
+        }))
+      if (old || part.again) {
+        part.again = false
+        void loadOthers(true)
+      } else if (o.mounted && page().panel.open)
+        o.othersTimer = setTimeout(() => {
+          o.othersTimer = undefined
+          void loadOthers()
+        }, OTHERS_MS)
+    }
+
+    /** The owner acted on these records from this page: the reads that began before are old, and the list is read again. */
+    function acted(keys: readonly string[]): void {
+      if (keys.some(k => !elsewhere(k))) own.current.here.acts++
+      othersActed(keys)
+      void load()
+    }
+    function othersActed(keys: readonly string[]): void {
+      if (!keys.some(elsewhere)) return
+      own.current.others.acts++
+      void loadOthers(true)
     }
 
     function offerReturn(keys: readonly string[], text: string, closeAt: number | null | undefined): void {
@@ -327,6 +416,7 @@ export function useArchive(): Archive {
         dispatch({ type: 'flyBack', keys: [key], at: Date.now() })
         return toast(r.error, true)
       }
+      othersActed([key])
       const held = typeof r.held === 'number' ? r.held : 0
       const closeAt = typeof r.closeAt === 'number' ? r.closeAt : null
       const msg =
@@ -353,6 +443,7 @@ export function useArchive(): Archive {
       }
       const done = r.done
       if (!done.length) return toast(r.error, true)
+      othersActed(done.map(d => d.key))
       const t = page().t
       const now = Date.now()
       offerReturn(
@@ -375,11 +466,15 @@ export function useArchive(): Archive {
       dispatch({ type: 'unarchiving', keys })
       dispatch({ type: 'flyBack', keys, at: Date.now() })
       setPanel(p => ({ ...p, returning: new Set([...p.returning, ...keys]) }))
+      for (const k of keys) own.current.asked.add(k)
       const r = await archiveApi.post('return', keys, page().t)
+      for (const k of keys) own.current.asked.delete(k)
       const launches = r.done.flatMap(d => (d.launch ? [`launch:${d.launch}`] : []))
       if (launches.length) dispatch({ type: 'flyBack', keys: launches, at: Date.now() })
-      setPanel(p => ({ ...p, returning: new Set([...p.returning].filter(k => !keys.includes(k))) }))
-      void load()
+      // One that did not come back can be asked again at once.
+      const stayed = keys.filter(k => !r.done.some(d => d.key === k))
+      setPanel(p => ({ ...p, returning: new Set([...p.returning].filter(k => !stayed.includes(k))) }))
+      acted(keys)
       const done = r.done
       const first = r.failed[0]
       if (!done.length) return toast(r.error, true)
@@ -431,7 +526,7 @@ export function useArchive(): Archive {
         row?.removeAttribute('style')
         toast(r.error, true)
       }
-      void load()
+      acted([key])
     }
 
     /** The record without the entry `id` (its line folded away first), until the next read says so too. */
@@ -466,7 +561,7 @@ export function useArchive(): Archive {
         await withoutParked(key, id, row)
         toast(page().t('archive.parked.dropped'))
       } else toast(r.error, true)
-      void load()
+      acted([key])
     }
 
     function armMove(id: string, to: string): void {
@@ -483,7 +578,7 @@ export function useArchive(): Archive {
         await withoutParked(key, id, row)
         toast(page().t('archive.parked.moved', { name: r.name || itemOf(to)?.name || page().t('session') }))
       } else toast(r.error, true)
-      void load()
+      acted([key])
     }
 
     function openPanel(): void {
@@ -495,6 +590,8 @@ export function useArchive(): Archive {
 
     function closePanel(): void {
       disarm()
+      clearTimeout(own.current.othersTimer)
+      own.current.othersTimer = undefined
       setPanel(p => (p.open ? { ...p, open: false } : p))
     }
 
@@ -523,6 +620,7 @@ export function useArchive(): Archive {
       moveParked,
       disarm,
       load,
+      loadOthers,
     }
   }, [latest])
 
@@ -537,15 +635,26 @@ export function useArchive(): Archive {
     for (const text of r.toasts) board.toast(text, true)
   }, [log, hasBoard, latest])
 
-  // Read on opening, and again whenever the board changes while it is open.
+  // Read on opening, and again whenever the board changes while it is open (the other machines' part
+  // only when it was not read yet: loadOthers).
   const { open } = panel
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new board is when to read it again, not what it reads
   useEffect(() => {
-    if (open) void api.load()
+    if (!open) return
+    void api.load()
+    void api.loadOthers()
   }, [open, board.data, api])
 
-  useEffect(() => () => clearTimeout(own.current.armTimer), [])
+  useEffect(() => {
+    const o = own.current
+    o.mounted = true
+    return () => {
+      o.mounted = false
+      clearTimeout(o.armTimer)
+      clearTimeout(o.othersTimer)
+    }
+  }, [])
 
-  const { load: _load, ...rest } = api
+  const { load: _load, loadOthers: _others, ...rest } = api
   return { ...rest, panel }
 }
