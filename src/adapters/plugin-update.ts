@@ -7,7 +7,7 @@
 // file by file, commit stamp last (applyUpdate), and puts the copy before back (mirrorTree) when
 // the board does not come back on the new commit. The decisions are services/node/update.ts's and
 // services/node/update-guard.ts's; this only does what it is told.
-import { spawn } from 'node:child_process'
+import { type ExecFileException, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   closeSync,
@@ -158,13 +158,19 @@ export function saidTail(text: string, most = 600): string {
     .slice(-most)
 }
 
-/** This Bun run in `dir` with `args`: whether it ended well, and the end of what it said. */
+/**
+ * This Bun run in `dir` with `args`: whether it ended well, and the end of what it said. One that
+ * ended with no word of its own (killed for memory, not started) says how it ended.
+ */
 async function bunIn(dir: string, args: string[], timeout: number): Promise<{ ok: boolean; detail: string }> {
   const r = await run(process.execPath, args, { cwd: dir, timeout })
-  return {
-    ok: r.code === 0 && !r.killed,
-    detail: (r.killed ? 'timed out; ' : '') + saidTail(`${r.stdout}\n${r.stderr}`),
-  }
+  const said = saidTail(`${r.stdout}\n${r.stderr}`)
+  const signal = (r.error as ExecFileException | null)?.signal
+  let how = ''
+  if (r.killed) how = 'timed out'
+  else if (signal) how = `ended by ${signal}`
+  else if (r.error && !said) how = typeof r.code === 'string' ? r.error.message : `exit code ${r.code}`
+  return { ok: r.code === 0 && !r.killed, detail: [how, said].filter(Boolean).join('; ') }
 }
 
 /** `bun install --production` in `dir`. */

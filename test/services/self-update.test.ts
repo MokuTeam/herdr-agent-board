@@ -202,7 +202,8 @@ test('a new page that does not build: nothing is merged, the board says why, and
     commit: A,
     detail: 'web bundle: no win32 in node:path',
   })
-  expect(w.events).toEqual(['fetch'])
+  // Its packages may be the reason: installed once, and built again.
+  expect(w.events).toEqual(['fetch', 'install'])
   expect(w.state().pending).toBeUndefined()
   expect(updates.restarts()).toBe(false)
   expect(logs.at(-1)).toContain('failed (page): web bundle: no win32 in node:path')
@@ -214,8 +215,37 @@ test('a new page that does not build: nothing is merged, the board says why, and
   w.repo.up = C
   w.tick(HOUR)
   expect(await updates.tick()).toMatchObject({ outcome: 'updated', from: A, to: C, restarting: true })
-  expect(w.events).toEqual(['fetch', 'fetch', 'pending', 'merge', 'restart'])
-  expect(asked).toEqual([B, C])
+  expect(w.events).toEqual(['fetch', 'install', 'fetch', 'pending', 'merge', 'restart'])
+  expect(asked).toEqual([B, B, C])
+})
+
+test('packages missing here: installed once, the page built again, and the update goes on (#1554)', async () => {
+  const missing = { ok: false, detail: 'web bundle: Could not resolve: "react"' }
+  const logs: string[] = []
+  let there = false
+  const over: Partial<SelfUpdateDeps> = {
+    pageBuilds: async () => (there ? { ok: true, detail: '' } : missing),
+    log: text => logs.push(text),
+  }
+  const w = world({}, over)
+  const install = w.deps.install
+  w.deps.install = () => {
+    there = true
+    return install()
+  }
+  expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'updated', to: B, restarting: true })
+  expect(w.events).toEqual(['fetch', 'install', 'pending', 'merge', 'restart'])
+  expect(logs.join('\n')).toContain('does not build (web bundle: Could not resolve: "react"): bun install')
+
+  there = false
+  const off = world({}, { ...over, install: async () => ({ ok: false, detail: 'no network' }) })
+  expect(await createSelfUpdate(off.deps).check()).toMatchObject({
+    outcome: 'failed',
+    reason: 'page',
+    commit: A,
+    detail: `${missing.detail}\nbun install: no network`,
+  })
+  expect(off.events).toEqual(['fetch'])
 })
 
 test('the page is built on the new dependencies, which go back when it does not build; not for docs only (#1554)', async () => {

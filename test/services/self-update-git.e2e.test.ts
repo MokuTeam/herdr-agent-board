@@ -130,14 +130,15 @@ test('a commit whose page does not build stays out, its checkout as it was; the 
   expect(await sh(down, 'rev-parse', 'HEAD')).toBe(before)
   expect(await sh(down, 'status', '--porcelain')).toBe('')
   expect(readdirSync(down).sort()).toEqual(['.git', 'README.md', 'bun.lock', 'package.json'])
-  expect(events).toEqual([])
+  expect(events).toHaveLength(1)
+  expect(events[0]).toStartWith('install ')
 
   putPage(up, BUILDS)
   await commitUp('README.md', 'three\n', 'And one that does (#15)')
   expect(await createSelfUpdate(d).check()).toMatchObject({ outcome: 'updated', restarting: true })
   expect(await sh(down, 'rev-parse', 'HEAD')).toBe(await sh(up, 'rev-parse', 'HEAD'))
   expect(await sh(down, 'status', '--porcelain')).toBe('')
-  expect(events).toEqual(['restart'])
+  expect(events.slice(1)).toEqual(['restart'])
 })
 
 test('a change of its own in a tracked file, or a commit of its own: left exactly as it was', async () => {

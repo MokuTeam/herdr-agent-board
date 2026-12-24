@@ -29,6 +29,7 @@ import {
   besidePlugin,
   claimPending,
   goLater,
+  installProduction,
   keepStream,
   loadsIn,
   mirrorTree,
@@ -373,6 +374,21 @@ describe("the update's files", () => {
     putPage(copy, BUILDS)
     expect(await pageBuildsIn(copy)).toEqual({ ok: true, detail: '' })
     expect(await pageBuildsIn(join(dir, 'none'))).toEqual({ ok: true, detail: '' })
+  })
+
+  test('a build that was killed, or a Bun that did not start, says so (#1554)', async () => {
+    const copy = join(dir, 'copy')
+    putPage(copy, BUILDS)
+    const check = join(copy, 'src', 'entrypoints', 'page-check.ts')
+    writeFileSync(check, "process.kill(process.pid, 'SIGKILL')\nawait new Promise(() => {})\n")
+    // Windows has no signals: there it is an exit code.
+    expect(await pageBuildsIn(copy)).toEqual({
+      ok: false,
+      detail: expect.stringMatching(/^(ended by SIGKILL|exit code \d+)$/),
+    })
+    writeFileSync(check, 'process.exit(3)\n')
+    expect(await pageBuildsIn(copy)).toEqual({ ok: false, detail: 'exit code 3' })
+    expect((await installProduction(join(dir, 'gone'), 5000)).detail).toContain('ENOENT')
   })
 
   test("what bun install said loses a URL's password", () => {

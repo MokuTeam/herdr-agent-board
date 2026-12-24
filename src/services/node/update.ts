@@ -75,7 +75,7 @@ import { bunInstall, gitIn } from '../../adapters/self-update.ts'
 import { ARCHIVE_COMMIT_FILE } from '../../core/node-texts.ts'
 import { firstLines, lockChanges, notDone, planFor } from '../../core/self-update.ts'
 import { readTar, type TarEntry } from '../../core/tar.ts'
-import type { GitResult, StepResult } from '../self-update.ts'
+import { type GitResult, pageOrInstall, type StepResult } from '../self-update.ts'
 
 /** The archive, at most this many bytes: the board's checkout is about 20 MB as a tar, and the door's server takes 128 MB at most. */
 export const MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
@@ -423,7 +423,11 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
         return no(500, 'install', firstLines(installed.detail))
       }
     }
-    const page = await commitBuilds(commit)
+    const page = await pageOrInstall(
+      () => commitBuilds(commit),
+      locks.length ? null : installCheckout,
+      text => d.log(`node: ${text}`),
+    )
     if (!page.ok) {
       await putBack()
       return no(500, 'page', page.detail)

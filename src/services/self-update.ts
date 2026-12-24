@@ -2,9 +2,9 @@
 // checks when it is due or asked, fetches, and fast-forwards its checkout. Everything the old code
 // needs is done before the merge: when package.json or bun.lock changed they are checked out from
 // the upstream first and bun install runs while the old code still runs, so no .ts file changes and
-// nothing restarts half installed, and the new commit's page is built: one that does not build would
-// leave the board with none to serve, so it stays on the commit it runs (#1554) and the next check
-// tries what is there then. A pending record is written, then the merge. The merge rewrites
+// nothing restarts half installed, and the new commit's page is built (pageOrInstall): one that does
+// not build would leave the board with none to serve, so it stays on the commit it runs (#1554) and
+// the next check tries what is there then. A pending record is written, then the merge. The merge rewrites
 // files under src: run.ts restarts the board and wake-run.ts restarts wake, as on any code change
 // (one code file is touched too, for a pull that changes only the page or the dependencies). The new
 // board finishes the pending record at its start (resume): the installer when its inputs changed,
@@ -134,6 +134,25 @@ export interface SelfUpdate {
 }
 
 const FETCH_MS = 120_000
+
+/**
+ * The new commit's page, built before the update goes on. Packages that are not installed here (a
+ * checkout without node_modules, a pull by hand that added one) fail it as a broken commit does, and
+ * the server may well run without them: `install`, given when this update has installed nothing yet,
+ * runs once, and the page is built again.
+ */
+export async function pageOrInstall(
+  build: () => Promise<StepResult>,
+  install: (() => Promise<StepResult>) | null,
+  log: (text: string) => void,
+): Promise<StepResult> {
+  const page = await build()
+  if (page.ok || !install) return page
+  log(`the new page does not build (${firstLines(page.detail, 1)}): bun install, then once more`)
+  const r = await install()
+  if (!r.ok) return { ok: false, detail: `${firstLines(page.detail, 2)}\nbun install: ${firstLines(r.detail, 2)}` }
+  return build()
+}
 
 export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
   let running = false
@@ -393,7 +412,11 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
         }
       }
       if (plan.restart) {
-        const page = await d.pageBuilds(to)
+        const page = await pageOrInstall(
+          () => d.pageBuilds(to),
+          installed ? null : () => d.install(),
+          text => d.log(`self-update: ${text}`),
+        )
         if (!page.ok) {
           if (plan.install) await putBack(locks, true)
           return failed('page', firstLines(page.detail))

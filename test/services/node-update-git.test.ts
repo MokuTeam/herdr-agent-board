@@ -232,6 +232,28 @@ describe('a node whose plugin is a git checkout updates it in place by git', () 
     expect(restarts).toEqual([root])
   })
 
+  test('a checkout without the packages takes the next commit: installed once for it (#1554)', async () => {
+    putPage(repo.dir, "export { core } from 'a-package'\n")
+    g(repo.dir, 'add', '-A')
+    g(repo.dir, 'commit', '-q', '-m', 'A page that needs a package')
+    const next = g(repo.dir, 'rev-parse', 'HEAD')
+    cloneAtA()
+    let installs = 0
+    const { update, restarts, logs } = make({
+      installCheckout: async () => {
+        const to = join(root, 'node_modules', 'a-package')
+        mkdirSync(to, { recursive: true })
+        writeFileSync(join(to, 'index.js'), BUILDS)
+        installs++
+        return { ok: true, detail: '' }
+      },
+    })
+    expect((await send(update, next)).status).toBe(200)
+    expect(g(root, 'rev-parse', 'HEAD')).toBe(next)
+    expect([installs, restarts]).toEqual([1, [root]])
+    expect(logs.join('\n')).toContain('Could not resolve: "a-package"')
+  })
+
   test('on Windows a checkout goes the same way: no copy, no record, no guard', async () => {
     cloneAtA()
     const { update, restarts } = make({ platform: 'win32', guard: never('guard'), go: never('go') })
