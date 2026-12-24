@@ -419,11 +419,13 @@ describe('a node on Windows', () => {
 
   test('the guard puts the new copy in place; the board that comes back on the new commit settles it', async () => {
     const { repo, root, pair, node, env, pending, stamp } = await windowsPair('60000')
-    await until(() => stamp() === `${repo.b}\n`, 30_000)
+    // The stamp is the last file of the copy, but not the guard's last step: it removes `.new` and
+    // writes this phase after it (#1458).
+    await until(() => readPending(pending)?.phase === 'applied', 30_000)
+    expect(stamp()).toBe(`${repo.b}\n`)
     expect(text(root, 'src', 'b.ts')).toBe('export const B = true\n')
     expect(text(besidePlugin(root).old, '.archive-commit')).toBe(`${repo.a}\n`)
     expect(existsSync(besidePlugin(root).fresh)).toBe(false)
-    expect(readPending(pending)?.phase).toBe('applied')
     // run.ts ends the board on the code change and starts it again from the plugin's folder: here the test does
     node.proc.kill()
     await node.proc.exited
@@ -446,8 +448,9 @@ describe('a node on Windows', () => {
     await until(() => stamp() === `${repo.a}\n`, 30_000)
     expect(existsSync(join(root, 'src', 'b.ts'))).toBe(false)
     expect(existsSync(join(root, 'src', 'entrypoints', 'node-update-guard.ts'))).toBe(true)
-    await until(() => !existsSync(pending), 10_000)
-    expect(existsSync(`${pending}.alive`)).toBe(false)
+    // the guard's last step, after its log line (#1458)
+    await until(() => !existsSync(`${pending}.alive`), 10_000)
+    expect(existsSync(pending)).toBe(false)
     expect(readFileSync(weblog, 'utf8')).toContain('is back in place')
     node.proc.kill()
   }, 120_000)

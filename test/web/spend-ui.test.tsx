@@ -8,6 +8,7 @@ import { isSessionDetail } from '../../web/src/api/client.ts'
 import { Card } from '../../web/src/components/Card.tsx'
 import { NavRail } from '../../web/src/components/NavRail.tsx'
 import { SheetHead } from '../../web/src/components/sheet/SheetHead.tsx'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { board, item, payload, renderInBoard } from './support/board.tsx'
 import { byId, findAll } from './support/markup.ts'
 
@@ -108,6 +109,8 @@ afterEach(() => {
     act(() => root?.unmount())
     root = null
   }
+  // The springs' loop is shared with the files after this one (#1176).
+  stopAllSprings()
 })
 
 describe('Spend UI and detail', () => {
