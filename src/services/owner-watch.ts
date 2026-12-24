@@ -16,7 +16,7 @@ import { allCards } from '../adapters/cards.ts'
 import type { BoardDb } from '../adapters/db.ts'
 import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
-import { entriesOf, listThreads, watchesOf } from '../adapters/work-thread-store.ts'
+import { entriesOf, listThreads, watchesOf, watchesOn } from '../adapters/work-thread-store.ts'
 import {
   ASKS_FROM,
   cardsWaiting,
@@ -116,8 +116,7 @@ function putBy(head: ThreadHead, entries: readonly ThreadEntry[]): { ask: string
 /** Tells every `owner` watcher what changed since it was last told; the sessions given a line. */
 export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
   const file = ctx.file ?? ownerWatchFile()
-  const all = watchesOf(ctx.db)
-  const owners = all.filter(w => w.target === OWNER)
+  const owners = watchesOn(ctx.db, OWNER)
   if (!owners.length && memory?.file === file && !Object.keys(memory.state).length) return []
   const before = load(file)
   const schedule = ctx.schedule ?? fileSchedule
@@ -160,7 +159,7 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
       if (cardMoving(w.session)) continue
       const had = before[w.session]
       try {
-        const now = toldOf(waitingFor(waiting, w.session, all))
+        const now = toldOf(waitingFor(waiting, w.session, watchesOf(ctx.db, w.session)))
         if (!had) {
           state[w.session] = { told: now, at: 0 }
           continue

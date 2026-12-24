@@ -62,6 +62,15 @@ if (mode === 'open') {
         : await answerQuestions({ claude: defaultClaudeHome() }, item, body)
   console.log(JSON.stringify(out ?? null))
 } else if (mode === 'server') {
+  // TEST_COUNT_PARSES: each refresh asked for says how many JSON texts the board had parsed by its end.
+  let parsed = 0
+  if (process.env.TEST_COUNT_PARSES) {
+    const parse = JSON.parse
+    JSON.parse = (text, reviver) => {
+      parsed++
+      return parse(text, reviver)
+    }
+  }
   const { startServer } = await import('../../src/server/app.ts')
   const { defaultDeps } = await import('../../src/services/deps.ts')
   const given = input<Config>()
@@ -121,7 +130,7 @@ if (mode === 'open') {
   process.on('message', async message => {
     if (message === 'refresh') {
       await server.refresh()
-      send({ refreshed: true })
+      send({ refreshed: true, ...(process.env.TEST_COUNT_PARSES && { parsed }) })
     }
   })
 } else if (mode === 'cli') {

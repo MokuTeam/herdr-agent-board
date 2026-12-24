@@ -514,25 +514,26 @@ function effortFromSettings(dir: string | null, model: string | null): string | 
 }
 
 function contextOf(session: string | null, info: TranscriptInfo, settingsDir: string | null = null): ContextFill {
-  const own: ContextFill = {
+  // Only where the status line did not say: every session of a profile would look at its settings.
+  const effort = (): string | null => info.effort ?? effortFromSettings(settingsDir, info.model ?? null)
+  const own = {
     context: info.context ?? null,
     contextPct: null,
     contextSize: null,
     model: info.model ?? null,
-    effort: info.effort ?? effortFromSettings(settingsDir, info.model ?? null),
     modelAt: info.model ? (info.modelAt ?? null) : null,
   }
-  if (!session) return own
+  if (!session) return { ...own, effort: effort() }
   const file = join(contextDir(), `${session.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
   const st = statSync(file, { throwIfNoEntry: false })
-  if (!st) return own
+  if (!st) return { ...own, effort: effort() }
   let hit = contextCache.get(session)
   if (!hit || hit.mtimeMs !== st.mtimeMs) {
     try {
       hit = { mtimeMs: st.mtimeMs, data: asContextFile(JSON.parse(readFileSync(file, 'utf8'))) }
       contextCache.set(session, hit)
     } catch {
-      return own
+      return { ...own, effort: effort() }
     }
   }
   const d = hit.data
@@ -547,7 +548,7 @@ function contextOf(session: string | null, info: TranscriptInfo, settingsDir: st
     // The status line's effort is the live one (a session-only /effort too, #193), and it runs again
     // on every change: what it said wins, none included, so a level it stopped reporting is not kept.
     // A file from before it was kept leaves the transcript's and the settings' as they were.
-    effort: d.effort !== undefined ? d.effort : own.effort,
+    effort: d.effort !== undefined ? d.effort : effort(),
     ...(typeof d.effort === 'string' && { effortLive: true as const }),
     // The status line rewrites the file on every run, before the first reply too (a model, no tokens).
     modelAt: d.model ? st.mtimeMs : own.modelAt,

@@ -14,8 +14,9 @@
 // version before or since the other key left it. The two are read as one (merged), and a write joins
 // them under the plain name before it changes anything.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { folderNames, folderRecords } from './folder-records.ts'
 import { type Guard, isRecord, readJson, replaceFile, updateJson, withLock } from './json-store.ts'
 
 /** The key with every character a plain name cannot hold as `_`. */
@@ -76,6 +77,12 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
     return r && owns(r, key) ? r : null
   }
 
+  const isName = (name: string): boolean => name.endsWith('.json')
+  const listed = folderNames(isName)
+  const records = folderRecords(isName, guard)
+  /** What `all` made of the folder's records last, and of which. */
+  let made: { of: ReadonlyMap<string, T>; byKey: Map<string, T> } | null = null
+
   function read(raw: string): T | null {
     const key = String(raw)
     // shortcut: a key its plain name does not change is read there alone, as before, and a second file
@@ -89,14 +96,7 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
   }
 
   /** The file names of the records. */
-  function names(): string[] {
-    const folder = dir()
-    try {
-      return readdirSync(folder).filter(n => n.endsWith('.json'))
-    } catch {
-      return []
-    }
-  }
+  const names = (): ReadonlySet<string> => listed(dir())
 
   /**
    * The key's file under its own name taken into the plain one, unless that is another key's, and
@@ -135,15 +135,18 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
       return !r || owns(r, key)
     },
 
-    /** Every record by the key it names. */
-    all(): Map<string, T> {
-      const out = new Map<string, T>()
-      for (const name of names()) {
-        const r = readJson(join(dir(), name), guard)
-        if (typeof r?.key !== 'string' || !r.key) continue
-        out.set(r.key, out.has(r.key) ? (read(r.key) ?? r) : r)
+    /** Every record by the key it names. The map is the caller's own; the records are everyone's (folder-records.ts). */
+    all(): Map<string, Readonly<T>> {
+      const of = records(dir())
+      if (made?.of !== of) {
+        const byKey = new Map<string, T>()
+        for (const r of of.values()) {
+          if (typeof r.key !== 'string' || !r.key) continue
+          byKey.set(r.key, byKey.has(r.key) ? (read(r.key) ?? r) : r)
+        }
+        made = { of, byKey }
       }
-      return out
+      return new Map(made.byKey)
     },
 
     /** json-store.ts updateJson on the key's record, in the file it is in, or in a new one. */

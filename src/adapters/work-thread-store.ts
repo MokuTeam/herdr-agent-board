@@ -946,6 +946,12 @@ export function watchesOf(db: BoardDb, session?: string): Watch[] {
   return (rows as WatchRow[]).map(watchOf)
 }
 
+/** The watches of `target` alone. */
+export const watchesOn = (db: BoardDb, target: string): Watch[] =>
+  (db.db.query(`SELECT ${WATCH_COLUMNS} FROM thread_watch WHERE target = ? ORDER BY at`).all(target) as WatchRow[]).map(
+    watchOf,
+  )
+
 /** The watches that may concern `head`: on it, on its lane, or on `mine`. */
 export function watchesFor(db: BoardDb, head: ThreadHead): Watch[] {
   return (

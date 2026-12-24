@@ -21,7 +21,7 @@
 // identity (receipt: call-receipts.ts); its file is written 0600, and the receipt is settled when the
 // entry goes.
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { rekeyMovedWatch } from '../core/move-device.ts'
 import {
@@ -37,6 +37,7 @@ import {
 import type { RouteItem } from '../core/wake/route.ts'
 import { isWatch, WATCH_FROM, type WatchEntry } from '../core/watches.ts'
 import { type ReceiptState, settleReport } from './call-receipts.ts'
+import { folderRecords } from './folder-records.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import { boardFile, scheduleDir } from './paths.ts'
 
@@ -67,22 +68,14 @@ export type NewEntry = {
   [extra: string]: unknown
 }
 
-/** Every entry, soonest first. */
-export function listEntries(): ScheduleEntry[] {
-  let names: string[]
-  try {
-    names = readdirSync(scheduleDir())
-  } catch {
-    return []
-  }
-  const list: ScheduleEntry[] = []
-  for (const name of names) {
-    if (!/^[0-9a-f]{6}\.json$/.test(name)) continue
-    const e = readJson(join(scheduleDir(), name), isEntry)
-    if (e) list.push(e)
-  }
-  return list.sort((a, b) => a.next - b.next || (a.created ?? 0) - (b.created ?? 0))
-}
+const isEntryFile = (name: string): boolean => /^[0-9a-f]{6}\.json$/.test(name)
+const entryRecords = folderRecords(isEntryFile, isEntry)
+
+const soonestFirst = <T extends ScheduleEntry>(records: ReadonlyMap<string, T>): Readonly<T>[] =>
+  [...records.values()].sort((a, b) => a.next - b.next || (a.created ?? 0) - (b.created ?? 0))
+
+/** Every entry, soonest first. The list is the caller's own; the entries are everyone's (folder-records.ts). */
+export const listEntries = (): Readonly<ScheduleEntry>[] => soonestFirst(entryRecords(scheduleDir()))
 
 export function getEntry(id: unknown): ScheduleEntry | null {
   return ID.test(String(id)) ? readJson(fileOf(String(id)), isEntry) : null
@@ -311,22 +304,10 @@ export const watchesDir = (): string => join(scheduleDir(), 'watches')
 const watchFile = (id: string): string => join(watchesDir(), `${id}.json`)
 const isWatchEntry = (v: unknown): v is WatchEntry => isEntry(v) && isWatch(v)
 
-/** Every watch, soonest check first. */
-export function listWatches(): WatchEntry[] {
-  let names: string[]
-  try {
-    names = readdirSync(watchesDir())
-  } catch {
-    return []
-  }
-  const list: WatchEntry[] = []
-  for (const name of names) {
-    if (!/^[0-9a-f]{6}\.json$/.test(name)) continue
-    const w = readJson(join(watchesDir(), name), isWatchEntry)
-    if (w) list.push(w)
-  }
-  return list.sort((a, b) => a.next - b.next || (a.created ?? 0) - (b.created ?? 0))
-}
+const watchRecords = folderRecords(isEntryFile, isWatchEntry)
+
+/** Every watch, soonest check first; shared as listEntries' are. */
+export const listWatches = (): Readonly<WatchEntry>[] => soonestFirst(watchRecords(watchesDir()))
 
 export function getWatch(id: unknown): WatchEntry | null {
   return ID.test(String(id)) ? readJson(watchFile(String(id)), isWatchEntry) : null

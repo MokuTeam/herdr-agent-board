@@ -116,6 +116,6 @@ export function removeCard(key: string): void {
 }
 
 /** Every card by key. An invalid explicit store throws: it must not silently look like an empty board. */
-export function allCards(): Map<string, Card> {
+export function allCards(): Map<string, Readonly<Card>> {
   return files.all()
 }

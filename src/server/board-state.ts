@@ -741,7 +741,8 @@ export function createBoardState({
     lastCategories = next.categories
     lastDecisions = next.decisions ?? null
     const key = JSON.stringify(next)
-    payload = JSON.stringify({ ...next, lastSuccessfulRefreshAt })
+    // The same with the refresh's time as its last field: made from the text, not from every card again.
+    payload = `${key.slice(0, -1)},"lastSuccessfulRefreshAt":${JSON.stringify(lastSuccessfulRefreshAt)}}`
     if (key === sent) return
     sent = key
     push(payload)
