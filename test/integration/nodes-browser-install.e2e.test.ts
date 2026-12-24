@@ -418,3 +418,144 @@ test.skipIf(process.platform === 'win32')(
     }
   },
 )
+
+type FakeProfile = { built?: string; owner?: boolean; error?: string; stuck?: boolean }
+
+/**
+ * install.sh's reload_mokutab against a bridge that is only a web server here: no Chrome and no real bridge. `as_user`,
+ * which switches to the node user in the script's root part, is a stub that runs the command as it is.
+ */
+async function reloadMokutab(disk: string | null, running: Record<string, FakeProfile>) {
+  const n = node()
+  const b = n.env.B as string
+  const runtime = Bun.which('node') ?? process.execPath
+  mkdirSync(join(b, 'bin'), { recursive: true })
+  mkdirSync(join(b, 'extensions/mokutab'), { recursive: true })
+  writeFileSync(join(b, 'bin/mokutab-reload.mjs'), fn(n, 'mokutab_reload_script', []))
+  if (disk) writeFileSync(join(b, 'extensions/mokutab/build-info.json'), JSON.stringify({ built_at: disk }))
+  const reloads: string[] = []
+  let calls = 0
+  let down = 0
+  const tool = (args: { check_only?: boolean; profile?: string }) => {
+    if (args.check_only) {
+      return {
+        profiles: Object.entries(running).map(([profile, p]) =>
+          p.error ? { profile, error: p.error } : { profile, built_at: p.built, owns_bridge: p.owner === true },
+        ),
+      }
+    }
+    // without a profile every one of them reloads, the ones that need none too
+    const name = args.profile ?? 'all of them'
+    reloads.push(name)
+    const p = running[name]
+    if (p && !p.stuck && disk) p.built = disk
+    // the profile that runs the bridge takes it down for a while
+    if (p?.owner) down = 3
+    return { reloaded: true }
+  }
+  const srv = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      calls++
+      if (new URL(req.url).pathname !== '/mcp') return new Response('not found', { status: 404 })
+      if (req.method === 'DELETE') return new Response(null, { status: 200 })
+      if (down > 0) {
+        down--
+        return new Response('down', { status: 503 })
+      }
+      const msg = (await req.json()) as { id?: number; method: string; params?: { name: string; arguments: object } }
+      if (msg.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: msg.id, result: {} }, { headers: { 'mcp-session-id': 's1' } })
+      }
+      if (msg.method !== 'tools/call') return new Response(null, { status: 202 })
+      assert.equal(req.headers.get('mcp-session-id'), 's1')
+      assert.equal(msg.params?.name, 'chrome_reload_extension')
+      const text = JSON.stringify(tool(msg.params?.arguments ?? {}))
+      const reply = { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text }] } }
+      return new Response(`event: message\ndata: ${JSON.stringify(reply)}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    },
+  })
+  try {
+    const script = 'set -euo pipefail; . "$0"; as_user() { "$@"; }; reload_mokutab "$@"'
+    const child = spawn(bash, ['-c', script, SCRIPT, 'work', 'personal'], {
+      env: { ...n.env, NODE_BIN: runtime, MOKUTAB_PORT: String(srv.port), MOKUTAB_RELOAD_WAIT_MS: '1500' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = ''
+    child.stdout.on('data', d => {
+      out += String(d)
+    })
+    child.stderr.on('data', d => {
+      out += String(d)
+    })
+    const status = await new Promise<number | null>((resolve, reject) => {
+      child.on('error', reject)
+      child.on('close', resolve)
+    })
+    return { status, out, reloads, calls }
+  } finally {
+    srv.stop(true)
+  }
+}
+
+const OLD_BUILD = '2026-11-20T10:00:00.000Z'
+const NEW_BUILD = '2026-11-26T10:00:00.000Z'
+
+test.skipIf(process.platform === 'win32')(
+  'the extension is reloaded in each profile that runs an old build, the one with the bridge last (#894)',
+  async () => {
+    const r = await reloadMokutab(NEW_BUILD, {
+      work: { built: OLD_BUILD, owner: true },
+      personal: { built: OLD_BUILD },
+    })
+    assert.equal(r.status, 0, r.out)
+    assert.deepEqual(r.reloads, ['personal', 'work'])
+    assert.ok(r.out.includes(`every profile runs the build on disk (${NEW_BUILD}): work, personal`), r.out)
+
+    // Nothing to do where the build on disk already runs, on a second run of the script too.
+    const again = await reloadMokutab(NEW_BUILD, {
+      work: { built: NEW_BUILD, owner: true },
+      personal: { built: NEW_BUILD },
+    })
+    assert.equal(again.status, 0, again.out)
+    assert.deepEqual(again.reloads, [])
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a profile that does not run the build on disk is named, with why and what to do (#894)',
+  async () => {
+    // One keeps its old worker after the reload, the other never joins the bridge.
+    const r = await reloadMokutab(NEW_BUILD, { work: { built: OLD_BUILD, owner: true, stuck: true } })
+    assert.equal(r.status, 1, r.out)
+    assert.deepEqual(r.reloads, ['work'])
+    assert.ok(
+      r.out.includes(`work is not known to run the build on disk (${NEW_BUILD}): it runs the one of ${OLD_BUILD}`),
+      r.out,
+    )
+    assert.ok(r.out.includes('personal is not known to run'), r.out)
+    assert.ok(r.out.includes('it is not connected to the bridge'), r.out)
+    assert.ok(r.out.includes('open chrome://extensions'), r.out)
+    assert.ok(/mokutab-reload\.mjs \d+ .*extensions\/mokutab work personal/.test(r.out), r.out)
+
+    // A build too old to answer cannot be reloaded from here; the other profile still is.
+    const mute = await reloadMokutab(NEW_BUILD, {
+      work: { error: 'Profile "work" did not answer the build-info request' },
+      personal: { built: OLD_BUILD },
+    })
+    assert.equal(mute.status, 1, mute.out)
+    assert.deepEqual(mute.reloads, ['personal'])
+    assert.ok(mute.out.includes('work is not known to run'), mute.out)
+    assert.ok(mute.out.includes('did not answer the build-info request'), mute.out)
+    assert.ok(!mute.out.includes('personal is not known to run'), mute.out)
+
+    // A folder that does not name its build: nothing to compare with, so nothing is called right.
+    const unnamed = await reloadMokutab(null, { work: { built: OLD_BUILD }, personal: { built: OLD_BUILD } })
+    assert.equal(unnamed.status, 1, unnamed.out)
+    assert.equal(unnamed.calls, 0)
+    assert.ok(unnamed.out.includes('no build-info.json'), unnamed.out)
+  },
+)
