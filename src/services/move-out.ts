@@ -117,6 +117,8 @@ interface Packed {
   ending?: Promise<CallOff>
   cwd: string
   at: number
+  /** When it was asleep for the move: what wake saw of it later is its owner's doing. */
+  since: number
   /** What was not committed and went with it: a changed file's hash, null for one deleted. */
   changes: Record<string, string | null>
 }
@@ -204,10 +206,13 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
     return o.stale?.() ? null : o.items()
   }
 
-  /** Up here now, or put to sleep once more since `at`: its owner had it up since the move put it to sleep. */
-  const upSince = (session: string, at: number, items: readonly Item[]): boolean =>
+  /**
+   * Its owner had it up since the move put it to sleep at `since`: it runs here now, in any pane, went to
+   * sleep once more, or ended with its pane, which wake keeps as last seen then.
+   */
+  const upSince = (session: string, since: number, items: readonly Item[]): boolean =>
     items.some(i => i.session === session && !i.sleeping && !i.launchOnly) ||
-    Object.values(peekWakeSessions()).some(e => e.session === session && (e.slept_at ?? 0) > at)
+    Object.values(peekWakeSessions()).some(e => e.session === session && (e.slept_at ?? e.seen_at) > since)
 
   /** The mark that a move put it to sleep, taken off its card; `move`: only that one's. */
   const unmark = (key: string, move?: string): void => {
@@ -224,10 +229,10 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   }
 
   /** The call-off itself: the session woken when this move put it to sleep and nobody had it up since. */
-  async function wakeBackFrom({ item, at }: Pick<Packed, 'item' | 'at'>): Promise<CallOff> {
+  async function wakeBackFrom({ item, since }: Pick<Packed, 'item' | 'since'>): Promise<CallOff> {
     const now = await look()
     if (!now) return { ok: false, woken: false }
-    const due = !upSince(item.session ?? '', at, now)
+    const due = !upSince(item.session ?? '', since, now)
     const woken = due && (await wakeAgain(item))
     return { ok: woken || !due, woken }
   }
@@ -247,7 +252,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       release(item.key, move)
       try {
         // `asleep`: it slept before the move too.
-        const r = left.asleep ? { ok: true, woken: false } : await wakeBackFrom({ item, at: Number(left.at) || 0 })
+        const r = left.asleep ? { ok: true, woken: false } : await wakeBackFrom({ item, since: Number(left.at) || 0 })
         if (r.ok) unmark(item.key)
         return r
       } finally {
@@ -286,7 +291,8 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
         .map(e => e.id),
       wasAwake: false,
       cwd: pack.cwd,
-      at: (isRecord(left) && Number(left.at)) || Date.now(),
+      at: Date.now(),
+      since: (isRecord(left) && Number(left.at)) || Date.now(),
       changes: Object.fromEntries([
         ...pack.files.filter(f => f.kind === 'change').map(f => [f.path, f.sha256] as const),
         ...pack.folder.deleted.map(path => [path, null] as const),
@@ -308,7 +314,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       const session = item.session
       const mark = heldMove(readCard(key))
       const left = packs.get(session)
-      if ((mark?.unsure || left?.unsure) && !dryRun && upSince(session, left?.at ?? mark?.at ?? 0, items)) {
+      if ((mark?.unsure || left?.unsure) && !dryRun && upSince(session, left?.since ?? mark?.at ?? 0, items)) {
         // Its owner had it up here since: that settles where it runs.
         packs.delete(session)
         unmark(key)
@@ -348,10 +354,11 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
           return { ok: false, why: 'it is not free: try again when it is', kind: 'busy', ...(s && { sleep: s }) }
         wasAwake = s.result === 'asleep'
       }
+      const since = Date.now()
       // Written down, so a restart of this board before the move ends does not leave it asleep (#1482), nor
       // lets anything wake it beside the one that starts there (#1529).
       if (move && !dryRun && (wasAwake || to))
-        writeCard(key, { leaving: { move, at: Date.now(), ...(to && { to }), ...(!wasAwake && { asleep: true }) } })
+        writeCard(key, { leaving: { move, at: since, ...(to && { to }), ...(!wasAwake && { asleep: true }) } })
       const wakeBack = async (): Promise<void> => {
         if (dryRun) return
         if (move) release(key, move)
@@ -409,6 +416,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
           wasAwake,
           cwd,
           at: Date.now(),
+          since,
           changes: Object.fromEntries([
             ...changed.map(f => [f.path, f.sha256] as const),
             ...after.folder.deleted.map(p => [p, null] as const),
@@ -485,7 +493,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
         return { ok: false, why: 'its board has not read its sessions yet', lost: true }
       if (!p) return { ok: false, why: 'no move of it is on its way here', ...(pack === undefined && { gone: true }) }
       packs.delete(session)
-      if (upSince(session, p.at, now ?? [])) {
+      if (upSince(session, p.since, now ?? [])) {
         unmark(p.item.key)
         return { ok: false, why: 'it was woken here meanwhile, so its card here stays' }
       }

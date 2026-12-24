@@ -551,6 +551,39 @@ test('a session that was up here since its pack is not marked moved, nor woken o
   expect(seen).not.toContain('wake')
 })
 
+test('called off, a session its owner had up since the pack is not woken once more, and the call-off is over: resumed in another pane, or done and its pane closed (#1482)', async () => {
+  const asleepIn = { session: S, name: 'Atlas' }
+  const cases = {
+    'resumed in another pane, the board behind': (at: number) => ({
+      'w1:p1': { ...asleepIn, seen_at: at - 5000, slept_at: at - 1000 },
+      'w1:p2': { ...asleepIn, seen_at: at + 1000 },
+    }),
+    'done, its pane closed': (at: number) => ({ 'w1:p1': { ...asleepIn, seen_at: at + 1000 } }),
+  }
+  for (const [name, entries] of Object.entries(cases))
+    for (const again of [false, true]) {
+      const { out, seen, on, restarted } = await awakeSession()
+      expect((await out.pack(S, 'laptop', false, 'move-1', 'server-1')).ok).toBe(true)
+      const at = heldMove(readCard(S))?.at ?? 0
+      saveWakeSessions(entries(at))
+      // Asked once more by the hour, it would hold the updates of both boards.
+      on.wake = async () => false
+      const r = await (again ? restarted() : out).callOff('move-1')
+      expect([name, again, r, seen.includes('wake')]).toEqual([name, again, { ok: true, woken: false }, false])
+      expect(readCard(S)?.leaving).toBeUndefined()
+    }
+  // One that ran in another pane before the move is woken as any.
+  const { out, seen } = await awakeSession()
+  expect((await out.pack(S, 'laptop', false, 'move-1', 'server-1')).ok).toBe(true)
+  const at = heldMove(readCard(S))?.at ?? 0
+  saveWakeSessions({
+    'w1:p1': { ...asleepIn, seen_at: at - 5000, slept_at: at - 1000 },
+    'w1:p3': { ...asleepIn, seen_at: at - 60_000 },
+  })
+  expect(await out.callOff('move-1')).toEqual({ ok: true, woken: true })
+  expect(seen).toContain('wake')
+})
+
 test('a board that has not read its sessions yet gives no last word on a move: asked again, it does (#1529)', async () => {
   const { out, on, seen, restarted } = await awakeSession()
   const made = await out.pack(S, 'laptop', false, 'move-1', 'server-1')
