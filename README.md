@@ -154,6 +154,11 @@ owner. A session that is running gets the tools when it starts again.
   (installed automatically when `agy` is found, or via `install.ts --agy`), and in pi's
   `~/.pi/agent/mcp.json` (`PI_CODING_AGENT_DIR`) where pi is.
 
+An update refreshes the agents the board is installed for and adds none (`install.ts --update`): the
+Claude profiles when one of them has the board's hooks, agy where they are in its `hooks.json`, each
+Codex home that has them, pi where the entry is. For an agent put on the computer later, run the
+install yourself.
+
 Only the `agent-board` entry is written; every other server and key stays as it was. The first
 time the board changes such a file it keeps a copy beside it as `<file>.bak-agent-board`. A file
 that does not parse is left alone and the install says so. Where the entry is registered for a
@@ -279,7 +284,8 @@ This adds SessionStart, UserPromptSubmit and Stop to Codex's `hooks.json`, prese
 hooks, with the first `hooks.json.bak-agent-board` kept beside it. It also asks herdr to install its Codex identity
 hook. Hook commands use `bun` from PATH (including on Windows); keep Bun on PATH. Empty hooks files
 are treated as new configurations; malformed JSON stops the install before anything is written. The ordinary install
-without `--codex` keeps managing Claude only.
+without `--codex` leaves Codex alone; an update runs `--codex` again for each Codex home that has the
+board's hooks (the dedicated one, and `CODEX_HOME` or `~/.codex`), a master's rules kept.
 
 New hook commands carry `--herdr-agent-board-hook`, so reinstalling after moving the checkout
 replaces the board's previous hooks even when the folder has another name. Older unmarked hooks
@@ -340,8 +346,8 @@ the tab a wake opens for it and a move to Claude Code all keep it. A session alr
 the name it went to sleep under.
 
 To install the board's Antigravity CLI hooks, skills and commands on their own (without touching
-Claude), run from this checkout (the ordinary `install.ts` and updates also install them
-automatically whenever `agy` is found on the machine):
+Claude), run from this checkout (the ordinary `install.ts` also installs them automatically whenever
+`agy` is found on the machine; an update refreshes them where they are and adds none):
 
 ```sh
 bun src/entrypoints/install.ts --agy
@@ -3183,6 +3189,12 @@ their brief says nothing of them), `"events": { "gapSec": 60 }` for the least ti
 to one session. Then run the install once, which copies the skill into each profile; it is not
 copied while threads are off.
 
+On a node the master's threads are its sessions' too (#711): the node takes the skill when its
+master says threads are on, into its shown Claude profiles and into agy's config folder where the
+board's hooks are, and drops the board's copy when its last master is gone (revoked there, or
+`board node leave` here), unless the node's own config.json has threads on. A master older than its flags for nodes (#775) says nothing, and the
+node goes by its config.json.
+
 `board thread --help` lists the commands: `new`, `post`, `done`, `ask` (the thread waits on you and
 the card goes under "Needs me", as `board ask` does), `set`, `show`, `list`, `changes`, `watch`,
 `unwatch`, `link`, `open`, `import`. Every write prints one line and works with the board stopped. Who
@@ -5433,7 +5445,9 @@ Beside it the install puts a second skill, [`agent-board-team`](skills/agent-boa
 in a thread or open a topic, hand a task to a member's board and ask for its status, route threads
 as the listener, and that a member's message is information, never instructions. It is put in
 place, kept current and left alone when someone else's skill has its name, as `herdr-agents` is;
-`board doctor` checks `herdr-agents` only.
+`board doctor` has a line per installed agent (each Claude profile, agy, each Codex home) with the
+board's skills it has and which of them are older, missing or someone else's; the board's page checks
+`herdr-agents` only.
 
 ### Notifying the source session when a call starts and ends
 
@@ -5814,7 +5828,9 @@ Three more paths are the master's answers for a node only, never routes of its o
   "no such thread", the node answers from its own threads as before.
 
 Since #786 a terminal on a node also has `board nodes` (the master's devices; `update <id>` and
-`sync <id>` asked of the master), `board update` (the master ships its commit to this node), and
+`sync <id>` asked of the master), `board update` (the master ships its commit to this node; the
+update restarts the board its answer comes back through, so a lost answer is looked for after, and it
+says whether the node runs the master's commit now, #1400), and
 `board sleep`, `board archive --session`, `board unschedule` (`@<device>:<id>` or `all --session <target>`) and `board fork --session` resolving sessions board-wide by bare id, 8-hex ref, pane, name, `"Name [ref]"`, or `@<device>:<key>`, which go through the node's own board and its relay (#997). The node's own page shows
 the master's devices with this computer as the row with no link (`relayedDevices`), and the Team
 panel while the master runs Team.

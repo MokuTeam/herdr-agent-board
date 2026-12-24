@@ -219,6 +219,19 @@ test('hooks or skills changed: the new board copies settings.json, then runs the
   expect(w.state().last?.outcome).toBe('updated')
 })
 
+test('the installer goes through with a part of it not done: updated, and the log names that part (#711)', async () => {
+  const logs: string[] = []
+  const line = 'Codex: hook trust not recorded: config.toml is not valid. Review hooks in /hooks.'
+  const w = world(
+    { changed: ['src/entrypoints/install.ts'] },
+    { installer: async () => ({ ok: true, detail: `commands: board\n${line}\n` }), log: l => void logs.push(l) },
+  )
+  await createSelfUpdate(w.deps).check()
+  expect(await createSelfUpdate(w.deps).resume()).toMatchObject({ outcome: 'updated' })
+  expect(logs).toContain(`self-update: ${line}`)
+  expect(logs.join('\n')).not.toContain('commands: board')
+})
+
 test('the installer fails on the new board: said with its words, the checkout stays on the new commit', async () => {
   const w = world(
     { changed: ['src/entrypoints/install.ts'] },

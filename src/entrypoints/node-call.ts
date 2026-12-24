@@ -55,7 +55,7 @@ const AGENTS_WAIT_MS = 15_000
 const SPAWN_WAIT_MS = (SPAWN_FOLLOW_MAX_SEC + 40) * 1000
 
 /** Nothing listens on the port: the call never reached a board. */
-const refusedConnection = (err: unknown): boolean =>
+export const refusedConnection = (err: unknown): boolean =>
   err instanceof Error &&
   /ConnectionRefused|ECONNREFUSED|Unable to connect/i.test(`${(err as { code?: unknown }).code ?? ''} ${err.message}`)
 
