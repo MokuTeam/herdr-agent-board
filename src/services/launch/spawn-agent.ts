@@ -651,7 +651,7 @@ export async function spawnAgent(
     // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
     const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
     if (isCodex && o.trust) {
-      const configured = codexHome || vars?.CODEX_HOME || env.CODEX_HOME
+      const configured = codexHome || env.CODEX_HOME
       if (configured) own.CODEX_HOME = configured
     }
     const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined

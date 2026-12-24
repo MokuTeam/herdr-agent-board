@@ -2812,7 +2812,13 @@ async function resumeCodex(): Promise<void> {
   const argv = [...options, ...(await codexStartArgs(command)), 'resume', id.toLowerCase()]
   const home = codexHomeOf(transcript)
   ;(await import('../adapters/codex-hooks.ts')).trustOwnCodexHooks(home, console.error)
-  const ran = await runResume(program, argv, { ...process.env, CODEX_HOME: home }, cwd)
+  // The node's env file, as at its start (#1593), the session's own home after it.
+  const { readCodexNodeEnv } = await import('../adapters/node-env.ts')
+  const env = withNodeEnv(
+    process.env,
+    readCodexNodeEnv(msg => console.error(`board resume: ${msg}`)),
+  )
+  const ran = await runResume(program, argv, { ...env, CODEX_HOME: home }, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }

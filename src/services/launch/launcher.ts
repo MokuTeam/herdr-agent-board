@@ -208,16 +208,25 @@ export function withoutValues(err: unknown, vars: Readonly<Record<string, string
 
 /**
  * What a new Codex session's tab gets: CODEX_HOME of the dedicated home config.json names
- * (`codexHome`, install.ts --codex-home), when there is one. A fork stays with the home it was
- * started in (`codex fork` looks the session up there); any other agent is not asked.
+ * (`codexHome`, install.ts --codex-home), when there is one. A resumed session gets the home its
+ * rollout is in. So does a fork beside a node's variables (`codex fork` looks the session up there,
+ * #1591); without them its tab keeps the env herdr gives it. Any other agent is not asked.
  */
-type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null }
+type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null; fork?: string | null } & Partial<
+  Pick<LaunchContext, 'nodeEnv'>
+>
 
 export function codexEnv(l: CodexLaunch): Env | undefined {
-  if (l.agent !== CODEX_AGENT || l.codexFork) return undefined
-  if (l.resume) {
-    const rollout = createCodexHome().transcriptPath(l.resume)
-    if (!rollout) throw new LaunchError(t('archive.err.noTranscript', { name: l.resume }), 'launcher')
+  if (l.agent !== CODEX_AGENT) return undefined
+  if (l.codexFork && !(l.nodeEnv && Object.keys(l.nodeEnv).length)) return undefined
+  const source = l.codexFork ? l.fork : l.resume
+  if (source) {
+    const rollout = createCodexHome().transcriptPath(source)
+    if (!rollout)
+      throw new LaunchError(
+        l.codexFork ? t('fork.err.noTranscript', { session: source }) : t('archive.err.noTranscript', { name: source }),
+        'launcher',
+      )
     return { CODEX_HOME: codexHomeOf(rollout) }
   }
   const home = dedicatedCodexHome()
@@ -225,8 +234,7 @@ export function codexEnv(l: CodexLaunch): Env | undefined {
 }
 
 /** The Codex home a launch runs in: the one openInProfile gives its tab, else Codex's own. */
-const codexHomeOfLaunch = (l: CodexLaunch & Pick<LaunchContext, 'nodeEnv'>): string =>
-  (codexEnv(l)?.CODEX_HOME ?? l.nodeEnv?.CODEX_HOME) || codexRoot()
+const codexHomeOfLaunch = (l: CodexLaunch): string => codexEnv(l)?.CODEX_HOME || codexRoot()
 
 /**
  * Open a tab or a workspace for a launch, with its profile's env when it sets one. herdr that does
@@ -349,9 +357,9 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
       // After launch.args and the profile's: of two --model, the last is the one taken.
       if (l.model && MODEL_AGENTS.has(kind)) args.push(...modelArgs(l.model))
       if (kind === 'codex' && l.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(l.effort)}`)
-      // The pane's env must reach a new Codex session, not the shared server's, and no update question may
-      // stop it (adapters/codex-flags.ts). A fork keeps the way it was started: any `-c` changes that too.
-      if (kind === 'codex' && !codexFork)
+      // The pane's env must reach the Codex session, not the shared server's, and no update question may
+      // stop it (adapters/codex-flags.ts). A fork too: without them it runs in the server's env (#1591).
+      if (kind === 'codex')
         args.push(...(args.includes('--no-daemon') ? NO_UPDATE_CHECK : await codexStartArgs([kind])))
       let sessionId: string | null = null
       if (l.resume) {
