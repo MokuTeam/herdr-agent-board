@@ -106,7 +106,8 @@ test('a session started on a node that asks to trust its folder: its name, Trust
   expect(typed(node.box)).toEqual(['pane send-keys p1 enter'])
   // The Enter did not take, the dialog is still there: after a while its buttons are back, and work.
   const there = async () => (await (await fetch(`${node.url}/api/board`)).json()) as BoardPayload
-  const stepThere = async () => (await there()).items.find(i => i.key === 'pane-p1')?.launch?.step
+  const stepThere = async () =>
+    ((await there()).items.find(i => i.key === 'pane-p1')?.launch as LaunchView | undefined)?.step
   await until(async () => (await stepThere()) === 'trust', 5000)
   expect(await post(first.id, 'trust')).toEqual({ ok: true })
   // The tab goes when the session is alone in it; beside a pane of the user's only its own pane goes.
