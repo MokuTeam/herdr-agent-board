@@ -1,7 +1,7 @@
 // A read of an agy database that agy writes meanwhile (adapters/agy-db.ts, #1130).
 import { Database } from 'bun:sqlite'
 import { expect, onTestFinished, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readAgyDb } from '../../src/adapters/agy-db.ts'
@@ -23,28 +23,83 @@ const checkpoint = (db: Database): void => void db.query('PRAGMA wal_checkpoint(
 const count = (db: Database): number => (db.query('SELECT COUNT(*) AS n FROM t').get() as { n: number }).n
 
 test('a file written under the read is read again; one written under every try is an error, not half an answer', () => {
+  const { file, agy } = database()
+  checkpoint(agy)
+  const write = () => {
+    agy.run('INSERT INTO t VALUES (2)')
+    checkpoint(agy)
+  }
+  let calls = 0
+  const once = readAgyDb(file, db => {
+    if (!calls++) write()
+    return count(db)
+  })
+  expect({ calls, once }).toEqual({ calls: 2, once: 2 })
+  calls = 0
+  expect(() =>
+    readAgyDb(file, db => {
+      calls++
+      write()
+      return count(db)
+    }),
+  ).toThrow('was written while it was read, 3 times')
+  expect(calls).toBe(3)
+})
+
+test('a copy agy wrote under is made again before anything reads it; what it writes after the copy costs nothing', () => {
+  // The checkpoint takes the log into the file; without one the log starts over, and the file stays as it was.
+  for (const starts of [false, true]) {
+    const { file, agy } = database()
+    const write = () => {
+      agy.run('INSERT INTO t VALUES (2)')
+      if (!starts) void agy.query('PRAGMA wal_checkpoint(PASSIVE)').all()
+    }
+    // All of the log is in the file already: the next write begins it again.
+    if (starts) void agy.query('PRAGMA wal_checkpoint(PASSIVE)').all()
+    const was = statSync(file).mtimeMs
+    let copies = 0
+    let calls = 0
+    const got = readAgyDb(
+      file,
+      db => {
+        calls++
+        write()
+        checkpoint(agy)
+        return count(db)
+      },
+      (from, to, mode) => {
+        copyFileSync(from, to, mode)
+        if (!copies++) write()
+        if (starts) expect(statSync(file).mtimeMs).toBe(was)
+      },
+    )
+    expect({ starts, copies, calls, got }).toEqual({ starts, copies: 4, calls: 1, got: 2 })
+  }
+  const { file, agy } = database()
+  let calls = 0
+  expect(() =>
+    readAgyDb(
+      file,
+      () => calls++,
+      (from, to, mode) => {
+        copyFileSync(from, to, mode)
+        agy.run('INSERT INTO t VALUES (2)')
+        void agy.query('PRAGMA wal_checkpoint(PASSIVE)').all()
+      },
+    ),
+  ).toThrow('was written while it was read, 3 times')
+  expect(calls).toBe(0)
+})
+
+test('a transaction written without a log is not read half done; an empty journal is nothing', () => {
   for (const log of [false, true]) {
     const { file, agy } = database()
     if (!log) checkpoint(agy)
-    const write = () => {
-      agy.run('INSERT INTO t VALUES (2)')
-      checkpoint(agy)
-    }
-    let calls = 0
-    const once = readAgyDb(file, db => {
-      if (!calls++) write()
-      return count(db)
-    })
-    expect({ log, calls, once }).toEqual({ log, calls: 2, once: 2 })
-    calls = 0
-    expect(() =>
-      readAgyDb(file, db => {
-        calls++
-        write()
-        return count(db)
-      }),
-    ).toThrow('was written while it was read, 3 times')
-    expect(calls).toBe(3)
+    writeFileSync(`${file}-journal`, '')
+    expect(readAgyDb(file, count)).toBe(1)
+    writeFileSync(`${file}-journal`, 'pages')
+    expect(() => readAgyDb(file, count)).toThrow('in the middle of a transaction')
+    rmSync(`${file}-journal`)
   }
 })
 

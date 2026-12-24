@@ -19,7 +19,8 @@ import { cloneAgyConversation } from '../../src/adapters/agy-fork.ts'
 import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { AGY_SCHEMA, AGY_USER_VERSION, trajectoryMetadataBlob } from '../../src/core/agy-conversation.ts'
 import { encodeParentReference } from '../../src/core/agy-fork.ts'
-import { encodeStep, plannerStep, STEP_COLUMNS, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
+import { encodeStep, plannerStep, STEP, STEP_COLUMNS, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
+import { encodeFields, messageField, stringField, varintField } from '../../src/core/protobuf.ts'
 
 const ID = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
 const PARENT = '909adb87-3850-4c02-acf4-dc87166db197'
@@ -194,4 +195,96 @@ test('a conversation agy was stopped at is read with its log, with the -shm and 
     expect(holds(h.root)).toEqual(before)
     expect(existsSync(`${h.file}-shm`)).toBe(shm)
   }
+})
+
+/** agy at work in this process, and what the card asks of its conversation at each refresh, at the time of `clock`. */
+function cardOf(h: { root: string; file: string }) {
+  const agy = new Database(h.file)
+  onTestFinished(() => agy.close())
+  agy.run('PRAGMA wal_autocheckpoint = 0')
+  let now = AT
+  const home = createAgyHome(h.root, () => now)
+  return {
+    agy,
+    home,
+    later: (ms: number) => {
+      now += ms
+    },
+    card: () => ({
+      tasks: home.transcriptInfo(ID)?.bgTasks?.length ?? 0,
+      quota: home.turnOutcome(ID, 1, 'picker')?.kind,
+      parent: home.forkParent(ID),
+    }),
+  }
+}
+const task = (db: Database, status: number) => db.run('UPDATE steps SET status = ? WHERE idx = 2', [status])
+const quotaError = (db: Database, idx: number) =>
+  db.run('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)', [
+    idx,
+    STEP.ERROR_MESSAGE,
+    STEP_STATUS.DONE,
+    encodeFields([
+      varintField(1, STEP.ERROR_MESSAGE),
+      varintField(4, STEP_STATUS.DONE),
+      messageField(24, [
+        stringField(
+          3,
+          'ResourceExhausted: Individual quota reached. Please upgrade your subscription to increase your limits.',
+        ),
+        varintField(6, 1),
+      ]),
+    ]),
+  ])
+
+test('a big conversation at work is copied for its card once in ten seconds, for all the card asks; an action reads it as it is', () => {
+  const h = agyHome()
+  const { agy, home, later, card } = cardOf(h)
+  const first = { tasks: 1, quota: undefined, parent: PARENT }
+  agy.run('INSERT INTO battle_mode_infos (idx, data) VALUES (0, zeroblob(5000000))')
+  expect(card()).toEqual(first)
+  task(agy, STEP_STATUS.DONE)
+  later(9_999)
+  expect(card()).toEqual(first)
+  later(1)
+  expect(card()).toEqual({ ...first, tasks: 0 })
+  quotaError(agy, 3)
+  task(agy, STEP_STATUS.RUNNING)
+  expect(card()).toEqual({ ...first, tasks: 0 })
+  expect(home.hasRunningBgTask(ID)).toBe(true)
+  expect(card()).toEqual({ ...first, quota: 'quota' })
+})
+
+test('a small one is read at every change', () => {
+  const { agy, card } = cardOf(agyHome())
+  expect(card().tasks).toBe(1)
+  task(agy, STEP_STATUS.DONE)
+  expect(card().tasks).toBe(0)
+})
+
+test('the parent of a fork is read once; a conversation without one is not copied to ask again, and asked when agy closed it', () => {
+  const fork = cardOf(agyHome())
+  expect(fork.home.forkParent(ID)).toBe(PARENT)
+  fork.agy.run('DELETE FROM parent_references')
+  expect(fork.home.forkParent(ID)).toBe(PARENT)
+
+  const { agy, home } = cardOf(agyHome())
+  const { data } = agy.query('SELECT data FROM parent_references').get() as { data: Uint8Array }
+  agy.run('DELETE FROM parent_references')
+  expect(home.forkParent(ID)).toBeNull()
+  agy.run('INSERT INTO parent_references (idx, data) VALUES (0, ?)', [data])
+  expect(home.forkParent(ID)).toBeNull()
+  void agy.query('PRAGMA wal_checkpoint(TRUNCATE)').all()
+  expect(home.forkParent(ID)).toBe(PARENT)
+})
+
+test('a read that fails leaves the card the tasks it had', () => {
+  const h = agyHome()
+  const { agy, card } = cardOf(h)
+  const first = card()
+  expect(first.tasks).toBe(1)
+  task(agy, STEP_STATUS.DONE)
+  writeFileSync(`${h.file}-journal`, 'pages')
+  expect(card()).toEqual(first)
+  rmSync(`${h.file}-journal`)
+  expect(card().tasks).toBe(0)
 })
