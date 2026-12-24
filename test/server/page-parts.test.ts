@@ -2,6 +2,7 @@
 // load, what stands in it, its texts, and the addresses that tie a part to the app.js it was built with.
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { SourceMap } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -14,12 +15,12 @@ import { createWebBundle, type WebBundle } from '../../src/server/web-bundle.ts'
 import { archiveNotes } from '../../web/src/models/archive-view.ts'
 
 /**
- * The most app.js may weigh as a browser gets it (gzip), in either language: 532 KB when this was
- * written, 843 KB before the split. Over it? Something opened rarely belongs in a part
+ * The most app.js may weigh as a browser gets it (gzip), in either language: 444 KB when this was
+ * written, 536 KB before the scenes of the seasons left it (#1460), 843 KB before the split. Over it? Something opened rarely belongs in a part
  * (web/src/parts/), or its texts are asked for from app.js; raise the limit only for what every page
  * needs at once.
  */
-const FIRST_LOAD = 560_000
+const FIRST_LOAD = 465_000
 
 const ROOT = join(import.meta.dir, '..', '..')
 const WEB = join(ROOT, 'web')
@@ -44,7 +45,16 @@ beforeAll(async () => {
   })
 })
 
-const named = (name: string) => page.later().find(address => address.startsWith(`${name}.js`)) ?? ''
+/** The files of each part, as app.js has them. */
+const partsOf = () =>
+  (
+    JSON.parse(/function BOARD_PAGE\(\)\{return (.*)\}\n/.exec(page.js())?.[1] ?? '{}') as {
+      parts: Record<string, string[]>
+    }
+  ).parts
+/** Everything the page may ask for after app.js, a season's parts too. */
+const everyFile = () => [...new Set([...page.later(), ...Object.values(partsOf()).flat()])]
+const named = (name: string) => everyFile().find(address => address.startsWith(`${name}.js`)) ?? ''
 const sourcesOf = (map: string) =>
   (JSON.parse(map) as { sources: string[] }).sources.map(s =>
     s.replaceAll('\\', '/').replace(/^.*?(?=(web|src)\/)/, ''),
@@ -117,11 +127,54 @@ describe('the board’s own page', () => {
     }
   })
 
-  test('app.js knows the files of each part, the one two parts share too', () => {
-    const { parts } = JSON.parse(/function BOARD_PAGE\(\)\{return (.*)\}\n/.exec(page.js())?.[1] ?? '{}') as {
-      parts: Record<string, string[]>
+  test('the scenes of the seasons are parts, and no page names them ahead; what decides on them comes at once (#1460)', () => {
+    const now = sourcesOf(page.map())
+    const shared = /^part-(\w+)/.exec(partsOf().winter?.[1] ?? '')?.[1] ?? ''
+    const has = (part: string, file: string) => sourcesOf(String(page.file(`part-${part}.js.map`))).includes(file)
+    for (const [part, file] of [
+      ['winter', 'components/SnowCanvas.tsx'],
+      ['winter', 'components/IcicleRenderer.ts'],
+      ['winter', 'components/SnowYard.ts'],
+      ['winter', 'models/snow.ts'],
+      ['winter', 'models/icicles.ts'],
+      ['seasons', 'components/OutdoorCanvas.tsx'],
+      ['seasons', 'components/SkyPainter.ts'],
+      ['seasons', 'models/season-particles.ts'],
+      [shared, 'components/season-engine.ts'],
+      [shared, 'components/SnowFrog.tsx'],
+    ] as const)
+      expect([file, now.includes(`web/src/${file}`), has(part, `web/src/${file}`)]).toEqual([file, false, true])
+    for (const file of ['SeasonLayer', 'TreeCorner', 'TreeWindow', 'FrogFigure'])
+      expect(now).toContain(`web/src/components/${file}.tsx`)
+    // A phone's page has its service worker keep what it names (core/pwa.ts).
+    for (const own of [partsOf().winter, partsOf().seasons]) {
+      expect(own?.length).toBe(2)
+      for (const address of own ?? []) expect([address, page.later().includes(address)]).toEqual([address, false])
     }
-    for (const name of ['settings', 'panels']) {
+  })
+
+  test('the source map of a part finds its code, whatever the files it imports are called (#1460)', () => {
+    const code = String(page.file(partsOf().winter?.[0] ?? ''))
+    const map = new SourceMap(JSON.parse(String(page.file('part-winter.js.map'))))
+    const words = 'snow-heaps away'
+    const at = code.indexOf(words) - 1
+    const line = code.slice(0, at).split('\n').length - 1
+    const from = map.findEntry(line, at - (code.lastIndexOf('\n', at) + 1)) as {
+      originalLine: number
+      originalColumn: number
+    }
+    const source = readFileSync(join(WEB, 'src', 'components', 'SnowCanvas.tsx'), 'utf8').split('\n')
+    expect(source[from.originalLine]?.slice(from.originalColumn)).toStartWith(`"${words}"`)
+  })
+
+  test('app.js knows the files of each part, the one two parts share too', () => {
+    const parts = partsOf()
+    expect(Object.keys(parts).sort()).toEqual(['panels', 'seasons', 'settings', 'winter'])
+    // Bun has app.js preload what a part imports, by a list of its own: no name there may be another one.
+    const code = [page.js(), ...Object.values(parts).flatMap(own => own.map(address => String(page.file(address))))]
+    for (const [address] of code.join('\n').matchAll(/part-[\w-]+\.js\?v=[\w-]+/g))
+      expect(everyFile()).toContain(address)
+    for (const name of Object.keys(parts)) {
       const own = named(`part-${name}`)
       const from = Array.from(String(page.file(own)).matchAll(/from"\.\/(part-[^"]+)"/g), m => m[1] ?? '')
       expect([name, parts[name]]).toEqual([name, [own, ...from]])
@@ -129,10 +182,10 @@ describe('the board’s own page', () => {
   })
 
   test('a part imports app.js by the very address the page asks for it by: under another it would run twice', () => {
-    for (const name of ['part-settings', 'part-panels']) {
+    for (const name of Object.keys(partsOf()).map(part => `part-${part}`)) {
       const from = Array.from(String(page.file(named(name))).matchAll(/from"\.\/([^"]+)"/g), m => m[1])
       expect(from).toContain(`app.js?v=${page.build()}`)
-      for (const address of from) expect([`app.js?v=${page.build()}`, ...page.later()]).toContain(address ?? '')
+      for (const address of from) expect([`app.js?v=${page.build()}`, ...everyFile()]).toContain(address ?? '')
     }
   })
 
@@ -145,9 +198,9 @@ describe('the board’s own page', () => {
     const get = async (path: string) => (await ask(path)).status
     // It never changes under that address, so a part that came is there for its import() without the board.
     const kept = async (path: string) => (await ask(path)).headers.get('cache-control')
-    for (const address of page.later()) expect([address, await kept(address)]).toEqual([address, KEPT])
+    for (const address of everyFile()) expect([address, await kept(address)]).toEqual([address, KEPT])
     expect([await kept(`app.js?v=${page.build()}`), await kept('app.js')]).toEqual(['no-cache', 'no-cache'])
-    for (const address of [...page.later(), `texts-first-ru.json?v=${page.build()}`]) {
+    for (const address of [...everyFile(), `texts-first-ru.json?v=${page.build()}`]) {
       const name = address.replace(/\?.*/, '')
       expect([name, await get(address), await get(`${name}?v=before`), await get(name)]).toEqual([name, 200, 404, 404])
     }

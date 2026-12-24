@@ -153,6 +153,22 @@ describe('the page as a browser gets it', () => {
       expect([page.raw, page.lang, page.boards]).toEqual([[], other, 1])
     }, 30_000)
 
+  test('with the seasons off the page asks for no scene, whatever is opened (#1460)', async () => {
+    const page = await run('en', 'bare')
+    const asked = page.asked as string[]
+    expect(page.parts).toEqual(expect.arrayContaining(['winter', 'seasons']))
+    expect(asked).toEqual(expect.arrayContaining(['part-settings.js', 'part-panels.js']))
+    expect(page.scenes).toEqual([])
+    expect(page.boards).toBe(1)
+  }, 30_000)
+
+  test('with the snow on: the board, then the snow over the same cards; one that did not come is asked for again (#1460)', async () => {
+    const page = await run('en', 'snow')
+    expect(page.early).toEqual([])
+    expect(page.snow).toEqual({ before: { cards: true, asked: 2, snow: false, notes: [] }, same: true, on: '1' })
+    expect([page.raw, page.boards]).toEqual([[], 1])
+  }, 30_000)
+
   test('there and back: a language left before the parts came has every text when it is on show again', async () => {
     const page = await run('en', 'back')
     expect([page.raw, page.lang, page.boards]).toEqual([[], 'en', 1])
@@ -174,7 +190,9 @@ describe('the page as a browser gets it', () => {
 
   test('a page from before an update says so with a way out, opens nothing empty and keeps a draft', async () => {
     const page = await run('en', 'gone')
-    expect(page.note).toBe(`${STRINGS.en['error.partUpdated']}${STRINGS.en['error.reload']}`)
+    // For the panel that was asked for. The snow, which has no part here either, says nothing.
+    expect(page.notes).toEqual([`${STRINGS.en['error.partUpdated']}${STRINGS.en['error.reload']}`])
+    expect(page.asked).toContain('part-winter.js')
     expect([page.draft, page.settingsPressed, page.raw, page.boards]).toEqual(['half a message', 'nav-board', [], 1])
   }, 30_000)
 })

@@ -3,8 +3,6 @@ import { dateIn } from '../../../../src/core/time.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { forecastKey, weatherLabel } from '../../models/seasons.ts'
 import { changeSeasons, useSeasonSettings, useSeasons } from '../../state/SeasonProvider.tsx'
-import { setTreeStands, useTreeStands } from '../../state/tree.ts'
-import { PlaceEditor } from '../PlaceEditor.tsx'
 import {
   setIciclesEnabled,
   setSnowEnabled,
@@ -13,7 +11,9 @@ import {
   useReducedMotion,
   useSnowEnabled,
   useSnowQuality,
-} from '../SnowCanvas.tsx'
+} from '../../state/snow.ts'
+import { setTreeStands, useTreeStands } from '../../state/tree.ts'
+import { PlaceEditor } from '../PlaceEditor.tsx'
 import { Switch } from './Switch.tsx'
 
 export function SeasonSettings() {

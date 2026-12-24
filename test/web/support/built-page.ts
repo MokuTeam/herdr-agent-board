@@ -1,12 +1,13 @@
 // The page as a browser gets it (test/web/parts.test.ts runs this in a process of its own): the board's
 // own bundle written to files, app.js imported by its address into jsdom, the board handed to it over
 // a stand-in for its event stream. Says on stdout, as JSON, what the page showed.
-//   bun built-page.ts <dir> <en|ru> [gone|back|picked|dropped]
+//   bun built-page.ts <dir> <en|ru> [gone|back|picked|dropped|bare|snow]
 // `gone`: the board has another build by now, so nothing but app.js is there. `back`: another language
 // before the parts are here, then the first one again. `picked`: the first one picked again in Settings
-// while the other is on its way. `dropped`: no connection for a moment.
+// while the other is on its way. `dropped`: no connection for a moment. `bare`: the seasons are off.
+// `snow`: the snow is on, and its part does not come before the connection was lost and is back.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { STRINGS } from '../../../src/core/i18n/strings.ts'
@@ -31,8 +32,9 @@ const bundle = await createWebBundle({
 const other = lang === 'en' ? 'ru' : 'en'
 mkdirSync(dir, { recursive: true })
 writeFileSync(join(dir, 'app.js'), bundle.js())
+const { parts } = JSON.parse(/function BOARD_PAGE\(\)\{return (.*)\}\n/.exec(bundle.js())?.[1] ?? '{}')
 const later = [
-  ...bundle.later(),
+  ...new Set([...bundle.later(), ...Object.values(parts as Record<string, string[]>).flat()]),
   `texts-first-${other}.json?v=${bundle.build()}`,
   `texts-rest-${other}.json?v=${bundle.build()}`,
 ]
@@ -100,7 +102,11 @@ window.HTMLCanvasElement.prototype.getContext = () => null
 window.Element.prototype.scrollIntoView = () => {}
 
 /** The stream the page opened last: the board goes to the page through it. */
-let stream: { onopen?: (e: unknown) => void; onmessage?: (e: { data: string }) => void } = {}
+let stream: {
+  onopen?: (e: unknown) => void
+  onerror?: (e: unknown) => void
+  onmessage?: (e: { data: string }) => void
+} = {}
 define(
   'EventSource',
   class {
@@ -119,14 +125,24 @@ let shown = lang
 let line = mode !== 'dropped'
 /** The files of the page asked for wait for it. */
 let files: Promise<void> = Promise.resolve()
+/** The files the scenes of the seasons are made of, by name. */
+const scenes = new Set([...(parts.winter ?? []), ...(parts.seasons ?? [])].map(address => address.replace(/\?.*$/, '')))
+/** The files of the page asked for, by name; `lost`: the head of the names that do not come. */
+const asked: string[] = []
+/** The scenes of the seasons among them that it asked for with no card on show yet. */
+const early: string[] = []
+let lost = mode === 'snow' ? 'part-winter' : ''
 /** The languages the page told the board to keep. */
 const posted: string[] = []
 define('fetch', async (input: unknown, init?: { body?: unknown }) => {
   const url = String(input)
   if (url.startsWith('file:')) {
-    await files
-    if (!line) throw new TypeError('Failed to fetch')
     const path = fileURLToPath(url.replace(/\?.*$/, ''))
+    const name = basename(path)
+    asked.push(name)
+    if (scenes.has(name) && !document.querySelector('.card')) early.push(name)
+    await files
+    if (!line || (lost && name.startsWith(lost))) throw new TypeError('Failed to fetch')
     return existsSync(path) ? new Response(readFileSync(path)) : new Response('', { status: 404 })
   }
   if (url.includes('/api/settings') && init?.body) posted.push(JSON.parse(String(init.body)).language)
@@ -160,6 +176,8 @@ const click = (el: Element | null | undefined) => el?.dispatchEvent(new window.M
 const rail = (id: string) => click(document.querySelector(`#nav-rail #${id}`))
 const settle = () => Bun.sleep(60)
 
+if (mode === 'bare' || mode === 'snow' || gone)
+  localStorage.setItem('board.seasons', JSON.stringify({ choice: mode === 'bare' ? 'off' : 'winter' }))
 // By its path: of a file's URL Bun drops the `?v=`, and the parts would import a second app.js.
 await import(`${join(dir, 'app.js')}?v=${bundle.build()}`)
 send()
@@ -167,7 +185,7 @@ await until('its cards', () => document.body.textContent?.includes('Alpha sessio
 look()
 const first = { panels: !!document.getElementById('cats-sheet'), settings: !!document.getElementById('settings-panel') }
 
-const out: Record<string, unknown> = { first }
+const out: Record<string, unknown> = { first, early }
 const comma = () => window.dispatchEvent(new window.KeyboardEvent('keydown', { key: ',', bubbles: true }))
 const pages = () => [...document.querySelectorAll('#settings-panel .set-tab')]
 /** The board in another language, as another computer set it. */
@@ -246,12 +264,28 @@ if (mode === 'back') {
   comma()
   await until('Settings', () => isOpen('settings-panel'))
   await boardIn(other)
+} else if (mode === 'bare') {
+  out.seen = await everyPanel()
+} else if (mode === 'snow') {
+  const scene = () => asked.filter(name => scenes.has(name))
+  const card = document.querySelector('.card')
+  await until('that it asks for the winter', () => scene().length > 1)
+  await settle()
+  const before = { cards: !!card, asked: scene().length, snow: !!document.querySelector('.snow-layer'), notes: notes() }
+  lost = ''
+  stream.onerror?.({})
+  await settle()
+  stream.onopen?.({})
+  await until('the snow', () => document.querySelector('.snow-frog'))
+  out.snow = { before, same: card === document.querySelector('.card'), on: document.documentElement.dataset.snow }
 } else if (gone) {
   localStorage.setItem('board.draft.s1', JSON.stringify({ text: 'half a message', id: 'd1' }))
   window.dispatchEvent(new window.KeyboardEvent('keydown', { key: ',', bubbles: true }))
   await until('the note', () => document.querySelector('.toast'))
   await settle()
-  out.note = document.querySelector('.toast')?.textContent
+  await until('that it asks for the winter', () => asked.includes('part-winter.js'))
+  await settle()
+  out.notes = notes()
   out.draft = JSON.parse(localStorage.getItem('board.draft.s1') ?? '{}').text
   out.settingsPressed = document.querySelector('#nav-rail .on, #nav-rail [aria-current]')?.id
 } else {
@@ -267,6 +301,9 @@ if (mode === 'back') {
   out.seen = await everyPanel()
   await boardIn(other)
 }
+out.asked = asked
+out.scenes = asked.filter(name => scenes.has(name))
+out.parts = Object.keys(parts)
 out.lang = document.documentElement.lang
 out.raw = [...raw]
 out.boards = document.querySelectorAll('.page').length
