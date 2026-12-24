@@ -73,7 +73,7 @@ export function herdrCodexCommand(dir: string, win: boolean): string {
 }
 
 export interface OwnCodexHooks {
-  /** Codex's hash of each hook of the board and herdr, by its key under `hooks.state`. */
+  /** Codex's hash of each hook of the board and herdr, by its key under `hooks.state` (one a file in `files`). */
   hashes: Map<string, string>
   /** Hashes that say something else than the hook beside them: of these hooks at another place, or before the marker. */
   former: Set<string>
@@ -81,10 +81,11 @@ export interface OwnCodexHooks {
 }
 
 /** Codex's hook_hash and version_for_toml (the same in 0.178 and 0.180): one normalized handler, recursively
- * sorted JSON. Only the exact commands we installed, never a wrapper, matcher or commandWindows override. */
+ * sorted JSON. Only the exact commands we installed, never a wrapper, matcher or commandWindows override.
+ * `files`: hooks.json by each path Codex may know it by. */
 export function codexHookHashes(
   settings: unknown,
-  file: string,
+  files: readonly string[],
   script: string,
   herdrCommands: readonly string[],
 ): OwnCodexHooks {
@@ -110,7 +111,7 @@ export function codexHookHashes(
           const json = JSON.stringify({ event_name: eventName, hooks: [{ async: false, ...h }] })
           return `sha256:${createHash('sha256').update(json).digest('hex')}`
         }
-        hashes.set(`${file}:${eventName}:${i}:${j}`, hashOf(handler))
+        for (const file of files) hashes.set(`${file}:${eventName}:${i}:${j}`, hashOf(handler))
         former.add(hashOf(handler))
         if (herdrs) herdrTrusted = true
         else former.add(hashOf({ ...handler, command: command.slice(0, -MARKER.length - 1) }))
@@ -121,30 +122,27 @@ export function codexHookHashes(
 }
 
 /**
- * The hooks of ours Codex is sure to ask about, with the hash each needs: config.toml has none for it, or a
- * former one. Any other hash may be Codex's own for the same hook, counted in a way we do not know: it stays,
- * and `unsure` says there is one. `before`: our hashes before an install, whose changed hooks get the new
- * hash whatever stands there.
+ * The hooks of ours config.toml has no hash for, or a former one, with the hash each needs. Any other hash may be
+ * Codex's own for the same hook, counted in a way we do not know: it stays. `before`: our hashes before an
+ * install, whose changed hooks get the new hash whatever stands there.
  */
 export function untrustedCodexHooks(
   own: OwnCodexHooks,
   config: string,
   before?: ReadonlyMap<string, string>,
-): { missing: Map<string, string>; unsure: boolean } {
+): Map<string, string> {
   const parsed = Bun.TOML.parse(config)
   const hooks = isRecord(parsed) && isRecord(parsed.hooks) ? parsed.hooks : {}
   const state = isRecord(hooks.state) ? hooks.state : {}
   const missing = new Map<string, string>()
-  let unsure = false
   for (const [key, hash] of own.hashes) {
     const entry = state[key]
     const there = isRecord(entry) ? entry.trusted_hash : undefined
     if (there === hash) continue
-    const stale = typeof there !== 'string' || own.former.has(there) || (before && before.get(key) !== hash)
-    if (stale) missing.set(key, hash)
-    else unsure = true
+    if (typeof there !== 'string' || own.former.has(there) || (before && before.get(key) !== hash))
+      missing.set(key, hash)
   }
-  return { missing, unsure }
+  return missing
 }
 
 /**

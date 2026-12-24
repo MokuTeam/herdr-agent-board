@@ -76,7 +76,7 @@ test('Codex 0.178 trusted hashes match all four recorded on server-2 (#1309)', (
   const settings = planCodexHooks({}, script)
   const hooks = settings.hooks as Record<string, unknown[]>
   hooks.SessionStart?.push({ hooks: [{ type: 'command', command, timeout: 10 }] })
-  const { hashes, herdrTrusted } = codexHookHashes(settings, file, script, [command])
+  const { hashes, herdrTrusted } = codexHookHashes(settings, [file], script, [command])
   expect(herdrTrusted).toBe(true)
   expect(Object.fromEntries(hashes)).toEqual({
     [`${file}:session_start:0:0`]: 'sha256:4705ac8e72a02beb20d6cd01470690cb92420fb555390bef4c0cef73228607cc',
@@ -184,6 +184,24 @@ test("herdr's hook on Windows gets its hash in the form herdr gives it there (#1
   expect(Object.keys(trustIn(home))).not.toContain(`${file}:session_start:1:1`)
 })
 
+test('a default ~/.codex that is a link gets the trust by its own path and the resolved one (#1565)', async () => {
+  const box = await sandbox()
+  const real = codexHome(join(realpathSync(box.dir), 'dotfiles', 'codex'), { foreign: ['Stop'] })
+  const link = join(box.env.HOME as string, '.codex')
+  mkdirSync(dirname(link), { recursive: true })
+  symlinkSync(real, link, 'junction')
+  expect(Object.keys(box.env)).not.toContain('CODEX_HOME')
+  const r = await install(box, ['--codex'])
+  expect(r.code, r.stderr).toBe(0)
+  expect(Object.keys(trustIn(real)).sort()).toEqual(
+    [link, real]
+      .flatMap(dir =>
+        ['session_start:0:0', 'stop:1:0', 'user_prompt_submit:0:0'].map(k => `${join(dir, 'hooks.json')}:${k}`),
+      )
+      .sort(),
+  )
+})
+
 test('a hash Codex wrote for a hook that stays is kept, one of a hook the install changes or of its form before the marker is not (#1565)', async () => {
   const box = await sandbox()
   const home = codexHome(join(realpathSync(box.dir), 'codex'), { foreign: ['Stop'] })
@@ -202,7 +220,7 @@ test('a hash Codex wrote for a hook that stays is kept, one of a hook the instal
   await run()
   expect(trustIn(home)).toEqual({ ...ours, [stop]: 'sha256:counted-another-way', [theirs]: 'sha256:of-theirs' })
   // The state the update to the marker left: the commands with it, the hashes of those without.
-  const old = codexHookHashes(JSON.parse(readFileSync(file, 'utf8')), file, codexHookScript, []).former
+  const old = codexHookHashes(JSON.parse(readFileSync(file, 'utf8')), [file], codexHookScript, []).former
   set(start, [...old].find(h => !Object.values(ours).includes(h)) ?? '')
   await run()
   expect(trustIn(home)[start]).toBe(ours[start] ?? '')

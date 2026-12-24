@@ -6,7 +6,6 @@ import {
   codexHookHashes,
   herdrCodexCommand,
   labelHerdrHook,
-  type OwnCodexHooks,
   planCodexHooks,
   untrustedCodexHooks,
 } from '../core/codex-hooks.ts'
@@ -75,17 +74,13 @@ export const herdrCodexCommands = (dir: string, win = process.platform === 'win3
 export const withCodexTrust = (text: string, missing: ReadonlyMap<string, string>): string =>
   [...missing].reduce((toml, [key, hash]) => codexSetting(toml, ['hooks', 'state', key], 'trusted_hash', hash), text)
 
-/** Our hooks in the Codex home `dir` and what its config.toml lacks for them; null where the board's are not installed. */
-function ownTrustIn(dir: string): ({ own: OwnCodexHooks } & ReturnType<typeof untrustedCodexHooks>) | null {
-  if (!codexHasBoardHooks(dir)) return null
-  const file = join(realpathSync(dir), 'hooks.json')
-  const settings: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
-  const herdrScript = join(dir, `herdr-agent-state.${process.platform === 'win32' ? 'ps1' : 'sh'}`)
-  const herdrs = existsSync(herdrScript) ? herdrCodexCommands(dir) : []
-  const own = codexHookHashes(settings, file, join(ROOT, 'src', 'entrypoints', 'codex-hook.ts'), herdrs)
-  const config = join(dir, 'config.toml')
-  return { own, ...untrustedCodexHooks(own, existsSync(config) ? readFileSync(config, 'utf8') : '') }
-}
+/**
+ * hooks.json of the Codex home `dir` as Codex names it in `hooks.state`: by the path as given when that is the
+ * default ~/.codex, by the resolved one when CODEX_HOME says it (codex-rs/utils/home-dir). They differ for a link.
+ */
+export const codexHookFiles = (dir: string): string[] => [
+  ...new Set([dir, realpathSync(dir)].map(d => join(d, 'hooks.json'))),
+]
 
 /**
  * Before Codex starts in the home `dir`: the missing hashes of our own hooks written to its config.toml, so it
@@ -93,22 +88,16 @@ function ownTrustIn(dir: string): ({ own: OwnCodexHooks } & ReturnType<typeof un
  */
 export function trustOwnCodexHooks(dir: string, log: (text: string) => void = () => {}): void {
   try {
-    const found = ownTrustIn(dir)
-    if (!found?.missing.size) return
-    editCodexConfig(join(dir, 'config.toml'), text =>
-      withCodexTrust(text, untrustedCodexHooks(found.own, text).missing),
-    )
+    if (!codexHasBoardHooks(dir)) return
+    const settings: unknown = JSON.parse(readFileSync(join(dir, 'hooks.json'), 'utf8').replace(/^\uFEFF/, ''))
+    const herdrScript = join(dir, `herdr-agent-state.${process.platform === 'win32' ? 'ps1' : 'sh'}`)
+    const herdrs = existsSync(herdrScript) ? herdrCodexCommands(dir) : []
+    const script = join(ROOT, 'src', 'entrypoints', 'codex-hook.ts')
+    const own = codexHookHashes(settings, codexHookFiles(dir), script, herdrs)
+    const config = join(dir, 'config.toml')
+    if (existsSync(config) && !untrustedCodexHooks(own, readFileSync(config, 'utf8')).size) return
+    editCodexConfig(config, text => withCodexTrust(text, untrustedCodexHooks(own, text)))
   } catch {
     log("Codex: the trust of the board's hooks could not be written to its config.toml; it may ask to review them")
-  }
-}
-
-/** How many of our hooks Codex is sure to ask about in the home `dir`; 0 when there are none or it cannot be told. */
-export function ownCodexHooksWaiting(dir: string): number {
-  try {
-    const found = ownTrustIn(dir)
-    return found && !found.unsure ? found.missing.size : 0
-  } catch {
-    return 0
   }
 }

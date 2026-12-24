@@ -216,7 +216,7 @@ test('which hooks of ours still need a hash: a former one is replaced, one Codex
   const settings = planCodexHooks({ hooks: { SessionStart: [theirs], Stop: [theirs] } }, script)
   const hooks = settings.hooks as Record<string, unknown[]>
   hooks.SessionStart?.push({ hooks: [{ type: 'command', command: herdr, timeout: 10 }] })
-  const own = codexHookHashes(settings, file, script, [herdr])
+  const own = codexHookHashes(settings, [file], script, [herdr])
   const [board, state, prompt, stop] = [
     'session_start:1:0',
     'session_start:2:0',
@@ -228,21 +228,18 @@ test('which hooks of ours still need a hash: a former one is replaced, one Codex
     Object.entries(entries)
       .map(([key, hash]) => `[hooks.state.${JSON.stringify(key)}]\ntrusted_hash = "${hash}"\n`)
       .join('')
-  const waiting = (entries: Record<string, string>, before?: Map<string, string>) => {
-    const { missing, unsure } = untrustedCodexHooks(own, toml(entries), before)
-    return [[...missing.keys()].sort(), unsure]
-  }
+  const waiting = (entries: Record<string, string>, before?: Map<string, string>) =>
+    [...untrustedCodexHooks(own, toml(entries), before).keys()].sort()
   const all = Object.fromEntries(own.hashes)
-  expect(waiting({})).toEqual([[board, state, prompt, stop].sort(), false])
-  expect(waiting(all)).toEqual([[], false])
+  expect(waiting({})).toEqual([board, state, prompt, stop].sort())
+  expect(waiting(all)).toEqual([])
   // The command as it was before the marker, and the hash of another hook of ours that stood there.
   const unmarked = [...own.former].filter(h => !Object.values(all).includes(h))
   expect(unmarked).toHaveLength(3)
-  for (const hash of [...unmarked, all[state] ?? ''])
-    expect(waiting({ ...all, [board]: hash })).toEqual([[board], false])
+  for (const hash of [...unmarked, all[state] ?? '']) expect(waiting({ ...all, [board]: hash })).toEqual([board])
   // Any other hash stays while the hook does; an install that changed the hook replaces it.
   const codexs = { ...all, [board]: 'sha256:counted-another-way' }
-  expect(waiting(codexs)).toEqual([[], true])
-  expect(waiting(codexs, own.hashes)).toEqual([[], true])
-  expect(waiting(codexs, new Map())).toEqual([[board], false])
+  expect(waiting(codexs)).toEqual([])
+  expect(waiting(codexs, own.hashes)).toEqual([])
+  expect(waiting(codexs, new Map())).toEqual([board])
 })

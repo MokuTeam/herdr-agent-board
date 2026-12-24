@@ -316,10 +316,9 @@ Enable hooks if disabled (`codex features enable hooks`). Codex stops at "Hooks 
 or changed hook. The installer records the board's hooks and herdr's session hook as trusted in
 `config.toml` under `hooks.state`, whatever the version of Codex: only the exact commands the two
 install, and a hash Codex wrote itself for a hook that has not changed stays. The board and
-`spawn-agent` write a missing one again before they start, resume or wake a Codex. Where they cannot
-edit that file, they choose "Trust all and continue" on that screen, but only when it counts exactly
-the hooks of the board and herdr that lack a hash. With any other hook among them, or when it cannot
-be told, the question is yours. With board MCP enabled, the installer registers the server and sets
+`spawn-agent` write a missing one again before they start, resume or wake a Codex. When the question
+comes all the same (another hook, or a `config.toml` they cannot edit), it is yours: no key is
+pressed there. With board MCP enabled, the installer registers the server and sets
 `approval_mode = "approve"` for the board's tools, keeping explicit per-tool policies. Other
 hooks and servers keep their own review settings. A dedicated home's config link shares these
 entries with the global home.

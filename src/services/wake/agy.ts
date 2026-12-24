@@ -60,12 +60,7 @@ export interface AgyOps extends ShellAgentOps {
 
 /** Codex readiness requires a session ID, reported by herdr or verified from foreground argv. */
 export interface CodexOps extends ShellAgentOps {
-  codex: {
-    line(session: string): string | null
-    draft(screen: string): string | null
-    /** Answers Codex's question about its hooks when only ours are waiting (codex-trust.ts, #1565). */
-    trustHooks?(pane: string, session: string): Promise<boolean>
-  }
+  codex: { line(session: string): string | null; draft(screen: string): string | null }
 }
 
 type SleeperOps = AgyOps | CodexOps
@@ -92,8 +87,6 @@ const CTRL_D_GAP_MS = 400
 const TYPE_AFTER_RENAME_MS = 500
 /** How often a waking pane is looked at. */
 const READY_POLL_MS = 1000
-/** How long Codex has to go on once its question about the board's hooks was answered. */
-const HOOKS_TAKE_MS = 10_000
 /** How long putAgyToSleep waits for the prompt after dismissing the HaTS feedback survey. */
 const SURVEY_DISMISS_WAIT_MS = 3000
 const SURVEY_DISMISS_POLL_MS = 200
@@ -306,7 +299,6 @@ export async function waitAgyReady(
 ): Promise<'ready' | 'blocked' | 'locked' | 'timeout'> {
   const { sleep, now } = clock(t)
   const want = session.toLowerCase()
-  let hooksPassed = 0
   for (const deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
     const p = ops.codex ? await ops.herdr.pane(pane, { verifyCodexResume: true }) : await ops.herdr.pane(pane)
     if (!p) return 'timeout'
@@ -316,12 +308,8 @@ export async function waitAgyReady(
     if (ops.codex) {
       const screen = await ops.herdr.screen(pane).catch(() => '')
       if (codexOpenElsewhere(screen)) return 'locked'
-      if (codexHooksMenu(screen)) {
-        // Once: a second Enter could go to whatever comes after it.
-        if (!hooksPassed && (await ops.codex.trustHooks?.(pane, session))) hooksPassed = now()
-        if (!hooksPassed) return 'blocked'
-        continue
-      }
+      // The owner's to answer (#1565), also while herdr calls it idle.
+      if (codexHooksMenu(screen)) return 'blocked'
     }
     if (p.agent_status === 'idle' || p.agent_status === 'done') {
       if (!got) {
@@ -330,8 +318,7 @@ export async function waitAgyReady(
       }
       return 'ready'
     }
-    // Just past that question herdr can still call it blocked.
-    if (p.agent_status === 'blocked' && !(hooksPassed && now() - hooksPassed < HOOKS_TAKE_MS)) return 'blocked'
+    if (p.agent_status === 'blocked') return 'blocked'
   }
   return 'timeout'
 }

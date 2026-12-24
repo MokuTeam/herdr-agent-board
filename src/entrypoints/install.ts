@@ -38,7 +38,7 @@
 //
 // Every install (but --no-mcp) also registers the board's MCP server (#814, adapters/mcp-register.ts)
 // in each shown profile's user scope and in Codex, agy and pi where they are the board's.
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { installSkill } from '../adapters/agents-skill.ts'
@@ -60,6 +60,7 @@ import {
 import { BOARD_RULES, defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import {
+  codexHookFiles,
   codexHooksPlan,
   herdrCodexCommands,
   installCodexHooks,
@@ -300,7 +301,6 @@ if (args.includes('--codex')) {
           'Either way run each board command as a call of its own that starts with board: no cd, ; or script around it.',
         ].join('\n'),
       )
-    const home = realpathSync(dir)
     let herdrCommands: string[] = []
     try {
       await codexIntegrationInstall(dir)
@@ -321,7 +321,7 @@ if (args.includes('--codex')) {
       const hashesOf = (text: string | null): OwnCodexHooks =>
         codexHookHashes(
           JSON.parse(text?.replace(/^\uFEFF/, '').trim() || '{}'),
-          join(home, 'hooks.json'),
+          codexHookFiles(dir),
           script,
           herdrCommands,
         )
@@ -340,7 +340,7 @@ if (args.includes('--codex')) {
           let text = url ? (planCodexToml(before, url) ?? before) : before
           for (const { name } of tools)
             text = codexSetting(text, ['mcp_servers', BOARD_MCP, 'tools', name], 'approval_mode', 'approve')
-          return own ? withCodexTrust(text, untrustedCodexHooks(own, text, earlier).missing) : text
+          return own ? withCodexTrust(text, untrustedCodexHooks(own, text, earlier)) : text
         })
         if (changed) console.log(`Codex: updated ${config}`)
       }

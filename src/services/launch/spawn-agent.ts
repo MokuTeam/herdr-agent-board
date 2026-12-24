@@ -93,7 +93,6 @@ import { scrub } from '../../core/secrets.ts'
 import { subId } from '../../core/sub-lanes.ts'
 import type { Card, Category } from '../../core/types.ts'
 import type { ResumeLarge } from '../../core/wake/config.ts'
-import { trustOwnHooksOnScreen } from '../codex-trust.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
 import { largeResume } from '../wake/resume-large.ts'
 import type { projectFolders } from './project-folders.ts'
@@ -107,8 +106,6 @@ export function absoluteDir(p: string): string {
   return resolve(/^~([\\/]|$)/.test(s) ? homedir() + s.slice(1) : s)
 }
 
-/** How long Codex has to write the trust of its hooks and go on, once that was answered here. */
-const HOOKS_TAKE_MS = 10_000
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const isFolder = (path: string): boolean => {
   try {
@@ -720,7 +717,6 @@ export async function spawnAgent(
       ...(by && { serviceStartBy: by }),
     })
   if (isCodex) trustOwnCodexHooks(codexDir, log)
-  let hooksPassed = 0
   let ready = false
   let naming: Naming = isCodex ? CODEX_NAMING : CLAUDE_NAMING
   let kind = 'claude'
@@ -789,9 +785,6 @@ export async function spawnAgent(
       // hooks-review screen is no idle either. Only the field on screen counts.
       const shown = isCodex ? await screen(pane) : ''
       if (isCodex && codexHooksReview(shown)) {
-        // Only ours are waiting (#1565): answered once, and Codex has a moment to write the trust.
-        if (!hooksPassed && (await trustOwnHooksOnScreen(pane, codexDir))) hooksPassed = Date.now()
-        if (Date.now() - hooksPassed < HOOKS_TAKE_MS) continue
         // The question at startup, or the list its first answer opens.
         const how = codexHooksMenu(shown) ? 'Trust all and continue, or Review hooks to see them' : 't, then esc'
         throw new Error(

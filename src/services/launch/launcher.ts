@@ -225,7 +225,7 @@ function codexEnv(l: CodexLaunch): Env | undefined {
 }
 
 /** The Codex home a launch runs in: the one openInProfile gives its tab, else Codex's own (`bareTab`: opened without it). */
-export const codexHomeOfLaunch = (l: CodexLaunch & Pick<LaunchContext, 'nodeEnv'> & { bareTab?: boolean }): string =>
+const codexHomeOfLaunch = (l: CodexLaunch & Pick<LaunchContext, 'nodeEnv'> & { bareTab?: boolean }): string =>
   (l.bareTab ? undefined : (codexEnv(l)?.CODEX_HOME ?? l.nodeEnv?.CODEX_HOME)) || codexRoot()
 
 /**

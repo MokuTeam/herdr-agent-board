@@ -632,28 +632,19 @@ test("before Codex starts, its home gets the missing trust of the board's hooks;
   }
 }, 30_000)
 
-test('at "Hooks need review" for the board\'s hooks alone spawn-agent trusts them and goes on; with another among them it asks (#1565)', async () => {
-  const at = async (screens: string[], foreign: string[] = []) => {
-    const seq = screens.map(text => ({ text }))
-    const { box, dir } = await codexBox({}, { ...STATE, 'pane read': { seq } })
+test('at "Hooks need review" spawn-agent presses nothing and names the keys of that screen, for the board\'s hooks alone too (#1565)', async () => {
+  for (const foreign of [[], ['Stop']]) {
+    const question = { text: hooksQuestion(3 + foreign.length) }
+    const { box, dir } = await codexBox({}, { ...STATE, 'pane read': question })
     codexHome(join(box.env.HOME as string, '.codex'), { foreign, config: LOCKED_CONFIG })
     const r = await runSpawn(box, argsFor(dir))
-    return { box, r, keys: box.calls().filter(a => a[1] === 'send-keys') }
+    assert.equal(r.code, 1)
+    expect(r.stderr).toContain("the trust of the board's hooks could not be written")
+    expect(r.stderr).toContain('waits for its hooks to be trusted')
+    expect(r.stderr).toContain('(Trust all and continue, or Review hooks to see them)')
+    expect(box.calls().filter(a => a[1] === 'send-keys')).toEqual([])
+    expect(promptsOf(box)).toEqual([])
   }
-  // Seen, looked at again for each key, and once more while Codex writes the trust.
-  const first = hooksQuestion(3)
-  const ours = await at([first, first, hooksQuestion(3, 2), hooksQuestion(3, 2), CODEX_READY])
-  assert.equal(ours.r.code, 0, ours.r.stderr)
-  expect(ours.keys).toEqual([
-    ['pane', 'send-keys', 'wA:p9', 'down'],
-    ['pane', 'send-keys', 'wA:p9', 'enter'],
-  ])
-  expect(briefsOf(ours.box)).toHaveLength(1)
-  const mixed = await at([hooksQuestion(4)], ['Stop'])
-  assert.equal(mixed.r.code, 1)
-  expect(mixed.r.stderr).toContain('waits for its hooks to be trusted')
-  expect(mixed.r.stderr).toContain('(Trust all and continue, or Review hooks to see them)')
-  expect([mixed.keys, promptsOf(mixed.box)]).toEqual([[], []])
 }, 30_000)
 
 test('a /rename that was dropped is typed again; a name that never shows is an error that names the way out', async () => {

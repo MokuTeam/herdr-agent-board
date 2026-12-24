@@ -39,7 +39,6 @@ import { compactWindowTokens } from '../../core/compact.ts'
 import {
   codexChoiceDialog,
   codexComposerUp,
-  codexHooksMenu,
   codexKeyedDialog,
   startupDialogTitle,
 } from '../../core/dialogs/codex-input.ts'
@@ -67,11 +66,10 @@ import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import { subLanePatch } from '../../core/sub-lanes.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
 import { wakeConfig } from '../../core/wake/config.ts'
-import { trustOwnHooksOnScreen } from '../codex-trust.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
 import { largeResume } from '../wake/resume-large.ts'
-import { codexHomeOfLaunch, LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
+import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
 import type { LaunchRequest } from './request.ts'
@@ -124,8 +122,6 @@ export interface Launch extends LaunchRequest {
   rootTab: string | null
   /** `rootPane` came with its workspace, in the env herdr gives it. */
   bareTab?: boolean
-  /** Codex's question about its hooks was looked at once (ownHooksPassed). */
-  hooksAsked?: boolean
   /** A tab the worktree came with, left over once the profile's own tab was opened. */
   spareTab: string | null
   /** The pane `spareTab` came with and its terminal, as herdr said when it opened the tab. */
@@ -467,7 +463,6 @@ export function launchRunner({
       const agent = await agentNow(l)
       if (agent?.kind === CODEX_AGENT && !agent.session && (agent.status === 'blocked' || ready(agent))) {
         const screen = await codexScreen(pane)
-        if (await ownHooksPassed(l, screen)) continue
         const dialog = startupDialogTitle(screen, CODEX_AGENT, codexKeyedDialog(screen)) ?? ''
         if (screen && dialog !== (l.dialog ?? '')) {
           l.dialog = dialog
@@ -601,15 +596,6 @@ export function launchRunner({
   const codexScreen = (pane: string): Promise<string> =>
     herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
 
-  /** Codex's question about nothing but the board's and herdr's hooks, answered here once a launch (#1565). */
-  async function ownHooksPassed(l: Launch, screen: string): Promise<boolean> {
-    if (l.hooksAsked || !codexHooksMenu(screen)) return false
-    l.hooksAsked = true
-    if (!(await trustOwnHooksOnScreen(paneOf(l), codexHomeOfLaunch(l)))) return false
-    await pause(1500) // Codex writes the trust, then goes on.
-    return true
-  }
-
   /**
    * Wait until Codex shows its input line, before the first message: at a chooser or a question the Enter of
    * that message would answer it (#1252, #831). A read that fails, or a screen that shows neither yet, is no
@@ -619,7 +605,6 @@ export function launchRunner({
     const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
     for (;;) {
       const screen = await codexScreen(pane)
-      if (await ownHooksPassed(l, screen)) continue
       const asks = codexChoiceDialog(screen) || codexHooksReview(screen)
       if (codexComposerUp(screen) && !asks) break
       if (asks && l.state !== 'waiting') {
@@ -677,7 +662,7 @@ export function launchRunner({
       await agyRename(pane, l.name).catch(err => deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`))
     } else if (kind === CODEX_AGENT && (l.message || (await trustShown(l)))) {
       await untilCodexInput(l, pane)
-    } else if (kind === CODEX_AGENT) await ownHooksPassed(l, await codexScreen(pane))
+    }
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {
       step(l, 'message')
@@ -731,8 +716,6 @@ export function launchRunner({
       }
       idleAgent = null
       idleSince = null
-      if (agent?.kind === CODEX_AGENT && !l.hooksAsked && (await ownHooksPassed(l, await codexScreen(paneOf(l)))))
-        continue
       if (typeof held === 'number') deadline = Math.max(deadline, held)
       else if (held === 'blocked') {
         if (l.state !== 'waiting') {
@@ -896,7 +879,6 @@ export function launchRunner({
       }
       // herdr can call a Codex idle at a dialog, and what is typed there answers it: only its screen says.
       const screen = l.agent === CODEX_AGENT ? await codexScreen(paneOf(l)) : null
-      if (screen && (await ownHooksPassed(l, screen))) continue
       const past = screen === null || (codexComposerUp(screen) && !codexHooksReview(screen))
       if (ready(agent) && past) {
         l.state = 'starting'
