@@ -1,7 +1,7 @@
 // spawn-agent asks the board (#505, docs/design/nodes 8.5), the logic without the network: which
 // starts the board may place, the request spawn-agent posts for one, and what the board's payload
 // says became of it, as the line spawn-agent prints. services/launch/spawn-board.ts asks.
-import { AGY_AGENT, isAgySession } from '../agy.ts'
+import { AGY_AGENT, isAgyItem, isAgySession } from '../agy.ts'
 import { CODEX_AGENT } from '../codex.ts'
 import { LOCAL, nodeKey, parseNodeKey } from '../nodes.ts'
 import { isPiItem, piSessionId } from '../pi.ts'
@@ -123,6 +123,8 @@ export interface Followed {
   trust?: boolean
   /** How many payloads showed it at that dialog with no answer yet. */
   looks?: number
+  /** An Antigravity its node called done with no id of its own yet (#1560): its pane, in how many payloads. */
+  nameless?: { pane: string | null; looks: number }
 }
 
 /**
@@ -131,7 +133,7 @@ export interface Followed {
  * `failed`: the reason, exit 1.
  */
 export type Outcome =
-  | { kind: 'pending'; device: string | null; seen: boolean; looks?: number }
+  | { kind: 'pending'; device: string | null; seen: boolean; looks?: number; nameless?: Followed['nameless'] }
   | { kind: 'here'; pane: string; agent: string }
   | { kind: 'printed'; line: string }
   | { kind: 'failed'; error: string }
@@ -144,6 +146,33 @@ const DIALOG = new Set(['trust', 'waiting'])
  * node that does not know --trust).
  */
 const TRUST_LOOKS = 15
+
+/**
+ * How many payloads, about a second apart, may show an Antigravity start done without the id it gave
+ * itself (#1560): herdr says it a moment later. One with no first message may have none for long.
+ */
+export const ID_LOOKS = 15
+
+/**
+ * The id an Antigravity gave itself (#1560): by its launch's `key`, else by the item in its pane. Null
+ * when neither shows one yet; a pane that a sleeper had goes by the sleeper's id until then.
+ */
+export function agyIdOf(
+  items: readonly Item[],
+  device: string | null,
+  pane: string | null,
+  key?: string | null,
+): string | null {
+  const there = items.find(
+    i => (i.device ?? null) === device && !!pane && i.pane === pane && isAgyItem(i) && !i.sleeping,
+  )
+  for (const k of [key, there?.key]) {
+    if (!k || items.some(i => i.key === k && i.unnamed)) continue
+    const id = parseNodeKey(k)?.key ?? k
+    if (isAgySession(id)) return id
+  }
+  return null
+}
 
 /** Whether the board that runs it answers the dialog itself (--trust, #805): not the owner's yet. */
 const answering = (l: LaunchView, f: Followed): boolean =>
@@ -171,9 +200,16 @@ function deviceOf(items: readonly Item[], launches: readonly LaunchView[], sessi
   return theirs?.device ?? items.find(i => !!i.device && ofSession(i, session))?.device ?? null
 }
 
-/** The line for a start the placer sent to a node: its key there is the agent to address. */
-export function nodeLine(device: string, pane: string | null, session: string, name: string): string {
-  return `pane=@${device}:${pane || session} name=${name} agent=${nodeKey(device, session)} device=${device} session=${session}`
+/**
+ * The line for a start the placer sent to a node: its key there is the agent to address. With no
+ * `session` (an Antigravity that did not say its id in time) it names none: its name is the address.
+ */
+export function nodeLine(device: string, pane: string | null, session: string | null, name: string): string {
+  const at = pane || session
+  const where = at ? `pane=@${device}:${at} name=${name}` : `name=${name}`
+  return session
+    ? `${where} agent=${nodeKey(device, session)} device=${device} session=${session}`
+    : `${where} device=${device}`
 }
 
 /** The line for a start that waits in the placer's queue: what it waits on, as a device and a kind. */
@@ -253,12 +289,17 @@ export function outcomeOf(
     const item = items.find(i => i.device === device && ofSession(i, session))
     if (item && (!theirs || theirs.state === 'done'))
       return { kind: 'printed', line: nodeLine(device, item.pane, session, f.name) }
-    // Done there, its card not on the board yet (pi's is keyed by its file only once pi is up).
-    if (theirs?.state === 'done') {
-      const real = theirs.agent === AGY_AGENT ? parseNodeKey(theirs.key ?? '')?.key : undefined
-      const realSession = real && isAgySession(real) ? real : session
-      return { kind: 'printed', line: nodeLine(device, theirs.pane, realSession, f.name) }
+    // Antigravity makes its own id, which may show only a moment after the start is done, when the
+    // launch may be off the node's list already: then its item in that pane has it (#1560).
+    const agy = theirs ? (theirs.state === 'done' && theirs.agent === AGY_AGENT ? theirs : null) : f.nameless
+    if (agy) {
+      const id = agyIdOf(items, device, agy.pane, theirs?.key)
+      const looks = (f.nameless?.looks ?? 0) + 1
+      if (!id && looks < ID_LOOKS) return { kind: 'pending', device, seen, nameless: { pane: agy.pane, looks } }
+      return { kind: 'printed', line: nodeLine(device, agy.pane, id, f.name) }
     }
+    // Done there, its card not on the board yet (pi's is keyed by its file only once pi is up).
+    if (theirs?.state === 'done') return { kind: 'printed', line: nodeLine(device, theirs.pane, session, f.name) }
     return { kind: 'pending', device, seen }
   }
   // On this computer: the board's own launcher ran it, and its launch says the pane once it is done.

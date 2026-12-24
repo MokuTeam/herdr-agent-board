@@ -112,11 +112,10 @@ function aliveOf(panes: HerdrPane[] | null, items: Item[] | null): Alive {
   return p => {
     if (p.pane?.startsWith('@')) {
       const sid = p.session ? bare(p.session) : ''
-      return (
-        !!items &&
-        !!sid &&
-        items.some(i => !!i.device && !i.sleeping && (bare(i.key) === sid || bare(i.session) === sid))
-      )
+      // One whose line named no session (#1560) by its pane there.
+      const its = (i: Item): boolean =>
+        sid ? bare(i.key) === sid || bare(i.session) === sid : !!i.pane && `@${i.device}:${i.pane}` === p.pane
+      return !!items && items.some(i => !!i.device && !i.sleeping && its(i))
     }
     if (!panes) return false
     if (p.pane) {

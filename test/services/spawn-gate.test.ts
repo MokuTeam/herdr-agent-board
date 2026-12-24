@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { HerdrPane } from '../../src/adapters/herdr.ts'
 import { linkSpawn, readSpawns, settleSpawn } from '../../src/adapters/spawn-ledger.ts'
 import { parseArgs, type SpawnOptions } from '../../src/core/launch/spawn-args.ts'
-import type { Config } from '../../src/core/types.ts'
+import type { Config, Item } from '../../src/core/types.ts'
 import { callerEnv } from '../../src/entrypoints/mcp-http.ts'
 import { callerParty, type GateDeps, gated, gateSpawn } from '../../src/services/launch/spawn-gate.ts'
 
@@ -150,6 +150,24 @@ test('children: sessions that ended do not count, by what herdr says', async () 
       { pane_id: 'wA:p1', agent: 'claude' },
     ])
     expect(await gateSpawn(opts(), b.deps(later + 1))).not.toBeNull()
+  } finally {
+    b.done()
+  }
+})
+
+test('children: one on another device whose line named no session counts while its pane there has a session (#1560)', async () => {
+  const b = box({ spawnLimits: { children: 1 } })
+  try {
+    ;(await gateSpawn(opts(), b.deps()))?.settle('pane=@laptop:w2:p4 name=Acme device=laptop')
+    const later = (items: Record<string, unknown>[]): GateDeps => ({
+      ...b.deps(NOW + 30 * 60_000),
+      items: async () => items as unknown as Item[],
+    })
+    const there = { key: '@laptop:agy-1', session: '@laptop:agy-1', device: 'laptop', pane: 'w2:p4', agent: 'agy' }
+    await expect(gateSpawn(opts(), later([there]))).rejects.toThrow('1 session this session started still runs')
+    // The same pane id on another device, or asleep: not that session.
+    for (const gone of [[], [{ ...there, device: 'server-1' }], [{ ...there, sleeping: true }]])
+      expect((await gateSpawn(opts(), later(gone)))?.settle(null)).toBeUndefined()
   } finally {
     b.done()
   }
