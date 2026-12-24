@@ -2510,7 +2510,11 @@ phone sees it read only):
   per line.
 - **Tell of a stuck session**: the one session that hears when another does not take what is due for
   it, besides those that sent it (#1389), who are told whether or not one is picked. Nobody by
-  default.
+  default. **The day's session** (#1447), offered where MokuPilot is on this computer or on a device, is
+  whichever session runs MokuPilot's day when there is something to say: this computer's, else that of a
+  device that is online, also a day that began yesterday. A line it has not got yet goes on to the day's
+  next conversation, if that one starts within `scheduleWaitMin` (240 minutes). While no day runs it is
+  as with nobody picked, and the list says so.
 - **Telegram messages (tg-mcp)**: Auto or Off, Off by default. While wake runs it says what it
   found: "connected to <host>", "no tg-mcp set up", or the last poll's error.
 - **Install claude-tg**: the launcher below.
@@ -2785,7 +2789,7 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `pollTimeoutSec` | `25` | the Telegram long poll |
 | `listSleepingDays` | `7` | ListAgents lists sessions asleep for less than this |
 | `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude, and as a safety net when the question stays on a local Claude pane (after a herdr restart or a manual resume); also in Settings → Sleep and wake… |
-| `alertTo` | none | `{ "key", "name" }` of the session told when another one does not take what is due for it (#1389); also in Settings → Sleep and wake… |
+| `alertTo` | none | `{ "key", "name" }` of the session told when another one does not take what is due for it (#1389), or `"day"` for the session of MokuPilot's day, whichever it is then (#1447); also in Settings → Sleep and wake… |
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude

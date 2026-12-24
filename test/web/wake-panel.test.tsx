@@ -424,7 +424,7 @@ describe('the session told of the stuck ones (#1389)', () => {
     )
 
   test('nobody by default; the board’s sessions by name, twins told apart', () => {
-    const { value, options } = alertChoices(items, undefined, translator('en'))
+    const { value, options } = alertChoices({ items }, undefined, translator('en'))
     expect(value).toBe('')
     expect(options.map(o => o.label)).toEqual(['Atlas', 'Ben [01234567]', 'Ben [s2]'])
     const side = picker(SETTINGS)
@@ -448,8 +448,53 @@ describe('the session told of the stuck ones (#1389)', () => {
 
   test('a picked session that left the board stays shown, said so', () => {
     const gone = { key: 'zz', name: 'Проект 50%' }
-    const { value, options } = alertChoices(items, gone, translator('en'))
-    expect([value, options[0]]).toEqual(['zz', { ref: gone, label: 'Проект 50% (not on the board)' }])
+    const { value, options } = alertChoices({ items }, gone, translator('en'))
+    expect([value, options[0]]).toEqual(['zz', { value: 'zz', ref: gone, label: 'Проект 50% (not on the board)' }])
+  })
+
+  describe('the day’s session (#1447)', () => {
+    const PILOT = { installed: true, running: true, version: '1.2.0' }
+    const labels = (data: Parameters<typeof alertChoices>[0], alertTo?: 'day', lang = 'en') => {
+      const { value, options } = alertChoices(data, alertTo, translator(lang))
+      return [value, ...options.map(o => o.label).filter(l => !/^(Atlas|Ben)/.test(l))]
+    }
+    const device = (state: 'online' | 'offline') =>
+      ({ id: 'server-1', title: 'Server', link: { state }, mokupilotStatus: PILOT }) as unknown as NonNullable<
+        BoardPayload['devices']
+      >[number]
+    const today = item({ key: 'dd', name: 'Аня', day: true })
+    const theirs = item({ key: '@server-1:dd', name: 'Аня', day: true })
+
+    test('offered with MokuPilot here or on a device, not without it; says when no day runs', () => {
+      expect(labels({ items })).toEqual([''])
+      expect(labels({ items, mokupilotStatus: { ...PILOT, installed: false } })).toEqual([''])
+      expect(labels({ items, mokupilotStatus: PILOT })).toEqual(['', "The day's session (no day at the moment)"])
+      expect(labels({ items, devices: [device('online')] })).toEqual(['', "The day's session (no day at the moment)"])
+      expect(labels({ items: [...items, today], mokupilotStatus: PILOT })).toEqual(['', "The day's session", 'Аня'])
+      const node = [...items, theirs]
+      expect(labels({ items: node, devices: [device('online')] })).toEqual(['', "The day's session", 'Аня'])
+      // The last day seen there, before the device went away.
+      expect(labels({ items: node, devices: [device('offline')] })[1]).toBe("The day's session (no day at the moment)")
+    })
+
+    test('picked: shown as picked, also where MokuPilot is gone since', () => {
+      expect(labels({ items: [...items, today] }, 'day')).toEqual(['*', "The day's session", 'Аня'])
+      expect(labels({ items }, 'day', 'ru')).toEqual(['*', 'Сессия дня (сейчас дня нет)'])
+      expect(isWakeReply({ view: RUNNING, settings: { ...SETTINGS, alertTo: 'day' } })).toBe(true)
+      expect(isWakeReply({ view: RUNNING, settings: { ...SETTINGS, alertTo: 'today' } })).toBe(false)
+    })
+
+    test('a pick sends the word, not a session', async () => {
+      const { act, asked } = recorder()
+      const side = live(
+        <WakeBody view={RUNNING} settings={SETTINGS} log={null} phone={false} canEdit now={NOW} act={act} />,
+        board({ data: payload({ items: [...items, today] }) }),
+      )
+      const select = side.pick('.wake-alert-to')
+      select.value = '*'
+      await side.world.fire(select, 'change')
+      expect(asked).toEqual([['alertTo', 'day']])
+    })
   })
 })
 

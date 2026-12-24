@@ -128,6 +128,9 @@ test('the panel’s switches edit config.json; Start and Start again call the st
     async () => JSON.stringify(((await settingsNow()) as { alertTo?: unknown }).alertTo) === JSON.stringify(told),
   )
   assert.equal((await post({ op: 'alertTo', session: 'Atlas' })).status, 409)
+  // The day's session (#1447).
+  assert.equal((await post({ op: 'alertTo', session: 'day' })).status, 200)
+  await eventually(async () => ((await settingsNow()) as { alertTo?: unknown }).alertTo === 'day')
   assert.equal((await post({ op: 'alertTo', session: null })).status, 200)
   assert.equal('alertTo' in (configOf(box).wake as object), false)
 

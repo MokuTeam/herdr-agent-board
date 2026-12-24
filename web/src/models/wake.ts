@@ -5,9 +5,9 @@
 // same (its config watcher reads config.json a moment later). The payload's `wake`, GET /api/wake's
 // answer and Switch over's are read through their guards.
 import { parseNodeKey } from '../../../src/core/node-key.ts'
-import type { SessionRef } from '../../../src/core/schedule-rules.ts'
-import { pickedOn, sessionRefOf } from '../../../src/core/stuck.ts'
-import type { Item, Translator } from '../../../src/core/types.ts'
+import type { BoardPayload } from '../../../src/core/payload.ts'
+import { type AlertTo, alertToOf, dayOn, pickedOn } from '../../../src/core/stuck.ts'
+import type { Translator } from '../../../src/core/types.ts'
 import { RESUME_LARGE, type ReaperConfig, type ResumeLarge, type TelegramMode } from '../../../src/core/wake/config.ts'
 import type { WakeState } from '../../../src/core/wake/status.ts'
 import type { Switched, WakeSettingsView, WakeView } from '../../../src/core/wake/view.ts'
@@ -70,7 +70,7 @@ const isSettings = (v: unknown): v is WakeSettingsView =>
   v.reaper.exclude.every(s => typeof s === 'string') &&
   (v.telegram === 'auto' || v.telegram === 'off') &&
   RESUME_LARGE.some(m => m === v.resumeLarge) &&
-  (v.alertTo === undefined || sessionRefOf(v.alertTo) !== null) &&
+  (v.alertTo === undefined || alertToOf(v.alertTo) !== null) &&
   (v.found === null || (isRecord(v.found) && typeof v.found.host === 'string')) &&
   (v.lastError === null || typeof v.lastError === 'string') &&
   typeof v.log === 'string' &&
@@ -227,30 +227,39 @@ export function excludeEdited(board: string[], typed: string): string[] | null {
   return JSON.stringify(list) === JSON.stringify(board) ? null : list
 }
 
+/** The day's session in the list below: no card's key, as a key is a file's name. */
+const DAY = '*'
+
 /**
  * The sessions "Tell of a stuck session" offers, by name: the board's own and its devices', two of one
- * name told apart by their ids. `value`: the key of the picked one as it is on the board now ('' for
- * none); one that is not there stays in the list, said so.
+ * name told apart by their ids; before them the day's session (#1447), where MokuPilot is on this
+ * computer or on a device, with a word when no day runs. `value`: the picked one's, a session as it is on
+ * the board now ('' for none); one that is not there stays in the list, said so.
  */
 export function alertChoices(
-  items: readonly Item[],
-  alertTo: SessionRef | undefined,
+  data: Pick<BoardPayload, 'items' | 'devices' | 'mokupilotStatus'> | null | undefined,
+  alertTo: AlertTo | undefined,
   t: Translator,
-): { value: string; options: { ref: SessionRef; label: string }[] } {
+): { value: string; options: { value: string; ref: AlertTo; label: string }[] } {
+  const items = data?.items ?? []
+  const devices = (data?.devices ?? []).filter(d => !d.revoked)
   const named = items.filter(i => !!i.name && !i.projectMasterOffline)
-  const options = named
+  const options: { value: string; ref: AlertTo; label: string }[] = named
     .map(({ key, name }) => {
       const twin = named.some(i => i.name === name && i.key !== key)
-      return { ref: { key, name }, label: twin ? `${name} [${(parseNodeKey(key)?.key ?? key).slice(0, 8)}]` : name }
+      const label = twin ? `${name} [${(parseNodeKey(key)?.key ?? key).slice(0, 8)}]` : name
+      return { value: key, ref: { key, name }, label }
     })
     .sort((a, b) => a.label.localeCompare(b.label, t.lang))
+  const day = dayOn(items, id => devices.some(d => d.id === id && d.link?.state === 'online'))
+  if (alertTo === 'day' || day || [data, ...devices].some(d => d?.mokupilotStatus?.installed))
+    options.unshift({ value: DAY, ref: 'day', label: t(day ? 'wake.alertTo.day' : 'wake.alertTo.noDay') })
   if (!alertTo) return { value: '', options }
+  if (alertTo === 'day') return { value: DAY, options }
   const now = pickedOn(alertTo, named)
   if (now) return { value: now.key, options }
-  return {
-    value: alertTo.key,
-    options: [{ ref: alertTo, label: t('wake.alertTo.gone', { name: alertTo.name || alertTo.key }) }, ...options],
-  }
+  const label = t('wake.alertTo.gone', { name: alertTo.name || alertTo.key })
+  return { value: alertTo.key, options: [{ value: alertTo.key, ref: alertTo, label }, ...options] }
 }
 
 /** What the panel sent and the board does not say yet: the main switch, the reaper's fields, Telegram's mode. */
@@ -260,7 +269,7 @@ export interface WakePending {
   telegram?: TelegramMode
   resumeLarge?: ResumeLarge
   /** null: nobody. */
-  alertTo?: SessionRef | null
+  alertTo?: AlertTo | null
 }
 
 /** The view and settings with what was sent over them. */

@@ -42,13 +42,15 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'wake.alertTo.hint': 'when what is due for a session does not reach it; whoever sent it is told anyway',
     'wake.alertTo.none': 'Nobody else',
     'wake.alertTo.gone': '{name} (not on the board)',
+    'wake.alertTo.day': "The day's session",
+    'wake.alertTo.noDay': "The day's session (no day at the moment)",
     // why a switch's value is refused (adapters/config-file.ts editWake, err.wakeSetting's {why})
     'wake.why.onOff': 'on or off',
     'wake.why.minutes': 'a whole number of minutes, 1 or more',
     'wake.why.mode': 'auto or off',
     'wake.why.names': 'a list of names',
     'wake.why.resumeLarge': 'summary, full or ask',
-    'wake.why.session': 'a session, or nobody',
+    'wake.why.session': "a session, the day's session, or nobody",
     // Task 4.3: the board's own wake and the refusals
     'err.wakeOff': 'Sleep and wake is off (Settings → Sleep and wake…)',
     'err.wakeBusy': 'Wake is slow to answer and may be waking {name} already; try again in a minute',
@@ -212,13 +214,15 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'wake.alertTo.hint': 'когда до сессии не доходит то, что ей пора получить; отправителям говорится и так',
     'wake.alertTo.none': 'Больше никому',
     'wake.alertTo.gone': '{name} (нет на доске)',
+    'wake.alertTo.day': 'Сессия дня',
+    'wake.alertTo.noDay': 'Сессия дня (сейчас дня нет)',
     // why a switch's value is refused (adapters/config-file.ts editWake, err.wakeSetting's {why})
     'wake.why.onOff': 'включено или выключено',
     'wake.why.minutes': 'целое число минут, от 1',
     'wake.why.mode': 'auto или off',
     'wake.why.names': 'список имён',
     'wake.why.resumeLarge': 'summary, full или ask',
-    'wake.why.session': 'сессия или никто',
+    'wake.why.session': 'сессия, сессия дня или никто',
     // Task 4.3: the board's own wake and the refusals
     'err.wakeOff': 'Сон и пробуждение выключены (Настройки → Сон и пробуждение…)',
     'err.wakeBusy': 'Пробуждение долго не отвечает и, возможно, уже будит {name}; попробуй через минуту',

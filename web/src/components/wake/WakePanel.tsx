@@ -380,7 +380,7 @@ function LargeResume({ settings, disabled, act }: SectionProps) {
 function AlertTo({ settings, disabled, act }: SectionProps) {
   const t = useT()
   const { data } = useBoardContext()
-  const { value, options } = alertChoices(data?.items ?? [], settings.alertTo, t)
+  const { value, options } = alertChoices(data, settings.alertTo, t)
   return (
     <div className="wake-section">
       <div className="wake-row">
@@ -394,13 +394,13 @@ function AlertTo({ settings, disabled, act }: SectionProps) {
           value={value}
           disabled={disabled}
           onChange={e => {
-            const key = e.currentTarget.value
-            void act.alertTo(options.find(o => o.ref.key === key)?.ref ?? null)
+            const picked = e.currentTarget.value
+            void act.alertTo(options.find(o => o.value === picked)?.ref ?? null)
           }}
         >
           <option value="">{t('wake.alertTo.none')}</option>
           {options.map(o => (
-            <option value={o.ref.key} key={o.ref.key}>
+            <option value={o.value} key={o.value}>
               {o.label}
             </option>
           ))}
