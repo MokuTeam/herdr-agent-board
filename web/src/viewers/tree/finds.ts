@@ -46,6 +46,7 @@ export function finds(around: Around) {
   let fell = false
   let talked = false
   let asleep = false
+  let waits = false
 
   const window = glass(host, view, scene, () => host.found('glass'))
 
@@ -110,7 +111,9 @@ export function finds(around: Around) {
     frog.classList.toggle('asleep', on)
   }
 
+  /** Looks at the clock from the last move on, until there is nothing more to wait for. */
   function pause(): void {
+    waits = true
     wait.after(2000, () => {
       const quiet = performance.now() - active
       if (shown && !document.hidden && !view.classList.contains('hush')) {
@@ -122,7 +125,8 @@ export function finds(around: Around) {
         }
         if (!fell && quiet > COMET_MS) comet()
       }
-      pause()
+      waits = false
+      if (quiet < COMET_MS + 4000) pause()
     })
   }
 
@@ -137,6 +141,7 @@ export function finds(around: Around) {
 
   const stir = () => {
     active = performance.now()
+    if (!waits) pause()
   }
 
   // ---------------------------------------------------------------- the hand and the keys

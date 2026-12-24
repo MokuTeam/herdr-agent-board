@@ -373,6 +373,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
         say,
         near: () => near(one),
         sway: by => {
+          if (host.still()) return
           for (const toy of hung.values()) if (toy !== one && !toy.air) toy.swing.speed += by
           wake()
         },
