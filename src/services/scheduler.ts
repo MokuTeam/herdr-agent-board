@@ -70,6 +70,7 @@ import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, sameCodexRun } from '../core/codex.ts'
+import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
@@ -878,8 +879,9 @@ export function startScheduler({
    * Whoever sent entries that unsent text in the input box has held back long is told, once for each
    * stretch of the same text: how many of theirs wait, for how long, and that the board does not clear
    * or send that text. A later message of a sender already told is not told again. A session's own
-   * reminders to itself and the owner's have no one to tell; a sleeping sender is not woken for it,
-   * so it hears when it is awake. The same for those Codex's update question holds back (`why` dialog).
+   * reminders to itself, the owner's and the board's own lines (threads, watch, #1408) have no one to
+   * tell; a sleeping sender is not woken for it, so it hears when it is awake. The same for those
+   * Codex's update question holds back (`why` dialog).
    */
   function tellSenders(item: Item, now: number, why: string): void {
     const behind = listEntries().filter(e => e.key === item.key && e.why === why && e.held === true)
@@ -887,6 +889,7 @@ export function startScheduler({
     const bySender = new Map<string, { from: SessionRef; ids: string[]; since: number }>()
     for (const e of behind) {
       if (e.told !== undefined || !e.from || e.from.key === item.key || e.by === 'user') continue
+      if (SYNTHETIC_FROM_KEYS.has(e.from.key)) continue
       if (told.has(`${e.from.key}|${e.draftId}`)) {
         // Told already for this text: marked, not told again.
         updateEntry(e.id, x => ({ ...x, told: now }))
