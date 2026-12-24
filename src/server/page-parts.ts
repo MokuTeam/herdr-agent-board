@@ -104,6 +104,14 @@ async function reactDom(root: string): Promise<{ path: string; js: string } | nu
   return { path, js: await js }
 }
 
+/**
+ * Goes into every address (`mark` in buildPage). A browser keeps a part for a year by its address alone
+ * (routes/static.ts), and a board that updates itself may build the new web/ by its old copy of this
+ * file before it starts again. Raise it with any change here that makes other files of the same sources:
+ * how a shared file is called, what a part imports, which texts come first.
+ */
+const RULE = 1
+
 /** The parts asked for only where a season is on (#1460, web/src/components/SeasonLayer.tsx). */
 const WHEN_ON = ['winter', 'seasons']
 
@@ -117,16 +125,18 @@ function filesOf(address: string, parts: readonly string[], files: ReadonlyMap<s
   return [...own]
 }
 
-/** The page's entry bundled in memory, its parts apart. Null when it did not build (logged). */
+/** The page's entry bundled in memory, its parts apart. Null when it did not build (logged). `rule`: for a test. */
 export async function buildPage(
   entry: string,
   root: string,
   modules: TextModules | undefined,
   log: (text: string) => void,
+  rule = RULE,
 ): Promise<PageBuild | null> {
   const texts = modules && (await readTexts(modules.all))
-  // In every address beside the code's own hash: a new text makes a new build too.
-  const mark = texts ? `-${createHash('sha1').update(JSON.stringify(texts)).digest('hex').slice(0, 8)}` : ''
+  // In every address beside the code's own hash: a new text makes a new build too, and so does a new rule.
+  const madeOf = createHash('sha1').update(JSON.stringify([rule, texts]))
+  const mark = `-${madeOf.digest('hex').slice(0, 8)}`
   const react = await reactDom(root)
   const result = await Bun.build({
     entrypoints: [entry],

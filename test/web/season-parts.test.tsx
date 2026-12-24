@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
+import { STRINGS } from '../../src/core/i18n/strings.ts'
 import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { defaults, SEASONS_KEY } from '../../web/src/models/seasons.ts'
@@ -99,6 +100,7 @@ afterEach(async () => {
   root = undefined
   for (const back of undo.splice(0).reverse()) back()
   waits.clear()
+  toasts.length = 0
   restoreFetch()
   win.localStorage.clear()
 })
@@ -192,4 +194,25 @@ test('a scene that does not come says nothing and is asked for again, at once wh
   await show()
   expect([winter.asked, has('.snow-canvas'), has('.snow-frog')]).toEqual([3, true, true])
   expect(toasts).toEqual([])
+})
+
+test('a page of another build than the board says once that it has to be reloaded, and asks for no scene again', async () => {
+  // Both scenes at once.
+  dom.reconfigure({ url: 'http://localhost/?perf=1' })
+  undo.push(() => dom.reconfigure({ url: 'http://localhost/' }))
+  choose('winter', '1')
+  winter.missing = 'updated'
+  seasons.missing = 'updated'
+  await show()
+  await run(BOARD_IN)
+  expect(asked()).toEqual([1, 1])
+  expect(toasts).toEqual([String(STRINGS.en['error.partUpdated'])])
+  // Nothing is on its way: the tree has her place back, and no wait is left to ask again.
+  expect([has('.snow-layer'), frogHere.get()]).toEqual([false, false])
+  expect([...waits.values()].filter(wait => wait.ms === 30_000)).toEqual([])
+  await show({ connected: false })
+  await show()
+  await act(async () => setSnowEnabled(false))
+  await act(async () => setSnowEnabled(true))
+  expect([asked(), toasts.length]).toEqual([[1, 1], 1])
 })

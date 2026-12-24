@@ -2,10 +2,11 @@
 // is on every page. The scenes themselves are parts of the page (parts.ts, #1460), asked for once the
 // board is drawn and only where one is on; each fades in when it is there, over cards that stay where
 // they are. A dry winter keeps a still sky behind the frost.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useT } from '../i18n/I18nProvider.tsx'
 import { moonPercent } from '../models/moon.ts'
 import { crosswind, forecastKey, previewMoon, previewWeather, sceneAt, skyScene } from '../models/seasons.ts'
-import { type Part, seasonsPart, usePart, winterPart } from '../parts.ts'
+import { type Part, sayMissing, seasonsPart, usePart, winterPart } from '../parts.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useSeasons } from '../state/SeasonProvider.tsx'
 import { useSnowEnabled } from '../state/snow.ts'
@@ -23,14 +24,14 @@ const AGAIN_MS = 30_000
 /**
  * A scene's part, asked for while `on`: the part once it is here, and whether it is on its way. Nobody
  * clicked for it, so one that does not come says nothing: the board is whole without it, and it is asked
- * for again, at once when a lost connection is back. A page from before an update reloads by itself
- * (api/useBoard.ts).
+ * for again, at once when a lost connection is back. `onOld` hears that the board has another build than
+ * the page, where asking again is of no use.
  */
-function useScene<M>(part: Part<M>, on: boolean, boardIn: boolean): [M | null, boolean] {
+function useScene<M>(part: Part<M>, on: boolean, boardIn: boolean, onOld: () => void): [M | null, boolean] {
   const { data, connected } = useBoardContext()
   const [missing, setMissing] = useState(false)
   const wanted = on && !!data && connected && !missing
-  const module = usePart(part, wanted && boardIn, () => setMissing(true))
+  const module = usePart(part, wanted && boardIn, why => (why === 'updated' ? onOld() : setMissing(true)))
   useEffect(() => {
     if (!missing) return
     const timer = setTimeout(() => setMissing(false), connected ? AGAIN_MS : 0)
@@ -41,13 +42,24 @@ function useScene<M>(part: Part<M>, on: boolean, boardIn: boolean): [M | null, b
 
 export function SeasonLayer() {
   const { settings, forecasts, now } = useSeasons()
-  const drawn = !!useBoardContext().data
+  const t = useT()
+  const { data, toast } = useBoardContext()
+  const drawn = !!data
   const [boardIn, setBoardIn] = useState(false)
   useEffect(() => {
     if (!drawn) return
     const timer = setTimeout(() => setBoardIn(true), BOARD_IN_MS)
     return () => clearTimeout(timer)
   }, [drawn])
+  // A page from before an update reloads by itself when a board of another version comes (api/useBoard.ts).
+  // One whose first board is already the new one never does: it says so, once for both scenes.
+  const [old, setOld] = useState(false)
+  const said = useRef(false)
+  const onOld = () => {
+    if (!said.current) sayMissing('updated', t, toast)
+    said.current = true
+    setOld(true)
+  }
   const snows = useSnowEnabled(true)
   const [preview] = useState(() => (typeof window === 'undefined' ? undefined : previewWeather(window.location)))
   const [moonTime] = useState(() => (typeof window === 'undefined' ? undefined : previewMoon(window.location)))
@@ -64,8 +76,9 @@ export function SeasonLayer() {
   // A failed lookup has a null result and falls through to the seasonal fallback.
   const sky = !preview && key && !forecasts.has(key) ? null : scene
   const backdrop = sky === 'winter' && weather ? skyScene(weather) : null
-  const [Winter, snowComes] = useScene(winterPart, sky === 'winter' && snows, boardIn)
-  const [Seasons] = useScene(seasonsPart, (!!sky && (sky !== 'winter' || !!backdrop)) || perf, boardIn)
+  const outdoors = (!!sky && (sky !== 'winter' || !!backdrop)) || perf
+  const [Winter, snowComes] = useScene(winterPart, !old && sky === 'winter' && snows, boardIn, onOld)
+  const [Seasons] = useScene(seasonsPart, !old && outdoors, boardIn, onOld)
   useEffect(() => Seasons?.seasonHud(), [Seasons])
   // The frog comes with the snow: the tree beside her need not hold for a moment what she will.
   useEffect(() => {

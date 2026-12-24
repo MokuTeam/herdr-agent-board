@@ -190,9 +190,10 @@ describe('the page as a browser gets it', () => {
 
   test('a page from before an update says so with a way out, opens nothing empty and keeps a draft', async () => {
     const page = await run('en', 'gone')
-    // For the panel that was asked for. The snow, which has no part here either, says nothing.
-    expect(page.notes).toEqual([`${STRINGS.en['error.partUpdated']}${STRINGS.en['error.reload']}`])
-    expect(page.asked).toContain('part-winter.js')
+    // For the panel that was asked for, and for the snow, which has no part here either.
+    const note = `${STRINGS.en['error.partUpdated']}${STRINGS.en['error.reload']}`
+    expect(page.notes).toEqual([note, note])
+    expect((page.asked as string[]).filter(name => name === 'part-winter.js')).toEqual(['part-winter.js'])
     expect([page.draft, page.settingsPressed, page.raw, page.boards]).toEqual(['half a message', 'nav-board', [], 1])
   }, 30_000)
 })

@@ -9,16 +9,16 @@ import { gzipSync } from 'node:zlib'
 import { type Dictionary, STRINGS } from '../../src/core/i18n/strings.ts'
 import type { Lang, Translator, Vars } from '../../src/core/types.ts'
 import type { RouteContext } from '../../src/server/http.ts'
-import { keysIn } from '../../src/server/page-parts.ts'
+import { buildPage, keysIn } from '../../src/server/page-parts.ts'
 import { staticRoute } from '../../src/server/routes/static.ts'
 import { createWebBundle, type WebBundle } from '../../src/server/web-bundle.ts'
 import { archiveNotes } from '../../web/src/models/archive-view.ts'
 
 /**
  * The most app.js may weigh as a browser gets it (gzip), in either language: 444 KB when this was
- * written, 536 KB before the scenes of the seasons left it (#1460), 843 KB before the split. Over it? Something opened rarely belongs in a part
- * (web/src/parts/), or its texts are asked for from app.js; raise the limit only for what every page
- * needs at once.
+ * written, 536 KB before the scenes of the seasons left it (#1460), 843 KB before the split. Over it?
+ * Something opened rarely belongs in a part (web/src/parts/), or its texts are asked for from app.js;
+ * raise the limit only for what every page needs at once.
  */
 const FIRST_LOAD = 465_000
 
@@ -225,16 +225,18 @@ describe('any page', () => {
     put('t.js', "import { STRINGS } from './strings.ts'\nexport const t = k => STRINGS.en?.[k]\n")
     put('part.js', "import { t } from './t.js'\nexport const later = t('a.later')\n")
     put('app.js', "import { t } from './t.js'\nconsole.log(t('a.now'), t('a.only'), import('./part.js'))\n")
-    const bundle = () =>
-      createWebBundle({
-        root,
-        entry: join(root, 'web', 'app.js'),
-        texts: { all: join(root, 'web', 'strings.ts'), page: join(root, 'web', 'texts.ts'), lang: () => lang },
-        log: text => {
-          throw new Error(text)
-        },
-      })
-    return { root, put, bundle }
+    const entry = join(root, 'web', 'app.js')
+    const texts = { all: join(root, 'web', 'strings.ts'), page: join(root, 'web', 'texts.ts') }
+    const log = (text: string) => {
+      throw new Error(text)
+    }
+    const bundle = () => createWebBundle({ root, entry, texts: { ...texts, lang: () => lang }, log })
+    /** The build and every address that names it; `rule`: as another page-parts.ts would make them. */
+    const addresses = async (rule?: number) => {
+      const made = await buildPage(entry, root, texts, log, rule)
+      return [`app.js?v=${made?.build}`, ...[...(made?.files.keys() ?? [])].filter(name => name.includes('?v='))]
+    }
+    return { root, put, bundle, addresses }
   }
 
   test('a change in the page, in a part or in a text alone gives new addresses, and the version moves', async () => {
@@ -256,6 +258,26 @@ describe('any page', () => {
       const before = made.later()[0]
       await made.rebuild()
       expect(made.later()[0]).not.toBe(before)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('the same sources by another rule have other addresses, all of them (#1460)', async () => {
+    const { root, addresses } = site()
+    try {
+      const now = await addresses()
+      expect(now.map(address => address.replace(/\?.*/, '')).sort()).toEqual([
+        'app.js',
+        'part-part.js',
+        'texts-first-en.json',
+        'texts-first-ru.json',
+        'texts-rest-en.json',
+        'texts-rest-ru.json',
+      ])
+      expect(await addresses()).toEqual(now)
+      const other = await addresses(-1)
+      expect([other.length, other.filter(address => now.includes(address))]).toEqual([now.length, []])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
