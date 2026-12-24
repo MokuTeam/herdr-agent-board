@@ -178,6 +178,7 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     name: o.name,
     device: null,
     seen: false,
+    ...(o.trust && { trust: true }),
   }
   const deadline = Date.now() + o.timeoutSec * 1000
   while (Date.now() < deadline) {
@@ -188,7 +189,7 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
       if (r.kind === 'failed') throw new Error(r.error)
       if (r.kind === 'here')
         return spawnLine({ pane: r.pane, name: o.name, agent: await herdrName(r.pane), kind: r.agent })
-      f = { ...f, device: r.device, seen: r.seen }
+      f = { ...f, device: r.device, seen: r.seen, ...(r.looks && { looks: r.looks }) }
     }
     await pause(1000)
   }

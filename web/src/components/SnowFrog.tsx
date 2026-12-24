@@ -1,4 +1,4 @@
-import { memo, type PointerEventHandler, type RefObject } from 'react'
+import { memo, type PointerEventHandler, type ReactNode, type RefObject } from 'react'
 import { seasonAnchor, seasonSheet } from './season-engine.ts'
 
 export const FROG_W = 68
@@ -24,6 +24,9 @@ export interface SnowFrogProps {
   armWaveRef?: RefObject<SVGGElement | null>
   sparkleRef?: RefObject<SVGGElement | null>
   snowmanRef?: RefObject<HTMLDivElement | null>
+  /** Who stands on the floor she drives over: drawn behind her, and what is drawn before her. */
+  behind?: ReactNode
+  before?: ReactNode
   onPointerDown?: PointerEventHandler<HTMLButtonElement>
   onPointerUp?: PointerEventHandler<HTMLButtonElement>
   onPointerCancel?: PointerEventHandler<HTMLButtonElement>
@@ -47,6 +50,8 @@ export const SnowFrog = memo(function SnowFrog({
   armWaveRef,
   sparkleRef,
   snowmanRef,
+  behind,
+  before,
   onPointerDown,
   onPointerUp,
   onPointerCancel,
@@ -55,6 +60,7 @@ export const SnowFrog = memo(function SnowFrog({
   return (
     <div ref={stageRef} className="snow-frog-stage" style={seasonAnchor}>
       <div ref={trackRef} className="snow-frog-track" style={seasonSheet}>
+        {behind}
         {snowmanRef && (
           <div ref={snowmanRef} className="snow-frog-snowman" aria-hidden="true" hidden>
             <svg viewBox="0 0 36 42" width={SNOWMAN_W} height={SNOWMAN_H} aria-hidden="true">
@@ -226,6 +232,12 @@ export const SnowFrog = memo(function SnowFrog({
             <circle cx="42.4" cy="9.2" r="2.4" fill="var(--snow-frog-eye)" />
             <circle cx="41.7" cy="9.2" r="1.35" fill="var(--snow-frog-ink)" />
             <circle cx="41.2" cy="8.6" r="0.5" fill="#ffffff" />
+            {/* Half closed while she takes offence (#1414) */}
+            <path
+              className="snow-frog-lids"
+              d="M47 9.8 Q47.4 5.4 50.4 5.2 Q53.4 5.4 53.6 7.4 Z M39 7.8 Q39.4 5.6 42.4 5.6 Q45.4 5.8 45.8 10.2 Z"
+              fill="var(--snow-frog-skin-dark)"
+            />
 
             <ellipse cx="46" cy="16.4" rx="2.1" ry="1.15" fill="var(--snow-frog-cheek)" />
             <path
@@ -303,6 +315,7 @@ export const SnowFrog = memo(function SnowFrog({
             </g>
           </svg>
         </button>
+        {before}
       </div>
     </div>
   )

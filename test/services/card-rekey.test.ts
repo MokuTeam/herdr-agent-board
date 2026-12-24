@@ -9,7 +9,7 @@ import { dbFile, openDb, type Tx } from '../../src/adapters/db.ts'
 import { insertDecision } from '../../src/adapters/decision-store.ts'
 import { journalStore, openJournalDb } from '../../src/adapters/journal-store.ts'
 import { createFile } from '../../src/adapters/json-store.ts'
-import { scheduleDir, stateDir, teamAgentsFile } from '../../src/adapters/paths.ts'
+import { cardsDir, scheduleDir, stateDir, teamAgentsFile } from '../../src/adapters/paths.ts'
 import { addEntry, addWatch, listEntries } from '../../src/adapters/schedule-store.ts'
 import { reserveSpawn, settleSpawn } from '../../src/adapters/spawn-ledger.ts'
 import {
@@ -27,7 +27,7 @@ import type { ArchiveRecord } from '../../src/core/archive.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import type { Move, StateRow } from '../../src/core/journal.ts'
 import type { TimeConfig } from '../../src/core/time.ts'
-import type { Item } from '../../src/core/types.ts'
+import type { Card, Item } from '../../src/core/types.ts'
 import {
   type CardMove,
   type CardRekeyCtx,
@@ -44,7 +44,7 @@ import { keepThreadsDb, withThreadsDb } from '../../src/services/work-threads.ts
 import { isolatedHome } from '../support/env.ts'
 import { dbRows, treeFiles } from '../support/state-dump.ts'
 
-// Keys of every shape a card can have (#1118); the last pair shares one card file.
+// Keys of every shape a card can have (#1118); the last pair shared one card file before #1123.
 const NEW = 'b9c068ec-1111-4222-8333-944455556666'
 const SHAPES: [string, string][] = [
   ['0f8fad5b-d9cb-469f-a165-70867728950e', NEW], // a Claude session id
@@ -271,8 +271,8 @@ function leftovers(s: Snapshot, from: string, to: string): string[] {
   const out: string[] = []
   for (const [path, content] of Object.entries(s.files)) {
     let body = content
-    const card = path.endsWith(`/${safe(to)}.json`) ? JSON.parse(content) : null
-    if (card?.chain) {
+    const card = /(^|\/)cards\//.test(path) ? JSON.parse(content) : null
+    if (card?.key === to && card.chain) {
       const { chain, ...rest } = card
       expect(chain[0].session).toBe(from)
       body = JSON.stringify(rest)
@@ -301,8 +301,7 @@ function expectSame(after: Snapshot, before: Snapshot): void {
 test('a move leaves the old key nowhere but in the chain, and the way back brings back the state before', () => {
   for (const [from, to] of SHAPES) {
     const root = isolatedHome()
-    const same = safe(from) === safe(to)
-    seed(from, to, !same)
+    seed(from, to, true)
     writeCard(from, { teamMaster: true })
     const before = snapshot(root)
     expect(leftovers(before, from, to).length).toBeGreaterThan(15)
@@ -325,7 +324,7 @@ test('a move leaves the old key nowhere but in the chain, and the way back bring
       asking: { id: '', detail: 'Which?', questions: null, at: 3 },
       updatedAt: AT,
     })
-    expect(card?.profile).toBe(same ? undefined : 'agy-main')
+    expect(card?.profile).toBe('agy-main')
     const chain = chainOf(card) ?? []
     expect(chain.map(l => [l.provider, l.session])).toEqual([
       ['claude', from],
@@ -338,6 +337,35 @@ test('a move leaves the old key nowhere but in the chain, and the way back bring
     const back = rekeyCardBack(ctx, to, AT + 1)
     expect(back).toMatchObject({ ok: true, from: to, to: from })
     expectSame(snapshot(root), before)
+  }
+})
+
+test('two keys whose one card file a version before #1123 wrote: the move, the way back, and a move that version left in it', () => {
+  const [a, b] = SHAPES.at(-1) as [string, string]
+  for (const [from, to] of [
+    [a, b],
+    [b, a],
+  ] as [string, string][]) {
+    const root = isolatedHome()
+    const shared = join(cardsDir(), 'pane-w2_p3.json')
+    mkdirSync(cardsDir(), { recursive: true })
+    const card = { key: from, name: 'Anna', category: 'atlas' }
+    writeFileSync(shared, JSON.stringify(card))
+    expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: true })
+    expect([...allCards().keys()]).toEqual([to])
+    const moved = readCard(to) as Card
+    expect(moved).toMatchObject({ name: 'Anna', category: 'atlas' })
+    expect(rekeyCardBack(ctx, to, AT + 1)).toMatchObject({ ok: true })
+    expect([...allCards()]).toEqual([[from, card]])
+
+    // That version wrote the moved card into the shared file and stopped before it took the marker away.
+    for (const path of Object.keys(treeFiles(root)).filter(p => p.includes('/cards/'))) rmSync(join(root, path))
+    writeFileSync(shared, JSON.stringify(moved))
+    const done = ['db', 'schedule', 'watches', 'owner-watch', 'team-agents', 'team-threads', 'team-directory']
+    done.push('team-drafts', 'team-outbox', 'spawns', 'thread-turns', 'cards', 'archive', 'journal')
+    writeFileSync(cardRekeyFile(), JSON.stringify({ ...moveOf(from, to), id: 'm', done }))
+    expect(finishCardRekey(ctx)).toMatchObject({ ok: true })
+    expect([...allCards()]).toEqual([[to, moved]])
   }
 })
 

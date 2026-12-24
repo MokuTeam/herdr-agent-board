@@ -7,6 +7,8 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
+import type { StartGate } from '../../src/adapters/start-gate.ts'
+import { askWakeToForget, saveWakeSessions } from '../../src/adapters/wake-files.ts'
 import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { cleanTelegramItems, MAX_TELEGRAM_HOLD_CHARS, promptOf } from '../../src/core/schedule-rules.ts'
 import type { Config, Item } from '../../src/core/types.ts'
@@ -657,6 +659,76 @@ describe('createNodeTelegram', () => {
     const rLive = await svc.route({ items: [routeItem({ key: 'topic:Main', text: 'second' })] })
     expect(rLive).toEqual({ status: 200, body: { matched: true, result: { ok: true } } })
     expect(w.io.calls.at(-1)).toEqual(['agent', 'prompt', 'w1:p1', '[telegram message_id=101]\nsecond'])
+  })
+
+  test('#681: a session moved to another device is not woken here while wake is off or does not answer, nor after a wait for its turn; moved back, it is reached live and woken from a later sleep', async () => {
+    const pane = shellPane('w1:p1')
+    const w = world({ panes: [pane], shells: { 'w1:p1': 'bash' } })
+    startsOnRun(w.io, pane, w.work, SID)
+    const slept = Date.now() - 60_000
+    const entry = (at: number) => ({
+      session: SID,
+      name: 'Billing',
+      title: 'Billing chat',
+      cwd: PROJECT,
+      seen_at: at,
+      slept_at: at,
+      profileDir: w.work,
+      profile: 'work',
+    })
+    const freed = { at: slept, workspace: 'w1', pane: 'w1:p9', tabLabel: 'Billing', topic: 'topic:Billing' }
+    // Wake's own files in the state folder, read as the node's board reads them.
+    const node = (over: Partial<Parameters<typeof createNodeTelegram>[0]> = {}) =>
+      createNodeTelegram({
+        cfg: { language: 'en', wake: { enabled: false } } as unknown as Config,
+        profiles: () => w.set,
+        herdr: w.io,
+        machine: 'SRV1',
+        log: text => w.log.push(text),
+        sleep: async () => {},
+        ...over,
+      })
+    const typed = () => w.io.calls.filter(c => c[1] === 'run' || c[1] === 'prompt')
+    const toPane = { items: [routeItem({ key: PROJECT })] }
+
+    // It moves while the message waits for its turn to wake it: tried again later, nothing typed.
+    saveWakeSessions({ 'w1:p1': entry(slept) })
+    const startGate = {
+      take: async (o: { onWait?(w: { why: 'turn' }): void }) => {
+        o.onWait?.({ why: 'turn' })
+        askWakeToForget(SID, Date.now())
+        return { ok: true as const, release: () => {} }
+      },
+    } as unknown as StartGate
+    expect(await node({ startGate }).route(toPane)).toMatchObject({
+      body: { matched: true, result: { retry: expect.any(Number) } },
+    })
+    expect(typed()).toEqual([])
+
+    // Moved: known neither by its pane nor, its pane closed, by its topic; wake off, or on and down.
+    saveWakeSessions({ 'w1:p1': entry(slept), [SID]: { ...entry(slept), freed } })
+    const down = node({
+      cfg: { language: 'en', wake: { enabled: true, port: 44123 } } as unknown as Config,
+      fetch: async () => {
+        throw new Error('ECONNREFUSED')
+      },
+    })
+    for (const svc of [node(), down])
+      for (const body of [toPane, { items: [routeItem({ key: 'topic:Billing', topic: 'Billing' })] }])
+        expect(await svc.route(body)).toEqual({ status: 200, body: { matched: false } })
+    expect(typed()).toEqual([])
+
+    // Back here and asleep again since: woken as any.
+    saveWakeSessions({ 'w1:p1': entry(Date.now() + 1000) })
+    expect(await node().route(toPane)).toMatchObject({ body: { matched: true, result: { ok: true } } })
+    expect(typed()).toEqual([
+      ['pane', 'run', 'w1:p1', `board resume ${SID} --profile work`],
+      ['agent', 'prompt', 'w1:p1', '[telegram message_id=101]\nhello node'],
+    ])
+    // And live in its pane, whatever wake's file still says of the sleep before the move.
+    saveWakeSessions({ 'w1:p1': entry(slept) })
+    expect(await node().route(toPane)).toEqual({ status: 200, body: { matched: true, result: { ok: true } } })
+    expect(typed()).toHaveLength(3)
   })
 
   test('wakes #204 freed sleeper in a new tab without duplicating if already woken, and delegates to POST /route when wake runs', async () => {

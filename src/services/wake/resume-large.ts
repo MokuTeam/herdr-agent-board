@@ -4,7 +4,9 @@
 // answer goes to wake.log, whichever process waits: the board's launcher drops what spawn-agent
 // writes to stderr. When `resumeLarge` is `summary` or `full`, it reads `blocked`, `idle` and
 // `done` screens (herdr can report `idle` while the question is up, #1293); before an answer,
-// idle/done waits stay pending until the input box is drawn or the question appears (#1295). In `ask`, it reads nothing.
+// idle/done waits stay pending until the input box is drawn or the question appears (#1295). A
+// screen herdr could not show says neither, so it is read again on the wait's next look (#1433). In
+// `ask`, it reads nothing.
 import { wakeLog } from '../../adapters/wake-files.ts'
 import { compacting, resumeQuestion } from '../../core/dialogs/claude-resume.ts'
 import { inputDraft } from '../../core/dialogs/input-box.ts'
@@ -53,7 +55,8 @@ export interface ResumeAnswer {
 
 /**
  * Each method gives the time the wait should last until at least (ms, as `now` tells it), or null:
- * nothing to do with the question, the wait judges the pane as it did.
+ * nothing to do with the question, the wait judges the pane as it did. 'unread': herdr could not show
+ * the screen, so nothing is known of the pane; the wait looks again, no longer than it would have.
  */
 export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(): number }) {
   const mode = isResumeAnswerMode(o.resumeLarge) ? o.resumeLarge : null
@@ -81,11 +84,14 @@ export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(
   }
 
   /** Before herdr's status is judged: the screen settling after a key, the summary being made. */
-  async function hold(status: string | undefined): Promise<number | null> {
+  async function hold(status: string | undefined): Promise<number | 'unread' | null> {
     if (first === null) return null
     if (o.now() - last < SETTLE_MS) return until()
     if (o.resumeLarge !== 'summary' || o.now() >= first + COMPACT_LIMIT_MS) return null
-    return status === 'working' || compacting(await io.screen(pane)) ? until() : null
+    if (status === 'working') return until()
+    const screen = await io.screen(pane).catch(() => null)
+    if (screen === null) return 'unread'
+    return compacting(screen) ? until() : null
   }
 
   return {
@@ -96,11 +102,12 @@ export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(
     answer,
     hold,
     /** Both, for a wait with no dialogs of its own to tell apart first. */
-    async step(status: string | undefined): Promise<number | 'blocked' | 'waiting' | null> {
+    async step(status: string | undefined): Promise<number | 'blocked' | 'waiting' | 'unread' | null> {
       const held = await hold(status)
       if (held !== null) return held
       if (!answers || (status !== 'blocked' && status !== 'idle' && status !== 'done')) return null
-      const screen = await io.screen(pane)
+      const screen = await io.screen(pane).catch(() => null)
+      if (screen === null) return 'unread'
       const answered = await answer(screen)
       if (answered !== null) return answered
       if (resumeQuestion(screen) !== null) return 'blocked'

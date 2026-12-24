@@ -119,11 +119,12 @@ export const DESK_REMOTE_OPS: ReadonlySet<unknown> = new Set(['approve', 'deny',
  * (#231: /api/team, not /api/peers), and which process the board is and its folder (#356:
  * /api/process), and threads (#392: /api/threads, which the owner's own logins reach,
  * ownerThreads), and Settings → Threads (#410: /api/threads-settings, which writes into the Claude
- * profiles here), and Settings → Watches, Decisions and Away journal (#596: /api/feature-settings).
+ * profiles here), the winter's keepsakes (#1414: /api/winter, ownerWinter), and Settings → Watches,
+ * Decisions and Away journal (#596: /api/feature-settings).
  * Refused on every remote listener, in both spellings of a path.
  */
 export const localOnly = (path: string): boolean =>
-  /^\/api\/(remote|access|wake|backup|time-settings|calendar-settings|links\/log|team|owner-services|process|threads|threads-settings|feature-settings|self-update|mokupilot\/node-call|housekeeping)(\/|$)/.test(
+  /^\/api\/(remote|access|wake|backup|time-settings|calendar-settings|links\/log|team|owner-services|process|threads|threads-settings|winter|feature-settings|self-update|mokupilot\/node-call|housekeeping)(\/|$)/.test(
     path,
   )
 
@@ -137,6 +138,9 @@ export const isNodesAdminPath = (path: string): boolean => /^\/api\/nodes(\/|$)/
  */
 export const ownerThreads = (path: string): boolean =>
   /^\/api\/threads(\/[^/]+)?$/.test(path) || THREAD_FILE_PATH.test(path)
+
+/** What was built and hung in the board's winter (#1414): the owner's own logins, as threads. */
+export const ownerWinter = (path: string): boolean => path === '/api/winter'
 
 /**
  * The team's routes the owner's own logins may use away from the computer (#355, #218): reading
@@ -183,6 +187,7 @@ export function isOwnerAdminRoute(method: string, raw: string, path: string, tea
   if (raw === '/api/links/log' || path === '/api/links/log') return false
   if (teamOn && ownerTeam(raw) && ownerTeam(path)) return false
   if (ownerThreads(raw) && ownerThreads(path)) return false
+  if (ownerWinter(raw) && ownerWinter(path)) return false
   return true
 }
 

@@ -5,9 +5,12 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
+import type { NewEntry } from '../../src/adapters/schedule-store.ts'
 import { appendEntry, createThread, getThread } from '../../src/adapters/work-thread-store.ts'
 import { clockIn, localZone } from '../../src/core/time.ts'
+import { type Party, type ThreadHead, type ThreadsConfig, threadsConfig } from '../../src/core/work-threads.ts'
 import { reserveContinuation } from '../../src/services/thread-continuation.ts'
+import { newThread, postEntry } from '../../src/services/work-threads.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(15_000)
@@ -617,6 +620,50 @@ describe('startScheduler', () => {
     assert.equal(cron.missed, 1)
     assert.ok(cron.next > Date.now() - 1000)
     assert.equal(cron.pendingSince, undefined)
+  })
+
+  test('a verdict left to a session that stays in a dialog (#1189): its notice is missed, and the owner is asked', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'blocked')
+    mkdirSync(dirOf(box), { recursive: true })
+    const path = join(dirOf(box), '..', 'board.db')
+    const db = openDb({ path })
+    assert.ok(db)
+    const lead = { kind: 'session', key: 's1', name: 'lead' } as const
+    const ben = { kind: 'session', key: 's2', name: 'ben' } as const
+    const schedule = {
+      list: () => [],
+      add: (e: NewEntry) => {
+        put(box, { id: e.verdictOf ? 'ddddd1' : 'ddddd2', ...e })
+        return { id: 'ddddd1', created: 0, ...e }
+      },
+      takeBack: () => false,
+    }
+    const threads = { verify: { model: 'opus' } }
+    const by = (actor: Party) => ({
+      db,
+      cfg: threadsConfig(threads) as ThreadsConfig,
+      actor,
+      now: Date.now(),
+      schedule,
+    })
+    const { head } = newThread(by(lead), { lane: 'atlas', title: 'Map the prices', verify: true })
+    const live = () => getThread(db, head.id) as ThreadHead
+    postEntry(by(ben), live(), { status: 'done', summary: 'all of them' })
+    postEntry(by({ kind: 'session', key: 's3', name: 'verify-atlas-1' }), live(), {
+      text: 'no access to the orders',
+      status: 'waiting',
+      waitingOn: 'lead: no access to the orders',
+      set: { verdict: 'unsure' },
+      notify: [lead],
+    })
+    expect(read(box, 'ddddd1')).toMatchObject({ key: 's1', verdictOf: head.id })
+    await scheduler(box, { scheduleWaitMin: 0.01, threads })
+    await until(() => live().status === 'owner', 8000)
+    expect(live().waitingOn).toBe('the verifier could not check: no access to the orders')
+    expect(runs(box).find(r => r.id === 'ddddd1')).toMatchObject({ result: 'missed', why: 'dialog' })
+    expect(prompts(box)).toEqual([])
+    db.close()
   })
 
   test('reminders due for one session in one minute go as one prompt, a line each (#306)', async () => {

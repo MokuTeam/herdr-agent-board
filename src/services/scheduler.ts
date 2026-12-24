@@ -138,7 +138,7 @@ import {
 import { currentWakeMode } from './wake/mode.ts'
 import { watchPass } from './watches.ts'
 import { recordOwnerPostFailure } from './work-threads.ts'
-import type { Verifier } from './work-verify.ts'
+import { type Verifier, verdictMissed } from './work-verify.ts'
 import { passScopedWorkdeskReminders } from './workdesk-node-reminders.ts'
 import {
   deliverScheduledWorkdeskReminder,
@@ -1441,6 +1441,7 @@ export function startScheduler({
     if (drop && Array.isArray(entry.ownerPosts) && entry.ownerPosts.length && threadsConfig(cfg.threads)) {
       if (recordOwnerPostFailure(entry, why, now, log)) onChange()
     }
+    if (drop && verdictMissed(entry, threadsConfig(cfg.threads), now, log)) onChange()
   }
 
   /**

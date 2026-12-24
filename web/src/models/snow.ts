@@ -2666,6 +2666,78 @@ export function floorSnowCount(w: SnowWorld): number {
   return count
 }
 
+/** How high the floor's snow stands in column `x`, cells; 0 with no floor. */
+export function floorHeight(w: SnowWorld, x: number): number {
+  return w.floor?.solid && x >= w.floor.x0 && x < w.floor.x1 ? heapHeight(w, w.floor, x) : 0
+}
+
+/** Takes up to `most` grains off the top of the floor's snow in column `x`, each one's shade handed to `take`. */
+export function takeFloorTop(w: SnowWorld, x: number, most: number, take: (shade: number) => void): number {
+  const height = floorHeight(w, x)
+  const count = Math.min(height, most)
+  if (count <= 0) return 0
+  const top = (w.floor as Ledge).row - height
+  for (let y = top; y < top + count; y++) {
+    const i = y * w.cols + x
+    take(w.shade[i] as number)
+    takeSnow(w, i, x, y)
+    wakeAround(w, i, x)
+  }
+  markRect(w, x, top, x, top + count, true)
+  return count
+}
+
+/**
+ * Snow let go in the air around (`px`, `py`), content px: `count` grains in free cells no further than
+ * `spread` px, which then fall and lie as any grain does. A snowball that burst (`through`) goes on
+ * down past part of the cards under it, as a heap a card let go. Returns how many found a place.
+ */
+export function scatterGrains(
+  w: SnowWorld,
+  px: number,
+  py: number,
+  count: number,
+  spread: number,
+  through = false,
+  rand: () => number = Math.random,
+): number {
+  let placed = 0
+  for (let tries = count * 4; placed < count && tries > 0; tries--) {
+    const angle = rand() * Math.PI * 2
+    const away = Math.sqrt(rand()) * spread
+    const x = Math.floor((px + Math.cos(angle) * away) / CELL)
+    const y = Math.floor((py + Math.sin(angle) * away) / CELL)
+    if (y >= w.rows - 1 || !placeGrain(w, x, y, (rand() * 256) | 0)) continue
+    if (through) w.kind[y * w.cols + x] = DRIFTER | QUEUED
+    placed++
+  }
+  return placed
+}
+
+/** A few flying specks at (`px`, `py`), thrown along (`vx`, `vy`) px/s: only a picture, no grain of the grid. */
+export function puffSnow(
+  w: SnowWorld,
+  px: number,
+  py: number,
+  vx: number,
+  vy: number,
+  count: number,
+  rand: () => number = Math.random,
+): void {
+  for (let n = 0; n < count && w.sprayCount < SPRAY_CAP; n++) {
+    const i = w.sprayCount++
+    const angle = rand() * Math.PI * 2
+    const speed = 30 + rand() * 130
+    w.sprayX[i] = px + (rand() - 0.5) * 6
+    w.sprayY[i] = py + (rand() - 0.5) * 6
+    w.sprayVx[i] = vx + Math.cos(angle) * speed
+    w.sprayVy[i] = vy + Math.sin(angle) * speed - 40
+    w.sprayR[i] = 1.2 + rand() * 1.7
+    w.sprayAge[i] = 0
+    w.sprayLife[i] = 0.3 + rand() * 0.4
+  }
+}
+
 export type ClearEasterEgg = 'none' | 'snowman' | 'wave' | 'beanie'
 
 export const EASTER_EGG_ODDS: Readonly<Record<Exclude<ClearEasterEgg, 'none'>, number>> = {

@@ -122,6 +122,8 @@ function resumable(box: Sandbox, cwd: string, session = S): void {
     'pane run': { result: null },
     'pane get': { seq: [{ result: { pane: { ...fresh, agent: null } } }, { result: { pane: fresh } }] },
     'pane list': { result: { panes: [shell] } },
+    // Claude's empty input box: a resume that herdr calls idle waits for it (#1295).
+    'pane read': { text: `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}` },
     'agent list': { result: { agents: [] } },
     'agent rename': { result: null },
     'agent get': { result: { agent: null } },
