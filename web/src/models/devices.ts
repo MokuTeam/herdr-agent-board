@@ -342,6 +342,7 @@ const UPDATE_CODES: ReadonlySet<string> = new Set([
   'token',
   'update',
   'loads',
+  'page',
   'node',
   'git',
   'git-dirty',

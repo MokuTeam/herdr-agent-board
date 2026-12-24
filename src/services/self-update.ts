@@ -2,7 +2,9 @@
 // checks when it is due or asked, fetches, and fast-forwards its checkout. Everything the old code
 // needs is done before the merge: when package.json or bun.lock changed they are checked out from
 // the upstream first and bun install runs while the old code still runs, so no .ts file changes and
-// nothing restarts half installed. A pending record is written, then the merge. The merge rewrites
+// nothing restarts half installed, and the new commit's page is built: one that does not build would
+// leave the board with none to serve, so it stays on the commit it runs (#1554) and the next check
+// tries what is there then. A pending record is written, then the merge. The merge rewrites
 // files under src: run.ts restarts the board and wake-run.ts restarts wake, as on any code change
 // (one code file is touched too, for a pull that changes only the page or the dependencies). The new
 // board finishes the pending record at its start (resume): the installer when its inputs changed,
@@ -82,6 +84,8 @@ export interface SelfUpdateDeps {
   inMove(): boolean
   /** bun install in the plugin's folder (the lockfile as it is). */
   install(): Promise<StepResult>
+  /** Whether the page of `commit` builds, its files not taken yet (adapters/plugin-update.ts pageBuildsAt). */
+  pageBuilds(commit: string): Promise<StepResult>
   /** entrypoints/install.ts of the code now in the folder. */
   installer(): Promise<StepResult>
   /** A dated copy of each shown profile's settings.json: the files written. */
@@ -386,6 +390,13 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
         if (!r.ok) {
           await putBack(locks, true)
           return failed('install', firstLines(r.detail))
+        }
+      }
+      if (plan.restart) {
+        const page = await d.pageBuilds(to)
+        if (!page.ok) {
+          if (plan.install) await putBack(locks, true)
+          return failed('page', firstLines(page.detail))
         }
       }
       // A session start, a call or a move that began meanwhile would be cut short by the restart. The

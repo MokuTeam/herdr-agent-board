@@ -4627,6 +4627,7 @@ const UPDATE_WHY: Record<string, string> = {
   token: "the node did not take this board's token",
   update: 'the node could not read the request',
   loads: 'the new copy does not load on the node; the old one stays',
+  page: 'the page of the new copy does not build on the node; the old one stays',
   node: 'the node gave no reason',
   'no-checkout':
     'this board has no git checkout to send its code from (installed from an archive, or git is missing): update the node by hand',

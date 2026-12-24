@@ -28,8 +28,8 @@ import {
 import { cp, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { ARCHIVE_COMMIT_FILE } from '../core/node-texts.ts'
-import type { TarEntry } from '../core/tar.ts'
-import { archiveStamp, headCommit } from './git.ts'
+import { readTar, type TarEntry } from '../core/tar.ts'
+import { archiveCommit, archiveStamp, headCommit } from './git.ts'
 import { isRecord, readJson, renameWithRetry, replaceFile, writeSynced } from './json-store.ts'
 import { run } from './process.ts'
 
@@ -158,14 +158,18 @@ export function saidTail(text: string, most = 600): string {
     .slice(-most)
 }
 
-/** `bun install --production` in `dir` with this Bun: whether it ended well, and the end of what it said. */
-export async function installProduction(dir: string, timeout: number): Promise<{ ok: boolean; detail: string }> {
-  const r = await run(process.execPath, ['install', '--production'], { cwd: dir, timeout })
+/** This Bun run in `dir` with `args`: whether it ended well, and the end of what it said. */
+async function bunIn(dir: string, args: string[], timeout: number): Promise<{ ok: boolean; detail: string }> {
+  const r = await run(process.execPath, args, { cwd: dir, timeout })
   return {
     ok: r.code === 0 && !r.killed,
     detail: (r.killed ? 'timed out; ' : '') + saidTail(`${r.stdout}\n${r.stderr}`),
   }
 }
+
+/** `bun install --production` in `dir`. */
+export const installProduction = (dir: string, timeout: number): Promise<{ ok: boolean; detail: string }> =>
+  bunIn(dir, ['install', '--production'], timeout)
 
 /**
  * Whether the new copy's web board loads (its modules, their syntax, the dependencies the install
@@ -175,13 +179,49 @@ export async function installProduction(dir: string, timeout: number): Promise<{
 export async function loadsIn(dir: string, timeout: number): Promise<{ ok: boolean; detail: string }> {
   const file = join(dir, 'src', 'server', 'app.ts')
   if (!existsSync(file)) return { ok: true, detail: '' }
-  const r = await run(process.execPath, ['-e', "await import('./src/server/app.ts'); process.exit(0)"], {
-    cwd: dir,
-    timeout,
-  })
-  return {
-    ok: r.code === 0 && !r.killed,
-    detail: (r.killed ? 'timed out; ' : '') + saidTail(`${r.stdout}\n${r.stderr}`),
+  return bunIn(dir, ['-e', "await import('./src/server/app.ts'); process.exit(0)"], timeout)
+}
+
+/** The page of a copy builds within this long: a few seconds, more on a busy machine. */
+const PAGE_MS = 60_000
+
+/**
+ * Whether the page of the copy in `dir` builds, by the copy's own entrypoints/page-check.ts: a board
+ * started on a page that does not build has no older one to serve (#1554). A copy from before that
+ * check counts as one that does.
+ */
+export async function pageBuildsIn(dir: string, timeout = PAGE_MS): Promise<{ ok: boolean; detail: string }> {
+  const file = join(dir, 'src', 'entrypoints', 'page-check.ts')
+  return existsSync(file) ? bunIn(dir, [file], timeout) : { ok: true, detail: '' }
+}
+
+/** Where pageBuildsAt writes a commit's files: in the checkout, whose dependencies they find from there (.gitignore names it). */
+const PAGE_DIR = '.page-check'
+
+/**
+ * Whether the page of `commit` builds, asked before the checkout in `root` takes it: the commit's
+ * files beside the ones the board runs on, for as long as the build takes. The dependencies are the
+ * checkout's own, installed for that commit by then.
+ */
+export async function pageBuildsAt(root: string, commit: string): Promise<{ ok: boolean; detail: string }> {
+  const archive = await archiveCommit(root, commit)
+  const tree = archive ? readTar(archive) : { error: 'git archive failed' }
+  if ('error' in tree) return { ok: false, detail: tree.error }
+  const dir = join(root, PAGE_DIR)
+  try {
+    // Half of the archive, and nothing a page is made of.
+    writeTree(
+      dir,
+      tree.entries.filter(e => !/^(test|docs)\//.test(e.path)),
+    )
+    return await pageBuildsIn(dir)
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : String(err) }
+  } finally {
+    // One that cannot go now (Windows, a file still held) is emptied by the next check.
+    try {
+      removeTree(dir)
+    } catch {}
   }
 }
 

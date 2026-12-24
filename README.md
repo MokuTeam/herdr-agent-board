@@ -5354,10 +5354,13 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   it says while the board restarts. A session start, a call or a move that would begin in the seconds
   before the restart is refused with "try again in a minute". When
   `package.json` or `bun.lock` changed, `bun install` runs before the merge, while the old code still
-  runs; after it the board and wake restart as on any code change, and the new board runs the install
-  again when hooks, skills or launchers changed (a dated copy of each `settings.json` first, in
-  `self-update/settings` in the state folder). A board that does not come back within 3 minutes is a
-  red line in the panel and in `board doctor`.
+  runs. So does a build of the new commit's page: when it does not build, the board stays on the
+  commit it runs, says why in the panel, in `board doctor` and in `web.log`, and tries again at the
+  next check, with whatever commit is the newest then. A node builds the page the same way before it
+  takes its master's version. After the merge the board and wake restart as on any code change, and
+  the new board runs the install again when hooks, skills or launchers changed (a dated copy of each
+  `settings.json` first, in `self-update/settings` in the state folder). A board that does not come
+  back within 3 minutes is a red line in the panel and in `board doctor`.
   A board installed from an archive (no `.git`, its commit in `.archive-commit`) has the same
   controls: its first check turns the folder into a git checkout.
   A node follows its master's version. Settings → Updates on a paired node manages that master's
@@ -6085,7 +6088,7 @@ repository's full history:
 bun install     # react, react-dom and the viewers' libraries, and the dev tools: TypeScript, Biome, the types, jsdom
 bun run test    # the whole suite in six workers (about 5 minutes); two symlink tests skip without symlink rights, a few on Windows (each names its issue)
 bun run test:fast  # the same without the end-to-end files (*.e2e.test.ts: real sh, awk, PowerShell)
-bun run check   # type check (tsc) and lint (Biome)
+bun run check   # type check (tsc), lint (Biome) and a build of the page (bun run page)
 ```
 
 The parity tests compare the board with the old page and with upstream's code as git has them

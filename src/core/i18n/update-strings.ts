@@ -60,6 +60,8 @@ export const UPDATE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Skipped: nothing would start this board again after the update (it does not run under run.ts).',
     'selfUpdate.skipped.running': 'An update is under way.',
     'selfUpdate.failed.install': 'bun install failed; the checkout stayed at {from}. {detail}',
+    'selfUpdate.failed.page':
+      'The page of {to} does not build; the board stayed at {from}. Tried again at the next check. {detail}',
     'selfUpdate.failed.merge': 'The fast-forward to {to} failed; the checkout stayed at {from}. {detail}',
     'selfUpdate.failed.installer':
       'Updated to {to}, but the installer failed: hooks and skills may be the old ones. {detail}',
@@ -135,6 +137,8 @@ export const UPDATE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'selfUpdate.skipped.restart': 'Пропущено: после обновления доску некому запустить снова (она не под run.ts).',
     'selfUpdate.skipped.running': 'Обновление уже идёт.',
     'selfUpdate.failed.install': 'bun install не прошёл; checkout остался на {from}. {detail}',
+    'selfUpdate.failed.page':
+      'Страница версии {to} не собирается; доска осталась на {from}. Повтор при следующей проверке. {detail}',
     'selfUpdate.failed.merge': 'Перемотка до {to} не прошла; checkout остался на {from}. {detail}',
     'selfUpdate.failed.installer':
       'Обновлена до {to}, но установщик не прошёл: хуки и скиллы могут быть старыми. {detail}',

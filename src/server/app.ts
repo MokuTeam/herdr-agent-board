@@ -62,7 +62,7 @@ import { createOpenMoves, type OpenMoves } from '../adapters/open-moves.ts'
 import { ownFileCheck } from '../adapters/own-files.ts'
 import { knobMs, pace, pause } from '../adapters/pacing.ts'
 import { archiveDir, cardsDir, pluginRoot, ROOT, scheduleDir, stateDir } from '../adapters/paths.ts'
-import { goLater, holdsGit, pluginCommit, startGuard, touchCode } from '../adapters/plugin-update.ts'
+import { goLater, holdsGit, pageBuildsAt, pluginCommit, startGuard, touchCode } from '../adapters/plugin-update.ts'
 import { fetchProbe, PROBE_TIMEOUT_MS, probeOrigin, probeOriginAt } from '../adapters/probe.ts'
 import { programsOnPath } from '../adapters/process.ts'
 import { inheritedProfileDir } from '../adapters/profiles.ts'
@@ -397,7 +397,7 @@ import { createTunnelListener, loginNode } from './tunnel.ts'
 import { openProbeListener } from './tunnel-probe.ts'
 import { pruneUploads, uploadRoutes } from './uploads.ts'
 import { VIEWER_COPIES, viewerDirs, viewerEntries, WORKER_POLICIES } from './viewers.ts'
-import { createWebBundle } from './web-bundle.ts'
+import { createWebBundle, pageSources } from './web-bundle.ts'
 
 const WEB = join(ROOT, 'web')
 /** The plugin's version, for /api/hello. */
@@ -636,17 +636,12 @@ export async function startServer({
   // what it runs before it paints (web/src/theme.ts) as /theme.js; their version, with the page's
   // other files, tells open pages to reload. The quick look's viewers are bundled apart, for the
   // page to import when it opens such a file (server/viewers.ts).
+  const sources = pageSources(ROOT)
   const bundle = await createWebBundle({
-    root: ROOT,
-    entry: join(WEB, 'src', 'main.tsx'),
-    early: join(WEB, 'src', 'theme.ts'),
+    ...sources,
     viewers: viewerEntries(WEB),
     copies: VIEWER_COPIES,
-    texts: {
-      all: join(ROOT, 'src', 'core', 'i18n', 'strings.ts'),
-      page: join(WEB, 'src', 'i18n', 'texts.ts'),
-      lang,
-    },
+    texts: { ...sources.texts, lang },
     log,
   })
   const viewerExtras = { dirs: viewerDirs(ROOT), policies: WORKER_POLICIES }
@@ -682,6 +677,7 @@ export async function startServer({
     inCall: () => !!nodePilotCall?.running().length || nodePilotCalls?.starting() === true,
     inMove: () => deviceMoves.size > 0,
     install: () => bunInstall(pluginRoot()),
+    pageBuilds: commit => pageBuildsAt(pluginRoot(), commit),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
     repairAgy: () => {

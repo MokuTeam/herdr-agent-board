@@ -7,19 +7,19 @@
 //
 // Until the swap nothing of the plugin's folder changes, so a failure at any step before it (a wrong
 // sha256, an archive with a path outside, an install without the network, a web board that does not
-// load) leaves the old copy in place and working. The swap moves the folder's entries, not the
-// folder (adapters/plugin-update.ts swapIn), and puts them back when a move fails. The copy before
-// stays beside it as `<name>.old` until the next update.
+// load, a page that does not build) leaves the old copy in place and working. The swap moves the
+// folder's entries, not the folder (adapters/plugin-update.ts swapIn), and puts them back when a move
+// fails. The copy before stays beside it as `<name>.old` until the next update.
 //
 // A plugin that is a git checkout (a `.git` folder, or the `.git` file of a worktree; set up by hand)
 // is never unpacked over, moved or removed (#793): the archive is dropped and the checkout is updated
 // in place with git, on every platform alike (no guard: git rewrites the files where they are, as the
 // board's own update from git does, services/self-update.ts). It must be clean, with no commit of its
 // own that its remotes lack; the remote is fetched, the lock files and `bun install` come first when
-// they change (the old code still runs), then a branch is fast-forwarded to the commit, or a
-// detached HEAD checks it out. Anything else (changes, own commits, a commit the remote lacks, a
-// branch that does not lead to it) is refused with the reason and the checkout left as it was. A
-// `<name>.old` or `<name>.new` that holds a `.git` (a checkout an older board moved there) is kept:
+// they change (the old code still runs), the commit's page is built, then a branch is fast-forwarded
+// to the commit, or a detached HEAD checks it out. Anything else (changes, own commits, a commit the
+// remote lacks, a branch that does not lead to it) is refused with the reason and the checkout left as
+// it was. A `<name>.old` or `<name>.new` that holds a `.git` (a checkout an older board moved there) is kept:
 // the update is refused and says so, and the owner moves it away.
 //
 // On Windows (#699) a folder whose files a running process holds open cannot be renamed, and a
@@ -59,6 +59,8 @@ import {
   keepStream,
   loadsIn,
   markGo,
+  pageBuildsAt,
+  pageBuildsIn,
   readKept,
   readPending,
   removeAlive,
@@ -102,6 +104,10 @@ export interface NodeUpdateDeps {
   install?: (dir: string) => Promise<{ ok: boolean; detail: string }>
   /** Whether the new copy's web board loads (adapters/plugin-update.ts loadsIn), before it goes in. */
   check?: (dir: string) => Promise<{ ok: boolean; detail: string }>
+  /** Whether the new copy's page builds (adapters/plugin-update.ts pageBuildsIn), before it goes in. */
+  pageBuilds?: (dir: string) => Promise<{ ok: boolean; detail: string }>
+  /** The same of a commit a checkout is about to take (adapters/plugin-update.ts pageBuildsAt). */
+  pageBuildsAt?: (commit: string) => Promise<{ ok: boolean; detail: string }>
   /** The archive's entries written into a folder (adapters/plugin-update.ts writeTree). */
   unpack?: (dir: string, entries: readonly TarEntry[]) => void
   swap?: (root: string, fresh: string, old: string) => void
@@ -169,6 +175,8 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
   const kept = join(d.dir, 'plugin.tar')
   const install = d.install ?? (dir => installProduction(dir, INSTALL_MS))
   const check = d.check ?? (dir => loadsIn(dir, LOAD_MS))
+  const pageBuilds = d.pageBuilds ?? (dir => pageBuildsIn(dir))
+  const commitBuilds = d.pageBuildsAt ?? (commit => pageBuildsAt(d.root, commit))
   const unpack = d.unpack ?? writeTree
   const swap = d.swap ?? swapIn
   const backup = d.backup ?? backupPlugin
@@ -415,6 +423,11 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
         return no(500, 'install', firstLines(installed.detail))
       }
     }
+    const page = await commitBuilds(commit)
+    if (!page.ok) {
+      await putBack()
+      return no(500, 'page', page.detail)
+    }
     const moved = branch
       ? await git(['merge', '--ff-only', '--quiet', commit])
       : await git(['checkout', '--quiet', '--detach', commit])
@@ -550,6 +563,13 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
           dropFresh(fresh)
           d.log(`node: the update to ${short(commit)} stopped: its web board does not load`)
           return refuse(500, 'loads', loads.detail)
+        }
+        // One whose page does not build would leave the board with no page to serve (#1554).
+        const page = await pageBuilds(fresh)
+        if (!page.ok) {
+          dropFresh(fresh)
+          d.log(`node: the update to ${short(commit)} stopped: its page does not build: ${firstLines(page.detail, 1)}`)
+          return refuse(500, 'page', page.detail)
         }
         if (platform === 'win32' && d.guard) {
           const no = await handOver(d.guard, { commit, from, fresh, old })

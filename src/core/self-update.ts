@@ -55,7 +55,7 @@ export type SkipReason =
   | 'running'
 
 /** Why an update that started did not end well. */
-export type FailReason = 'install' | 'merge' | 'installer' | 'not-back' | 'wake'
+export type FailReason = 'install' | 'page' | 'merge' | 'installer' | 'not-back' | 'wake'
 
 export const SKIP_REASONS: readonly SkipReason[] = [
   'node',
@@ -74,7 +74,7 @@ export const SKIP_REASONS: readonly SkipReason[] = [
   'restart',
   'running',
 ]
-export const FAIL_REASONS: readonly FailReason[] = ['install', 'merge', 'installer', 'not-back', 'wake']
+export const FAIL_REASONS: readonly FailReason[] = ['install', 'page', 'merge', 'installer', 'not-back', 'wake']
 
 /** One check, as the state file keeps it. */
 export interface UpdateRecord {

@@ -32,6 +32,7 @@ import {
   keepStream,
   loadsIn,
   mirrorTree,
+  pageBuildsIn,
   pluginCommit,
   readPending,
   removeAlive,
@@ -45,6 +46,7 @@ import {
 } from '../../src/adapters/plugin-update.ts'
 import { readTar } from '../../src/core/tar.ts'
 import { createNodeUpdate, type NodeUpdateDeps } from '../../src/services/node/update.ts'
+import { BREAKS, BUILDS, putPage } from '../support/plugin-page.ts'
 import { type PluginRepo, pluginRepo, tarOf } from '../support/plugin-tar.ts'
 
 let dir: string
@@ -98,7 +100,7 @@ function oldCopyStands(): void {
 }
 
 describe('a node updates its plugin', () => {
-  test('an unpack, a load check and a swap that fail leave the old copy, and say which step', async () => {
+  test('an unpack, a load check, a page that does not build and a swap that fail leave the old copy, and say which step', async () => {
     const archive = repo.archive(repo.b)
     const cases = [
       [
@@ -115,6 +117,7 @@ describe('a node updates its plugin', () => {
         'loads',
         'SyntaxError: Unexpected token',
       ],
+      [{ pageBuilds: async () => ({ ok: false, detail: 'no win32 in node:path' }) }, 'page', 'no win32 in node:path'],
       [
         {
           swap: () => {
@@ -359,6 +362,17 @@ describe("the update's files", () => {
     mkdirSync(join(dir, 'good', 'src', 'server'), { recursive: true })
     writeFileSync(join(dir, 'good', 'src', 'server', 'app.ts'), 'export const fine = setInterval(() => {}, 1000)\n')
     expect(await loadsIn(join(dir, 'good'), 30_000)).toEqual({ ok: true, detail: '' })
+  })
+
+  test('pageBuildsIn: a copy whose page does not build is refused, one that builds or has no check passes (#1554)', async () => {
+    const copy = join(dir, 'copy')
+    putPage(copy, BREAKS)
+    const bad = await pageBuildsIn(copy)
+    expect(bad.ok).toBe(false)
+    expect(bad.detail).toContain('win32')
+    putPage(copy, BUILDS)
+    expect(await pageBuildsIn(copy)).toEqual({ ok: true, detail: '' })
+    expect(await pageBuildsIn(join(dir, 'none'))).toEqual({ ok: true, detail: '' })
   })
 
   test("what bun install said loses a URL's password", () => {
