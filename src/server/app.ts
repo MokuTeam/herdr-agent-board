@@ -3279,6 +3279,7 @@ export async function startServer({
       openThreads,
       handoffs,
       restarts: () => selfUpdate.restarts(),
+      updating: deviceUpdating,
       cancelMasterSchedule(key) {
         const mine = listEntries().filter(e => e.key === key)
         for (const e of mine) removeEntry(e.id)

@@ -92,6 +92,8 @@ export interface NodeProxyApp {
   handoffs?: Set<string>
   /** This board restarts in a moment, at the end of its own update. */
   restarts?(): boolean
+  /** An update of that device is on its way: its board restarts at the end of it (#1510). */
+  updating?(device: string): boolean
   /** Remove master-held schedule entries for a node session (`board unschedule all`, #997). */
   cancelMasterSchedule?(key: string): number
 }
@@ -296,6 +298,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       }
       // The threads and the time move here only once the node has answered.
       if (app.restarts?.()) return json(503, { ok: false, error: t('launch.err.updating') })
+      if (app.updating?.(p.device))
+        return json(503, { ok: false, error: t('launch.err.deviceUpdating', { device: p.device }) })
       const hold = `${oldMasterKey} ${randomUUID()}`
       app.handoffs?.add(hold)
       let res: Response

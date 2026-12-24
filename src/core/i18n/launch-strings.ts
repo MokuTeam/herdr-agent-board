@@ -160,6 +160,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'launch.agy: “{word}” cannot be typed at the tab’s shell prompt (the program a name on PATH or a path without spaces, no quotes or control characters)',
     'launch.err.gone': 'That start is no longer on the board',
     'launch.err.updating': 'The board is being updated, and a start would be cut off: try again in a minute',
+    'launch.err.deviceUpdating': '{device} is being updated, and a start would be cut off: try again in a minute',
 
     // menus
     'menu.open': 'Open',
@@ -365,6 +366,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'launch.agy: «{word}» не набрать в командной строке вкладки (программа — имя из PATH или путь без пробелов, без кавычек и управляющих символов)',
     'launch.err.gone': 'Этого запуска на доске уже нет',
     'launch.err.updating': 'Доска обновляется, и запуск бы оборвался: попробуй через минуту',
+    'launch.err.deviceUpdating': '{device} обновляется, и запуск бы оборвался: попробуй через минуту',
 
     'menu.open': 'Открыть',
     'menu.focus': 'Перейти в herdr',

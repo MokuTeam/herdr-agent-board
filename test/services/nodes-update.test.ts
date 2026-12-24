@@ -18,6 +18,27 @@ const SHA = new Bun.CryptoHasher('sha256').update(ARCHIVE).digest('hex')
 
 type Reply = { status: number; body: Record<string, unknown> }
 
+/** A start as a node's payload shows it. */
+const launchOf = (id: string, state: string) => ({
+  id,
+  name: id,
+  cwd: '/work',
+  category: 'other',
+  workspace: '',
+  workspaceId: null,
+  state,
+  step: 'tab',
+  error: '',
+  kind: '',
+  pane: null,
+  key: null,
+  startedAt: 1,
+  doneAt: null,
+  message: '',
+  worktree: null,
+  newWorkspace: false,
+})
+
 function fakeNode(id: string) {
   const node = {
     id,
@@ -25,6 +46,8 @@ function fakeNode(id: string) {
     commit: THEIRS,
     items: [] as { key: string; status: string; name?: string; device?: string }[],
     launches: 0,
+    /** The states of the starts its payload shows. */
+    starts: [] as string[],
     calls: undefined as number | undefined,
     requests: [] as string[],
     /** What the node answers `POST /api/node/update`; the blob is answered with its sha256. */
@@ -37,7 +60,10 @@ function fakeNode(id: string) {
     id,
     state: () => ({ state: node.state, since: 0, heardAt: null }),
     view: () => ({ id, status: { commit: node.commit, launches: node.launches, calls: node.calls } }),
-    payload: () => ({ items: node.items.map(i => ({ name: i.key, ...i })) }),
+    payload: () => ({
+      items: node.items.map(i => ({ name: i.key, ...i })),
+      launches: node.starts.map((state, i) => launchOf(`l-${i}`, state)),
+    }),
     async fetch(path: string, init: RequestInit = {}) {
       node.requests.push(`${init.method ?? 'GET'} ${path}`)
       if (node.hold) await node.hold
@@ -588,6 +614,29 @@ describe('the master ships its commit to a node by itself', () => {
     expect(h.node().requests).toHaveLength(2)
     handoffs = 1
     const asked = harness({ handoffs: () => handoffs })
+    expect(await asked.updater.ship('server-1')).toMatchObject({ ok: true })
+  })
+
+  test('a start the node makes itself holds it as soon as its payload shows it, one that ended or failed does not (#1510)', async () => {
+    for (const live of ['starting', 'waiting', 'trust']) {
+      let handoffs = 0
+      const h = harness({ handoffs: () => handoffs })
+      // the status, asked every 30 s, still says no start
+      h.node().starts = ['failed', live]
+      await h.change()
+      expect(h.node().requests).toEqual([])
+      expect(h.updater.waits('server-1')).toEqual({ turns: 0, names: [], starts: 1 })
+      // the same start in the status too, and forwarded by this board: one start all the same
+      h.node().launches = handoffs = 1
+      await h.change()
+      expect(h.updater.waits('server-1')).toMatchObject({ starts: 1 })
+      h.node().launches = handoffs = 0
+      h.node().starts = ['failed', 'done']
+      await h.change()
+      expect(h.node().requests).toHaveLength(2)
+    }
+    const asked = harness()
+    asked.node().starts = ['starting']
     expect(await asked.updater.ship('server-1')).toMatchObject({ ok: true })
   })
 
