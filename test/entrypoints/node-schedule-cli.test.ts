@@ -140,6 +140,39 @@ test("board unschedule all on a node: this computer's entries, then the master's
   }
 })
 
+test("board schedule --session on a node, in a session there: its own computer's as before, never another machine's (#1574)", async () => {
+  const box = await sandbox()
+  putLocal(box, 'aa11bb', 'local note')
+  box.state({ 'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } } })
+  const THERE = '3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6c'
+  const agents = [{ key: `@desk:${THERE}`, name: 'anna', device: 'desk' }]
+  let away = false
+  const board = standIn(body => {
+    if (away) return { state: 'unreachable' }
+    return body.cmd === 'agents'
+      ? { state: 'answered', code: 0, out: [JSON.stringify(agents)], err: [] }
+      : { state: 'answered', code: 0, out: [], err: [] }
+  })
+  try {
+    // Its own, by its id: this computer's files, the master not asked for the sessions of others.
+    const own = await cli(box, board.port, ['schedule', '--session', ME])
+    expect(own.out, own.err).toEndWith(' · once · on time · local note')
+    expect(board.calls.filter(c => c.cmd === 'agents')).toEqual([])
+    // Another machine's: refused with the reason, nothing of it printed.
+    for (const word of [THERE, 'anna']) {
+      const other = await cli(box, board.port, ['schedule', '--session', word])
+      expect({ word, code: other.code, out: other.out }).toEqual({ word, code: 1, out: '' })
+      expect(other.err).toContain("the owner's to read")
+    }
+    // With the master away a session id nobody here knows answers as before.
+    away = true
+    const gone = await cli(box, board.port, ['schedule', '--session', THERE])
+    expect(gone.out, gone.err).toBe('nothing scheduled for this session')
+  } finally {
+    board.stop()
+  }
+})
+
 test("board remind and board every on a node are on the owner's clock, as the master sent it (#1570)", async () => {
   const day = `${new Date().getUTCFullYear() + 1}-06-01`
   // [is a node, the zone among its master's flags, the UTC hour of 09:00]

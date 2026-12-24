@@ -77,6 +77,8 @@ export interface NodeLaunchRequest {
   trust?: boolean
   /** A session's start (#829): how deep it is and from where; none from an older master or for the owner's. */
   spawned?: SpawnTrail
+  /** The id the master has the start by (#1574), so this board's page shows it once; none from an older master. */
+  asked?: string
   source:
     | {
         kind: 'repo'
@@ -102,7 +104,7 @@ export interface NodeLaunchDeps {
   start: (
     body: unknown,
     session: string,
-    options?: { exactSession?: boolean; trust?: boolean; by?: string; spawned?: SpawnTrail },
+    options?: { exactSession?: boolean; trust?: boolean; by?: string; spawned?: SpawnTrail; asked?: string },
   ) => Promise<StartResult>
   /** The node's launch by its id now, for the answer to an id it has. */
   launch: (id: string) => LaunchView | undefined
@@ -123,6 +125,7 @@ export interface NodeLaunchDeps {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const LAUNCH_ID = /^[\w-]{1,64}$/
 const WORKSPACE_ID = /^[A-Za-z0-9][\w:-]{0,39}$/
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max
@@ -188,6 +191,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
   const workspaceId = str(b.workspaceId).trim()
   const effort = str(b.effort).trim()
   const spawned = spawnTrailOf(b.spawned)
+  const asked = typeof b.asked === 'string' && LAUNCH_ID.test(b.asked) ? b.asked : ''
   return {
     id: b.id,
     name: str(b.name),
@@ -205,6 +209,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
     ...(b.exactSession === true && { exactSession: true }),
     ...(b.trust === true && { trust: true }),
     ...(spawned && { spawned }),
+    ...(asked && { asked }),
     source,
   }
 }
@@ -344,13 +349,14 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
           ...(r.effort && { effort: r.effort }),
         },
         r.id,
-        ...(r.exactSession || r.trust || r.by || r.spawned
+        ...(r.exactSession || r.trust || r.by || r.spawned || r.asked
           ? [
               {
                 ...(r.exactSession && { exactSession: true }),
                 ...(r.trust && { trust: true }),
                 ...(r.by && { by: r.by }),
                 ...(r.spawned && { spawned: r.spawned }),
+                ...(r.asked && { asked: r.asked }),
               },
             ]
           : []),

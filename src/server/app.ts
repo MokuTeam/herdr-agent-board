@@ -117,6 +117,7 @@ import {
   withNodeDecisions,
   withNodeItems,
   withNodeLanes,
+  withNodeWork,
 } from '../core/board-slices.ts'
 import { NODE_PROGRAMS } from '../core/bundle.ts'
 import { chainOf } from '../core/card-chain.ts'
@@ -151,6 +152,7 @@ import {
   type RelayWho,
   relayDevicesPath,
   relayError,
+  relayedChange,
   relayedDecisions,
   relayOwnerSetting,
   relayOwnerTeam,
@@ -1579,11 +1581,14 @@ export async function startServer({
         heldForMaster = held
         nodeSlices.poke()
       }
-      const got = nodeSlices.current()?.decisions
+      const slices = nodeSlices.current()
+      const got = slices?.decisions
       if (!got) return null
+      // The other machines' too (#1574), on a node that is no master itself, as their cards (#904).
+      const others = nodesConfig(cfg.nodes) === null ? slices.otherDecisions : null
       return {
         items: list => withMasterDecisions(list, null, got, cards).items,
-        queue: own => withMasterDecisions([], own, got, cards).decisions,
+        queue: own => withMasterDecisions([], own, got, cards, others).decisions,
       }
     },
     // Nodes' cards (#781): a decision shows as this board holds it; the cards are read only for one that has any.
@@ -2338,13 +2343,15 @@ export async function startServer({
       // The node's own page asks as the owner; a node session reads its panels by their own paths.
       if (from?.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
       // Since #784 with the master's decisions for that node's sessions; since #904 with the other
-      // machines' sessions, this board's own under its id; since #923 with its lanes.
+      // machines' sessions, this board's own under its id; since #923 with its lanes; since #1574 with
+      // their questions, starts and schedule entries.
       const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
       const slices = withNodeLanes(
-        withNodeDecisions(board.slices(), board.decisions(), from.device),
+        withNodeDecisions(board.slices(), board.decisions(), from.device, selfId),
         board.shownCategories(),
       )
-      return json(200, { ok: true, slices: withNodeItems(slices, board.shownItems(), from.device, selfId) })
+      const shown = withNodeItems(slices, board.shownItems(), from.device, selfId)
+      return json(200, { ok: true, slices: withNodeWork(shown, board.shownWork(), from.device, selfId) })
     }
     if (req.method === 'POST' && raw === NODE_CLI_PATH) {
       if (from?.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
@@ -2740,9 +2747,10 @@ export async function startServer({
     })
     nodeSlices = upSlices
     masterRelay = upRelay
-    // An answer or a Hold the master took (#784): its decisions again at once, so the page shows it.
+    // An answer or a Hold the master took (#784), a start or an entry changed there (#1574): its parts
+    // again at once, so the page shows it.
     masterRelayFirst = masterRelayRoute(upRelay, (method, rawPath, status) => {
-      if (method === 'POST' && rawPath === DECISIONS_PATH && status === 200) upSlices.poke()
+      if (method === 'POST' && status === 200 && relayedChange(rawPath)) upSlices.poke()
       // The master waits for the passkey (#887): its window opens on this board's localhost, which
       // [::1] must reach here, as for a confirmation of this board's own; held [::1] is asked again.
       if (status === 428 && rawPath.startsWith(`${MASTER_SCOPE_PREFIX}/`)) {
@@ -2773,7 +2781,7 @@ export async function startServer({
       node: () => nodeConfig(cfg.node),
       start: (body, session, o) =>
         launches.start(body, board.items(), {
-          node: { session, ...(o?.exactSession && { exactSession: true }) },
+          node: { session, ...(o?.exactSession && { exactSession: true }), ...(o?.asked && { asked: o.asked }) },
           ...(o?.trust && { trust: true }),
           ...(o?.by && { by: o.by }),
           ...(o?.spawned && { spawned: o.spawned }),

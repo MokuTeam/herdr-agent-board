@@ -425,7 +425,7 @@ function heldForDevice(
 ): DeviceRow['held'] {
   if (d.kind === null) return null
   const matched = (schedules ?? []).filter(
-    e => !e.device && e.why === NODE_OFFLINE_WHY && parseNodeKey(e.key)?.device === d.id,
+    e => e.device !== d.id && e.why === NODE_OFFLINE_WHY && parseNodeKey(e.key)?.device === d.id,
   )
   const count = Math.max(d.held ?? 0, matched.length)
   if (count <= 0) return null

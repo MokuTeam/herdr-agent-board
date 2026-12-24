@@ -244,6 +244,15 @@ describe('which launches get a card', () => {
     expect(ui.launched.map(l => l.id)).toEqual([...local.keys()])
   })
 
+  test("the page's own goes for the start a node made of it, which has an id of its own (#1574)", () => {
+    const own = launch({ id: 'P1', startedAt: NOW - 1000 })
+    const made = launch({ id: '@server-1:n1', device: 'server-1', asked: 'P1' })
+    expect(pendingLaunches([made], [own], [], NOW)).toEqual([made])
+    // An older node does not say which it made: both, as before.
+    const { asked: _, ...older } = made
+    expect(pendingLaunches([older], [own], [], NOW)).toEqual([older, own])
+  })
+
   test('the page forgets its own when one is dismissed; a board without launches keeps them', () => {
     let ui = initialUi((_k, f) => f)
     ui = boardUi(ui, { type: 'launched', launch: launch({ id: 'P1' }) })

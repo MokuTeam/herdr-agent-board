@@ -104,6 +104,8 @@ export interface Launch extends LaunchRequest {
   sessionGiven: string | null
   /** A verifier's start (#492): under `sessionGiven` or not at all (launcher.ts refuses otherwise). */
   exactSession?: boolean
+  /** A node's start from its master (#1574): the id the master has it by; none from an older one. */
+  asked?: string
   /** A master's start (#504, services/nodes/placer.ts): where it goes, as its card shows it; absent without `nodes`. */
   place?: LaunchPlace
   /** spawn-agent on a node (#760): what the node read of its folder (`remote`), for the placer's rule. */

@@ -582,6 +582,8 @@ export function createPlacer(o: PlacerOptions): Placer {
       ...(l.trust && { trust: true }),
       // The node's limits count on from here (#829); an older node does not read it.
       ...(l.spawned && { spawned: l.spawned }),
+      // Its id here (#1574), by which the node's page shows it once; an older node does not read it.
+      asked: l.id,
     }
   }
 

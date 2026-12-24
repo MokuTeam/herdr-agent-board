@@ -263,6 +263,10 @@ test('what Off leaves behind, counted from the payload: watches being checked, d
     watchesRunning: 2,
     defaultsRunning: 1,
   })
+  // Another machine's, on a page that shows them (#1574): this board does not check it.
+  expect(featuresNow({ watches: true, schedules: [watch('a'), { ...watch('b'), device: 'server-1' }] })).toMatchObject({
+    watchesRunning: 1,
+  })
   // Watches off: the ones left are not checked, nothing to count.
   expect(featuresNow({ schedules: [watch('a', true)] })).toEqual({ watches: false, decisions: false, journal: false })
 })

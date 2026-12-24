@@ -404,7 +404,7 @@ const launchBodies = (node: Pair['nodes'][0]): Record<string, unknown>[] =>
 test('a start with trust is sent to the node’s door with trust: true; one without it sends no trust key (#798)', async () => {
   const pair = await placing({ count: 1, nodes: { order: ['server-1', 'local'] } })
   const node = pair.nodes[0] as Pair['nodes'][0]
-  await startAt(pair.master.url, pair.checkout, 'atlas plain')
+  const asked = await startAt(pair.master.url, pair.checkout, 'atlas plain')
   await until(() => launchBodies(node).length === 1, 20_000)
   await startAt(pair.master.url, pair.checkout, 'atlas trusted', { trust: true })
   await until(() => launchBodies(node).length === 2, 20_000)
@@ -427,8 +427,12 @@ test('a start with trust is sent to the node’s door with trust: true; one with
         .sort(),
     )
   }
-  assert.deepEqual({ ...trusted, id: '', name: '', trust: undefined }, { ...plain, id: '', name: '', trust: undefined })
+  const same = { id: '', name: '', asked: '', trust: undefined }
+  assert.deepEqual({ ...trusted, ...same }, { ...plain, ...same })
   assert.equal(plain.name, 'atlas plain')
+  // Which start of the master's it is, beside the session's own id (#1574).
+  assert.equal(plain.asked, asked)
+  assert.notEqual(plain.id, asked)
   await settled(pair.master.url)
 }, 60_000)
 

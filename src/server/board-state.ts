@@ -98,6 +98,8 @@ export interface BoardState {
   shownItems(): readonly Item[]
   /** The latest payload's lanes (#923, for a node's page). */
   shownCategories(): readonly BoardCategory[]
+  /** The latest payload's starts and schedule entries (#1574, for a node's page). */
+  shownWork(): Pick<BoardPayload, 'launches' | 'schedules'>
   items(): Item[]
   observation(): BoardObservation | null
   find(key: string): Item | undefined
@@ -574,7 +576,14 @@ export function createBoardState({
     const agyLimits = pickAgyLimits([localAgy, ...remoteAgy])
     const codexLimits = readCodexLimits(items)
     const held = others ? heldByDevice(schedules) : null
-    const { items: relayedItems, categories: relayedLanes, ...fromSlices } = masterSlices?.() ?? {}
+    const {
+      items: relayedItems,
+      categories: relayedLanes,
+      launches: relayedLaunches,
+      schedules: relayedEntries,
+      ...fromSlices
+    } = masterSlices?.() ?? {}
+    const entries = others ? [...schedules, ...others.schedules] : schedules
     // This board's own lanes (#923): its config's and its own cards', not those only another device's
     // cards bring; its row in `devices` carries them, and a node's payload for its master.
     const ownLanes =
@@ -615,13 +624,19 @@ export function createBoardState({
       ...(agyLimits !== undefined && { agyLimits }),
       ...(codexLimits.length > 0 && { codexLimits }),
       items: combined,
-      launches: others ? [...launches.shown(), ...others.launches] : launches.shown(),
+      // On a node its master's and the other nodes' too (#1574): one its master sent here is its own by now.
+      launches: [
+        ...launches.shown(),
+        ...(others?.launches ?? []),
+        ...(relayedLaunches ?? []).filter(l => !launches.took(l.id)),
+      ],
       // A node's page draws its master's lanes, then its own the master does not have (#923).
       categories: relayedLanes?.length ? lanesWithMaster(relayedLanes, categories) : categories,
       ...(relayedLanes?.length && { ownLanes }),
       swatches: SWATCHES,
       columns: COLUMNS.map(({ id, title }) => ({ id, title })),
-      schedules: others ? [...schedules, ...others.schedules] : schedules,
+      // On a node its master's and the other nodes' among them (#1574), the soonest first as its own are.
+      schedules: relayedEntries ? [...entries, ...relayedEntries].sort((a, b) => a.next - b.next) : entries,
       scheduleLog: readLog(20),
       // terminal: whether the board offers one (config `terminal`); shells: sessions it opened one for.
       terminal: terminalOn(cfg),
@@ -733,6 +748,7 @@ export function createBoardState({
   let lastItems: readonly Item[] = []
   let lastCategories: readonly BoardCategory[] = []
   let lastDecisions: DecisionsPayload | null = null
+  let lastWork: Pick<BoardPayload, 'launches' | 'schedules'> = { launches: [], schedules: [] }
   const schedulesText = listText()
   function publish(): void {
     // Turned off in config.json: no pane stays on show.
@@ -743,6 +759,7 @@ export function createBoardState({
     lastItems = next.items
     lastCategories = next.categories
     lastDecisions = next.decisions ?? null
+    lastWork = { launches: next.launches, schedules: next.schedules }
     const { schedules: list, ...others } = next
     const rest = JSON.stringify(others)
     const schedules = schedulesText(list)
@@ -923,6 +940,7 @@ export function createBoardState({
     slices: () => lastSlices,
     shownItems: () => lastItems,
     shownCategories: () => lastCategories,
+    shownWork: () => lastWork,
     decisions: () => lastDecisions,
     items: () => items,
     observation: () => (lastSuccessfulRefreshAt && !isStale() ? { items, observedAt: lastSuccessfulRefreshAt } : null),

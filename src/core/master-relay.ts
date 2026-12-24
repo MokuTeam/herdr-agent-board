@@ -6,8 +6,9 @@
 // The table names the master-owned paths, one group at a time (T1: threads; T4a, #780: time,
 // calendar, journal, presence, their settings and the categories; T4b, #786: Team, Devices and its
 // setup forms, starts, moves to a device, and bulk requests that name another machine's session). A node also passes up
-// a request that names another machine's session (`/api/session/@<device>:<key>/...`) or its terminal
-// (`/api/term/@<device>:<key>/...`, #830), which the master hands to its own node proxy.
+// a request that names another machine's session (`/api/session/@<device>:<key>/...`), its terminal
+// (`/api/term/@<device>:<key>/...`, #830) or a start there (`/api/launch/@<device>:<id>/...`, #1574),
+// which the master hands to its own node proxy.
 //
 // Only the master dials (the door), so a request rides a stream the master holds open on the node's
 // door, as the MokuPilot bridge does (#700):
@@ -205,6 +206,10 @@ export function masterScopeBody(innerPath: string, body: string): boolean {
 
 /** The decisions' path (#781), whose session keys the master reads as the node's own (relayedDecisions). */
 export const DECISIONS_PATH = '/api/decisions'
+
+/** Whether a relayed write changes what the slices show at once (#784, #1574): a question, a start, a schedule entry. */
+export const relayedChange = (rawPath: string): boolean =>
+  rawPath === DECISIONS_PATH || rawPath === '/api/schedule' || /^\/api\/launch(?:\/|$)/.test(rawPath)
 
 /**
  * A key as the node's page names it, as the master names it (#781): the node's own session's bare
@@ -421,6 +426,11 @@ export function relayMatch(method: string, rawPath: string, skip: (device: strin
   const keyed = keyedPath(rawPath)
   if (!keyed || skip(keyed.device)) return null
   if (keyed.area === 'session') return { kind: 'keyed', device: keyed.device }
+  // The buttons of a start on another machine (#1574), as its own page's: core/node-door.ts.
+  if (keyed.area === 'launch')
+    return method === 'POST' && /^\/(?:dismiss|trust|close)$/.test(keyed.rest)
+      ? { kind: 'keyed', device: keyed.device }
+      : null
   const term = keyed.area === 'term' ? termRest(method, keyed.rest) : null
   return term && { kind: 'keyed', device: keyed.device, term }
 }
