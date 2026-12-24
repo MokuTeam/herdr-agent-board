@@ -415,6 +415,7 @@ export async function spawnAgent(
     subLanes = false,
     callerCwd,
     launcherChild = false,
+    onNode = false,
     env = process.env,
     platform = process.platform,
     home = homedir(),
@@ -446,6 +447,8 @@ export async function spawnAgent(
     callerCwd?: string
     /** True when started by the board's own launcher (the launcher already set the card's lane). */
     launcherChild?: boolean
+    /** This computer's board is a node: what waits here shows on its master too (#805). */
+    onNode?: boolean
     env?: Env
     home?: string
     /** The setup's ticket convention: 14404 -> case-14404. */
@@ -783,6 +786,10 @@ export async function spawnAgent(
           answered++
           continue
         }
+        // On a node its card asks about that dialog here and on the master (#805): under the name asked for,
+        // which its session's own card gets only once it has an id.
+        if (onNode && !isBoardChild && kind === CLAUDE_AGENT && cardName && !p.session)
+          if (trustFor(await screen(pane), kind, cwd, home)) writeCard(`pane-${pane}`, { spawnName: cardName })
         throw new Error(
           isCodex
             ? `Codex in ${pane} waits for a dialog (${codexUpdateDialog(shown) ? 'its update question: Esc skips it' : 'folder trust?'}). Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`

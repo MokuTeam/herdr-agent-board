@@ -466,6 +466,7 @@ export function createBoardState({
         since,
         paneStartedAt: _p,
         unnamed: _u,
+        trustAsk: _t,
         pipe,
         apiError,
         apiErrorAt,
@@ -601,7 +602,7 @@ export function createBoardState({
       ...(agyLimits !== undefined && { agyLimits }),
       ...(codexLimits.length > 0 && { codexLimits }),
       items: combined,
-      launches: others ? [...launches.list(), ...others.launches] : launches.list(),
+      launches: others ? [...launches.shown(), ...others.launches] : launches.shown(),
       // A node's page draws its master's lanes, then its own the master does not have (#923).
       categories: relayedLanes?.length ? lanesWithMaster(relayedLanes, categories) : categories,
       ...(relayedLanes?.length && { ownLanes }),

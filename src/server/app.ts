@@ -2583,7 +2583,7 @@ export async function startServer({
             : entry.group === 'launch' && raw === '/api/launch/options'
               ? new URLSearchParams(search).get('device') === LOCAL
               : entry.group === 'launch' && /^\/api\/launch\/[\w-]+\//.test(raw)
-                ? launches.list().some(l => l.id === raw.split('/')[3])
+                ? launches.shown().some(l => l.id === raw.split('/')[3])
                 : false,
     })
     const upFlags = createNodeMasterFlags({ cfg, log, changed: () => void runRefresh() })

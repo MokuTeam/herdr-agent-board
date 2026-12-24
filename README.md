@@ -1063,7 +1063,9 @@ board then names the session and sends the first message, each only into an empt
 "Close the tab" closes it instead. The same holds when a launcher gives up there (spawn-agent
 says "waits for a dialog (folder trust?)"): the session is in its tab, so the board takes it from
 there rather than retry. A dialog Claude asks next (a project's MCP servers) is answered in
-herdr; the card says it waits there.
+herdr; the card says it waits there. On a node a session no board started (`spawn-agent` run there,
+or `claude` by hand) that stops at that dialog has the same card, under the name `spawn-agent` was
+given, and both buttons work from the master too.
 
 How it starts, by `launch` in config.json:
 
@@ -1248,8 +1250,9 @@ folder trust): answer it in that tab, then name and brief the session there. `--
 two such dialogs with Yes instead: the folder-trust one when it names `--cwd` itself, and "Allow
 external CLAUDE.md file imports?" when every file it lists is in the user's own Claude folders.
 Any other dialog still stops the start. A placed start (#798) takes `--trust` along: the board
-that runs it, the master or a node, answers the folder-trust dialog for the start's own folder,
-and any other dialog waits on its card; with `--agent` other than Claude, `--trust` keeps the
+that runs it, the master or a node, answers the folder-trust dialog for the start's own folder
+while `spawn-agent` waits for it, and any other dialog waits on its card, the error naming it when
+the card knows which it is; with `--agent` other than Claude, `--trust` keeps the
 start on this computer, as before. A brief that does not get through fails it too, saying
 so: the session runs, send the brief by hand rather than start another. A `/rename` that does
 not take is only a warning, unless its line stays in Claude's input box: then the brief is not
@@ -2058,7 +2061,7 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   draft is open, falling back to the normal queue with a reason otherwise.
   A name two sessions share takes the ref the error lists (`"Name [1a2b3c4d]"`). The receiver's
   prompt says how to answer: `board send "<sender> [<ref>]" "<answer>"`, from whichever computer
-  it runs on. On a node the command goes to the master over the uplink; with the master away it
+  it runs on, and names the device of a sender on a node. On a node the command goes to the master over the uplink; with the master away it
   fails and says so.
 - `--session` sets one for another session; the tag then names who set it,
   `[board reminder from <name>] <text>`, since the receiver takes it as a prompt. Control

@@ -244,7 +244,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST ^\\/api\\/launch\\/([\\w-]+)\\/(focus|trust|close)$': [
     ['POST', '/api/launch/l1/trust', 'door'],
     ['POST', '/api/launch/l1/focus', 'refused'],
-    ['POST', '/api/launch/l1/close', 'refused'],
+    ['POST', '/api/launch/l1/close', 'door'],
   ],
   'POST ^\\/api\\/launch': [['POST', '/api/launch/l1', 'refused']],
   'ANY ^\\/api\\/term\\/': [

@@ -430,6 +430,8 @@ export interface Item {
   unnamed?: true
   /** A Codex with no session id yet: which one it is, by its process and terminal (core/codex.ts codexRunOf, #1342). */
   codexRun?: string
+  /** On a node, a starting Claude at its folder-trust dialog: what Yes trusts, and the pane's terminal (server only, #805). */
+  trustAsk?: TrustTarget & { terminal: string }
   /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */
   queued?: StartWait
   /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */

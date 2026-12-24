@@ -168,6 +168,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
     since,
     paneStartedAt: _p,
     unnamed: _u,
+    trustAsk: _t,
     pipe,
     apiError,
     ...shown
