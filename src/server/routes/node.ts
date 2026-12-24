@@ -857,8 +857,8 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       async handle(_req, ctx) {
         const body = await ctx.rawBody().catch(() => null)
         if (!isRecord(body)) return json(400, { ok: false, why: 'body' })
-        const move = text(body.move) || undefined
-        return json(200, await m.out.pack(text(body.key), text(body.from), body.dryRun === true, move))
+        const [move, to] = [text(body.move) || undefined, text(body.to) || undefined]
+        return json(200, await m.out.pack(text(body.key), text(body.from), body.dryRun === true, move, to))
       },
     },
     {

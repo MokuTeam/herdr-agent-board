@@ -1315,7 +1315,7 @@ export async function startServer({
     id === LOCAL ? selfUpdate.restarts() : (nodeUpdater?.updating(id) ?? false)
   const movers = (): { out: MoveOut; in: MoveIn } =>
     (moveHalves ??= {
-      out: createMoveOut({ deps, items: board.items, refresh: board.refresh, log }),
+      out: createMoveOut({ deps, items: board.items, refresh: board.refresh, stale: board.stale, log }),
       in: createMoveIn({
         node: () => nodeConfig(cfg.node),
         nodes: () => nodesConfig(cfg.nodes, hostname()),

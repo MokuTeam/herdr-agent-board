@@ -37,7 +37,6 @@ import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { sameDir } from '../core/launch/names.ts'
-import { unsureMove } from '../core/move-device.ts'
 import { boardNotice } from '../core/notices.ts'
 import { isPiItem, PI_AGENT, piTurnOver } from '../core/pi.ts'
 import {
@@ -61,6 +60,7 @@ import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
+import { awayRefusal } from './switch-held.ts'
 import { cancelTeachDialog } from './teach-dialog.ts'
 import { defaultAgyOps, wakeAgy } from './wake/agy.ts'
 import { defaultCodexOps } from './wake/codex.ts'
@@ -95,6 +95,8 @@ export type ActionResult =
       wakeBusy?: boolean
       herdrDown?: boolean
       wakeFailed?: true
+      /** Held asleep for a move to another device (#1529): a reminder waits, uncounted, until that is over. */
+      asleep?: true
       unsupported?: boolean
       deliveryUnknown?: true
       /** Another Codex is in the pane of the one it was for (`codexRun`, #1342): nothing typed, now or later. */
@@ -479,6 +481,8 @@ export async function checkWake(
  */
 export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): Promise<ActionResult> {
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
+  const away = awayRefusal(item)
+  if (away) return { ok: false, error: away, busy: true, asleep: true }
   // Address-bound reminders use the board's local SID-based resume. The HTTP router also
   // accepts pane and name aliases, which must not resolve an exact SID to another sleeper.
   if (exactSid && item.agent === 'claude') {
@@ -1040,9 +1044,6 @@ export async function send(
   // Being moved to the other agent (#1117): nothing typed, it waits as for a session at work.
   if (item?.key && switchUnderWay(item.key))
     return { ok: false, error: t('switch.moving', { name: item.name }), busy: true }
-  // Asleep for a move whose target may run it already (#1529): only its owner wakes it here.
-  const unsure = item?.sleeping ? unsureMove(readCard(item.key)) : null
-  if (unsure) return { ok: false, error: t('node.move.held', { name: item.name, to: unsure.to }), busy: true }
   // A sleeping session whose pane is gone wakes in a new tab: pi's (#178), Claude's that wake closed (#204).
   if (!item?.pane && !item?.sleeping) return { ok: false, error: t('err.noPane') }
   const expectedSession = item.session ?? null

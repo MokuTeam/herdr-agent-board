@@ -24,6 +24,10 @@ export interface OpenMove {
   there?: { cwd: string; launch: string }
   /** The source's card says that the target has not answered. */
   told?: true
+  /** The target's board keeps nothing by a move's id (before #1529): only the session, up there, tells. */
+  byCard?: true
+  /** Its reminders went in there: not again, one that fired since would come back. */
+  settled?: true
 }
 
 export interface OpenMoves {

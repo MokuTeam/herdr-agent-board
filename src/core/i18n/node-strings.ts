@@ -581,7 +581,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     // A session put to sleep for a move whose target has not answered (#1529)
     'node.move.unsure':
       'Moving to {to}, which has not said whether it runs there. The board asks until it does. Look at {to}: if it does not run there, wake it here',
-    'node.move.held': '“{name}” may run on {to} already: what is sent to it waits until {to} answers',
+    'node.move.held': '“{name}” is moving to {to} and may run there already: it is not woken here until {to} answers',
     // A relayed call while the shared board is away (#780)
     'node.err.masterOffline': 'The shared board is not reachable from this computer now: try again once it is back',
     // An older master that does not know what this node asks (#846)
@@ -1177,7 +1177,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     // A session put to sleep for a move whose target has not answered (#1529)
     'node.move.unsure':
       'Переносится на {to}, но {to} не ответил, запустилась ли она там. Доска спрашивает, пока не ответит. Посмотрите на {to}: если она там не идёт, разбудите её здесь',
-    'node.move.held': '«{name}», возможно, уже идёт на {to}: отправленное ей ждёт, пока {to} не ответит',
+    'node.move.held': '«{name}» переносится на {to} и, возможно, уже идёт там: здесь её не будят, пока {to} не ответит',
     // A relayed call while the shared board is away (#780)
     'node.err.masterOffline': 'Общая доска сейчас недоступна с этого компьютера: повторите, когда она вернётся',
     // An older master that does not know what this node asks (#846)

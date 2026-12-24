@@ -34,7 +34,7 @@ import { openTab, type TabOps, type TabPlace } from './tabs.ts'
 /** Woken, with the pane it woke in when that is another than the one asked for (a new tab, #204). */
 export type WakeOutcome =
   | { ok: true; pane?: string; already?: true }
-  | { ok: false; why: 'busy' | 'timeout' | 'trust' | 'blocked' | 'line'; error: string }
+  | { ok: false; why: 'busy' | 'timeout' | 'trust' | 'blocked' | 'line' | 'away'; error: string }
 
 /** The clock and the log, for tests; the real ones by default. */
 export interface Timing {

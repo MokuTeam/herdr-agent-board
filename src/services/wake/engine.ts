@@ -98,6 +98,7 @@ import {
   type WakeSessions,
 } from '../../core/wake/sessions.ts'
 import type { TelegramStatus } from '../../core/wake/status.ts'
+import { awayRefusal } from '../switch-held.ts'
 import { type AgyOps, type AgyWakeOutcome, type CodexOps, defaultAgyOps, putAgyToSleep, wakeAgy } from './agy.ts'
 import { defaultCodexOps } from './codex.ts'
 import { type Follow, followFiles } from './follow.ts'
@@ -1944,12 +1945,20 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     await deps.herdr.rename(pane, null).catch(() => {})
   }
 
+  /** Not woken: a move to another device holds it, which may run it by now (#1529, switch-held.ts). */
+  function awayOutcome(entry: WakeEntry): WakeOutcome | null {
+    const error = awayRefusal({ key: entry.session, name: entry.name || entry.title || entry.session })
+    return error === null ? null : { ok: false, why: 'away', error }
+  }
+
   /**
    * Wakes the entry's session in its pane (pane-ops wakeInPane), in its folder's profile. An entry
    * without a folder is the old plugin's, which read only the default folder: woken in that one's
    * profile, so it comes back there even without a card, whatever the pane's shell's profile.
    */
   async function wakeIn(pane: string, entry: WakeEntry, set: ProfileSet, fresh = false): Promise<WakeOutcome> {
+    const away = awayOutcome(entry)
+    if (away) return away
     const dir = entry.profileDir ?? defaultProfileDir(homedir(), platform)
     const target = { pane, session: entry.session, profile: lineProfile(set, dir), exited: entry.exited }
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
@@ -2000,6 +2009,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   async function openAndWake(key: string, set: ProfileSet): Promise<WakeOutcome> {
     const entry = sessions[key]
     if (!isFreed(entry)) return { ok: false, why: 'line', error: `no session asleep under ${key}` }
+    const away = awayOutcome(entry)
+    if (away) return away
     const name = entry.name || entry.title || ''
     // Its old pane's terminal and shell are not the new pane's (#243): those are noted when seen.
     const { freed: was, terminal: _terminal, shellPid: _pid, ...asleep } = entry

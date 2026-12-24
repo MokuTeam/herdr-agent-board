@@ -81,7 +81,7 @@ import { forkSession } from '../../services/launch/fork.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
 import { sessionSpend } from '../../services/spend.ts'
-import { movingRefusal } from '../../services/switch-held.ts'
+import { movingRefusal, ownerWakes } from '../../services/switch-held.ts'
 import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
 import { hasThreadWait } from '../../services/thread-stop.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
@@ -615,6 +615,7 @@ async function act(
     const held = await moving(item)
     if (held) return held
   }
+  if (item.sleeping && (action === 'focus' || action === 'wake')) ownerWakes(item.key)
   switch (action) {
     case 'focus':
       return focus(deps, item, { raise: deps.cfg.raiseTerminal !== false })

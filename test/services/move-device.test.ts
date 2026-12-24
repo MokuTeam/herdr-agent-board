@@ -132,11 +132,11 @@ function world(door: Door, over: Partial<DeviceMoveOptions> = {}, state = () => 
 
 /** A door that takes every step, with `over` answering some paths its own way. */
 const doorWith =
-  (over: (path: string) => Response | Promise<Response> | null = () => null): Door =>
+  (over: (path: string) => Response | null | Promise<Response | null> = () => null): Door =>
   async path => {
     const own = await over(path)
     if (own) return own
-    if (path === '/api/node/move/in/check') return ok({ ok: true, cwd: '/n/atlas', missing: [SHA] })
+    if (path === '/api/node/move/in/check') return ok({ ok: true, cwd: '/n/atlas', missing: [SHA], ids: true })
     if (path.startsWith('/api/node/move/in/blob/')) return ok({ ok: true })
     if (path === '/api/node/move/in/commit') return ok({ ok: true, cwd: '/n/atlas', launch: 'L1', notes: [] })
     if (path.startsWith('/api/node/move/in/launch/')) return ok({ state: 'done' })
@@ -168,7 +168,7 @@ test('its start failed there: called off, nothing settled', async () => {
   const w = world(doorWith(path => (path.startsWith('/api/node/move/in/launch/') ? ok({ state: 'failed' }) : null)))
   const [r] = await w.run()
   expect(r?.result).toBe('refused')
-  expect(w.asked).toEqual(['pack', 'abort'])
+  expect(w.asked).toEqual(['pack', 'callOff'])
   expect(w.seen.some(s => s.endsWith('/settle'))).toBe(false)
 })
 
@@ -443,19 +443,21 @@ test('a node on a board before #1482 knows no move by its id: called off by the 
   await until(() => held.after().includes(`/${S}/abort`))
 })
 
+const MOVE = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+
 /** A move to server-1 whose commit `answers` with nothing readable; `says`: what the node says came of it, look by look. */
 async function lostCommit(
   answers: () => Response,
-  says: (n: number) => Response | { ok: boolean; started?: boolean },
+  says: (n: number) => Response | Promise<Response> | { ok: boolean; started?: boolean },
   over: Partial<DeviceMoveOptions> = {},
   state?: () => string,
 ) {
   let looks = 0
   const w = world(
-    doorWith(path => {
+    doorWith(async path => {
       if (path === '/api/node/move/in/commit') return answers()
       if (path !== '/api/node/move/in/outcome') return null
-      const r = says(looks++)
+      const r = await says(looks++)
       return r instanceof Response ? r : ok({ cwd: '/n/atlas', launch: 'L1', notes: [], why: 'not yet', ...r })
     }),
     over,
@@ -474,10 +476,10 @@ test('a commit that got no answer: the node is asked what came of it, and only w
   for (const answers of lost) {
     const runs = await lostCommit(answers, () => ({ ok: true, started: true }))
     expect(runs.r).toMatchObject({ result: 'moved', newKey: `@server-1:${S}` })
-    expect(runs.asked).toEqual(['pack', 'finish', 'rekey'])
+    expect(runs.asked).toEqual(['pack', 'hold', 'finish', 'rekey'])
     const not = await lostCommit(answers, () => ({ ok: true, started: false }))
     expect(not.r).toMatchObject({ result: 'refused', why: 'it did not start on server-1, and stays on local' })
-    expect(not.asked).toEqual(['pack', 'callOff'])
+    expect(not.asked).toEqual(['pack', 'hold', 'callOff'])
   }
   // It says nothing yet: the session stays asleep where it is, its card says so, once.
   const quiet = [gone, () => new Response('', { status: 503 }), () => ({ ok: false }), gone]
@@ -514,14 +516,71 @@ test('a node away since the commit is asked once it is back, and holds no update
   expect(w.asked).toEqual(['pack', 'hold', 'finish', 'rekey'])
 })
 
-test('a board before #1529 cannot say what came of a commit: its card of the session does, and without one the source is not woken', async () => {
+test('a board before #1529 cannot say what came of a commit: only the session up there does, not one asleep; without it nothing is chosen', async () => {
   const items: Item[] = [{ key: S, session: S, name: 'Atlas', agent: 'claude' } as Item]
-  const w = await lostCommit(gone, () => new Response('', { status: 404 }), { items: () => items })
+  let looks = 0
+  const older = doorWith(path => {
+    if (path === '/api/node/move/in/check') return ok({ ok: true, cwd: '/n/atlas', missing: [] })
+    if (path === '/api/node/move/in/commit') return gone()
+    // Updated since, it has kept nothing of that commit: its word would be that it never came.
+    if (path === '/api/node/move/in/outcome') looks++
+    return null
+  })
+  const w = world(older, { items: () => items })
+  expect((await w.run())[0]?.result).toBe('refused')
+  const there = { key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude', cwd: '/n/atlas' } as Item
+  items.push({ ...there, sleeping: true } as Item)
   await Bun.sleep(400)
-  expect([w.r?.result, w.asked]).toEqual(['refused', ['pack', 'hold']])
-  items.push({ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude', cwd: '/n/atlas' } as Item)
+  expect([w.asked, looks]).toEqual([['pack', 'hold'], 0])
+  items[1] = there
   await until(() => w.asked.includes('rekey'), 3000)
   expect(w.asked).toEqual(['pack', 'hold', 'finish', 'rekey'])
+})
+
+test('a move whose silent side is no device here any more is dropped, its source told: the session is free to move again (#1529)', async () => {
+  for (const server of [undefined, { ...NODES.devices['server-1'], revoked: true }]) {
+    let nodes = NODES
+    const open = createOpenMoves()
+    const lines: string[] = []
+    const w = await lostCommit(gone, () => ({ ok: false }), { open, nodes: () => nodes, log: line => lines.push(line) })
+    expect(open.all().length).toBe(1)
+    const { 'server-1': _gone, ...rest } = NODES.devices
+    nodes = { ...NODES, devices: { ...rest, ...(server && { 'server-1': server }) } } as NodesConfig
+    await until(() => !open.all().length, 3000)
+    expect(w.asked).toEqual(['pack', 'hold'])
+    expect(lines.join('\n')).toContain('server-1 is not a device of this board any more')
+  }
+  // The target runs it and the source is gone: nothing is left to finish.
+  const open = createOpenMoves()
+  open.save({ v: 1, move: MOVE, source: 'server-9', target: 'local', pack: PACK, state: 'finish' })
+  resumeMoves({ ...world(doorWith()).options, open })
+  await until(() => !open.all().length, 3000)
+})
+
+test('a move dropped while its target was asked stays dropped: the next one of the session is not touched (#1529)', async () => {
+  const open = createOpenMoves()
+  let answer = (_: Response): void => {}
+  const w = await lostCommit(gone, n => (n ? new Promise<Response>(done => (answer = done)) : { ok: false }), {
+    open,
+  })
+  await until(() => w.looks() === 2, 3000)
+  open.drop(open.all()[0]?.move ?? '')
+  answer(ok({ ok: true, started: false, why: 'never came' }))
+  await Bun.sleep(300)
+  expect([w.asked, open.all()]).toEqual([['pack', 'hold'], []])
+})
+
+test('its reminders go in at the target once, over a restart of this board too: one that fired there since does not come back (#1529)', async () => {
+  const kept = join(dir, 'settled')
+  const w = world(doorWith(), { open: createOpenMoves(kept) })
+  // This board stops while the source is told: what is on disk then is all that the next one knows.
+  w.out.finish = () => new Promise(() => {})
+  void w.run()
+  await until(() => createOpenMoves(kept).all()[0]?.settled === true, 3000)
+  const now = world(doorWith())
+  resumeMoves({ ...now.options, open: createOpenMoves(kept) })
+  await until(() => now.asked.includes('rekey'), 3000)
+  expect(now.seen.filter(s => s.endsWith('/settle'))).toEqual([])
 })
 
 test('a session whose move is not settled goes nowhere else; awake where it left from, its owner settled it (#1529)', async () => {

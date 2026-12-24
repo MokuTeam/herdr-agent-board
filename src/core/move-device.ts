@@ -312,14 +312,22 @@ export function packPathOk(kind: PackFileKind, path: string): boolean {
   return kind === 'transcript' ? path === '' : path !== '' && subdirTravels(path)
 }
 
+/** How long a move may take before the card of its session says so by itself: its master may be gone. */
+const HELD_QUIET_MS = 10 * 60_000
+
 /**
- * A card whose session was put to sleep for a move to another device that has not said whether it runs
- * there (#1529, services/move-out.ts hold): which device, and since when. Null for any other card.
+ * A card whose session sleeps for a move to another device that may run it by now (#1529,
+ * services/move-out.ts pack): which device, since when, and whether the card is to say so (`unsure`: the
+ * device did not answer). Nothing but its owner wakes it meanwhile (switch-held.ts awayRefusal). Null
+ * for any other card.
  */
-export function unsureMove(card: Card | null | undefined): { to: string; at: number } | null {
+export function heldMove(
+  card: Card | null | undefined,
+  now = Date.now(),
+): { to: string; at: number; unsure: boolean } | null {
   const l = card?.leaving
-  return isObject(l) && typeof l.to === 'string' && l.to && typeof l.unsure === 'number'
-    ? { to: l.to, at: l.unsure }
+  return isObject(l) && typeof l.to === 'string' && l.to && typeof l.at === 'number'
+    ? { to: l.to, at: l.at, unsure: l.unsure === true || now - l.at > HELD_QUIET_MS }
     : null
 }
 

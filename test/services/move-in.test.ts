@@ -10,12 +10,14 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { claudeProjects } from '../../src/adapters/known-folders.ts'
+import { stateDir } from '../../src/adapters/paths.ts'
 import { worktreePath } from '../../src/core/launch/names.ts'
 import type { MovePack } from '../../src/core/move-device.ts'
 import { nodesConfig } from '../../src/core/nodes.ts'
 import type { Item } from '../../src/core/types.ts'
 import { createMoveIn, defaultMoveRepo, type MoveIn, type MoveInDeps } from '../../src/services/move-in.ts'
 import { isolatedHome } from '../support/env.ts'
+import { until } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const ENV = {
@@ -166,8 +168,10 @@ test('what came of a commit is told by the id of its move, one under way waited 
   go()
   expect(await committed).toMatchObject({ ok: true, launch: 'L1' })
   expect(await asked).toMatchObject({ ok: true, started: true, launch: 'L1', cwd: co })
-  // The same request again starts nothing again.
-  expect(await m.commit(p, 'move-1')).toMatchObject({ ok: true, launch: 'L1' })
+  expect(await m.check(p)).toMatchObject({ ok: true, ids: true })
+  // An id names a file: one that is no plain name is refused.
+  expect(await m.commit(p, '../move-1')).toMatchObject({ ok: false, error: 'pack' })
+  expect((await m.outcome('../move-1', S)).ok).toBe(false)
   expect(started.length).toBe(1)
 
   const left = () => writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
@@ -177,27 +181,34 @@ test('what came of a commit is told by the id of its move, one under way waited 
   expect(await m.outcome('move-2', S)).toMatchObject({ ok: true, started: false })
   startOk = true
   started.length = 0
-  const paced = process.env.BOARD_TEST_PACE
-  process.env.BOARD_TEST_PACE = '0.00001'
-  try {
-    expect(await m.outcome('move-3', S)).toMatchObject({ ok: true, started: false })
-  } finally {
-    if (paced === undefined) delete process.env.BOARD_TEST_PACE
-    else process.env.BOARD_TEST_PACE = paced
-  }
+  expect(await m.outcome('move-3', S)).toMatchObject({ ok: true, started: false })
   expect(await m.commit(p, 'move-3')).toEqual({ ok: false, error: 'launch', why: 'this move was called off' })
   expect(started).toEqual([])
   // A master of the version before gives no id.
   expect((await m.commit(p)).ok).toBe(true)
 })
 
-test('a board that restarted since a commit goes by its sessions, once it has had the time to see them (#1529)', async () => {
-  const at = (items: Item[] | null) => moveIn({ look: async () => items })
+test('what came of a commit is known by its id over a restart, whatever the session does since: closed here, or a card asleep from before (#1529)', async () => {
   const item = { key: S, session: S, name: 'Atlas', agent: 'claude', cwd: co } as Item
-  expect(await at([item]).outcome('move-1', S)).toEqual({ ok: true, started: true, cwd: co, launch: '', notes: [] })
-  expect(await at([]).outcome('move-1', S)).toEqual({ ok: false, why: 'its board has just started' })
-  expect(await at([{ ...item, launchOnly: true } as Item]).outcome('move-1', S)).toMatchObject({ ok: false })
-  expect(await at(null).outcome('move-1', S)).toEqual({ ok: false, why: 'its sessions could not be read' })
+  const asleep = { ...item, sleeping: true } as Item
+  const m = moveIn()
+  const p = await pack(m, {})
+  expect((await m.commit(p, 'move-1')).ok).toBe(true)
+  const restarted = (items: Item[] | null, over: Partial<MoveInDeps> = {}) =>
+    moveIn({ look: async () => items, ...over })
+  // It ran here and was closed since: woken at its source, the old conversation would go on beside this one.
+  expect(await restarted([]).outcome('move-1', S)).toMatchObject({ ok: true, started: true, cwd: co, launch: 'L1' })
+  // The commit never came: a card that a move before left here asleep is no start.
+  expect(await restarted([asleep]).outcome('move-2', S)).toMatchObject({ ok: true, started: false })
+
+  // Stopped right at the start: only the session up here tells.
+  writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+  const cut = moveIn({ start: () => new Promise(() => {}) })
+  void cut.commit(await pack(cut, {}), 'move-3')
+  await until(() => existsSync(join(stateDir(), 'moves-in', 'move-3.json')))
+  for (const items of [null, [], [asleep], [{ ...item, launchOnly: true } as Item]])
+    expect((await restarted(items).outcome('move-3', S)).ok).toBe(false)
+  expect(await restarted([item]).outcome('move-3', S)).toMatchObject({ ok: true, started: true, cwd: co })
 })
 
 test('a file that became a folder: the deletion goes first', async () => {
