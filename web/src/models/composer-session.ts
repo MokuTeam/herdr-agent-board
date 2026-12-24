@@ -106,6 +106,11 @@ export interface ComposerSession {
   retry(id: string, anyway?: boolean): Promise<void>
   /** A message not sent goes back into the box, files and all, to change or drop. */
   edit(id: string): void
+  /**
+   * Whether any session has a message on its way or not sent. One of a session that left the board
+   * (`onBoard`) counts only with files: nothing shows it any more, and its text is stored as a draft.
+   */
+  unsent(onBoard: (key: string) => boolean): boolean
 }
 
 /** A message sent: the conversation is read again a little later, with the reply on its way. */
@@ -332,5 +337,8 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       deps.changed()
       deps.focus()
     },
+
+    unsent: onBoard =>
+      [...outbox].some(([key, list]) => list.some(e => e.state !== 'sent' && (e.files.length > 0 || onBoard(key)))),
   }
 }

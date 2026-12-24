@@ -1595,6 +1595,12 @@ button.swatch:active { transform: scale(0.88); }
 }
 
 #connection-state, #sheet-connection-state { margin: 4px 16px; color: var(--orange); font-size: 12px; }
+/* The board was updated, and the page waits with its reload (#451, components/UpdateWaits.tsx): as quiet
+   as the node's line under the toolbar (nodes.css). */
+.update-waits { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 6px 0 4px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--label-2); font-size: 12px; line-height: 1.4; }
+.update-waits-now { margin-left: auto; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.update-waits-now:hover { text-decoration: underline; }
+.update-waits-now:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 @media (pointer: coarse) {
   .card { touch-action: pan-y; user-select: text; -webkit-user-select: text; }
   .sheet-body, .sheet-title, .ql-body { user-select: text; -webkit-user-select: text; }

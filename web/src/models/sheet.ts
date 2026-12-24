@@ -283,8 +283,11 @@ export function headButtons(
 
 // ---------------------------------------------------------------- the card's own fields
 
-/** A card field being edited: what is typed, in which session, over the card's value when the typing began. */
-export type FieldEdit = { text: string; from: string; session: string }
+/**
+ * A card field being edited: what is typed, in which session, over the card's value when the typing
+ * began; `took`: the card took this text.
+ */
+export type FieldEdit = { text: string; from: string; session: string; took?: boolean }
 
 /** The field as the page has it now: whether it has the focus, the card's value, the session it is for. */
 export interface FieldScene {
@@ -301,6 +304,13 @@ export interface FieldScene {
  */
 export const liveEdit = (edit: FieldEdit | null, { focused, saved, session }: FieldScene): FieldEdit | null =>
   edit && edit.session === session && (focused || edit.from === saved) ? edit : null
+
+/**
+ * Whether the edit in force is not on the card yet. One the card took is, also while the board still
+ * has the old value, or the card words the same one its own way ("300000" for "300k").
+ */
+export const unsaved = (edit: FieldEdit | null, { saved }: FieldScene): boolean =>
+  !!edit && !edit.took && edit.text.trim() !== saved.trim()
 
 /** The edit after a keystroke. */
 export const typing = (edit: FieldEdit | null, scene: FieldScene, text: string): FieldEdit => ({

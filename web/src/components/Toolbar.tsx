@@ -41,6 +41,7 @@ import { NextAttention } from './NextAttention.tsx'
 import { ProfileSwitch } from './ProfileSwitch.tsx'
 import { StatusControl } from './StatusControl.tsx'
 import { Summary } from './Summary.tsx'
+import { UpdateWaits } from './UpdateWaits.tsx'
 
 export interface ToolbarProps {
   /** The status/usage button, which the popover is placed under and gives focus back to. */
@@ -334,6 +335,7 @@ export function Toolbar({
         {t(canEdit ? 'mobile.readOnly' : 'live.off')}
       </p>
       <NodeMasterBanner />
+      <UpdateWaits />
       {data?.workdesk && (
         <p className="workdesk-status" role="status">
           {t('workdesk.status', {

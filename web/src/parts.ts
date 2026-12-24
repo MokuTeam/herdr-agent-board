@@ -8,6 +8,7 @@ import type { Translator } from '../../src/core/types.ts'
 import { useLatest } from './hooks/useLatest.ts'
 import { useT } from './i18n/I18nProvider.tsx'
 import { bring, ownBuild, type PartMissing, partFiles, wholeLanguage, whyMissing } from './i18n/texts.ts'
+import { unsent } from './models/unsent.ts'
 import type { Board } from './state/BoardProvider.tsx'
 import { Store, useStore } from './state/store.ts'
 
@@ -19,8 +20,10 @@ const MISSING_MS = 15_000
 /** Says that a part of the page or a language did not come, with a reload as the way out. */
 export function sayMissing(why: PartMissing, t: Translator, toast: Board['toast']): void {
   // What is typed in a message box is kept as it is typed (models/drafts.ts): a reload loses none of it.
+  // Files and the rest a page waits for (models/unsent.ts) it does lose, and the note says that.
+  const updated = unsent() ? 'error.partUpdatedUnsent' : 'error.partUpdated'
   const action = { label: t('error.reload'), run: () => location.reload() }
-  toast(t(why === 'updated' ? 'error.partUpdated' : 'error.partOffline'), true, { action, ms: MISSING_MS })
+  toast(t(why === 'updated' ? updated : 'error.partOffline'), true, { action, ms: MISSING_MS })
 }
 
 export class Part<M> {
