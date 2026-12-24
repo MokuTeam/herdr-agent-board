@@ -15,7 +15,7 @@ import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { readCard, writeCard } from '../../adapters/cards.ts'
 import { SLOW, statOf, within } from '../../adapters/folders.ts'
-import { gitInfo, headCommit, repoRoot } from '../../adapters/git.ts'
+import { gitEnv, gitInfo, headCommit, repoRoot } from '../../adapters/git.ts'
 import {
   agentGet,
   type HerdrAgent,
@@ -516,7 +516,10 @@ export function launchRunner({
       // As before: a plain git worktree beside the repo; the workspace is made after it.
       if (await statOf(path)) throw new LaunchError(t('launch.err.worktreeExists', { path }), 'worktree')
       if (policy) mkdirSync(join(path, '..'), { recursive: true })
-      const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], { timeout: 60_000 })
+      const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], {
+        timeout: 60_000,
+        env: gitEnv(),
+      })
       if (r.code !== 0) {
         const why = launcherError(r.stdout, r.stderr).message || r.error?.message || ''
         throw new LaunchError(t('launch.err.worktreeGit', { why }), 'worktree')
@@ -543,7 +546,10 @@ export function launchRunner({
     try {
       if (policy && !existing) {
         mkdirSync(join(path, '..'), { recursive: true })
-        const made = await run('git', ['-C', root, 'worktree', 'add', '-b', branch, path, base], { timeout: 60_000 })
+        const made = await run('git', ['-C', root, 'worktree', 'add', '-b', branch, path, base], {
+          timeout: 60_000,
+          env: gitEnv(),
+        })
         if (made.code !== 0)
           throw new Error(
             launcherError(made.stdout, made.stderr).message || made.error?.message || 'git worktree add failed',

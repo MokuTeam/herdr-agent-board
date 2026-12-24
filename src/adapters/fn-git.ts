@@ -5,6 +5,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gitEnv } from './git.ts'
 
 export interface GitRun {
   code: number
@@ -39,7 +40,7 @@ export async function git(cwd: string, args: string[], input?: Uint8Array, timeo
       stdin: input ?? 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: '', GIT_EXTERNAL_DIFF: '', LC_ALL: 'C' },
+      env: gitEnv({ GIT_TERMINAL_PROMPT: '0', GIT_PAGER: '', GIT_EXTERNAL_DIFF: '', LC_ALL: 'C' }),
     },
   )
   const timer = setTimeout(() => proc.kill(), timeoutMs)
