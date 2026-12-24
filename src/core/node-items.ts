@@ -485,6 +485,7 @@ const ITEM: Record<string, Check> = {
   tgKey: nonEmpty(LEN.path),
   codexRun: nonEmpty(LEN.id),
   terminal: nonEmpty(LEN.id),
+  unnamed: yes,
   // Its open question's decision (#781): the master shows its own copy while the card carries this.
   decision: v => linkDecisionOf(v) ?? undefined,
   // The owner's answer typed at the node to the question the master held (#784): the master records it.

@@ -178,6 +178,18 @@ test('target: a line for the session of a terminal is for no other one in its pa
   assert.deepEqual(targetOf(entry({ key: 'pane-p1' }), [at('t2')], same), { item: at('t2') })
 })
 
+test('target: a line for a terminal goes into the session there while its card goes by a sleeper’s id (#1446)', () => {
+  const same = (): string => 'default'
+  const there = item({ key: 's1', session: 's1', pane: 'p1', terminal: 't1', agent: 'codex', unnamed: true })
+  const got = targetOf(entry({ key: 'pane-p1', terminal: 't1' }), [there], same).item
+  const { unnamed, ...rest } = there
+  assert.deepEqual(got, { ...rest, key: 'pane-p1', session: null })
+  assert.deepEqual(targetOf(entry({ key: 'pane-p1', terminal: 't2' }), [there], same), {})
+  // What is for the sleeper, or says no terminal, goes as before.
+  assert.deepEqual(targetOf(entry({ key: 's1' }), [there], same), { item: there })
+  assert.deepEqual(targetOf(entry({ key: 'pane-p1' }), [there], same), {})
+})
+
 test('entries from before kinds existed are reminders as ever', () => {
   const at = Date.now()
   assert.equal(promptOf({ id: 'eeee01', key: 's1', text: 'old one', next: at }, at), '[board reminder] old one')

@@ -3,13 +3,21 @@
 // whoever handed it over hears once when none does.
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { type BoardDb, openDb } from '../../src/adapters/db.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { listEntries, removeEntry, updateEntry } from '../../src/adapters/schedule-store.ts'
 import { entriesOf, getThread, watchesOf } from '../../src/adapters/work-thread-store.ts'
-import { targetOf } from '../../src/core/schedule-rules.ts'
+import { CODEX_DELIVERY_UNKNOWN, type ScheduleEntry, targetOf } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
-import { itemParty, type Party, type SessionParty, type ThreadHead } from '../../src/core/work-threads.ts'
+import {
+  handedParty,
+  itemInPane,
+  itemParty,
+  type Party,
+  type SessionParty,
+  type ThreadHead,
+} from '../../src/core/work-threads.ts'
 import { paneThreadTick } from '../../src/services/pane-threads.ts'
 import {
+  lineMissed,
   newThread,
   type PostInput,
   postEntry,
@@ -49,6 +57,10 @@ const give = (to: Party, from: Party = lead, title = 'Map the prices'): ThreadHe
 const post = (actor: Party, h: ThreadHead, input: PostInput) => postEntry(by(actor), live(h), input)
 const pending = (key: string) => listEntries().filter(e => e.key === key)
 const lines = (key: string): string[] => pending(key).map(e => e.text)
+/** The scheduler's patience with the lines of `key` is over. */
+const giveUp = (key: string): void => {
+  for (const e of pending(key)) lineMissed(removeEntry(e.id, 'missed') as ScheduleEntry, CFG)
+}
 
 const item = (over: Partial<Item>): Item => ({ name: '', session: null, sleeping: false, ...over }) as Item
 /** The agent in the pane before herdr gives it an id, and the session it is then. */
@@ -98,6 +110,81 @@ describe.each([
     expect(targetOf(line, [starting(prefix)], () => 'default').item?.key).toBe(`${prefix}pane-w5:pNZ`)
   })
 
+  // #1360: the card of whatever starts in the pane a sleeper had goes by the sleeper's id at first.
+  const asSleeper = (over: Partial<Item> = {}): Item =>
+    started(prefix, { key: `${prefix}${OTHER}`, session: OTHER, name: 'the sleeper', unnamed: true, ...over })
+
+  test('an agent whose card still goes by the id of the sleeper that had the pane: nothing moves to the sleeper', () => {
+    const head = give(pane())
+    const waiting = live(head)
+    now += 9 * MIN
+    expect(refresh([on(lead), asSleeper()])).toBe(0)
+    expect(live(head)).toEqual(waiting)
+    expect(watchesOf(db, `${prefix}${OTHER}`)).toEqual([])
+    expect(lines(`${prefix}${OTHER}`)).toEqual([])
+    // Somebody is there, so the pane is not empty.
+    now += 9 * MIN
+    refresh([on(lead), asSleeper()])
+    expect(lines(lead.key)).toEqual([])
+    // Another session, it turns out.
+    refresh([on(lead), started(prefix)])
+    expect(live(head).assignee).toEqual(session(key, 'mapper'))
+    expect(lines(key)).toEqual([`atlas-1 (handed to you) doing: Map the prices${MORE}`])
+    expect(lines(`${prefix}${OTHER}`)).toEqual([])
+  })
+
+  test('the sleeper itself woke up there: it gets the thread once it is named', () => {
+    const head = give(pane())
+    refresh([asSleeper()])
+    const { unnamed: _, ...woken } = asSleeper()
+    refresh([woken])
+    expect(live(head).assignee).toEqual(session(`${prefix}${OTHER}`, 'the sleeper'))
+  })
+
+  test('handed over while its card goes by the sleeper’s id: by its pane it is the terminal’s, by the sleeper’s name the sleeper', () => {
+    const items = [on(lead), asSleeper()]
+    const there = itemInPane(items, 'pane-w5:pNZ', prefix ? 'laptop' : undefined) as Item
+    const inPane = { ...session(`${prefix}pane-w5:pNZ`, 'w5:pNZ'), terminal: 't-1' }
+    for (const word of ['pane-w5:pNZ', 'w5:pNZ', 'pane-W5:PNZ', `${prefix}pane-w5:pNZ`])
+      expect(handedParty(there, word)).toEqual(inPane)
+    for (const word of ['the sleeper', OTHER, `${prefix}${OTHER}`])
+      expect(handedParty(there, word)).toEqual(session(`${prefix}${OTHER}`, 'the sleeper'))
+    // One with an id of its own is itself, however it is called.
+    expect(handedParty(started(prefix), 'pane-w5:pNZ')).toEqual(session(key, 'mapper'))
+  })
+
+  test('a session that starts after the scheduler gave the line up: the thread, and the line made again', () => {
+    const head = give(pane())
+    now += 240 * MIN
+    giveUp(`${prefix}pane-w5:pNZ`)
+    expect(listEntries()).toEqual([])
+    refresh([on(lead), started(prefix)])
+    expect(live(head).assignee).toEqual(session(key, 'mapper'))
+    expect(lines(key)).toEqual([`atlas-1 (handed to you) doing: Map the prices${MORE}`])
+    expect(pending(key)[0]).not.toHaveProperty('terminal')
+    refresh([on(lead), started(prefix)])
+    expect(pending(key)).toHaveLength(1)
+  })
+
+  test('the line starts its wait anew at the session it goes to', () => {
+    give(pane())
+    const [line] = pending(`${prefix}pane-w5:pNZ`)
+    const waited = {
+      why: 'gone',
+      tried: now,
+      waited: 239 * MIN,
+      pendingSince: now,
+      gone: 1,
+      stuckSince: now,
+      stuckFor: 9,
+    }
+    updateEntry(line?.id, e => ({ ...e, ...waited }))
+    refresh([started(prefix)])
+    const [moved] = pending(key)
+    expect(moved?.id).toBe(line?.id as string)
+    for (const field of Object.keys(waited)) expect(moved).not.toHaveProperty(field)
+  })
+
   test('what the session made and watches there follows it too', () => {
     const me = pane({ name: 'mapper' })
     const head = give(cleo, me)
@@ -112,6 +199,66 @@ describe.each([
     post(cleo, head, { status: 'waiting', waitingOn: 'the sheet' })
     expect(lines(key)).toEqual([`atlas-1 waiting: the sheet${MORE}`])
   })
+})
+
+test('a line the session took before it had its id is not said again', () => {
+  const head = give(itemParty(starting()))
+  for (const e of pending('pane-w5:pNZ')) removeEntry(e.id)
+  refresh([on(lead), started()])
+  expect(live(head).assignee).toEqual(session(NEW, 'mapper'))
+  expect(lines(NEW)).toEqual([])
+})
+
+test('a note after the line was given up: one line says both, and the late session gets that one', () => {
+  const head = give(itemParty(starting()))
+  giveUp('pane-w5:pNZ')
+  post(lead, head, { summary: 'start with 2019' })
+  expect(lines('pane-w5:pNZ')).toEqual([`atlas-1 (handed to you) doing: start with 2019${MORE}`])
+  refresh([on(lead), started()])
+  expect(lines(NEW)).toEqual([`atlas-1 (handed to you) doing: start with 2019${MORE}`])
+})
+
+test('a line given up for a terminal that lost the pane says nothing to the next one there', () => {
+  give(itemParty(starting()))
+  const [old] = pending('pane-w5:pNZ')
+  const next = give(itemParty(starting('', { terminal: 't-2' })), lead, 'Tax rates')
+  for (const e of pending('pane-w5:pNZ')) removeEntry(e.id)
+  lineMissed(old as ScheduleEntry, CFG)
+  refresh([on(lead), started('', { terminal: 't-2' })])
+  expect(live(next).assignee).toEqual(session(NEW, 'mapper'))
+  expect(lines(NEW)).toEqual([])
+})
+
+test('a line on its way into the pane right now is not moved under the scheduler: at the next refresh', () => {
+  const head = give(itemParty(starting()))
+  const [line] = pending('pane-w5:pNZ')
+  updateEntry(line?.id, e => ({ ...e, claim: { pid: 1, at: now } }))
+  expect(refresh([started()])).toBe(0)
+  expect(live(head).assignee).toMatchObject({ key: 'pane-w5:pNZ' })
+  expect(pending('pane-w5:pNZ')).toHaveLength(1)
+  removeEntry(line?.id)
+  refresh([started()])
+  expect(live(head).assignee).toEqual(session(NEW, 'mapper'))
+  expect(lines(NEW)).toEqual([])
+})
+
+test('a line typed into a Codex and not seen there yet stays that at the session: never typed again', () => {
+  give(itemParty(starting()))
+  const [line] = pending('pane-w5:pNZ')
+  const typed = { why: CODEX_DELIVERY_UNKNOWN, claim: { pid: 1, at: now }, pendingSince: now, codexTyped: { at: now } }
+  updateEntry(line?.id, e => ({ ...e, ...typed }))
+  refresh([started('', { agent: 'codex' })])
+  expect(pending(NEW)[0]).toMatchObject({ id: line?.id, ...typed })
+})
+
+test('a pane of a device whose board does not say its terminals: only a session that goes by the pane', () => {
+  const { terminal: _, ...old } = started('@laptop:')
+  expect(itemInPane([old as Item], 'pane-w5:pNZ', 'laptop')).toBeUndefined()
+  const { terminal: _t, ...fresh } = starting('@laptop:')
+  expect(itemInPane([fresh as Item], 'pane-w5:pNZ', 'laptop')?.key).toBe('@laptop:pane-w5:pNZ')
+  // This computer's herdr may not say them either: as before.
+  const { terminal: _l, ...here } = started()
+  expect(itemInPane([here as Item], 'pane-w5:pNZ')?.key).toBe(NEW)
 })
 
 describe('nobody comes', () => {

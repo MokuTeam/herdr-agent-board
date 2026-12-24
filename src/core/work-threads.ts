@@ -744,9 +744,10 @@ export const itemParty = (i: Pick<Item, 'key' | 'name' | 'autoName' | 'terminal'
 })
 /**
  * The session in the pane a key (`pane-<id>`) names, with an id by now or not; `device`: whose pane it
- * is when the key does not say.
+ * is when the key does not say. Not a device's with an id and no terminal: its older board does not say
+ * whether that id is the session's own (`unnamed`).
  */
-export const itemInPane = <T extends Pick<Item, 'key' | 'pane' | 'sleeping'>>(
+export const itemInPane = <T extends Pick<Item, 'key' | 'pane' | 'sleeping' | 'terminal'>>(
   items: readonly T[],
   key: string,
   device?: string,
@@ -755,7 +756,28 @@ export const itemInPane = <T extends Pick<Item, 'key' | 'pane' | 'sleeping'>>(
   const on = parseNodeKey(key)?.device ?? device
   return pane === undefined
     ? undefined
-    : items.find(i => !i.sleeping && i.pane?.toLowerCase() === pane && parseNodeKey(i.key)?.device === on)
+    : items.find(
+        i =>
+          !i.sleeping &&
+          i.pane?.toLowerCase() === pane &&
+          parseNodeKey(i.key)?.device === on &&
+          (on === undefined || !!i.terminal || paneOfKey(i.key) !== null),
+      )
+}
+/**
+ * Who a thread handed to `word` is for, that word having found `i`. A session that starts in the pane a
+ * sleeper had goes by the sleeper's id until herdr names it (`unnamed`, #1360), and may be another one:
+ * called by its pane, it is whoever is in that terminal (#1446).
+ */
+export const handedParty = (
+  i: Pick<Item, 'key' | 'name' | 'autoName' | 'pane' | 'terminal' | 'unnamed'>,
+  word: string,
+): SessionParty => {
+  const pane = paneOfKey(word) ?? parseNodeKey(word)?.key ?? word
+  if (!i.unnamed || !i.pane || i.pane.toLowerCase() !== pane.toLowerCase()) return itemParty(i)
+  const device = parseNodeKey(i.key)?.device
+  const key = `${device ? `@${device}:` : ''}pane-${i.pane}`
+  return { kind: 'session', key, name: keyName(key), ...paneTerminal(key, i.terminal) }
 }
 export const sameParty = (a: Party | null | undefined, b: Party | null | undefined): boolean => {
   if (!a || !b || a.kind !== b.kind) return false

@@ -634,8 +634,13 @@ that terminal, the web board moves all three to it, as it does for a session tha
 (`rekeySession`); whoever is in another terminal of that pane gets nothing. A line still untaken with no
 agent in the terminal for 10 minutes, or with one that got no id in 30, is said once to whoever handed
 the thread over (the head's `assignee.missed`), to the owner when that one is not on the board. The thread
-stays with the pane, so a session that comes later still gets it. A pane whose terminal nobody says (a
-hand-over from before, a device whose board does not send it) stays a key like any other.
+stays with the pane, so a session that comes later still gets it: a line the scheduler gave up on meanwhile
+(`scheduleWaitMin`) sets the pane's cursor back to where that line began, so it is made again, and a line
+that moves starts its wait anew. The card of an agent in a pane that a sleeper had goes by the sleeper's
+id until herdr names it (`unnamed`, #1360); it may be another session, so a thread handed to that pane
+names the pane and its terminal, and nothing moves before the card has an id of its own. A pane whose
+terminal nobody says (a hand-over from before, a device whose board does not send it) stays a key like any
+other.
 
 ### 6.3 A cursor, so nothing is told twice and nothing is lost
 

@@ -30,7 +30,7 @@ import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
-import { pace } from '../../adapters/pacing.ts'
+import { pace, pause } from '../../adapters/pacing.ts'
 import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
 import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
 import { postUpload } from '../../adapters/send-files.ts'
@@ -49,7 +49,7 @@ import { takeEvents } from '../../core/event-stream.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { OWNER_THREAD_SUBS } from '../../core/master-relay.ts'
-import { keyName } from '../../core/node-key.ts'
+import { keyName, paneOfKey } from '../../core/node-key.ts'
 import {
   fileTooBig,
   isCallId,
@@ -95,8 +95,8 @@ import { scheduleZone } from '../../core/when.ts'
 import {
   FILE_MAX_BYTES,
   FILES_MAX,
+  handedParty,
   itemInPane,
-  itemParty,
   type Party,
   paneTerminal,
   type ThreadFile,
@@ -715,7 +715,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         idle: false,
         ...(decided?.ctx ?? {}),
         ...settleCtx,
-        findSession: async word => findSession(word, id),
+        findSession: word => findSession(word, id),
         findNotify: async word => findNotify(word),
         sessionAgent: async key => {
           const item = o.find(key) ?? o.items().find(i => i.key === key)
@@ -1396,11 +1396,21 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
 
   /**
    * A session on the board by its name, pane or key, as `board thread` finds one on this computer. A
-   * `pane-<id>` is the calling `device`'s own (#1446); one with no agent in it yet is not known here.
+   * `pane-<id>` is the calling `device`'s own (#1446). Right after `spawn-agent` there its card may not be
+   * here yet, so one not known is looked for again for 5 s; one with no agent in it stays unknown.
    */
-  function findSession(word: string, device: string): Party | null {
+  async function findSession(word: string, device: string): Promise<Party | null> {
+    let found = sessionNow(word, device)
+    for (let i = 0; !found && i < 20 && paneOfKey(word) !== null; i++) {
+      await pause(250)
+      found = sessionNow(word, device)
+    }
+    return found
+  }
+
+  function sessionNow(word: string, device: string): Party | null {
     const inPane = itemInPane(o.items(), word, device)
-    if (inPane) return itemParty(inPane)
+    if (inPane) return handedParty(inPane, word)
     const w = word.toLowerCase()
     const items = o
       .items()
@@ -1410,7 +1420,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         `"${word}" names ${items.length} sessions (${items.map(i => i.pane || i.key).join(', ')}): give its pane`,
       )
     const [item] = items
-    if (item) return itemParty(item)
+    if (item) return handedParty(item, word)
     return UUID.test(word) ? { kind: 'session', key: word, name: keyName(word) } : null
   }
 
@@ -1498,7 +1508,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             actor: { kind: 'owner' },
             lane: null,
             idle: false,
-            findSession: async word => findSession(word, id),
+            findSession: word => findSession(word, id),
             findNotify: async word => findNotify(word),
             out: l => out.push(l),
             err: l => err.push(l),

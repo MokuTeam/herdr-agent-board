@@ -46,6 +46,7 @@ import {
   needsOwner,
   openThreadSessions,
   putWatch,
+  rewindCursor,
   setCursor,
   setNotified,
   ThreadError,
@@ -1378,8 +1379,22 @@ export function tellWatchers(
   return out
 }
 
+/**
+ * The scheduler gave up on a line for the session of a pane's terminal (#1446): what it said is untold
+ * again, so a session that starts there later hears it (services/pane-threads.ts).
+ */
+export function lineMissed(entry: ScheduleEntry, cfg: ThreadsConfig | null, log?: (line: string) => void): void {
+  const { key, terminal, threadsSince: since } = entry
+  if (!cfg || !terminal || typeof since !== 'number') return
+  try {
+    withThreadsDb(false, db => db?.write(byOf(OWNER_PARTY), tx => rewindCursor(tx, key, terminal, since)))
+  } catch (err) {
+    log?.(`threads: a missed line of ${key} is not kept: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 /** One session's event, under the database's write lock (`tx`); whether it was told anything new. */
-function tellOne(
+export function tellOne(
   ctx: ThreadsCtx,
   schedule: EventSchedule,
   session: string,

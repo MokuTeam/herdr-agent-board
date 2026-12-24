@@ -138,7 +138,7 @@ import {
 } from './thread-continuation.ts'
 import { currentWakeMode } from './wake/mode.ts'
 import { watchPass } from './watches.ts'
-import { recordOwnerPostFailure } from './work-threads.ts'
+import { lineMissed, recordOwnerPostFailure } from './work-threads.ts'
 import { type Verifier, verdictMissed } from './work-verify.ts'
 import { passScopedWorkdeskReminders } from './workdesk-node-reminders.ts'
 import {
@@ -1469,6 +1469,7 @@ export function startScheduler({
       if (recordOwnerPostFailure(entry, why, now, log)) onChange()
     }
     if (drop && verdictMissed(entry, threadsConfig(cfg.threads), now, log)) onChange()
+    if (drop) lineMissed(entry, threadsConfig(cfg.threads), log)
   }
 
   /**

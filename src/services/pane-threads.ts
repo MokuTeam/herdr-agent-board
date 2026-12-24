@@ -2,8 +2,9 @@
 // herdr gives that session an id its card, and a thread handed to it, go by `pane-<id>`. After each
 // refresh the web board looks at the panes the threads name (none: one query): once a session with an id
 // runs in the terminal the pane held at the hand-over, what names the pane names that session, the
-// threads, the watches and the lines still to be typed. A pane that holds another terminal by now
-// is another session's, and nothing follows into it.
+// threads, the watches and the lines still to be typed, one the scheduler gave up on meanwhile queued
+// again. A pane that holds another terminal by now is another session's, and nothing follows into it. A
+// card that still goes by the id of the sleeper which had the pane (`unnamed`) says no id yet.
 //
 // A line nobody took, with no agent in that terminal for EMPTY_MS or one that has no id after WAIT_MS (it
 // sits in a dialog): whoever handed the thread over is told once, the owner when that one is not on
@@ -16,7 +17,7 @@ import { listEntries, updateEntry } from '../adapters/schedule-store.ts'
 import { entriesOf, heldInPane, markMissed, paneSessions, rekeySession } from '../adapters/work-thread-store.ts'
 import { keyName, paneOfKey, parseNodeKey } from '../core/node-key.ts'
 import { CODEX_DELIVERY_UNKNOWN, type ScheduleEntry } from '../core/schedule-rules.ts'
-import { pickedOn } from '../core/stuck.ts'
+import { pickedOn, withoutStretch } from '../core/stuck.ts'
 import type { Item } from '../core/types.ts'
 import {
   itemInPane,
@@ -28,7 +29,7 @@ import {
   type ThreadsConfig,
   WAITING_MAX,
 } from '../core/work-threads.ts'
-import { postEntry } from './work-threads.ts'
+import { fileSchedule, postEntry, tellOne } from './work-threads.ts'
 
 /** How long a terminal is without an agent before no session is expected there. */
 const EMPTY_MS = 10 * 60_000
@@ -65,9 +66,10 @@ export function paneThreadTick(): (ctx: PaneThreadsCtx) => number {
       const here = item?.terminal === p.terminal ? item : undefined
       const device = parseNodeKey(p.key)?.device
       try {
-        if (here && paneOfKey(here.key) === null) {
-          moved += follow(db, p, here)
-          ctx.log?.(`pane threads: what ${p.key} was handed goes to ${itemParty(here).name}`)
+        if (here && paneOfKey(here.key) === null && !here.unnamed) {
+          const n = follow(ctx, p, here)
+          if (n) ctx.log?.(`pane threads: what ${p.key} was handed goes to ${itemParty(here).name}`)
+          moved += n
           continue
         }
         const heardOf = !device || ctx.online?.(device)
@@ -96,15 +98,26 @@ export function paneThreadTick(): (ctx: PaneThreadsCtx) => number {
 const idOf = (p: Pane): string => `${p.key} ${p.terminal}`
 
 /** What names the pane's session names `to`, which it is; under the database's lock, as every line is written. */
-function follow(db: BoardDb, { key, terminal }: Pane, to: Item): number {
+function follow({ db, cfg, now }: PaneThreadsCtx, { key, terminal }: Pane, to: Item): number {
   const { name } = itemParty(to)
   return db.write('board', tx => {
+    const lines = () => listEntries().filter(e => e.key === key && e.terminal === terminal)
+    // One is being typed there now: at the next refresh, when it is in or waits again.
+    if (lines().some(e => e.claim && e.why !== CODEX_DELIVERY_UNKNOWN)) return 0
+    // One the scheduler gave up on (lineMissed) is made again; with nothing untold this does nothing.
+    tellOne({ db, cfg, actor: OWNER, now }, fileSchedule, key, tx)
     const n = rekeySession(tx, key, to.key, name, terminal)
-    for (const e of listEntries())
-      if (e.key === key && e.terminal === terminal)
-        updateEntry(e.id, ({ terminal: _t, ...cur }) => ({ ...cur, key: to.key, name }))
+    for (const e of lines()) updateEntry(e.id, cur => ({ ...waitsAnew(cur), key: to.key, name }))
     return n
   })
+}
+
+/** A line for the session that is there now: how long it waited for one to come does not count. */
+function waitsAnew({ terminal: _, ...entry }: ScheduleEntry): ScheduleEntry {
+  // Typed into a Codex, and only looked for from here on: what it needs for that stays (#1151).
+  if (entry.why === CODEX_DELIVERY_UNKNOWN) return entry
+  const { why, tried, waited, gone, pendingSince, draftId, draftSince, held, told, ...rest } = withoutStretch(entry)
+  return rest
 }
 
 /** Whoever handed `head` to the pane hears that no session came, else the owner is asked. */

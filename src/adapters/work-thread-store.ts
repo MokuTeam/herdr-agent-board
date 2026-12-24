@@ -1068,6 +1068,19 @@ export function moveCursor(tx: Tx, session: string, to: Partial<Cursor>): void {
     .run(session, to.seq ?? null, to.at ?? null, to.asked ?? null, to.given ?? null)
 }
 
+/**
+ * The changes after `seq` count as not told to the session of a pane's terminal (#1446); nothing once it
+ * watches nothing there, as another terminal's session has the pane by then.
+ */
+export function rewindCursor(tx: Tx, session: string, terminal: string, seq: number): void {
+  tx.db
+    .query(
+      `UPDATE thread_cursor SET seq = min(seq, ?3), given = min(given, ?3) WHERE session = ?1
+         AND EXISTS (SELECT 1 FROM thread_watch WHERE session = ?1 AND terminal = ?2)`,
+    )
+    .run(session, terminal, seq)
+}
+
 /** A session's cursor as given, back or forward (#403); null removes it. */
 export function setCursor(tx: Tx, session: string, to: Cursor | null): void {
   if (!to) {

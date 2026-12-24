@@ -430,7 +430,10 @@ export interface Item {
   column: ColumnId
   attention: Attention
   sleeping?: boolean
-  /** Asleep in its pane until just now: its agent is up there, but herdr does not name the session yet (server only, #1360). */
+  /**
+   * Asleep in its pane until just now: an agent is up there, but herdr does not name the session yet (#1360).
+   * It may be another session that got the pane, so nothing is this one's by the pane alone (#1446).
+   */
   unnamed?: true
   /** A Codex with no session id yet: which one it is, by its process and terminal (core/codex.ts codexRunOf, #1342). */
   codexRun?: string

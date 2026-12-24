@@ -444,6 +444,14 @@ describe('nodePart', () => {
     expect(got?.items[0]).toMatchObject({ key: '@server-1:pane-p1', terminal: 'term_1' })
     expect(got?.items[1]).not.toHaveProperty('terminal')
   })
+  test('#1446: a card that goes by a sleeper’s id until its session is named says so; a wrong shape is left out', () => {
+    const got = nodePart(
+      { items: [item({ unnamed: true }), item({ key: OTHER, session: OTHER, unnamed: 'yes' })] },
+      'server-1',
+    )
+    expect(got?.items[0]).toMatchObject({ unnamed: true })
+    expect(got?.items[1]).not.toHaveProperty('unnamed')
+  })
   test('#1207: a queued wake on an item and a queued launch say why; a wrong shape is left out', () => {
     const queued = { kind: 'memory', freeMb: 812, needMb: 2048 }
     const turn = { kind: 'starts', running: 2, max: 2 }

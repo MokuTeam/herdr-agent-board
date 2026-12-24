@@ -3256,9 +3256,10 @@ The session that creates a thread hears of its status changes. The session a thr
 (`new --to`, `set --assignee`) hears that once, `atlas-13 (handed to you) doing: <title>`, and from
 then on what the creator and you write in it: notes, files, a status (#1314). It may be given to a pane
 where a session is about to start (`--assignee pane-<id>`, as `spawn-agent` prints it): the thread and its
-line go to the session that starts in that terminal, never to another one that has the pane later. When
-none has started after 10 minutes, or one that is there still has no session id after 30, whoever gave
-the thread away hears so once (#1446). A session hears no line
+line go to the session that starts in that terminal, never to another one that has the pane later, nor to
+a sleeping one that had it before. When none has started after 10 minutes, or one that is there still has
+no session id after 30, whoever gave the thread away hears so once; one that starts later than that, also
+after `scheduleWaitMin`, still gets the thread and its line (#1446). A session hears no line
 about its own change, also after it moved to another device or agent (#1418), and several changes before
 a line goes out are one line. A sleeping session is
 not woken for a line (unless its watch asked for `--wake`): it gets the line when it is next awake. A

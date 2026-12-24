@@ -248,6 +248,13 @@ const folder = (p: unknown): string =>
     .replace(/\/$/, '')
     .toLowerCase()
 
+/** A card that goes by a sleeper's id only because it has the sleeper's pane, as the pane's session `entry` is for. */
+function inPane(item: Item, entry: ScheduleEntry): Item {
+  if (!item.unnamed || item.terminal !== entry.terminal) return item
+  const { unnamed, ...rest } = item
+  return { ...rest, key: entry.key, session: null }
+}
+
 /**
  * The session an entry is for (`item`): by its id, else the Claude session now in its pane and
  * folder, when that one runs in the profile the entry's session ran in (`profileOf`: a session's
@@ -260,14 +267,17 @@ const folder = (p: unknown): string =>
  * /clear, or another one started in that pane, is not the one it was asked for. An entry bound to one Codex
  * (`codexRun`) follows it to the session id its first prompt gave it: whether the Codex now in that pane is
  * the same one is the scheduler's to ask before anything is typed (#1342). One for a session in a
- * terminal (`terminal`) is for none in another (#1446).
+ * terminal (`terminal`) is for none in another (#1446), and for the one there while its card goes by the
+ * id of the sleeper that had the pane (`unnamed`): a Codex has no id of its own before its first prompt.
  */
 export function targetOf(
   entry: ScheduleEntry,
   all: Item[],
   profileOf: (key: string) => string | undefined,
 ): { item?: Item; other?: Item } {
-  const items = entry.terminal ? all.filter(i => !i.terminal || i.terminal === entry.terminal) : all
+  const items = entry.terminal
+    ? all.filter(i => !i.terminal || i.terminal === entry.terminal).map(i => inPane(i, entry))
+    : all
   const own = items.find(i => i.key === entry.key)
   if (own) return { item: own }
   if (entry.codexRun) {

@@ -5172,7 +5172,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   // --session by the id of MokuPilot's running day session, which has no pane (#393): its card on
   // the board gives its name and folder, so its lane is the day's, not the folder MokuPilot runs the
   // command in. Any other session goes as before.
-  const { itemInPane, itemParty, paneTerminal, threadsConfig } = await import('../core/work-threads.ts')
+  const { handedParty, itemInPane, itemParty, paneTerminal, threadsConfig } = await import('../core/work-threads.ts')
   if (s && target && UUID.test(target) && !s.cwd && threadsConfig(c.threads)) {
     const { runningDay } = await import('../adapters/mokupilot-day.ts')
     if (runningDay()?.session.toLowerCase() === s.key.toLowerCase()) {
@@ -5226,8 +5226,9 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
           )
         const item = items[0] ?? itemInPane(all, word)
         if (!item) return byKey()
-        foundLanes.set(item.key, itemLane(item, c))
-        return itemParty(item)
+        const party = handedParty(item, word)
+        if (party.key === item.key) foundLanes.set(item.key, itemLane(item, c))
+        return party
       }
       if (!c.nodes) return localFind()
       const { LOCAL, nodesConfig, parseNodeKey } = await import('../core/nodes.ts')
@@ -5266,14 +5267,17 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       if (hit) {
         const raw = allItems.find(i => isRecord(i) && i.key === hit.target.key)
         const item = isRecord(raw) ? raw : null
+        const party = item && handedParty(item as unknown as Item, word)
+        if (party && party.key !== hit.target.key) return party
         foundLanes.set(hit.target.key, itemLane(item, c))
         const { key, name } = hit.target
         return { kind: 'session', key, name, ...paneTerminal(key, item?.terminal) }
       }
       const inPane = itemInPane(allItems.filter(isRecord) as unknown as Item[], word)
       if (inPane) {
-        foundLanes.set(inPane.key, itemLane(inPane, c))
-        return itemParty(inPane)
+        const party = handedParty(inPane, word)
+        if (party.key === inPane.key) foundLanes.set(inPane.key, itemLane(inPane, c))
+        return party
       }
       const at = parseNodeKey(word)
       if (at && Object.hasOwn(nodesCfg.devices, at.device) && UUID.test(at.key))
