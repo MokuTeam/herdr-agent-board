@@ -2012,6 +2012,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       resumeLarge: deps.settings().resumeLarge,
       platform,
       timing,
+      // Woken by the board while this wake (a Telegram message's) waited for its turn: there, no second tab.
+      reuseLive: true,
       snapshot: snapshotNow,
       onOpened(pane) {
         const { [key]: _gone, ...rest } = sessions

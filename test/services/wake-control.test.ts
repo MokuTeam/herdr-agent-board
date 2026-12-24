@@ -274,6 +274,30 @@ test('turned on again before wake ended: its workspace stays', async () => {
   c.stop()
 })
 
+test('turned on by hand in config.json before wake ended: its workspace stays, and it is started again', async () => {
+  isolatedHome()
+  const herdrCalls: string[][] = []
+  const started: string[][] = []
+  let answers = true
+  const c = createWakeControl({
+    cfg: on(),
+    answers: async () => answers,
+    starter: (args = []) => started.push(args),
+    herdr: async <T>(args: string[]) => {
+      herdrCalls.push(args)
+      return snapshot([shell]) as T
+    },
+    pollMs: 10,
+  })
+  await c.turn(false)
+  writeFileSync(configFile(), JSON.stringify({ language: 'en', wake: { enabled: true, port: PORT } }))
+  answers = false
+  await until(() => started.length > 0)
+  await Bun.sleep(30)
+  expect([herdrCalls, started]).toEqual([[], [[]]])
+  c.stop()
+})
+
 test('view: each WakeState from the status file and reach', async () => {
   isolatedHome()
   let now = 10_000_000

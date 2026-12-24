@@ -353,7 +353,12 @@ export async function wakeInPane(
   if ('error' in found) return { ok: false, why: 'line', error: found.error }
   return withPane(target.pane, async () => {
     const prompt = o.fresh ? null : await atPrompt(io, target.pane)
-    if (!o.fresh && !prompt) return { ok: false, why: 'busy', error: ERRORS.busy }
+    if (!o.fresh && !prompt) {
+      // It may be up already: woken by hand, or by another process since the caller looked.
+      const now = await io.pane(target.pane)
+      if (now?.agent === 'claude' && now.agent_session?.value === target.session) return { ok: true, already: true }
+      return { ok: false, why: 'busy', error: ERRORS.busy }
+    }
     clock(o).log(`waking ${target.session} in ${target.pane}`)
     if (prompt) await io.sendKeys(target.pane, clearKeyFor(prompt.shell, o.platform))
     // Only a Claude that ended on its own, or was killed, leaves its keyboard modes on (#1209).

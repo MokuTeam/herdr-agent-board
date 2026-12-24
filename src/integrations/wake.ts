@@ -99,7 +99,7 @@ function fileSleepers(sessionsFile: string): SleepingSession[] {
         pane: s.freed ? '' : pane,
         session: s.session,
         workspace: s.freed?.workspaceLabel ?? '',
-        ...(s.freed && { cwd: s.cwd ?? '' }),
+        ...((s.freed || s.cwd) && { cwd: s.cwd ?? '' }),
         slept_at: new Date(s.slept_at).toISOString(),
         exited: !!s.exited,
         ...(s.profileDir && { profile: { dir: s.profileDir, ...(s.profile && { id: s.profile }) } }),

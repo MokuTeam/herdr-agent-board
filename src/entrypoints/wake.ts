@@ -37,7 +37,7 @@ import { readAllNodeEnvFiles } from '../adapters/node-env.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
 import { oldRouterAt, WAKE_HOLD_LEVEL, wakeAnswers } from '../adapters/wake-api.ts'
-import { readWakeStatus, wakeLog, wakeSessionsFile, writeWakeStatus } from '../adapters/wake-files.ts'
+import { changeWakeStatus, readWakeStatus, wakeLog, wakeSessionsFile, writeWakeStatus } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { scheduledJobs } from '../adapters/wake-transcripts.ts'
 import { nodeConfig, nodesConfig } from '../core/nodes.ts'
@@ -145,6 +145,8 @@ let reaper: Loop | null = null
 let telegram: Telegram | null = null
 /** Set once the process is on its way out: the code it ends with, and what new sleeps and wakes are told. */
 let leaving: { code: number; why: string } | null = null
+/** Whether a supervisor started this process and is still there. */
+let supervised = process.send !== undefined
 
 const cfg = reapDry || deliverArgs ? loadConfig() : liveConfig(followSettings)
 /** Wake's settings as config.json has them now. */
@@ -231,14 +233,16 @@ const sameTelegram = (a: TelegramStatus | undefined, b: TelegramStatus): boolean
  */
 function telegramToFile(state: TelegramStatus): void {
   try {
-    const now = readWakeStatus()
-    if (now && !sameTelegram(now.telegram, state)) writeWakeStatus({ ...now, telegram: state })
+    changeWakeStatus(now => (sameTelegram(now.telegram, state) ? null : { ...now, telegram: state }))
   } catch (err) {
     wakeLog(`could not write wake's status: ${messageOf(err)}`)
   }
 }
 
-/** config.json changed: turned off, the process ends with 0 (leave); the reaper's loop follows its switch. */
+/**
+ * config.json changed: turned off, the process ends with 0 (leave); another `port`, it starts again to
+ * listen there, as the board asks that one from now on; the reaper's loop follows its switch.
+ */
 function followSettings(): void {
   if (leaving?.code === 0) return
   const s = settings()
@@ -247,6 +251,10 @@ function followSettings(): void {
     return
   }
   if (leaving) return
+  if (s.port !== start.port) {
+    leave(RESTART_EXIT, 'wake is restarting', `wake.port is ${s.port} in config.json now: restarting`)
+    return
+  }
   followTelegram()
   if (s.reaper.enabled && !reaper) {
     reaper = reaperLoop()
@@ -278,13 +286,15 @@ function leave(code: number, why: string, said: string): void {
 /**
  * Ends with leaving's code once the wakes and sleeps under way are done, at most the longer of
  * 180 s and a wake's own wait and 30 s; the server is stopped gently first, so the answer of a call
- * that was waited for still goes out.
+ * that was waited for still goes out. Turned on again meanwhile, it ends with 75 instead of 0 while its
+ * supervisor is there to start it again: ended with 0 it would stay down with the switch on.
  */
 async function drainAndExit(): Promise<void> {
   const graceMs = Math.max(OFF_GRACE_MS, settings().wakeTimeoutSec * 1000 + WAKE_GRACE_MS)
   for (const deadline = Date.now() + graceMs; engine.busy() > 0 && Date.now() < deadline; ) await Bun.sleep(100)
   await Promise.race([server?.stop(), Bun.sleep(ANSWERS_OUT_MS)])
-  process.exit(leaving?.code ?? 0)
+  const back = supervised && wakeSwitch({ exists: existsSync(configFile()), raw: readConfigFile() })
+  process.exit(leaving?.code || (back ? RESTART_EXIT : 0))
 }
 
 /** POST's body as an object; one that does not parse is {}. */
@@ -492,5 +502,6 @@ process.on('message', m => {
 // after a code change nor watch its health, so it leaves as when turned off, giving its port back
 // for the wake its next start opens.
 process.on('disconnect', () => {
+  supervised = false
   if (leaving?.code !== 0) leave(0, 'wake is stopping', 'its supervisor is gone: stopping')
 })

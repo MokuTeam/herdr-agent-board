@@ -612,13 +612,9 @@ export function checkSetup(facts: SetupFacts, t: Translator = english, view?: Se
   if (w) {
     const port = { port: w.port }
     const log = { file: w.log }
-    if (w.state === 'running' || w.state === 'starting')
-      add(
-        'wake',
-        'ok',
-        t(w.state === 'running' ? 'setup.wake.running' : 'setup.wake.starting'),
-        t('setup.wake.runningDetail', { ...port, n: w.asleep }),
-      )
+    if (w.state === 'running')
+      add('wake', 'ok', t('setup.wake.running'), t('setup.wake.runningDetail', { ...port, n: w.asleep }))
+    else if (w.state === 'starting') add('wake', 'ok', t('setup.wake.starting'))
     else if (w.state === 'off') add('wake', 'off', t('setup.wake.newOff'), '', t('setup.wake.newOffFix'))
     else if (w.state === 'crashed')
       add('wake', 'error', t('setup.wake.crashed'), w.error ?? '', t('setup.wake.crashedFix', log))
