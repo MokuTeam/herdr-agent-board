@@ -224,6 +224,47 @@ describe('spend service', () => {
     expect(JSON.stringify(report)).not.toContain('private-id')
   })
 
+  test('a session moved here with no card counts in the lane of its folder here, not of the one it began in (#689)', async () => {
+    const home = join(isolatedHome(), 'home')
+    const claudeRoot = join(home, '.claude')
+    const atlasDir = join(home, 'atlas')
+    // Not looked for on disk: a folder gone since keeps its lane.
+    const proj = join(claudeRoot, 'projects', projectFolderName(atlasDir))
+    mkdirSync(proj, { recursive: true })
+    const lines = (cwds: string[]): string =>
+      [
+        ...cwds.map(cwd => ({ type: 'user', cwd, timestamp: '2026-11-23T09:00:00Z', message: { content: 'hi' } })),
+        {
+          type: 'assistant',
+          timestamp: '2026-11-23T09:01:00Z',
+          message: { id: 'm1', model: 'claude-sonnet-4-6', usage: { input_tokens: 100, output_tokens: 40 } },
+        },
+      ]
+        .map(l => `${JSON.stringify(l)}\n`)
+        .join('')
+    const moved = '66666666-6666-4666-8666-666666666666'
+    const stayed = '77777777-7777-4777-8777-777777777777'
+    writeFileSync(join(proj, `${moved}.jsonl`), lines(['C:\\Work\\ben', atlasDir]))
+    writeFileSync(join(proj, `${stayed}.jsonl`), lines([atlasDir, join(home, 'elsewhere')]))
+    const report = await collectSpend({
+      cfg: cfgOf(home),
+      deps: {
+        profiles: () => profileSet([], claudeRoot),
+        homes: createProfileHomes(),
+        codex: createCodexHome(join(home, 'no-codex')),
+      },
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      codexRoots: [],
+      piRoots: [],
+    })
+    expect(report.sessions.map(s => [s.key, s.lane]).sort()).toEqual([
+      [moved, 'atlas'],
+      [stayed, 'atlas'],
+    ])
+  })
+
   test('sessionSpend returns null for agy items, transcript-less panes, and setups without Codex/pi dirs', async () => {
     const dir = isolatedHome()
     const home = join(dir, 'home')

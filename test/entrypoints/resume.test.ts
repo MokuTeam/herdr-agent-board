@@ -411,6 +411,29 @@ test('in a folder that is not the project, it goes to the folder the transcript 
   expect(box.calls()).toEqual([])
 })
 
+test('a session moved here from another computer goes to its folder here, the other one there or not (#689)', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const home = box.env.USERPROFILE as string
+  const here = join(box.dir, 'Проект x 50%')
+  const same = join(box.dir, 'atlas')
+  for (const dir of [here, same]) mkdirSync(dir, { recursive: true })
+  for (const source of ['C:\\Work\\atlas', '/srv/no-such/atlas', same]) {
+    const session = randomUUID()
+    const dir = join(s.work, 'projects', projectFolderName(here))
+    mkdirSync(dir, { recursive: true })
+    const lines = [{ cwd: source }, { type: 'user' }, { type: 'user', cwd: here }]
+    writeFileSync(join(dir, `${session}.jsonl`), `${lines.map(l => JSON.stringify(l)).join('\n')}\n`)
+    const r = await resumeIn(box, s, [session, '--profile', 'work'], home)
+    expect(r.code).toBe(7)
+    expect([source, r.claude]).toEqual([
+      source,
+      { args: ['--resume', session], configDir: s.work, cwd: realpathSync(here) },
+    ])
+  }
+  expect(box.calls()).toEqual([])
+})
+
 test('found nowhere, or that folder gone: the current folder, as today', async () => {
   const box = await sandbox()
   const s = setUp(box)

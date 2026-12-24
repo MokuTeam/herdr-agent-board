@@ -383,6 +383,12 @@ export async function transcriptCwd(
   return first || fb
 }
 
+/**
+ * transcriptCwd by the project folder's name alone, no folder looked for on disk (#689): for a list of
+ * sessions, whose folders may be on a drive that does not answer.
+ */
+export const projectCwd = (transcript: string): Promise<string> => transcriptCwd(transcript, '', { isDir: () => true })
+
 const normCwd = (s: string): string =>
   /^[a-z]:/i.test(s) ? s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : s.replace(/\/+$/, '')
 
@@ -586,7 +592,7 @@ export function createClaudeHome(root: string, tempDir: string = tmpdir()): Clau
           const newest = (await Promise.all(files.map(async f => ({ f, m: await mtime(join(dir, f)) })))).sort(
             (a, b) => b.m - a.m,
           )[0]
-          return { cwd: newest ? await cwdOf(join(dir, newest.f)) : null, at: m }
+          return { cwd: newest ? await projectCwd(join(dir, newest.f)) : null, at: m }
         }),
       )
       for (const { cwd, at } of cwds) {
