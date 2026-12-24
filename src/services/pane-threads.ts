@@ -12,7 +12,7 @@
 // handed over with no line (its caller briefs the session itself) says nothing.
 //
 // shortcut: since when a terminal is empty is kept in memory: a board that restarts counts again.
-import type { BoardDb } from '../adapters/db.ts'
+import { type BoardDb, sinceWritten } from '../adapters/db.ts'
 import { listEntries, updateEntry } from '../adapters/schedule-store.ts'
 import { entriesOf, heldInPane, markMissed, paneSessions, rekeySession } from '../adapters/work-thread-store.ts'
 import { keyName, paneOfKey, parseNodeKey } from '../core/node-key.ts'
@@ -57,7 +57,7 @@ export function paneThreadTick(): (ctx: PaneThreadsCtx) => number {
   return ctx => {
     const { db, items, now } = ctx
     if (!items) return 0
-    const panes = paneSessions(db)
+    const panes = sinceWritten(db, 'pane sessions', () => paneSessions(db))
     const named = new Set(panes.map(idOf))
     for (const id of empty.keys()) if (!named.has(id)) empty.delete(id)
     let moved = 0

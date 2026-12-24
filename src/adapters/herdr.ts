@@ -370,9 +370,9 @@ export async function codexIn(pane: string): Promise<{ run: string; session: str
 
 export const codexRunIn = async (pane: string): Promise<string | null> => (await codexIn(pane))?.run ?? null
 
-/** Workspaces, tabs, panes and agents in one call. */
-export async function snapshot(): Promise<HerdrSnapshot> {
-  const snap = asSnapshot(await herdr(['api', 'snapshot']))
+/** Workspaces, tabs, panes and agents in one call; of herdr's `answer` when somebody asked it already. */
+export async function snapshot(answer?: unknown): Promise<HerdrSnapshot> {
+  const snap = asSnapshot(answer === undefined ? await herdr(['api', 'snapshot']) : answer)
   if (snap.panes.some(p => p.agent === CODEX_AGENT && !p.agent_session?.value))
     snap.panes = await Promise.all(snap.panes.map(pane => withResumedSession(pane)))
   return snap

@@ -13,6 +13,7 @@ import {
   migrate,
   openDb,
   replaceContents,
+  sinceWritten,
   sqliteAtLeast,
 } from '../../src/adapters/db.ts'
 import { LATEST, MIGRATIONS } from '../../src/adapters/db-schema.ts'
@@ -182,6 +183,57 @@ test('copyTo makes a whole copy while the file is open; integrityOf checks one',
   assert.deepEqual(integrityOf(copy), { ok: true, version: LATEST })
   damage(copy, 0, 64)
   assert.equal(integrityOf(copy).ok, false)
+  db.close()
+})
+
+test('what a refresh read stands until anybody writes to the database, and not a moment longer (#1463)', () => {
+  isolatedHome()
+  const db = openDb()
+  const other = openDb() // another process's connection is the same to SQLite
+  assert.ok(db && other)
+  db.db.exec('CREATE TABLE things (id TEXT PRIMARY KEY, n INTEGER) STRICT')
+  let reads = 0
+  const sum = () =>
+    sinceWritten(db, 'sum', () => {
+      reads++
+      return (db.db.query('SELECT coalesce(sum(n), 0) AS n FROM things').get() as { n: number }).n
+    })
+  assert.deepEqual([sum(), sum(), sum(), reads], [0, 0, 0, 1])
+  const change = (at: typeof db, sql: string) => at.write('user', tx => void tx.db.query(sql).run())
+  for (const [at, id, added, moved] of [
+    [db, 'a', 5, 6],
+    [other, 'b', 11, 13],
+  ] as const) {
+    change(at, `INSERT INTO things VALUES ('${id}', 5)`)
+    assert.equal(sum(), added)
+    change(at, 'UPDATE things SET n = n + 1')
+    assert.equal(sum(), moved)
+  }
+  change(other, "DELETE FROM things WHERE id = 'a'")
+  assert.equal(sum(), 6)
+  change(db, 'DELETE FROM things')
+  assert.equal(sum(), 0)
+  const before = reads
+  assert.deepEqual([sum(), sum(), reads], [0, 0, before])
+  // What a change sees that is then rolled back is not kept.
+  assert.throws(() =>
+    db.write('user', tx => {
+      tx.db.query("INSERT INTO things VALUES ('c', 9)").run()
+      assert.equal(sum(), 9)
+      throw new Error('no')
+    }),
+  )
+  assert.equal(sum(), 0)
+  // Two questions are two answers, and each connection has its own.
+  assert.equal(
+    sinceWritten(db, 'other', () => 'x'),
+    'x',
+  )
+  assert.equal(
+    sinceWritten(other, 'sum', () => 'y'),
+    'y',
+  )
+  other.close()
   db.close()
 })
 

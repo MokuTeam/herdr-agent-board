@@ -16,7 +16,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { folderNames, folderRecords } from './folder-records.ts'
+import { fileWritten, folderNames, folderRecords } from './folder-records.ts'
 import { type Guard, isRecord, readJson, replaceFile, updateJson, withLock } from './json-store.ts'
 
 /** The key with every character a plain name cannot hold as `_`. */
@@ -135,9 +135,12 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
       return !r || owns(r, key)
     },
 
-    /** Every record by the key it names. The map and each record are the caller's own; what is inside a record is not (folder-records.ts). */
-    all(): Map<string, T> {
-      const of = records(dir())
+    /**
+     * Every record by the key it names. The map and each record are the caller's own; what is inside a
+     * record is not, and `shown` is for what is only shown (folder-records.ts).
+     */
+    all(shown = false): Map<string, T> {
+      const of = records(dir(), shown)
       if (made?.of !== of) {
         const byKey = new Map<string, T>()
         for (const r of of.values()) {
@@ -180,6 +183,7 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
       for (const file of [ownFile(key), ...(!r || owns(r, key) ? [plainFile(key)] : [])])
         try {
           unlinkSync(file)
+          fileWritten(file)
         } catch {}
     },
   }
