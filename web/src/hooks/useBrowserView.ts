@@ -2,7 +2,12 @@
 // Manages tab discovery, SSE frame/meta/control streaming onto a fitted canvas, explicit Take over /
 // Hand back control state, mouse/wheel/keyboard capture only while held, and release on close.
 import { createRef, type RefObject, useEffect, useState } from 'react'
-import type { BrowserInputMessage, BrowserStreamEvent, BrowserTab } from '../../../src/core/browser-view.ts'
+import {
+  type BrowserInputMessage,
+  type BrowserStreamEvent,
+  type BrowserTab,
+  letsGo,
+} from '../../../src/core/browser-view.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { type BrowserApi, type BrowserInputResult, type BrowserStreamHandle, browserApi } from '../api/browser.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -277,9 +282,11 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     composing: false,
     /** Keys the person holds down, by code, each with the key-up that lifts it. */
     keysDown: new Map<string, InputOf<'key'>>(),
-    /** The same for the keys whose key-down went to the server, until their key-up does. */
+    /** The same for the keys whose key-down went to the server, until their key-up does and is not refused. */
     keysSent: new Map<string, InputOf<'key'>>(),
     buttonsDown: new Map<MouseButton, HeldButton>(),
+    /** The buttons whose mouse-down went to the server, until their mouse-up is done. */
+    buttonsSent: new Set<MouseButton>(),
     lastClick: { at: 0, x: 0, y: 0, button: '', count: 0 },
     pendingMove: null as BrowserInputPayload | null,
     moveScheduled: false,
@@ -287,6 +294,10 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     wheelScheduled: false,
     queueTail: Promise.resolve(),
     abortQueue: null as AbortController | null,
+    /** How many inputs were queued, and up to which one they are dropped, but for what lets go (skipLate). */
+    queued: 0,
+    skipTo: 0,
+    toldLate: false,
     orderClient: newOrderClient(),
     orderSeq: 0,
   }
@@ -451,14 +462,71 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     forgetInput()
     s.moveScheduled = false
     s.wheelScheduled = false
+    s.toldLate = false
   }
 
   function forgetInput(): void {
     s.keysDown.clear()
     s.keysSent.clear()
     s.buttonsDown.clear()
+    s.buttonsSent.clear()
     s.pendingMove = null
     s.pendingWheel = null
+  }
+
+  /** What the person still holds down is let go on the tab, after the ups already queued. */
+  function liftAll(): void {
+    for (const [button, held] of pressed()) liftButton(button, held.up, false)
+    for (const up of s.keysDown.values()) void enqueueInput(up, false)
+    s.keysDown.clear()
+  }
+
+  /**
+   * An input came too late to be done (#1605): the link stood still, and so did the picture. The tab stays held.
+   * What was queued meanwhile is not sent, as the third click without the first is worse than none; every button
+   * and key that is down on the tab goes up before anything new.
+   */
+  function skipLate(): void {
+    s.skipTo = s.queued
+    s.pendingMove = null
+    s.pendingWheel = null
+    liftAll()
+    // Once for all that comes late until the link is well again.
+    if (!s.toldLate) deps.toast(t()('term.err.held'), true)
+    s.toldLate = true
+  }
+
+  /** Notes what goes to the tab as down there; false for an up of what is not. */
+  function noteSent(body: BrowserInputPayload): boolean {
+    if (body.type === 'key') {
+      if (body.event === 'up') return s.keysSent.delete(keyId(body))
+      s.keysSent.set(keyId(body), keyUp(body))
+    } else if (body.type === 'mouse' && body.button !== 'none') {
+      if (body.event === 'up') return s.buttonsSent.has(body.button)
+      if (body.event === 'down') s.buttonsSent.add(body.button)
+    }
+    return true
+  }
+
+  const isDown = (body: BrowserInputPayload): boolean =>
+    body.type === 'key'
+      ? s.keysSent.has(keyId(body))
+      : body.type === 'mouse' && body.button !== 'none' && s.buttonsSent.has(body.button)
+
+  /** The answer to a button or a key: a down that was not done holds nothing, an up that was not is still to be sent. */
+  function noteAnswer(body: BrowserInputPayload, res: BrowserInputResult, wasDown: boolean): void {
+    if (body.type === 'mouse' && body.button !== 'none') {
+      if (body.event === 'up' ? res.ok : body.event === 'down' && res.code === 'late' && !wasDown)
+        s.buttonsSent.delete(body.button)
+    } else if (body.type === 'key') {
+      const id = keyId(body)
+      if (body.event === 'down') {
+        if (res.code === 'late' && !wasDown) s.keysSent.delete(id)
+      } else if (!res.ok) {
+        s.keysSent.set(id, body)
+        if (!s.keysDown.has(id)) s.keysDown.set(id, body)
+      }
+    }
   }
 
   function resetHeldState(): void {
@@ -473,18 +541,24 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!s.abortQueue) s.abortQueue = new AbortController()
     const { signal } = s.abortQueue
     const full = { session: sessionOf(key), ...body }
+    const nth = ++s.queued
     const task = s.queueTail.then(async (): Promise<BrowserInputResult | null> => {
       if (signal.aborted || s.key !== key) return null
+      if (nth <= s.skipTo && !letsGo(body) && body.type !== 'take') return null
+      const wasDown = isDown(body)
+      if (!noteSent(body)) return null
       // Allocate sequence when this serialized step fires; on refusal reset so later calls retry cleanly.
       const order = `${s.orderClient}:${++s.orderSeq}`
-      if (body.type === 'key') {
-        if (body.event === 'down') s.keysSent.set(keyId(body), keyUp(body))
-        else s.keysSent.delete(keyId(body))
-      }
       const res = await api.sendInput(key, full, { signal, order })
+      if (!signal.aborted) noteAnswer(body, res, wasDown)
+      if (res.ok && !letsGo(body)) s.toldLate = false
       if (!res.ok && !signal.aborted) {
         s.orderClient = newOrderClient()
         s.orderSeq = 0
+        if (res.code === 'late') {
+          if (!letsGo(body) && body.type !== 'take') skipLate()
+          return res
+        }
         if (
           body.type !== 'take' &&
           body.type !== 'release' &&
@@ -537,7 +611,9 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     const held = s.buttonsDown.get(button)
     if (held) Object.assign(held, { up, lifted: true })
     void enqueueInput(up, notifyConflict).then(res => {
-      if (res?.ok && s.buttonsDown.get(button) === held) s.buttonsDown.delete(button)
+      if (!held || s.buttonsDown.get(button) !== held) return
+      if (!s.buttonsSent.has(button)) s.buttonsDown.delete(button)
+      else if (res) held.lifted = false
     })
   }
 
@@ -831,9 +907,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!s.open || !key || !tab || s.pendingControl || s.holder !== 'person') return
     s.pendingControl = true
     changed()
-    for (const [button, held] of pressed()) liftButton(button, held.up, false)
-    for (const up of s.keysDown.values()) void enqueueInput(up, false)
-    s.keysDown.clear()
+    liftAll()
     const res = await enqueueInput({ profile: tab.profile, tab_id: tab.tab_id, type: 'release' }, false)
     if (!res || !s.open || s.key !== key || s.activeTab?.profile !== tab.profile || s.activeTab?.tab_id !== tab.tab_id)
       return
@@ -959,6 +1033,8 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       const modCombo = e.ctrlKey || e.altKey
       if (modCombo || SPECIAL_KEYS.has(e.key)) {
         e.preventDefault()
+        // Lifted on the tab while the person held on (skipLate): it is down there again at the next press.
+        if (e.repeat && !s.keysDown.has(e.code || e.key)) return
         sendKeyEvent('down', e)
       }
     }

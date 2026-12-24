@@ -2,7 +2,7 @@
 // terminal's guards: X-Board header, the board's own Origin and fresh herdr data on input POSTs,
 // the per-run fs-token + Origin on `/tabs` and `/stream`, and `x-browser-order` input ordering.
 // `"browserView": false` in config.json turns every route here into a 404.
-import { type BrowserStreamEvent, browserViewOn, parseStreamParams } from '../../core/browser-view.ts'
+import { type BrowserStreamEvent, browserViewOn, letsGo, parseStreamParams } from '../../core/browser-view.ts'
 import { t } from '../../core/lang.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { BrowserInputOrder, BrowserInputResult, BrowserViewService } from '../../services/browser-view.ts'
@@ -26,12 +26,6 @@ const SSE_HEADERS = {
   connection: 'keep-alive',
   'x-accel-buffering': 'no',
   'x-content-type-options': 'nosniff',
-}
-
-/** Whether an input only lets go: the tab given back, a button or a key that comes up. */
-function letsGo(body: unknown): boolean {
-  const { type, event } = (body ?? {}) as { type?: unknown; event?: unknown }
-  return type === 'release' || event === 'up'
 }
 
 function orderOf(req: Request): BrowserInputOrder | undefined {
@@ -187,10 +181,11 @@ export function browserRoute(app: BrowserRouteApp): Route {
       const body = await ctx.rawBody()
       const sent = sentAt(req)
       // Held up on the link from the master (#1605): a click or a key is not done late, as in a terminal
-      // (#1500). What lets go still is while its page waits, or a button would stay down on the tab.
+      // (#1500). What lets go still is while its page waits, or a button would stay down on the tab. By this
+      // code of its own the page keeps the tab, and lifts what it holds down there (useBrowserView.ts).
       const late = sent !== null && (await tooLate(req, sent, letsGo(body) ? Number.POSITIVE_INFINITY : undefined))
       const result: BrowserInputResult = late
-        ? { ok: false, status: 409, error: t('term.err.held') }
+        ? { ok: false, status: 409, code: 'late', error: t('term.err.held') }
         : await browserView.sendInput(item, body, { ...(order && { order }), signal: req.signal })
       const res = json(result.ok ? 200 : (result.status ?? 409), result)
       if (order) res.headers.set('x-browser-order', `${order.client}:${order.seq}`)

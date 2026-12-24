@@ -14,6 +14,7 @@
 // Made by server/app.ts only once `nodes` is configured.
 import { createHash } from 'node:crypto'
 import { pace } from '../../adapters/pacing.ts'
+import { letsGo } from '../../core/browser-view.ts'
 import { takeEvents } from '../../core/event-stream.ts'
 import { FLAGS_EVERY_MS } from '../../core/master-flags.ts'
 import {
@@ -62,7 +63,7 @@ export interface MasterRelayRunnerOptions {
   maxStreamsPerDevice?: number
   /** How many writes' answers are remembered per device. */
   ledgerMax?: number
-  /** How long a terminal's body may take to come from the node (tests set it). */
+  /** How long a terminal's keys, or a browser tab's input, may take to come from the node (tests set it). */
   termBodyMs?: number
   /**
    * This board's feature flags for its nodes (#775, services/nodes/master-flags.ts): posted to a
@@ -88,11 +89,15 @@ const DEFAULT_MAX_STREAMS = 16
 const DEFAULT_LEDGER_MAX = 500
 /** As the terminal itself takes a request for (services/terminals.ts LATE_MS): what comes later is not typed. */
 const TERM_BODY_MS = 4000
+/** One held up that is done all the same waits this long first: that its page gave up may come right behind it. */
+const GONE_MS = 300
 
 /** A request the relay's rules took: the path it runs at, and what it is to a terminal or a browser view. */
 interface Checked {
   path: string
   term?: RelayTerm
+  /** `term` is of a browser view. */
+  browser?: true
   /** Its answer goes back as it comes (RelayEntry.stream): events, or a file's bytes. */
   stream?: true
 }
@@ -120,6 +125,20 @@ function answerHeadersOf(res: Response): Record<string, string> {
     if (v !== null) out[name] = v
   }
   return out
+}
+
+/** How long a request is on its way from the node: by the node's clock where both sides say it, else since `asked`, for its body. */
+function heldFor(link: Link, { at }: RelayRequest, asked: number): number {
+  const now = at === undefined ? null : link.nodeNow()
+  return Math.max(Date.now() - asked, at !== undefined && now !== null ? now - at : 0)
+}
+
+function jsonOf(body: Uint8Array | null): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(body ?? undefined))
+  } catch {
+    return null
+  }
 }
 
 /** The answer's body, at most `max` bytes; null when larger. */
@@ -266,7 +285,7 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     if (!plainPath(rawPathOf(path))) return failure(400, RELAY_ERRORS.path)
     return {
       path,
-      ...(match.kind === 'keyed' && match.term && { term: match.term }),
+      ...(match.kind === 'keyed' && match.term && { term: match.term, ...(match.browser && { browser: true }) }),
       ...(entry?.stream && { stream: true }),
     }
   }
@@ -332,15 +351,19 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     device: string,
     link: Link,
     req: RelayRequest,
-    { path, term, stream }: Checked,
+    { path, term, browser, stream }: Checked,
     ac: AbortController,
     linkSignal: AbortSignal,
   ): Promise<Recorded | null> {
     const asked = Date.now()
     const body = await bodyOf(link, req, ac.signal)
     // Its caller was there when the node gave it, and may have given up while it was held up on the way.
-    if (term === 'write' && Date.now() - asked > (o.termBodyMs ?? TERM_BODY_MS))
-      return failure(504, RELAY_ERRORS.timeout)
+    if (term === 'write' && heldFor(link, req, asked) > (o.termBodyMs ?? TERM_BODY_MS)) {
+      // What lets go is done all the same, as on the link to the tab's own node (server/routes/browser.ts).
+      if (!browser || !letsGo(jsonOf(body))) return failure(504, RELAY_ERRORS.timeout)
+      await sleep(GONE_MS, ac.signal)
+      if (ac.signal.aborted) return null
+    }
     const headers = new Headers()
     for (const name of RELAY_REQUEST_HEADERS) {
       const v = req.headers[name]

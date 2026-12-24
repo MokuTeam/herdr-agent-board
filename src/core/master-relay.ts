@@ -626,6 +626,8 @@ export interface RelayRequest {
   hasBody?: true
   /** A fetched body's SHA-256 (hex): what the master checks it by and keys a write with. */
   bodySha?: string
+  /** When the node sent it, by its own clock: told for a terminal's keys and a browser tab's input, never done late (#1605). */
+  at?: number
 }
 
 export interface RelayHead {
@@ -688,7 +690,7 @@ function whoOf(raw: unknown): RelayWho | null {
 /** A request as it came on the stream, or null. */
 export function relayRequestOf(raw: unknown): RelayRequest | null {
   if (!isObject(raw)) return null
-  const { id, method, path, headers, who, idem, body, hasBody, bodySha } = raw
+  const { id, method, path, headers, who, idem, body, hasBody, bodySha, at } = raw
   if (!isRelayId(id) || (method !== 'GET' && method !== 'POST')) return null
   if (
     typeof path !== 'string' ||
@@ -707,6 +709,7 @@ export function relayRequestOf(raw: unknown): RelayRequest | null {
   if (body !== undefined && hasBody) return null
   if (hasBody !== true ? bodySha !== undefined : typeof bodySha !== 'string' || !/^[0-9a-f]{64}$/.test(bodySha))
     return null
+  if (at !== undefined && !Number.isSafeInteger(at)) return null
   return {
     id,
     method,
@@ -716,6 +719,7 @@ export function relayRequestOf(raw: unknown): RelayRequest | null {
     ...(idem !== undefined && { idem }),
     ...(body !== undefined && { body }),
     ...(hasBody === true && { hasBody: true as const, bodySha: bodySha as string }),
+    ...(at !== undefined && { at: at as number }),
   }
 }
 

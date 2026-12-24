@@ -436,6 +436,7 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         ...(write && { idem: given ?? newId() }),
         ...(write && bytes.byteLength > 0 && !fetched && { body: Buffer.from(bytes).toString('base64') }),
         ...(fetched && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
+        ...(term === 'write' && { at: Date.now() }),
       }
       const entryHeadMs = entry?.headMs
       let waitMs =

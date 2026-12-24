@@ -153,12 +153,16 @@ export function browserApi(t: () => Translator): BrowserApi {
         })
         const raw: unknown = await res.json().catch(() => null)
         const rec = isRecord(raw) ? raw : {}
-        const error = (!res.ok && farAnswer(rec, res.status, t())) || rec.error
+        // Held up on the link for too long, and nothing was done: the computer of the tab says so by its code, the
+        // shared board, on the way there, by this answer (#1605). To the page they are the same.
+        const late = rec.code === 'late' || (res.status === 504 && rec.error === 'master-relay-timeout')
+        const code = late ? 'late' : rec.code
+        const error = late ? t()('term.err.held') : (!res.ok && farAnswer(rec, res.status, t())) || rec.error
         return {
           ok: res.ok && rec.ok !== false,
           status: res.status,
           ...(rec.holder === 'agent' || rec.holder === 'person' ? { holder: rec.holder } : {}),
-          ...(typeof rec.code === 'string' && { code: rec.code }),
+          ...(typeof code === 'string' && { code }),
           ...(typeof error === 'string' && { error }),
         }
       } catch (err) {

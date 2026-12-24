@@ -319,6 +319,7 @@ test('node worker starts verifier on its node via placer + node launch + exactSe
       payloadAt: NOW,
     }),
     payload: () => null,
+    nodeNow: () => null,
     status: async () => status,
     fetch: async (path, init) => {
       if (path === '/api/node/launch') {
@@ -791,6 +792,7 @@ test('node verifier cwd on master does not bypass remote pinning; fail verdict r
       payloadAt: NOW,
     }),
     payload: () => null,
+    nodeNow: () => null,
     status: async () => nodeStatus(),
     fetch: async (path, init) => {
       if (path === '/api/node/uplink')
@@ -946,6 +948,7 @@ test('node verdict identity check: refuses wrong session, --session spoof, missi
       payloadAt: NOW,
     }),
     payload: () => null,
+    nodeNow: () => null,
     status: async () => nodeStatus(),
     fetch: async (path, init) => {
       if (path === '/api/node/uplink')
@@ -1569,6 +1572,7 @@ test('queued verifier is cancelled when verification ends (timeout, owner confir
       payloadAt: now,
     }),
     payload: () => null,
+    nodeNow: () => null,
     status: async () => currentStatus(),
     fetch: async (path, init) => {
       if (path === '/api/node/launch') {

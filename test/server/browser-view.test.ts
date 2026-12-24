@@ -552,7 +552,11 @@ describe('browser view server routes & poller', () => {
 
     // Over 4 seconds on the way: neither control nor a click is taken.
     const late = await input({ ...at, type: 'take' }, sent(5000))
-    expect([late.status, late.body.error]).toEqual([409, expect.stringContaining('nothing was done')])
+    expect([late.status, late.body.code, late.body.error]).toEqual([
+      409,
+      'late',
+      expect.stringContaining('nothing was done'),
+    ])
     expect((await input({ ...at, type: 'take' }, sent(1000))).status).toBe(200)
     expect((await input(mouse('down'), sent(5000))).status).toBe(409)
     expect((await input(mouse('down'), sent(1000))).status).toBe(200)

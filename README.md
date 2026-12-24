@@ -6059,10 +6059,13 @@ A request that names another machine's session (`/api/session/@<device>:<key>/..
 and the master hands it to its own node proxy. So does one for its terminal
 (`/api/term/@<device>:<key>/...`, #830): the screen's stream, and opening, closing and typing, for a
 session of another node or of the master's own; and one for the live view of its browser tabs
-(`/api/browser/@<device>:<key>/tabs`, `stream` and `input`, #1605). A click or a key that the link
+(`/api/browser/@<device>:<key>/tabs`, `stream` and `input`, #1605). A click or a key that a link
 held up for over 4 seconds, or whose page gave up, is not done late, in a browser tab as in a
-terminal. Everything else stays on the node as before. The master checks the list again itself and
-never takes another path from a node.
+terminal: the node says when it sent it, by its own clock, the master when it sent it on. In a tab
+what only lets go (a button or a key that comes up, the tab given back) is done all the same while its
+page waits. A page whose click came too late (`code: "late"`) keeps the tab, drops what was done on the
+picture that stood still, and lifts every button and key that is down there. Everything else stays on
+the node as before. The master checks the list again itself and never takes another path from a node.
 
 Three more paths are the master's answers for a node only, never routes of its own:
 
