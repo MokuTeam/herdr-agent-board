@@ -196,6 +196,8 @@ export const BACKUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'usage: board db restore [--target folder|server] [--snapshot <name>] [--file <path>] [--passphrase-file <file> | --passphrase-stdin] [--replace-file]',
     'backup.cli.restored': 'ok · restored {from}; the database as it was: {before}',
     'backup.cli.restoredFile': 'ok · restored {from} as a new file; the damaged one is in {aside}',
+    'backup.cli.unchecked':
+      'Could not check whether another process had the old file open. If one did, it goes on writing to the copy in {aside}.',
     'backup.cli.list': '{target}: {n} snapshots',
   },
   ru: {
@@ -392,6 +394,8 @@ export const BACKUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'использование: board db restore [--target folder|server] [--snapshot <снимок>] [--file <путь>] [--passphrase-file <файл> | --passphrase-stdin] [--replace-file]',
     'backup.cli.restored': 'ok · восстановлено из {from}; база как была: {before}',
     'backup.cli.restoredFile': 'ok · восстановлено из {from} новым файлом; повреждённый в {aside}',
+    'backup.cli.unchecked':
+      'Не удалось проверить, держал ли старый файл открытым другой процесс. Если держал, он и дальше пишет в копию в {aside}.',
     'backup.cli.list': '{target}: снимков {n}',
   },
 }
