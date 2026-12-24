@@ -1664,7 +1664,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const name = up.terminal_title_stripped ?? ''
     const id = up.agent_session?.value ?? ''
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
-    const again = await retryCodexLock(codexIO(), up.pane_id, id, { ...timing, timeoutMs })
+    const locked = codexOpenElsewhere(await deps.herdr.screen(up.pane_id).catch(() => ''))
+    const again = locked ? await retryCodexLock(codexIO(), up.pane_id, id, { ...timing, timeoutMs }) : null
     if (again && !again.ok) {
       const { error } = again
       const label = codexName(id, up)

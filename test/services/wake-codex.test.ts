@@ -623,6 +623,51 @@ test('#1622 no key goes to a Codex that is up on any other screen', async () => 
     }
 })
 
+test('#1622 no key goes into a draft that quotes the lock screen, nor on that screen without its hints', async () => {
+  const quoted = [
+    '› The wake stops at this screen:',
+    '  This conversation is open in another app',
+    '  Close it there and press R to continue here.',
+    '  Can you look why it stays',
+    '  there when the session is',
+    '  free again?',
+    '',
+    '  GPT-6.1-Sol low · /work/Acme · Helper',
+  ].join('\n')
+  for (const shown of [quoted, LOCKED.split('\n').slice(0, -1).join('\n')])
+    for (const asleep of [true, false]) {
+      const w = world()
+      if (asleep) expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+      Object.assign(w.pane, { agent: 'codex', agent_session: { value: ID }, agent_status: 'idle' })
+      w.io.screens[PANE] = shown
+      w.io.calls.length = 0
+      expect(await createWakeEngine(w.deps).wake(ID)).toMatchObject({
+        ok: false,
+        error: 'this conversation is open in another app',
+      })
+      expect(typedIn(w.io.calls)).toEqual([])
+    }
+})
+
+test('#1622 a screen that comes back empty after r is still locked for a wake', async () => {
+  const w = world()
+  expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+  Object.assign(w.pane, { agent: 'codex', agent_session: { value: ID }, agent_status: 'idle' })
+  w.io.screens[PANE] = LOCKED
+  w.io.on(
+    a => a[1] === 'send-keys',
+    () => {
+      w.io.screens[PANE] = ''
+    },
+  )
+  w.io.calls.length = 0
+  expect(await createWakeEngine(w.deps).wake(ID)).toMatchObject({
+    ok: false,
+    error: 'this conversation is open in another app',
+  })
+  expect(typedIn(w.io.calls)).toEqual([['pane', 'send-keys', PANE, 'r']])
+})
+
 test('#1296 start-gate afterWait checks lock screen when pane comes up during wait', async () => {
   const w = world()
   expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })

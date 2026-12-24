@@ -15,7 +15,7 @@ import { commandLineSession, type HerdrPane, herdrText } from '../../adapters/he
 import { isRecord } from '../../adapters/json-store.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
-import { CODEX_AGENT, codexOpenElsewhere, codexPromptAt } from '../../core/codex.ts'
+import { CODEX_AGENT, codexLockKeys, codexOpenElsewhere, codexPromptAt } from '../../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../../core/dialogs/agy-dialogs.ts'
 import { codexHooksMenu } from '../../core/dialogs/codex-input.ts'
 import { stripAnsi } from '../../core/dialogs/input-box.ts'
@@ -328,9 +328,11 @@ export async function waitAgyReady(
 }
 
 /**
- * A Codex pane left on "This conversation is open in another app" stays on it when the session is free again:
+ * A Codex pane seen on "This conversation is open in another app" stays on it when the session is free again:
  * only the key `r` looks again (#1622). Pressed once, and only on that very screen, read just before: `f` there
- * makes a fork, so no text may go in. Null when the pane shows any other screen, else how the session came out.
+ * makes a fork, so no text may go in. Null when the pane shows another screen by now, else how the session came
+ * out within `timeoutMs` (0: the key is pressed, nothing is waited for). A read that fails or is empty shows no
+ * other screen: still locked.
  */
 export async function retryCodexLock(
   ops: Pick<CodexOps, 'herdr' | 'codex'>,
@@ -339,14 +341,19 @@ export async function retryCodexLock(
   t: Timing & { timeoutMs: number },
 ): Promise<AgyWakeOutcome | null> {
   const c = clock(t)
-  const locked = async (): Promise<boolean> => codexOpenElsewhere(await ops.herdr.screen(pane).catch(() => ''))
+  const left = (screen: string): boolean => !!screen.trim() && !codexOpenElsewhere(screen)
+  const read = (): Promise<string> => ops.herdr.screen(pane).catch(() => '')
   return withPane(pane, async () => {
-    if (!(await locked())) return null
-    await ops.herdr.sendKeys(pane, 'r')
+    const shown = await read()
+    if (left(shown)) return null
     let state: Awaited<ReturnType<typeof waitAgyReady>> = 'locked'
-    for (let i = 0; state === 'locked' && i < LOCK_RETRY_LOOKS; i++) {
-      await c.sleep(READY_POLL_MS)
-      if (!(await locked())) state = await waitAgyReady(ops, pane, session, t.timeoutMs, t)
+    if (codexLockKeys(shown)) {
+      await ops.herdr.sendKeys(pane, 'r')
+      const end = c.now() + t.timeoutMs
+      for (let i = 0; state === 'locked' && i < LOCK_RETRY_LOOKS && c.now() < end; i++) {
+        await c.sleep(Math.min(READY_POLL_MS, end - c.now()))
+        if (left(await read())) state = await waitAgyReady(ops, pane, session, end - c.now(), t)
+      }
     }
     return state === 'ready' ? { ok: true, pane } : { ok: false, why: state, error: ERRORS[state] }
   })

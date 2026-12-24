@@ -393,8 +393,9 @@ test('a message that does not say which Codex it is for waits, and is not typed 
   expect(typedInto(box, 'p1')).toEqual([])
 })
 
-test('a reminder for a Codex on its lock screen waits, and goes in once the session is free (#1622)', async () => {
-  const box = await sandbox()
+const R_KEY = { 'pane send-keys p1': { result: {} } }
+/** The Codex NAMED in pane p1 on its lock screen, with a rollout. */
+function lockedCodex(box: Sandbox): void {
   const locked = {
     text: [
       '  🔒  This conversation is open in another app                                                         r to retry',
@@ -406,14 +407,35 @@ test('a reminder for a Codex on its lock screen waits, and goes in once the sess
   mkdirSync(day, { recursive: true })
   const meta = { type: 'session_meta', payload: { id: NAMED, cwd: box.dir } }
   writeFileSync(join(day, `rollout-2026-12-20T09-00-00-${NAMED}.jsonl`), `${JSON.stringify(meta)}\n`)
-  const keys = { 'pane send-keys p1': { result: {} } }
-  freshCodex(box, NAMED, 'idle', { ...keys, 'agent read p1': locked, 'pane read p1': locked })
+  freshCodex(box, NAMED, 'idle', { ...R_KEY, 'agent read p1': locked, 'pane read p1': locked })
+}
+
+test('a reminder for a Codex on its lock screen waits, and goes in once the session is free (#1622)', async () => {
+  const box = await sandbox()
+  lockedCodex(box)
   put(box, message('b8b8b8', { key: NAMED, name: 'p1', text: 'fix the parser' }))
   await scheduler(box, 700, { BOARD_TEST_PACE: '0.02' })
   // Tried again and again, and each time only the key that looks again went in.
   await until(() => typedInto(box, 'p1').length >= 2 && read(box, 'b8b8b8')?.why === 'dialog')
   expect(new Set(typedInto(box, 'p1').map(a => a.join(' ')))).toEqual(new Set(['pane send-keys p1 r']))
-  freshCodex(box, NAMED, 'idle', keys)
+  freshCodex(box, NAMED, 'idle', R_KEY)
+  await until(() => prompts(box, 'p1').length === 1)
+  expect(prompts(box, 'p1')[0]).toContain('fix the parser')
+})
+
+test('a board that stops right after the r delivers that reminder when it is back (#1622)', async () => {
+  const box = await sandbox()
+  lockedCodex(box)
+  put(box, message('b9b9b9', { key: NAMED, name: 'p1', text: 'fix the parser' }))
+  // One try, a second before the board stops: far from the next one.
+  const first = await scheduler(box, 700, {}, { scheduleTickSec: 5 })
+  await until(() => typedInto(box, 'p1').length === 1)
+  await Bun.sleep(1000)
+  first.kill()
+  await first.exited
+  expect(typedInto(box, 'p1')).toEqual([['pane', 'send-keys', 'p1', 'r']])
+  freshCodex(box, NAMED)
+  await scheduler(box)
   await until(() => prompts(box, 'p1').length === 1)
   expect(prompts(box, 'p1')[0]).toContain('fix the parser')
 })

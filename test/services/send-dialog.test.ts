@@ -437,19 +437,24 @@ for (const status of ['idle', 'blocked'])
         'pane read': { text: codexLocked },
         'pane send-keys': { result: {} },
       })
-      const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: 'fix the parser', opts })
-        .exited
+      const out = await box.run(
+        'send',
+        { item: codexItem, cfg: { language: 'en' }, text: 'fix the parser', opts },
+        { BOARD_TEST_PACE: '0.02' },
+      ).exited
       expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, busy: true, dialog: true })
       expect(JSON.parse(out.stdout).error).toContain('this conversation is open in another app')
       expect(typed(box)).toEqual([['pane', 'send-keys', 'pane1', 'r']])
+      // A scheduled one waits for nothing after the key: it is marked as typed until this answer.
+      if ('draft' in opts) expect(box.calls().at(-1)).toEqual(['pane', 'send-keys', 'pane1', 'r'])
     }, 30_000)
 
+    if ('draft' in opts) continue
     test(`a message from ${from} goes in once r brought that Codex back, herdr called it ${status} (#1622)`, async () => {
       const box = await sandbox()
       box.state({
         ...codexResumed(codexComposer()),
-        // An idle pane's screen is read for a dialog first; one herdr calls blocked is not.
-        'agent read': { seq: [...(status === 'idle' ? [{ text: codexLocked }] : []), { text: codexComposer() }] },
+        'agent read': { seq: [{ text: codexLocked }, { text: codexComposer() }] },
         'agent get': { seq: [{ result: { agent: codexUp(status) } }, { result: { agent: codexUp('idle') } }] },
         'pane get': { result: { pane: codexUp('idle') } },
         'pane read': { seq: [{ text: codexLocked }, { text: codexComposer() }] },
@@ -464,6 +469,72 @@ for (const status of ['idle', 'blocked'])
       ])
     }, 30_000)
   }
+
+const LOCK = { text: codexLocked }
+const COMPOSER = { text: codexComposer() }
+const R = ['pane', 'send-keys', 'pane1', 'r']
+for (const [name, agentRead, paneRead, keys] of [
+  ['the reads after r fail', LOCK, { seq: [LOCK, { error: 'capture unavailable' }] }, [R]],
+  ['the reads after r are empty', LOCK, { seq: [LOCK, { text: '' }] }, [R]],
+  ['it is back on that screen', LOCK, { seq: [LOCK, COMPOSER] }, [R]],
+  ['its screen cannot be seen at the end', { seq: [LOCK, { text: '\n' }] }, { seq: [LOCK, COMPOSER] }, [R]],
+  ['the screen has no key hints', LOCK, { text: codexLocked.split('\n').slice(0, -1).join('\n') }, []],
+] as const) {
+  test(`no message goes into a Codex on its lock screen when ${name} (#1622)`, async () => {
+    const box = await sandbox()
+    box.state({
+      ...codexResumed(''),
+      'agent read': agentRead,
+      'agent get': { result: { agent: codexUp('idle') } },
+      'pane get': { result: { pane: codexUp('idle') } },
+      'pane read': paneRead,
+      'pane send-keys': { result: {} },
+    })
+    const out = await box.run(
+      'send',
+      { item: codexItem, cfg: { language: 'en' }, text: 'fix the parser', opts: { look: true } },
+      { BOARD_TEST_PACE: '0.02' },
+    ).exited
+    expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, busy: true, dialog: true })
+    expect(typed(box)).toEqual([...keys])
+  }, 30_000)
+}
+
+test('a message goes in without r when another one brought that Codex back meanwhile (#1622)', async () => {
+  const box = await sandbox()
+  box.state({
+    ...codexResumed(''),
+    'agent read': { seq: [LOCK, COMPOSER] },
+    'agent get': { result: { agent: codexUp('idle') } },
+    'pane read': COMPOSER,
+  })
+  const out = await box.run('send', {
+    item: codexItem,
+    cfg: { language: 'en' },
+    text: 'fix the parser',
+    opts: { look: true },
+  }).exited
+  expect(JSON.parse(out.stdout)).toEqual({ ok: true })
+  expect(typed(box)).toEqual([['agent', 'prompt', 'pane1', 'fix the parser']])
+})
+
+test('a message from the page waits for that Codex 5 seconds in all, whatever a wake may take (#1622)', async () => {
+  const box = await sandbox()
+  box.state({
+    ...codexResumed(codexLocked),
+    'agent get': { result: { agent: codexUp('idle') } },
+    // Off the lock screen, and never free for herdr.
+    'pane get': { result: { pane: codexUp('working') } },
+    'pane read': { seq: [LOCK, COMPOSER] },
+    'pane send-keys': { result: {} },
+  })
+  const cfg = { language: 'en', wake: { wakeTimeoutSec: 60 } }
+  const from = Date.now()
+  const out = await box.run('send', { item: codexItem, cfg, text: 'fix the parser', opts: { look: true } }).exited
+  expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, busy: true, dialog: true })
+  expect(Date.now() - from).toBeLessThan(15_000)
+  expect(typed(box)).toEqual([R])
+}, 30_000)
 
 test('a check that types nothing presses no key on that screen either (#1622)', async () => {
   const box = await sandbox()

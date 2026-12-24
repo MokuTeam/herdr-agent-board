@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import {
   codexInputReady,
+  codexLockKeys,
   codexOpenElsewhere,
   codexRunOf,
   codexSaidBetween,
@@ -282,6 +283,49 @@ test('codexOpenElsewhere detects the Codex lock screen without false-matching Re
   expect(codexOpenElsewhere(partialLockOnly)).toBe(false)
   expect(codexOpenElsewhere(readyWithHistory)).toBe(false)
   expect(codexOpenElsewhere('› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts')).toBe(false)
+})
+
+test('codexLockKeys: r may be pressed only on the lock screen with its own hints at the bottom (#1622)', () => {
+  const lock = [
+    '› rename the invoices',
+    '',
+    '  🔒  This conversation is open in another app                                      r to retry',
+    '      Close it there and press R to continue here.',
+    '',
+  ]
+  const hints = '   r retry   f fork   ←/esc command center   ^c/q exit   ^t transcript'
+  expect(codexLockKeys([...lock, hints].join('\n'))).toBe(true)
+  expect(
+    codexLockKeys([...lock, '   \x1b[1mr\x1b[0m retry   f', '   fork   ←/esc command', '   center'].join('\n')),
+  ).toBe(true)
+  const narrow = [
+    '  🔒  This conversation is',
+    '  open in another app',
+    '  r to retry',
+    '      Close it there and',
+    '      press R to continue',
+    '      here.',
+    '',
+    '   r retry   f fork   ←/esc',
+    '  command center   ^c/q exit',
+    '  ^t transcript',
+  ]
+  expect(codexLockKeys(['  Worked for <1s • 23:19', '', ...narrow].join('\n'))).toBe(true)
+  // The hints cut off, or a draft that quotes the screen over Codex's status line.
+  expect(codexLockKeys(lock.join('\n'))).toBe(false)
+  const status = ['', '  GPT-6.1-Sol low · /work/Acme · Helper']
+  const quote = [
+    '› The wake stops at this screen:',
+    '  This conversation is open in another app',
+    '  Close it there and press R to continue here.',
+  ]
+  const more = ['  Can you look why it stays', '  there when the session is', '  free again?']
+  for (const draft of [
+    [...quote, ...more, ...status],
+    [...quote, `  ${hints.trim()}`, ...more, ...status],
+    [quote[0] ?? '', ...more, ...quote.slice(1), `  ${hints.trim()}`, ...status],
+  ])
+    expect(codexLockKeys(draft.join('\n'))).toBe(false)
 })
 
 test('codexInputReady: the update question is no input box, though its hint reads like the status line (#1342)', () => {

@@ -545,7 +545,8 @@ export function codexOpenElsewhere(screen: string): boolean {
     .map(l => l.trim())
     .filter(Boolean)
   if (!lines.length) return false
-  const tail = lines.slice(-8)
+  // Ten: the lock screen takes nine lines in a pane 30 columns wide.
+  const tail = lines.slice(-10)
   const footer = lines.slice(-4)
   if (footer.some(l => /\b(?:esc(?:ape)? to interrupt|\? for shortcuts|context left)\b/i.test(l))) return false
   if (codexInputReady(lines.slice(-6).join('\n'))) return false
@@ -554,6 +555,13 @@ export function codexOpenElsewhere(screen: string): boolean {
     /this conversation is open in another app/i.test(text) && /close it there and press r to continue here/i.test(text)
   )
 }
+
+/**
+ * That screen with its own key hints at the very bottom, where `r` may be pressed (#1622). A draft that quotes the
+ * screen has Codex's status line under it, with a `·` in it. Joined: a narrow pane wraps the hints.
+ */
+export const codexLockKeys = (screen: string): boolean =>
+  codexOpenElsewhere(screen) && /\br retry f fork\b[^·]*$/i.test(stripAnsi(screen).replace(/\s+/g, ' '))
 
 /**
  * Where a sent prompt is: `typed` (in the input field, Enter not taken), `sent` (in the

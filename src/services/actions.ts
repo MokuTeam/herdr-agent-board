@@ -62,7 +62,7 @@ import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
 import { awayRefusal } from './switch-held.ts'
 import { cancelTeachDialog } from './teach-dialog.ts'
-import { type AgyWakeOutcome, defaultAgyOps, retryCodexLock, wakeAgy } from './wake/agy.ts'
+import { defaultAgyOps, retryCodexLock, wakeAgy } from './wake/agy.ts'
 import { defaultCodexOps } from './wake/codex.ts'
 import { followFiles } from './wake/follow.ts'
 import { PROFILE_NOT_PLAIN, type WakeOutcome, wakeInPane } from './wake/pane-ops.ts'
@@ -896,6 +896,9 @@ function toDay(item: Item, text: string): ActionResult {
   }
 }
 
+/** How long a message from the page waits, in all, for a Codex to leave its lock screen (#1622). */
+const LOCK_WAIT_MS = 5000
+
 /** How often, and how many times, the box is looked at after a message that names a picture was typed. */
 const ENTER_EVERY_MS = 500
 const ENTER_CHECKS = 8
@@ -1094,18 +1097,23 @@ export async function send(
       return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
     return null
   }
+  let lockSeen = false
   /**
    * Codex's "open in another app" screen takes single keys (`f` makes a fork), so no message goes in there
-   * (#1622): the key that looks again is pressed, as a wake does. Null when the pane shows another screen.
+   * (#1622): the key that looks again is pressed, as a wake does. The refusal while the session is held, null once
+   * the screen is another. A scheduled message does not wait for that: it is marked as typed meanwhile, which a
+   * board that restarts goes by, and its next try finds the session up.
    */
-  const pastLock = async (at: string): Promise<AgyWakeOutcome | null> =>
-    probe || boundTerminal !== undefined || !expectedSession
-      ? null
-      : retryCodexLock(defaultCodexOps(cliWakeHerdr, deps.codex), at, expectedSession, {
-          timeoutMs: wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000,
-          sleep: pause,
-        })
-  const elsewhere = (why: string): ActionResult => ({ ...inDialog(), error: t('err.wake', { name: item.name, why }) })
+  const pastLock = async (at: string): Promise<ActionResult | null> => {
+    lockSeen = true
+    if (probe || boundTerminal !== undefined || !expectedSession) return inDialog()
+    const again = await retryCodexLock(defaultCodexOps(cliWakeHerdr, deps.codex), at, expectedSession, {
+      timeoutMs: guardDraft ? 0 : LOCK_WAIT_MS,
+      sleep: pause,
+    })
+    return !again || again.ok ? null : { ...inDialog(), error: t('err.wake', { name: item.name, why: again.error }) }
+  }
+  const codexScreen = (at: string) => herdrText(['agent', 'read', at, '--source', 'visible', '--ansi'], 10_000)
   let pane = item.pane
   if (item.sleeping && probe) return { ok: false, busy: true, error: t('err.sessionChanged', { name: item.name }) }
   if (item.sleeping) {
@@ -1129,13 +1137,11 @@ export async function send(
     // Recheck after wake too: the pane may now host a different session.
     let before = refused(agent)
     // herdr may call Codex's lock screen `blocked` too.
-    if (before?.dialog && agent?.kind === CODEX_AGENT) {
-      const again = await pastLock(pane)
-      if (again && !again.ok) return elsewhere(again.error)
-      if (again) {
-        agent = await agentGet(pane)
-        before = refused(agent)
-      }
+    if (before?.dialog && agent?.kind === CODEX_AGENT && codexOpenElsewhere(await codexScreen(pane).catch(() => ''))) {
+      const held = await pastLock(pane)
+      if (held) return held
+      agent = await agentGet(pane)
+      before = refused(agent)
     }
     const kind = agent?.kind === 'claude' || agent?.kind === PI_AGENT || agent?.kind === AGY_AGENT ? agent.kind : null
     if (before?.dialog && look && kind && boundTerminal === undefined && !probe) {
@@ -1224,13 +1230,14 @@ export async function send(
     // text: only a scheduled message looks for one. It waits and looks again, so a draft that reads like
     // an option may count as a dialog there. Any other message is refused for good: codexKeyedDialog.
     if (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT) {
-      const read = () => herdrText(['agent', 'read', pane ?? '', '--source', 'visible', '--ansi'], 10_000)
-      let screen = await read()
+      let screen = await codexScreen(pane)
       if (codexOpenElsewhere(screen)) {
-        const again = await pastLock(pane)
-        if (!again?.ok) return again ? elsewhere(again.error) : inDialog()
-        screen = await read()
+        const held = await pastLock(pane)
+        if (held) return held
+        screen = await codexScreen(pane)
       }
+      // Back on that screen, or on one that cannot be seen: nothing goes in.
+      if (lockSeen && (!stripAnsi(screen).trim() || codexOpenElsewhere(screen))) return inDialog()
       if (guardDraft ? codexChoiceDialog(screen) : codexKeyedDialog(screen)) return { ...inDialog(), draft: false }
       if (guardDraft && codexDraft(screen))
         return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
