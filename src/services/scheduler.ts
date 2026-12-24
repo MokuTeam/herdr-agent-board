@@ -76,7 +76,7 @@ import {
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
-import { CODEX_AGENT, isCodexItem, sameCodexRun } from '../core/codex.ts'
+import { CODEX_AGENT, isCodexItem, isCodexSession, sameCodexRun } from '../core/codex.ts'
 import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -110,16 +110,18 @@ import { wakeConfig } from '../core/wake/config.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { nextRun, scheduleZone } from '../core/when.ts'
+import { span } from '../core/when-format.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { type ActionResult, checkWake, readyToSleep, send, sleepSession, wake } from './actions.ts'
 import { closeDue, listArchive } from './archive.ts'
 import { collect } from './board.ts'
+import { type CodexTyped, codexTookIn, codexTyped } from './codex-delivery.ts'
 import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
 import type { Link } from './nodes/link.ts'
-import { endStretch, tellGivenUp, tellStuck } from './stuck-sessions.ts'
+import { endStretch, sentBy, tellGivenUp, tellStuck } from './stuck-sessions.ts'
 import {
   CONTINUATION_KIND,
   CONTINUATION_NOTICE,
@@ -147,6 +149,9 @@ import {
 
 // A run on its way (waking a session takes up to three minutes) holds its claim this long.
 const CLAIM_MS = 5 * 60_000
+// How long a delivery to Codex that was not seen in time is looked for in its rollout (#1151). A session at
+// work may still have it in its queue: that one is looked for as long as an entry is tried (scheduleWaitMin).
+const CODEX_SETTLE_MS = 10 * 60_000
 // Sessions woken at once, so a board back after a night does not start every sleeper together.
 const MAX_WAKING = 2
 // A cron entry whose session is gone for this many runs in a row is dropped: it would wait and
@@ -229,6 +234,11 @@ export type RemoteSent =
 export interface RemoteDelivery {
   deviceState?(device: string): RemoteDeviceState
   agyReceipt?(key: string, digest: string): Promise<boolean | undefined>
+  /**
+   * Whether the node's Codex took in what was typed then (#1151); undefined while the node cannot be asked,
+   * false also from an older node, which has no answer to that.
+   */
+  codexReceipt?(key: string, typed: CodexTyped): Promise<boolean | undefined>
   send(
     key: string,
     text: string,
@@ -291,6 +301,7 @@ export function startScheduler({
   /** The sessions of the last tick, other devices' among them: who is to hear of an entry given up (#1389). */
   let onBoard: readonly Item[] = []
   const flying = new Set<string>() // sessions with a run on its way: one at a time per session
+  const looking = new Set<string>() // entries whose delivery to Codex is being looked for (#1151)
   // Runs that went out but whose entry could not be updated (its lock was taken): the next
   // tick finishes the entry instead of sending it again.
   const delivered = new Map<string, number>() // id -> next
@@ -371,6 +382,12 @@ export function startScheduler({
         const at = parseNodeKey(e.key)
         if (at) heldDevices.add(at.device)
       }
+      const unseen = all.filter(e => e.why === CODEX_DELIVERY_UNKNOWN && !onItsWay(e, now))
+      // Also one whose result nobody wrote (its board ended): it may have gone in.
+      for (const e of unseen) typedAgain(e, typedOf(e), unseen)
+      let board: Promise<Item[]> | undefined
+      const boardNow = (): Promise<Item[]> => (board ??= collect(deps).then(withRemote))
+      for (const e of unseen) lookAgain(e, boardNow)
       // A run that waits for its session is tried again once a tick, not on every file change; a
       // restart herdr-wake refused, not before its retry time.
       const tried = (e: ScheduleEntry): boolean => typeof e.tried === 'number' && e.tried > now - tickMs() * 0.9
@@ -810,12 +827,6 @@ export function startScheduler({
         if (!r.ok) stuck = wakeSays(r)
       }
       const verifyDelivery = isCodexItem(item) && !item.day
-      if (r.ok && verifyDelivery && !entry.receipt && !continuation) {
-        batch = batch.filter(e => holdCodexDelivery(e, now))
-        const left = batch[0]
-        if (!left) return
-        entry = left
-      }
       if (r.ok && entry.receipt) {
         const state = beginReport(entry)
         if (state !== 'dispatching') {
@@ -841,6 +852,9 @@ export function startScheduler({
           const pane = r.ok && r.pane ? r.pane : item.pane
           const at = Date.now()
           const text = continuation ? continuationPrompt(entry) : batch.map(e => promptOf(e, at)).join('\n')
+          // Codex takes one entry a prompt (alongside), so what is typed is this entry's.
+          const typed = verifyDelivery && !continuation && !entry.receipt ? codexTyped(text, item.session, at) : null
+          if (typed && !holdCodexDelivery(entry, now, typed)) return
           let permitted = true
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
             free: !!entry.idle,
@@ -859,6 +873,7 @@ export function startScheduler({
             woken: !!item.sleeping,
           })
           if (!permitted) return cancelContinuation()
+          if (typed && (r.ok || r.unsent)) typedAgain(entry, typed)
           if (!r.ok) stuck = sendSays(r, item)
         } catch (err) {
           if (entry.receipt) settleReport(entry, 'delivery-unknown')
@@ -1067,8 +1082,10 @@ export function startScheduler({
       lost(entry, now)
       return true
     }
-    if (codex && !holdCodexDelivery(entry, now)) return false
-    const r = await via.send(entry.key, promptOf(entry, Date.now()), {
+    const text = promptOf(entry, Date.now())
+    const typed = codexTyped(text, remoteItem?.session)
+    if (codex && !holdCodexDelivery(entry, now, typed)) return false
+    const r = await via.send(entry.key, text, {
       requestId: `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,
@@ -1076,6 +1093,7 @@ export function startScheduler({
       verifyDelivery: true,
       ...(entry.codexRun && { codexRun: entry.codexRun }),
     })
+    if (codex && (r.ok || r.unsent)) typedAgain(entry, typed)
     if (r.ok) {
       sent(entry)
       return true
@@ -1086,7 +1104,7 @@ export function startScheduler({
       return true
     }
     if (r.deliveryUnknown) {
-      holdCodexDelivery(entry, now)
+      holdCodexDelivery(entry, now, typed)
       return false
     }
     if (r.replaced) {
@@ -1220,8 +1238,11 @@ export function startScheduler({
       if (stopped || !getEntry(entry.id)) return
     }
     const verifyDelivery = isCodexItem(item) && !item.day
-    if (verifyDelivery && !holdCodexDelivery(entry, now)) return
-    const r = await send(deps, item, promptOf(entry, Date.now()), { free: true, draft: true, verifyDelivery })
+    const text = promptOf(entry, Date.now())
+    const typed = codexTyped(text, item.session)
+    if (verifyDelivery && !holdCodexDelivery(entry, now, typed)) return
+    const r = await send(deps, item, text, { free: true, draft: true, verifyDelivery })
+    if (verifyDelivery && (r.ok || r.unsent)) typedAgain(entry, typed)
     // Typed in with its Enter unconfirmed (#1327) counts as typed: not again.
     if (!r.ok && !r.unsent) {
       if (!r.deliveryUnknown) wait(entry, now, whyNot(r), false)
@@ -1432,13 +1453,108 @@ export function startScheduler({
     if (drop && verdictMissed(entry, threadsConfig(cfg.threads), now, log)) onChange()
   }
 
-  /** Persist before submitting. After a crash or an uncertain result only the owner resolves it. */
-  function holdCodexDelivery(entry: ScheduleEntry, now: number): boolean {
+  /**
+   * Persist before submitting. After a crash or an uncertain result it is never typed again: lookAgain settles
+   * it by `typed`, what goes in and when.
+   */
+  function holdCodexDelivery(entry: ScheduleEntry, now: number, typed: CodexTyped): boolean {
     return !!updateEntry(entry.id, e => ({
       ...e,
       pendingSince: e.pendingSince ?? now,
       why: CODEX_DELIVERY_UNKNOWN,
+      codexTyped: typed,
     }))
+  }
+
+  /**
+   * What `entry` had typed went in, or may have: for an equal text typed into that session before it, what shows
+   * from then on is no proof. One that was turned away (a draft, a busy session) ends no such time.
+   */
+  function typedAgain(entry: ScheduleEntry, typed: CodexTyped, among = listEntries()): void {
+    for (const e of among) {
+      if (e.why !== CODEX_DELIVERY_UNKNOWN || e.id === entry.id || e.key !== entry.key) continue
+      const before = typedOf(e)
+      if (before.digest === typed.digest && before.at < typed.at && typed.at < (before.until ?? Infinity))
+        updateEntry(e.id, x => ({ ...x, codexTyped: { ...before, until: typed.at } }))
+    }
+  }
+
+  /** What was typed for a held entry; for one held by an older version, what it would have typed then. */
+  function typedOf(entry: ScheduleEntry): CodexTyped {
+    const at = numberOf(entry.pendingSince) ?? entry.next
+    return (entry.codexTyped as CodexTyped | undefined) ?? codexTyped(promptOf(entry, at), null, at)
+  }
+
+  /** A held delivery that a run, another look or another board has in hand now. */
+  function onItsWay(held: ScheduleEntry, now: number): boolean {
+    const claimed = held.claim as { pid: number; at: number } | undefined
+    if (held.next > now || looking.has(held.id) || flying.has(held.key) || delivered.get(held.id) === held.next)
+      return true
+    return !!claimed && claimed.pid !== process.pid && now - claimed.at < CLAIM_MS
+  }
+
+  /**
+   * A delivery to Codex that was not seen in time (#1151), looked for again in the session's rollout, where a
+   * session that had to resume first writes it later. Found: sent. Not found for CODEX_SETTLE_MS: over, its
+   * sender told once. It is never typed again. `boardNow`: the sessions, collected once for a tick's looks.
+   */
+  function lookAgain(held: ScheduleEntry, boardNow: () => Promise<Item[]>): void {
+    looking.add(held.id)
+    settleCodex(held, boardNow)
+      .then(settled => {
+        if (settled) onChange()
+      })
+      .catch(err => log(`schedule ${held.id}: ${messageOf(err)}`))
+      .finally(() => looking.delete(held.id))
+  }
+
+  async function settleCodex(held: ScheduleEntry, boardNow: () => Promise<Item[]>): Promise<boolean> {
+    const at = parseNodeKey(held.key)
+    if (at && remote?.()?.deviceState?.(at.device) === 'offline') return false
+    // As it is now: typedAgain may have ended its time a moment ago.
+    const typed = typedOf(getEntry(held.id) ?? held)
+    const target = async () => targetOf(held, await boardNow(), () => undefined).item
+    // A session's card is keyed by its id, which says it also when the session has left the board.
+    const key = at?.key ?? held.key
+    const session = typed.session ?? (isCodexSession(key) ? key : (await target())?.session)
+    const took = session ? await tookIn(held.key, { ...typed, session }) : false
+    if (took === undefined) return false
+    const waited = Date.now() - typed.at
+    const limit = knobMs('BOARD_CODEX_SETTLE_MS', CODEX_SETTLE_MS)
+    if (!took) {
+      if (waited < limit) return false
+      const status = (await target())?.status
+      if ((status === 'working' || status === 'blocked') && waited < patience()) return false
+    }
+    // Cancelled, or settled by another board, meanwhile.
+    const entry = getEntry(held.id)
+    if (stopped || entry?.why !== CODEX_DELIVERY_UNKNOWN || entry.next !== held.next) return false
+    const failed = typeof entry.failed === 'string' ? entry.failed : ''
+    if (took) sent(entry, failed ? 'failed' : 'sent', failed || undefined)
+    // The restart itself is done: only its note was not seen.
+    else if (entry.kind === 'restart') sent(entry, failed ? 'failed' : 'sent', failed || 'its note was not confirmed')
+    else unconfirmed(entry, Date.now(), waited)
+    return true
+  }
+
+  function tookIn(key: string, typed: CodexTyped): Promise<boolean | undefined> | boolean {
+    if (parseNodeKey(key)) return remote?.()?.codexReceipt?.(key, typed) ?? false
+    return codexTookIn(deps.codex.transcriptPath(typed.session ?? null), typed)
+  }
+
+  /** A delivery to Codex nothing shows (#1151): the entry ends, a repeating one goes on to its next time. */
+  function unconfirmed(entry: ScheduleEntry, now: number, waited: number): void {
+    if (entry.cron) updateEntry(entry.id, e => settle(e, now, { missed: (Number(e.missed) || 0) + 1 }))
+    else removeEntry(entry.id, 'missed')
+    logRun(record(entry, now, CODEX_DELIVERY_UNKNOWN))
+    if (Array.isArray(entry.ownerPosts) && entry.ownerPosts.length && threadsConfig(cfg.threads))
+      recordOwnerPostFailure(entry, CODEX_DELIVERY_UNKNOWN, now, log)
+    const from = sentBy(entry)
+    // One of its own is in the log: a line on it would go the same way.
+    if (!from || from.key === entry.key || entry.alert === true) return
+    const text = entry.text.length > 200 ? `${entry.text.slice(0, 200)}…` : entry.text
+    tell(from, t('sched.codexUnconfirmed.told', { name: entry.name || entry.key, after: span(waited, t), text }), now)
+    log(`schedule: ${from.name || from.key} told: its message to ${entry.name || entry.key} was not confirmed`)
   }
 
   /**
@@ -1554,7 +1670,7 @@ export function startScheduler({
 
   /** A cron entry after a run: its next time, the waiting fields cleared. */
   function settle(e: ScheduleEntry, now: number, counts: Record<string, unknown>): ScheduleEntry | undefined {
-    const { pendingSince, tried, waited, why, claim, gone, draftId, draftSince, held, told, ...left } = e
+    const { pendingSince, tried, waited, why, claim, gone, draftId, draftSince, held, told, codexTyped: _, ...left } = e
     // On the owner's clock (#806): config.json's time.zone, else this computer's.
     const next = e.cron ? nextRun(e.cron, now, scheduleZone(cfg.time)) : null
     // Missed, and due again soon: still the stretch it was told in (#1389).

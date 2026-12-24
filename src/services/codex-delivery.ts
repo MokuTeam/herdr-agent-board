@@ -1,8 +1,11 @@
 // A successful Herdr prompt RPC admits input. The intended Codex rollout is the submission receipt.
+import { createHash } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { type FileHandle, open, readFile, stat } from 'node:fs/promises'
+import { readTail } from '../adapters/claude-home.ts'
 import { knobMs, pause } from '../adapters/pacing.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
-import { CODEX_AGENT, codexUserEcho, sameCodexRun } from '../core/codex.ts'
+import { CODEX_AGENT, codexSaidBetween, codexUserEcho, sameCodexRun } from '../core/codex.ts'
 import { t } from '../core/lang.ts'
 import type { Item } from '../core/types.ts'
 import type { ActionResult } from './actions.ts'
@@ -13,6 +16,10 @@ const CONFIRM_MS = 8000
 const FIRST_CONFIRM_MS = 15_000
 const POLL_MS = 200
 const MAX_APPEND = 2 << 20
+// How far back from its end a rollout is read for a message that was not seen in time (#1151).
+// shortcut: one with more than 32 MB written after the message proves nothing; read on from its size at the send
+// if sessions write that much in minutes.
+const LATER_WINDOWS = [2 << 20, 8 << 20, 32 << 20]
 
 async function readPart(file: FileHandle, offset: number, size: number): Promise<string> {
   const bytes = Buffer.alloc(size)
@@ -37,6 +44,54 @@ async function firstPromptIn(path: string | null, text: string): Promise<boolean
   if (!path || (await stat(path)).size > MAX_APPEND) return false
   const lines = (await readFile(path, 'utf8')).split('\n').slice(0, -1)
   return lines.some(line => codexUserEcho(line, text))
+}
+
+/**
+ * What was typed into a Codex, kept on its schedule entry until the rollout shows it (#1151): the text's digest,
+ * when it went in, `until` when the same text went in once more (what shows after that is no proof of this one),
+ * and the session, once it has an id.
+ */
+export type CodexTyped = { digest: string; at: number; until?: number; session?: string }
+
+const digestOf = (text: string): string => createHash('sha256').update(text.trim()).digest('hex')
+
+export const codexTyped = (text: string, session: string | null | undefined, at = Date.now()): CodexTyped => ({
+  digest: digestOf(text),
+  at,
+  ...(session && { session }),
+})
+
+/** Messages a rollout did not have, with its size and time then: it is read again only once it has changed. */
+const missed = new Map<string, { size: number; mtimeMs: number; at: number; until: number }>()
+const MISSED_MAX = 500
+
+/** Whether the rollout at `path` took that message in, however late. Reads only; false also when it cannot say. */
+export function codexTookIn(
+  path: string | null,
+  { digest, at, until = Infinity }: Omit<CodexTyped, 'session'>,
+): boolean {
+  try {
+    const st = path ? statSync(path) : null
+    if (!path || !st?.isFile()) return false
+    const { size, mtimeMs } = st
+    const key = `${digest} ${path}`
+    const last = missed.get(key)
+    if (last?.size === size && last.mtimeMs === mtimeMs && at >= last.at && until <= last.until) return false
+    for (const bytes of LATER_WINDOWS) {
+      const lines = readTail(path, size, bytes).split('\n')
+      const took = codexSaidBetween(lines, text => digestOf(text) === digest, at, until)
+      if (took) {
+        missed.delete(key)
+        return true
+      }
+      if (took === false || bytes >= size) break
+    }
+    if (missed.size >= MISSED_MAX) missed.clear()
+    missed.set(key, { size, mtimeMs, at, until })
+  } catch {
+    // An unreadable rollout proves nothing.
+  }
+  return false
 }
 
 /**
