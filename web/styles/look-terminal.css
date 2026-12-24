@@ -761,5 +761,5 @@
 :root[data-look="terminal"] #sheet .sheet-card .checklist-bar-fill { background: var(--accent); }
 
 /* Node local board banner (#744): outlined, monospace, no fills. */
-:root[data-look="terminal"] .node-master-banner { border-radius: var(--radius); background: none; border-color: var(--t-edge); font-family: var(--mono); }
+:root[data-look="terminal"] :is(.node-master-banner, .update-waits) { border-radius: var(--radius); background: none; border-color: var(--t-edge); font-family: var(--mono); }
 :root[data-look="terminal"] .node-master-banner.offline { background: none; border-color: var(--orange); }

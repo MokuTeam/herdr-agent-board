@@ -106,6 +106,8 @@ export interface ComposerSession {
   retry(id: string, anyway?: boolean): Promise<void>
   /** A message not sent goes back into the box, files and all, to change or drop. */
   edit(id: string): void
+  /** Whether any session has a message on its way or not sent: only the page has its files. */
+  unsent(): boolean
 }
 
 /** A message sent: the conversation is read again a little later, with the reply on its way. */
@@ -332,5 +334,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       deps.changed()
       deps.focus()
     },
+
+    unsent: () => [...outbox.values()].some(list => list.some(e => e.state !== 'sent')),
   }
 }

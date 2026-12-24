@@ -5333,9 +5333,11 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   board and the terminal board redraw, and the agents' next brief lists the new categories.
 - Plugin code: the pane runs `src/entrypoints/run.ts`, which restarts the board when a file in `src/`
   changes (by its time and size: on Windows a plain read fires the watcher too); open web pages
-  reload themselves when a file in `web/` changes. A board that crashes starts again by itself
-  (after 2 s, then 10 s, then 30 s; after five crashes in ten minutes it waits for the next code
-  change), and `web.log` in the state folder keeps the error.
+  reload themselves when a file in `web/` changes. A page with something you have not sent yet (files
+  in a chat or a thread, a message that failed, a recording, a field you typed into) waits with that,
+  says so in a line with **Reload now**, and reloads by itself once it is sent or removed. A board
+  that crashes starts again by itself (after 2 s, then 10 s, then 30 s; after five crashes in ten
+  minutes it waits for the next code change), and `web.log` in the state folder keeps the error.
 - New commits of the plugin itself: **Settings → Updates…** (on the board on this computer only;
   off until you turn it on) has the board take the new commits of the branch its git checkout is
   on, every hour or once a day at a set time, and `board update` does it now. It only

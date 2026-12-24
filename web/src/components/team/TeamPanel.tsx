@@ -8,6 +8,7 @@
 //
 // The data is hooks/useTeam.ts's; the board sends only its revision.
 import { useEffect, useRef, useState } from 'react'
+import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { type NewTopic, type SendFile, useTeam } from '../../hooks/useTeam.ts'
 import { uploadPlace, useThreadFiles } from '../../hooks/useThreadFiles.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
@@ -186,6 +187,7 @@ export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelPr
 export function useThreadDrafts() {
   const [all, setAll] = useState<Record<string, { text?: string; replyTo?: string }>>({})
   const of = (key: string) => (Object.hasOwn(all, key) ? all[key] : undefined)
+  useHoldReload(Object.values(all).some(draft => !!draft.text?.trim()))
   return {
     text: (key: string): string => of(key)?.text ?? '',
     replyTo: (key: string): string | null => of(key)?.replyTo ?? null,

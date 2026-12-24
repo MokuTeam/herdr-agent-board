@@ -64,6 +64,7 @@ export function board(fields: Partial<Omit<Board, 'ui'>> & { ui?: Partial<BoardU
     calOpen: null,
     teamOpen: null,
     threadOpen: null,
+    updateWaits: false,
     dispatch() {},
     toast() {},
     now: Date.now(),

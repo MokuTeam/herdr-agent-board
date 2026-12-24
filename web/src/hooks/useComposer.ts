@@ -13,6 +13,7 @@ import { draftBook } from '../models/drafts.ts'
 import { quoteDraft } from '../models/todos.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useAttachments } from './useAttachments.ts'
+import { useHoldReload } from './useHoldReload.ts'
 import { useLatest } from './useLatest.ts'
 import { useSessionActions } from './useSessionActions.ts'
 
@@ -118,6 +119,8 @@ export function useComposer(
       now: () => Date.now(),
     })
   })
+
+  useHoldReload(session.unsent())
 
   const { open, opened, compose } = board.ui
   // biome-ignore lint/correctness/useExhaustiveDependencies: an opening is when to take the session's draft, not something it reads

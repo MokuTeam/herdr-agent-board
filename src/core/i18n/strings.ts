@@ -531,7 +531,11 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'error.close': 'Close',
     // a part of the page that did not come (web/src/components/SidePanels.tsx)
     'error.partUpdated': 'The board was updated, and this page is from before. Reload it: what you typed is kept.',
+    'error.partUpdatedUnsent':
+      'The board was updated, and this page is from before. Send what you have not sent yet, then reload it: a reload now loses that.',
     'error.partOffline': 'This did not load: no connection to the board. Try again, or reload the page.',
+    'update.waits': 'The board was updated. This page reloads by itself once you send or remove what is not sent yet',
+    'update.waits.now': 'Reload now',
     all: 'All',
     'sum.sessions': ['session', 'sessions'],
     'sum.working': ['working', 'working'],
@@ -1421,7 +1425,12 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'error.reload': 'Обновить',
     'error.close': 'Закрыть',
     'error.partUpdated': 'Доска обновилась, а эта страница ещё прежняя. Обновите её: набранное сохранится.',
+    'error.partUpdatedUnsent':
+      'Доска обновилась, а эта страница ещё прежняя. Сначала отправьте то, что ещё не отправлено, потом обновите её: сейчас оно пропадёт.',
     'error.partOffline': 'Не загрузилось: нет связи с доской. Попробуйте ещё раз или обновите страницу.',
+    'update.waits':
+      'Доска обновилась. Страница обновится сама, когда вы отправите или уберёте то, что ещё не отправлено',
+    'update.waits.now': 'Обновить сейчас',
     all: 'Все',
     'sum.sessions': ['сессия', 'сессии', 'сессий'],
     'sum.working': ['работает', 'работают', 'работают'],
