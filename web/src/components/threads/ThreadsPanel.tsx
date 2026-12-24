@@ -6,10 +6,12 @@
 // it, and on a touch screen the thread follows the finger from the left edge and is thrown back
 // by its speed. With reduced motion the two cross-fade.
 import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { api, errorText } from '../../api/client.ts'
 import { useThreadsContext, useThreadView } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { type PointerSample, project, reducedMotion, Spring, velocityOf } from '../../models/spring.ts'
 import {
+  confirmable,
   type ListFilter,
   laneMenu,
   lanePicked,
@@ -174,12 +176,32 @@ export function ThreadList({
   menu: LaneMenuEngine
 }) {
   const t = useT()
-  const { data } = useBoardContext()
+  const { data, canEdit, toast } = useBoardContext()
   const [filter, setFilter] = useState<ListFilter>({ lane: null, query: '' })
   const [doneOpen, setDoneOpen] = useState(false)
+  const [closing, setClosing] = useState(false)
   const lanes = lanesOf(rows)
   const titleOf = (lane: string) => data?.categories?.find(c => c.id === lane)?.title ?? lane
   const sections = sectionsOf(rows, filter)
+  // Bulk Confirm (#1336): the proposed closes the list shows now (the lane and the search narrow it).
+  const proposals = confirmable(sections.flatMap(s => s.rows))
+  const confirmAll = async () => {
+    if (closing) return
+    setClosing(true)
+    try {
+      const r = await api.post('/api/threads', { op: 'confirm-all', keys: proposals.map(p => p.key) })
+      const closed = Array.isArray(r.closed) ? r.closed.length : 0
+      const skipped = Array.isArray(r.skipped) ? r.skipped.length : 0
+      toast(
+        t('wt.confirmAll.done', { n: closed }) + (skipped ? ` ${t('wt.confirmAll.skipped', { n: skipped })}` : ''),
+        skipped > 0,
+      )
+    } catch (err) {
+      toast(errorText(err, t), true)
+    } finally {
+      setClosing(false)
+    }
+  }
   return (
     <nav className="wt-side" aria-label={t('wt.title')}>
       <div className="wt-filter">
@@ -203,6 +225,17 @@ export function ThreadList({
           />
         </label>
       </div>
+      {proposals.length > 1 && (
+        <button
+          type="button"
+          className="mini primary wt-confirm-all"
+          disabled={!canEdit || closing}
+          title={proposals.map(p => p.key).join(', ')}
+          onClick={() => void confirmAll()}
+        >
+          {t('wt.confirmAll', { n: proposals.length })}
+        </button>
+      )}
       {!sections.length && <p className="hint wt-empty-list">{rows.length ? t('wt.noMatch') : t('wt.empty')}</p>}
       {sections.map(s => {
         const folded = s.id === 'done' && !doneOpen && !filter.query

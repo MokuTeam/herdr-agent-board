@@ -509,7 +509,7 @@ The page, MokuPilot and the MCP adapter use the same routes.
 |---|---|
 | `GET /api/threads?lane=&status=&mine=<session>&since=<rev>` | Heads only. With `since`, only threads changed after that revision. |
 | `GET /api/threads/<key or id>?last=&since=&full=1` | The head and entries. |
-| `POST /api/threads` | `{op: 'new', ...}` |
+| `POST /api/threads` | `{op: 'new', ...}`, or `{op: 'confirm-all', keys?}`: Confirm on every proposed close at once (#1336), or on the `keys` given. A done held for its verifier and a shared thread stay (`skipped`); the answer is `{closed, skipped}`. The owner's route: a session's CLI still only proposes. The list shows it as one button when two or more proposals are on show. |
 | `POST /api/threads/<id>` | `{op: 'post' \| 'set' \| 'ask' \| 'answer' \| 'confirm' \| 'keep' \| 'watch' \| 'share' \| 'unshare'}` |
 | `GET /api/threads/events` | SSE with one event, `rev`. The board's main stream sends its whole payload on every change, which is too much for a client that shows only threads. |
 | `POST /api/reveal {thread}` | Opens the thread on the board's page (8). |

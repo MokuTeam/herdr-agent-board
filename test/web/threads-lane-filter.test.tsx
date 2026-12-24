@@ -17,6 +17,7 @@ let I18nProvider: typeof import('../../web/src/i18n/I18nProvider.tsx').I18nProvi
 let BoardContext: typeof import('../../web/src/state/BoardProvider.tsx').BoardContext
 let board: typeof Board
 let payload: typeof Payload
+let confirmable: typeof import('../../web/src/models/work-threads.ts').confirmable
 let laneMenu: typeof import('../../web/src/models/work-threads.ts').laneMenu
 let lanePicked: typeof import('../../web/src/models/work-threads.ts').lanePicked
 let spring: typeof import('../../web/src/models/spring.ts')
@@ -88,7 +89,7 @@ beforeAll(async () => {
   ;({ I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx'))
   ;({ BoardContext } = await import('../../web/src/state/BoardProvider.tsx'))
   ;({ board, payload } = await import('./support/board.tsx'))
-  ;({ laneMenu, lanePicked } = await import('../../web/src/models/work-threads.ts'))
+  ;({ confirmable, laneMenu, lanePicked } = await import('../../web/src/models/work-threads.ts'))
   // No motion, whatever another file's media query said when the module was first loaded.
   spring = await import('../../web/src/models/spring.ts')
   reducedBefore = Object.getOwnPropertyDescriptor(spring.reducedMotion, 'matches')
@@ -253,5 +254,63 @@ test('the board’s menu opens under the button, filters, keeps the lane; Escape
   } finally {
     await act(async () => root.unmount())
     stop()
+  }
+})
+
+test('Confirm all (#1336): shown for two or more proposed closes the list shows, and posts exactly those keys', async () => {
+  const proposed = (key: string, extra: Partial<ThreadRow> = {}): ThreadRow => ({
+    ...row(key, 'atlas'),
+    status: 'owner',
+    proposed: { by: master, at: NOW, why: `${key} is stale` },
+    ...extra,
+  })
+  const rows = [
+    proposed('atlas-1'),
+    proposed('atlas-2'),
+    // Held for its verifier, and shared: not the owner's one-click.
+    proposed('atlas-3', { proposed: { by: master, at: NOW, why: 'x', verify: true } as ThreadRow['proposed'] }),
+    proposed('atlas-4', { scope: { kind: 'peer', peer: 'p', name: 'P' } as unknown as ThreadRow['scope'] }),
+    row('ben-1', 'ben'),
+  ]
+  expect(confirmable(rows).map(r => r.key)).toEqual(['atlas-1', 'atlas-2'])
+
+  const sent: { url: string; body: unknown }[] = []
+  const toasts: string[] = []
+  const realFetch = g.fetch
+  g.fetch = async (url: unknown, init?: { body?: string }) => {
+    sent.push({ url: String(url), body: JSON.parse(init?.body ?? 'null') })
+    return new Response(JSON.stringify({ ok: true, closed: ['atlas-1', 'atlas-2'], skipped: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  const root = createRoot(doc().getElementById('root') as HTMLElement)
+  const render = (list: ThreadRow[]) =>
+    act(async () => {
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={board({ toast: (text: string) => void toasts.push(text) })}>
+            <ThreadList rows={list} selected={null} onOpen={() => {}} menu={new MenuEngine()} />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      )
+    })
+  try {
+    await render(rows)
+    const all = q('.wt-confirm-all') as HTMLButtonElement
+    expect(all.textContent).toBe('Confirm all 2 proposed closes')
+    await act(async () => all.click())
+    await settle()
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.url).toBe('/api/threads')
+    expect(sent[0]?.body).toEqual({ op: 'confirm-all', keys: ['atlas-1', 'atlas-2'] })
+    expect(toasts).toEqual(['Closed 2 threads.'])
+
+    // One proposal is a plain Confirm in its thread: no bulk button.
+    await render([proposed('atlas-1'), row('ben-1', 'ben')])
+    expect(q('.wt-confirm-all')).toBeNull()
+  } finally {
+    g.fetch = realFetch
+    await act(async () => root.unmount())
   }
 })

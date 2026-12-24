@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir, uploadsDir } from '../../src/adapters/paths.ts'
+import { findThread, setScope } from '../../src/adapters/work-thread-store.ts'
 import type { Party, ThreadRow, ThreadView } from '../../src/core/work-threads.ts'
 import { threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { dispatch, type Route } from '../../src/server/http.ts'
@@ -340,6 +341,101 @@ test("a proposed close (3.5): Confirm closes it with the agent's words, Keep ope
   assert.equal(done.status, 'done')
   assert.equal(done.summary, 'mapped with the 2019 list, checked twice')
   assert.equal(done.proposed, null)
+})
+
+test('Confirm all (#1336): the owner closes every proposed close at once; a session cannot; the others stay', async () => {
+  const { call, cli } = setUp()
+  const propose = async (n: number, why: string) => {
+    await cli(master, ['new', '--to', 'atlas-mapper', `Thread ${n}`])
+    await cli(mapper, ['ask', `atlas-${n}`, 'Final?'])
+    await cli(mapper, ['done', `atlas-${n}`, why])
+  }
+  await propose(1, 'stale end of day 12/11')
+  await propose(2, 'stale end of day 12/12')
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Thread 3 still open'])
+  await cli(mapper, ['post', 'atlas-3', '--status', 'doing'])
+  assert.equal(((await call('GET', '/api/threads/atlas-1')).body as ThreadView).head.status, 'owner')
+
+  // Only what an agent proposed is closed; the keys asked for narrow it, and a key with no proposal is said.
+  const some = await call('POST', '/api/threads', { op: 'confirm-all', keys: ['atlas-1', 'atlas-3', 'nope-9'] })
+  assert.equal(some.status, 200)
+  const r = some.body as { closed: string[]; skipped: { key: string }[] }
+  assert.deepEqual(r.closed, ['atlas-1'])
+  assert.deepEqual(r.skipped.map(x => x.key).sort(), ['atlas-3', 'nope-9'])
+  const one = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+  assert.equal(one.head.status, 'done')
+  assert.equal(one.head.summary, 'stale end of day 12/11')
+  // The other proposal is untouched by the keys it was not in.
+  assert.equal(
+    ((await call('GET', '/api/threads/atlas-2')).body as ThreadView).head.proposed?.why,
+    'stale end of day 12/12',
+  )
+
+  // No keys: every proposal there is. An open thread without one stays as it was.
+  const all = await call('POST', '/api/threads', { op: 'confirm-all' })
+  assert.deepEqual((all.body as { closed: string[] }).closed, ['atlas-2'])
+  assert.equal(((await call('GET', '/api/threads/atlas-3')).body as ThreadView).head.status, 'doing')
+  // Nothing proposed: nothing closed, no error.
+  assert.deepEqual((await call('POST', '/api/threads', { op: 'confirm-all' })).body, {
+    ok: true,
+    closed: [],
+    skipped: [],
+  })
+})
+
+test('Confirm all (#1336): a done held for its verifier and a shared thread stay, a key named twice closes once, a failing settle does not fail the answer', async () => {
+  const { call, cli, app } = setUp({ verify: true })
+  const settled: string[] = []
+  app.settleThread = async thread => {
+    settled.push(thread)
+    throw new Error('asker unreachable')
+  }
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Plain'])
+  await cli(mapper, ['ask', 'atlas-1', 'Final?'])
+  await cli(mapper, ['done', 'atlas-1', 'plain done'])
+  await cli(master, ['new', '--verify', '--to', 'atlas-mapper', 'Verified'])
+  await cli(mapper, ['done', 'atlas-2', 'verified done'])
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Shared'])
+  await cli(mapper, ['ask', 'atlas-3', 'Final?'])
+  await cli(mapper, ['done', 'atlas-3', 'shared done'])
+  withThreadsDb(true, db => {
+    assert.ok(db)
+    const head = findThread(db, 'atlas-3', null, true)
+    db.write('fixture', tx => setScope(tx, head.id, { kind: 'team', topic: 't', key: 'k', by: 'p', at: NOW }))
+  })
+  assert.equal(((await call('GET', '/api/threads/atlas-2')).body as ThreadView).head.proposed?.verify, true)
+
+  const r = await call('POST', '/api/threads', {
+    op: 'confirm-all',
+    keys: ['atlas-1', 'ATLAS-1', 'atlas-2', 'atlas-3'],
+  })
+  assert.equal(r.status, 200)
+  const body = r.body as { closed: string[]; skipped: { key: string }[] }
+  assert.deepEqual(body.closed, ['atlas-1'])
+  assert.deepEqual(body.skipped.map(x => x.key).sort(), ['atlas-2', 'atlas-3'])
+  assert.equal(settled.length, 1)
+  const h2 = ((await call('GET', '/api/threads/atlas-2')).body as ThreadView).head
+  assert.equal(h2.status, 'doing')
+  assert.equal(h2.proposed?.verify, true)
+  assert.equal(((await call('GET', '/api/threads/atlas-3')).body as ThreadView).head.proposed?.why, 'shared done')
+  // One done entry on atlas-1, not two.
+  const feed = ((await call('GET', '/api/threads/atlas-1?full=1')).body as ThreadView).entries
+  assert.equal(feed.filter(e => e.set?.status === 'done' && e.author.kind === 'owner').length, 1)
+})
+
+test('Confirm all (#1336): a session still cannot close a thread that waits on the owner, and the route wants the board header', async () => {
+  const { call, cli } = setUp()
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Thread 1'])
+  await cli(mapper, ['ask', 'atlas-1', 'Final?'])
+  await cli(mapper, ['done', 'atlas-1', 'mapped'])
+  // The CLI has no way to confirm: its done only proposed.
+  const head = ((await call('GET', '/api/threads/atlas-1')).body as ThreadView).head
+  assert.equal(head.status, 'owner')
+  assert.equal(head.proposed?.why, 'mapped')
+  // A call from a page without the header is refused, and closes nothing.
+  const bare = await call('POST', '/api/threads', { op: 'confirm-all' }, { 'x-board': '' })
+  assert.notEqual(bare.status, 200)
+  assert.equal(((await call('GET', '/api/threads/atlas-1')).body as ThreadView).head.status, 'owner')
 })
 
 test('the revision stream: the revision as it stands, then a `rev` event each time it moves, and only then', async () => {
