@@ -223,6 +223,23 @@ export type FeedItem =
   | { kind: 'ask'; entry: ThreadEntryView; open: boolean }
   | { kind: 'message'; entry: ThreadEntryView }
 
+/** One day of the feed: when it starts, and its lines without the day's own. */
+export interface FeedDay {
+  at: number
+  items: Exclude<FeedItem, { kind: 'day' }>[]
+}
+
+/** The feed cut at its day lines: the panel gives each day a box of its own, so its sticky date leaves with it (#692). */
+export function feedDays(feed: readonly FeedItem[]): FeedDay[] {
+  const days: FeedDay[] = []
+  // feedOf starts with a day line, so every other line has a day to go into.
+  for (const item of feed) {
+    if (item.kind === 'day') days.push({ at: item.at, items: [] })
+    else days.at(-1)?.items.push(item)
+  }
+  return days
+}
+
 const dayOf = (at: number): string => new Date(at).toDateString()
 
 /** The words of the board's system entries that share and unshare a thread (src/services/work-share.ts, #394). */

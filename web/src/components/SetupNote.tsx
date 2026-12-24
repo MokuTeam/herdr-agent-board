@@ -1,5 +1,5 @@
 // The quiet setup note in the toolbar: there only while something the board needs does not work
-// on this computer (hooks/useSetupNote.ts). A click opens the list (SetupPop.tsx).
+// on the computer it runs on (hooks/useSetupNote.ts). A click opens the list (SetupPop.tsx).
 
 import type { SetupNoteState } from '../hooks/useSetupNote.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -7,6 +7,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 export function SetupNote({ setup }: { setup: SetupNoteState }) {
   const t = useT()
   const label = t('setup.incomplete')
+  const machine = setup.summary?.machine
   return (
     <button
       type="button"
@@ -18,7 +19,10 @@ export function SetupNote({ setup }: { setup: SetupNoteState }) {
       hidden={!setup.shown}
       ref={setup.noteRef}
       onClick={setup.toggle}
-      {...(setup.shown && { title: t('setup.incompleteHint'), 'aria-label': label })}
+      {...(setup.shown && {
+        title: machine ? t('setup.incompleteHintOf', { machine }) : t('setup.incompleteHint'),
+        'aria-label': label,
+      })}
     >
       {setup.shown && (
         <>
