@@ -138,6 +138,37 @@ describe('a node updates to its master’s commit', () => {
     expect(keys).toContain('@server-1:s-server-1')
   }, 120_000)
 
+  test('a call to a node whose update is on its way waits for the node and starts on it, back on the new commit (#1468)', async () => {
+    const dir = await scratch()
+    const repo = pluginRepo(join(dir, 'repo'))
+    const root = join(dir, 'node', 'agent-board')
+    nodePlugin(repo, root)
+    const session = '11111111-2222-3333-4444-555555555555'
+    const nodeEnv = { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux', CLAUDE_BIN: callAgent(dir) }
+    const pair = await nodePair({
+      env: nodeEnv,
+      masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
+      panes: (_id, box) => talked(box, session),
+    })
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    const ended = await Promise.race([node.proc.exited, Bun.sleep(60_000).then(() => null)])
+    expect(ended?.code).toBe(75)
+    // the node is away: MokuPilot on the master asks for a call with its session
+    const opened = postJson(`${pair.master.url}${CALL_DOOR}/open`, { 'x-board': '1' }, { session, device: 'server-1' })
+    expect(await Promise.race([opened, Bun.sleep(500).then(() => 'waits')])).toBe('waits')
+    await serveBoard(
+      node.box,
+      { language: 'en', node: { id: node.id, port: node.doorPort, workRoot: node.box.dir } },
+      { ...PAIR_ENV, ...nodeEnv },
+    )
+    const call = await opened
+    expect(call).toMatchObject({ ok: true, locality: 'remote', device: 'server-1' })
+    const run = await postJson(`${call.url}/start`, { authorization: `Bearer ${call.token}` }, { fork: true })
+    expect(run).toMatchObject({ ok: true })
+    expect((await pair.waitDevice('server-1', d => d.sameCommit === true)).status?.commit).toBe(repo.b)
+  }, 120_000)
+
   test("a master at work itself: its own sessions, on the node's page too, do not hold the node's update (#1454)", async () => {
     const dir = await scratch()
     const repo = pluginRepo(join(dir, 'repo'))
@@ -252,7 +283,7 @@ describe('a node updates to its master’s commit', () => {
       expect(logs()).toContain(`nodes: updating server-1 to ${to} (asked by the command line, server-1${forced})`)
     }, 90_000)
 
-  test("the master's own update waits for a call whose agent it runs, not for one on a node (#1024)", async () => {
+  test("the master's own update waits for a call whose agent it runs, not for one on a node, and for a session's move (#1024, #1467)", async () => {
     const dir = await scratch()
     const repo = pluginRepo(join(dir, 'repo'))
     const git = (...args: string[]) =>
@@ -289,9 +320,33 @@ describe('a node updates to its master’s commit', () => {
     ])
     expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.a)
     await postJson(`${node.url}${own.path}/end`, own.auth, {})
-    const asked = await postJson(`${pair.master.url}/api/self-update`, { 'x-board': '1' }, { op: 'check', by: 'page' })
+    // the node's session moves here: the node takes its time to pack it
+    const packed = Promise.withResolvers<void>()
+    node.proxy.intercept = async (_method, path) => {
+      if (path !== '/api/node/move/out') return null
+      await packed.promise
+      return Response.json({ ok: false, error: 'at work' }, { status: 409 })
+    }
+    const page = { 'x-board': '1' }
+    const move = postJson(`${pair.master.url}/api/move`, page, { targets: [`@server-1:${there}`], device: 'local' })
+    await until(() => node.proxy.requests.some(q => q.endsWith('/api/node/move/out')), 10_000)
+    const check = () => postJson(`${pair.master.url}/api/self-update`, page, { op: 'check', by: 'page' })
+    expect((await check()).result).toMatchObject({ outcome: 'skipped', reason: 'move' })
+    packed.resolve()
+    await move
+    const asked = await check()
     expect(asked.result).toMatchObject({ outcome: 'updated', restarting: true })
     expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.b)
+    // until it is gone, a call to its session is told so, not started and cut (#1468)
+    const late = await fetch(`${node.url}${CALL_DOOR}/open`, {
+      method: 'POST',
+      headers: page,
+      body: JSON.stringify({ session: here, device: 'laptop' }),
+    })
+    expect([late.status, await late.json()]).toEqual([
+      503,
+      { ok: false, error: 'laptop is being updated, and a call would be cut off: try again in a minute' },
+    ])
     const logs = pair.master.proc.messages.flatMap(m => (m as { log?: string }).log ?? [])
     expect(logs).toContain('self-update: skipped (call) (asked by the command line, this computer)')
     expect(

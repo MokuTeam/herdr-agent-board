@@ -111,7 +111,7 @@ export interface DeviceMoveOptions {
   /** Master-held schedule entries and probe watches for this session, re-keyed on move. */
   masterSchedule?: MasterScheduleOps
   log: (text: string) => void
-  /** An update of this node is on its way: its board restarts at the end of it. */
+  /** An update of this device is on its way (`local`: this board's own): its board restarts at the end of it. */
   updating?: (id: string) => boolean
   /** The moves that run now, each by its two devices: added and taken out here. */
   moves?: Set<readonly string[]>
@@ -325,7 +325,8 @@ export async function moveToDevice(
       out.push({ target: t, result: 'refused', why: source, ...who })
       continue
     }
-    const updating = [from, device].find(id => o.updating?.(id))
+    // This board carries the move, between two nodes too.
+    const updating = [LOCAL, from, device].find(id => o.updating?.(id))
     if (updating) {
       const why = `${labelOf(updating)} is being updated: try again in a minute`
       out.push({ target: t, result: 'refused', why, ...who })

@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isRecord, readJson, replaceFile } from '../../adapters/json-store.ts'
-import { knobMs } from '../../adapters/pacing.ts'
+import { knobMs, pause } from '../../adapters/pacing.ts'
 import { stateDir } from '../../adapters/paths.ts'
 import { t } from '../../core/lang.ts'
 import { callHarnessOf, callLink, pilotCallable } from '../../core/mokupilot.ts'
@@ -101,8 +101,13 @@ export interface NodePilotCalls {
   deliverCallEnd(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
   /** End and revoke a grant, closing any active runs on the target. */
   end(grant: NodePilotCallGrant): Promise<Response>
-  /** A restart of `device`'s board would break a call: a live run is there, or the device's MokuPilot has it (#1454). */
+  /**
+   * A restart of `device`'s board would break a call: a live run is there or on its way, or the
+   * device's MokuPilot has it (#1454).
+   */
   inCall(device: string): boolean
+  /** A run is being started now, here or on a node: a restart of this board would cut the request (#1468). */
+  starting(): boolean
   /** Close all grants (board shutdown). */
   close(): void
 }
@@ -133,6 +138,10 @@ export interface NodePilotCallsDeps {
   grantTtlMs?: number
   /** Probe timeout in ms (default 5 s). */
   checkTimeoutMs?: number
+  /** This device's board (`local`: this one) restarts soon, at the end of an update (#1468). */
+  updating?: (device: string) => boolean
+  /** How long a call waits for a node that is being updated, in ms (default 20 s). */
+  updateWaitMs?: number
   /** Maximum active bridge grants per calling node (#730, default 16). */
   maxGrantsPerNode?: number
 }
@@ -150,6 +159,8 @@ interface OriginFork {
 }
 
 const CHECK_TIMEOUT_MS = 5000
+/** Within what MokuPilot waits for: 30 s for a start; for an open 45 s, 30 s of them through a node's bridge. */
+const UPDATE_WAIT_MS = 20_000
 /** For this long after a run's start the node's status, asked every 30 s, may be from before it. */
 const RUN_UNSEEN_MS = 60_000
 const DEFAULT_GRANT_TTL_MS = 6 * 3600 * 1000
@@ -213,10 +224,13 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   const originForks = new Map<string, OriginFork>()
   const grantsFile = join(deps.stateDir ?? stateDir(), 'pilot-call-grants.json')
   const stdinChains = new Map<string, Promise<void>>()
+  /** The grant of each start under way: its run is not known yet. */
+  const starts: NodePilotCallGrant[] = []
   const own = deps.own ?? ownAddresses
   const launch = deps.launch ?? startCall
   const grantTtlMs = deps.grantTtlMs ?? knobMs('BOARD_PILOT_GRANT_TTL_MS', DEFAULT_GRANT_TTL_MS)
   const checkTimeoutMs = deps.checkTimeoutMs ?? knobMs('BOARD_PILOT_CHECK_MS', CHECK_TIMEOUT_MS)
+  const updateWaitMs = deps.updateWaitMs ?? UPDATE_WAIT_MS
   const maxGrantsPerNode = Math.max(1, deps.maxGrantsPerNode ?? DEFAULT_MAX_GRANTS_PER_NODE)
   const ownerKey = (ownerDevice?: string): string => ownerDevice ?? LOCAL
   const isForkExpired = (entry: OriginFork, now: number): boolean =>
@@ -453,6 +467,21 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     return { link }
   }
 
+  /**
+   * A run started on a board that is being updated would end with its restart (#1468). A node is
+   * waited for, as it is often back in seconds; this board and the caller's are not, as the request
+   * itself goes through them. Null once the call can go on, else what the caller is told.
+   */
+  async function heldByUpdate(device: string, caller?: string): Promise<string | null> {
+    const updating = (id: string): boolean => deps.updating?.(id) === true
+    const through = (): string | undefined => [LOCAL, ...(caller ? [caller] : [])].find(updating)
+    const until = Date.now() + updateWaitMs
+    while (!through() && updating(device) && Date.now() < until) await pause(250)
+    const held = through() ?? (updating(device) ? device : undefined)
+    if (!held) return null
+    return t('mokupilot.err.updating', { device: held === LOCAL ? currentMasterId() || LOCAL : held })
+  }
+
   async function probeNode(
     device: string,
     body: { session: string; cwd: string; profile: string; profileFolder: string; harness?: PilotHarness },
@@ -675,6 +704,12 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       ...(harness && { harness }),
     }
 
+    // MokuPilot here runs the agent of a session here itself: no restart of the board touches it.
+    if (callingDevice || target.kind === 'node') {
+      const held = await heldByUpdate(target.kind === 'node' ? target.device : LOCAL, callingDevice ?? undefined)
+      if (held) return { kind: 'error', status: 503, error: held }
+    }
+
     if (target.kind === 'local') {
       if (!deps.localPilotCall) return { kind: 'error', status: 500, error: 'local pilot-call runner unavailable' }
       const check = await deps.localPilotCall.check(probeReq)
@@ -840,6 +875,8 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         ...(decided.viewer && { viewer: decided.viewer }),
       }
 
+      const held = await heldByUpdate(device)
+      if (held) return { ok: false, error: held, ...where }
       const session = String(item.session)
       const probe = await probeNode(device, {
         session,
@@ -1134,31 +1171,39 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         ...(grant.harness && { harness: grant.harness }),
         ...(rawBody.mcp !== undefined && { mcp: rawBody.mcp }),
       }
-      if (grant.target.kind === 'local') {
-        if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
-        const ans = await deps.localPilotCall.start(forwarded)
-        const body = ans.body as { ok?: unknown; id?: unknown }
-        if (ans.status === 200 && body?.ok === true && isPilotCallId(body.id) && !grant.runs.has(body.id)) {
-          grant.runs.add(body.id)
-          grant.runAt = Date.now()
-          if (grants.has(grant.id)) saveState()
-        }
-        return answerToResponse(ans)
-      }
-      const res = await forwardJson(grant.target.device, '/api/node/pilot-call/start', JSON.stringify(forwarded))
-      const text = await res.text()
+      const held = await heldByUpdate(grant.target.kind === 'node' ? grant.target.device : LOCAL, grant.ownerDevice)
+      if (held) return jsonRes(503, { ok: false, error: held })
+      // Nothing awaited since the look: an update that begins from here on sees the start (inCall, starting).
+      starts.push(grant)
       try {
-        const parsed = JSON.parse(text) as { ok?: unknown; id?: unknown }
-        if (res.ok && parsed.ok === true && isPilotCallId(parsed.id) && !grant.runs.has(parsed.id)) {
-          grant.runs.add(parsed.id)
-          grant.runAt = Date.now()
-          if (grants.has(grant.id)) saveState()
+        if (grant.target.kind === 'local') {
+          if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
+          const ans = await deps.localPilotCall.start(forwarded)
+          const body = ans.body as { ok?: unknown; id?: unknown }
+          if (ans.status === 200 && body?.ok === true && isPilotCallId(body.id) && !grant.runs.has(body.id)) {
+            grant.runs.add(body.id)
+            grant.runAt = Date.now()
+            if (grants.has(grant.id)) saveState()
+          }
+          return answerToResponse(ans)
         }
-      } catch {}
-      return new Response(text, {
-        status: res.status,
-        headers: { 'content-type': res.headers.get('content-type') || 'application/json' },
-      })
+        const res = await forwardJson(grant.target.device, '/api/node/pilot-call/start', JSON.stringify(forwarded))
+        const text = await res.text()
+        try {
+          const parsed = JSON.parse(text) as { ok?: unknown; id?: unknown }
+          if (res.ok && parsed.ok === true && isPilotCallId(parsed.id) && !grant.runs.has(parsed.id)) {
+            grant.runs.add(parsed.id)
+            grant.runAt = Date.now()
+            if (grants.has(grant.id)) saveState()
+          }
+        } catch {}
+        return new Response(text, {
+          status: res.status,
+          headers: { 'content-type': res.headers.get('content-type') || 'application/json' },
+        })
+      } finally {
+        starts.splice(starts.indexOf(grant), 1)
+      }
     },
 
     async events(grant, runId, req) {
@@ -1296,10 +1341,12 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
 
     inCall(device) {
       sweep()
-      return [...grants.values()].some(
-        g => (g.ownerDevice === device || (g.target.kind === 'node' && g.target.device === device)) && live(g),
-      )
+      const touches = (g: NodePilotCallGrant): boolean =>
+        g.ownerDevice === device || (g.target.kind === 'node' && g.target.device === device)
+      return starts.some(touches) || [...grants.values()].some(g => touches(g) && live(g))
     },
+
+    starting: () => starts.length > 0,
 
     close() {
       for (const grant of [...grants.values()]) {

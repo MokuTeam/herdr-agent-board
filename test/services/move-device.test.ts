@@ -201,8 +201,9 @@ test('a device whose update is on its way takes no move and gives none: refused 
   const w = world(doorWith(), { updating: id => id === 'server-1' })
   const [to] = await w.run()
   expect(to).toMatchObject({ result: 'refused', why: 'Server 1 is being updated: try again in a minute' })
+  let updating = 'server-2'
   const from = world(doorWith(), {
-    updating: id => id === 'server-2',
+    updating: id => id === updating,
     nodes: () =>
       ({
         ...NODES,
@@ -211,6 +212,9 @@ test('a device whose update is on its way takes no move and gives none: refused 
     items: () => [{ key: `@server-2:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item],
   })
   expect((await from.run())[0]?.why).toBe('server-2 is being updated: try again in a minute')
+  // this board carries a move between two nodes too: its own update refuses it as well (#1468)
+  updating = 'local'
+  expect((await from.run())[0]?.why).toBe('laptop is being updated: try again in a minute')
   expect([...w.asked, ...w.seen, ...from.asked, ...from.seen]).toEqual([])
 })
 

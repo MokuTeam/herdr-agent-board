@@ -50,6 +50,7 @@ export type SkipReason =
   | 'lockfiles'
   | 'busy'
   | 'call'
+  | 'move'
   | 'restart'
   | 'running'
 
@@ -69,6 +70,7 @@ export const SKIP_REASONS: readonly SkipReason[] = [
   'lockfiles',
   'busy',
   'call',
+  'move',
   'restart',
   'running',
 ]
@@ -105,7 +107,10 @@ export interface PendingUpdate {
   wake: boolean
 }
 
-/** An update a call holds (#1024), kept until a check gets past it: as it was asked for, and since when it waits. */
+/** What holds an update until it ends, whoever asked for it: a call (#1024), a session's move to another device (#1467). */
+export const isHeld = (reason: UpdateRecord['reason']): boolean => reason === 'call' || reason === 'move'
+
+/** An update a call or a move holds (#1024, #1467), kept until a check gets past it: as it was asked for, and since when it waits. */
 export interface HeldUpdate {
   since: number
   byHand: boolean
@@ -327,11 +332,11 @@ export function standing(cfg: AutoUpdateConfig, s: UpdateState, now: number): Up
       key: `failed.${last.reason ?? 'install'}`,
       values: { from: shortSha(last.from), to: shortSha(last.to), detail: last.detail ?? '' },
     }
-  if (last.outcome === 'skipped' && last.reason === 'call') {
+  if (last.outcome === 'skipped' && isHeld(last.reason)) {
     // The schedule's own, turned off since: nothing waits any more.
     if (!cfg.on && !last.byHand) return null
     const waits = now - (s.held?.since ?? last.at)
-    if (waits < BEHIND_MS) return { level: 'ok', key: 'skipped.call', values: {} }
+    if (waits < BEHIND_MS) return { level: 'ok', key: `skipped.${last.reason}`, values: {} }
     return { level: 'warn', key: 'waitsLong', values: { n: Math.floor(waits / HOUR) } }
   }
   if (last.outcome === 'skipped')
