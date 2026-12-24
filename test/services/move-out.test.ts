@@ -15,14 +15,16 @@ import {
   wakeForgetFile,
   wakeSessionsFile,
 } from '../../src/adapters/wake-files.ts'
+import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { t } from '../../src/core/lang.ts'
 import { heldMove } from '../../src/core/move-device.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import type { Item } from '../../src/core/types.ts'
 import { focus, send, wake } from '../../src/services/actions.ts'
-import type { Deps } from '../../src/services/deps.ts'
+import { collect } from '../../src/services/board.ts'
+import { type Deps, defaultDeps } from '../../src/services/deps.ts'
 import { createMoveOut } from '../../src/services/move-out.ts'
-import { awayRefusal, ownerWakes } from '../../src/services/switch-held.ts'
+import { awayRefusal, moveSays, ownerWakes } from '../../src/services/switch-held.ts'
 import { isolatedHome } from '../support/env.ts'
 import { enterSandbox, root, sandbox } from '../support/sandbox.ts'
 import { boardOnPath } from '../support/sleeper-fixtures.ts'
@@ -322,7 +324,7 @@ async function awakeSession() {
   const out = createMoveOut(parts)
   /** The same board started again. */
   const restarted = () => createMoveOut(parts)
-  return { out, seen, cwd, on, restarted }
+  return { out, seen, cwd, on, restarted, box }
 }
 
 test('a move to the other agent begun while the session goes to sleep (#1169): not packed, woken again; one move at a time, and the card on its way from before the sleep until it is called off', async () => {
@@ -419,12 +421,12 @@ test('a wake that was due and failed is not called off yet: asked again by the i
   expect(await out.callOff('move-1')).toEqual({ ok: true, woken: true })
   expect([out.holds(S), seen.filter(s => s === 'wake').length]).toEqual([false, 2])
 
-  // Still being made when it is called off: not over until it is awake again.
+  // Still being made when it is called off: no wake was tried yet, and it is not over until it is awake again.
   on.wake = async () => false
   const said: unknown[] = []
   on.sleep = () => void out.callOff('move-2').then(r => said.push(r))
   expect((await out.pack(S, 'server-1', false, 'move-2')).ok).toBe(false)
-  expect([said, out.holds(S)]).toEqual([[{ ok: false, woken: false }], true])
+  expect([said, out.holds(S)]).toEqual([[{ ok: false, woken: false, lost: true }], true])
   on.sleep = () => {}
   on.wake = async () => true
   expect(await out.callOff('move-2')).toEqual({ ok: true, woken: true })
@@ -474,7 +476,7 @@ test('the mark of a move from before a restart wakes nothing while another move 
   on.asleep = true
   const now = restarted()
   expect(await now.pack(S, 'server-2', false, 'move-2')).toMatchObject({ ok: true, wasAwake: false })
-  expect(await now.callOff('move-1')).toEqual({ ok: false, woken: false })
+  expect(await now.callOff('move-1')).toEqual({ ok: false, woken: false, lost: true })
   expect((await now.finish(S, 'server-2')).ok).toBe(true)
   expect(await now.callOff('move-1')).toEqual({ ok: true, woken: false })
   expect(seen).not.toContain('wake')
@@ -547,7 +549,7 @@ test('a session that was up here since its pack is not marked moved, nor woken o
   // Resumed by hand, say.
   on.asleep = false
   const why = 'it was woken here meanwhile, so its card here stays'
-  expect(await out.finish(S, 'server-1')).toEqual({ ok: false, why })
+  expect(await out.finish(S, 'server-1')).toEqual({ ok: false, why, up: true })
   expect([readCard(S)?.moved, heldMove(readCard(S)), out.holds(S)]).toEqual([undefined, null, false])
   // That answer lost, and the session asleep again by the time it is asked once more.
   on.asleep = true
@@ -556,7 +558,7 @@ test('a session that was up here since its pack is not marked moved, nor woken o
   saveWakeSessions({ 'w1:p1': { session: S, name: 'Atlas', seen_at: later, slept_at: later } })
   await Bun.sleep(5)
   for (const board of [out, restarted()])
-    expect(await board.finish(S, 'server-1', made.pack)).toEqual({ ok: false, why })
+    expect(await board.finish(S, 'server-1', made.pack)).toEqual({ ok: false, why, up: true })
   expect(readCard(S)?.moved).toBeUndefined()
   expect(listEntries().map(e => e.id)).toEqual([mine.id])
   saveWakeSessions({})
@@ -627,6 +629,49 @@ test('called off, a session its owner had up since the pack is not woken once mo
   })
   expect(await out.callOff('move-1')).toEqual({ ok: true, woken: true })
   expect(seen).toContain('wake')
+})
+
+test('a session that could not be woken again once its move was off says so on its card until it is up: called off, or not packed after all (#1541)', async () => {
+  for (const how of ['called off', 'not packed']) {
+    const { out, on, box } = await awakeSession()
+    on.wake = async () => false
+    if (how === 'not packed')
+      on.sleep = () => rmSync(join(box.env.HOME as string, '.claude', 'projects'), { recursive: true })
+    const made = await out.pack(S, 'laptop', false, 'move-1', 'server-1')
+    expect(made.ok).toBe(how === 'called off')
+    if (made.ok) expect(await out.callOff('move-1')).toEqual({ ok: false, woken: false })
+
+    const base = defaultDeps({ ...DEFAULT_CONFIG, wakeUrl: null })
+    const sleeper = { session: S, name: 'Atlas', pane: '', cwd: box.dir, slept_at: new Date().toISOString() }
+    const shown = async (asleep: boolean) => {
+      const pane = {
+        pane_id: 'w1:p1',
+        agent: 'claude',
+        agent_session: { value: S },
+        agent_status: 'working',
+        cwd: box.dir,
+      }
+      box.state({
+        'api snapshot': { result: { snapshot: { panes: asleep ? [] : [pane], tabs: [], workspaces: [] } } },
+      })
+      const wake = { ...base.wake, sleepers: async () => (asleep ? [sleeper] : []) }
+      return (await collect({ ...base, wake })).find(i => i.key === S)
+    }
+    expect(await shown(true)).toMatchObject({ sleeping: true, column: 'ext', wait: t('node.move.unwoken') })
+    // Held by nothing: its owner wakes it as any, and once it was up the card says it no more, asleep again too.
+    expect(awayRefusal({ key: S, name: 'Atlas' })).toBeNull()
+    expect((await shown(false))?.wait).toBe('')
+    expect((await shown(true))?.wait).toBe('')
+  }
+  // A try that wakes it ends that too.
+  const { out, on } = await awakeSession()
+  on.wake = async () => false
+  expect((await out.pack(S, 'laptop', false, 'move-1', 'server-1')).ok).toBe(true)
+  await out.callOff('move-1')
+  expect(moveSays(readCard(S) ?? {})).toMatchObject({ wait: t('node.move.unwoken') })
+  on.wake = async () => true
+  expect(await out.callOff('move-1')).toEqual({ ok: true, woken: true })
+  expect(readCard(S)?.leaving).toBeUndefined()
 })
 
 test('a board that has not read its sessions yet gives no last word on a move: asked again, it does (#1529)', async () => {

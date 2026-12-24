@@ -189,17 +189,211 @@ test('a poll the door does not answer is waited on, not taken for a start that i
   expect(r?.notes?.some(n => n.includes('no longer shown'))).toBe(false)
 })
 
-test('once its start is on its way, a settle that throws is a note and the source is finished all the same', async () => {
+const REMINDER = { id: 'abc123', text: 'check the map', next: 1000 }
+const WITH_REMINDER: MovePack = { ...PACK, entries: [REMINDER] }
+/** The node's answer to the check on a board that puts a move's reminders in once (#1541). */
+const checkOnce = (path: string): Response | null =>
+  path === '/api/node/move/in/check' ? ok({ ok: true, cwd: '/n/atlas', missing: [], ids: true, once: true }) : null
+
+test('reminders a target before #1541 did not take are a note, asked once: the source is finished all the same', async () => {
   const w = world(
     doorWith(path => {
       if (path === '/api/node/move/in/settle') throw new Error('reset')
       return null
     }),
   )
+  w.out.pack = async () => ({ ok: true, pack: WITH_REMINDER, key: S, wasAwake: true })
   const [r] = await w.run()
   expect(r?.result).toBe('moved')
-  expect(r?.notes?.some(n => n.startsWith('its schedule entries stayed behind'))).toBe(true)
-  expect(w.asked).toEqual(['pack', 'finish', 'rekey'])
+  expect(r?.notes?.join('\n')).toContain('its schedule entries may not have arrived on server-1 (')
+  await Bun.sleep(400)
+  expect([w.asked, w.seen.filter(s => s.endsWith('/settle')).length]).toEqual([['finish', 'rekey'], 1])
+})
+
+test('reminders that did not arrive are asked for until they have, from what this board keeps, over a restart of it too; the source is finished at once (#1541)', async () => {
+  const kept = join(dir, 'reminders')
+  const moves: unknown[] = []
+  const logs: string[] = []
+  const store = memoryMasterSchedule(
+    [
+      { ...REMINDER, key: S, name: 'Atlas' },
+      { id: 'd1', key: S, name: 'Atlas', text: 'choose', next: 2000, decision: 'dec-1' },
+    ],
+    [],
+  )
+  let answer = (): Response => gone()
+  const start = (open: ReturnType<typeof createOpenMoves>) => {
+    const w = world(
+      async (path, init) => {
+        if (path !== '/api/node/move/in/settle') return doorWith(checkOnce)(path, init)
+        moves.push((JSON.parse(String(init.body)) as { move?: unknown }).move)
+        return answer()
+      },
+      { open, masterSchedule: store.ops, log: text => logs.push(text) },
+    )
+    w.out.pack = async () => ({ ok: true, pack: WITH_REMINDER, key: S, wasAwake: true })
+    return w
+  }
+  const first = createOpenMoves(kept)
+  const w = start(first)
+  const [r] = await w.run()
+  expect(r).toMatchObject({ result: 'moved', newKey: `@server-1:${S}` })
+  expect(r?.notes?.join('\n')).toContain('have not arrived on server-1 yet')
+  // Nothing of it is left here to go off, be cancelled or changed; what the target is not sent follows it.
+  expect(w.asked).toEqual(['finish', 'rekey'])
+  expect([...store.entries.values()].map(e => [e.id, e.key])).toEqual([['d1', `@server-1:${S}`]])
+  // No answer, then a refusal.
+  await until(() => moves.length > 2, 3000)
+  answer = () => ok({ ok: false, why: 'disk full' })
+  const lost = moves.length
+  await until(() => moves.length > lost + 1, 3000)
+  // Not settled, so it goes nowhere else meanwhile.
+  expect((await w.run())[0]?.why).toContain('is not settled yet')
+  // This board stops; the next one goes on from what is on disk.
+  const [rec] = first.all()
+  if (!rec) throw new Error('no open move')
+  first.drop(rec.move)
+  writeFileSync(join(kept, `${rec.move}.json`), JSON.stringify(rec))
+  const now = start(createOpenMoves(kept))
+  resumeMoves({ ...now.options, open: createOpenMoves(kept) })
+  const before = moves.length
+  await until(() => moves.length > before, 3000)
+  answer = () => ok({ ok: true, entries: 1 })
+  await until(() => !createOpenMoves(kept).all().length, 3000)
+  const all = moves.length
+  await Bun.sleep(400)
+  // The source has answered: only the target was asked again, by the id of the move.
+  expect([now.asked, moves.length, [...new Set(moves)]]).toEqual([[], all, [rec.move]])
+  expect(w.seen.filter(s => s.includes('/in/launch/')).length).toBe(1)
+  expect(logs).toEqual([
+    'move: Atlas moved from local to server-1, its schedule entries not yet',
+    'move: Atlas: its 1 schedule entry arrived on server-1, 1 late',
+  ])
+})
+
+test('a source and a target that come back in either order: each is asked until it has answered, and no more (#1541)', async () => {
+  for (const order of [
+    ['source', 'target'],
+    ['target', 'source'],
+  ]) {
+    const back = new Set<string>()
+    const open = createOpenMoves()
+    const logs: string[] = []
+    const settles = () => w.seen.filter(s => s.endsWith('/settle')).length
+    const finishes = () => w.asked.filter(s => s === 'finish').length
+    const w = world(
+      doorWith(path =>
+        path === '/api/node/move/in/settle'
+          ? back.has('target')
+            ? ok({ ok: true, entries: 1 })
+            : gone()
+          : checkOnce(path),
+      ),
+      { open, log: text => logs.push(text) },
+      () => (settles() && !back.has('target') ? 'offline' : 'online'),
+    )
+    const pack = { ...PACK, entries: [{ ...REMINDER, next: Date.now() + 86_400_000 }] }
+    w.out.pack = async () => ({ ok: true, pack, key: S, wasAwake: true })
+    w.out.finish = async () => {
+      w.asked.push('finish')
+      return back.has('source') ? { ok: true, notes: [] } : { ok: false, why: 'not read yet', lost: true }
+    }
+    expect((await w.run())[0]?.result).toBe('moved')
+    await until(() => finishes() > 2, 3000)
+    // Away: nothing is asked of it.
+    expect([order, settles()]).toEqual([order, 1])
+    back.add(order[0] as string)
+    const flag = order[0] === 'source' ? 'finished' : 'settled'
+    await until(() => open.all()[0]?.[flag] === true, 3000)
+    const said = [settles(), finishes()]
+    await Bun.sleep(400)
+    expect(open.all().length).toBe(1)
+    if (order[0] === 'source') expect([settles(), finishes()]).toEqual(said)
+    else expect(settles()).toBe(said[0] as number)
+    back.add(order[1] as string)
+    await until(() => !open.all().length, 3000)
+    expect([settles(), w.asked.filter(s => s === 'rekey').length]).toEqual([2, 1])
+    expect(logs).toContain('move: Atlas: its 1 schedule entry arrived on server-1')
+    expect(logs).toContain('move: Atlas: its old card on local is gone')
+  }
+})
+
+test('a move known to run there finishes its source also while the target is away, over a restart of this board (#1541)', async () => {
+  const open = createOpenMoves()
+  let state = 'offline'
+  const w = world(
+    doorWith(path => (state === 'offline' ? new Response('', { status: 503 }) : checkOnce(path))),
+    { open, startWaitMs: 1 },
+    () => state,
+  )
+  const there = { cwd: '/n/atlas', launch: 'L1' }
+  const rec = { v: 1, move: MOVE, source: 'local', target: 'server-1', session: S, pack: WITH_REMINDER } as const
+  open.save({ ...rec, state: 'runs', once: true, there })
+  resumeMoves({ ...w.options, open })
+  await until(() => w.asked.includes('rekey'), 3000)
+  await Bun.sleep(400)
+  expect([w.asked, open.all().length]).toEqual([['finish', 'rekey'], 1])
+  state = 'online'
+  await until(() => !open.all().length, 3000)
+  expect(w.asked).toEqual(['finish', 'rekey'])
+})
+
+test('a session its owner has up at the source keeps its reminders there: they are not sent to the target too (#1541)', async () => {
+  for (const up of [true, false]) {
+    let settles = 0
+    const here = {
+      check: async () => ({ ok: true, cwd: '/w/atlas', missing: [], ids: true, once: true }),
+      put: async () => ({ ok: true }),
+      commit: async () => ({ ok: true, cwd: '/w/atlas', launch: 'L1', notes: [] }),
+      settle: () => {
+        settles++
+        return { ok: true, entries: 1 }
+      },
+      launchState: () => 'done',
+    } as unknown as MoveIn
+    const open = createOpenMoves()
+    const w = world(
+      path => {
+        if (path === '/api/node/move/out') return ok({ ok: true, pack: WITH_REMINDER, key: S, wasAwake: true })
+        if (path.includes('/file/')) return new Response('{}\n')
+        // A node before #1541 does not say so: asked as before.
+        return ok({ ok: false, why: 'it was woken here meanwhile', ...(up && { up }) })
+      },
+      {
+        in: here,
+        open,
+        items: () => [{ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item],
+      },
+    )
+    const [r] = await w.run('local')
+    expect([r?.result, settles, open.all()]).toEqual(['moved', up ? 0 : 1, []])
+    expect(r?.notes?.join('\n')).toContain('the old card stays on server-1 (it was woken here meanwhile)')
+  }
+})
+
+test('its device is no device here any more before its reminders arrived: the log says whose and how many (#1541)', async () => {
+  for (const revoked of [false, true]) {
+    let nodes = NODES
+    const open = createOpenMoves()
+    const logs: string[] = []
+    const w = world(
+      doorWith(path => (path === '/api/node/move/in/settle' ? gone() : checkOnce(path))),
+      { open, nodes: () => nodes, log: text => logs.push(text) },
+    )
+    w.out.pack = async () => ({ ok: true, pack: WITH_REMINDER, key: S, wasAwake: true })
+    await w.run()
+    expect(open.all().length).toBe(1)
+    const { 'server-1': server, ...rest } = NODES.devices
+    nodes = {
+      ...NODES,
+      devices: { ...rest, ...(revoked && { 'server-1': { ...server, revoked: true } }) },
+    } as NodesConfig
+    await until(() => !open.all().length, 3000)
+    expect(logs.at(-1)).toBe(
+      'move: Atlas: its 1 schedule entry did not arrive on server-1, which is not a device of this board any more',
+    )
+    expect(w.asked).toEqual(['finish', 'rekey'])
+  }
 })
 
 test('a node without these routes is said to need an update; the source called off', async () => {
@@ -261,6 +455,7 @@ test('a node that stops answering a move does not hold it for good: each request
   const run = async (door: Door, over: Partial<DeviceMoveOptions> = {}, to?: string) => {
     const moves = new Set<readonly string[]>()
     const w = world(door, { moves, limits, startWaitMs: 1, ...over })
+    w.out.pack = async () => ({ ok: true, pack: WITH_REMINDER, key: S, wasAwake: true })
     const [r] = (await Promise.race([w.run(to), Bun.sleep(3000).then(() => [])])) as DeviceMoveOutcome[]
     return { r, w, held: [...moves].filter(m => m.length > 1).length }
   }
@@ -269,7 +464,7 @@ test('a node that stops answering a move does not hold it for good: each request
     ['/in/blob/', 'refused', 'a file did not go to server-1: server-1 did not answer ('],
     ['/in/commit', 'refused', 'server-1 did not answer ('],
     ['/in/launch/', 'moved', 'its start there is unknown'],
-    ['/in/settle', 'moved', 'its schedule entries stayed behind (server-1 did not answer ('],
+    ['/in/settle', 'moved', 'its schedule entries may not have arrived on server-1 (server-1 did not answer ('],
   ] as const) {
     const { r, w, held } = await run(hangs(at))
     expect([at, r?.result, held]).toEqual([at, result, 0])
@@ -508,7 +703,8 @@ test('a move that fails after the pack is called off at its node until that one 
       log: text => logs.push(text),
     })
     await until(() => !open.all().length, 10_000)
-    expect(never.after().length).toBe(240)
+    // Every 15 seconds for an hour would be 240 tabs.
+    expect(never.after().length).toBe(8)
     expect(logs).toEqual([expect.stringContaining('could not be woken again there: if it sleeps, wake it by hand')])
   } finally {
     process.env.BOARD_TEST_PACE = pace
@@ -684,13 +880,14 @@ test('a move dropped while its target was asked stays dropped: the next one of t
 test('its reminders go in at the target once, over a restart of this board too: one that fired there since does not come back (#1529)', async () => {
   const kept = join(dir, 'settled')
   const w = world(doorWith(), { open: createOpenMoves(kept) })
-  // This board stops while the source is told: what is on disk then is all that the next one knows.
-  w.out.finish = () => new Promise(() => {})
-  void w.run()
-  await until(() => createOpenMoves(kept).all()[0]?.settled === true, 3000)
+  w.out.finish = async () => ({ ok: false, why: 'not read yet', lost: true })
+  await w.run()
+  // This board stops: what is on disk then is all that the next one knows.
+  const open = createOpenMoves(kept)
+  expect(open.all()).toMatchObject([{ state: 'finish', settled: true }])
   const now = world(doorWith())
-  resumeMoves({ ...now.options, open: createOpenMoves(kept) })
-  await until(() => now.asked.includes('rekey'), 3000)
+  resumeMoves({ ...now.options, open })
+  await until(() => now.asked.includes('finish'), 3000)
   expect(now.seen.filter(s => s.endsWith('/settle'))).toEqual([])
 })
 

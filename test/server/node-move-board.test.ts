@@ -481,7 +481,11 @@ test('a commit whose answer is lost never runs the session on both boards: aslee
       () => {},
     )
     expect(cardOf(pair.master.box)).toMatchObject({ moved: { to: 'server-1', cwd: join(cwd, 'web') } })
-    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(false)
+    // Its reminder goes right after the card's mark is written.
+    await waitFor(
+      async () => existsSync(entryFile(node.box, 'abc123')) && !existsSync(entryFile(pair.master.box, 'abc123')),
+      () => {},
+    )
     expect(JSON.parse(readFileSync(entryFile(node.box, 'abc123'), 'utf8'))).toMatchObject({ key: S })
     expect([resumes(node.box), resumes(pair.master.box)]).toEqual([1, 0])
 
@@ -528,6 +532,63 @@ test('a commit whose answer is lost never runs the session on both boards: aslee
     close()
   }
 }, 90_000)
+
+test("a session's reminder that the node did not take, or did not say so, is asked for until it has: gone from the master at once, it fires on the node only and once, also over a restart of the master (#1541)", async () => {
+  const { pair, masterWakes, close } = await pairWithSession({ masterCfg: { scheduleTickSec: 0.2 } })
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'))
+    const [here, there] = [entryFile(pair.master.box, 'abc123'), entryFile(node.box, 'abc123')]
+    let mode: 'cut' | 'deaf' | 'open' = 'cut'
+    let asked = 0
+    node.proxy.intercept = async (_method, path, forward) => {
+      if (!path.endsWith('/move/in/settle')) return null
+      asked++
+      if (mode === 'open') return null
+      if (mode === 'deaf') await forward()
+      return new Response('', { status: 502 })
+    }
+    const moved = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((moved.body.results as Record<string, unknown>[])[0]).toMatchObject({
+      result: 'moved',
+      notes: expect.arrayContaining([expect.stringContaining('have not arrived on server-1 yet')]),
+    })
+    // The session is gone from the master, and its reminder with it: it is only in the move's record.
+    expect(cardOf(pair.master.box).moved).toMatchObject({ to: 'server-1' })
+    expect([existsSync(here), existsSync(there)]).toEqual([false, false])
+    const records = join(stateFolder(pair.master.box), 'open-moves')
+    const kept = readdirSync(records).map(f => JSON.parse(readFileSync(join(records, f), 'utf8')))
+    expect(kept).toMatchObject([{ state: 'finish', finished: true, pack: { entries: [{ id: 'abc123' }] } }])
+
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    mode = 'deaf'
+    await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    const noted = join(stateFolder(node.box), 'moves-in')
+    await waitFor(
+      async () => readdirSync(noted).some(f => readFileSync(join(noted, f), 'utf8').includes('"abc123"')),
+      () => {},
+    )
+    // It fires there while the master still does not know that it arrived.
+    rmSync(there, { force: true })
+    const before = asked
+    await waitFor(
+      async () => asked > before + 1,
+      () => {},
+    )
+    mode = 'open'
+    await waitFor(
+      async () => !readdirSync(records).length,
+      () => {},
+    )
+    await Bun.sleep(500)
+    expect([existsSync(there), existsSync(here), masterWakes]).toEqual([false, false, []])
+  } finally {
+    await close()
+  }
+}, 60_000)
 
 test('while a session is on its way to a device, the board tells board switch so (#1169); not before, and not once that move ended', async () => {
   const { pair, close } = await pairWithSession()

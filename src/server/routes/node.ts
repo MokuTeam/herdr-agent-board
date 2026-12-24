@@ -940,7 +940,8 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       path: '/api/node/move/in/settle',
       async handle(req) {
         const body = await bigJson(req)
-        return json(200, m.in.settle(isRecord(body) ? body.pack : undefined))
+        const { pack, move } = isRecord(body) ? body : {}
+        return json(200, m.in.settle(pack, text(move) || undefined))
       },
     },
     {

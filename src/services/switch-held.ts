@@ -10,7 +10,7 @@ import { AGY_AGENT } from '../core/agy.ts'
 import { t } from '../core/lang.ts'
 import { heldMove } from '../core/move-device.ts'
 import { giveUpHow } from '../core/session-switch.ts'
-import type { Item } from '../core/types.ts'
+import type { Card, Item } from '../core/types.ts'
 
 /**
  * Why a sleeping session is not woken here: a move to another device holds it, and that device may run it
@@ -22,15 +22,32 @@ export function awayRefusal(item: Pick<Item, 'key' | 'name'>): string | null {
   return held && t('node.move.held', { name: item.name, to: held.to })
 }
 
+/** What the card of a session a move put to sleep says to its owner while it sleeps, and since when; null: nothing. */
+export function moveSays(card: Card): { wait: string; waitSince: number } | null {
+  const held = heldMove(card)
+  if (held) return held.unsure ? { wait: t('node.move.unsure', { to: held.to }), waitSince: held.at } : null
+  const left = card.leaving
+  return isRecord(left) && left.unwoken === true
+    ? { wait: t('node.move.unwoken'), waitSince: Number(left.at) || 0 }
+    : null
+}
+
 /**
- * Nothing holds the card's session here any more; `move`: only when that one did. That a move put it to
- * sleep, and when, stays on the card: a finish that comes later goes by it (move-out.ts upSince).
+ * Nothing holds the card's session here any more, and the card says nothing of it; `move`: only when that
+ * one did. That a move put it to sleep, and when, stays on the card: a finish that comes later goes by it
+ * (move-out.ts upSince).
  */
 export function letGo(key: string, move?: string): void {
   const left = readCard(key)?.leaving
-  if (!isRecord(left) || left.to === undefined || (move !== undefined && left.move !== move)) return
-  const { to: _to, unsure: _unsure, ...mark } = left
+  if (!isRecord(left) || (left.to === undefined && !left.unwoken) || (move !== undefined && left.move !== move)) return
+  const { to: _to, unsure: _unsure, unwoken: _unwoken, ...mark } = left
   writeCard(key, { leaving: mark })
+}
+
+/** Its move is off, and it could not be woken again: its card says so until it is up (#1541). */
+export function sayUnwoken(key: string): void {
+  const left = readCard(key)?.leaving
+  if (isRecord(left) && left.to === undefined) writeCard(key, { leaving: { ...left, unwoken: true } })
 }
 
 /** Its owner wakes it here, having read on its card that the other device has not answered: not held any more. */
