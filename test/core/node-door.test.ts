@@ -68,6 +68,7 @@ describe('the door takes what 6.2 lists', () => {
       ['GET', '/api/node/status'],
       ['POST', '/api/node/agy-continuation-receipt'],
       ['POST', '/api/node/codex-delivery-receipt'],
+      ['POST', '/api/node/codex-now'],
       ['GET', '/api/node/workdesk-sessions'],
     ] as const)
       expect([method, raw, refusal(method, raw)]).toEqual([method, raw, null])
@@ -94,6 +95,7 @@ describe('the door takes what 6.2 lists', () => {
       ['GET', '/api/node/status'],
       ['POST', '/api/node/agy-continuation-receipt'],
       ['POST', '/api/node/codex-delivery-receipt'],
+      ['POST', '/api/node/codex-now'],
       ['POST', '/api/node/workdesk-reminder'],
       ['GET', '/api/node/workdesk-sessions'],
       ['POST', '/api/node/launch'],

@@ -81,7 +81,7 @@ import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
-import { matchNodeKey, nodeConfig, parseNodeKey } from '../core/nodes.ts'
+import { matchNodeKey, nodeConfig, nodeKey, parseNodeKey } from '../core/nodes.ts'
 import { callTitle } from '../core/notices.ts'
 import { profileLabel, sessionProfile } from '../core/profiles.ts'
 import { inQuietWindow, quietWindowOf } from '../core/quiet-window.ts'
@@ -239,6 +239,11 @@ export interface RemoteDelivery {
    * false also from an older node, which has no answer to that.
    */
   codexReceipt?(key: string, typed: CodexTyped): Promise<boolean | undefined>
+  /**
+   * The session id the Codex `run` got in that pane of its node (#1407); false when another Codex has the pane,
+   * undefined when it has none yet or the node does not say, an older one among them.
+   */
+  codexNow?(key: string, run: string): Promise<string | false | undefined>
   send(
     key: string,
     text: string,
@@ -1120,6 +1125,15 @@ export function startScheduler({
       endRemote(entry, now, r.error)
       return true
     }
+    // The Codex it is for may have its session id by now, and its card there another key with it (#1407).
+    if (r.gone && entry.codexRun) {
+      const named = await via.codexNow?.(entry.key, entry.codexRun)
+      if (named === false) lost(entry, now)
+      // Nothing was typed, so it is due as before.
+      else if (named)
+        follow(entry, named, { why: undefined, tried: undefined, claim: undefined, codexTyped: undefined })
+      if (named !== undefined) return true
+    }
     if (r.gone && entry.why === NODE_OFFLINE_WHY) {
       if (entry.codexRun) lost(entry, now)
       else endRemote(entry, now, 'gone')
@@ -1454,6 +1468,18 @@ export function startScheduler({
   }
 
   /**
+   * The Codex of a node an entry is for has its session id by now (#1407): from here on that says which it is, as
+   * for one of this computer.
+   */
+  function follow(entry: ScheduleEntry, session: string, state: Partial<ScheduleEntry> = {}): void {
+    const at = parseNodeKey(entry.key)
+    if (!at) return
+    const key = nodeKey(at.device, session)
+    const name = remoteItems?.().find(i => i.key === key)?.name
+    updateEntry(entry.id, ({ codexRun: _, ...e }) => ({ ...withoutStretch(e), ...state, key, ...(name && { name }) }))
+  }
+
+  /**
    * Persist before submitting. After a crash or an uncertain result it is never typed again: lookAgain settles
    * it by `typed`, what goes in and when.
    */
@@ -1511,6 +1537,14 @@ export function startScheduler({
   async function settleCodex(held: ScheduleEntry, boardNow: () => Promise<Item[]>): Promise<boolean> {
     const at = parseNodeKey(held.key)
     if (at && remote?.()?.deviceState?.(at.device) === 'offline') return false
+    // Typed into a node's Codex as its first prompt: from the next tick looked for by the session id it got (#1407).
+    if (held.codexRun && at) {
+      const named = await remote?.()?.codexNow?.(held.key, held.codexRun)
+      if (named) {
+        follow(held, named)
+        return true
+      }
+    }
     // As it is now: typedAgain may have ended its time a moment ago.
     const typed = typedOf(getEntry(held.id) ?? held)
     const target = async () => targetOf(held, await boardNow(), () => undefined).item
