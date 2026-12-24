@@ -36,7 +36,7 @@
 // Settings → The whole board (#887) asks for the master's own settings under `/api/master/`
 // (MASTER_SCOPE): the owner's only, those paths only, the passkey's window on the node's own page.
 import { MASTER_SCOPE_PREFIX } from './node-key.ts'
-import { keyedPath } from './node-proxy.ts'
+import { keyedPath, nodePath, staysPath } from './node-proxy.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
 import { hasUnprintable } from './team.ts'
 import { MAX_UPLOAD, TEAM_FILE_PATH, THREAD_FILE_PATH } from './upload-name.ts'
@@ -604,11 +604,7 @@ export function plainPath(raw: string): boolean {
     }
     if (word === '.' || word === '..') return false
   }
-  try {
-    return new URL(`http://relay.invalid${raw}`).pathname === raw
-  } catch {
-    return false
-  }
+  return staysPath(raw)
 }
 
 export const rawPathOf = (path: string): string => {
@@ -624,8 +620,15 @@ export function masterPath(path: string, selfId: string): string {
   const raw = rawPathOf(path)
   const keyed = keyedPath(raw)
   if (!keyed || !selfId || keyed.device !== selfId) return path
-  return `/api/${keyed.area}/${encodeURIComponent(keyed.key)}${keyed.rest}${path.slice(raw.length)}`
+  return `${nodePath(keyed)}${path.slice(raw.length)}`
 }
+
+/** A session of the master's own by its bare key, as masterPath leaves it. */
+const OWN_SESSION = /^\/api\/session\/[^/]+(?:\/.*)?$/
+
+/** Whether the master runs a relayed request at this path (no query), masterPath's: the last look before its routes. */
+export const relayRuns = (method: string, rawPath: string): boolean =>
+  plainPath(rawPath) && (OWN_SESSION.test(rawPath) || relayMatch(method, rawPath, () => false) !== null)
 
 // ---------------------------------------------------------------- T4b (#786)
 

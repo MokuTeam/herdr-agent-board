@@ -28,6 +28,7 @@ import type { PidRecord, SshChild } from '../../adapters/ssh.ts'
 import { applyBoardPatch } from '../../core/board-patch.ts'
 import { takeEvents } from '../../core/event-stream.ts'
 import { MASTER_BOARD_URL_HEADER, NODE_API } from '../../core/node-door.ts'
+import { staysPath } from '../../core/node-proxy.ts'
 import {
   type DeviceConfig,
   type DeviceView,
@@ -157,6 +158,9 @@ const offline = (): Response =>
     status: 503,
     headers: { 'content-type': 'application/json' },
   })
+
+const badPath = (): Response =>
+  new Response(JSON.stringify({ error: 'path' }), { status: 400, headers: { 'content-type': 'application/json' } })
 
 /** What a pipe's open() gives: the door's base URL (and the Host it checks, plus TLS pinning for relay), or why not. */
 type Opened =
@@ -764,6 +768,8 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     id: device.id,
     async fetch(path, init) {
       if (!path.startsWith('/')) throw new Error(`a path from the door's root: ${JSON.stringify(path)}`)
+      // What is asked is the path as it was built, never another one a URL makes of it.
+      if (!staysPath(path.split('?', 1)[0] ?? '')) return badPath()
       const o = door
       if (!o || closed || status.state === 'refused') return offline()
       try {

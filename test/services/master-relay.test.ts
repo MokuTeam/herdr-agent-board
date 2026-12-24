@@ -647,6 +647,17 @@ describe('the master holds what a node sends to the table itself', () => {
       const head = await h.ask(`hostile-${i}xx`, path)
       expect([path, head?.status]).toEqual([path, 400])
     }
+    // A key with a prefix again, or of dots, names no session (core/node-proxy.ts keyedPath).
+    for (const [i, path] of [
+      '/api/session/%40laptop%3A%40laptop%3A../board',
+      '/api/session/%40laptop%3A%40ben%3A../board',
+      '/api/session/%40laptop%3A../board',
+      '/api/session/%40ben%3A../board',
+      '/api/session/%40laptop%3A%40laptop%3Apane-p1',
+    ].entries()) {
+      const head = await h.ask(`no-key-${i}xx`, path)
+      expect([path, head?.status]).toEqual([path, 404])
+    }
     expect(h.replayed()).toBe(0)
     const fine = await h.ask('fine-1234', '/api/threads/atlas-1')
     expect(fine?.status).toBe(200)

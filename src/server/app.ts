@@ -143,11 +143,14 @@ import {
   NODE_VIEWER_PATH,
   type NodeReveal,
   ownerCliOf,
+  RELAY_ERRORS,
   type RelayWho,
   relayDevicesPath,
+  relayError,
   relayedDecisions,
   relayOwnerSetting,
   relayOwnerTeam,
+  relayRuns,
 } from '../core/master-relay.ts'
 import { messageGate } from '../core/message-gate.ts'
 import { isRoutableNodeAddress } from '../core/mokupilot-mode.ts'
@@ -155,7 +158,6 @@ import { masterHeldIds, withMasterDecisions } from '../core/node-decisions.ts'
 import { dropMovedCards } from '../core/node-items.ts'
 import { JOIN_TTL_MS } from '../core/node-join.ts'
 import { pageWithNodeMaster } from '../core/node-master-page.ts'
-import { keyedPath, nodePath } from '../core/node-proxy.ts'
 import {
   configuredNodeAddresses,
   deviceIdFromHost,
@@ -2263,14 +2265,9 @@ export async function startServer({
     if (path === null) return json(400, { error: 'path' })
     if (handoverFrozen && req.method !== 'GET' && req.method !== 'HEAD')
       return json(503, { error: 'handover-frozen', message: 'master handover in progress; writes are frozen' })
-    // One of this board's own sessions, as a node's page names it beside its own (#904,
-    // core/board-slices.ts itemsForNode): answered here by its own key.
-    const keyed = from ? keyedPath(raw) : null
-    if (keyed && keyed.device === (nodesConfig(cfg.nodes, hostname())?.id ?? '')) {
-      const own = new URL(url)
-      own.pathname = nodePath(keyed)
-      return replayRelayed(new Request(own, req), from)
-    }
+    // The path these routes will read, held to the relay's list once more. A session of this board's
+    // own, as a node's page names it beside its own (#904), came here by its bare key (masterPath).
+    if (from && !relayRuns(req.method, raw)) return json(404, relayError(RELAY_ERRORS.path))
     // Settings → The whole board on a node's page (#887): this board's own settings, Owner services
     // and the passkey's window, the owner's on that device only, the declared paths only.
     if (from && raw.startsWith(`${MASTER_SCOPE_PREFIX}/`)) {
