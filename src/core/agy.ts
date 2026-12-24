@@ -15,6 +15,7 @@ import {
   type ToolTurn,
   toolLabel,
   trailingQuestion,
+  withoutPasteTags,
 } from './transcript.ts'
 import type { ToolCall, TranscriptInfo } from './types.ts'
 
@@ -145,9 +146,12 @@ function unwrapArg(value: unknown): string {
   return value
 }
 
-/** Extract the user's message from an Antigravity `USER_INPUT` step's content. */
+/**
+ * Extract the user's message from an Antigravity `USER_INPUT` step's content, without the paste tags
+ * a session moved from Claude Code brought along (#1410), as a Claude Code thread shows it.
+ */
 export function agyUserText(content: unknown): string {
-  const raw = str(content)
+  const raw = withoutPasteTags(str(content))
   if (!raw.trim()) return ''
   const requests = [...raw.matchAll(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/g)]
     .map(m => (m[1] ?? '').trim())

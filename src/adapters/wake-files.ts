@@ -293,8 +293,9 @@ export function peekWakeSessions(file = wakeSessionsFile()): WakeSessions {
 }
 
 /**
- * A moved sleeper's old session wake did not forget when it was asked (#1172), written down with the
- * time: wake drops it at its next look or start. Throws when it cannot be written.
+ * A moved sleeper's old session wake did not forget when it was asked (#1172), or one moved to another
+ * device (#681), written down with the time: wake drops it at its next look or start, and before it
+ * lists or wakes a sleeper. Throws when it cannot be written.
  */
 export function askWakeToForget(session: string, at: number, file = wakeForgetFile()): void {
   mkdirSync(dirname(file), { recursive: true })

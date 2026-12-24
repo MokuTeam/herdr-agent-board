@@ -3,9 +3,10 @@
 // transcript's first lines (#621); the folder it runs in here, whose project folder holds the
 // transcript, is the one that travels.
 import { beforeEach, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createMoveRecord, dropMoveRecord, type MoveRecord } from '../../src/adapters/switch-records.ts'
+import { peekWakeForget, saveWakeSessions, wakeForgetFile, wakeSessionsFile } from '../../src/adapters/wake-files.ts'
 import { t } from '../../src/core/lang.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import type { Item } from '../../src/core/types.ts'
@@ -271,6 +272,56 @@ test('a move to the other agent begun while the session goes to sleep (#1169): n
   // A list shown before a move puts no session on its way.
   expect((await out.pack(S, 'server-1', true)).ok).toBe(true)
   expect(out.holds(S)).toBe(false)
+})
+
+test('finish() has wake forget the session it keeps here (#681), and leaves the file alone where wake keeps none; one that cannot be written down is said', async () => {
+  const dir = join(home, '.claude')
+  const cwd = join(home, 'work', 'Проект x 50%')
+  const project = join(dir, 'projects', projectFolderName(cwd))
+  for (const d of [cwd, project]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(project, `${S}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: S })}\n`)
+  const item = { key: S, session: S, name: 'Atlas', agent: 'claude', cwd, sleeping: true, profile: 'default' }
+  const move = async () => {
+    const out = createMoveOut({
+      deps: {
+        profiles: () => ({ list: [{ id: 'default', dir, title: 'Default', hidden: false }] }),
+        wake: { forget: () => {} },
+      } as unknown as Deps,
+      items: () => [item] as unknown as Item[],
+      log: () => {},
+      git: {
+        checkout: async at => ({
+          root: at,
+          remote: { name: 'origin', url: 'git@github.com:anna/atlas.git', address: 'github.com/anna/atlas' },
+          clean: true,
+          headPushed: true,
+        }),
+        info: async at => ({ root: at, branch: 'main' }),
+        identity: async () => null,
+        changes: async () => ({ head: 'c'.repeat(40), changes: { files: [], deleted: [], odd: [] } }),
+      },
+    })
+    const packed = await out.pack(S, 'laptop')
+    if (!packed.ok) throw new Error(packed.why)
+    return out.finish(S, 'server-2')
+  }
+  // Wake is not used here, or the separate plugin does the waking: no file of it appears.
+  expect(await move()).toEqual({ ok: true, notes: [] })
+  expect(existsSync(wakeForgetFile())).toBe(false)
+
+  const slept = Date.now() - 60_000
+  saveWakeSessions({ 'w1:p1': { session: S, name: 'Atlas', cwd, seen_at: slept, slept_at: slept } }, wakeSessionsFile())
+  expect(await move()).toEqual({ ok: true, notes: [] })
+  expect([...peekWakeForget().keys()]).toEqual([S])
+  expect(peekWakeForget().get(S)).toBeGreaterThan(slept)
+
+  // A folder in its place: the move is done all the same, and says what wake still keeps.
+  rmSync(wakeForgetFile())
+  mkdirSync(wakeForgetFile())
+  expect(await move()).toEqual({
+    ok: true,
+    notes: [expect.stringMatching(/^wake still keeps it here, do not wake it \(.+\)$/)],
+  })
 })
 
 async function runFinishInSandbox(
