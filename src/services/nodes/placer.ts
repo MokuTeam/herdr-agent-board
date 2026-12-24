@@ -688,7 +688,9 @@ export function createPlacer(o: PlacerOptions): Placer {
           headers: { 'content-type': 'application/json' },
           body,
           signal: AbortSignal.timeout(LAUNCH_ANSWER_MS),
-        })
+          // Bun's own limit, 5 minutes without a byte, would end it while the node still clones (#1481).
+          timeout: false,
+        } as RequestInit)
       } catch {
         continue
       }

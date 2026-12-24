@@ -27,6 +27,8 @@ function fakeNode(id: string) {
     launches: 0,
     calls: undefined as number | undefined,
     requests: [] as string[],
+    /** Bun's own limit of each request, as it was asked for. */
+    limits: [] as unknown[],
     /** What the node answers `POST /api/node/update`; the blob is answered with its sha256. */
     update: { status: 200, body: { ok: true, commit: OURS, restarting: true } } as Reply,
     /** Held until released, for a test of what comes meanwhile. */
@@ -40,6 +42,7 @@ function fakeNode(id: string) {
     payload: () => ({ items: node.items.map(i => ({ name: i.key, ...i })) }),
     async fetch(path: string, init: RequestInit = {}) {
       node.requests.push(`${init.method ?? 'GET'} ${path}`)
+      node.limits.push((init as BunFetchRequestInit).timeout)
       if (node.hold) await node.hold
       if (path === '/api/node/update/blob') {
         const bytes = new Uint8Array(await new Response(init.body).arrayBuffer())
@@ -140,6 +143,13 @@ describe('the master ships its commit to a node by itself', () => {
     expect(h.logs.join('\n')).toContain(`server-1 runs ${OURS.slice(0, 12)} now`)
     expect(h.node().requests).toHaveLength(2)
     expect(h.published()).toBeGreaterThan(0)
+  })
+
+  test("the node's unpack and install have their whole limit: Bun's own, 5 minutes without a byte, is off (#1481)", async () => {
+    const h = harness()
+    await h.change()
+    expect(h.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
+    expect(h.node().limits[1]).toBe(false)
   })
 
   test("the update names the commit and the archive's sha256", async () => {
