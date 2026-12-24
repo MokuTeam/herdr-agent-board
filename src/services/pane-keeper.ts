@@ -44,23 +44,36 @@ export interface PaneKeeper {
 
 const claudeIn = (p: HerdrPane): string => (p.agent === 'claude' && p.agent_session?.value) || ''
 
+/** What a pane was last seen with; `pid`: the process that ran the session there. */
+type Kept = { session: string; pid: number; terminal: string | undefined; tellAt: number }
+
+/**
+ * Whether the pane's process runs another session by now (/clear, /resume), so the pane is not the old
+ * one's any more, also while that one still runs in a second terminal, an editor or a `claude -p` (#1496).
+ */
+const wentOn = (own: Kept, live: Live): boolean =>
+  live.get(own.session)?.session.pid !== own.pid && // else a file left in another profile has its pid
+  [...live.values()].some(({ session: s }) => s.pid === own.pid && s.sessionId !== own.session)
+
 /**
  * shortcut: it knows a pane's session from the looks before, so one taken while no board ran is
- * not given back; ask herdr for the pane's processes when that happens.
+ * not given back; ask herdr for the pane's processes when that happens. The same goes for the pid of a
+ * session that two processes ran already when the pane was first seen, or that was started again there:
+ * the registry's map names one process per session, maybe the other one.
  */
 export function createPaneKeeper({
   giveBack = (pane, session, at) => herdrText(giveBackArgs(pane, session, at), 5_000),
   now = Date.now,
   log = () => {},
 }: PaneKeeperOptions = {}): PaneKeeper {
-  const kept = new Map<string, { session: string; terminal: string | undefined; tellAt: number }>()
+  const kept = new Map<string, Kept>()
   /** The session in each pane at the last look: its own while that one runs, else the one herdr names. */
   let seen = new Map<string, string>()
   const elsewhere = (session: string, pane: string): boolean =>
     [...seen].some(([id, there]) => there === session && id !== pane)
   const ownOf = (pane: string, live: Live) => {
     const own = kept.get(pane)
-    return own && live.has(own.session) && !elsewhere(own.session, pane) ? own : undefined
+    return own && live.has(own.session) && !wentOn(own, live) && !elsewhere(own.session, pane) ? own : undefined
   }
   /** A Claude started inside the pane's own one, in its terminal: in front until it ends. */
   const inFront = (pane: string, session: string, live: Live): boolean =>
@@ -69,7 +82,8 @@ export function createPaneKeeper({
   return {
     own(snap, live, asked = now()) {
       const terminals = new Map(snap.panes.map(p => [p.pane_id, p.terminal_id]))
-      for (const [id, { terminal }] of kept) if (!terminals.has(id) || terminals.get(id) !== terminal) kept.delete(id)
+      for (const [id, own] of kept)
+        if (!terminals.has(id) || terminals.get(id) !== own.terminal || wentOn(own, live)) kept.delete(id)
       seen = new Map()
       for (const p of snap.panes) {
         const own = kept.get(p.pane_id)?.session
@@ -80,9 +94,10 @@ export function createPaneKeeper({
         if (!session) return p
         const own = ownOf(p.pane_id, live)
         if (!own || own.session === session || inFront(p.pane_id, session, live)) {
+          const runs = live.get(session)?.session
           if (own) own.tellAt = 0
-          else if (runsInTerminal(live.get(session)?.session))
-            kept.set(p.pane_id, { session, terminal: p.terminal_id, tellAt: 0 })
+          else if (runs && runsInTerminal(runs))
+            kept.set(p.pane_id, { session, pid: runs.pid, terminal: p.terminal_id, tellAt: 0 })
           return p
         }
         const at = now()

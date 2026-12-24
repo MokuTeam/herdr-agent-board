@@ -136,7 +136,8 @@ export function sessionReportArgs(pane: string, session: string, seq: number): s
  * The herdr command that gives `pane` back to the session that runs in it, after another one's start
  * took it (#1496). herdr changes the session of a pane whose Claude goes on only for a start by
  * `resume`, `clear` or `compact`. `at`: when herdr was asked who is there, so a session that started
- * in the pane since then keeps it (#1511). The pane keeps its resume command.
+ * in the pane since then keeps it (#1511). No command goes with it: herdr holds the pane's own beside
+ * the session and drops it when Claude ends there or another agent comes, not when the session changes.
  */
 export function giveBackArgs(pane: string, session: string, at: number, platform: string = process.platform): string[] {
   return [...sessionReportArgs(pane, session, reportSeq(at, platform)), '--session-start-source', 'resume']
