@@ -40,7 +40,7 @@ import { createBoardState } from '${src}/server/board-state.ts'
 import { createMovesShown } from '${src}/services/session-switch.ts'
 
 const cfg = normalizeConfig({ language: 'en', wakeUrl: null, categories: [{ id: 'other', title: 'Other', color: 'gray' }] })
-const launches = { decorate: i => i, list: () => [], observe: () => {} }
+const launches = { decorate: i => i, list: () => [], shown: () => [], took: () => false, observe: () => {} }
 const logs = []
 const deps = { ...defaultDeps(cfg), log: line => logs.push(String(line)) }
 const looked = {}
