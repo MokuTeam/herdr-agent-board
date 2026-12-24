@@ -46,7 +46,7 @@ import { trustFor } from '../core/dialogs/trust.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
-import { isLaunchSlug } from '../core/launch/names.ts'
+import { isLaunchSlug, sameDir } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
@@ -1297,9 +1297,13 @@ export async function collect(
     }
     const pane = panes.get(s.pane ?? '')
     // One from wake's session file only where herdr shows its pane as a shell: not one whose pane
-    // runs Claude (or another agent) again, nor one whose pane is gone. Its workspace is herdr's.
+    // runs Claude (or another agent) again, nor one whose pane is gone, or is another by now (herdr
+    // gave its id again: no 💤 label, another folder). Its workspace is herdr's.
     // One whose pane wake closed (#204) has none: it wakes in a new tab, its workspace the file's.
-    if (s.fromFile && s.pane && (!pane || pane.agent)) continue
+    if (s.fromFile && s.pane) {
+      if (!pane || pane.agent) continue
+      if (s.cwd && !pane.label?.startsWith('💤') && !sameDir(pane.cwd, s.cwd)) continue
+    }
     seen.add(s.session)
     let tgKey = ''
     if (isNode) {

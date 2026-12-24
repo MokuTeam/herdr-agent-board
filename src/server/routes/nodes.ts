@@ -282,7 +282,7 @@ export function nodesRoutes(
   bundles?: BundleSync,
   panel?: NodesPanel,
   revoker?: Revoker,
-  updater?: Pick<NodeUpdater, 'view' | 'ship'>,
+  updater?: Pick<NodeUpdater, 'view' | 'waits' | 'ship'>,
   held?: () => Record<string, number>,
   functions?: Pick<FnSync, 'syncAll'>,
 ): Route[] {
@@ -296,8 +296,11 @@ export function nodesRoutes(
       ...view,
       devices: view.devices.map(d => {
         const update = updater && d.kind !== null ? updater.view(d.id) : null
+        const updateWaits = updater && d.kind !== null ? updater.waits(d.id) : null
         const n = d.kind !== null ? (counts?.[d.id] ?? 0) : 0
-        return update || n > 0 ? { ...d, ...(update && { update }), ...(n > 0 && { held: n }) } : d
+        return update || updateWaits || n > 0
+          ? { ...d, ...(update && { update }), ...(updateWaits && { updateWaits }), ...(n > 0 && { held: n }) }
+          : d
       }),
     }
   }

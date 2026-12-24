@@ -36,7 +36,8 @@ export type AdminHint =
   | 'otherPrompt'
   | 'sshOld'
   | 'sudoPassword'
-export type ServerPhase = 'idle' | 'looking' | 'plan' | 'applying' | 'undoing' | 'done' | 'failed'
+/** `testing`: Apply is done, Test connection waits for the domain to answer. */
+export type ServerPhase = 'idle' | 'looking' | 'plan' | 'applying' | 'undoing' | 'testing' | 'done' | 'failed'
 
 export interface ServerView {
   admin: { user: string; key: string }
@@ -58,7 +59,16 @@ export interface ServerView {
 }
 
 const SUDO: ReadonlySet<unknown> = new Set(['root', 'nopasswd', 'password', 'requiretty', 'none'])
-const PHASES: ReadonlySet<unknown> = new Set(['idle', 'looking', 'plan', 'applying', 'undoing', 'done', 'failed'])
+const PHASES: ReadonlySet<unknown> = new Set([
+  'idle',
+  'looking',
+  'plan',
+  'applying',
+  'undoing',
+  'testing',
+  'done',
+  'failed',
+])
 const HINTS: ReadonlySet<unknown> = new Set([
   'publickey',
   'tooMany',

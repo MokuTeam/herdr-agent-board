@@ -38,6 +38,7 @@
   --snow-snowman-twig: #6e5544;
   --snow-ball-dusk: rgba(84, 118, 174, 0.44);
   --snow-puddle: rgba(126, 170, 222, 0.55);
+  --midnight-dusk: linear-gradient(to top, rgba(18, 26, 66, 0.84), rgba(22, 31, 76, 0.76) 40%, rgba(32, 42, 92, 0.46) 70%, rgba(48, 60, 112, 0.14) 90%, rgba(56, 70, 122, 0));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -69,6 +70,7 @@
     --snow-snowman-twig: #8c6e58;
     --snow-ball-dusk: rgba(48, 72, 120, 0.5);
     --snow-puddle: rgba(110, 158, 216, 0.5);
+    --midnight-dusk: none;
   }
 }
 
@@ -100,6 +102,7 @@
   --snow-snowman-twig: #8c6e58;
   --snow-ball-dusk: rgba(48, 72, 120, 0.5);
   --snow-puddle: rgba(110, 158, 216, 0.5);
+  --midnight-dusk: none;
 }
 
 :root[data-snow="1"] .card {
@@ -407,7 +410,7 @@
   .snow-frog { transition: opacity 120ms ease; }
   .snow-frog:active { opacity: 0.78; }
   .snow-frog-snowman, .snow-frog-beanie, .snowman-lean { transition: none; }
-  .snowman *, .snow-say { animation: none !important; }
+  .snowman *, .snow-say, .tree-small.rise i, .tree-small.rise em { animation: none !important; }
   :root[data-snow="1"] .card::before {
     animation: none !important;
   }
@@ -484,10 +487,20 @@
 .tree-small[data-painted] { opacity: 1; }
 .tree-small:hover { transform: scale(1.035); }
 .tree-small:active { transform: scale(0.985); }
-.tree-small:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 10px; }
+.tree-small:focus-visible { outline: none; }
+.tree-small:focus-visible::after { content: ""; position: absolute; inset: -13% -5px -4px; border: 2px solid var(--accent); border-radius: 10px; }
 .tree-small canvas, .tree-small i { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* Over the top by the room of its star (STAR_ROOM in models/tree.ts). */
+.tree-small canvas { top: auto; bottom: 0; height: 110.95%; }
+.tree-small em { position: absolute; left: 50%; top: -3.4%; width: 56px; height: 56px; margin: -28px; background: radial-gradient(circle, rgba(255, 226, 150, 0) 0 5px, rgba(255, 205, 110, 0.5) 11px, rgba(255, 205, 110, 0) 27px); pointer-events: none; }
 .tree-small i { pointer-events: none; transition: opacity 1.2s ease-in-out; }
 .tree-small i.dim { opacity: 0.35; }
+/* The star has gone up on the big one: dark while the window is open, then lit from the bottom up. */
+.tree-small.dark i, .tree-small.dark em { opacity: 0; }
+.tree-small.rise i { animation: tree-rise 2.6s cubic-bezier(0.45, 0, 0.75, 0.6) 0.35s both; }
+.tree-small.rise em { animation: tree-shine 1.3s ease-out 2.7s both; }
+@keyframes tree-rise { from { clip-path: inset(100% -20% 0); } to { clip-path: inset(-20% -20% 0); } }
+@keyframes tree-shine { from { opacity: 0; } }
 /* Nothing is lit yet, but it is online. */
 .tree-small b { position: absolute; left: 50%; bottom: 5%; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: #4be07f; box-shadow: 0 0 5px 1px rgba(75, 224, 127, 0.75); }
 .tree-gift, .snow-frog-gift { background: var(--tree-gift) calc(3 / 5 * 100%) 100% / 600% 500% no-repeat; }
@@ -495,10 +508,21 @@
 /* The frog holds it while there is something new. */
 .snow-frog-gift { display: none; position: absolute; left: 17px; top: 5px; width: 20px; height: 20px; cursor: pointer; }
 :root[data-tree-news] .snow-frog-gift { display: block; }
+/* The tree is past its time: she has swept, and looks at you. */
+:root[data-tree-asks] .snow-frog-gift { display: block; left: 20px; top: -4px; width: 13px; height: 41px; background: var(--tree-broom) center / contain no-repeat; transform: rotate(9deg); }
+/* New Year's midnight (components/midnight.ts) */
+.midnight-sky { position: fixed; left: 0; right: 0; bottom: 0; z-index: 17; width: 100%; height: min(360px, 46vh); pointer-events: none; }
+/* Over the cards, under the tree, the snow and the frog, which glow in it. */
+.midnight-dusk { position: fixed; left: 0; right: 0; bottom: 0; z-index: 13; height: min(480px, 60vh); background: var(--midnight-dusk); pointer-events: none; opacity: 0; animation: midnight-dusk 10s ease-in-out; }
+@keyframes midnight-dusk { 14%, 82% { opacity: 1; } }
+.midnight-say { position: fixed; z-index: 18; width: max-content; max-width: min(320px, calc(100vw - 16px)); text-wrap: pretty; animation-duration: 14s; }
 /* Above the frog's stage, whose strip takes the snow from under a finger: no tap would reach the tree. */
 @media (any-pointer: coarse) {
   .tree-corner { z-index: 17; }
 }
 @media (max-width: 760px) {
   .tree-small { right: 84px; width: calc(108px * 0.6989); height: 108px; margin-top: -110px; }
+  /* Lower: here the cards go down to the floor. */
+  .midnight-sky { height: 32vh; }
+  .midnight-dusk { height: 46vh; }
 }

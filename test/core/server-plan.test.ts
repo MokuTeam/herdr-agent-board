@@ -51,6 +51,9 @@ const step = (p: Plan, id: string): PlanStep => {
   return s
 }
 const text = (s: PlanStep): string => [...s.commands, ...s.check].join('\n')
+/** A file of theirs put in place whole: a copy beside it written, then moved over it. */
+const movedOver = (from: string, to: string): string =>
+  `sudo sh -c 'test -s ${from} && t=$(readlink -f ${to}) && p="\${t%/*}/.\${t##*/}.agent-board.part" && cp -p "$t" "$p" && cat ${from} > "$p" && mv -f "$p" "$t"'`
 const all = (p: Plan): string =>
   p.steps.map(s => [...s.commands, ...s.check, ...s.undo, ...s.skipIf].join('\n')).join('\n')
 const manual = (f: ServerFacts, w: Wanted = W): unknown => chooseCase(f, w)
@@ -186,6 +189,7 @@ for (const distro of DISTROS) {
       )
       expect(manual({ ...f2, caddy: { ...caddy2, adminOff: true } })).toEqual(why('adminOff'))
       expect(manual({ ...f2, caddy: { ...caddy2, autoHttpsOff: true } })).toEqual(why('autoHttpsOff'))
+      expect(manual({ ...f2, caddy: { ...caddy2, adaptFails: true } })).toEqual(why('adaptFails'))
       expect(manual({ ...f2, caddy: { ...caddy2, version: 'v1.0.4' } })).toEqual(why('caddy1'))
       expect(manual({ ...f2, systemd: false })).toEqual(why('noSystemd'))
       const split = { kind: 'split' as const, programs: ['caddy', 'nginx'] }
@@ -349,7 +353,7 @@ for (const distro of DISTROS) {
       )
     })
 
-    test('case 2: the site file, Caddy’s group, the import line written in place, checked as caddy', () => {
+    test('case 2: the site file, Caddy’s group, the import line moved in whole, checked as caddy', () => {
       const p = plan(factsFor('2', distro))
       expect(text(step(p, 'site-file'))).toContain('| sudo tee /etc/caddy/agent-board/board.caddy.part >/dev/null')
       expect(text(step(p, 'folder-group'))).toContain('sudo chgrp caddy /var/lib/boardtunnel')
@@ -363,13 +367,11 @@ for (const distro of DISTROS) {
       expect(text(step(p, 'validate'))).toContain(
         'sudo runuser -u caddy -- env STEPPATH=/ /usr/bin/caddy validate --config /etc/caddy/.Caddyfile.agent-board --adapter caddyfile',
       )
-      expect(text(step(p, 'write'))).toContain(
-        `sudo sh -c 'test -s /etc/caddy/.Caddyfile.agent-board && cat /etc/caddy/.Caddyfile.agent-board > /etc/caddy/Caddyfile'`,
-      )
+      expect(text(step(p, 'write'))).toContain(movedOver('/etc/caddy/.Caddyfile.agent-board', '/etc/caddy/Caddyfile'))
       expect(text(step(p, 'reload'))).toContain('sudo systemctl reload caddy.service')
       expect(text(step(p, 'fetch-before'))).toContain("'blog.example.org' 'shop.example.org'")
       expect(step(p, 'write').undo.join('\n')).toContain(
-        `sudo sh -c 'test -s /etc/agent-board/backups/r1/Caddyfile && cat /etc/agent-board/backups/r1/Caddyfile > /etc/caddy/Caddyfile'`,
+        movedOver('/etc/agent-board/backups/r1/Caddyfile', '/etc/caddy/Caddyfile'),
       )
       // the group already Caddy's (a folder made the old way), or Caddy as root: no group step
       const f = factsFor('2', distro)
@@ -670,12 +672,36 @@ describe('what the panel wants is checked before anything is planned: their Cadd
 })
 
 describe('nothing the board does leaves their Caddy a file it cannot load', () => {
+  test('a file mounted alone: written in place, marked from before the write until it is on the disk', () => {
+    const write = step(plan(factsFor('3b')), 'write').commands.join('\n')
+    const mark = '/etc/agent-board/backups/r1/writing'
+    const at = [`sudo touch ${mark}`, 'sudo sync ', '&& cat ', `sudo rm -f ${mark}`].map(part => write.indexOf(part))
+    expect(at.every(i => i >= 0)).toBe(true)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+    // moved over, no write is ever half done: no mark
+    expect(text(step(plan(factsFor('2')), 'write'))).not.toContain('/writing')
+  })
+  test('the steps that fetch their sites have time for 20 that do not answer', () => {
+    const names = Array.from({ length: 30 }, (_, i) => `s${i}.example.org`)
+    const f2 = factsFor('2')
+    const f4 = factsFor('4b')
+    if (!f2.caddy || !f4.nginx) throw new Error('facts')
+    const p2 = plan({ ...f2, caddy: { ...f2.caddy, hosts: names } })
+    // 10 s each before; after the reload 2 s more and a second try
+    for (const [id, s] of [
+      ['fetch-before', 200],
+      ['reload', 440],
+      ['fetch-after', 440],
+    ] as const)
+      expect([id, step(p2, id).timeoutS >= s]).toEqual([id, true])
+    const p4 = plan({ ...f4, nginx: { ...f4.nginx, serverNames: names } })
+    const nginx = p4.steps.find(s => s.touches.some(t => t.kind === 'reload'))
+    expect(nginx && nginx.timeoutS >= 800).toBe(true)
+  })
   test('their file is written back only from a backup that is there (else it stays as it is)', () => {
     const p = plan(factsFor('2'))
     for (const s of [step(p, 'write'), step(p, 'reload')])
-      expect(s.undo.join('\n')).toContain(
-        `sudo sh -c 'test -s /etc/agent-board/backups/r1/Caddyfile && cat /etc/agent-board/backups/r1/Caddyfile > /etc/caddy/Caddyfile'`,
-      )
+      expect(s.undo.join('\n')).toContain(movedOver('/etc/agent-board/backups/r1/Caddyfile', '/etc/caddy/Caddyfile'))
     // and never a file that imports the board's site while that site is not there
     expect(step(p, 'write').undo.join('\n')).toContain(`! sudo test -s ${SITE_FILE}`)
   })
@@ -855,7 +881,7 @@ describe('planned from what Look read on the trial servers (not from shapes gues
       const file = text(step(p, 'nginx-file'))
       expect(file).toContain("'    listen 80;'")
       expect(file).toContain("'    listen [::]:80;'")
-      expect(text(step(p, 'acme-path'))).toContain('--resolve board.example.com:80:127.0.0.1 ')
+      expect(text(step(p, 'acme-path'))).toContain('r=board.example.com:80:127.0.0.1\n')
     })
   }
 
@@ -913,6 +939,7 @@ test('every text a plan or a choice shows is there in English and in Russian', (
     'caddyResume',
     'adminOff',
     'autoHttpsOff',
+    'adaptFails',
     'caddyBaked',
     'caddy1',
     'twoConfigs',

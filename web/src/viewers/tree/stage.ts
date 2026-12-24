@@ -5,23 +5,28 @@
 import type { TreeDevice } from '../../../../src/core/winter-tree.ts'
 import { type PointerSample, Spring, velocityOf } from '../../models/spring.ts'
 import {
-  BULB_COLORS,
   BULB_LAYERS,
+  type Bulb,
   branchAt,
-  CELLS,
   contextOf,
+  dryness,
   freeSpot,
-  garland,
   garlandHangs,
   garlandLit,
   isDone,
-  SHEET,
+  LAST_GREEN,
+  STAR_ROOM,
+  starReady,
   TOYS,
   TREE_ASPECT,
+  treeDay,
 } from '../../models/tree.ts'
 import { atRest, type Sag, type Swing, sagAt, stepSwing, swing } from '../../models/tree-swing.ts'
 import { button, make, toySprite } from './dom.ts'
+import { dried, sweeping } from './dry.ts'
 import { type TreeHost, timers } from './host.ts'
+import { paintGarland, paintGlow } from './lights.ts'
+import { star as theStar } from './star.ts'
 import { type Character, character } from './toys.ts'
 
 interface Hung {
@@ -59,6 +64,8 @@ export interface Stage {
   /** The tree is on show again, or a task covers it. */
   show(on: boolean): void
   say(text: string, ms?: number): void
+  /** The star's row was pressed. */
+  star(): void
 }
 
 const device = (): TreeDevice =>
@@ -89,8 +96,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
 
   const hung = new Map<string, Hung>()
   const wait = timers()
-  const { wires, bulbs } = garland()
-  let body: HTMLImageElement | null = null
+  const dry = dryness(Date.now())
+  let body: HTMLImageElement | HTMLCanvasElement | null = null
   let sheet: HTMLImageElement | null = null
   let place = { left: 0, top: 0, w: 0, h: 0 }
   let hand: Hand | null = null
@@ -99,6 +106,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
   let shown = true
   let gone = false
   let lit = garlandLit(host.tree())
+  /** How bright each bulb is while the star has its moment. */
+  let power: ((b: Bulb) => number) | null = null
   let told: string | null = null
   let limit: { until: number; seconds: number } | null = null
 
@@ -124,31 +133,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
     ctx.drawImage(body, place.left, place.top, place.w, place.h)
     for (const s of bent) bend(ctx, bent, s)
     if (!garlandHangs(host.tree())) return
-    ctx.lineWidth = Math.max(1, place.h * 0.0032)
-    ctx.strokeStyle = 'rgba(10, 34, 24, 0.75)'
-    ctx.lineCap = 'round'
-    for (const wire of wires) {
-      ctx.beginPath()
-      for (const p of wire) {
-        const spot = at(p.x, p.y, bent)
-        ctx.lineTo(spot.x, spot.y)
-      }
-      ctx.stroke()
-    }
-    const size = place.h * 0.034
-    for (const [i, b] of bulbs.entries()) {
-      const spot = at(b.x, b.y, bent)
-      ctx.save()
-      ctx.translate(spot.x, spot.y - size * 0.08)
-      ctx.rotate(Math.sin(i * 2.4) * 0.22)
-      if (sheet) {
-        const { cell, cols } = SHEET
-        const [sx, sy] = [(CELLS.bulb % cols) * cell, Math.floor(CELLS.bulb / cols) * cell]
-        ctx.drawImage(sheet, sx, sy, cell, cell, -size / 2, 0, size, size)
-      }
-      ctx.restore()
-    }
-    for (const [i, layer] of layers.entries()) glow(layer, i, bent, size)
+    paintGarland(ctx, (x, y) => at(x, y, bent), place.h, sheet)
+    glow(bent)
   }
 
   /** The part of the picture around a pressed branch, drawn again in small pieces, each where it went. */
@@ -161,7 +147,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
     ctx.clearRect(place.left + x0 * place.w - 1, place.top + y0 * place.h, (x1 - x0) * place.w + 2, (y1 - y0) * place.h)
     const cols = Math.ceil((x1 - x0) * 76)
     const rows = 18
-    const { naturalWidth: iw, naturalHeight: ih } = body
+    const { width: iw, height: ih } = body
     // Each piece laps over the next ones, or the sky shows through their soft edges.
     const lap = 0.8
     const [lapX, lapY] = [(lap * iw) / place.w, (lap * ih) / place.h]
@@ -192,31 +178,16 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
     }
   }
 
-  function glow(layer: HTMLCanvasElement, index: number, bent: readonly Sag[], size: number): void {
-    const ctx = layer.getContext('2d')
-    if (!ctx) return
-    ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.clearRect(0, 0, layer.width, layer.height)
-    if (!lit) return
-    const scale = layer.width / Math.max(1, scene.clientWidth)
-    ctx.setTransform(scale, 0, 0, scale, 0, 0)
-    const color = BULB_COLORS[index] ?? BULB_COLORS[0]
-    for (const b of bulbs) {
-      if (b.layer !== index) continue
-      const spot = at(b.x, b.y, bent)
-      const y = spot.y + size * 0.52
-      const halo = ctx.createRadialGradient(spot.x, y, 0, spot.x, y, size * 2.1)
-      halo.addColorStop(0, `${color}f0`)
-      halo.addColorStop(0.18, `${color}c0`)
-      halo.addColorStop(0.42, `${color}48`)
-      halo.addColorStop(1, `${color}00`)
-      ctx.fillStyle = halo
-      ctx.fillRect(spot.x - size * 2.2, y - size * 2.2, size * 4.4, size * 4.4)
-      const core = ctx.createRadialGradient(spot.x, y, 0, spot.x, y, size * 0.34)
-      core.addColorStop(0, 'rgba(255, 255, 255, 0.95)')
-      core.addColorStop(1, 'rgba(255, 255, 255, 0)')
-      ctx.fillStyle = core
-      ctx.fillRect(spot.x - size, y - size, size * 2, size * 2)
+  function glow(bent: readonly Sag[]): void {
+    for (const [i, layer] of layers.entries()) {
+      const ctx = layer.getContext('2d')
+      if (!ctx) continue
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.clearRect(0, 0, layer.width, layer.height)
+      if (!lit) continue
+      const scale = layer.width / Math.max(1, scene.clientWidth)
+      ctx.setTransform(scale, 0, 0, scale, 0, 0)
+      paintGlow(ctx, i, (x, y) => at(x, y, bent), place.h, power ?? undefined)
     }
   }
 
@@ -232,7 +203,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       el.width = cw
       el.height = ch
     }
-    const high = Math.min(h * 0.95 - 14, (w * 0.94) / TREE_ASPECT)
+    // Under the head of the window, with room for the star.
+    const high = Math.min((h * 0.95 - 8) / (1 + STAR_ROOM), (w * 0.94) / TREE_ASPECT)
     place = {
       h: high,
       w: high * TREE_ASPECT,
@@ -240,6 +212,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       top: h - high - Math.min(26, h * 0.035),
     }
     for (const toy of hung.values()) fit(toy)
+    star.lay()
     paint()
     draw()
   }
@@ -351,7 +324,15 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       const near = Math.exp(-(dx * dx + dy * dy) / (0.02 * strong))
       if (toy !== by) toy.swing.speed += near * 42 * strong * Math.sign(dx || 1)
     }
+    shed(by, 9 * strong)
     wake()
+  }
+
+  /** A dry tree lets go of its needles when it is touched. */
+  function shed(toy: Hung, count: number): void {
+    if (!dry) return
+    const spot = at(toy.x, toy.y, sags())
+    broom.shed(spot.x, spot.y, Math.round(count * dry))
   }
 
   // ---------------------------------------------------------------- hanging
@@ -774,6 +755,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       return
     }
     if (!host.still()) toy.swing.speed += (Math.random() < 0.5 ? -1 : 1) * 130
+    shed(toy, 7)
     wake()
     toy.character.poke()
   }
@@ -784,7 +766,37 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
   view.addEventListener('pointerdown', elsewhere)
   story.addEventListener('pointerleave', () => wait.after(260, maybeQuiet))
 
+  // ---------------------------------------------------------------- the star, and a tree past its time
+
+  const star = theStar({
+    host,
+    scene,
+    view,
+    place: () => place,
+    light(next) {
+      view.classList.toggle('showing', !!next)
+      // They breathe on from full light, all of them.
+      if (power && !next) for (const layer of layers) layer.style.animationDelay = '0s'
+      power = next
+      if (garlandHangs(host.tree())) glow(sags())
+    },
+    breath: () => layers.map(layer => Number(getComputedStyle(layer).opacity)),
+    hush() {
+      delete bubble.dataset.on
+      quiet()
+    },
+    stir(from, to, by) {
+      for (const toy of hung.values())
+        if (toy.y >= from && toy.y < to && !toy.air) toy.swing.speed += by * Math.sign(toy.x - 0.5 || 1)
+      wake()
+    },
+    say,
+  })
+  const broom = sweeping(host, scene, frog, say)
+
   // ---------------------------------------------------------------- the state
+
+  let ready = starReady(host.tree())
 
   /** What another device did, and what a task gave. */
   function sync(): void {
@@ -821,6 +833,10 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       say(t(now ? 'tree.say.lit' : 'tree.say.unlit'))
     }
     view.classList.toggle('lit', lit)
+    star.sync()
+    const open = starReady(tree)
+    if (open && !ready) say(t('tree.star.say'), 8000)
+    ready = open
     paint()
     fill()
     draw()
@@ -836,7 +852,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
   void Promise.all([host.picture('tree-big.webp'), host.picture('tree-toys.webp')]).then(
     ([tree, toysSheet]) => {
       if (gone) return
-      ;[body, sheet] = [tree, toysSheet]
+      ;[body, sheet] = [dry ? dried(tree, dry) : tree, toysSheet]
       measure()
     },
     () => {},
@@ -847,17 +863,20 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
   function greet(): void {
     const { won, hung: up } = host.tree()
     const hour = new Date().getHours()
-    if (!won.length) say(t('tree.say.bare'), 9000)
+    if (treeDay(Date.now()) > LAST_GREEN) broom.sweep()
+    else if (!won.length) say(t('tree.say.bare'), 9000)
     else if (!up.length) say(t('tree.say.hint'), 9000)
     else if (garlandHangs(host.tree()) && !lit) say(t('tree.say.syntax'), 9000)
+    else if (ready) say(t('tree.star.say'), 8000)
     else if (hour < 5) say(t('tree.say.night'))
-    else if (won.length === up.length && won.length >= 21) say(t('tree.say.full'))
+    else if (won.length === up.length && won.length >= 24) say(t('tree.say.full'))
     else say(t('tree.say.back'))
   }
   greet()
 
   return {
     say,
+    star: () => star.start(),
     show(on) {
       shown = on
       if (on) {
@@ -885,6 +904,9 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stag
       unwatch()
       observer?.disconnect()
       view.removeEventListener('pointerdown', elsewhere)
+      star.destroy()
+      broom.destroy()
+      view.classList.remove('lit', 'star-lit', 'showing')
       for (const toy of hung.values()) {
         toy.sag?.stop()
         toy.character.destroy()

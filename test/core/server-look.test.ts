@@ -141,6 +141,30 @@ describe('Look’s scripts write nothing', () => {
   test('round one names the tools a run needs that are missing, gzip among them (a packed run)', () => {
     expect(lookScript1(INPUT)).toMatch(/for c in [a-z0-9 ]*gzip[a-z0-9 ]*; do/)
   })
+  test('a Docker only its socket would start is not asked: Look starts nothing; a running one is (run by a real sh)', () => {
+    const sh = Bun.which('sh')
+    if (!sh) return
+    const script = lookScript1(INPUT)
+    const from = script.indexOf('if command -v docker')
+    const part = script.slice(from, script.indexOf("\nelse\n  echo '@@none'", from))
+    const asked = (service: number): string[] => {
+      const stubs = [
+        'docker() { echo "docker $1" >&2; }',
+        'timeout() { shift; "$@"; }',
+        `systemctl() { case "$*" in *docker.socket) return 0 ;; *docker.service) return ${service} ;; esac; }`,
+      ]
+      const r = Bun.spawnSync([sh, '-c', `exec 3>&1\n${stubs.join('\n').replace('>&2', '>&3')}\n${part}\nfi`], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      return r.stdout
+        .toString()
+        .split('\n')
+        .filter(l => l.startsWith('docker '))
+    }
+    expect(asked(3)).toEqual(['docker --version'])
+    expect(asked(0)).toEqual(expect.arrayContaining(['docker --version', 'docker ps']))
+  })
   test('a value with a newline never becomes a script', () => {
     expect(() => lookScript1({ ...INPUT, domain: 'a\nb' })).toThrow()
   })
@@ -464,6 +488,13 @@ describe('the second round from a round one edited by hand', () => {
   })
   test('a container id that is not 64 hex characters: no second round', () => {
     expect(lookScript2(edit('abc', '/srv/my web/Caddyfile'), INPUT)).toBeNull()
+  })
+  test('their config that caddy adapt refuses: said, and not one the board edits', () => {
+    const r1 = one('debian13', 'caddy-unit')
+    const two = fixture('debian13/caddy-unit/round2.txt')
+    expect(readServerFacts(r1, two)?.caddy?.adaptFails).toBeUndefined()
+    const f = readServerFacts(r1, two.replace('@@adapt-exit 0', '@@adapt-exit 1'))
+    expect(f?.caddy?.adaptFails).toBe(true)
   })
   test('a host path with a quote: one shell word', () => {
     expect(lookScript2(edit(id, "/srv/it's/Caddyfile"), INPUT)).toContain("'/srv/it'\\''s/Caddyfile'")

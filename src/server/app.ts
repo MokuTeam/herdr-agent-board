@@ -37,7 +37,7 @@ import {
   shippedStateMoved,
   writeHandoverState,
 } from '../adapters/handover-store.ts'
-import { codexIn, snapshot, workspaceList } from '../adapters/herdr.ts'
+import { codexIn, notify, snapshot, workspaceList } from '../adapters/herdr.ts'
 import { hasDesktop, observe as observeComputer } from '../adapters/idle.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { knownFolders } from '../adapters/known-folders.ts'
@@ -465,11 +465,13 @@ export const ACCESS_PUBLISH_MS = 1000
 
 /**
  * `fn` at most once every `ms`: a call in a quiet time runs it at once; the calls during the
- * window after it run it once more at the window's end, which opens another.
+ * window after it run it once more at the window's end, which opens another. After `cancel`, never:
+ * what the board closes later still calls it.
  */
 function atMostEvery(ms: number, fn: () => void): { call(): void; cancel(): void } {
   let timer: ReturnType<typeof setTimeout> | undefined
   let again = false
+  let over = false
   const windowEnds = (): void => {
     timer = undefined
     if (!again) return
@@ -479,6 +481,7 @@ function atMostEvery(ms: number, fn: () => void): { call(): void; cancel(): void
   }
   return {
     call() {
+      if (over) return
       if (timer) {
         again = true
         return
@@ -487,9 +490,8 @@ function atMostEvery(ms: number, fn: () => void): { call(): void; cancel(): void
       timer = setTimeout(windowEnds, ms)
     },
     cancel() {
+      over = true
       clearTimeout(timer)
-      timer = undefined
-      again = false
     },
   }
 }
@@ -879,7 +881,6 @@ export async function startServer({
   const acmeRoot = process.env.BOARD_SETUP_ACME_CA_ROOT
   const serverSetup = createServerSetup({
     cfg,
-    webPort: port,
     ssh: () => sshBin(),
     sshVersion,
     knownHosts: knownHostsReady,
@@ -1278,6 +1279,8 @@ export async function startServer({
   // A session moved to or from another device (#616): this board's two halves, made the first time a
   // move needs them (on a master's move, or a node's door); a board that never moves one runs none of it.
   let moveHalves: { out: MoveOut; in: MoveIn } | null = null
+  /** The moves between devices this board carries now (#1454): a node's update waits for them. */
+  const deviceMoves = new Set<readonly string[]>()
   const movers = (): { out: MoveOut; in: MoveIn } =>
     (moveHalves ??= {
       out: createMoveOut({ deps, items: board.items, log }),
@@ -1968,6 +1971,8 @@ export async function startServer({
                   rekeyWatch,
                 },
                 log,
+                updating: id => nodeUpdater?.updating(id) ?? false,
+                moves: deviceMoves,
                 startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
               },
               targets,
@@ -2544,6 +2549,7 @@ export async function startServer({
       functions: () => ownFunctions().stamp(),
       items: board.items,
       launches: () => launches.list(),
+      calls: () => nodePilotCall?.running().length ?? 0,
       profiles: () => shownProfiles(deps.profiles().list),
       launch: () => cfg.launch,
       version: PLUGIN_VERSION,
@@ -3084,6 +3090,7 @@ export async function startServer({
       ownStatus: () => ownStatus.answer(),
       statusMs: linkTimes().statusMs,
       update: id => nodeUpdater?.view(id) ?? null,
+      updateWaits: id => nodeUpdater?.waits(id) ?? null,
       allowCallParent: (device, parentKey) => nodePilotCalls?.allowsCallParent(device, parentKey) ?? false,
     })
     // This board's commit shipped to a node on another one (#590): by itself when none of its
@@ -3096,6 +3103,16 @@ export async function startServer({
       archive: commit => archiveCommit(root, commit),
       onChange: () => board.publish(),
       revoked: id => nodesConfig(cfg.nodes)?.devices[id]?.revoked === true,
+      inCall: id => nodePilotCalls?.inCall(id) ?? false,
+      inMove: id => [...deviceMoves].some(pair => pair.includes(id)),
+      store: createDeviceStore(),
+      tellBehind: (id, ms) => {
+        const name = nodesConfig(cfg.nodes)?.devices[id]?.title || id
+        const n = Math.floor(ms / 3_600_000)
+        void notify(t('node.behind.title', { name }), t('node.behind.body', { n })).catch(err =>
+          log(`nodes: telling the owner of ${id}: ${err instanceof Error ? err.message : String(err)}`),
+        )
+      },
       log,
     })
     // An offline copy still due is written also on an exit that skips close().

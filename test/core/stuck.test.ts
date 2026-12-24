@@ -4,6 +4,8 @@ import { describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import {
+  alertToOf,
+  dayOn,
   pickedOn,
   STUCK_MS,
   sayable,
@@ -124,4 +126,24 @@ test('the picked session: by its key, by the card that followed it, by a name on
   for (const bad of [null, 's1', {}, { key: '', name: 'x' }, { key: 's1' }, { key: 1, name: 'x' }])
     expect(sessionRefOf(bad)).toBeNull()
   expect(sessionRefOf({ key: 's1', name: 'Проект 50%', more: 1 })).toEqual({ key: 's1', name: 'Проект 50%' })
+})
+
+test('who hears beside the senders: a session, or the day’s (#1447); anything else is nobody', () => {
+  expect(alertToOf('day')).toBe('day')
+  expect(alertToOf({ key: 's1', name: 'Atlas', more: 1 })).toEqual({ key: 's1', name: 'Atlas' })
+  for (const bad of [undefined, null, 'Day', 'today', 1, true, ['day'], {}, { key: 'day' }])
+    expect(alertToOf(bad)).toBeNull()
+})
+
+test('the day’s session: this computer’s, else an online device’s, never the last one seen on another (#1447)', () => {
+  const own = { key: 'a1', day: true as const }
+  const away = { key: '@server-1:b2', day: true as const }
+  const other = { key: '@server-2:c3', day: true as const }
+  const plain = { key: 'd4' }
+  const at = (items: { key: string; day?: true }[], ...online: string[]) => dayOn(items, d => online.includes(d))?.key
+  expect(at([plain, away, own], 'server-1')).toBe('a1')
+  expect(at([own])).toBe('a1')
+  expect(at([away, plain, other], 'server-2')).toBe('@server-2:c3')
+  expect(at([away, other])).toBeUndefined()
+  expect(at([plain], 'server-1')).toBeUndefined()
 })

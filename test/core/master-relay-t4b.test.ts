@@ -155,13 +155,18 @@ const dev = (id: string, more: Partial<BoardDevice> = {}): BoardDevice => ({
 })
 
 test("a node's page: this computer is the row with no link, the master named by its id", () => {
-  const devices = [dev('local', { selfId: 'atlas', title: 'Atlas desk' }), dev('ben', { held: 2 }), dev('cleo')]
+  const devices = [
+    dev('local', { selfId: 'atlas', title: 'Atlas desk' }),
+    dev('ben', { held: 2, updateWaits: { turns: 1, names: ['docs'], starts: 0 } }),
+    dev('cleo'),
+  ]
   const mine = devicesForNode(devices, 'ben', true)
   expect(mine?.map(d => d.id)).toEqual(['atlas', 'local', 'cleo'])
   expect(mine?.[0]).toMatchObject({ title: 'Atlas desk', kind: 'ssh', link: { state: 'online' } })
   expect(mine?.[0]?.selfId).toBeUndefined()
   expect(mine?.[1]).toMatchObject({ id: 'local', kind: null, link: null, selfId: 'ben' })
   expect(mine?.[1]?.held).toBeUndefined()
+  expect(mine?.[1]?.updateWaits).toBeUndefined()
   expect(mine?.[2]).toBe(devices[2] as BoardDevice)
   expect(devicesForNode(devices, 'ben', false)?.[0]?.link?.state).toBe('offline')
   // The master does not list this node, or names no id of its own: none.

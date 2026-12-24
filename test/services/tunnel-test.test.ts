@@ -49,7 +49,7 @@ test('createProbes: 16 random bytes in hex, each answered for 60 s', () => {
   expect(probes.answers(b)).toBe(false)
 })
 
-test('connected: a probe through the domain 3 s later with a nonce the board answers; a failure a warning, ssh left alone; again every 5 min', async () => {
+test('connected: a probe through the domain 3 s later with a nonce the board answers; a failure tried again 10 s later, then a warning, ssh left alone; again every 5 min', async () => {
   const w = world()
   await w.sup.sync()
   w.child().line(...HEALTHY, success())
@@ -61,22 +61,35 @@ test('connected: a probe through the domain 3 s later with a nonce the board ans
   await w.time.advance(1)
   expect(w.probed).toHaveLength(1)
   expect(w.probes.answers(w.probed[0] ?? '')).toBe(true)
-  expect(w.sup.status()).toEqual({ state: 'connected', since, probe: { ok: false, at: since + 3000, detail: '502' } })
+  expect(w.sup.status()).toEqual({ state: 'connected', since })
+  expect(w.changes).toBe(changes)
+  await w.time.advance(10_000)
+  expect(w.probed).toHaveLength(2)
+  expect(w.sup.status()).toEqual({ state: 'connected', since, probe: { ok: false, at: since + 13_000, detail: '502' } })
   expect(w.changes).toBe(changes + 1)
   expect(w.spawns).toHaveLength(1)
   expect(w.child().kills).toBe(0)
 
   w.probeWith = async () => ({ ok: true })
   await w.time.advance(5 * 60_000 - 1)
-  expect(w.probed).toHaveLength(1)
-  await w.time.advance(1)
   expect(w.probed).toHaveLength(2)
-  expect(w.probed[1]).not.toBe(w.probed[0])
-  expect(w.probes.answers(w.probed[1] ?? '')).toBe(true)
+  await w.time.advance(1)
+  expect(w.probed).toHaveLength(3)
+  expect(w.probed[2]).not.toBe(w.probed[1])
+  expect(w.probes.answers(w.probed[2] ?? '')).toBe(true)
   expect(w.sup.status()).toEqual({ state: 'connected', since, probe: { ok: true, at: w.time.now(), detail: '' } })
   await w.time.advance(5 * 60_000)
-  expect(w.probed).toHaveLength(3)
+  expect(w.probed).toHaveLength(4)
   expect(w.spawns).toHaveLength(1)
+
+  // One that fails and then answers was a moment's: no warning in between.
+  w.probeWith = async () => ({ ok: false, kind: 'status', status: 502, detail: '502' })
+  await w.time.advance(5 * 60_000)
+  expect(w.sup.status().probe?.ok).toBe(true)
+  w.probeWith = async () => ({ ok: true })
+  await w.time.advance(10_000)
+  expect(w.probed).toHaveLength(6)
+  expect(w.sup.status().probe).toEqual({ ok: true, at: w.time.now(), detail: '' })
 
   // Dropped: the warning goes with the connection, and no probe while not connected.
   w.child().line(TIMED_OUT)
@@ -85,7 +98,7 @@ test('connected: a probe through the domain 3 s later with a nonce the board ans
   expect(w.sup.status().probe).toBeUndefined()
   await w.time.advance(30 * 60_000)
   expect(w.sup.status().state).toBe('connecting')
-  expect(w.probed).toHaveLength(3)
+  expect(w.probed).toHaveLength(6)
 })
 
 test('a probe that answers after the connection dropped changes nothing; off leaves no probe timer', async () => {

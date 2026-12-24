@@ -677,8 +677,10 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
   **Use automatic quality**. The system setting for reduced motion stops the animation.
 - From 15 December to 14 January a New Year tree stands by the frog. Click it to open the big one:
   small tasks give decorations, and you hang them where you like. One more task opens each day until
-  31 December, and none of them closes. The tree is the same on all your devices. **New Year tree**
-  in the same settings puts it away and keeps what hangs on it.
+  31 December, and none of them closes. The tree is the same on all your devices. **Picture** in its
+  window draws one to copy or save, in your browser, and sends nothing. After 14 January you say
+  whether it may stand a while longer, until March at most. **New Year tree** in the same settings
+  puts it away and keeps what hangs on it.
 - **Live weather** shows the local temperature and follows the sky by day and night.
   Clouds, fog and distant lightning follow the forecast. Wind tilts rain and snow
   and gets its own scene in clear weather from 25 km/h. Rain and drizzle show as snow when the
@@ -922,11 +924,12 @@ with changes is refused with the reason, and so is anything over the caps, a bra
 detached HEAD or a checkout with no remote. Ignored files (`node_modules`, a venv, build output,
 caches, `.env`) never travel; the target rebuilds what it needs, and a secret goes the way a node
 gets secrets. A session at work is refused too ("try again when it is free"): its conversation must be
-whole before it is copied, and `--when-free` stays a profile move's. A free one is put to sleep
-first, as `board sleep` does. On a node the repository is an existing checkout of that address
-(`node.repos`, else the folders of local sessions, the archive and Claude profiles), or the clone
-under `node.workRoot` by its address, cloned when missing (matching a placed start's lookup,
-#816). On this computer (the master), a session that left here returns to
+whole before it is copied, and `--when-free` stays a profile move's. So is a move to or from a node
+whose board is being updated ("try again in a minute"); an update that would go by itself waits for a
+move that runs. A free session is put to sleep first, as `board sleep` does. On a node the repository
+is an existing checkout of that address (`node.repos`, else the folders of local sessions, the
+archive and Claude profiles), or the clone under `node.workRoot` by its address, cloned when missing
+(matching a placed start's lookup, #816). On this computer (the master), a session that left here returns to
 the checkout it left when that folder is still there; a session that never ran here, or whose old
 checkout is gone, runs in an existing checkout of that address (`nodes.repos`, else the folders of
 local sessions, the archive and Claude profiles), or clones it under `nodes.workRoot` (default
@@ -2510,7 +2513,11 @@ phone sees it read only):
   per line.
 - **Tell of a stuck session**: the one session that hears when another does not take what is due for
   it, besides those that sent it (#1389), who are told whether or not one is picked. Nobody by
-  default.
+  default. **The day's session** (#1447), offered where MokuPilot is on this computer or on a device, is
+  whichever session runs MokuPilot's day when there is something to say: this computer's, else that of a
+  device that is online, also a day that began yesterday. A line it has not got yet goes on to the day's
+  next conversation, if that one starts within `scheduleWaitMin` (240 minutes). While no day runs it is
+  as with nobody picked, and the list says so.
 - **Telegram messages (tg-mcp)**: Auto or Off, Off by default. While wake runs it says what it
   found: "connected to <host>", "no tg-mcp set up", or the last poll's error.
 - **Install claude-tg**: the launcher below.
@@ -2779,13 +2786,13 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `telegram` | `"off"` | `"auto"`: the Telegram router, when tg-mcp's url and token are found |
 | `url`, `authorization` | from `~/.claude.json` | tg-mcp's base url (without `/mcp`) and its `Authorization` header |
 | `server` | `telegram` | the MCP server in `~/.claude.json` to take them from |
-| `port` | `12421` | the API on 127.0.0.1, and what keeps wake to one process |
+| `port` | `12421` | the API on 127.0.0.1, and what keeps wake to one process; changed while wake runs, wake starts again on the new one |
 | `workspace` | `Wake` | the herdr workspace of wake's pane |
 | `wakeTimeoutSec` | `120` | how long a wake waits for the session |
 | `pollTimeoutSec` | `25` | the Telegram long poll |
 | `listSleepingDays` | `7` | ListAgents lists sessions asleep for less than this |
 | `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude, and as a safety net when the question stays on a local Claude pane (after a herdr restart or a manual resume); also in Settings → Sleep and wake… |
-| `alertTo` | none | `{ "key", "name" }` of the session told when another one does not take what is due for it (#1389); also in Settings → Sleep and wake… |
+| `alertTo` | none | `{ "key", "name" }` of the session told when another one does not take what is due for it (#1389), or `"day"` for the session of MokuPilot's day, whichever it is then (#1447); also in Settings → Sleep and wake… |
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude
@@ -4942,9 +4949,9 @@ board.example.com {
 }
 ```
 
-- **Caddy in Docker (3a, 3b).** This block at the end of your Caddyfile, written in place (a file
-  bind mount keeps the file it had: an editor's save-and-rename would never reach your
-  container), validated inside your container, then `caddy reload` there (no restart):
+- **Caddy in Docker (3a, 3b).** This block at the end of your Caddyfile, written in place when the
+  file alone is mounted (such a mount keeps the file it had: an editor's save-and-rename would
+  never reach your container), validated inside your container, then `caddy reload` there (no restart):
 
 ```
 # >>> agent-board: the board through its tunnel. Added by "Set up the server"; its Undo removes it.
@@ -5178,8 +5185,8 @@ change it, and with keepalives.
 
 How it stands: off, connecting, connected, reconnecting (the attempt and the next try), or an
 error with ssh's own last lines and the fix. While connected, the board fetches its probe through
-the domain a few seconds after it connects and every 5 minutes. When that fails (a 502, a TLS
-error, something else answering), the tunnel stays connected with a warning that the domain does
+the domain a few seconds after it connects and every 5 minutes. When that fails twice, 10 seconds
+apart (a 502, a TLS error, something else answering), the tunnel stays connected with a warning that the domain does
 not reach this board, and ssh is left alone; a forward on the same socket made with the tunnel's
 key would take its place, and this is how you would know.
 

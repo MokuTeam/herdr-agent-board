@@ -97,6 +97,7 @@ import { figureOf, kept, LINES, lookOf, pickLook } from '../models/snowman.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { storage } from '../state/storage.ts'
 import { Store, useStore } from '../state/store.ts'
+import { snowPace } from '../state/tree.ts'
 import { changeWinter, useWinter } from '../state/winter.ts'
 import {
   createIceTinkle,
@@ -2097,7 +2098,7 @@ export function SnowCanvas({
       world.crosswind = windRef.current
       icicleStepOpts.allowSpawns = awake && world.snowing
       icicles.nowMs = Date.now()
-      stepSnow(world, elapsed)
+      stepSnow(world, elapsed * snowPace(now))
       const shatters = iciclesActive ? stepIcicles(icicles, world, elapsed, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       let paintedIce = false

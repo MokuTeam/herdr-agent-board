@@ -33,6 +33,10 @@ export interface Tree {
   done: TreeTask[]
   /** How many tasks were open when somebody last looked. */
   seen: number
+  /** When its star was pulled up; 0 while it has none. */
+  star: number
+  /** What the owner said once it had dried: let it stand, or put it away until the next December. '': nothing, or that it is to come back. */
+  later: 'stay' | 'away' | ''
 }
 
 export type TreeOp =
@@ -40,6 +44,8 @@ export type TreeOp =
   | { op: 'tree-hang'; id: string; x: number; y: number; from: TreeDevice }
   | { op: 'tree-off'; id: string }
   | { op: 'tree-seen'; n: number }
+  | { op: 'tree-star' }
+  | { op: 'tree-later'; to: Tree['later'] }
 
 /** More of either than any tree has: a file that grew past it is not read further. */
 const MAX_NAMES = 100
@@ -48,9 +54,10 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isName = (v: unknown): v is string => typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(v)
 const within = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && v >= lo && v <= hi
 const timeOf = (v: unknown): number => (within(v, 0, Number.MAX_SAFE_INTEGER) ? v : 0)
+const laterOf = (v: unknown): Tree['later'] => (v === 'stay' || v === 'away' ? v : '')
 const deviceOf = (v: unknown): TreeDevice => (v === 'phone' || v === 'tablet' ? v : 'desktop')
 
-export const emptyTree = (): Tree => ({ won: [], hung: [], done: [], seen: 0 })
+export const emptyTree = (): Tree => ({ won: [], hung: [], done: [], seen: 0, star: 0, later: '' })
 
 /** The entries of `raw` that can be read, the first of each name. */
 function entries<T extends { id: string }>(raw: unknown, read: (one: Record<string, unknown>, id: string) => T | null) {
@@ -73,12 +80,19 @@ export function treeFrom(raw: unknown): Tree {
     ),
     done: entries(raw.done, (o, id) => ({ id, at: timeOf(o.at) })),
     seen: within(raw.seen, 0, 1000) ? Math.round(raw.seen) : 0,
+    star: timeOf(raw.star),
+    later: laterOf(raw.later),
   }
 }
 
 /** An op of the tree as it came, or null. */
 export function treeOpOf(raw: Record<string, unknown>): TreeOp | null {
   if (raw.op === 'tree-seen') return within(raw.n, 0, 1000) ? { op: 'tree-seen', n: Math.round(raw.n) } : null
+  if (raw.op === 'tree-star') return { op: 'tree-star' }
+  if (raw.op === 'tree-later') {
+    const to = laterOf(raw.to)
+    return to === raw.to ? { op: 'tree-later', to } : null
+  }
   const { id } = raw
   if (!isName(id)) return null
   if (raw.op === 'tree-off') return { op: 'tree-off', id }
@@ -95,6 +109,8 @@ export function treeOpOf(raw: Record<string, unknown>): TreeOp | null {
 /** The tree after an op; the very same object when it changes nothing. */
 export function applyTree(tree: Tree, op: TreeOp, now: number): Tree {
   if (op.op === 'tree-seen') return op.n > tree.seen ? { ...tree, seen: op.n } : tree
+  if (op.op === 'tree-star') return tree.star ? tree : { ...tree, star: now }
+  if (op.op === 'tree-later') return tree.later === op.to ? tree : { ...tree, later: op.to }
   if (op.op === 'tree-off') {
     const hung = tree.hung.filter(h => h.id !== op.id)
     return hung.length === tree.hung.length ? tree : { ...tree, hung }

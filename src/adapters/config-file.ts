@@ -34,7 +34,7 @@ import { autoUpdateConfig, isEvery, isTimeOfDay } from '../core/self-update.ts'
 import type { Admin } from '../core/server-admin.ts'
 import type { SetupCase } from '../core/server-plan.ts'
 import { editedSpawnLimits } from '../core/spawn-limits.ts'
-import { sessionRefOf } from '../core/stuck.ts'
+import { alertToOf } from '../core/stuck.ts'
 import { SUB_ID } from '../core/sub-lanes.ts'
 import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
@@ -59,6 +59,7 @@ import {
 import { allCards, writeCard } from './cards.ts'
 import { isRecord, replaceFile, withLock } from './json-store.ts'
 import { masterOwnedEdit } from './master-flags-store.ts'
+import { boardsFolder } from './own-files.ts'
 import { configDir } from './paths.ts'
 import { findProfileDirs } from './profiles.ts'
 
@@ -895,7 +896,7 @@ const wakeRefusal = (field: string, why: string): EditResult => ({
 /**
  * Change the Sleep and wake panel's switches in config.json's `wake` section (#119): { on?: boolean;
  * reaper?: { enabled?: boolean; idleMinutes?: number; exclude?: string[] }; telegram?: 'auto' |
- * 'off'; resumeLarge?: 'summary' | 'full' | 'ask'; alertTo?: { key, name } | null (nobody) }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
+ * 'off'; resumeLarge?: 'summary' | 'full' | 'ask'; alertTo?: { key, name } | 'day' | null (nobody) }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
  * `false`, or a section of another type, first becomes { enabled } as it reads now. A value of the
  * wrong kind refuses the whole edit, and config.json stays as it was. The running board and wake
  * pick the change up as any edit (liveConfig).
@@ -924,7 +925,7 @@ export function editWake(body: unknown): EditResult {
     return wakeRefusal('wake.telegram', 'wake.why.mode')
   if (b.resumeLarge !== undefined && !RESUME_LARGE.some(m => m === b.resumeLarge))
     return wakeRefusal('wake.resumeLarge', 'wake.why.resumeLarge')
-  const alertTo = sessionRefOf(b.alertTo)
+  const alertTo = alertToOf(b.alertTo)
   if (b.alertTo !== undefined && b.alertTo !== null && !alertTo) return wakeRefusal('wake.alertTo', 'wake.why.session')
 
   return editConfig(raw => {
@@ -1260,6 +1261,7 @@ export function editProfiles(body: unknown, { home = homedir() }: { home?: strin
         // A folder named relative to wherever the board runs would be another one for each start.
         const dir = resolveProfileDir(typeof b.dir === 'string' ? b.dir : '', home)
         if (!isAbsolute(dir) || !isFolder(dir)) return { ok: false, error: t('err.profile.noFolder', { path: dir }) }
+        if (boardsFolder(dir, raw)) return { ok: false, error: t('err.profile.own', { path: dir }) }
         const known = profileForDir(list, dir)
         if (known) return { ok: false, error: t('err.profile.exists', { path: dir, title: known.title }) }
         const id = profileIdOf(dir, home, new Set(list.map(p => p.id)))
