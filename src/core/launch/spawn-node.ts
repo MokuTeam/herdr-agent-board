@@ -166,7 +166,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
 /**
  * The master's line as the node prints it. A session the master placed on this very node is one of
  * its own herdr's: its pane and herdr's name for it, as spawn-agent prints a start here, with the
- * device and the session after them (none for an Antigravity whose id did not show in time, #1560).
+ * device and the session after them (none for one whose own id did not show in time, #1560).
  * Any other line stays as the master wrote it.
  */
 export function nodeSideLine(line: string, self: string, herdrName: (pane: string) => string): string {

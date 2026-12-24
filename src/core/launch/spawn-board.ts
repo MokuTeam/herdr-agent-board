@@ -1,8 +1,8 @@
 // spawn-agent asks the board (#505, docs/design/nodes 8.5), the logic without the network: which
 // starts the board may place, the request spawn-agent posts for one, and what the board's payload
 // says became of it, as the line spawn-agent prints. services/launch/spawn-board.ts asks.
-import { AGY_AGENT, isAgyItem, isAgySession } from '../agy.ts'
-import { CODEX_AGENT } from '../codex.ts'
+import { AGY_AGENT, isAgySession } from '../agy.ts'
+import { CODEX_AGENT, isCodexSession } from '../codex.ts'
 import { LOCAL, nodeKey, parseNodeKey } from '../nodes.ts'
 import { isPiItem, piSessionId } from '../pi.ts'
 import type { Item, LaunchView, Translator } from '../types.ts'
@@ -123,8 +123,8 @@ export interface Followed {
   trust?: boolean
   /** How many payloads showed it at that dialog with no answer yet. */
   looks?: number
-  /** An Antigravity its node called done with no id of its own yet (#1560): its pane, in how many payloads. */
-  nameless?: { pane: string | null; looks: number }
+  /** An agent that makes its own id, called done by its node with none yet (#1560): its pane, in how many payloads. */
+  nameless?: { agent: string; pane: string | null; looks: number }
 }
 
 /**
@@ -147,29 +147,35 @@ const DIALOG = new Set(['trust', 'waiting'])
  */
 const TRUST_LOOKS = 15
 
-/**
- * How many payloads, about a second apart, may show an Antigravity start done without the id it gave
- * itself (#1560): herdr says it a moment later. One with no first message may have none for long.
- */
+/** The agents that take no id from the board, but make their own (#1560, #1567), and whether an id can be one. */
+const OWN_ID = new Map([
+  [AGY_AGENT, isAgySession],
+  [CODEX_AGENT, isCodexSession],
+])
+export const makesOwnId = (agent: string | undefined): agent is string => !!agent && OWN_ID.has(agent)
+
+/** How many payloads, about a second apart, may show such a start done without its id: herdr says it a moment later. */
 export const ID_LOOKS = 15
+/** The same for one start: Codex has no id before its first prompt, so one with no first `message` is not waited for. */
+export const idLooks = (agent: string, message: string | undefined): number =>
+  agent === CODEX_AGENT && !message?.trim() ? 1 : ID_LOOKS
 
 /**
- * The id an Antigravity gave itself (#1560): by its launch's `key`, else by the item in its pane. Null
- * when neither shows one yet; a pane that a sleeper had goes by the sleeper's id until then.
+ * The id such a session gave itself: by its launch's `key`, else by the item in its pane. Null when
+ * neither shows one yet; a pane that a sleeper had goes by the sleeper's id until then.
  */
-export function agyIdOf(
+export function ownIdOf(
   items: readonly Item[],
   device: string | null,
-  pane: string | null,
-  key?: string | null,
+  l: { agent: string; pane: string | null; key?: string | null },
 ): string | null {
   const there = items.find(
-    i => (i.device ?? null) === device && !!pane && i.pane === pane && isAgyItem(i) && !i.sleeping,
+    i => (i.device ?? null) === device && !!l.pane && i.pane === l.pane && i.agent === l.agent && !i.sleeping,
   )
-  for (const k of [key, there?.key]) {
+  for (const k of [l.key, there?.key]) {
     if (!k || items.some(i => i.key === k && i.unnamed)) continue
     const id = parseNodeKey(k)?.key ?? k
-    if (isAgySession(id)) return id
+    if (OWN_ID.get(l.agent)?.(id)) return id
   }
   return null
 }
@@ -202,7 +208,7 @@ function deviceOf(items: readonly Item[], launches: readonly LaunchView[], sessi
 
 /**
  * The line for a start the placer sent to a node: its key there is the agent to address. With no
- * `session` (an Antigravity that did not say its id in time) it names none: its name is the address.
+ * `session` (one that makes its own id and did not say it in time) it names none: its name is the address.
  */
 export function nodeLine(device: string, pane: string | null, session: string | null, name: string): string {
   const at = pane || session
@@ -289,14 +295,17 @@ export function outcomeOf(
     const item = items.find(i => i.device === device && ofSession(i, session))
     if (item && (!theirs || theirs.state === 'done'))
       return { kind: 'printed', line: nodeLine(device, item.pane, session, f.name) }
-    // Antigravity makes its own id, which may show only a moment after the start is done, when the
-    // launch may be off the node's list already: then its item in that pane has it (#1560).
-    const agy = theirs ? (theirs.state === 'done' && theirs.agent === AGY_AGENT ? theirs : null) : f.nameless
-    if (agy) {
-      const id = agyIdOf(items, device, agy.pane, theirs?.key)
+    // Antigravity and Codex make their own id, which may show only a moment after the start is done, when
+    // the launch may be off the node's list already: then the item in its pane has it (#1560, #1567).
+    const done = theirs?.state === 'done' && makesOwnId(theirs.agent) ? { ...theirs, agent: theirs.agent } : null
+    const late = theirs ? done : f.nameless
+    if (late) {
+      const id = ownIdOf(items, device, late)
+      const { agent, pane } = late
       const looks = (f.nameless?.looks ?? 0) + 1
-      if (!id && looks < ID_LOOKS) return { kind: 'pending', device, seen, nameless: { pane: agy.pane, looks } }
-      return { kind: 'printed', line: nodeLine(device, agy.pane, id, f.name) }
+      if (!id && looks < (done ? idLooks(agent, done.message) : ID_LOOKS))
+        return { kind: 'pending', device, seen, nameless: { agent, pane, looks } }
+      return { kind: 'printed', line: nodeLine(device, pane, id, f.name) }
     }
     // Done there, its card not on the board yet (pi's is keyed by its file only once pi is up).
     if (theirs?.state === 'done') return { kind: 'printed', line: nodeLine(device, theirs.pane, session, f.name) }
