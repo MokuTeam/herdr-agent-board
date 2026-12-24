@@ -2784,7 +2784,11 @@ section's `url` and `authorization`, else those of the `telegram` MCP server in 
 
 1. The pane behind the bot message you replied to, the panes connected to tg-mcp for the topic,
    then the panes the topic's key names: `topic:<workspace>` or `topic:<workspace> / <tab>` names a
-   herdr tab (what claude-tg sends), any other key is matched against the panes' folders.
+   herdr tab (what claude-tg sends), any other key is matched against the panes' folders. A topic
+   key drops the letters outside ASCII, so two workspaces can share one ("Счета 2" and "Расчёты 2"
+   are both `topic: 2`). When sessions of several workspaces fit it, only your reply to a session's
+   own message picks one; anything else goes to none of them, and a note in Telegram names the
+   workspaces.
 2. A pane running Claude wins; else a pane whose last Claude session wake has seen is woken there.
 3. Delivered: 👀 (and a note when it woke the session). A session waiting on a decision, or with
    text you are typing in its input box, gets it later, said once. No pane fits: the message goes

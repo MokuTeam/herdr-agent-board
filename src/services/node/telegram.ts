@@ -18,8 +18,9 @@ import {
   isRouteResult,
   nodeWakeTimeoutMs,
   parseRouteItemsBody,
+  sharedKeyResult,
 } from '../../core/wake/node-route.ts'
-import { resolve } from '../../core/wake/route.ts'
+import { resolveAll } from '../../core/wake/route.ts'
 import type { WakeSessions } from '../../core/wake/sessions.ts'
 import { type Follow, followFiles } from '../wake/follow.ts'
 import { type Timing, wakeClaudeEntry } from '../wake/pane-ops.ts'
@@ -113,7 +114,9 @@ export function createNodeTelegram(deps: NodeTelegramDeps): NodeTelegram {
       try {
         const snap = await herdr.snapshot()
         const sessions = readSessions()
-        const target = resolve(first, routeSnapshot(snap), sessions, machine)
+        const { target, shared } = resolveAll([first, ...items.slice(1)], routeSnapshot(snap), sessions, machine)
+        if (shared.length)
+          return { status: 200, body: { matched: true, result: sharedKeyResult(first.topic ?? first.key, shared) } }
         if (!target || (liveOnly && target.session)) return { status: 200, body: { matched: false } }
 
         const gate = deps.startGate

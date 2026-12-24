@@ -21,6 +21,8 @@ import {
   orderNodeDevices,
   parseRouteItemsBody,
   type RouteResult,
+  sharedKeyResult,
+  sharedOnNode,
 } from '../../core/wake/node-route.ts'
 import { formatPrompt } from '../../core/wake/route.ts'
 import type { Answer } from '../node/bundle.ts'
@@ -80,6 +82,8 @@ export function createNodesTelegram(deps: NodesTelegramDeps): NodesTelegram {
         })
       }
 
+      // shortcut: a key that fits workspaces of two devices goes by this order, a running session
+      // first (#701), as one workspace is often open on several; ask there too when that misleads.
       const ordered = orderNodeDevices(first, candidates)
       const fellOffline = new Set<string>()
       const ambiguous = new Set<string>()
@@ -210,6 +214,10 @@ export function createNodesTelegram(deps: NodesTelegramDeps): NodesTelegram {
         if (state === 'revoked' || state === 'forgotten') continue
         const pool = liveOnly ? d.items.filter(i => !i.sleeping) : d.items
         const hit = matchNodeItem(first, pool, d.machine)
+        // Held for one session, by its id: not when it would be a guess (#158).
+        const shared = hit ? sharedOnNode([first, ...items.slice(1)], d.items, d.machine) : []
+        if (shared.length)
+          return { status: 200, body: { matched: true, result: sharedKeyResult(first.topic ?? first.key, shared) } }
         if (hit) return holdForOffline(d, hit)
         if (liveOnly && matchNodeItem(first, d.items, d.machine)?.sleeping) continue
         const mach = d.machine?.toLowerCase()

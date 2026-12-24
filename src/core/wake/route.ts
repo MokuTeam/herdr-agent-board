@@ -1,7 +1,7 @@
 // The Telegram router's decisions, kept apart from its loop so they can be tested: which pane a
 // topic's messages go to, and the prompt they are typed in as. A port of herdr-wake's route.mjs.
 // Pure: the caller hands in herdr's snapshot and the sessions last seen in each pane.
-import { type TopicSnapshot, tabKeys } from './topics.ts'
+import { type TopicSnapshot, tabKeys, workspaceFor } from './topics.ts'
 
 /** A message tg-mcp's router queue hands out (`/router/wait`). */
 export interface RouteItem {
@@ -44,6 +44,70 @@ export function localPane(hint: string | null | undefined, machine: string): str
   return (parts[0] ?? '').toLowerCase() === machine.toLowerCase() ? parts.slice(1).join(':') || null : null
 }
 
+/** What the router reads of herdr's snapshot. */
+export type RouteSnapshot = TopicSnapshot & {
+  panes: RoutePane[]
+  agents?: { pane_id: string; state_change_seq?: number }[]
+}
+
+/** The sessions last seen, by pane; a sleeper whose pane wake closed (#204), by its own id. */
+export type RouteKnown = Readonly<
+  Record<
+    string,
+    {
+      session: string
+      title?: string
+      freed?: { pane: string; topic: string; workspace?: string; workspaceLabel?: string }
+    }
+  >
+>
+
+/**
+ * The workspaces a topic's key fits, when there are several (#158): "Счета 2" and "Расчёты 2" are
+ * both `topic: 2`. Counted are the sessions a message could go to: a Claude running or last seen in
+ * the key's tabs or in a pane connected for it, and a sleeper whose pane was closed. Empty: one or
+ * none, and any key that is a folder: its topic is the folder's own, whatever the workspace.
+ */
+function sharedBy(item: RouteItem, snap: RouteSnapshot, known: RouteKnown, machine: string): string[] {
+  if (!item.key.startsWith('topic:')) return []
+  const tabs = tabKeys(snap).get(item.key) ?? []
+  const connected = (item.live_panes ?? []).map(hint => localPane(hint, machine))
+  const found = new Set<string>()
+  for (const p of snap.panes) {
+    if (p.agent ? p.agent !== 'claude' : !known[p.pane_id]) continue
+    if (!connected.includes(p.pane_id) && !tabs.some(t => t === p.tab_id)) continue
+    const workspace = snap.tabs.find(t => t.tab_id === p.tab_id)?.workspace_id
+    if (workspace) found.add(workspace)
+  }
+  for (const { freed } of Object.values(known)) {
+    const workspace = freed?.topic === item.key && (workspaceFor(snap, freed) ?? freed.workspaceLabel)
+    if (workspace) found.add(workspace)
+  }
+  if (found.size < 2) return []
+  return [...found].map(id => snap.workspaces.find(w => w.workspace_id === id)?.label || id)
+}
+
+/**
+ * Where a topic's messages go, handed out together: resolve's pane for the first of them. When their
+ * key fits several workspaces (sharedBy), only the pane they all answer counts; else no target, and
+ * `shared` names those workspaces: nobody gets them by a guess (#158).
+ */
+export function resolveAll(
+  items: readonly [RouteItem, ...RouteItem[]],
+  snap: RouteSnapshot,
+  known: RouteKnown,
+  machine: string,
+): { target: RouteTarget | null; shared: string[] } {
+  const [first] = items
+  const shared = sharedBy(first, snap, known, machine)
+  if (!shared.length) return { target: resolve(first, snap, known, machine), shared }
+  const { pane } = first
+  // A key no tab or folder has: the pane replied to, or none.
+  const target =
+    pane && items.every(i => i.pane === pane) ? resolve({ key: 'replied', pane }, snap, known, machine) : null
+  return { target, shared: target ? [] : shared }
+}
+
 /**
  * The pane for a message: a running Claude first, else a pane whose last session can be
  * resumed. Candidates in order: the server's hints (the pane behind the bot message the user
@@ -52,15 +116,7 @@ export function localPane(hint: string | null | undefined, machine: string): str
  * sleeper whose pane wake closed (#204), by the topic it slept in or by its old pane as a hint; its
  * `pane` is then its key in `known`, which the wake opens a new tab for.
  */
-export function resolve(
-  item: RouteItem,
-  snap: TopicSnapshot & {
-    panes: RoutePane[]
-    agents?: { pane_id: string; state_change_seq?: number }[]
-  },
-  known: Readonly<Record<string, { session: string; title?: string; freed?: { pane: string; topic: string } }>>,
-  machine: string,
-): RouteTarget | null {
+export function resolve(item: RouteItem, snap: RouteSnapshot, known: RouteKnown, machine: string): RouteTarget | null {
   const all: readonly RoutePane[] = snap.panes
   const panes = new Map(all.map(p => [p.pane_id, p]))
   const seq = new Map((snap.agents ?? []).map(a => [a.pane_id, a.state_change_seq ?? 0]))

@@ -13,7 +13,12 @@ import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { cleanTelegramItems, MAX_TELEGRAM_HOLD_CHARS, promptOf } from '../../src/core/schedule-rules.ts'
 import type { Config, Item } from '../../src/core/types.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
-import { ambiguousDeliveryNote, offlineHeldNote, offlineRetryNote } from '../../src/core/wake/node-route.ts'
+import {
+  ambiguousDeliveryNote,
+  offlineHeldNote,
+  offlineRetryNote,
+  sharedKeyResult,
+} from '../../src/core/wake/node-route.ts'
 import type { RouteItem } from '../../src/core/wake/route.ts'
 import type { WakeSessions } from '../../src/core/wake/sessions.ts'
 import { createNodeTelegram } from '../../src/services/node/telegram.ts'
@@ -478,6 +483,46 @@ describe('createNodesTelegram', () => {
     })
   })
 
+  test('#158: nothing is held for one session of an offline node when two of its workspaces share the topic', async () => {
+    const held: { key?: string }[] = []
+    const items = [
+      nodeItem({ workspace: 'Счета 2', tgKey: 'topic: 2', sleeping: true }),
+      nodeItem({ key: `@server-1:${SID2}`, session: SID2, pane: 'w2:p1', workspace: 'Расчёты 2', tgKey: 'topic: 2' }),
+    ]
+    const svc = createNodesTelegram({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          order: ['server-1'],
+          devices: { 'server-1': { title: 'Atlas 1', link: { kind: 'direct', url: 'http://127.0.0.1:1' } } },
+        },
+      } as unknown as Config,
+      links: { link: () => null },
+      aggregate: { devicePart: () => ({ items, launches: [], schedules: [], machine: 'SRV1' }) },
+      deviceState: () => 'offline',
+      holdEntry: entry => {
+        held.push(entry)
+        return { id: 'dd4455', ...entry } as never
+      },
+      log: () => {},
+    })
+    const message = routeItem({ key: 'topic: 2', topic: '2' })
+    const nobody = {
+      status: 200,
+      body: { matched: true, result: sharedKeyResult('2', ['Счета 2', 'Расчёты 2']) },
+    }
+    expect(await svc.route({ items: [message] })).toEqual(nobody)
+    expect(await svc.route({ items: [message], liveOnly: true })).toEqual(nobody)
+    expect(await svc.route({ items: [{ ...message, pane: 'SRV1:w2:p1' }, message] })).toEqual(nobody)
+    expect(held).toEqual([])
+
+    expect(await svc.route({ items: [{ ...message, pane: 'SRV1:w2:p1' }] })).toEqual({
+      status: 200,
+      body: { matched: true, result: { ok: true, note: offlineHeldNote('Atlas 1') } },
+    })
+    expect(held.map(e => e.key)).toEqual([`@server-1:${SID2}`])
+  })
+
   test('pinned offline node is not stolen by an unpinned online node, and oversized (>128 KB) offline batch returns retry', async () => {
     const called: string[] = []
     const held: Record<string, unknown>[] = []
@@ -659,6 +704,51 @@ describe('createNodeTelegram', () => {
     const rLive = await svc.route({ items: [routeItem({ key: 'topic:Main', text: 'second' })] })
     expect(rLive).toEqual({ status: 200, body: { matched: true, result: { ok: true } } })
     expect(w.io.calls.at(-1)).toEqual(['agent', 'prompt', 'w1:p1', '[telegram message_id=101]\nsecond'])
+  })
+
+  test('#158: a topic two workspaces of the node share is answered, not guessed, with wake off and by its wake', async () => {
+    const claude = (pane: string, tab: string, workspace: string, session: string): FakePane => ({
+      pane_id: pane,
+      tab_id: tab,
+      workspace_id: workspace,
+      cwd: PROJECT,
+      agent: 'claude',
+      agent_status: 'idle',
+      agent_session: { value: session },
+    })
+    const w = world({ panes: [claude('w1:p1', 't1', 'w1', SID), claude('w2:p1', 't2', 'w2', SID2)] })
+    w.io.workspaces = [
+      { workspace_id: 'w1', label: 'Счета 2' },
+      { workspace_id: 'w2', label: 'Расчёты 2' },
+    ]
+    w.io.tabs = [
+      { tab_id: 't1', workspace_id: 'w1', number: 1 },
+      { tab_id: 't2', workspace_id: 'w2', number: 1 },
+    ]
+    const svc = createNodeTelegram({
+      cfg: { language: 'en', wake: { enabled: false } } as unknown as Config,
+      profiles: () => w.set,
+      herdr: w.io,
+      readSessions: () => ({}),
+      machine: 'SRV1',
+      askWake: false,
+      log: text => w.log.push(text),
+      sleep: async () => {},
+    })
+    const tg = createTelegram({
+      engine: createWakeEngine(w.deps),
+      herdr: w.io,
+      target: () => null,
+      machine: 'SRV1',
+      pollTimeoutSec: () => 25,
+      log: text => w.log.push(text),
+    })
+    onTestFinished(() => tg.stop())
+    const items = [routeItem({ key: 'topic: 2', topic: '2' })]
+    const nobody = { matched: true, result: sharedKeyResult('2', ['Счета 2', 'Расчёты 2']) }
+    expect(await svc.route({ items, liveOnly: true })).toEqual({ status: 200, body: nobody })
+    expect(await tg.routeLocal(items, { liveOnly: true })).toEqual(nobody as never)
+    expect(w.io.calls.filter(c => c[1] === 'prompt')).toEqual([])
   })
 
   test('#681: a session moved to another device is not woken here while wake is off or does not answer, nor after a wait for its turn; moved back, it is reached live and woken from a later sleep', async () => {
