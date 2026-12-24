@@ -5288,8 +5288,8 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   wait. A session's move to or from a device holds it the same way. When calls or moves one after
   another have held it for 3 hours, the panel and `board doctor` warn and the owner gets one herdr
   notification. A call whose agent runs on a node does not hold it: the node keeps the agent and what
-  it says while the board restarts. A call or a move that would begin in the seconds before the
-  restart is refused with "try again in a minute". When
+  it says while the board restarts. A session start, a call or a move that would begin in the seconds
+  before the restart is refused with "try again in a minute". When
   `package.json` or `bun.lock` changed, `bun install` runs before the merge, while the old code still
   runs; after it the board and wake restart as on any code change, and the new board runs the install
   again when hooks, skills or launchers changed (a dated copy of each `settings.json` first, in

@@ -91,6 +91,50 @@ test('without nodes a start runs no git command and no fetch, and its tab is cre
   }
 }, 40_000)
 
+test('a start in the seconds before the board restarts on its own update is refused and leaves nothing (#1479)', async () => {
+  const box = await sandbox()
+  box.state(HERDR)
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
+  const dir = join(box.dir, 'Gamma')
+  const own = join(box.env.HOME ?? '', '.claude')
+  mkdirSync(dir)
+  mkdirSync(own, { recursive: true })
+  const { createLaunches } = await import('../../src/services/launch/launches.ts')
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const { mergeProfiles, profileSet } = await import('../../src/core/profiles.ts')
+  const cfg = normalizeConfig({ categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [] }], wakeUrl: null })
+  const profiles = profileSet(mergeProfiles([], [], box.env.HOME ?? '').list, own)
+  const deps = { cfg, profiles: () => profiles, log: () => {} } as unknown as Parameters<
+    typeof createLaunches
+  >[0]['deps']
+  let restarts = false
+  const launches = createLaunches({ deps, restarts: () => restarts })
+  const body = {
+    name: 'Gamma job',
+    cwd: dir,
+    category: 'acme',
+    workspace: { id: 'wA', label: 'Alpha' },
+    message: 'Go.',
+  }
+  const refused = {
+    ok: false,
+    field: '',
+    error: 'The board is being updated, and a start would be cut off: try again in a minute',
+    again: true,
+  }
+  // The update takes its last look, which finds no start, while this one's request is still being checked.
+  const asked = launches.start(body)
+  assert.deepEqual(launches.list(), [])
+  restarts = true
+  assert.deepEqual(await asked, refused)
+  // Begun after that look: a new session, a Return from the archive, a fork, a verifier.
+  const id = '44444444-4444-4444-8444-444444444444'
+  for (const options of [{}, { resume: id }, { fork: id }, { sessionId: id, byHand: false }])
+    assert.deepEqual(await launches.start(body, [], options), refused)
+  assert.deepEqual(launches.list(), [])
+  assert.deepEqual(box.calls(), [])
+}, 40_000)
+
 test('#1145 UI launch and options use the same local folder rule', async () => {
   const box = await sandbox()
   box.state(HERDR)

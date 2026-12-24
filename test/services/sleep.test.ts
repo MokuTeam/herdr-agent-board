@@ -809,10 +809,14 @@ test('automatic Teach refuses ambiguous, busy, quoted and stale panes', async ()
     assert.equal(calls.at(-1)?.[1], 'get')
   }
   assert.ok(box.calls().some(a => a[1] === 'read' && a[2] === 'quote'))
-  assert.ok(
-    !box
+  // None of these is read for Teach. A blocked Codex is only looked at for its own update question (#1342).
+  const update = 'agent read codex --source visible --ansi'
+  assert.deepEqual(
+    box
       .calls()
-      .some(a => a[1] === 'read' && ['busy', 'missing', 'codex', 'duplicate', 'duplicate2'].includes(a[2] ?? '')),
+      .filter(a => a[1] === 'read' && ['busy', 'missing', 'codex', 'duplicate', 'duplicate2'].includes(a[2] ?? ''))
+      .filter(a => a.join(' ') !== update),
+    [],
   )
   assert.deepEqual(
     box.calls().filter(a => a[1] === 'send-keys'),
