@@ -1038,7 +1038,7 @@ export function createPlacer(o: PlacerOptions): Placer {
 
   function adopt(e: QueueEntry): void {
     const request = e.request as unknown as LaunchRequest
-    const l = newLaunch(request, o.items())
+    const l = newLaunch(request)
     l.id = e.id
     l.sessionGiven = e.session
     if (e.exactSession) l.exactSession = true

@@ -1152,7 +1152,10 @@ How it starts, by `launch` in config.json:
   default: `["--model", "{model}"]`) filled in; a nested list is left out when a value in it is empty. Nothing from the request becomes a program or an option: values only fill those
   places. It runs with `HERDR_WORKSPACE_ID` set to the chosen workspace (the board itself lives
   in a workspace of its own) and should print `pane=<pane id>` when the session is up; it fails
-  with a non-zero exit, its last error line is the reason shown. A new workspace's first tab is
+  with a non-zero exit, its last error line is the reason shown. Without `{sessionId}` that line is
+  all that tells the board which session is the start's: until the launcher has ended, the start and
+  the new session are two cards, and one that never prints it leaves the session without the start's
+  lane and name. A new workspace's first tab is
   closed after a launcher opened its own tab in it. `launch.timeoutSec` (180): then the
   launcher and everything it started are ended (`taskkill /T` on Windows, its process group
   elsewhere), so nothing opens a tab after the card said it timed out.

@@ -107,7 +107,7 @@ function launch(facts: NodeFolderFacts, pin?: string): Launch {
     remote: 'laptop',
     ...(pin && { pin: { device: pin } }),
   } as unknown as LaunchRequest
-  const l = newLaunch(request, [])
+  const l = newLaunch(request)
   l.originFacts = facts
   return l
 }

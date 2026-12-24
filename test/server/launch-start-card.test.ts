@@ -4,6 +4,8 @@
 import { describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import type { LaunchView } from '../../src/core/types.ts'
+import { DONE_MS, pendingLaunches } from '../../web/src/models/launch.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
@@ -72,8 +74,8 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
   const { url, proc } = await serveBoard(box, cfg, { BOARD_TEST_PACE: '0.02' })
   const payload = async () =>
     (await (await fetch(`${url}/api/board`)).json()) as {
-      items: { key: string; name: string; category: string }[]
-      launches: { id: string; state: string; step: string; error: string; pane: string | null }[]
+      items: { key: string; name: string; category: string; launch?: unknown }[]
+      launches: LaunchView[]
     }
   const refresh = async () => {
     const n = proc.messages.length
@@ -89,6 +91,11 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
     async refreshOnPane() {
       await until(async () => !!(await payload()).launches[0]?.pane)
       await refresh()
+    },
+    /** The starts the page draws as cards of their own, `ms` from now. */
+    async startCards(ms = 0) {
+      const { launches, items } = await payload()
+      return pendingLaunches(launches, [], items, Date.now() + ms).map(l => l.name)
     },
     item: async (key: string) => (await payload()).items.find(i => i.key === key),
     /** Starts a session in the lane acme and waits until the start is done, `meanwhile` before that; no refresh after it. */
@@ -385,8 +392,8 @@ const childrenIn = (box: Sandbox) =>
   ])
 const trail = { id: 'e1', depth: 2, root: `@laptop:${PARENT}` }
 
-describe("the limits' ledger while a launcher that says its pane only at the end runs, and after it (#1561)", () => {
-  /** A session the owner starts by hand in the same folder, which the board takes for the start's meanwhile. */
+describe('a launcher that says its pane only at the end, and a session the owner starts by hand meanwhile (#1561, #1580)', () => {
+  /** The owner's session, in the same folder. */
   const byHand = (box: Sandbox) => ({
     pane_id: 'wA:p7',
     tab_id: 'wA:t7',
@@ -397,14 +404,34 @@ describe("the limits' ledger while a launcher that says its pane only at the end
     agent_status: 'idle',
     cwd: box.dir,
   })
-  /** The start until its launcher has ended with `last`; herdr shows `started` in the start's own pane by then. */
-  async function run(last: string, end: 'done' | 'failed', started: Parameters<typeof show>[1]) {
+  const mine = { key: OTHER, updatedAt: 1, category: 'other', name: 'Night shift', doing: 'Reads the logs' }
+  /**
+   * The start until its launcher has ended with `last`; herdr shows `started` in the start's own pane by then.
+   * The owner's session has the card `own` and keeps it, the start is a card of its own until then.
+   */
+  async function run(
+    last: string,
+    end: 'done' | 'failed',
+    started: Parameters<typeof show>[1],
+    own: typeof mine | null = mine,
+  ) {
     const box = await sandbox()
+    const ownersStays = async () => {
+      expect(card(box, `${OTHER}.json`)).toEqual(own)
+      const it = await only.item(OTHER)
+      expect(it).toMatchObject({ category: 'other', ...(own && { name: own.name }) })
+      expect(it?.launch).toBeFalsy()
+      if (!own) expect(it?.name).not.toBe('Codex job')
+    }
     const go = join(box.dir, 'go')
     const script = join(box.dir, 'launcher.ts')
     const wait = `while (!(await Bun.file(${JSON.stringify(go)}).exists())) await Bun.sleep(20)`
     writeFileSync(script, `${wait}\n${last}\n`)
     show(box)
+    if (own) {
+      mkdirSync(box.cards, { recursive: true })
+      writeFileSync(join(box.cards, `${OTHER}.json`), JSON.stringify(own))
+    }
     const only = await board(box, { command: [process.execPath, script, '{name}'] })
     const request = { message: '', byHand: false, spawned: trail, workspace: { id: 'wA', label: 'Alpha' } }
     await only.start(
@@ -412,17 +439,19 @@ describe("the limits' ledger while a launcher that says its pane only at the end
       async () => {
         await until(async () => (await only.step()) === 'command')
         show(box, null, [byHand(box)])
-        // The first look takes its pane for the start's, the second finds it by that pane.
         await only.refresh()
-        expect(await only.pane()).toBe('wA:p7')
         await only.refresh()
+        expect(await only.pane()).toBeNull()
         expect(childrenIn(box)).toEqual([])
+        await ownersStays()
+        expect(await only.startCards()).toEqual(['Codex job'])
         show(box, started, [byHand(box)])
         writeFileSync(go, '')
       },
       end,
     )
     await only.refresh()
+    await ownersStays()
     return { box, only }
   }
   const its = [[{ pane: 'wA:p9', session: SESSION }, 2]]
@@ -433,20 +462,24 @@ describe("the limits' ledger while a launcher that says its pane only at the end
     ['says its pane and fails', "console.log('pane=wA:p9')\nprocess.exit(1)", 'failed'],
     ['names its pane in its error', "console.error('no answer in pane wA:p9')\nprocess.exit(1)", 'failed'],
   ] as const)
-    test(`it ${how}: the session in that pane, never the owner's`, async () => {
+    test(`it ${how}: the session in that pane gets the lane, the name and the place in the ledger, never the owner's`, async () => {
       const { box, only } = await run(last, end, up)
       expect(childrenIn(box)).toEqual(its)
+      expect(card(box)).toMatchObject({ category: 'acme', spawnName: 'Codex job' })
+      expect(await only.startCards()).toEqual([])
       await only.stop()
     }, 40_000)
 
-  test('it never says a pane, whether it ends or fails: the guess stays out', async () => {
-    for (const [last, end] of [
-      ['', 'done'],
-      ['process.exit(1)', 'failed'],
+  test('it never says a pane: no session is taken for the start’s, whose own card goes by itself, or waits to be dismissed after a failure', async () => {
+    for (const [last, end, own, stays] of [
+      ['', 'done', null, []],
+      ['process.exit(1)', 'failed', mine, ['Codex job']],
     ] as const) {
-      const { box, only } = await run(last, end, up)
+      const { box, only } = await run(last, end, up, own)
       await only.refresh()
       expect(childrenIn(box)).toEqual([])
+      expect(card(box)).toBeNull()
+      expect(await only.startCards(DONE_MS)).toEqual([...stays])
       await only.stop()
     }
   }, 60_000)
