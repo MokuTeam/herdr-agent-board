@@ -617,11 +617,14 @@ export async function paneTab(pane: string): Promise<string | null> {
   return (await paneTabTerminal(pane)).tab
 }
 
-/** The tab a pane is in and the terminal it holds, each null when herdr does not say. */
-export async function paneTabTerminal(pane: string): Promise<{ tab: string | null; terminal: string | null }> {
+/** The tab a pane is in, the terminal it holds and the agent it runs, each null when herdr does not say. */
+export async function paneTabTerminal(
+  pane: string,
+): Promise<{ tab: string | null; terminal: string | null; agent: string | null }> {
   const answer = await herdr(['pane', 'get', pane])
-  if (!isRecord(answer)) return { tab: null, terminal: null }
-  return { tab: stringAt(answer.pane, 'tab_id'), terminal: stringAt(answer.pane, 'terminal_id') }
+  if (!isRecord(answer)) return { tab: null, terminal: null, agent: null }
+  const at = (field: string): string | null => stringAt(answer.pane, field)
+  return { tab: at('tab_id'), terminal: at('terminal_id'), agent: at('agent') }
 }
 
 /** A workspace's panes: the tab each is in and the agent it runs (null for a shell). */

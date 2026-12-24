@@ -5,10 +5,13 @@ import { describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { serveBoard } from '../support/board-server.ts'
+import { fakeWake } from '../support/fake-wake.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 const PARENT = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const SESSION = '01a1e9a1-0037-7510-b480-5ee1c3f01e5a'
+/** Another session than the start's: one started by hand, one asleep. */
+const OTHER = '01a1e9a1-0037-7510-b480-5ee1c3f01e5b'
 const PANE_CARD = 'pane-wA_p9.json'
 
 const lane = (id: string) => ({ id, title: id, color: 'gray' })
@@ -18,8 +21,8 @@ const card = (box: Sandbox, name = `${SESSION}.json`) => readJson(join(box.cards
 const paneCards = (box: Sandbox): string[] =>
   existsSync(box.cards) ? readdirSync(box.cards).filter(n => n.startsWith('pane-')) : []
 
-/** What herdr shows: the parent's pane, and the started one once it is there. */
-function show(box: Sandbox, started?: { agent: string; session?: string; terminal?: string }): void {
+/** What herdr shows: the parent's pane, and the started one once it is there (agent null: its shell alone). */
+function show(box: Sandbox, started?: { agent: string | null; session?: string; terminal?: string }): void {
   const pane = started && {
     pane_id: 'wA:p9',
     tab_id: 'wA:t9',
@@ -55,13 +58,13 @@ function show(box: Sandbox, started?: { agent: string; session?: string; termina
 }
 
 /** A board that has asked herdr once: no more refresh comes by itself. */
-async function board(box: Sandbox, launch: Record<string, unknown> = {}) {
-  const cfg = { language: 'en', categories: [lane('other'), lane('acme')], launch }
+async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: Record<string, unknown> = {}) {
+  const cfg = { language: 'en', categories: [lane('other'), lane('acme')], launch, ...more }
   const { url, proc } = await serveBoard(box, cfg, { BOARD_TEST_PACE: '0.02' })
   const payload = async () =>
     (await (await fetch(`${url}/api/board`)).json()) as {
       items: { key: string; name: string; category: string }[]
-      launches: { state: string; error: string }[]
+      launches: { state: string; step: string; error: string }[]
     }
   const refresh = async () => {
     const n = proc.messages.length
@@ -71,15 +74,17 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}) {
   await refresh()
   return {
     refresh,
+    step: async () => (await payload()).launches[0]?.step,
     item: async (key: string) => (await payload()).items.find(i => i.key === key),
-    /** Starts a session in the lane acme and waits until the start is done; no refresh after it. */
-    async start(more: Record<string, unknown>) {
+    /** Starts a session in the lane acme and waits until the start is done, `meanwhile` before that; no refresh after it. */
+    async start(more: Record<string, unknown>, meanwhile?: () => Promise<void>) {
       const res = await fetch(`${url}/api/launch`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-board': '1' },
         body: JSON.stringify({ name: 'Codex job', cwd: box.dir, category: 'acme', workspace: { id: 'wA' }, ...more }),
       })
       expect([res.status, await res.json()]).toMatchObject([200, { ok: true }])
+      await meanwhile?.()
       await until(async () => ['done', 'failed'].includes((await payload()).launches[0]?.state ?? ''), 20_000)
       expect((await payload()).launches[0]).toMatchObject({ state: 'done', error: '' })
     },
@@ -176,5 +181,99 @@ describe('a start whose session has no id yet (#1506)', () => {
     await next.start({ message: '' })
     expect(asked()).toBe(before)
     expect(paneCards(box)).toEqual([])
+  }, 40_000)
+
+  test('renamed and moved to another lane while the start still runs: both stay, on the pane and on the session', async () => {
+    for (const agent of ['claude', 'codex']) {
+      const box = await sandbox()
+      const go = join(box.dir, 'go')
+      const script = join(box.dir, 'launcher.ts')
+      writeFileSync(
+        script,
+        `while (!(await Bun.file(${JSON.stringify(go)}).exists())) await Bun.sleep(20)\nconsole.log('pane=wA:p9')\n`,
+      )
+      show(box)
+      const first = await board(box, { command: [process.execPath, script, '{name}'] })
+      await first.start({ message: '', parent: PARENT }, async () => {
+        await until(async () => (await first.step()) === 'command')
+        show(box, { agent })
+        await first.refresh()
+        const own = {
+          key: 'pane-wA:p9',
+          ...card(box, PANE_CARD),
+          name: 'Checks',
+          category: 'other',
+          updatedAt: Date.now(),
+        }
+        writeFileSync(join(box.cards, PANE_CARD), JSON.stringify(own))
+        writeFileSync(go, '')
+      })
+      // The agent is the one herdr shows: a launcher of one's own starts what it starts.
+      const said = { name: 'Checks', category: 'other', spawnName: 'Codex job', parent: PARENT }
+      expect(card(box, PANE_CARD)).toMatchObject({ ...said, spawnTerminal: 'term-9', spawnAgent: agent })
+      show(box, { agent, session: SESSION })
+      await first.refresh()
+      expect(card(box)).toMatchObject(said)
+      expect(paneCards(box)).toEqual([])
+      await first.stop()
+    }
+  }, 60_000)
+
+  test('another agent started by hand in that shell while the board was down: it gets nothing, and the start’s card goes', async () => {
+    const box = await withCodex()
+    show(box, { agent: 'codex' })
+    const first = await board(box)
+    await first.start({ agent: 'codex', message: '', parent: PARENT })
+    await first.stop()
+    show(box, { agent: 'claude', session: OTHER })
+    const next = await board(box)
+    expect(await next.item(OTHER)).toMatchObject({ category: 'other' })
+    expect(card(box, `${OTHER}.json`)).toBeNull()
+    expect(paneCards(box)).toEqual([])
+  }, 40_000)
+
+  test('a pane that a sleeper had: its card stays as it was, the start’s waits for the id of its own session', async () => {
+    const box = await withCodex()
+    const slept = { session: OTHER, pane: 'wA:p9', agent: 'codex', name: 'Asleep', workspace: 'Alpha', cwd: box.dir }
+    const wake = await fakeWake({ sleeping: [{ ...slept, slept_at: new Date().toISOString() }] })
+    mkdirSync(box.cards, { recursive: true })
+    const its = { key: OTHER, updatedAt: 1, category: 'other', doing: 'Asleep since noon' }
+    writeFileSync(join(box.cards, `${OTHER}.json`), JSON.stringify(its))
+    show(box, { agent: 'codex' })
+    const first = await board(box, {}, { wakeUrl: wake.url })
+    await first.start({ agent: 'codex', message: '', parent: PARENT })
+    await first.refresh()
+    expect(card(box, `${OTHER}.json`)).toEqual(its)
+    await first.stop()
+    const next = await board(box, {}, { wakeUrl: wake.url })
+    expect(await next.item(OTHER)).toMatchObject({ pane: 'wA:p9', unnamed: true })
+    expect(card(box, `${OTHER}.json`)).toEqual(its)
+    show(box, { agent: 'codex', session: SESSION })
+    await next.refresh()
+    expect(card(box)).toMatchObject({ category: 'acme', spawnName: 'Codex job', parent: PARENT })
+    expect(card(box, `${OTHER}.json`)).toEqual(its)
+    expect(paneCards(box)).toEqual([])
+  }, 40_000)
+
+  test('herdr shows its terminal with no agent for a moment: the card stays, and goes once none came back', async () => {
+    const box = await withCodex()
+    show(box, { agent: 'codex' })
+    const first = await board(box)
+    await first.start({ agent: 'codex', message: '', parent: PARENT })
+    await first.stop()
+    show(box, { agent: null })
+    const next = await board(box)
+    await next.refresh()
+    expect(card(box, PANE_CARD)).toMatchObject({ category: 'acme', parent: PARENT })
+    show(box, { agent: 'codex' })
+    await next.refresh()
+    show(box, { agent: null })
+    await until(async () => {
+      await next.refresh()
+      return !paneCards(box).length
+    })
+    show(box, { agent: 'codex', session: SESSION })
+    await next.refresh()
+    expect(card(box)).toBeNull()
   }, 40_000)
 })

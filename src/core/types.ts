@@ -82,6 +82,8 @@ export interface Card {
    * at the folder-trust dialog (#805) or a launch's lane and the rest (#1506).
    */
   spawnTerminal?: string
+  /** Beside `spawnTerminal`: the agent that launch started, the only one its card goes to (#1506). */
+  spawnAgent?: string
   updatedAt?: number
   /** The id of the profile its hooks reported (absent when the folder is no known profile). */
   profile?: string

@@ -149,7 +149,12 @@ test('the name asked for goes to that session only: not over a name it has, not 
     box => {
       for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) leaveName(box, id, `term-${id}`)
       writeCardFile(box, sid(2), { name: 'Mine' })
-      writeCardFile(box, 'pane-p6', { category: 'other', spawnName: 'Codex job', spawnTerminal: 'term-p6' })
+      writeCardFile(box, 'pane-p6', {
+        category: 'other',
+        spawnName: 'Codex job',
+        spawnTerminal: 'term-p6',
+        spawnAgent: 'codex',
+      })
     },
   )
   const names = async (): Promise<Record<string, string>> => {
