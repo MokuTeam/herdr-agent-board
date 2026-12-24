@@ -386,7 +386,31 @@ describe('a session on another computer (#830)', () => {
         await side.input('insertText', 'y')
         await side.wait(500)
         expect(side.toasts.join()).toContain(words)
-        expect(side.toasts.join()).not.toMatch(/did not reach|не дошли/)
+        expect(side.toasts.join()).not.toMatch(/Not all keys|Не все клавиши/)
+      } finally {
+        await side.dispose()
+      }
+    }, 30_000)
+
+  for (const [lang, words] of [
+    [
+      'en',
+      'Not all keys reached the terminal: only the first ones were typed in time, look at the screen before you go on',
+    ],
+    [
+      'ru',
+      'Не все клавиши дошли до терминала: вовремя напечаталось только начало, посмотрите на экран, прежде чем продолжать',
+    ],
+  ] as const)
+    test(`keys typed in part are not called lost (#1500): ${lang}`, async () => {
+      const side = await newTerminal(scene({ items: [far], lang }))
+      try {
+        await side.open(KEY, 'agent')
+        await side.message(frame(['> ']))
+        side.server.replies['agent/input'] = refusal(409, { ok: false, error: translator(lang)('term.err.part') })
+        await side.input('insertText', 'y')
+        await side.wait(500)
+        expect(side.toasts).toEqual([`!${words}`])
       } finally {
         await side.dispose()
       }
