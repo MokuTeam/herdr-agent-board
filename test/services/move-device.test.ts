@@ -338,6 +338,33 @@ test('a move known to run there finishes its source also while the target is awa
   expect(w.asked).toEqual(['finish', 'rekey'])
 })
 
+test('a target before #1541 is asked only once, so its source is not finished before it is back, over a restart of this board (#1541)', async () => {
+  const open = createOpenMoves()
+  let state = 'offline'
+  const w = world(
+    doorWith(() => (state === 'offline' ? new Response('', { status: 503 }) : null)),
+    { open, startWaitMs: 1 },
+    () => state,
+  )
+  const there = { cwd: '/n/atlas', launch: 'L1' }
+  open.save({
+    v: 1,
+    move: MOVE,
+    source: 'local',
+    target: 'server-1',
+    session: S,
+    pack: WITH_REMINDER,
+    state: 'runs',
+    there,
+  })
+  resumeMoves({ ...w.options, open })
+  await Bun.sleep(600)
+  expect([w.asked, w.seen, open.all().length]).toEqual([[], [], 1])
+  state = 'online'
+  await until(() => !open.all().length, 3000)
+  expect([w.asked, w.seen.filter(s => s.endsWith('/settle')).length]).toEqual([['finish', 'rekey'], 1])
+})
+
 test('a session its owner has up at the source keeps its reminders there: they are not sent to the target too (#1541)', async () => {
   for (const up of [true, false]) {
     let settles = 0

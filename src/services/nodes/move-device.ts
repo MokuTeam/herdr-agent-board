@@ -797,8 +797,9 @@ async function settleOpen(o: Settling, rec: OpenMove, own = false): Promise<Devi
       else keep(o, rec, { state: 'off', why: `it did not start on ${rec.target}, and stays on ${rec.source}` })
     }
   }
-  // It runs there, so its source is finished also while the target is away (#1541).
-  const away = rec.state === 'runs' && !target ? o.link(rec.target) : null
+  // It runs there, so its source is finished also while the target is away (#1541). Not for one that is asked
+  // for the schedule only once: that has to be there for it.
+  const away = rec.state === 'runs' && rec.once && !target ? o.link(rec.target) : null
   const there = target ?? (away && nodeSide(rec.target, away, o.limits))
   if (rec.state === 'runs' && there && pack) {
     // Neither board restarts itself for an update meanwhile, as in any move.
