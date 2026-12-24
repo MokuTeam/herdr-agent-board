@@ -142,11 +142,19 @@ test('the name asked for goes to that session only: not over a name it has, not 
       pane(box, 'p4', 't4', { agent: null, agent_status: null }),
       // Answered, and no id yet.
       pane(box, 'p5', 't5', { agent_status: 'working' }),
+      // A Codex this board started, prompted after a restart: what its launch left goes too (#1506).
+      up(box, 6, { agent: 'codex' }),
     ],
     () => ({ refreshSec: 1 }),
     box => {
       for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) leaveName(box, id, `term-${id}`)
       writeCardFile(box, sid(2), { name: 'Mine' })
+      writeCardFile(box, 'pane-p6', {
+        category: 'other',
+        spawnName: 'Codex job',
+        spawnTerminal: 'term-p6',
+        spawnAgent: 'codex',
+      })
     },
   )
   const names = async (): Promise<Record<string, string>> => {
@@ -163,6 +171,7 @@ test('the name asked for goes to that session only: not over a name it has, not 
     [sid(2)]: 'Mine',
     [sid(3)]: 'claude',
     'pane-p5': 'Atlas worker',
+    [sid(6)]: 'Codex job',
   })
   expect(left()).toEqual(['pane-p5.json'])
   // The next Claude in the pane of the one that ended is another session.
