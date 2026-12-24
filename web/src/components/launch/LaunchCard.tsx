@@ -37,8 +37,10 @@ export interface LaunchLook {
 export function LaunchCard({ launch: l, look }: { launch: LaunchView; look: LaunchLook }) {
   const { t } = look
   // Placed on a machine when the board has nodes (#502, #752): wait until a device is chosen.
-  const placed = !l.place || !!l.place.device || !!l.device
-  const chipDevice = l.device ?? (l.place?.device === 'local' ? undefined : l.place?.device)
+  const placed = !l.place || !!l.place.device
+  // Where it goes, before whose it is: a master's own start on a node's page has both (#1574).
+  const goes = l.place?.device ?? l.device
+  const chipDevice = goes === 'local' ? undefined : goes
   const node = placed
     ? nodeLook(chipDevice ? { device: chipDevice } : {}, look.devices, look.now ?? Date.now(), t)
     : null

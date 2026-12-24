@@ -29,7 +29,8 @@
 //                            hooks and skills load anew, the conversation stays), then types
 //                            "[board reminder; restarted as you asked] <text>" into it
 //   board schedule [--all]   this session's entries (every session's); those parked with an
-//                            archived session too, marked (--session finds one by its name or pane)
+//                            archived session too, marked (--session finds one by its name or pane;
+//                            on a node, from a terminal outside a session, another machine's too)
 //   board schedule --move <id>   moves an entry parked with an archived session to this session
 //                            (or --session's), into the schedule as Return would put it back
 //   board unschedule <id|all>    removes an entry, a parked one too (all: every entry of this session)
@@ -241,7 +242,7 @@ import { translator } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { agyCommand, CLAUDE_AGENT, codexCommand } from '../core/launch/agents.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
-import { RELAY_ERRORS } from '../core/master-relay.ts'
+import { BOARD_SLICES_PATH, RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
 import { keyName } from '../core/node-key.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
@@ -291,7 +292,7 @@ import { agyFallbackArgv, agyResumeArgv, parseAgyResumeArgs } from '../core/wake
 import { wakeConfig } from '../core/wake/config.ts'
 import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
-import { type WatchEntry, watchesConfig } from '../core/watches.ts'
+import { isWatch, type WatchEntry, watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
 import type { Party } from '../core/work-threads.ts'
 import { checkWake, wakeAnswers, wakeSleepsAgy } from '../services/actions.ts'
@@ -2034,36 +2035,14 @@ async function main(): Promise<void> {
 
   if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined) {
     const node = nodeConfig(cfg.node)
-    if (node) {
-      const trimmed = target.trim()
-      const at = parseNodeKey(trimmed)
-      if (at && at.device !== node.id) {
-        if (UUID.test(at.key) || at.key.startsWith('pane-')) {
-          return cancelAllRemoteSchedule(trimmed, at.device)
-        }
-        const look = await foreignBoardLookup(node.id)
-        const m = look.match(trimmed)
-        if (m && 'error' in m) throw new Error(m.error)
-        if (m) return cancelAllRemoteSchedule(m.key, parseNodeKey(m.key)?.device ?? at.device)
-        throw new Error(`no session "${target}" on the board`)
-      }
-      const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
-      const localMatches = matchLocalItems(localItems, trimmed, node.id, parseTo)
-      const archivedMatch = localMatches.length
-        ? undefined
-        : listArchive().find(x =>
-            [x.name, x.autoName, x.pane, x.session, x.key].some(
-              v => v && v.toLowerCase() === (at ? at.key : trimmed).toLowerCase(),
-            ),
-          )
-      if (!localMatches.length && !archivedMatch) {
-        const look = await foreignBoardLookup(node.id)
-        const m = look.match(trimmed)
-        if (m && 'error' in m) throw new Error(m.error)
-        if (m) return cancelAllRemoteSchedule(m.key, parseNodeKey(m.key)?.device ?? '')
-        throw new Error(`no session "${target}" on the board or in its archive`)
-      }
-    }
+    const other = node ? await otherMachineSession(target, node.id) : null
+    if (other) return cancelAllRemoteSchedule(other.key, other.device)
+  }
+  // On a node (#1574): another machine's session, whose entries this computer's files do not have.
+  if (cmd === 'schedule' && target !== undefined && !flagWords.includes('--move')) {
+    const node = nodeConfig(cfg.node)
+    const other = node ? await scheduledElsewhere(target, node.id) : null
+    if (other) return foreignSchedule(target, other.key)
   }
 
   // schedule --move <id>: a parked entry to this session (or --session's, which must be on the board).
@@ -2958,6 +2937,79 @@ async function cancelRemoteSchedule(id: string, device: string, displayId: strin
   const meta = [when, name, parked].filter(Boolean).join(', ')
   const textVal = typeof r.body.text === 'string' ? clip(r.body.text) : ''
   console.log(`ok · removed ${displayId}${meta ? ` (${meta})` : ''}${textVal ? `: ${textVal}` : ''}`)
+}
+
+/**
+ * On a node (#997, #1574): the session of another machine `word` names (its key, id, pane or name, as
+ * the master lists the sessions), null when it is one of this computer's, in its archive too. Throws when
+ * no machine has it or the master cannot be asked.
+ */
+async function otherMachineSession(word: string, self: string): Promise<{ key: string; device: string } | null> {
+  const trimmed = word.trim()
+  const at = parseNodeKey(trimmed)
+  if (at && at.device !== self) {
+    if (UUID.test(at.key) || at.key.startsWith('pane-')) return { key: trimmed, device: at.device }
+    const m = (await foreignBoardLookup(self)).match(trimmed)
+    if (m && 'error' in m) throw new Error(m.error)
+    if (m) return { key: m.key, device: parseNodeKey(m.key)?.device ?? at.device }
+    throw new Error(`no session "${word}" on the board`)
+  }
+  const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+  if (matchLocalItems(localItems, trimmed, self, parseTo).length) return null
+  const want = (at ? at.key : trimmed).toLowerCase()
+  if (listArchive().some(x => [x.name, x.autoName, x.pane, x.session, x.key].some(v => v && v.toLowerCase() === want)))
+    return null
+  const m = (await foreignBoardLookup(self)).match(trimmed)
+  if (m && 'error' in m) throw new Error(m.error)
+  if (m) return { key: m.key, device: parseNodeKey(m.key)?.device ?? '' }
+  throw new Error(`no session "${word}" on the board or in its archive`)
+}
+
+/**
+ * otherMachineSession for `board schedule` (#1574): a session id this computer's files have entries of,
+ * or that nothing can be said about now, stays this computer's, as before, with a note why.
+ */
+async function scheduledElsewhere(word: string, self: string): Promise<{ key: string } | null> {
+  const id = word.trim()
+  if (!UUID.test(id)) return otherMachineSession(word, self)
+  if (listEntries().some(e => e.key === id) || listWatches().some(w => w.key === id)) return null
+  return otherMachineSession(word, self).catch(err => {
+    console.error(`note: ${err instanceof Error ? err.message : String(err)}`)
+    return null
+  })
+}
+
+/**
+ * `board schedule --session` on a node for a session of another machine (#1574): its entries as the
+ * master gives them to this computer's page, by the ids `board unschedule` takes here. The owner's, as the
+ * page is: a session of this node reads its own entries only, as before (services/nodes/uplink.ts scheduleFrom).
+ */
+async function foreignSchedule(word: string, key: string): Promise<void> {
+  if (await ownSession().catch(() => null))
+    throw new Error(
+      `"${word}" is a session of another machine: its entries are the owner's to read, on the board's page or in a terminal outside a session`,
+    )
+  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+  const r = await boardCall(cfg.port, BOARD_SLICES_PATH, { ms: 10_000 })
+  if (!r) throw new Error(NO_BOARD)
+  const all = r.status === 200 && isRecord(r.body.slices) ? r.body.slices.schedules : null
+  if (!Array.isArray(all)) {
+    // A master before #1574 answers without them.
+    const why =
+      r.status === 200
+        ? 'it runs an older version'
+        : r.body.error === RELAY_ERRORS.offline
+          ? 'it is not reachable from here now'
+          : (relayLine(r) ?? `HTTP ${r.status}`)
+    throw new Error(`the board's computer has not given its schedule: ${why}`)
+  }
+  const list = (all as ScheduleEntry[]).filter(
+    e => isRecord(e) && e.key === key && typeof e.id === 'string' && typeof e.next === 'number',
+  )
+  if (!list.length) return console.log('nothing scheduled for this session')
+  const now = Date.now()
+  const { watchLine } = await import('./watch-cli.ts')
+  for (const e of list) console.log(isWatch(e) ? watchLine(e, now, false, !e.off) : entryLine(e, now, false))
 }
 
 async function cancelAllRemoteSchedule(key: string, device: string): Promise<void> {

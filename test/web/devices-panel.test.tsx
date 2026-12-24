@@ -859,6 +859,13 @@ describe('held entries for offline devices (#695)', () => {
     })
     expect(rowsEn[2]?.held).toBeNull()
 
+    // On a node's page (#1574) the entries the master holds come with its id; a device's own are not held for it.
+    const relayed = [
+      { ...schedules[0], id: '@desk:a1', device: 'desk' },
+      { ...schedules[1], id: '@server-2:a2', device: 'server-2' },
+    ] as BoardPayload['schedules']
+    expect(deviceRows(devs, NOW, t, SETTINGS, relayed, items)[1]?.held?.entries.map(e => e.id)).toEqual(['@desk:a1'])
+
     const ru = translator('ru')
     const rowsRu = deviceRows([device('server-2', { held: 1 })], NOW, ru, SETTINGS, schedules.slice(0, 1), items)
     expect(rowsRu[0]?.held?.label).toBe('1 запись ждёт возвращения устройства')

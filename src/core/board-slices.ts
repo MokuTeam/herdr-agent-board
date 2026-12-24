@@ -2,15 +2,19 @@
 // time, calendar, journal and presence (threads' revision and count since #797); since T4b (#786) also the Team panel's revision and unread
 // count, and the master's devices. The master gives them over the relay (GET /api/board-slices,
 // core/master-relay.ts); the node keeps the last ones and puts them in its own payload, whose
-// config.json no longer has these features (the handover took them out). No I/O.
+// config.json no longer has these features (the handover took them out). Since #1574 also what the other
+// machines have under way: their starts, their schedule entries and their questions. No I/O.
 import type { PublicArchiveRecord } from './archive.ts'
 import type { DecisionsPayload } from './decisions.ts'
 import { deviceMarkerOf } from './device-marker.ts'
 import { BOARD_SLICE_KEYS } from './master-relay.ts'
-import { decisionsForNode, decisionsSliceOf } from './node-decisions.ts'
-import { nodeKey, parseNodeKey } from './nodes.ts'
+import { decisionsForNode, decisionsSliceOf, otherDecisionsForNode } from './node-decisions.ts'
+import { isDevice } from './node-key.ts'
+import { keyForNode, nodeKey, parseNodeKey } from './nodes.ts'
 import type { BoardCategory, BoardDevice, BoardPayload } from './payload.ts'
-import type { Item } from './types.ts'
+import type { LaunchPlace } from './placement.ts'
+import type { ScheduleEntry } from './schedule-rules.ts'
+import type { Item, LaunchView } from './types.ts'
 
 /** What devicesForNode reads of a device row: the payload's and GET /api/nodes' rows both have it. */
 type DeviceRow = Pick<
@@ -33,6 +37,18 @@ export type BoardSlices = Partial<
    */
   decisions?: DecisionsPayload
   /**
+   * The rest of the master's queue (#1574, otherDecisionsForNode): the other machines' questions, in a
+   * part of their own, so an older node's queue stays as it was. Only in the answer to a node.
+   */
+  otherDecisions?: DecisionsPayload
+  /**
+   * The other machines' starts (#1574, launchesForNode) and schedule entries (schedulesForNode), as the
+   * asking node names them; never the node's own. Only in the answer to a node: the starts while there
+   * are any, the entries always, so `board schedule` there tells an empty schedule from none given.
+   */
+  launches?: LaunchView[]
+  schedules?: ScheduleEntry[]
+  /**
    * The other machines' sessions as the asking node names them (#904, itemsForNode): the master's
    * own under its id, the other nodes' as the master has them; never the node's own. Only in the
    * answer to a node.
@@ -45,7 +61,7 @@ export type BoardSlices = Partial<
   categories?: BoardCategory[]
 }
 
-/** More than this many sessions from the master are not one answer (a payload holds far fewer). */
+/** More than this many sessions, starts or entries from the master are not one answer (a payload holds far fewer). */
 const ITEMS_MAX = 2000
 /** Nor more lanes than this (a board has a dozen). */
 const LANES_MAX = 500
@@ -77,7 +93,31 @@ export function boardSlicesOf(raw: unknown): BoardSlices | null {
   const items = nodeItemsOf(raw.slices.items)
   // A master since #923 gives its lanes; an older one none (the node draws its own).
   const categories = nodeLanesOf(raw.slices.categories)
-  return { ...out, ...(decisions && { decisions }), ...(items && { items }), ...(categories && { categories }) }
+  // A master since #1574 gives the rest of its queue, its starts and its schedule; an older one none.
+  const { otherDecisions: rest } = raw.slices
+  const otherDecisions = rest === undefined ? null : decisionsSliceOf(rest)
+  const launches = nodeRowsOf<LaunchView>(raw.slices.launches)
+  const schedules = nodeRowsOf<ScheduleEntry>(raw.slices.schedules)
+  return {
+    ...out,
+    ...(decisions && { decisions }),
+    ...(otherDecisions && { otherDecisions }),
+    ...(items && { items }),
+    ...(categories && { categories }),
+    ...(launches && { launches }),
+    ...(schedules && { schedules }),
+  }
+}
+
+/**
+ * The other machines' starts or schedule entries as a master's answer carries them (#1574), or none at
+ * all. Each names its machine: a row without one would go back to the master as this node's own
+ * (core/node-items.ts nodePart).
+ */
+function nodeRowsOf<T>(raw: unknown): T[] | null {
+  if (!Array.isArray(raw) || !raw.length || raw.length > ITEMS_MAX) return null
+  const ok = raw.every(r => isObject(r) && typeof r.id === 'string' && r.id !== '' && isDevice(r.device))
+  return ok ? (raw as T[]) : null
 }
 
 /** The master's lanes as its answer carries them: each with an id and a title, or none at all. */
@@ -131,6 +171,83 @@ export function withNodeItems(
   return { ...slices, items: itemsForNode(items, device, master) }
 }
 
+/** A device's id in the master's own terms as node `device`'s page has it (#786): that node is `local` there, the master its id. */
+const deviceForNode = (id: string, device: string, master: string): string =>
+  id === device ? 'local' : id === 'local' ? master : id
+
+/** Where a start goes (core/placement.ts LaunchPlace), each device in it as node `device`'s page has it. */
+function placeForNode(place: LaunchPlace, device: string, master: string): LaunchPlace {
+  const walk = (v: unknown, field = ''): unknown => {
+    if (Array.isArray(v)) return v.map(x => walk(x))
+    if (isObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]))
+    return typeof v === 'string' && (field === 'device' || field === 'origin') ? deviceForNode(v, device, master) : v
+  }
+  return walk(place) as LaunchPlace
+}
+
+/**
+ * The starts node `device`'s page shows beside its own (#1574): the master's own (`master`, its id), a
+ * start that waits for room or failed among them, and the other nodes' as the master has them; the
+ * node's own left out. The master's keep their id: the page that asked for one has it by that id, and
+ * its buttons (`/api/launch/<id>/dismiss`) go up with it.
+ */
+export function launchesForNode(launches: readonly LaunchView[], device: string, master: string): LaunchView[] {
+  const named = (key: string): string => keyForNode(key, device, master) ?? key
+  return launches.flatMap(l => {
+    if (l.device) return l.device === device ? [] : [l]
+    if (!isDevice(master) || master === device) return []
+    return [
+      {
+        ...l,
+        ...(l.key && { key: named(l.key) }),
+        ...(l.parent && { parent: named(l.parent) }),
+        ...(l.resume && { resume: named(l.resume) }),
+        ...(l.fork && { fork: named(l.fork) }),
+        ...(l.place && { place: placeForNode(l.place, device, master) }),
+        device: master,
+      },
+    ]
+  })
+}
+
+/**
+ * The schedule entries node `device`'s page shows beside its own (#1574): the master's own (`master`, its
+ * id) by `@<master>:<id>`, as a cancel names them to the relay, those it holds for this node's sessions
+ * by the session's own key; the other nodes' as the master has them; the node's own left out.
+ */
+export function schedulesForNode(entries: readonly ScheduleEntry[], device: string, master: string): ScheduleEntry[] {
+  const named = (key: string): string => keyForNode(key, device, master) ?? key
+  return entries.flatMap(e => {
+    if (e.device) return e.device === device ? [] : [e]
+    if (!isDevice(master) || master === device) return []
+    return [
+      {
+        ...e,
+        id: nodeKey(master, e.id),
+        key: named(e.key),
+        ...(e.from && { from: { ...e.from, key: named(e.from.key) } }),
+        ...(e.movedFrom && { movedFrom: { ...e.movedFrom, key: named(e.movedFrom.key) } }),
+        device: master,
+      },
+    ]
+  })
+}
+
+/** The master's answer to node `device`'s GET /api/board-slices with the other machines' starts, while there are any, and schedule entries (#1574). */
+export function withNodeWork(
+  slices: BoardSlices,
+  work: Pick<BoardPayload, 'launches' | 'schedules'>,
+  device: string,
+  master: string,
+): BoardSlices {
+  const launches = launchesForNode(work.launches, device, master)
+  return {
+    ...slices,
+    ...(launches.length > 0 && { launches }),
+    schedules: schedulesForNode(work.schedules, device, master),
+  }
+}
+
 /** The master's answer to a node's GET /api/board-slices with its lanes (#923); none while it has none. */
 export function withNodeLanes(slices: BoardSlices, categories: readonly BoardCategory[]): BoardSlices {
   return categories.length ? { ...slices, categories: [...categories] } : slices
@@ -147,14 +264,18 @@ export function lanesWithMaster(master: readonly BoardCategory[], own: readonly 
 
 /**
  * The master's answer to node `device`'s GET /api/board-slices (#784): the parts, with its decisions
- * (the latest payload's) cut to that node's sessions. A master with decisions off sends none.
+ * (the latest payload's) cut to that node's sessions, and since #1574 the others' beside them
+ * (`master`, its id). A master with decisions off sends none.
  */
 export function withNodeDecisions(
   slices: BoardSlices,
   decisions: DecisionsPayload | null,
   device: string,
+  master: string,
 ): BoardSlices {
-  return decisions ? { ...slices, decisions: decisionsForNode(decisions, device) } : slices
+  if (!decisions) return slices
+  const otherDecisions = otherDecisionsForNode(decisions, device, master)
+  return { ...slices, decisions: decisionsForNode(decisions, device), ...(otherDecisions && { otherDecisions }) }
 }
 
 /**
@@ -202,12 +323,27 @@ export function nodeSlicesView(
   o: { self: string; ownTeam: boolean; ownDevices: boolean; online: boolean },
 ): Partial<BoardPayload> {
   // Decisions (#784) go with the node's own queue and cards (core/node-decisions.ts withMasterDecisions).
-  const { devices, deviceMarker, teamRev, teamUnread, decisions: _decisions, items, categories, ...rest } = slices
+  const {
+    devices,
+    deviceMarker,
+    teamRev,
+    teamUnread,
+    decisions: _decisions,
+    otherDecisions: _others,
+    items,
+    categories,
+    launches,
+    schedules,
+    ...rest
+  } = slices
   const out: Partial<BoardPayload> = { ...rest }
   // The other machines' sessions (#904): beside the node's own, on a node that is no master itself.
   if (!o.ownDevices && items) out.items = items
   // And the master's lanes for them (#923), on the same terms.
   if (!o.ownDevices && categories) out.categories = categories
+  // Their starts and schedule entries too (#1574).
+  if (!o.ownDevices && launches) out.launches = launches
+  if (!o.ownDevices && schedules) out.schedules = schedules
   if (!o.ownTeam) {
     if (teamRev !== undefined) out.teamRev = teamRev
     if (teamUnread !== undefined) out.teamUnread = teamUnread
@@ -262,7 +398,7 @@ export function archiveForNode(raw: unknown, device: string, selfId: string): un
  */
 export function nodesAnswerForNode(raw: unknown, device: string, selfId: string): unknown {
   if (!isObject(raw) || !device || !selfId) return raw
-  const id = (v: string): string => (v === device ? 'local' : v === 'local' ? selfId : v)
+  const id = (v: string): string => deviceForNode(v, device, selfId)
   const keyed = (v: unknown): unknown =>
     isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [id(k), x])) : v
   const out: Record<string, unknown> = { ...raw, master: selfId }

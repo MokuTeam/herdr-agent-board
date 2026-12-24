@@ -274,6 +274,11 @@ export interface LaunchView {
   model?: string | null
   /** The device it starts on, when that is not this computer (#500): its ids carry the device's prefix. */
   device?: string
+  /**
+   * On the board a master sent it to (#1574): the master's own id of the start, which the page that asked
+   * for it has its card by.
+   */
+  asked?: string
   /** A master's start (#504): where it goes, why it waits or was refused, as data the page words. Absent without `nodes`. */
   place?: LaunchPlace
   /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */

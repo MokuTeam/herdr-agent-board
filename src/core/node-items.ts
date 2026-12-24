@@ -310,6 +310,7 @@ const secret = shape(
 const LAUNCH: Record<string, Check> = {
   by: str(LEN.name),
   id: ref,
+  asked: str(LEN.id),
   resume: orNull(ref),
   fork: orNull(ref),
   name: str(LEN.name),

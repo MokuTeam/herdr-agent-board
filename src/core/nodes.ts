@@ -653,6 +653,17 @@ export function nodeKey(device: string, key: string): string {
   return `@${device}:${key}`
 }
 
+/**
+ * A session's key as this board has it, as node `device`'s page names it (#904, #1574): the node's own
+ * bare, this board's own under its id (`master`), any other machine's as it is. Null: a key no machine's
+ * prefix can carry, or a board that knows no id of its own.
+ */
+export function keyForNode(key: string, device: string, master: string): string | null {
+  const at = parseNodeKey(key)
+  if (at) return at.device === device ? at.key : key
+  return key && isDevice(master) && master !== device ? nodeKey(master, key) : null
+}
+
 /** A node's error code (the master's door or the node's own answer) put into words; any other as it is. */
 export function nodeErrorLine(raw: string, device: string): string {
   if (raw === 'node-offline') return `node "${device}" is not reachable now`

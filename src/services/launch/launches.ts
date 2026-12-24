@@ -83,8 +83,9 @@ export interface StartOptions {
   /**
    * A node's start from its master (#504, services/node/launch.ts): the session id the master picked,
    * which is the launch's id too, and a lane the master checked (this board may not have it yet).
+   * `asked`: the id the master has the start by (#1574).
    */
-  node?: { session: string; exactSession?: boolean } | null
+  node?: { session: string; exactSession?: boolean; asked?: string } | null
   /** A person asked for it (the New session window); false for an agent's start (T9). The placer reads it. */
   byHand?: boolean
   /** The Claude session id the board chose (a verifier, #492): Claude Code under that id here, or no start. */
@@ -153,6 +154,8 @@ export interface Launches {
   list(): LaunchView[]
   /** For the payload: the list, and the panes of a node that ask to trust their folder (#805). */
   shown(): LaunchView[]
+  /** Whether the master's start of that id (#1574) runs or ran here, on the list or not: its card is this board's. */
+  took(asked: string): boolean
   /** The placer's (#504): a start it took or read back from its queue, run here as any other. */
   runLocal(l: Launch): void
   /** The placer's (#504): a queued start read back from the queue's file after a restart, shown again. */
@@ -242,6 +245,7 @@ const view = (l: Launch): LaunchView => ({
   ...(l.by && { by: l.by }),
   agent: l.agent,
   model: l.model,
+  ...(l.asked && { asked: l.asked }),
   ...(l.place && { place: l.place }),
   ...(l.turn && { turn: l.turn }),
 })
@@ -282,6 +286,8 @@ export function createLaunches({
   restarts?: () => boolean
 }): Launches {
   const launches = new Map<string, Launch>()
+  /** The master's starts this board ran, by the id it has them by (#1574): its page has them from here. */
+  const taken = new Set<string>()
   /**
    * By pane: a node's sessions at Claude's folder-trust dialog that no launch of this board started
    * (spawn-agent in a session there, #805). Each is shown as a launch held at that dialog, so its card
@@ -432,6 +438,7 @@ export function createLaunches({
       l.id = node.session
       l.sessionGiven = node.session
       if (node.exactSession) l.exactSession = true
+      if (node.asked) l.asked = node.asked
     }
     if (sessionId) {
       l.sessionGiven = sessionId
@@ -440,6 +447,7 @@ export function createLaunches({
     // Asked here, with no wait before the launch is in the list: from the next line on the update sees it (`busy`).
     if (restarts()) return { ok: false, field: '', error: t('launch.err.updating'), again: true }
     launches.set(l.id, l)
+    if (l.asked) taken.add(l.asked)
     if (placing) placing.take(l, byHand)
     else runLocal(l)
     changed()
@@ -898,6 +906,7 @@ export function createLaunches({
     closeTab,
     options,
     list,
+    took: asked => taken.has(asked),
     shown: () => [...list(), ...[...asking.values()].filter(l => l.state === 'trust').map(view)],
     runLocal,
     adopt(l) {
