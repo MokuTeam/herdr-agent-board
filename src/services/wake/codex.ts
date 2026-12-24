@@ -15,5 +15,6 @@ export function defaultCodexOps(herdr: WakeHerdr = cliWakeHerdr, home: CodexHome
     herdr,
     codex: { line: codexWakeLine, draft: codexDraft },
     hasConversation: session => home.transcriptPath(session) !== null,
+    lastActivity: session => home.transcriptInfo(session)?.activity ?? null,
   }
 }

@@ -168,6 +168,60 @@ test('reaper times only idle Codex and preserves a draft, focus and recent activ
   expect(await engine.sleepingAll()).toMatchObject([{ agent: 'codex', session: ID }])
 })
 
+test('--reap-dry names a Codex pane as due exactly when the next round puts it to sleep, and says why not otherwise (#1617)', async () => {
+  const MIN = 60_000
+  type World = ReturnType<typeof world>
+  const cases: [string, (w: World, engine: ReturnType<typeof createWakeEngine>) => void][] = [
+    ['idle 2 min', () => {}],
+    ['idle 1 min', w => (w.clock.now -= 1)],
+    ['focused', w => (w.pane.focused = true)],
+    ['herdr says working', w => (w.pane.agent_status = 'working')],
+    ['excluded', w => (w.deps.settings = () => reaping({ exclude: [label] }))],
+    ['excluded', w => (w.deps.settings = () => reaping({ exclude: ['workspace'] }))],
+    ['held for move', (_, engine) => engine.hold(PANE, ID)],
+    ['archived', w => (w.deps.archived = () => new Set([ID]))],
+    ['cannot wake: ', w => (w.deps.boardOnPath = () => false)],
+    ['cannot wake: ', w => (w.deps.codex.hasConversation = () => false)],
+  ]
+  const reaping = (more: object = {}) =>
+    wakeConfig({ enabled: true, reaper: { enabled: true, idleMinutes: 2, ...more } })
+  for (const [reason, change] of cases) {
+    const w = world()
+    const engine = createWakeEngine(w.deps)
+    await engine.reapRound()
+    w.clock.now += 2 * MIN
+    change(w, engine)
+    const plan = await engine.plan()
+    expect(plan).toMatchObject([
+      { pane: PANE, name: label, workspace: 'Workspace', reason: expect.stringContaining(reason) },
+    ])
+    expect(w.io.calls.filter(a => a[0] !== 'api')).toEqual([])
+    await engine.reapRound()
+    const slept = (await engine.sleepingAll()).length === 1
+    expect([reason, plan[0]?.sleep]).toEqual([reason, slept])
+    expect(slept).toBe(reason === 'idle 2 min')
+  }
+})
+
+test('--reap-dry in a process that has not watched the pane counts a Codex idle from its last write (#1617)', async () => {
+  const w = world()
+  const verdict = async (lastActivity?: () => number | null) => {
+    if (lastActivity) w.deps.codex.lastActivity = lastActivity
+    return (await createWakeEngine({ ...w.deps, readOnly: true }).plan())[0]
+  }
+  expect(await verdict()).toMatchObject({ sleep: false, reason: 'idle time unknown' })
+  expect(await verdict(() => null)).toMatchObject({ sleep: false, reason: 'idle time unknown' })
+  expect(await verdict(() => w.clock.now - 60_000)).toMatchObject({ sleep: false, reason: 'idle 1 min', waiting: true })
+  expect(await verdict(() => w.clock.now - 300_000)).toMatchObject({
+    sleep: true,
+    session: ID,
+    cwd,
+    reason: 'idle 5 min',
+  })
+  w.pane.agent_session = null
+  expect(await verdict()).toMatchObject({ sleep: false, reason: 'no conversation id' })
+})
+
 test.each(['claude', 'agy', 'pi', undefined])('skips Codex reaper calls for pane kind %p', async kind => {
   const w = world()
   if (kind) w.pane.agent = kind

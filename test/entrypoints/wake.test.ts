@@ -496,6 +496,40 @@ test('--reap-dry lists agy panes alongside Claude panes with sleep/keep verdicts
   expect(box.calls()).toEqual([['api', 'snapshot']])
 })
 
+test('--reap-dry lists Codex panes too, idle since their last write (#1617)', async () => {
+  const box = await wakeSandbox()
+  const codexHome = join(box.dir, 'codex-home')
+  const [due, fresh] = ['509dfc37-b58e-4851-9988-a8c7befe9f0d', '18fb0773-7c19-4e3d-8e9b-ceadaef29211']
+  const day = join(codexHome, 'sessions', '2026', '01', '02')
+  mkdirSync(day, { recursive: true })
+  for (const id of [due, fresh]) {
+    const file = join(day, `rollout-2026-01-02T03-04-05-${id}.jsonl`)
+    writeFileSync(file, `${JSON.stringify({ type: 'session_meta', payload: { id, cwd: PROJECT } })}\n`)
+    const last = new Date(Date.now() - (id === due ? 2 * HOUR : 0))
+    utimesSync(file, last, last)
+  }
+  const codexPane = (pane_id: string, id: string, title: string) => ({
+    pane_id,
+    tab_id: 't4',
+    workspace_id: 'w1',
+    cwd: PROJECT,
+    agent: 'codex',
+    agent_status: 'idle',
+    agent_session: { value: id },
+    terminal_title_stripped: title,
+  })
+  const bin = withBoard(box)
+  herdrShows(box, [codexPane('w1:p4', due, 'Codex Due'), codexPane('w1:p5', fresh, 'Codex Fresh')])
+  writeBoardConfig(box, wakeOnConfig(await unusedPort(), { wake: { reaper: { enabled: true, idleMinutes: 5 } } }))
+  const { proc, output } = spawnWake(box, ['--reap-dry'], { PATH: bin, CODEX_HOME: codexHome })
+  expect(await exitWithin(proc, 10_000)).toBe(0)
+  const lines = output().stdout.trimEnd().split('\n')
+  expect(lines).toHaveLength(2)
+  expect(lines[0]).toMatch(new RegExp(`^SLEEP  w1:p4   ${'Codex Due'.padEnd(34)} idle \\d+ min$`))
+  expect(lines[1]).toBe(`keep   w1:p5   ${'Codex Fresh'.padEnd(34)} idle 0 min`)
+  expect(box.calls()).toEqual([['api', 'snapshot']])
+})
+
 test('--reap-dry only looks: a session file that does not read is neither set aside nor written', async () => {
   const box = await wakeSandbox()
   runningSession(claudeDir(box), { id: SID, name: 'Billing', cwd: PROJECT })
