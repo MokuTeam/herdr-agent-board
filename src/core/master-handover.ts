@@ -25,6 +25,7 @@ export const HANDOVER_CATEGORIES = [
   'schedule',
   'nodes',
   'backup',
+  'winter',
 ] as const
 
 export type HandoverCategory = (typeof HANDOVER_CATEGORIES)[number]
@@ -915,6 +916,7 @@ const CATEGORY_LABEL: Record<HandoverCategory, string> = {
   schedule: 'schedule and watches',
   nodes: 'node keys, relay keys, and records',
   backup: 'backup key / server drop key',
+  winter: 'winter scene (winter.json)',
 }
 
 /** True when `ip` is a Tailscale CGNAT IPv4 (100.64.0.0/10) or Tailscale IPv6 (fd7a:115c:a1e0::/48). */
