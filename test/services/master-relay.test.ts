@@ -156,6 +156,7 @@ function masterBoard() {
         })
       },
     },
+    { method: 'POST', path: /^\/api\/browser\//, handle: () => json(200, { ok: true, n: ++writes }) },
     // A file as it is read from the disk; `cut` breaks off in the middle.
     {
       method: 'GET',
@@ -781,6 +782,37 @@ describe("other machines' terminals (#830)", () => {
     const focus = await r.ask('/api/term/@ben:pane-p2/shell/focus', post({}))
     expect(focus.status).toBe(409)
     expect([...off.master.seen, ...r.master.seen]).toHaveLength(0)
+  })
+})
+
+describe("other machines' browser tabs (#1605)", () => {
+  const INPUT = '/api/browser/@ben:pane-p2/input'
+  const click = { type: 'mouse', event: 'down', x: 1, y: 2 }
+
+  test('a click its page gave up on, or that was held up on the way, is not done late', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry, termBodyMs: 50 })
+    let goOn = (): void => {}
+    carry.stream = new Promise(resolve => {
+      goOn = resolve
+    })
+    const ac = new AbortController()
+    const late = r.ask(INPUT, { ...post(click), signal: ac.signal })
+    await Bun.sleep(50)
+    ac.abort()
+    await Promise.allSettled([late])
+    goOn()
+    carry.body = Bun.sleep(150)
+    const held = await r.ask(INPUT, post(click))
+    expect([held.status, ((await held.json()) as { error: string }).error]).toEqual([504, 'master-relay-timeout'])
+    await Bun.sleep(100)
+    expect(r.master.seen).toEqual([])
+  })
+
+  test('nor is it kept: the same key twice is two clicks', async () => {
+    const r = await rig()
+    for (const n of [1, 2])
+      expect(await (await r.ask(INPUT, post(click, { 'idempotency-key': 'k-same' }))).json()).toEqual({ ok: true, n })
   })
 })
 

@@ -807,8 +807,9 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       const o = door
       if (!o || closed || status.state === 'refused') return offline()
       const headers = new Headers(init?.headers)
-      // A terminal's request that the link holds up is not done long after (#1500): the node is told when it left.
-      const sent = init?.method === 'POST' && path.startsWith('/api/term/') ? nodeNow() : null
+      // A terminal's request that the link holds up is not done long after (#1500), nor is a click in a browser
+      // tab (#1605): the node is told when it left.
+      const sent = init?.method === 'POST' && /^\/api\/(?:term|browser)\//.test(path) ? nodeNow() : null
       if (sent !== null) headers.set(TERM_SENT_HEADER, String(sent))
       try {
         return await call(o, path, { ...init, headers }, deps.token())

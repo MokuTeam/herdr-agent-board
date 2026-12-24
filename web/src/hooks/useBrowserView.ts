@@ -726,7 +726,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!res.ok) {
       s.tabs = []
       s.activeTab = null
-      s.connState = res.status === 404 ? 'empty' : 'error'
+      s.connState = res.status === 404 && !res.far ? 'empty' : 'error'
       s.error = res.error ?? t()('browser.err.unavailable')
       changed()
       return

@@ -89,7 +89,7 @@ const DEFAULT_LEDGER_MAX = 500
 /** As the terminal itself takes a request for (services/terminals.ts LATE_MS): what comes later is not typed. */
 const TERM_BODY_MS = 4000
 
-/** A request the relay's rules took: the path it runs at, and what it is to a terminal. */
+/** A request the relay's rules took: the path it runs at, and what it is to a terminal or a browser view. */
 interface Checked {
   path: string
   term?: RelayTerm
@@ -256,7 +256,8 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     if (named === null) return failure(400, RELAY_ERRORS.path)
     if ((match.kind === 'keyed' ? match.device : named?.device) === device) return failure(400, RELAY_ERRORS.loop)
     if (req.who.kind === 'session') {
-      if (match.kind === 'keyed' && match.term) return failure(403, RELAY_ERRORS.sessionTerm)
+      if (match.kind === 'keyed' && match.term)
+        return failure(403, match.browser ? RELAY_ERRORS.sessionBrowser : RELAY_ERRORS.sessionTerm)
       if (entry?.ownerOnly) return failure(403, RELAY_ERRORS.sessionFile)
       if (req.method !== 'GET') return failure(403, RELAY_ERRORS.sessionWrite)
       if (!o.sessionKnown(device, req.who.key)) return failure(403, RELAY_ERRORS.session)

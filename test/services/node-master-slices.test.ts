@@ -7,7 +7,7 @@ import { createNodeMasterSlices } from '../../src/services/node/master-slices.ts
 
 const flagsOn = (on: string[]): MasterFlags => ({ master: 'laptop', on: on as MasterFlags['on'], at: 1 })
 
-function harness(o: { online?: boolean; on?: string[] } = {}) {
+function harness(o: { online?: boolean; on?: string[]; pageOpen?: () => boolean } = {}) {
   let online = o.online ?? true
   let flags: MasterFlags | null = flagsOn(o.on ?? ['time', 'calendar'])
   let answer: Response | (() => Response) = new Response(
@@ -19,11 +19,12 @@ function harness(o: { online?: boolean; on?: string[] } = {}) {
     relay: {
       online: () => online,
       relay: async (_req, caller) => {
-        asked.push(caller.rawPath)
+        asked.push(`${caller.rawPath}${caller.search}`)
         return typeof answer === 'function' ? answer() : answer.clone()
       },
     },
     flags: () => flags,
+    ...(o.pageOpen && { pageOpen: o.pageOpen }),
     changed: () => changed++,
     log: () => {},
     everyMs: 60_000,
@@ -75,6 +76,18 @@ test('#1613: when the master last gave them: each time it does, the same ones to
   expect(h.changed()).toBe(1)
   h.setAnswer(() => new Response(JSON.stringify({ ok: false, error: 'master-relay-timeout' }), { status: 504 }))
   expect(await heard()).toBe(second)
+  h.slices.close()
+})
+
+test('the master hears whether a page is open here (#1605)', async () => {
+  let open = false
+  const h = harness({ pageOpen: () => open })
+  h.slices.poke()
+  await settle()
+  open = true
+  h.slices.poke()
+  await settle()
+  expect(h.asked).toEqual(['/api/board-slices', '/api/board-slices?page=1'])
   h.slices.close()
 })
 

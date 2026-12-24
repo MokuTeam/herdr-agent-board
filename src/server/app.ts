@@ -164,6 +164,7 @@ import {
   relayRuns,
   relayThreadsPath,
   relayTokened,
+  SLICES_PAGE,
   TEAM_AGENTS_PATH,
   threadsAnswerForNode,
 } from '../core/master-relay.ts'
@@ -438,6 +439,8 @@ const RESTART_AFTER_MS = 1000
 const REVEAL_UP_MS = 2500
 /** A Windows node's board that came back on the commit of its update settles it once it has stayed up this long after its start (#699). */
 const UPDATE_STABLE_MS = 10_000
+/** How long a node's page counts as open after the node last said so (#1605): three of its rounds (services/node/master-slices.ts). */
+const NODE_PAGE_MS = 45_000
 
 export interface BoardServer {
   port: number
@@ -742,6 +745,25 @@ export async function startServer({
   let browserView: BrowserViewService | null = null
   let remoteViewing = (): boolean => false
   let viewersToNodes = (): void => {}
+  // The nodes with a page of their own open (#1605), which shows this board's sessions and the other nodes'
+  // too: each says so when it asks for the slices, and is forgotten once it stops.
+  const nodePages = new Map<string, ReturnType<typeof setTimeout>>()
+  const pagesOpen = (): number => events.viewers() + nodePages.size
+  const nodePagesChanged = (): void => {
+    browserView?.syncPolling()
+    viewersToNodes()
+  }
+  const nodePageOpen = (device: string): void => {
+    const known = nodePages.has(device)
+    clearTimeout(nodePages.get(device))
+    const timer = setTimeout(() => {
+      nodePages.delete(device)
+      nodePagesChanged()
+    }, NODE_PAGE_MS * pace())
+    timer.unref?.()
+    nodePages.set(device, timer)
+    if (!known) nodePagesChanged()
+  }
   // The ping keeps a quiet stream open, and tells a master's link a node is there (#499): every
   // 20 s, sooner only in a test that sets BOARD_EVENTS_PING_MS (adapters/pacing.ts).
   const events = createBroadcaster(() => board.payload(), {
@@ -753,13 +775,15 @@ export async function startServer({
     onClients: () => {
       browserView?.syncPolling()
       viewersToNodes()
+      // A node's page (#1605): its master hears of it now, not with the next round.
+      if (events.viewers() > 0) nodeSlices?.poke()
     },
   })
   // Live browser tab viewer (#1185, services/browser-view.ts): polls MokuTab only while a board page is open.
   browserView = createBrowserView({
     cfg,
     items: () => board.items(),
-    viewers: () => events.viewers() + (remoteViewing() ? 1 : 0),
+    viewers: () => pagesOpen() + (remoteViewing() ? 1 : 0),
     onChange: () => board.publish(),
     log,
   })
@@ -2328,8 +2352,9 @@ export async function startServer({
     if (from && !relayRuns(req.method, raw, from.term)) return json(404, relayError(RELAY_ERRORS.path))
     // What the relay matched as a terminal's stream, for the owner on a node's page (#830): the node held
     // its page to the node's own file token and kept it; the routes here, the node proxy too, read this board's.
-    // The files of another machine's session (#1573) take it the same way.
-    if (from?.who.kind === 'owner' && (from.term === 'stream' || relayTokened(req.method, raw))) {
+    // The files of another machine's session (#1573) and its browser tabs (#1605) take it the same way.
+    const tokened = from?.term === 'stream' || from?.term === 'tabs' || relayTokened(req.method, raw)
+    if (from?.who.kind === 'owner' && tokened) {
       url.searchParams.set('t', FILE_TOKEN)
       req = new Request(url, req)
     }
@@ -2355,6 +2380,7 @@ export async function startServer({
     if (req.method === 'GET' && raw === BOARD_SLICES_PATH) {
       // The node's own page asks as the owner; a node session reads its panels by their own paths.
       if (from?.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
+      if (url.search === SLICES_PAGE) nodePageOpen(from.device)
       // Since #784 with the master's decisions for that node's sessions; since #904 with the other
       // machines' sessions, this board's own under its id; since #923 with its lanes; since #1574 with
       // their questions, starts and schedule entries.
@@ -2776,6 +2802,7 @@ export async function startServer({
     const upSlices = createNodeMasterSlices({
       relay: upRelay,
       flags: upFlags.current,
+      pageOpen: () => events.viewers() > 0,
       changed: () => void runRefresh(),
       log,
     })
@@ -3333,13 +3360,12 @@ export async function startServer({
       },
       replay: (req, from) => replayRelayed(req, from),
       // The master-owned features for the nodes (#775).
-      flags: () =>
-        masterFlagsFor(cfg, nodesConfig(cfg.nodes, hostname())?.id ?? '', presence.view(), events.viewers() > 0),
+      flags: () => masterFlagsFor(cfg, nodesConfig(cfg.nodes, hostname())?.id ?? '', presence.view(), pagesOpen() > 0),
     })
     presenceToNodes = () => masterRelayRunner?.flagsChanged()
-    let lastPageOpen = events.viewers() > 0
+    let lastPageOpen = pagesOpen() > 0
     viewersToNodes = () => {
-      const open = events.viewers() > 0
+      const open = pagesOpen() > 0
       if (open === lastPageOpen) return
       lastPageOpen = open
       masterRelayRunner?.flagsChanged()

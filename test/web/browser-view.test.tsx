@@ -826,6 +826,43 @@ describe('browserViewEngine + BrowserViewWindow', () => {
     }
   }, 15_000)
 
+  test('a view that did not get to the other computer says why (#1605)', async () => {
+    const origFetch = globalThis.fetch
+    const api = browserApi(() => t)
+    const answers = (status: number, body: object): void => {
+      globalThis.fetch = (async () => Response.json(body, { status })) as unknown as typeof fetch
+    }
+    try {
+      for (const [status, body, words] of [
+        [404, { error: 'master-relay-path' }, 'The shared board is too old to do this'],
+        [503, { error: 'node-master-offline' }, 'shared board'],
+        [503, { error: 'node-offline', device: 'server-2' }, 'server-2 is not reachable'],
+        [504, { error: 'master-relay-timeout' }, 'No answer in time'],
+      ] as const) {
+        answers(status, body)
+        const tabs = await api.fetchTabs('@server-2:s1', 'tok')
+        expect(tabs).toMatchObject({ ok: false, status, far: true, error: expect.stringContaining(words) })
+        const sent = await api.sendInput('@server-2:s1', { session: 's1', profile: 'work', tab_id: 1, type: 'take' })
+        expect(sent).toMatchObject({ ok: false, status, error: expect.stringContaining(words) })
+      }
+      // The board's own words stay as they came, a session that is gone too.
+      answers(404, { error: 'The session is no longer on the board' })
+      expect(await api.fetchTabs('s1', 'tok')).toEqual({
+        ok: false,
+        status: 404,
+        tabs: [],
+        supported: false,
+        error: 'The session is no longer on the board',
+      })
+      answers(409, { ok: false, code: 'not_held', error: 'Take over control before sending input' })
+      expect(await api.sendInput('s1', { session: 's1', profile: 'work', tab_id: 1, type: 'text', text: 'x' })).toEqual(
+        { ok: false, status: 409, code: 'not_held', error: 'Take over control before sending input' },
+      )
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
   test('BrowserLog renders newest-first entries in sheet, and detailStamp tracks holder', async () => {
     const baseItem = item({ key: 's1', name: 'One' })
     const noBrowser = detailStamp(baseItem)

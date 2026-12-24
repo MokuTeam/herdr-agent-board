@@ -597,7 +597,7 @@ const STATUS = {
   at: 1,
 }
 
-test("a terminal's request says when it left, by the node's own clock (#1500); no other does", async () => {
+test("a terminal's or a browser tab's request says when it left, by the node's own clock (#1500); no other does", async () => {
   const t = fakeClock()
   const sent: (string | null)[] = []
   let at: number | undefined = 5_000_000
@@ -626,9 +626,11 @@ test("a terminal's request says when it left, by the node's own clock (#1500); n
   at = 4_000_000
   await t.advance(18_000)
   await input()
+  await l.fetch('/api/browser/s1/input', { method: 'POST', body: '{}' })
   await l.fetch('/api/term/s1/agent/stream')
+  await l.fetch('/api/browser/s1/stream')
   await l.fetch('/api/session/s1/message', { method: 'POST', body: '{}' })
-  expect(sent).toEqual(['5000000', '5012000', '4000000', null, null])
+  expect(sent).toEqual(['5000000', '5012000', '4000000', '4000000', null, null, null])
 })
 
 /** A link to a node whose clock is `t.ahead` before this one, with its statuses' way there and back; `sent()` is how far off a terminal's request is told. */
