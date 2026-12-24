@@ -162,16 +162,21 @@ describe('a node card through the master', () => {
       const key = `@server-1:${SID}`
       await boardWhen(pair.master.url, board => keys(board).includes(key))
       let typed = 0
+      let typedAt = 0
       let asked = 0
       node.proxy.intercept = async (method, path) => {
         // The node's board did not see it in time, and says so.
         if (method === 'POST' && path.endsWith('/message')) {
           typed++
+          typedAt = Date.now()
           return Response.json({ ok: false, deliveryUnknown: true, error: 'unconfirmed' }, { status: 409 })
         }
         if (!path.endsWith('/codex-delivery-receipt')) return null
         asked++
-        return version === 'this version' ? null : Response.json({ error: 'not found' }, { status: 404 })
+        if (version === 'an older one') return Response.json({ error: 'not found' }, { status: 404 })
+        // A slow way to the node: its "so long ago" is that much off when it gets there.
+        await new Promise(resolve => setTimeout(resolve, 700))
+        return null
       }
       const held = entry(pair.master.box, { id: 'd1d2d5', key, text: 'late', next: Date.now() - 1000 })
       await until(() => asked >= 2)
@@ -179,7 +184,7 @@ describe('a node card through the master', () => {
       if (version === 'this version') {
         mkdirSync(join(codexHome, rollouts), { recursive: true })
         const line = {
-          timestamp: new Date().toISOString(),
+          timestamp: new Date(typedAt + 100).toISOString(),
           type: 'response_item',
           payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '[board reminder] late' }] },
         }

@@ -47,6 +47,9 @@ import { captureWorkdeskNodeSessions } from '../../services/workdesk-node-roster
 import { json, type Route } from '../http.ts'
 import { doorMaster } from '../node-listener.ts'
 
+/** How much earlier than the master's `age` says a message counts as typed: the time its question may have taken. */
+const RECEIPT_MARGIN_MS = 2000
+
 export interface NodeDoorSources {
   agyInputAt?: (session: string, digest: string) => number | undefined
   /** Whether a Codex session of this node took in what was typed then (#1151, services/codex-delivery.ts). */
@@ -243,7 +246,8 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
         )
           return json(400, { error: 'invalid Codex receipt query' })
         const now = Date.now()
-        const typed = { session, digest, at: now - age, ...(ago(until) && { until: now - until }) }
+        // The way here took time too, which `age` does not have.
+        const typed = { session, digest, at: now - age - RECEIPT_MARGIN_MS, ...(ago(until) && { until: now - until }) }
         return json(200, { found: o.codexTook(typed) })
       },
     },

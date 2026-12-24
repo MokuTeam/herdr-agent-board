@@ -61,6 +61,10 @@ export const codexTyped = (text: string, session: string | null | undefined, at 
   ...(session && { session }),
 })
 
+/** Messages a rollout did not have, with its size and time then: it is read again only once it has changed. */
+const missed = new Map<string, { size: number; mtimeMs: number; at: number; until: number }>()
+const MISSED_MAX = 500
+
 /** Whether the rollout at `path` took that message in, however late. Reads only; false also when it cannot say. */
 export function codexTookIn(
   path: string | null,
@@ -69,11 +73,21 @@ export function codexTookIn(
   try {
     const st = path ? statSync(path) : null
     if (!path || !st?.isFile()) return false
+    const { size, mtimeMs } = st
+    const key = `${digest} ${path}`
+    const last = missed.get(key)
+    if (last?.size === size && last.mtimeMs === mtimeMs && at >= last.at && until <= last.until) return false
     for (const bytes of LATER_WINDOWS) {
-      const lines = readTail(path, st.size, bytes).split('\n')
+      const lines = readTail(path, size, bytes).split('\n')
       const took = codexSaidBetween(lines, text => digestOf(text) === digest, at, until)
-      if (took !== undefined || bytes >= st.size) return took === true
+      if (took) {
+        missed.delete(key)
+        return true
+      }
+      if (took === false || bytes >= size) break
     }
+    if (missed.size >= MISSED_MAX) missed.clear()
+    missed.set(key, { size, mtimeMs, at, until })
   } catch {
     // An unreadable rollout proves nothing.
   }
