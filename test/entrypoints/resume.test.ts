@@ -10,7 +10,7 @@ import { piWakeLine } from '../../src/core/wake/pi.ts'
 import { codexWakeLine } from '../../src/services/wake/codex.ts'
 import { lineFor } from '../../src/services/wake/pane-ops.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { inTerminal, registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -41,6 +41,7 @@ async function report(box: Sandbox): Promise<void> {
 
 test('the reporter waits until herdr holds the session in the pane, then reports once', async () => {
   const box = await sandbox()
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state({
     'agent get': { seq: [{ result: { agent: null } }, claudeIn(SID)] },
     'pane report-agent-session': { result: null },
@@ -70,8 +71,18 @@ test('the reporter waits until herdr holds the session in the pane, then reports
   expect(sent.slice(9)).toEqual(['--agent-session-id', SID, '--', ...COMMAND])
 })
 
+test('#1496 a session herdr names in a pane while it does not run gives the pane no resume command', async () => {
+  const box = await sandbox()
+  // `claude --resume <id>` from an agent's shell: OTHER is what runs in the pane.
+  registerClaude(join(box.env.HOME as string, '.claude'), OTHER)
+  box.state({ 'agent get': claudeIn(SID), 'pane report-agent-session': { result: null } })
+  await report(box)
+  expect(new Set(box.calls().map(c => c.slice(0, 2).join(' ')))).toEqual(new Set(['agent get']))
+})
+
 test('the reporter tries again when herdr refuses, and says nothing once another session has the pane', async () => {
   const box = await sandbox()
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state({
     'agent get': { seq: [claudeIn(SID), claudeIn(OTHER)] },
     'pane report-agent-session': {
@@ -111,13 +122,14 @@ async function boardResume(
   { bin, log }: { bin: string; log: string },
   env: Record<string, string> = {},
   cwd: string = box.dir,
+  terminal = inTerminal,
 ): Promise<{
   code: number
   out: string
   pid: number
   claude: { args: string[]; configDir: string | null; cwd: string; pid?: number; ppid?: number } | null
 }> {
-  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
+  const proc = Bun.spawn([process.execPath, ...terminal, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
     cwd,
     env: { ...box.env, PATH: `${bin}${delimiter}${box.env.PATH}`, FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_EXIT: '7', ...env },
     stdout: 'pipe',
@@ -196,6 +208,7 @@ test.skipIf(process.platform === 'win32')(
         '-c',
         '"$0" "$@"; read _',
         process.execPath,
+        ...inTerminal,
         join(root, 'src/entrypoints/cli.ts'),
         'resume',
         SID,
@@ -261,6 +274,77 @@ test('board resume refuses what is not a session id, and says so', async () => {
   expect(r.code).toBe(1)
   expect(r.out).toMatch(/^board: "nope" is not a session id/)
   expect(r.claude).toBeNull()
+})
+
+// An agent that runs `board resume` from its own shell (#1496): Claude would end at once there, its
+// start hooks run by then with the agent's HERDR_PANE_ID.
+const INSTEAD = `Use spawn-agent --resume ${SID} --name "<name>" --cwd "<folder>"`
+
+test('#1496 board resume without a terminal starts nothing, asks herdr nothing and names spawn-agent --resume', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const r = await boardResume(box, [SID], s, { HERDR_PANE_ID: 'w1:p1' }, box.dir, [])
+  expect(r.code).toBe(1)
+  expect(r.out).toBe(`board: board resume needs a terminal to run the session in, nothing was started. ${INSTEAD}`)
+  expect(r.claude).toBeNull()
+  expect(box.calls()).toEqual([])
+  // The other agents' too; spawn-agent resumes no pi and no Codex session.
+  const agy = await boardResume(box, ['--agy', SID], s, {}, box.dir, [])
+  expect([agy.code, agy.out.split('Use ')[1]]).toEqual([
+    1,
+    `spawn-agent --agent agy --resume ${SID} --name "<name>" --cwd "<folder>"`,
+  ])
+  for (const kind of ['--pi', '--codex']) {
+    const other = await boardResume(box, [kind, SID], s, {}, box.dir, [])
+    expect([other.code, other.out]).toEqual([
+      1,
+      expect.stringMatching(/^board: board resume needs a terminal .* board send/),
+    ])
+  }
+})
+
+test('#1496 board resume in a pane where another session still runs starts nothing and says whose it is', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const pane = { HERDR_PANE_ID: 'w1:p1' }
+  // In whichever profile it runs.
+  registerClaude(s.work, OTHER)
+  box.state({ 'agent get': claudeIn(OTHER) })
+  const r = await boardResume(box, [SID], s, pane)
+  expect(r.code).toBe(1)
+  expect(r.out).toBe(`board: ${OTHER.slice(0, 8)} still runs in this pane (w1:p1), nothing was started. ${INSTEAD}`)
+  expect(r.claude).toBeNull()
+  expect(box.calls()).toEqual([['agent', 'get', 'w1:p1']])
+  // Codex keeps no registry: it runs while something else than this command is in front.
+  const codex = { agent: 'codex', agent_status: 'working', agent_session: { value: OTHER } }
+  const front = (foreground_processes: unknown[]) => ({
+    'agent get': { result: { agent: codex } },
+    'pane process-info': { result: { process_info: { shell_pid: 7, foreground_processes } } },
+  })
+  box.state(front([{ pid: 8, argv: ['codex'] }]))
+  expect((await boardResume(box, [SID], s, pane)).out).toStartWith('board: a session of codex still runs in this pane')
+  // This command in front of the shell (its parent here): the agent herdr names has ended.
+  box.state(front([{ pid: 7 }, { pid: process.pid, argv: ['board'] }]))
+  expect((await boardResume(box, [SID], s, pane)).code).toBe(7)
+})
+
+test('#1496 a pane that is free resumes as before: its session ended, the same one, none, or herdr silent', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const gone = Bun.spawnSync([process.execPath, '-e', ''])
+  registerClaude(s.work, OTHER, gone.pid)
+  registerClaude(join(box.env.USERPROFILE as string, '.claude'), SID)
+  for (const [what, state] of [
+    ['a wake into a pane whose Claude has just ended', { 'agent get': claudeIn(OTHER) }],
+    ['a pane herdr restored with this session', { 'agent get': claudeIn(SID) }],
+    ['a shell', { 'agent get': { result: { agent: null } } }],
+    ['herdr does not know the pane', { 'agent get': { error: 'pane not found', code: 'pane_not_found' } }],
+  ] as const) {
+    rmSync(s.log, { force: true })
+    box.state(state)
+    const r = await boardResume(box, [SID], s, { HERDR_PANE_ID: 'w1:p1' })
+    expect([what, r.code, r.out, r.claude?.args]).toEqual([what, 7, '', ['--resume', SID]])
+  }
 })
 
 // Which folder Claude resumes in (spec call 29): herdr restores a pane in its folder, where the

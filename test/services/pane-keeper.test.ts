@@ -1,0 +1,114 @@
+// Whose a pane is when another session's start took it (#1496): an agent that resumes another session
+// from its own shell keeps its pane, and every start that is meant to change a pane's session does.
+import { expect, test } from 'bun:test'
+import type { HerdrPane, HerdrSnapshot } from '../../src/adapters/herdr.ts'
+import { createPaneKeeper } from '../../src/services/pane-keeper.ts'
+
+const AGENT = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+const RESUMED = '0f8fad5b-d9cb-469f-a165-70867728950e'
+
+const pane = (id: string, session: string | null, more: Partial<HerdrPane> = {}): HerdrPane => ({
+  pane_id: id,
+  terminal_id: `term-${id}`,
+  agent: 'claude',
+  agent_status: 'working',
+  ...(session && { agent_session: { value: session, source: 'herdr:claude' } }),
+  ...more,
+})
+const snap = (...panes: HerdrPane[]): HerdrSnapshot => ({ workspaces: [], tabs: [], panes })
+
+/** A keeper with a clock of its own: `see` is one refresh, the sessions that run named; what it shows in each pane. */
+function keeper() {
+  let at = 1_000_000
+  const told: string[][] = []
+  const keep = createPaneKeeper({
+    giveBack: async (id, session) => void told.push([id, session]),
+    now: () => at,
+  })
+  return {
+    told,
+    wait: (ms: number) => {
+      at += ms
+    },
+    see: (panes: HerdrPane[], ...running: string[]) =>
+      keep(snap(...panes), new Map(running.map(s => [s, {}]))).panes.map(p => p.agent_session?.value ?? null),
+  }
+}
+
+test("an agent's own claude --resume: the pane stays the agent's, and herdr is told once it has stayed so", () => {
+  const k = keeper()
+  expect(k.see([pane('p1', AGENT), pane('p2', null, { agent: '' })], AGENT)).toEqual([AGENT, null])
+  const taken = pane('p1', RESUMED)
+  expect(k.see([taken], AGENT)).toEqual([AGENT])
+  // The rest of the pane as herdr has it, and the snapshot itself untouched.
+  expect(taken.agent_session?.value).toBe(RESUMED)
+  k.wait(4_000)
+  expect(k.see([taken], AGENT)).toEqual([AGENT])
+  expect(k.told).toEqual([])
+  k.wait(1_000)
+  expect(k.see([taken], AGENT)).toEqual([AGENT])
+  expect(k.told).toEqual([['p1', AGENT]])
+  // herdr did not take it: told again, not at every refresh.
+  k.wait(2_000)
+  expect(k.see([taken], AGENT)).toEqual([AGENT])
+  expect(k.told).toHaveLength(1)
+  k.wait(28_000)
+  k.see([taken], AGENT)
+  expect(k.told).toHaveLength(2)
+  // It did: nothing more to say, and the next time starts over.
+  k.see([pane('p1', AGENT)], AGENT)
+  k.see([taken], AGENT)
+  expect(k.told).toHaveLength(2)
+})
+
+test("a Claude started inside the pane's own one that runs for a while: the pane is the agent's again once it ended", () => {
+  const k = keeper()
+  k.see([pane('p1', AGENT)], AGENT)
+  expect(k.see([pane('p1', RESUMED)], AGENT, RESUMED)).toEqual([RESUMED])
+  expect(k.see([pane('p1', RESUMED)], AGENT)).toEqual([AGENT])
+  k.wait(5_000)
+  k.see([pane('p1', RESUMED)], AGENT)
+  expect(k.told).toEqual([['p1', AGENT]])
+})
+
+test('/clear, a compaction and /resume in the pane: the same process runs the new session, which has the pane', () => {
+  const k = keeper()
+  k.see([pane('p1', AGENT)], AGENT)
+  // Its start hooks ran a moment before the registry names it: still the old one, herdr is not told.
+  expect(k.see([pane('p1', RESUMED)], AGENT)).toEqual([AGENT])
+  k.wait(2_000)
+  expect(k.see([pane('p1', RESUMED)], RESUMED)).toEqual([RESUMED])
+  k.wait(60_000)
+  expect(k.see([pane('p1', RESUMED)], RESUMED)).toEqual([RESUMED])
+  expect(k.told).toEqual([])
+})
+
+test('a wake, a move or a switch into a pane whose session ended: the new one has it from its first moment', () => {
+  const k = keeper()
+  k.see([pane('p1', AGENT)], AGENT)
+  expect(k.see([pane('p1', RESUMED)])).toEqual([RESUMED])
+  k.wait(60_000)
+  expect(k.see([pane('p1', RESUMED)], RESUMED)).toEqual([RESUMED])
+  // Another agent there: not Claude's to keep.
+  expect(k.see([pane('p1', RESUMED, { agent: 'codex' })], AGENT)).toEqual([RESUMED])
+  expect(k.told).toEqual([])
+})
+
+test('herdr started over, or the session went on in another pane: the pane is the one herdr names', () => {
+  const k = keeper()
+  k.see([pane('p1', AGENT)], AGENT)
+  // The id given out again, to another terminal.
+  expect(k.see([pane('p1', RESUMED, { terminal_id: 'term-new' })], AGENT)).toEqual([RESUMED])
+  expect(k.see([pane('p1', RESUMED), pane('p2', AGENT)], AGENT)).toEqual([RESUMED, AGENT])
+  // The pane closed: what it held is forgotten.
+  k.see([], AGENT)
+  expect(k.see([pane('p1', RESUMED)], AGENT)).toEqual([RESUMED])
+  expect(k.told).toEqual([])
+})
+
+test('a pane without a session (a MokuPilot day, a Claude just started) and one never seen before stay as herdr has them', () => {
+  const k = keeper()
+  k.see([pane('p1', AGENT)], AGENT)
+  expect(k.see([pane('p1', null), pane('p3', RESUMED)], AGENT)).toEqual([null, RESUMED])
+  expect(k.told).toEqual([])
+})

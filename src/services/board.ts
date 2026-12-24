@@ -79,6 +79,7 @@ import { scheduleZone } from '../core/when.ts'
 import { archivedFiles, getArchived, hides, isArchived, settleReturned } from './archive.ts'
 import { expireCallWaitsOnCard } from './call-start.ts'
 import type { Deps } from './deps.ts'
+import type { PaneKeeper } from './pane-keeper.ts'
 import { secretsOf } from './secrets.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
@@ -655,6 +656,8 @@ export interface CollectOptions {
   moves?: readonly MoveView[] | null
   /** How herdr is asked, for the web board (adapters/herdr-socket.ts createSnapshots); its CLI without. */
   snapshot?: typeof snapshot
+  /** Keeps a pane its own session's when another one's start took it (#1496), for the web board, which saw it before. */
+  keepPanes?: PaneKeeper
   /** How the cards are read, for the web board (adapters/cards.ts shownCards); every file looked at without. */
   cards?: typeof allCards
 }
@@ -675,6 +678,7 @@ export async function collect(
     startupDialogs = false,
     moves,
     snapshot: ask = snapshot,
+    keepPanes,
     cards: readCards = allCards,
   }: CollectOptions = {},
 ): Promise<Item[]> {
@@ -682,7 +686,7 @@ export async function collect(
   const isNode = nodeConfig(cfg.node) !== null
   // The model rule (#429): null while config.json has none, and then nothing below reads it.
   const models = modelsConfig(cfg.models)
-  const [snap, asleep] = await Promise.all([ask(), deps.wake.sleepers()])
+  const [native, asleep] = await Promise.all([ask(), deps.wake.sleepers()])
   // The registries of every profile, hidden ones too (their running sessions keep their names and
   // titles), and of the folder the board's own env points to.
   const profiles = deps.profiles()
@@ -690,6 +694,7 @@ export async function collect(
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
+  const snap = keepPanes?.(native, live) ?? native
   const cards = readCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)

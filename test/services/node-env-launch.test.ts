@@ -9,7 +9,7 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { enterSandbox, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { enterSandbox, inTerminal, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
 const CANARY = 'Bearer c4n4ry-T11 x'
@@ -98,7 +98,7 @@ async function resume(box: Sandbox): Promise<{ log: Record<string, unknown>; std
   const bin = join(box.dir, 'bin')
   fakeClaudeOn(bin)
   const log = join(box.dir, 'claude.json')
-  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', SID], {
+  const proc = Bun.spawn([process.execPath, ...inTerminal, join(root, 'src/entrypoints/cli.ts'), 'resume', SID], {
     cwd: box.dir,
     env: {
       ...box.env,

@@ -983,7 +983,9 @@ takes the folder from the session's card (else the profile named), sets `CLAUDE_
 `args` and `--resume <id>`, in the foreground, in the session's project folder: the folder it runs
 in when the session's conversation is there (a pane herdr restored), else the folder its
 conversation records, else the folder it runs in; the profile's start command is not run, as an
-alias is only known to a shell. herdr types only a command on PATH: the board reports nothing when
+alias is only known to a shell. It needs a terminal and a pane that is free: without a terminal (an
+agent's own shell tool), or in a pane where another session still runs, it starts nothing, exits
+with 1 and names `spawn-agent --resume <id>`, which opens a tab for the session. herdr types only a command on PATH: the board reports nothing when
 `board` is not on PATH (see [Setup](#setup)). Sessions in `~/.claude`, outside herdr, pi's and
 Codex's are left to herdr as before: no report, no call to herdr. One exception keeps what
 herdr-wake's own SessionStart hook did for a launcher: with wake's Telegram router on and
@@ -5525,7 +5527,9 @@ board todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | done <key> [--why "
 board doctor              what is set up on this computer, and what is missing
 board resume <session id> [--profile <id>] [--model <name>]
                           resumes that session here, in its own Claude profile (what herdr types
-                          into a restored pane), on the model named if one is; see Claude profiles
+                          into a restored pane), on the model named if one is; see Claude profiles.
+                          An agent uses spawn-agent --resume: without a terminal, or in a pane where
+                          another session still runs, this starts nothing
 board resume --pi <pi session id>
                           resumes a pi session wake put to sleep here, with the command line and
                           the account it had (what wake types into its pane); see Sleep and wake

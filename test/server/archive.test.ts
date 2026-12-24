@@ -20,7 +20,7 @@ import { dueAgain, hides } from '../../src/services/archive.ts'
 import { archiveApi, isBoardPayload } from '../../web/src/api/client.ts'
 import { archiveNotes } from '../../web/src/models/archive-view.ts'
 import { unusedPort } from '../support/board-server.ts'
-import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { type Child, registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
@@ -638,13 +638,19 @@ test('Return after the tab closed resumes it by its id in a new tab, in its fold
   assert.equal((await b.list()).records[0]?.returning, true)
   const launch = ((await b.payload()).launches as { resume?: string | null }[])[0]
   assert.equal(launch?.resume, S)
-  // herdr shows the session in its new pane: the record goes, the reminder is back with that pane.
+  // herdr names the session in its new pane from its start hooks on. Until its process runs it is not
+  // back: one that ended right there is still in the archive, its reminder with it (#1496).
   box.state({
     ...JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8')),
     'api snapshot': {
       result: { snapshot: { panes: [FRESH(dir)], tabs: [], workspaces: [{ workspace_id: 'wP', label: 'Personal' }] } },
     },
   })
+  await b.refresh()
+  assert.deepEqual([record(box)?.state, record(box)?.held.length], ['archived', 1])
+  assert.equal(existsSync(entryFile(box, 'abc123')), false)
+  // It runs: the record goes, the reminder is back with that pane.
+  registerClaude(join(box.env.HOME as string, '.claude'), S)
   await b.refresh()
   await until(() => record(box) === null, 10_000)
   const entry = JSON.parse(readFileSync(entryFile(box, 'abc123'), 'utf8'))
@@ -833,6 +839,7 @@ test('#323: a sleeper whose pane wake closed, archived by name or id, stays arch
       if (target !== S) continue
       // Resumed by hand in a pane of its own: it is back, its record settled.
       asleep = false
+      registerClaude(join(box.env.HOME as string, '.claude'), S)
       box.state({
         'api snapshot': {
           result: {
@@ -852,6 +859,56 @@ test('#323: a sleeper whose pane wake closed, archived by name or id, stays arch
     }
   }
 }, 60_000)
+
+test("#1496 an agent resumes an archived session from its own shell: the pane stays the agent's, Return and the reminder stay in the archive, herdr is told", async () => {
+  const box = await sandbox()
+  const dir = project(box)
+  schedule(box)
+  herdrWith(box, dir)
+  // The agent, in a pane of its own: its Claude runs, and goes on running.
+  registerClaude(join(box.env.HOME as string, '.claude'), OTHER)
+  const pane = { ...FRESH(dir), pane_id: 'wP:p5', tab_id: 'wP:t5', terminal_id: 'term-5' }
+  const named = (session: string) => {
+    const state = herdrState(dir, { gone: true })
+    const { panes } = (state['pane list'] as { result: { panes: unknown[] } }).result
+    const all = [...panes, { ...pane, agent_session: { value: session } }]
+    const workspaces = [{ workspace_id: 'wP', label: 'Personal' }]
+    box.state({
+      ...state,
+      'api snapshot': { result: { snapshot: { panes: all, tabs: [], workspaces } } },
+      'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } } },
+      'pane report-agent-session': { result: null },
+    })
+  }
+  const b = await board(box, { archiveUndoSec: 0.2 })
+  assert.equal((await b.archive()).body.ok, true)
+  await until(() => record(box)?.state === 'archived', 10_000)
+  named(OTHER)
+  await b.refresh()
+  assert.deepEqual(await b.items(), [OTHER])
+
+  // `claude --resume S` there: S ended at once, but herdr holds it for the agent's pane.
+  named(S)
+  await b.refresh()
+  assert.deepEqual(await b.items(), [OTHER])
+  assert.equal(((await b.payload()).items as Item[])[0]?.pane, 'wP:p5')
+  assert.deepEqual([record(box)?.state, record(box)?.held.map(e => e.id)], ['archived', ['abc123']])
+  const list = await b.list()
+  assert.deepEqual(
+    list.records.map(r => r.key),
+    [S],
+  )
+  await until(async () => {
+    await b.refresh()
+    return calls(box).some(c => c.startsWith('pane report-agent-session wP:p5 '))
+  }, 10_000)
+  const told = calls(box).find(c => c.startsWith('pane report-agent-session'))
+  assert.match(told ?? '', new RegExp(`--agent-session-id ${OTHER} --session-start-source resume$`))
+  assert.equal(
+    calls(box).some(c => /^(agent prompt|agent send|pane (run|send))/.test(c)),
+    false,
+  )
+}, 40_000)
 
 test('a sleeper put to sleep without a name of its own closes under the bare 💤 wake gave it (#302)', async () => {
   const box = await sandbox()
@@ -1833,6 +1890,7 @@ test('#807 archive list, move, Return and kept-on-board compute repeating next r
     const ret1 = await b1.post('/api/archive', { op: 'return', keys: [S] })
     assert.equal(ret1.status, 200, JSON.stringify(ret1.body))
     await until(() => calls(box1).some(c => c.startsWith('pane run wP:p9')), 15_000)
+    registerClaude(join(box1.env.HOME as string, '.claude'), S)
     box1.state({
       ...JSON.parse(readFileSync(box1.env.FAKE_HERDR_STATE as string, 'utf8')),
       'api snapshot': {
@@ -1936,6 +1994,7 @@ test('#807 archive list, move, Return and kept-on-board compute repeating next r
     await b4.refresh()
     assert.equal((await b4.post('/api/archive', { op: 'return', keys: [S] })).status, 200)
     await until(() => calls(box4).some(c => c.startsWith('pane run wP:p9')), 15_000)
+    registerClaude(join(box4.env.HOME as string, '.claude'), S)
     box4.state({
       ...JSON.parse(readFileSync(box4.env.FAKE_HERDR_STATE as string, 'utf8')),
       'api snapshot': {
