@@ -618,3 +618,52 @@ test('a login that ends (Sign out, or ended on the computer) goes back to the lo
     world.uninstall()
   }
 })
+
+test("a page a node's own board opened there shows its ticket once this browser is signed in, and only then (#755)", async () => {
+  const world = browser(true)
+  const ticket = `${'Ab_-'.repeat(10)}xyz`
+  const g = globalThis as { location?: unknown; history?: unknown }
+  const saved = { location: g.location, history: g.history }
+  const location = { pathname: '/', search: '', hash: '' }
+  const history = {
+    state: null,
+    replaceState: (_state: unknown, _title: string, to: string) => {
+      location.hash = new URL(to, 'https://board.example.com').hash
+    },
+  }
+  Object.assign(g, { location, history })
+  const settle = async () => {
+    for (let i = 0; i < 12; i++) await Bun.sleep(0)
+  }
+  const opened = async (hash: string, ...replies: Answer[]) => {
+    location.hash = hash
+    const calls = answers(...replies)
+    const gate = gateFlow({ follow() {} })
+    const stop = gate.start()
+    await settle()
+    return { calls, gate, stop }
+  }
+  try {
+    // Not signed in yet: the address forgets the ticket, the page keeps it.
+    const p = await opened(`#session=%40server-1%3As1&viewer=${ticket}`, [200, hello(false)], [200, hello(true)])
+    expect(location.hash).toBe('#session=%40server-1%3As1')
+    expect(sent(p.calls)).toEqual([HELLO_GET])
+    await p.gate.check()
+    await p.gate.check()
+    await settle()
+    expect(sent(p.calls)).toEqual([HELLO_GET, HELLO_GET, ['/api/login/node', 'POST', '1', { ticket }], HELLO_GET])
+    p.stop()
+
+    // No ticket, or none that is one: the page asks what it always did, and its address stays.
+    const plain = await opened('#thread=atlas-3', [200, hello(true)])
+    expect(location.hash).toBe('#thread=atlas-3')
+    expect(sent(plain.calls)).toEqual([HELLO_GET])
+    plain.stop()
+    const odd = await opened('#viewer=short', [200, hello(true)])
+    expect(sent(odd.calls)).toEqual([HELLO_GET])
+    odd.stop()
+  } finally {
+    Object.assign(g, saved)
+    world.uninstall()
+  }
+})

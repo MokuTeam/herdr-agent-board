@@ -175,7 +175,8 @@ export async function startCall(
     isRegisteredNodeViewer(viewer, nodeAddresses ? nodeAddresses() : configuredNodeAddresses(nodesConfig(cfg.nodes)))
   if (isClaude && !nodeCall && profiles && profileEnv && decided.resolved === 'link' && !registeredNode) {
     const board = profiles.inherited?.title || profiles.inheritedDir
-    return { ok: false, error: t('mokupilot.err.profile', { board, profile: profileLabel(item, profiles) }) }
+    const text = nodesConfig(cfg.nodes) ? 'mokupilot.err.profileNode' : 'mokupilot.err.profile'
+    return { ok: false, error: t(text, { board, profile: profileLabel(item, profiles) }) }
   }
   const where: Where = {
     resolved: decided.resolved,

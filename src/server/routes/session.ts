@@ -117,6 +117,8 @@ export interface SessionApp {
   answering: Set<string>
   /** Registered node addresses, used to allow node viewers to open secondary-profile links (#700). */
   nodeAddresses?: () => readonly string[]
+  /** Whether a request's login is marked as on a registered node, which no address tells behind NAT (#755). */
+  atNode?(req: Request): boolean
   /** Move open threads and time entries from old key to new key on handoff (#634). */
   rekeyCardState?(from: string, to: string, name: string): { threads: number; time: number }
   /** Open thread keys assigned to `key`, included in the handoff brief (#634). */
@@ -857,7 +859,13 @@ export function sessionRoutes(app: SessionApp): Route[] {
       if (refused) return refused
     }
     const viewer =
-      what === 'mokupilot' ? { peer: ctx.peer(), forwardedFor: req.headers.get('x-forwarded-for') } : undefined
+      what === 'mokupilot'
+        ? {
+            peer: ctx.peer(),
+            forwardedFor: req.headers.get('x-forwarded-for'),
+            ...(app.atNode?.(req) && { atNode: true as const }),
+          }
+        : undefined
     const r = await act(app, item, what, ctx.body, viewer)
     app.refresh()
     return json(r.ok ? 200 : r.code === 'file' ? 400 : 409, r)

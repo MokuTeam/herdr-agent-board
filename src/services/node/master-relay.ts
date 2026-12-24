@@ -333,6 +333,9 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         const no = caller.refuse('board-header') ?? caller.refuse('origin')
         if (no) return no
       }
+      // A page here may be shown on another computer (a forwarded port): this one is not for it.
+      if (match.kind === 'table' && match.entry.noPage && req.headers.has('origin'))
+        return refused(403, RELAY_ERRORS.remote)
       const who = whoOf(req, req.method)
       if (who instanceof Response) return who
       if (caller.rawPath.length + caller.search.length > RELAY_PATH_MAX) return refused(414, RELAY_ERRORS.tooBig)

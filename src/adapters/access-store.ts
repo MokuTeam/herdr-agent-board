@@ -92,7 +92,9 @@ const isLogin = (v: unknown): v is Login =>
   typeof v.address === 'string' &&
   num(v.signedInAt) &&
   num(v.expiresAt) &&
-  (v.seenAt === null || num(v.seenAt))
+  (v.seenAt === null || num(v.seenAt)) &&
+  (v.node === undefined ||
+    (isRecord(v.node) && typeof v.node.device === 'string' && typeof v.node.pairing === 'string'))
 
 const isPasskey = (v: unknown): v is Passkey =>
   isRecord(v) &&

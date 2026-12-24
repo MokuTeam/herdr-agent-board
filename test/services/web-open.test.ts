@@ -147,3 +147,97 @@ test('a reminder’s button: nothing asked for an act or id that is not one; a b
   const gone = await reminderClick('snooze', 'AbCdEfGhIjKlMn_-', { port: await unusedPort() })
   expect(gone).toMatchObject({ ok: false, missing: true })
 })
+
+/** A node's board, whose master answers a new window's ticket with `status` and `body` (#755). */
+function nodeStandIn(status: number, body: unknown) {
+  const asked: { headers: Record<string, string>; method: string }[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/api/board') return Response.json({})
+      if (path === '/api/reveal') return Response.json({ ok: true, key: 'a b' })
+      if (path !== '/api/node-viewer') return new Response('', { status: 404 })
+      asked.push({ headers: Object.fromEntries(req.headers), method: req.method })
+      return Response.json(body, { status })
+    },
+  })
+  stops.push(() => server.stop(true))
+  return { port: server.port, asked, url: `http://127.0.0.1:${server.port}/` }
+}
+
+const TICKET = `${'Ab_-'.repeat(10)}xyz`
+const NODE = { id: 'server-1' }
+/** What says the shell came from another computer: this run's own may have it. */
+const AWAY = ['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY', 'VSCODE_IPC_HOOK_CLI']
+
+async function withShell(vars: Record<string, string>, run: () => Promise<void>): Promise<void> {
+  const saved = AWAY.map(name => [name, process.env[name]] as const)
+  for (const name of AWAY) delete process.env[name]
+  Object.assign(process.env, vars)
+  try {
+    await run()
+  } finally {
+    for (const [name, value] of saved)
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+  }
+}
+
+test("a new window on a node takes the master's ticket along, whatever it opens on (#755)", () =>
+  withShell({}, async () => {
+    const board = nodeStandIn(200, { ok: true, ticket: TICKET })
+    const cfg = { port: board.port, node: NODE }
+    const session = fakeWindow(false)
+    // What the caller prints names no ticket.
+    expect(await openWeb(cfg, { pane: 'p1', window: session.win })).toEqual({ ok: true, url: board.url })
+    expect(session.did).toEqual(['raise', `launch ${board.url}?viewer=${TICKET}#session=a%20b`])
+    const plain = fakeWindow(false)
+    expect(await openWeb(cfg, { window: plain.win })).toEqual({ ok: true, url: board.url })
+    expect(plain.did).toEqual(['raise', `launch ${board.url}?viewer=${TICKET}`])
+    expect(board.asked).toHaveLength(2)
+    expect(board.asked[0]?.method).toBe('POST')
+    expect(board.asked[0]?.headers['x-board']).toBe('1')
+    // As a program, not a page: the node refuses a browser's Origin.
+    expect(board.asked[0]?.headers.origin).toBeUndefined()
+  }))
+
+test('no ticket is asked for where the window may not be at the node, nor on any other board (#755)', async () => {
+  const board = nodeStandIn(200, { ok: true, ticket: TICKET })
+  const opens = async (node: unknown, raised: boolean): Promise<string[]> => {
+    const w = fakeWindow(raised)
+    await openWeb({ port: board.port, ...(node !== undefined && { node: node as never }) }, { window: w.win })
+    return w.did
+  }
+  await withShell({}, async () => {
+    // A board that is no node opens as it always did.
+    expect(await opens(undefined, false)).toEqual([`open ${board.url}`])
+    // The window open already is raised as it is.
+    expect(await opens(NODE, true)).toEqual(['raise'])
+    // A node whose MokuPilot does not go through its board has no use for one.
+    expect(await opens({ ...NODE, pilotBridge: false }, false)).toEqual(['raise', `launch ${board.url}`])
+  })
+  // A shell reached from another computer: its opener may show the page there.
+  for (const name of AWAY)
+    await withShell({ [name]: 'x' }, async () => {
+      expect(await opens(NODE, false)).toEqual(['raise', `launch ${board.url}`])
+    })
+  expect(board.asked).toEqual([])
+})
+
+test('a master that gives no ticket (older, or without a domain): the window opens as before (#755)', () =>
+  withShell({}, async () => {
+    for (const [status, body] of [
+      [404, { ok: false, error: 'master-relay-path' }],
+      [409, { ok: false, error: 'viewer' }],
+      [503, { ok: false, error: 'node-master-offline' }],
+      [200, { ok: true }],
+      [200, { ok: true, ticket: 'x"&calc' }],
+    ] as const) {
+      const board = nodeStandIn(status, body)
+      const w = fakeWindow(false)
+      expect(await openWeb({ port: board.port, node: NODE }, { window: w.win })).toEqual({ ok: true, url: board.url })
+      expect(w.did).toEqual(['raise', `launch ${board.url}`])
+    }
+  }))

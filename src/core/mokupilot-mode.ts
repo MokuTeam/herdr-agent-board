@@ -129,6 +129,8 @@ export function isRoutableNodeAddress(address: string): boolean {
 export interface Viewer {
   peer: string
   forwardedFor: string | null
+  /** Signed in through the domain in a window a registered node's own board opened there (#755, server/app.ts atNode). */
+  atNode?: true
 }
 
 /**
@@ -194,9 +196,11 @@ export function viewerAddress(viewer: Viewer | null | undefined): string {
 /**
  * Whether `viewer` resolves to a routable non-private address matching one of `nodeAddresses`
  * (an opted-in registered node machine): only then may link mode return a `mokupilot://` link
- * instead of local refusal guards.
+ * instead of local refusal guards. Or its login is marked as that machine's own (`atNode`, #755), as
+ * behind NAT no address tells.
  */
 export function isRegisteredNodeViewer(viewer: Viewer | null | undefined, nodeAddresses: readonly string[]): boolean {
+  if (viewer?.atNode) return true
   const addr = viewerAddress(viewer)
   if (!addr || !isRoutableNodeAddress(addr)) return false
   for (const entry of nodeAddresses) {
