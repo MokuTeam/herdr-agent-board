@@ -17,7 +17,15 @@ import {
   readInbox,
   readThreads,
 } from '../../src/adapters/team-store.ts'
-import { ackBytes, type Envelope, generateKey, type KeyPair, type Message, sign } from '../../src/core/team.ts'
+import {
+  ackBytes,
+  type Envelope,
+  generateKey,
+  type KeyPair,
+  type Message,
+  OUR_CAPS,
+  sign,
+} from '../../src/core/team.ts'
 import { backoffMs } from '../../src/core/tunnel.ts'
 import {
   createTeamRouter,
@@ -65,6 +73,9 @@ interface World {
   router: ReturnType<typeof createTeamRouter>
 }
 
+/** What a board that reads a directory says at least: `reactions` came the day before it (#840). */
+const CAPS = ['threads', 'replies', 'reactions']
+
 /** A board online with anna (P) and ben (Q), both reading threads. */
 async function world(): Promise<World> {
   let route: (e: Parameters<ReturnType<typeof createTeamRouter>['inbound']>[0]) => void = () => {}
@@ -73,8 +84,8 @@ async function world(): Promise<World> {
   const [P, Q] = [await generateKey(), await generateKey()]
   s.svc.start()
   const roster = [
-    { peer: P.pub, name: 'anna', caps: ['threads', 'replies'] },
-    { peer: Q.pub, name: 'ben', caps: ['threads', 'replies'] },
+    { peer: P.pub, name: 'anna', caps: CAPS },
+    { peer: Q.pub, name: 'ben', caps: CAPS },
   ]
   const { ws, me } = await handshake(s, roster)
   const schedule = memSchedule()
@@ -277,7 +288,34 @@ describe('the directory this board sends: what the lanes shared reach', () => {
     expect(sent(w.ws)[2]?.body).toEqual({ text: 'agent directory', agents: [] })
   })
 
-  test('an older board never acks: once expired it goes again after a day, then two; her own list resets that', async () => {
+  test('#840 a board too old to read a directory gets none, nor does an assistant; updated, it gets it', async () => {
+    const w = await world()
+    shareWithAnna(w)
+    const says = (caps?: string[]) =>
+      w.ws.recv({
+        t: 'roster',
+        peers: [{ peer: w.P.pub, name: 'anna', online: true, last_seen: null, ...(caps && { caps }) }],
+      })
+    // Before #778, with shared threads on; an assistant's bridge; a board from before caps (#216).
+    for (const caps of [
+      ['threads', 'channels', 'replies', 'files', 'work', 'work-at', 'work-reshare'],
+      ['threads', 'replies', 'channels', 'assistant'],
+      undefined,
+    ]) {
+      says(caps)
+      await until(() => w.s.svc.view()?.roster.length === 1, 'the roster')
+      expect(await w.router.syncDirectory()).toBe(0)
+    }
+    expect(sent(w.ws)).toEqual([])
+    expect(readDirectoryState().sent[w.P.pub]).toBeUndefined()
+    // Her board updated: its presence says what it reads now.
+    w.ws.recv({ t: 'presence', peer: w.P.pub, online: true, at: w.s.clock.now(), caps: OUR_CAPS })
+    await Bun.sleep(5)
+    expect(await w.router.syncDirectory()).toBe(1)
+    expect(sent(w.ws)[0]?.body.agents).toEqual([{ code: 'acme-work' }])
+  })
+
+  test('a board that never acks: once expired it goes again after a day, then two; her own list resets that', async () => {
     const w = await world()
     shareWithAnna(w)
     await w.router.syncDirectory()
@@ -348,8 +386,8 @@ describe('the directory this board sends: what the lanes shared reach', () => {
     await handshake(
       w.s,
       [
-        { peer: w.P.pub, name: 'anna', caps: ['threads'] },
-        { peer: w.Q.pub, name: 'ben', caps: ['threads'] },
+        { peer: w.P.pub, name: 'anna', caps: CAPS },
+        { peer: w.Q.pub, name: 'ben', caps: CAPS },
       ],
       2,
     )

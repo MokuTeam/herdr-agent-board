@@ -3,9 +3,18 @@
 // switch is no news). Checked at the start, every 10 minutes and whenever the page opens the
 // note; requests a few seconds apart, or while a check runs, share one. After Install from the
 // Profiles panel it runs again at once.
+import { hostname } from 'node:os'
 import { gatherFacts } from '../adapters/setup-facts.ts'
 import { t } from '../core/lang.ts'
-import { checkSetup, type SetupCheck, type SetupFacts, type SetupSummary, setupSummary } from '../core/setup.ts'
+import { LOCAL, nodesConfig } from '../core/nodes.ts'
+import {
+  checkSetup,
+  type SetupCheck,
+  type SetupFacts,
+  type SetupSummary,
+  type SetupView,
+  setupSummary,
+} from '../core/setup.ts'
 import type { Deps } from './deps.ts'
 
 export interface SetupChecks {
@@ -13,6 +22,8 @@ export interface SetupChecks {
   summary(): SetupSummary | null
   /** The checks in the board's language, run again unless one ran a moment ago. */
   now(): Promise<SetupCheck[]>
+  /** The same for the page that asks: on a board with nodes, as `view` sees it (#761); `view` is not asked without them. */
+  seen(view: () => SetupView): Promise<SetupCheck[]>
   /**
    * The checks run again even if one ran a moment ago: the files changed (Install wrote a
    * settings.json). After a check running now, which may have read them before.
@@ -22,6 +33,16 @@ export interface SetupChecks {
   start(): void
   /** No more checks on the clock; one still running publishes nothing when it ends. */
   stop(): void
+}
+
+/**
+ * What a board with nodes calls this computer, '' on any other: only there can the page be about
+ * another computer than the one it is open on and its reader think of the wrong one (#761).
+ */
+function machineName(cfg: Deps['cfg']): string {
+  const nodes = nodesConfig(cfg.nodes, hostname())
+  if (!nodes || !Object.entries(nodes.devices).some(([id, d]) => id !== LOCAL && !d.revoked)) return ''
+  return nodes.devices[LOCAL]?.title || nodes.id
 }
 
 const EVERY_MS = 10 * 60_000
@@ -67,10 +88,19 @@ export function createSetupChecks({
     return now()
   }
 
+  async function seen(view: () => SetupView): Promise<SetupCheck[]> {
+    const checks = await now()
+    return facts && machineName(deps.cfg) ? checkSetup(facts, t, view()) : checks
+  }
+
   const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
   return {
-    summary: () => summary,
+    summary() {
+      const machine = summary && machineName(deps.cfg)
+      return summary && machine ? { ...summary, machine } : summary
+    },
     now,
+    seen,
     again,
     start() {
       now().catch(err => deps.log(`setup check: ${messageOf(err)}`))

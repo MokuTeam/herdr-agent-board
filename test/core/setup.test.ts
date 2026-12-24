@@ -380,6 +380,28 @@ describe('doctor', () => {
     assert.match(check(gone, 'mokupilot').detail ?? '', /Under “Auto” a call asked from this computer fails/)
   })
 
+  test('MokuPilot on a master with nodes (#761): asked from another computer, or with a node that has it', () => {
+    const missing = facts({ mokupilot: { state: 'missing', configured: false, file: 'meet' } })
+    const of = (f: SetupFacts, away: boolean, nodePilot: boolean) => checkSetup(f, undefined, { away, nodePilot })
+    // From another computer: it belongs there, and this one's config.json has nothing to do with it.
+    const away = check(of(missing, true, false), 'mokupilot')
+    assert.deepEqual([away.level, away.fix, away.code, away.elsewhere], ['off', '', '', true])
+    assert.equal(away.title, 'MokuPilot is needed on the computer you call from')
+    // A node has it: nothing to say. At this computer with no such node: as on any board.
+    assert.ok(!of(missing, true, true).some(c => c.id === 'mokupilot'))
+    assert.ok(!of(missing, false, true).some(c => c.id === 'mokupilot'))
+    assert.deepEqual(of(missing, false, false), checkSetup(missing))
+    // What this computer's own config.json asks for is said to everyone, and so is a MokuPilot found here.
+    for (const f of [
+      facts(),
+      facts({ mokupilot: { state: 'off', configured: true } }),
+      facts({ mokupilot: { state: 'link', configured: true } }),
+      facts({ mokupilot: { state: 'missing', configured: true, file: '/opt/mp/meet' } }),
+      facts({ mokupilot: { state: 'missing', configured: false, file: 'meet' }, mokupilotMode: 'local' }),
+    ])
+      assert.deepEqual(of(f, true, true), checkSetup(f))
+  })
+
   test('MokuPilot by a link: a call from the viewer’s computer, no file, nothing to fix', () => {
     for (const platform of ['linux', 'win32']) {
       const link = checkSetup(facts({ platform, mokupilot: { state: 'link', configured: true } }))

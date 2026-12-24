@@ -128,6 +128,39 @@ describe('the setup check', () => {
     assert.equal(second.published.length, 2)
   })
 
+  test('on a board with nodes the summary names this computer, and the page that asks is taken into account (#761)', async () => {
+    const link = { kind: 'direct', url: 'https://server-1.example.com' }
+    const missing = fresh({ mokupilot: { state: 'missing', configured: false, file: 'meet' } })
+    let asked = 0
+    const away = () => {
+      asked++
+      return { away: true, nodePilot: false }
+    }
+    const checksOn = (nodes?: unknown) =>
+      createSetupChecks({
+        deps: { cfg: { ...DEFAULT_CONFIG, ...(nodes !== undefined && { nodes }) } as typeof DEFAULT_CONFIG, log() {} },
+        onChange() {},
+        gather: async () => missing,
+      })
+    const plain = setupSummary(checkSetup(missing))
+    // No nodes, none left, or the relay alone: the summary and the list as ever, and nobody asks who looks.
+    for (const nodes of [undefined, {}, { id: 'hub-pc', devices: { 'server-1': { link, revoked: true } } }]) {
+      const checks = checksOn(nodes)
+      assert.deepEqual(await checks.seen(away), checkSetup(missing, t))
+      assert.deepEqual(checks.summary(), plain)
+    }
+    assert.equal(asked, 0)
+    // With one: the name the devices have for this computer, its id without a title; the sig as it was.
+    const byId = checksOn({ id: 'hub-pc', devices: { 'server-1': { link } } })
+    assert.equal(byId.summary(), null)
+    assert.deepEqual(await byId.seen(away), checkSetup(missing, t, { away: true, nodePilot: false }))
+    assert.equal(asked, 1)
+    assert.deepEqual(byId.summary(), { ...plain, machine: 'hub-pc' })
+    const titled = checksOn({ id: 'hub-pc', devices: { local: { title: 'Big server' }, 'server-1': { link } } })
+    await titled.now()
+    assert.equal(titled.summary()?.machine, 'Big server')
+  })
+
   test('a check that ends after stop() publishes nothing', async () => {
     const held = heldGather()
     const { checks, published } = checksWith(held.gather)

@@ -8,7 +8,14 @@ import type { Every } from '../../../../src/core/self-update.ts'
 import { errorText, postJson, replyOf } from '../../api/client.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { cameIn, isUpdatesView, lastCheckLine, type UpdatesView, whereLine } from '../../models/self-update.ts'
+import {
+  cameIn,
+  canUpdate,
+  isUpdatesView,
+  lastCheckLine,
+  type UpdatesView,
+  whereLine,
+} from '../../models/self-update.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { Panel, type PanelBack } from '../panel/Panel.tsx'
@@ -127,7 +134,7 @@ export function UpdatesBody({ view, loadError, busy, note, canEdit, onCheck, onS
   const last = lastCheckLine(view.state, t)
   const came = cameIn(view.state, t)
   const st = view.standing
-  const canCheck = !view.node && view.checkout !== null
+  const canCheck = canUpdate(view)
   return (
     <div className="sheet-body cats-body updates-body">
       <section className="updates-status" aria-live="polite">

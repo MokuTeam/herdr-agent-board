@@ -11,6 +11,8 @@ export interface UpdatesView {
   standing: { level: 'ok' | 'warn' | 'error'; text: string } | null
   /** The checkout's branch (null: a detached HEAD) and commit; null: not a git checkout. */
   checkout: { branch: string | null; commit: string } | null
+  /** No checkout yet, but an archive install the first check turns into one: its commit (#751). */
+  archive?: string
   node: boolean
   masterId?: string
   canRestart: boolean
@@ -27,15 +29,20 @@ export function isUpdatesView(v: unknown): v is UpdatesView {
     isObject(v.state) &&
     (v.standing === null || isObject(v.standing)) &&
     (v.checkout === null || isObject(v.checkout)) &&
+    (v.archive === undefined || typeof v.archive === 'string') &&
     typeof v.node === 'boolean' &&
     (v.masterId === undefined || typeof v.masterId === 'string')
   )
 }
 
+/** Whether the page offers Check now and the schedule: a checkout, or an archive install that becomes one. */
+export const canUpdate = (v: UpdatesView): boolean => !v.node && (v.checkout !== null || !!v.archive)
+
 /** Where the checkout is: its branch and commit, or why there is none to update. */
 export function whereLine(v: UpdatesView, t: Translator): string {
   if (v.node) return t('selfUpdate.nodeNote')
-  if (!v.checkout) return t('selfUpdate.noCheckout')
+  if (!v.checkout)
+    return v.archive ? t('selfUpdate.archive', { commit: v.archive.slice(0, 8) }) : t('selfUpdate.noCheckout')
   return t('selfUpdate.on', { branch: v.checkout.branch ?? 'HEAD', commit: v.checkout.commit.slice(0, 8) })
 }
 

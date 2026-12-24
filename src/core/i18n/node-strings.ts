@@ -564,6 +564,9 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.scope.spawnHere': "Changed on the master's own computer only.",
     // A relayed call while the shared board is away (#780)
     'node.err.masterOffline': 'The shared board is not reachable from this computer now: try again once it is back',
+    // An older master that does not know what this node asks (#846)
+    'node.err.masterOld':
+      'The shared board is too old to open a thread from this computer: update it, or open it there',
   },
   ru: {
     'fnSync.doctor': 'Функции MokuTab синхронизируются между вашими машинами',
@@ -1132,5 +1135,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.scope.spawnHere': 'Меняется только на самом компьютере головы.',
     // A relayed call while the shared board is away (#780)
     'node.err.masterOffline': 'Общая доска сейчас недоступна с этого компьютера: повторите, когда она вернётся',
+    // An older master that does not know what this node asks (#846)
+    'node.err.masterOld':
+      'Общая доска слишком старая, чтобы открыть тред с этого компьютера: обновите её или откройте тред там',
   },
 }
