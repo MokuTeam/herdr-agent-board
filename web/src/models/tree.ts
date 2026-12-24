@@ -1,0 +1,246 @@
+// The New Year tree as the page knows it (#1415): the decorations and where they are in the sprite
+// sheet, the tasks and the day each one opens, and the garland. The state itself is
+// src/core/winter-tree.ts; what it all says is src/core/i18n/tree-strings.ts.
+import { winterOf } from '../../../src/core/winter.ts'
+import type { HungToy, Tree } from '../../../src/core/winter-tree.ts'
+
+export const TREE_KEY = 'board.tree'
+
+/**
+ * Whether the tree stands: from 15 December to 14 January by the local date, unless the switch in
+ * Settings says otherwise. The switch counts for its own winter ("2026:0"): put away in one year,
+ * the tree is back the next December.
+ */
+export function treeStands(raw: string | null, now: number): boolean {
+  const winter = winterOf(now)
+  if (raw === `${winter}:1`) return true
+  if (raw === `${winter}:0`) return false
+  const day = new Date(now)
+  return (day.getMonth() === 11 && day.getDate() >= 15) || (day.getMonth() === 0 && day.getDate() <= 14)
+}
+
+export interface Toy {
+  /** Its cell in the sprite sheet. */
+  cell: number
+  /** Where its ring is, a share of the cell's width; the ring is at the top. */
+  hook: number
+  /** Its height, a share of the tree's. */
+  size: number
+  /** How far it presses its branch down, a share of the tree's height, and how lazily it swings. */
+  heavy?: number
+  weight?: number
+  /** The angle it hangs at, degrees. */
+  rest?: number
+}
+
+/** The sprite sheet: square cells in rows of six. */
+export const SHEET = { cols: 6, rows: 5, cell: 160 } as const
+
+export const TOYS: Record<string, Toy> = {
+  semicolon: { cell: 8, hook: 0.5, size: 0.088 },
+  duck: { cell: 5, hook: 0.569, size: 0.098 },
+  'node-modules': { cell: 0, hook: 0.499, size: 0.125, heavy: 0.05, weight: 2.6 },
+  'works-here': { cell: 9, hook: 0.504, size: 0.102 },
+  coffee: { cell: 10, hook: 0.449, size: 0.1 },
+  limit: { cell: 3, hook: 0.5, size: 0.108, weight: 1.4 },
+  lgtm: { cell: 6, hook: 0.5, size: 0.096, rest: 17 },
+  flaky: { cell: 1, hook: 0.5, size: 0.092 },
+  temporary: { cell: 19, hook: 0.499, size: 0.098 },
+  undefined: { cell: 4, hook: 0.498, size: 0.1 },
+  floppy: { cell: 11, hook: 0.5, size: 0.092 },
+  cron: { cell: 20, hook: 0.5, size: 0.118 },
+  micro: { cell: 18, hook: 0.5, size: 0.118 },
+  alert: { cell: 23, hook: 0.624, size: 0.1 },
+  update: { cell: 21, hook: 0.499, size: 0.094 },
+  friday: { cell: 24, hook: 0.534, size: 0.108 },
+  release: { cell: 25, hook: 0.499, size: 0.1 },
+  both: { cell: 15, hook: 0.47, size: 0.102 },
+  away: { cell: 16, hook: 0.499, size: 0.108 },
+  carrot: { cell: 14, hook: 0.499, size: 0.102 },
+  context: { cell: 7, hook: 0.5, size: 0.1 },
+}
+
+/** Other pictures in the sheet. */
+export const CELLS = { flakyRed: 2, star: 26, box: 27, bulb: 28 } as const
+
+export interface Quest {
+  id: string
+  /** What it puts into the box. */
+  won: readonly string[]
+}
+
+/** Open from the first day. */
+export const QUESTS: readonly Quest[] = [
+  { id: 'permits', won: ['carrot', 'context'] },
+  { id: 'merge', won: ['both'] },
+  { id: 'thinking', won: ['away'] },
+]
+
+/** The riddles' decorations in the order the riddles come (models/riddles.ts), one a day from 15 to 31 December. */
+export const RIDDLE_TOYS = [
+  'semicolon',
+  'duck',
+  'node-modules',
+  'works-here',
+  'coffee',
+  'limit',
+  'lgtm',
+  'flaky',
+  'temporary',
+  'undefined',
+  'floppy',
+  'cron',
+  'micro',
+  'alert',
+  'update',
+  'friday',
+  'release',
+] as const
+
+/** A riddle's name among the tasks. */
+export const riddleId = (toy: string): string => `r-${toy}`
+
+const DAY = 86_400_000
+
+/** How many riddles are open: one more each day, and all of the missed ones for who comes late. */
+export function riddlesOpen(now: number): number {
+  const day = new Date(now)
+  const today = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()
+  const days = Math.round((today - new Date(Number(winterOf(now)), 11, 15).getTime()) / DAY) + 1
+  return Math.max(1, Math.min(RIDDLE_TOYS.length, days))
+}
+
+export const isDone = (tree: Tree, id: string): boolean => tree.done.some(d => d.id === id)
+
+/** The tasks open today, in order: the quests, then the riddles. */
+export function tasksOpen(now: number): string[] {
+  return [...QUESTS.map(q => q.id), ...RIDDLE_TOYS.slice(0, riddlesOpen(now)).map(riddleId)]
+}
+
+/** Something opened since the tree was last looked at. */
+export const hasNews = (tree: Tree, now: number): boolean =>
+  tasksOpen(now).length > tree.seen && tasksOpen(now).some(id => !isDone(tree, id))
+
+/** The garland is there once it is untangled, and lights only with its semicolon in place. */
+export const garlandHangs = (tree: Tree): boolean => isDone(tree, 'merge')
+export const garlandLit = (tree: Tree): boolean => garlandHangs(tree) && tree.hung.some(h => h.id === 'semicolon')
+
+/** What was hung after the context balloon makes it grow; at this many it compacts itself. */
+export const CONTEXT_FULL = 7
+export function contextOf(hung: readonly HungToy[]): { size: number; compact: boolean } {
+  const balloon = hung.find(h => h.id === 'context')
+  const after = balloon ? hung.filter(h => h.at > balloon.at).length : 0
+  return after >= CONTEXT_FULL ? { size: 0.7, compact: true } : { size: 0.85 + after * 0.11, compact: false }
+}
+
+/** The width of the tree's picture to its height, and its left and right edge from the top down: shares of the picture. */
+export const TREE_ASPECT = 0.6989
+const EDGE: readonly (readonly [number, number])[] = [
+  [0.46, 0.54],
+  [0.4, 0.6],
+  [0.38, 0.62],
+  [0.35, 0.65],
+  [0.31, 0.69],
+  [0.3, 0.69],
+  [0.26, 0.72],
+  [0.29, 0.71],
+  [0.25, 0.74],
+  [0.24, 0.76],
+  [0.2, 0.82],
+  [0.17, 0.85],
+  [0.17, 0.83],
+  [0.12, 0.87],
+  [0.13, 0.87],
+  [0.05, 0.93],
+  [0, 0.98],
+  [0.03, 0.96],
+  [0.05, 0.96],
+  [0.06, 0.95],
+  [0.11, 0.89],
+  [0.439, 0.561],
+  [0.326, 0.672],
+  [0.278, 0.719],
+  [0.5, 0.5],
+]
+/** Below this there is no branch left, only the trunk and its stand. */
+const LOWEST = 0.82
+const HIGHEST = 0.03
+
+/** The tree's left and right edge at `y`. */
+export function edgeAt(y: number): readonly [number, number] {
+  const at = Math.max(0, Math.min(1, y)) * (EDGE.length - 1)
+  const from = EDGE[Math.floor(at)] ?? [0.5, 0.5]
+  const to = EDGE[Math.ceil(at)] ?? from
+  const part = at % 1
+  return [from[0] + (to[0] - from[0]) * part, from[1] + (to[1] - from[1]) * part]
+}
+
+/** The branch a hook let go at (x, y) catches, or null: that was no branch. */
+export function branchAt(x: number, y: number): { x: number; y: number } | null {
+  if (y < HIGHEST - 0.05 || y > LOWEST + 0.04) return null
+  const high = Math.max(HIGHEST, Math.min(LOWEST, y))
+  const [left, right] = edgeAt(high)
+  if (x < left - 0.06 || x > right + 0.06) return null
+  const inset = Math.min(0.03, (right - left) / 4)
+  return { x: Math.max(left + inset, Math.min(right - inset, x)), y: high }
+}
+
+/** A place for one more: the farthest from all that hangs, a little nearer to the middle. */
+export function freeSpot(hung: readonly { x: number; y: number }[]): { x: number; y: number } {
+  let best = { x: 0.5, y: 0.45 }
+  let most = Number.NEGATIVE_INFINITY
+  for (let row = 0; row <= 12; row++) {
+    const y = 0.14 + row * 0.052
+    const [left, right] = edgeAt(y)
+    for (let col = 0; col <= 8; col++) {
+      const x = left + (right - left) * (0.12 + (col / 8) * 0.76)
+      // A hook a little to the side is nearer than one above: things hang down.
+      const near = Math.min(0.32, ...hung.map(h => Math.hypot((h.x - x) * TREE_ASPECT, (h.y - y) * 0.8)))
+      const score = near - Math.abs(x - 0.5) * 0.04 - Math.abs(y - 0.45) * 0.03
+      if (score > most) {
+        most = score
+        best = { x, y }
+      }
+    }
+  }
+  return best
+}
+
+export interface Bulb {
+  x: number
+  y: number
+  /** Which of the layers it blinks with, and its color. */
+  layer: number
+}
+
+export const BULB_LAYERS = 3
+export const BULB_COLORS = ['#ffd27a', '#ff8fa3', '#8fd3ff'] as const
+
+/** The garland: swags of wire from side to side, and its bulbs, shares of the tree's picture. */
+export function garland(): { wires: { x: number; y: number }[][]; bulbs: Bulb[] } {
+  const wires: { x: number; y: number }[][] = []
+  const bulbs: Bulb[] = []
+  for (let row = 0; row < 5; row++) {
+    // Every swag starts lower on one side and hangs through, the next one the other way round.
+    const top = 0.15 + row * 0.135
+    const fall = 0.045 + row * 0.006
+    const from = row % 2 ? 1 : 0
+    const [l0, r0] = edgeAt(top + (from ? fall : 0))
+    const [, r1] = edgeAt(top + (from ? 0 : fall))
+    const left = l0 + 0.05
+    const right = Math.min(r0, r1) - 0.05
+    const wire: { x: number; y: number }[] = []
+    for (let k = 0; k <= 28; k++) {
+      const p = k / 28
+      const slope = (from ? 1 - p : p) * fall
+      wire.push({ x: left + (right - left) * p, y: top + slope + Math.sin(p * Math.PI) * (0.022 + row * 0.006) })
+    }
+    wires.push(wire)
+    const count = 4 + row * 2
+    for (let k = 0; k < count; k++) {
+      const spot = wire[Math.round(((k + 0.5) / count) * 28)]
+      if (spot) bulbs.push({ ...spot, layer: bulbs.length % BULB_LAYERS })
+    }
+  }
+  return { wires, bulbs }
+}

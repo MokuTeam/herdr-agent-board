@@ -675,6 +675,10 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
   Phones start with lighter effects. A slow computer can switch to light effects and will try
   again after five minutes. A manual quality choice applies to all seasons until you select
   **Use automatic quality**. The system setting for reduced motion stops the animation.
+- From 15 December to 14 January a New Year tree stands by the frog. Click it to open the big one:
+  small tasks give decorations, and you hang them where you like. One more task opens each day until
+  31 December, and none of them closes. The tree is the same on all your devices. **New Year tree**
+  in the same settings puts it away and keeps what hangs on it.
 - **Live weather** shows the local temperature and follows the sky by day and night.
   Clouds, fog and distant lightning follow the forecast. Wind tilts rain and snow
   and gets its own scene in clear weather from 25 km/h. Rain and drizzle show as snow when the

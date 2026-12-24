@@ -105,3 +105,64 @@ test('going back and forth reads once in two seconds, and what changes nothing i
   await settle()
   expect(posts).toBe(0)
 })
+
+test('two places for one decoration arrive in the order they were given, also when the first is slow (#1415)', async () => {
+  const inner = globalThis.fetch
+  let under = 0
+  let most = 0
+  globalThis.fetch = (async (path: string, init?: RequestInit) => {
+    if (!init?.body) return inner(path, init)
+    most = Math.max(most, ++under)
+    await new Promise(r => setTimeout(r, posts ? 1 : 15))
+    const res = await inner(path, init)
+    under--
+    return res
+  }) as unknown as typeof fetch
+  const hang = (x: number): WinterOp => ({ op: 'tree-hang', id: 'duck', x, y: 0.5, from: 'desktop' })
+  for (const x of [0.2, 0.4, 0.6]) changeWinter(hang(x))
+  expect(peekWinter().tree?.hung).toMatchObject([{ id: 'duck', x: 0.6 }])
+  await readWinter()
+  expect([most, posts]).toEqual([1, 3])
+  expect(board.tree?.hung).toMatchObject([{ id: 'duck', x: 0.6 }])
+  expect(peekWinter().tree?.hung).toMatchObject([{ id: 'duck', x: 0.6 }])
+})
+
+test('one that hangs is given up after a while, and what waited behind it goes with the next read', async () => {
+  const inner = globalThis.fetch
+  const real = AbortSignal.timeout
+  const given: number[] = []
+  AbortSignal.timeout = ms => {
+    given.push(ms)
+    return real.call(AbortSignal, 20)
+  }
+  let hangs = true
+  globalThis.fetch = ((path: string, init?: RequestInit) =>
+    hangs
+      ? new Promise((_, no) => init?.signal?.addEventListener('abort', () => no(init.signal?.reason)))
+      : inner(path, init)) as unknown as typeof fetch
+  try {
+    changeWinter(man('slow'))
+    changeWinter(man('behind'))
+    await new Promise(r => setTimeout(r, 60))
+    hangs = false
+    await readWinter()
+    expect(ids(board)).toEqual(['slow', 'behind'])
+    // Each thing sent has its time, the read as well.
+    expect(given.length).toBeGreaterThanOrEqual(4)
+    expect(new Set(given)).toEqual(new Set([15_000]))
+  } finally {
+    AbortSignal.timeout = real
+  }
+})
+
+test('hung and earned while the board was away: all of it goes with the next read, in order', async () => {
+  down = true
+  changeWinter({ op: 'tree-done', id: 'merge', won: ['both'] })
+  changeWinter({ op: 'tree-hang', id: 'both', x: 0.5, y: 0.5, from: 'phone' })
+  await settle()
+  // After the first one without an answer the rest is not tried.
+  expect(posts).toBeLessThanOrEqual(2)
+  down = false
+  await readWinter()
+  expect(board.tree).toMatchObject({ won: [{ id: 'both' }], hung: [{ id: 'both', from: 'phone' }] })
+})

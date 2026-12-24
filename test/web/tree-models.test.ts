@@ -1,0 +1,326 @@
+// What the New Year tree reckons with (#1415): its days, its shape, the riddles' answers, the tangled
+// garland, and how a decoration swings.
+import { describe, expect, test } from 'bun:test'
+import { STRINGS } from '../../src/core/i18n/strings.ts'
+import { TREE_STRINGS } from '../../src/core/i18n/tree-strings.ts'
+import { emptyTree, type Tree } from '../../src/core/winter-tree.ts'
+import { choices, judge, plain, RIDDLES } from '../../web/src/models/riddles.ts'
+import { crossings, LEVELS, squashed, type Tangle, tangle, type Wire } from '../../web/src/models/tangle.ts'
+import {
+  branchAt,
+  contextOf,
+  edgeAt,
+  freeSpot,
+  garland,
+  garlandHangs,
+  garlandLit,
+  hasNews,
+  QUESTS,
+  RIDDLE_TOYS,
+  riddlesOpen,
+  SHEET,
+  TOYS,
+  tasksOpen,
+  treeStands,
+} from '../../web/src/models/tree.ts'
+import { atRest, sagAt, stepSwing, swing } from '../../web/src/models/tree-swing.ts'
+import { say } from '../../web/src/viewers/tree/host.ts'
+
+const on = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h).getTime()
+const hung = (id: string, at = 1) => ({ id, x: 0.5, y: 0.5, at, from: 'desktop' as const })
+const with_ = (over: Partial<Tree>): Tree => ({ ...emptyTree(), ...over })
+
+describe('its days', () => {
+  test('it stands from 15 December to 14 January by the local date', () => {
+    for (const [y, m, d, stands] of [
+      [2026, 12, 14, false],
+      [2026, 12, 15, true],
+      [2027, 1, 14, true],
+      [2027, 1, 15, false],
+      [2027, 7, 1, false],
+    ] as const)
+      expect([m, d, treeStands(null, on(y, m, d))]).toEqual([m, d, stands])
+    expect(treeStands(null, on(2026, 12, 15, 0))).toBe(true)
+  })
+
+  test('the switch counts for its own winter: put away this year, it is back in the next', () => {
+    expect(treeStands('2026:0', on(2026, 12, 24))).toBe(false)
+    expect(treeStands('2026:0', on(2027, 1, 2))).toBe(false)
+    expect(treeStands('2026:0', on(2027, 12, 24))).toBe(true)
+    expect(treeStands('2026:1', on(2026, 11, 20))).toBe(true)
+    expect(treeStands('2026:1', on(2027, 11, 20))).toBe(false)
+    expect(treeStands('nonsense', on(2026, 12, 24))).toBe(true)
+  })
+
+  test('one more riddle each day, all the missed ones for who comes late, none before its day', () => {
+    expect(riddlesOpen(on(2026, 12, 15, 0))).toBe(1)
+    expect(riddlesOpen(on(2026, 12, 24, 23))).toBe(10)
+    expect(riddlesOpen(on(2026, 12, 31))).toBe(RIDDLE_TOYS.length)
+    expect(riddlesOpen(on(2027, 1, 9))).toBe(RIDDLE_TOYS.length)
+    // Switched on early.
+    expect(riddlesOpen(on(2026, 11, 20))).toBe(1)
+    expect(tasksOpen(on(2026, 12, 15))).toHaveLength(QUESTS.length + 1)
+  })
+
+  test('there is news until somebody looked, and never once all is done', () => {
+    const now = on(2026, 12, 20)
+    expect(hasNews(emptyTree(), now)).toBe(true)
+    expect(hasNews(with_({ seen: tasksOpen(now).length }), now)).toBe(false)
+    expect(hasNews(with_({ seen: tasksOpen(now).length }), on(2026, 12, 21))).toBe(true)
+    expect(hasNews(with_({ done: tasksOpen(now).map(id => ({ id, at: 1 })) }), now)).toBe(false)
+  })
+})
+
+describe('the garland and the balloon', () => {
+  test('it hangs once it is untangled, and lights only with its semicolon', () => {
+    const done = [{ id: 'merge', at: 1 }]
+    expect(garlandHangs(emptyTree())).toBe(false)
+    expect([garlandHangs(with_({ done })), garlandLit(with_({ done }))]).toEqual([true, false])
+    expect(garlandLit(with_({ done, hung: [hung('semicolon')] }))).toBe(true)
+    expect(garlandLit(with_({ hung: [hung('semicolon')] }))).toBe(false)
+  })
+
+  test('every bulb is on the tree', () => {
+    const { bulbs } = garland()
+    expect(bulbs.length).toBeGreaterThan(30)
+    for (const b of bulbs) {
+      const [left, right] = edgeAt(b.y)
+      expect(b.x > left && b.x < right).toBe(true)
+    }
+  })
+
+  test('the balloon grows with each thing hung after it, then is small again', () => {
+    const sizes = Array.from({ length: 8 }, (_, n) =>
+      contextOf([hung('context', 1), ...Array.from({ length: n }, (_, i) => hung(`t${i}`, 2 + i))]),
+    )
+    for (let n = 1; n < 7; n++) expect(sizes[n]?.size).toBeGreaterThan(sizes[n - 1]?.size ?? 9)
+    expect(sizes[7]).toEqual({ size: 0.7, compact: true })
+  })
+})
+
+describe('where a hook catches', () => {
+  test('on the branches, near them too, not in the air and not on the trunk', () => {
+    expect(branchAt(0.5, 0.5)).toEqual({ x: 0.5, y: 0.5 })
+    expect(branchAt(0.02, 0.2)).toBeNull()
+    expect(branchAt(0.5, 0.95)).toBeNull()
+    expect(branchAt(0.5, -0.4)).toBeNull()
+    const [left] = edgeAt(0.5)
+    expect(branchAt(left - 0.03, 0.5)?.x).toBeGreaterThan(left)
+  })
+
+  test('hung by a click twenty times, no two are on one spot and all are on the tree', () => {
+    const spots: { x: number; y: number }[] = []
+    for (let i = 0; i < 20; i++) spots.push(freeSpot(spots))
+    for (const [i, a] of spots.entries()) {
+      expect(branchAt(a.x, a.y)).not.toBeNull()
+      for (const b of spots.slice(i + 1)) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(0.06)
+    }
+  })
+})
+
+describe('the riddles', () => {
+  const both = ['en', 'ru'] as const
+
+  test('one for each of their decorations, in the order they open', () => {
+    expect(RIDDLES.map(r => r.toy)).toEqual([...RIDDLE_TOYS])
+    expect(RIDDLES.length).toBeGreaterThanOrEqual(12)
+  })
+
+  test('each answer is taken in both languages, with capitals and marks, and so is each one to pick', () => {
+    for (const r of RIDDLES) {
+      for (const a of r.answers) expect([a, judge(r, `  ${a.toUpperCase()}! `)]).toEqual([a, 'right'])
+      for (const lang of both) {
+        const pick = say(lang)(`tree.r.${r.toy}.pick`)
+        expect([pick, judge(r, pick)]).toEqual([pick, 'right'])
+      }
+      for (const n of r.near ?? []) expect([n, judge(r, n)]).toEqual([n, 'near'])
+    }
+  })
+
+  test('a slip of the finger is forgiven, ё is е, another word is not', () => {
+    const of = (toy: string) => RIDDLES.find(r => r.toy === toy) as (typeof RIDDLES)[number]
+    expect(judge(of('semicolon'), 'semicolom')).toBe('right')
+    expect(judge(of('semicolon'), 'точка с зопятой')).toBe('right')
+    expect(judge(of('semicolon'), ';')).toBe('right')
+    expect(judge(of('micro'), 'микросервесы')).toBe('right')
+    expect(judge(of('duck'), 'friday')).toBe('wrong')
+    expect(judge(of('undefined'), 'null')).toBe('near')
+    expect(judge(of('duck'), ' ?! ')).toBe('empty')
+    expect(plain('  Ёлка, ёлка! ')).toBe('елка елка')
+  })
+
+  test('no riddle takes the answer of another one', () => {
+    for (const r of RIDDLES)
+      for (const other of RIDDLES)
+        if (r !== other)
+          for (const lang of both) {
+            const pick = say(lang)(`tree.r.${other.toy}.pick`)
+            expect([r.toy, pick, judge(r, pick)]).not.toEqual([r.toy, pick, 'right'])
+          }
+  })
+
+  test('to pick from: four, the answer among them, not always at the same place', () => {
+    const places = new Set<number>()
+    for (const r of RIDDLES) {
+      const four = choices(r)
+      expect([new Set(four).size, four.includes(r.toy)]).toEqual([4, true])
+      places.add(four.indexOf(r.toy))
+    }
+    expect(places.size).toBe(4)
+  })
+})
+
+test('every decoration has its picture and its words, in both languages', () => {
+  const cells = Object.values(TOYS).map(t => t.cell)
+  expect(new Set(cells).size).toBe(cells.length)
+  expect(Math.max(...cells)).toBeLessThan(SHEET.cols * SHEET.rows)
+  const given = [...QUESTS.flatMap(q => q.won), ...RIDDLE_TOYS]
+  expect(new Set(given).size).toBe(given.length)
+  expect(Object.keys(TOYS).sort()).toEqual([...given].sort())
+  const wanted = [
+    ...given.flatMap(id => [`tree.toy.${id}`, `tree.toy.${id}.story`]),
+    ...QUESTS.flatMap(q => [`tree.quest.${q.id}`, `tree.quest.${q.id}.note`]),
+    ...RIDDLES.flatMap(r => ['q', 'hint', 'yes', 'pick'].map(k => `tree.r.${r.toy}.${k}`)),
+    ...RIDDLES.filter(r => r.near).map(r => `tree.r.${r.toy}.near`),
+  ]
+  for (const lang of ['en', 'ru'] as const) expect(wanted.filter(k => !(k in TREE_STRINGS[lang]))).toEqual([])
+})
+
+test("the window's words: the same ones in both languages, with the same values, and none of them on every page", () => {
+  const { en, ru } = TREE_STRINGS
+  expect(Object.keys(ru).sort()).toEqual(Object.keys(en).sort())
+  const values = (text: unknown) => [...new Set(String(text).match(/\{\w+\}/g) ?? [])].sort()
+  for (const key of Object.keys(en)) expect([key, values(ru[key])]).toEqual([key, values(en[key])])
+  for (const table of Object.values(STRINGS)) expect(Object.keys(en).filter(key => key in table)).toEqual([])
+})
+
+describe('the tangled garland', () => {
+  /** A small generator, so that a garland that fails can be looked at again. */
+  const seeded = (seed: number) => {
+    let s = seed
+    return () => {
+      s = (s * 1664525 + 1013904223) % 4294967296
+      return s / 4294967296
+    }
+  }
+
+  /** No crossing is possible at all: the chords of the ring part into inside and outside. */
+  function flat({ bulbs, wires }: Tangle): boolean {
+    const n = bulbs.length
+    const ring = new Set(Array.from({ length: n }, (_, i) => [i, (i + 1) % n].sort((a, b) => a - b).join()))
+    const chords = wires.filter(w => !ring.has([...w].sort((a, b) => a - b).join()))
+    const meet = (a: Wire, b: Wire) => {
+      const [lo, hi] = [Math.min(...a), Math.max(...a)]
+      const inside = (x: number) => x > lo && x < hi
+      return !b.some(x => a.includes(x)) && inside(b[0]) !== inside(b[1])
+    }
+    const side = new Map<number, number>()
+    for (let i = 0; i < chords.length; i++) {
+      if (side.has(i)) continue
+      side.set(i, 0)
+      const queue = [i]
+      for (let k = queue.pop(); k !== undefined; k = queue.pop())
+        for (let j = 0; j < chords.length; j++) {
+          if (j === k || !meet(chords[k] as Wire, chords[j] as Wire)) continue
+          if (!side.has(j)) {
+            side.set(j, 1 - (side.get(k) ?? 0))
+            queue.push(j)
+          } else if (side.get(j) === side.get(k)) return false
+        }
+    }
+    return true
+  }
+
+  test('always something to untangle, and always a way to', () => {
+    for (let level = 0; level < LEVELS.length; level++)
+      for (let seed = 1; seed <= 40; seed++) {
+        const t = tangle(level, seeded(seed))
+        expect([level, seed, t.bulbs.length, crossings(t).count > 2, flat(t)]).toEqual([
+          level,
+          seed,
+          LEVELS[level]?.bulbs ?? 0,
+          true,
+          true,
+        ])
+        for (const b of t.bulbs) expect(b.x >= 0 && b.x <= 1 && b.y >= 0 && b.y <= 1).toBe(true)
+      }
+  })
+
+  test('a heap of bulbs, or a row of them along the edge, is a squash and not a merge', () => {
+    const { wires } = tangle(0, seeded(3))
+    const laid = (at: (i: number) => { x: number; y: number }): Tangle => ({
+      bulbs: wires.slice(0, 7).map((_, i) => at(i)),
+      wires,
+    })
+    const heap = laid(i => ({ x: 0.5 + i * 0.002, y: 0.5 }))
+    const row = laid(i => ({ x: 0.03, y: 0.05 + i * 0.12 }))
+    for (const cheat of [heap, row])
+      expect([crossings(cheat).count, squashed(cheat, 700, 520).length > 3]).toEqual([0, true])
+    // Where a garland starts nothing is heaped, on a phone's field either.
+    for (let level = 0; level < LEVELS.length; level++)
+      for (let seed = 1; seed <= 40; seed++) {
+        const { bulbs } = tangle(level, seeded(seed))
+        expect([level, seed, squashed({ bulbs, wires: [] }, 358, 420)]).toEqual([level, seed, []])
+      }
+    const apart = laid(i => ({ x: 0.5 + Math.cos(i) * 0.4, y: 0.5 + Math.sin(i) * 0.4 }))
+    expect(squashed({ bulbs: apart.bulbs, wires: [] }, 700, 520)).toEqual([])
+  })
+
+  test('wires that share a bulb do not cross, the two of an X do', () => {
+    const bulbs = [
+      { x: 0, y: 0 },
+      { x: 1, y: 1 },
+      { x: 0, y: 1 },
+      { x: 1, y: 0 },
+    ]
+    expect(crossings({ bulbs, wires: [[0, 1], [2, 3]] }).count).toBe(1) // biome-ignore format: one line
+    expect(crossings({ bulbs, wires: [[0, 1], [1, 2]] }).count).toBe(0) // biome-ignore format: one line
+  })
+})
+
+describe('swinging', () => {
+  const run = (s: ReturnType<typeof swing>, seconds: number, vx = 0, weight = 1) => {
+    let most = 0
+    for (let t = 0; t < seconds; t += 1 / 60) {
+      stepSwing(s, 1 / 60, vx, weight)
+      most = Math.max(most, Math.abs(s.angle))
+    }
+    return most
+  }
+
+  test("it takes the hand's speed, swings past the middle and comes to rest", () => {
+    const s = swing()
+    run(s, 0.3, 900)
+    const held = s.angle
+    expect(Math.abs(held)).toBeGreaterThan(5)
+    const signs = new Set<number>()
+    for (let t = 0; t < 1.6; t += 1 / 60) {
+      stepSwing(s, 1 / 60, 0, 1)
+      signs.add(Math.sign(Math.round(s.angle)))
+    }
+    expect(signs.has(1) && signs.has(-1)).toBe(true)
+    run(s, 8)
+    expect(atRest(s)).toBe(true)
+  })
+
+  test('never over the branch, however fast the hand', () => {
+    expect(run(swing(), 2, 20_000)).toBeLessThan(90)
+    // Shaken to and fro in time with it.
+    const s = swing()
+    let most = 0
+    for (let k = 0; k < 12; k++) most = Math.max(most, run(s, 0.55, k % 2 ? 20_000 : -20_000))
+    expect(most).toBeLessThan(90)
+  })
+
+  test('the heavy one presses its own place most, its neighbours less, the far side not at all', () => {
+    const down = (x: number, y = 0.5) => sagAt([{ x: 0.3, y: 0.5, by: 0.05 }], x, y).y
+    expect(down(0.3)).toBeCloseTo(0.05, 5)
+    expect(down(0.3)).toBeGreaterThan(down(0.42))
+    expect(down(0.42)).toBeGreaterThan(down(0.55))
+    expect(down(0.9)).toBeLessThan(0.0001)
+    // The branch gives way, not the tree over it.
+    expect(down(0.3, 0.4)).toBeLessThan(down(0.3, 0.6))
+    // A neighbour slides towards it.
+    expect(sagAt([{ x: 0.3, y: 0.5, by: 0.05 }], 0.4, 0.5).x).toBeLessThan(0)
+  })
+})

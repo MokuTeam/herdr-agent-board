@@ -269,9 +269,12 @@ describe('adapters/handover-store (#697)', () => {
 
   test('what was built in the winter goes along to the new master, and a rollback takes it away there again (#1414)', async () => {
     makeEnv()
-    changeWinter({ op: 'snowman', id: 'man-one', x: 0.5, r: [30, 22, 15], look: 'senior' }, Date.now())
+    changeWinter({ op: 'snowman', id: 'man-one', x: 0.5, r: [30, 22, 15], look: 'senior' })
+    changeWinter({ op: 'tree-done', id: 'r-duck', won: ['duck'] })
+    changeWinter({ op: 'tree-hang', id: 'duck', x: 0.4, y: 0.5, from: 'phone' })
     const built = readWinter().winter
     expect(built.snowmen.map(s => s.id)).toEqual(['man-one'])
+    expect(built.tree?.hung).toMatchObject([{ id: 'duck', x: 0.4, y: 0.5, from: 'phone' }])
     const { entries, bodies, summary } = collectMasterState({}, 'server-1', { pack: true })
     expect(summary.map(s => s.category)).toContain('winter')
     const key = makeEphemeralKey()

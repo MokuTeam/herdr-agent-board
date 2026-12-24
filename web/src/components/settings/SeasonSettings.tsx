@@ -3,6 +3,7 @@ import { dateIn } from '../../../../src/core/time.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { forecastKey, weatherLabel } from '../../models/seasons.ts'
 import { changeSeasons, useSeasonSettings, useSeasons } from '../../state/SeasonProvider.tsx'
+import { setTreeStands, useTreeStands } from '../../state/tree.ts'
 import { PlaceEditor } from '../PlaceEditor.tsx'
 import {
   setIciclesEnabled,
@@ -24,6 +25,7 @@ export function SeasonSettings() {
   const snowOn = enabled && choice !== 'off'
   const iciclesOn = useIciclesEnabled()
   const { light: snowLight, auto, byPace } = useSnowQuality()
+  const treeOn = useTreeStands(now) && choice !== 'off'
   const select = (next: SeasonChoice) => {
     if (next === 'winter' || (choice === 'off' && next !== 'off')) setSnowEnabled(true)
     changeSeasons({ choice: next })
@@ -133,6 +135,18 @@ export function SeasonSettings() {
             disabled={!snowOn}
             label={t('set.snowFull')}
             onToggle={() => setSnowFull(snowLight)}
+          />
+        </div>
+        <div className="set-row">
+          <div className="set-lbl">
+            <b>{t('set.tree')}</b>
+            <small>{t('set.tree.note')}</small>
+          </div>
+          <Switch
+            checked={treeOn}
+            disabled={choice === 'off'}
+            label={t('set.tree')}
+            onToggle={() => setTreeStands(!treeOn, now)}
           />
         </div>
       </div>

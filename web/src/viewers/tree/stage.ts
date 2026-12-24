@@ -1,0 +1,897 @@
+// The big tree (#1415): its picture, which bends under what is heavy, the garland, and the decorations,
+// each a button that hangs from its hook as a pendulum. They are dragged from the box, about the tree
+// and back; a click or Enter does the same for who has no wish to drag. One clock runs while something
+// moves and stops with it.
+import type { TreeDevice } from '../../../../src/core/winter-tree.ts'
+import { type PointerSample, Spring, velocityOf } from '../../models/spring.ts'
+import {
+  BULB_COLORS,
+  BULB_LAYERS,
+  branchAt,
+  CELLS,
+  contextOf,
+  freeSpot,
+  garland,
+  garlandHangs,
+  garlandLit,
+  isDone,
+  SHEET,
+  TOYS,
+  TREE_ASPECT,
+} from '../../models/tree.ts'
+import { atRest, type Sag, type Swing, sagAt, stepSwing, swing } from '../../models/tree-swing.ts'
+import { button, make, toySprite } from './dom.ts'
+import { type TreeHost, timers } from './host.ts'
+import { type Character, character } from './toys.ts'
+
+interface Hung {
+  id: string
+  el: HTMLButtonElement
+  picture: HTMLElement
+  /** Its place on the tree, shares of the picture. */
+  x: number
+  y: number
+  swing: Swing
+  /** Away from its place: in the hand, or on its way to or from it. px of the room. */
+  air: { x: number; y: number; vx: number; vy: number; to: 'hand' | 'tree' | 'box' } | null
+  /** How far its branch gives way under it, shares of the height. */
+  sag: Spring | null
+  character: Character
+}
+
+interface Hand {
+  toy: Hung
+  pointer: number
+  /** From the hook to where it was gripped, px. */
+  dx: number
+  dy: number
+  fromX: number
+  fromY: number
+  moved: boolean
+  trail: PointerSample[]
+  /** It came out of the box: a press that does not move hangs it by itself. */
+  fresh: boolean
+}
+
+export interface Stage {
+  destroy(): void
+  key(e: KeyboardEvent): boolean
+  /** The tree is on show again, or a task covers it. */
+  show(on: boolean): void
+  say(text: string, ms?: number): void
+}
+
+const device = (): TreeDevice =>
+  !window.matchMedia?.('(pointer: coarse)').matches
+    ? 'desktop'
+    : Math.min(window.screen.width, window.screen.height) < 600
+      ? 'phone'
+      : 'tablet'
+
+/** The same for this browser every time: what "works on my machine" shows on it. */
+const machine = (): number =>
+  [...`${navigator.userAgent}|${window.screen.width}`].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 9973, 7)
+
+const NEAR = 5
+
+export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement): Stage {
+  const { t } = host
+  const canvas = make('canvas', 'tree-canvas', { 'aria-hidden': 'true' })
+  const layers = Array.from({ length: BULB_LAYERS }, () => make('canvas', 'tree-light', { 'aria-hidden': 'true' }))
+  const scene = make('div', 'tree-stage', {}, {}, make('div', 'tree-sky'), canvas, ...layers)
+  const toys = make('div', 'tree-toys')
+  const bubble = make('p', 'tree-say', { role: 'status' })
+  const frog = make('div', 'tree-frog', { 'aria-hidden': 'true' }, {}, host.frog())
+  const story = make('div', 'tree-story', { hidden: '' })
+  scene.append(frog, bubble)
+  view.prepend(scene)
+  view.append(toys, story)
+
+  const hung = new Map<string, Hung>()
+  const wait = timers()
+  const { wires, bulbs } = garland()
+  let body: HTMLImageElement | null = null
+  let sheet: HTMLImageElement | null = null
+  let place = { left: 0, top: 0, w: 0, h: 0 }
+  let hand: Hand | null = null
+  let frame = 0
+  let last = 0
+  let shown = true
+  let gone = false
+  let lit = garlandLit(host.tree())
+  let told: string | null = null
+  let limit: { until: number; seconds: number } | null = null
+
+  // ---------------------------------------------------------------- drawing
+
+  const sags = (): Sag[] =>
+    [...hung.values()].flatMap(h => (h.sag && h.sag.value > 0.0004 ? [{ x: h.x, y: h.y, by: h.sag.value }] : []))
+
+  /** Where a hook at (x, y) of the picture is, px of the room. */
+  function at(x: number, y: number, bent: readonly Sag[]): { x: number; y: number } {
+    const by = bent.length ? sagAt(bent, x, y) : { x: 0, y: 0 }
+    return { x: place.left + (x + by.x) * place.w, y: place.top + (y + by.y) * place.h }
+  }
+
+  function paint(): void {
+    const ctx = canvas.getContext('2d')
+    if (!ctx || !body || !place.w) return
+    const scale = canvas.width / Math.max(1, scene.clientWidth)
+    const bent = sags()
+    ctx.setTransform(scale, 0, 0, scale, 0, 0)
+    ctx.clearRect(0, 0, scene.clientWidth, scene.clientHeight)
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(body, place.left, place.top, place.w, place.h)
+    for (const s of bent) bend(ctx, bent, s)
+    if (!garlandHangs(host.tree())) return
+    ctx.lineWidth = Math.max(1, place.h * 0.0032)
+    ctx.strokeStyle = 'rgba(10, 34, 24, 0.75)'
+    ctx.lineCap = 'round'
+    for (const wire of wires) {
+      ctx.beginPath()
+      for (const p of wire) {
+        const spot = at(p.x, p.y, bent)
+        ctx.lineTo(spot.x, spot.y)
+      }
+      ctx.stroke()
+    }
+    const size = place.h * 0.034
+    for (const [i, b] of bulbs.entries()) {
+      const spot = at(b.x, b.y, bent)
+      ctx.save()
+      ctx.translate(spot.x, spot.y - size * 0.08)
+      ctx.rotate(Math.sin(i * 2.4) * 0.22)
+      if (sheet) {
+        const { cell, cols } = SHEET
+        const [sx, sy] = [(CELLS.bulb % cols) * cell, Math.floor(CELLS.bulb / cols) * cell]
+        ctx.drawImage(sheet, sx, sy, cell, cell, -size / 2, 0, size, size)
+      }
+      ctx.restore()
+    }
+    for (const [i, layer] of layers.entries()) glow(layer, i, bent, size)
+  }
+
+  /** The part of the picture around a pressed branch, drawn again in small pieces, each where it went. */
+  function bend(ctx: CanvasRenderingContext2D, bent: readonly Sag[], s: Sag): void {
+    if (!body) return
+    // The whole width, so that no upright seam is left where a piece would end.
+    const [x0, x1] = [0, 1]
+    const y0 = Math.max(0, s.y - 0.15)
+    const y1 = Math.min(1, s.y + 0.34)
+    ctx.clearRect(place.left + x0 * place.w - 1, place.top + y0 * place.h, (x1 - x0) * place.w + 2, (y1 - y0) * place.h)
+    const cols = Math.ceil((x1 - x0) * 76)
+    const rows = 18
+    const { naturalWidth: iw, naturalHeight: ih } = body
+    // Each piece laps over the next ones, or the sky shows through their soft edges.
+    const lap = 0.8
+    const [lapX, lapY] = [(lap * iw) / place.w, (lap * ih) / place.h]
+    for (let c = 0; c < cols; c++) {
+      const u0 = x0 + ((x1 - x0) * c) / cols
+      const u1 = x0 + ((x1 - x0) * (c + 1)) / cols
+      const um = (u0 + u1) / 2
+      let top = at(um, y0, bent)
+      for (let r = 0; r < rows; r++) {
+        const v0 = y0 + ((y1 - y0) * r) / rows
+        const v1 = y0 + ((y1 - y0) * (r + 1)) / rows
+        const low = at(um, v1, bent)
+        const left = at(u0, (v0 + v1) / 2, bent).x
+        const right = at(u1, (v0 + v1) / 2, bent).x
+        ctx.drawImage(
+          body,
+          u0 * iw - lapX,
+          v0 * ih - lapY,
+          (u1 - u0) * iw + 2 * lapX,
+          (v1 - v0) * ih + 2 * lapY,
+          left - lap,
+          top.y - lap,
+          right - left + 2 * lap,
+          low.y - top.y + 2 * lap,
+        )
+        top = low
+      }
+    }
+  }
+
+  function glow(layer: HTMLCanvasElement, index: number, bent: readonly Sag[], size: number): void {
+    const ctx = layer.getContext('2d')
+    if (!ctx) return
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, layer.width, layer.height)
+    if (!lit) return
+    const scale = layer.width / Math.max(1, scene.clientWidth)
+    ctx.setTransform(scale, 0, 0, scale, 0, 0)
+    const color = BULB_COLORS[index] ?? BULB_COLORS[0]
+    for (const b of bulbs) {
+      if (b.layer !== index) continue
+      const spot = at(b.x, b.y, bent)
+      const y = spot.y + size * 0.52
+      const halo = ctx.createRadialGradient(spot.x, y, 0, spot.x, y, size * 2.1)
+      halo.addColorStop(0, `${color}f0`)
+      halo.addColorStop(0.18, `${color}c0`)
+      halo.addColorStop(0.42, `${color}48`)
+      halo.addColorStop(1, `${color}00`)
+      ctx.fillStyle = halo
+      ctx.fillRect(spot.x - size * 2.2, y - size * 2.2, size * 4.4, size * 4.4)
+      const core = ctx.createRadialGradient(spot.x, y, 0, spot.x, y, size * 0.34)
+      core.addColorStop(0, 'rgba(255, 255, 255, 0.95)')
+      core.addColorStop(1, 'rgba(255, 255, 255, 0)')
+      ctx.fillStyle = core
+      ctx.fillRect(spot.x - size, y - size, size * 2, size * 2)
+    }
+  }
+
+  function measure(): void {
+    if (gone || !scene.clientWidth) return
+    const { clientWidth: w, clientHeight: h } = scene
+    const scale = Math.min(2, window.devicePixelRatio || 1)
+    for (const el of [canvas, ...layers]) {
+      // The lights are soft: half the points do.
+      const own = el === canvas ? scale : Math.max(0.75, scale / 2)
+      const [cw, ch] = [Math.round(w * own), Math.round(h * own)]
+      if (el.width === cw && el.height === ch) continue
+      el.width = cw
+      el.height = ch
+    }
+    const high = Math.min(h * 0.95 - 14, (w * 0.94) / TREE_ASPECT)
+    place = {
+      h: high,
+      w: high * TREE_ASPECT,
+      left: (w - high * TREE_ASPECT) / 2,
+      top: h - high - Math.min(26, h * 0.035),
+    }
+    for (const toy of hung.values()) fit(toy)
+    paint()
+    draw()
+  }
+
+  /** Its size, and the point it swings from. */
+  function fit({ id, el, picture }: Hung): void {
+    const toy = TOYS[id]
+    if (!toy) return
+    const size = Math.max(34, toy.size * place.h)
+    el.style.width = el.style.height = `${size}px`
+    el.style.marginLeft = `${-toy.hook * size}px`
+    el.style.transformOrigin = `${toy.hook * 100}% 2%`
+    picture.style.transformOrigin = `${toy.hook * 100}% 2%`
+    if (id === 'context') {
+      const { size: grown } = contextOf(host.tree().hung)
+      picture.style.transform = `scale(${grown})`
+    }
+  }
+
+  function draw(): void {
+    const bent = sags()
+    for (const toy of hung.values()) {
+      const spot = toy.air ?? at(toy.x, toy.y, bent)
+      toy.el.style.transform = `translate(${spot.x.toFixed(2)}px, ${spot.y.toFixed(2)}px) rotate(${toy.swing.angle.toFixed(2)}deg)`
+    }
+  }
+
+  // ---------------------------------------------------------------- motion
+
+  function step(now: number): void {
+    frame = 0
+    const dt = Math.min(0.05, (now - (last || now)) / 1000)
+    last = now
+    let moving = !!hand
+    let bending = false
+    for (const toy of [...hung.values()]) {
+      const weight = TOYS[toy.id]?.weight ?? 1
+      const air = toy.air
+      if (air && air.to === 'hand' && hand) {
+        // The hand's speed as the body feels it, not each single report of the pointer.
+        const seen = velocityOf([...hand.trail, { x: hand.trail.at(-1)?.x ?? 0, y: hand.trail.at(-1)?.y ?? 0, t: now }])
+        air.vx += (seen.x - air.vx) * Math.min(1, dt * 14)
+        air.vy += (seen.y - air.vy) * Math.min(1, dt * 14)
+      } else if (air) {
+        const goal = air.to === 'box' ? boxSpot(toy.id) : at(toy.x, toy.y, sags())
+        // Critically damped, from where it is and as fast as it goes: it can be caught on the way.
+        const [k, c] = air.to === 'box' ? [190, 27] : [260, 31]
+        for (let left = dt; left > 0; left -= 1 / 240) {
+          const h = Math.min(left, 1 / 240)
+          air.vx += (-k * (air.x - goal.x) - c * air.vx) * h
+          air.vy += (-k * (air.y - goal.y) - c * air.vy) * h
+          air.x += air.vx * h
+          air.y += air.vy * h
+        }
+        if (Math.hypot(air.x - goal.x, air.y - goal.y) < 0.6 && Math.hypot(air.vx, air.vy) < 14) arrived(toy, air.to)
+        moving = true
+      }
+      stepSwing(toy.swing, dt, toy.air?.vx ?? 0, weight)
+      if (!atRest(toy.swing)) moving = true
+      if (toy.sag?.moving) bending = moving = true
+    }
+    if (bending) paint()
+    draw()
+    if (told) tellAt(told)
+    if (moving && shown && !gone) frame = requestAnimationFrame(step)
+    else last = 0
+  }
+
+  function wake(): void {
+    if (!frame && shown && !gone) frame = requestAnimationFrame(step)
+  }
+
+  /** The middle of its place in the box, or of the box while it has none there. */
+  function boxSpot(id: string): { x: number; y: number } {
+    const target = box.querySelector(`[data-toy="${id}"]`) ?? box
+    const r = target.getBoundingClientRect()
+    const v = view.getBoundingClientRect()
+    return { x: r.left - v.left + r.width / 2, y: r.top - v.top + Math.min(r.height / 2 - 20, 40) }
+  }
+
+  function arrived(toy: Hung, where: 'hand' | 'tree' | 'box'): void {
+    if (where === 'box') {
+      toy.character.destroy()
+      toy.el.remove()
+      hung.delete(toy.id)
+      fill()
+      return
+    }
+    toy.air = null
+    press(toy)
+    nudge(toy)
+  }
+
+  /** What is heavy takes its branch down with it. */
+  function press(toy: Hung): void {
+    const heavy = TOYS[toy.id]?.heavy
+    if (!heavy) return
+    toy.sag ??= new Spring({ value: 0, precision: 0.0002, onUpdate: wake })
+    toy.sag.to(heavy, { damping: 0.42, response: 0.62 })
+    if (host.still()) paint()
+  }
+
+  /** What hangs near by feels it. */
+  function nudge(by: Hung): void {
+    if (host.still()) return
+    const strong = TOYS[by.id]?.heavy ? 3 : 1
+    for (const toy of hung.values()) {
+      const [dx, dy] = [(toy.x - by.x) * TREE_ASPECT, toy.y - by.y]
+      const near = Math.exp(-(dx * dx + dy * dy) / (0.02 * strong))
+      if (toy !== by) toy.swing.speed += near * 42 * strong * Math.sign(dx || 1)
+    }
+    wake()
+  }
+
+  // ---------------------------------------------------------------- hanging
+
+  function create(id: string, x: number, y: number): Hung | null {
+    const toy = TOYS[id]
+    if (!toy) return null
+    const picture = toySprite(id)
+    const el = make(
+      'button',
+      'tree-toy',
+      { type: 'button', 'data-toy': id, 'aria-label': t(`tree.toy.${id}`) },
+      {},
+      picture,
+    )
+    const one: Hung = {
+      id,
+      el,
+      picture,
+      x,
+      y,
+      swing: swing(toy.rest ?? 0),
+      air: null,
+      sag: null,
+      character: character(id, {
+        host,
+        el,
+        picture,
+        machine: machine(),
+        tell: text => tell(id, text),
+        rest: angle => {
+          one.swing.rest = angle
+          if (host.still()) one.swing.angle = angle
+          wake()
+        },
+        kick: speed => {
+          if (!host.still()) one.swing.speed += speed
+          wake()
+        },
+        press: by => {
+          one.sag?.to(one.sag.target, { velocity: by })
+          wake()
+        },
+      }),
+    }
+    listen(one)
+    toys.append(el)
+    hung.set(id, one)
+    fit(one)
+    return one
+  }
+
+  function listen(toy: Hung): void {
+    const { el, id } = toy
+    el.addEventListener('pointerdown', e => {
+      if (e.button || hand) return
+      grip(e, toy, el, false)
+    })
+    el.addEventListener('pointerenter', e => {
+      if (e.pointerType !== 'mouse' || hand) return
+      // Brushed by the hand in passing.
+      if (!host.still()) toy.swing.speed -= Math.max(-90, Math.min(90, e.movementX * 9))
+      wake()
+      wait.after(told ? 0 : 180, () => {
+        if (el.matches(':hover') && !hand) tell(id)
+      })
+    })
+    el.addEventListener('pointerleave', () => wait.after(260, maybeQuiet))
+    el.addEventListener('focus', () => {
+      if (el.matches(':focus-visible')) tell(id)
+    })
+    el.addEventListener('blur', () => wait.after(60, maybeQuiet))
+    // A press with the hand is told apart from a drag in release(); this is Enter and Space.
+    el.addEventListener('click', e => {
+      if (e.detail === 0) poke(toy)
+    })
+    el.addEventListener('keydown', e => {
+      const by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+      if (by) {
+        const spot = branchAt(toy.x + (by[0] ?? 0) * 0.02, toy.y + (by[1] ?? 0) * 0.02)
+        if (spot) {
+          ;[toy.x, toy.y] = [spot.x, spot.y]
+          keep(toy)
+          if (toy.sag) paint()
+          draw()
+          tellAt(id)
+        }
+        e.preventDefault()
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        takeOff(id)
+        e.preventDefault()
+      }
+    })
+  }
+
+  const keep = ({ id, x, y }: Hung) => {
+    host.change({ op: 'tree-hang', id, x: round(x), y: round(y), from: device() })
+  }
+  const round = (v: number) => Math.round(v * 1e4) / 1e4
+
+  function grip(e: PointerEvent, toy: Hung, on: HTMLElement, fresh: boolean): void {
+    const v = view.getBoundingClientRect()
+    const spot = toy.air ?? at(toy.x, toy.y, sags())
+    const [x, y] = [e.clientX - v.left, e.clientY - v.top]
+    try {
+      on.setPointerCapture(e.pointerId)
+    } catch {
+      // Gone already (a very quick tap): it ends as a press.
+    }
+    hand = {
+      toy,
+      pointer: e.pointerId,
+      dx: fresh ? 0 : x - spot.x,
+      dy: fresh ? toy.el.offsetHeight * 0.4 : y - spot.y,
+      fromX: x,
+      fromY: y,
+      moved: false,
+      trail: [{ x, y, t: performance.now() }],
+      fresh,
+    }
+    // Caught in the air it stays with the hand at once.
+    if (toy.air && !fresh) lift(hand)
+    on.addEventListener('pointermove', moveHand)
+    on.addEventListener('pointerup', release)
+    on.addEventListener('pointercancel', cancel)
+  }
+
+  function lift(h: Hand): void {
+    const { toy } = h
+    h.moved = true
+    const spot = toy.air ?? at(toy.x, toy.y, sags())
+    toy.air = { x: spot.x, y: spot.y, vx: 0, vy: 0, to: 'hand' }
+    toy.el.hidden = false
+    toy.el.classList.add('held')
+    if (toy.sag) {
+      toy.sag.to(0, { damping: 0.5, response: 0.5 })
+      if (host.still()) paint()
+    }
+    quiet()
+    wake()
+  }
+
+  function moveHand(e: PointerEvent): void {
+    if (!hand || e.pointerId !== hand.pointer) return
+    const v = view.getBoundingClientRect()
+    const [x, y] = [e.clientX - v.left, e.clientY - v.top]
+    hand.trail.push({ x, y, t: performance.now() })
+    if (hand.trail.length > 12) hand.trail.shift()
+    if (!hand.moved) {
+      if (Math.hypot(x - hand.fromX, y - hand.fromY) < NEAR) return
+      lift(hand)
+      if (hand.fresh) fill()
+    }
+    const { air } = hand.toy
+    if (!air) return
+    air.x = x - hand.dx
+    air.y = y - hand.dy
+    if (host.still()) draw()
+    wake()
+  }
+
+  function letGo(e: PointerEvent): Hand | null {
+    if (!hand || e.pointerId !== hand.pointer) return null
+    const h = hand
+    const on = e.currentTarget as HTMLElement
+    on.removeEventListener('pointermove', moveHand)
+    on.removeEventListener('pointerup', release)
+    on.removeEventListener('pointercancel', cancel)
+    h.toy.el.classList.remove('held')
+    hand = null
+    return h
+  }
+
+  function release(e: PointerEvent): void {
+    const h = letGo(e)
+    if (!h) return
+    const { toy } = h
+    if (!h.moved || !toy.air) {
+      if (h.fresh) byItself(toy)
+      else poke(toy, e.pointerType !== 'mouse')
+      return
+    }
+    const speed = velocityOf(h.trail)
+    toy.air.vx = speed.x
+    toy.air.vy = speed.y
+    const spot = branchAt((toy.air.x - place.left) / place.w, (toy.air.y - place.top) / place.h)
+    if (!spot) {
+      const was = host.tree().hung.some(o => o.id === toy.id)
+      // Let go over the box it goes in without a word.
+      const over = box.getBoundingClientRect()
+      if (e.clientX < over.left || e.clientX > over.right || e.clientY < over.top || e.clientY > over.bottom)
+        say(t('tree.say.offTree'))
+      if (was) takeOff(toy.id)
+      else home(toy)
+      return
+    }
+    hang(toy, spot)
+  }
+
+  function cancel(e: PointerEvent): void {
+    const h = letGo(e)
+    if (!h) return
+    const { toy } = h
+    if (h.fresh) {
+      if (toy.air) home(toy)
+      else discard(toy)
+    } else if (toy.air) toy.air.to = 'tree'
+    wake()
+  }
+
+  /** Not taken after all: as if it had never left the box. */
+  function discard(toy: Hung): void {
+    toy.character.destroy()
+    toy.el.remove()
+    hung.delete(toy.id)
+    fill()
+  }
+
+  /** Back into the box. */
+  function home(toy: Hung): void {
+    if (toy.air && !host.still()) {
+      toy.air.to = 'box'
+      fill()
+      wake()
+    } else discard(toy)
+  }
+
+  function hang(toy: Hung, spot: { x: number; y: number }): void {
+    if (toy.id === 'limit' && refused()) {
+      home(toy)
+      return
+    }
+    ;[toy.x, toy.y] = [spot.x, spot.y]
+    if (toy.air && !host.still()) toy.air.to = 'tree'
+    else {
+      toy.air = null
+      press(toy)
+    }
+    keep(toy)
+    fill()
+    draw()
+    wake()
+  }
+
+  /** The 429 does not hang at the first go; asked again too soon it wants twice the time, but not for ever. */
+  function refused(): boolean {
+    if (isDone(host.tree(), 'limit-met')) return false
+    const now = Date.now()
+    if (limit && now >= limit.until) {
+      host.change({ op: 'tree-done', id: 'limit-met', won: [] })
+      return false
+    }
+    if (limit && limit.seconds >= 12) {
+      say(t('tree.toy.limit.most'))
+      return true
+    }
+    const seconds = limit ? limit.seconds * 2 : 3
+    say(limit ? t('tree.toy.limit.early', { s: limit.seconds, next: seconds }) : t('tree.toy.limit.refused', { s: 3 }))
+    const mine = { until: now + seconds * 1000, seconds }
+    limit = mine
+    wait.after(seconds * 1000, () => {
+      if (limit === mine) say(t('tree.toy.limit.ready'))
+    })
+    return true
+  }
+
+  /** Pressed in the box, not dragged: it goes to a place that is free. */
+  function byItself(toy: Hung): void {
+    const spot = boxSpot(toy.id)
+    toy.el.hidden = false
+    toy.air = { ...spot, vx: 0, vy: -240, to: 'tree' }
+    hang(toy, freeSpot(host.tree().hung))
+    // The place in the box is gone, and the focus with it.
+    if (document.activeElement === document.body || box.contains(document.activeElement))
+      toy.el.focus({ preventScroll: true })
+  }
+
+  function takeOff(id: string): void {
+    const toy = hung.get(id)
+    quiet()
+    host.change({ op: 'tree-off', id })
+    if (!toy) return
+    const spot = toy.air ?? at(toy.x, toy.y, sags())
+    toy.sag?.to(0, { damping: 0.5, response: 0.5 })
+    toy.air = { x: spot.x, y: spot.y, vx: toy.air?.vx ?? 0, vy: toy.air?.vy ?? -160, to: 'box' }
+    if (toy.el === document.activeElement) toy.el.blur()
+    if (host.still()) {
+      discard(toy)
+      paint()
+    }
+    fill()
+    wake()
+  }
+
+  // ---------------------------------------------------------------- the box
+
+  function fill(): void {
+    const { won } = host.tree()
+    const known = new Map([...box.children].map(el => [(el as HTMLElement).dataset.toy, el]))
+    const items: Element[] = []
+    for (const { id } of won) {
+      const toy = hung.get(id)
+      if (!TOYS[id] || host.tree().hung.some(o => o.id === id) || toy?.air?.to === 'tree') continue
+      const el = known.get(id) ?? inTheBox(id)
+      // Its place is kept while it is out in the hand (which holds on to this very element) or on its way back.
+      el.classList.toggle('out', !!toy && (toy.air !== null || !hand?.fresh))
+      items.push(el)
+    }
+    for (const el of [...box.children]) if (!items.includes(el)) el.remove()
+    for (const [i, el] of items.entries()) if (box.children[i] !== el) box.insertBefore(el, box.children[i] ?? null)
+    if (!items.length) box.append(make('p', 'tree-empty', {}, {}, t(won.length ? 'tree.box.out' : 'tree.box.empty')))
+  }
+
+  function inTheBox(id: string): HTMLElement {
+    const name = t(`tree.toy.${id}`)
+    const el = make(
+      'button',
+      'tree-item',
+      { type: 'button', 'data-toy': id, title: name, 'aria-label': name },
+      {},
+      toySprite(id),
+    )
+    el.addEventListener('pointerdown', e => {
+      if (e.button || hand || hung.has(id)) return
+      const toy = create(id, 0.5, 0.5)
+      if (!toy) return
+      // Not in sight until it is pulled out.
+      toy.el.hidden = true
+      const spot = boxSpot(id)
+      ;[toy.x, toy.y] = [(spot.x - place.left) / place.w, (spot.y - place.top) / place.h]
+      grip(e, toy, el, true)
+    })
+    el.addEventListener('click', e => {
+      if (e.detail !== 0 || hung.has(id)) return
+      const toy = create(id, 0.5, 0.5)
+      if (toy) byItself(toy)
+    })
+    return el
+  }
+
+  // ---------------------------------------------------------------- what is told
+
+  function say(text: string, ms = 5200): void {
+    bubble.textContent = text
+    bubble.dataset.on = '1'
+    const mine = {}
+    speaking = mine
+    wait.after(ms, () => {
+      if (speaking === mine) delete bubble.dataset.on
+    })
+  }
+  let speaking: object | null = null
+
+  function tell(id: string, line?: string): void {
+    const toy = hung.get(id)
+    const kept = host.tree().hung.find(o => o.id === id)
+    if (!toy || !kept || toy.air) return
+    const by = host.tree().won.find(w => w.id === id)?.by ?? ''
+    const how = by.startsWith('r-') ? t('tree.riddle.of') : by ? t(`tree.quest.${by}`) : ''
+    const when = new Intl.DateTimeFormat(host.lang, {
+      day: 'numeric',
+      month: 'long',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(kept.at)
+    const meta =
+      id === 'context' && contextOf(host.tree().hung).compact
+        ? '…'
+        : [how, when, t(`tree.from.${kept.from}`)].filter(Boolean).join(' · ')
+    story.replaceChildren(
+      make('b', '', {}, {}, t(`tree.toy.${id}`)),
+      make('p', '', { role: 'status' }, {}, line ?? toy.character.story()),
+      make('small', '', {}, {}, meta),
+      button(t('tree.off'), 'tree-off', () => takeOff(id)),
+    )
+    story.hidden = false
+    if (told !== id) hung.get(told ?? '')?.el.classList.remove('told')
+    told = id
+    toy.el.classList.add('told')
+    toy.character.looked?.()
+    tellAt(id)
+  }
+
+  /** Beside what it is about, inside the stage. */
+  function tellAt(id: string): void {
+    const toy = hung.get(id)
+    if (!toy || story.hidden) return
+    const spot = at(toy.x, toy.y, sags())
+    const [w, h] = [story.offsetWidth, story.offsetHeight]
+    const size = toy.el.offsetHeight
+    const room = scene.clientWidth
+    const right = spot.x + size * 0.62 + 10
+    const left = spot.x - size * 0.62 - 10 - w
+    // On a narrow stage under it or over it, else beside it.
+    const beside = right + w < room - 6 ? right : left > 6 ? left : Math.max(6, Math.min(room - w - 6, spot.x - w / 2))
+    const under = right + w >= room - 6 && left <= 6
+    const top = under ? (spot.y + size + h + 10 < scene.clientHeight ? spot.y + size + 8 : spot.y - h - 10) : spot.y
+    story.style.transform = `translate(${Math.round(beside)}px, ${Math.round(Math.max(6, Math.min(scene.clientHeight - h - 6, top)))}px)`
+  }
+
+  function quiet(): void {
+    hung.get(told ?? '')?.el.classList.remove('told')
+    told = null
+    story.hidden = true
+  }
+
+  function maybeQuiet(): void {
+    const toy = hung.get(told ?? '')
+    if (toy && (toy.el.matches(':hover') || toy.el === document.activeElement || story.matches(':hover'))) return
+    if (toy && story.contains(document.activeElement)) return
+    // On a touch screen nothing hovers: it stays until something else is touched.
+    if (window.matchMedia?.('(hover: none)').matches) return
+    quiet()
+  }
+
+  function poke(toy: Hung, touch = false): void {
+    // The first tap of a finger asks what it is, as a hovering mouse does.
+    if (touch && told !== toy.id) {
+      tell(toy.id)
+      return
+    }
+    if (!host.still()) toy.swing.speed += (Math.random() < 0.5 ? -1 : 1) * 130
+    wake()
+    toy.character.poke()
+  }
+
+  const elsewhere = (e: PointerEvent) => {
+    if (told && e.target instanceof Element && !e.target.closest('.tree-story, .tree-toy')) quiet()
+  }
+  view.addEventListener('pointerdown', elsewhere)
+  story.addEventListener('pointerleave', () => wait.after(260, maybeQuiet))
+
+  // ---------------------------------------------------------------- the state
+
+  /** What another device did, and what a task gave. */
+  function sync(): void {
+    const tree = host.tree()
+    for (const one of tree.hung) {
+      const toy = hung.get(one.id)
+      if (!toy) {
+        const made = create(one.id, one.x, one.y)
+        if (made) press(made)
+      } else if (
+        hand?.toy !== toy &&
+        toy.air?.to !== 'box' &&
+        (Math.abs(toy.x - one.x) > 1e-3 || Math.abs(toy.y - one.y) > 1e-3)
+      ) {
+        const spot = at(toy.x, toy.y, sags())
+        toy.air ??= { ...spot, vx: 0, vy: 0, to: 'tree' }
+        ;[toy.x, toy.y] = [one.x, one.y]
+        if (host.still()) toy.air = null
+      }
+    }
+    for (const toy of [...hung.values()])
+      if (hand?.toy !== toy && !toy.air && !tree.hung.some(o => o.id === toy.id)) discard(toy)
+    const balloon = hung.get('context')
+    if (balloon) {
+      const small = balloon.el.dataset.compact === '1'
+      const { compact } = contextOf(tree.hung)
+      if (compact && !small && balloon.el.dataset.compact !== undefined) say(t('tree.toy.context.now'))
+      balloon.el.dataset.compact = compact ? '1' : '0'
+      fit(balloon)
+    }
+    const now = garlandLit(tree)
+    if (now !== lit) {
+      lit = now
+      say(t(now ? 'tree.say.lit' : 'tree.say.unlit'))
+    }
+    view.classList.toggle('lit', lit)
+    paint()
+    fill()
+    draw()
+    wake()
+  }
+
+  const unwatch = host.watch(() => {
+    if (!gone) sync()
+  })
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+  observer?.observe(scene)
+
+  void Promise.all([host.picture('tree-big.webp'), host.picture('tree-toys.webp')]).then(
+    ([tree, toysSheet]) => {
+      if (gone) return
+      ;[body, sheet] = [tree, toysSheet]
+      measure()
+    },
+    () => {},
+  )
+  measure()
+  sync()
+
+  function greet(): void {
+    const { won, hung: up } = host.tree()
+    const hour = new Date().getHours()
+    if (!won.length) say(t('tree.say.bare'), 9000)
+    else if (!up.length) say(t('tree.say.hint'), 9000)
+    else if (garlandHangs(host.tree()) && !lit) say(t('tree.say.syntax'), 9000)
+    else if (hour < 5) say(t('tree.say.night'))
+    else if (won.length === up.length && won.length >= 21) say(t('tree.say.full'))
+    else say(t('tree.say.back'))
+  }
+  greet()
+
+  return {
+    say,
+    show(on) {
+      shown = on
+      if (on) {
+        measure()
+        sync()
+        const { won, hung: up } = host.tree()
+        if (won.length > up.length && !up.length) say(t('tree.say.hint'), 9000)
+        else if (garlandHangs(host.tree()) && !lit) say(t('tree.say.syntax'), 9000)
+      } else {
+        quiet()
+        cancelAnimationFrame(frame)
+        frame = 0
+        last = 0
+      }
+    },
+    key(e) {
+      if (e.key !== 'Escape' || !told) return false
+      quiet()
+      return true
+    },
+    destroy() {
+      gone = true
+      cancelAnimationFrame(frame)
+      wait.clear()
+      unwatch()
+      observer?.disconnect()
+      view.removeEventListener('pointerdown', elsewhere)
+      for (const toy of hung.values()) {
+        toy.sag?.stop()
+        toy.character.destroy()
+      }
+      scene.remove()
+      toys.remove()
+      story.remove()
+    },
+  }
+}
