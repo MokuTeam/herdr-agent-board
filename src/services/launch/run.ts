@@ -28,7 +28,7 @@ import {
   worktreeCreate,
   worktreeOpen,
 } from '../../adapters/herdr.ts'
-import { readNodeEnv } from '../../adapters/node-env.ts'
+import { readCodexNodeEnv, readNodeEnv } from '../../adapters/node-env.ts'
 import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
 import { forgetProfilePane } from '../../adapters/profile-panes.ts'
@@ -61,7 +61,6 @@ import { forkCard } from '../../core/links.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
-import { DEFAULT_PROFILE } from '../../core/profiles.ts'
 import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
@@ -346,7 +345,7 @@ export function launchRunner({
     // variables. Read on every board, node or master: a node made the master by a handover keeps the
     // file and its sessions still need it (#824). No file, nothing changes.
     // A Codex has no Claude profile: it gets the default one's file, as from spawn-agent (#1588).
-    l.nodeEnv = readNodeEnv(l.agent === CODEX_AGENT && !l.fork ? DEFAULT_PROFILE : l.profile, deps.log)
+    l.nodeEnv = l.agent === CODEX_AGENT ? readCodexNodeEnv(deps.log) : readNodeEnv(l.profile, deps.log)
     const compactCard = l.resume ? readCard(l.resume) : l.sessionGiven ? readCard(l.sessionGiven) : null
     l.compactWindow = l.agent === CLAUDE_AGENT ? compactWindowTokens(compactCard, deps.cfg.compact) : null
     // A resumed one has its id and its card already; the card is told the profile it is meant to

@@ -101,11 +101,14 @@ delete process.env[OWNER_START]
 
 /**
  * The profile's env file (#507) for the new tab, on a node or the master alike (#824): a board made
- * the master by a handover keeps its node's files. No file, no variables.
+ * the master by a handover keeps its node's files. No file, no variables. A Codex: readCodexNodeEnv.
  */
-async function nodeEnvOf(): Promise<Pick<Parameters<typeof spawnAgent>[1] & object, 'nodeEnv'>> {
-  const { readNodeEnv } = await import('../adapters/node-env.ts')
-  return { nodeEnv: profile => readNodeEnv(profile, msg => console.error(`spawn-agent: ${msg}`)) }
+async function nodeEnvOf(
+  agent: SpawnOptions['agent'],
+): Promise<Pick<Parameters<typeof spawnAgent>[1] & object, 'nodeEnv'>> {
+  const { readCodexNodeEnv, readNodeEnv } = await import('../adapters/node-env.ts')
+  const log = (msg: string): void => console.error(`spawn-agent: ${msg}`)
+  return { nodeEnv: profile => (agent === 'codex' ? readCodexNodeEnv(log) : readNodeEnv(profile, log)) }
 }
 
 /**
@@ -182,7 +185,7 @@ async function startNow(
     env: process.env,
     home,
     ticketNames: launch.linkedWorkspaces === true,
-    ...(await nodeEnvOf()),
+    ...(await nodeEnvOf(o.agent)),
     // herdr reported an agent in the new pane: a start that fails after this still runs (#815).
     onAgent: pane => {
       opened = pane

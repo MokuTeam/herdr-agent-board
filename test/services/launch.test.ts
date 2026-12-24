@@ -2893,8 +2893,9 @@ test('#1588: a Codex gets the variables of the node’s env file beside CODEX_HO
     assert.equal(l.state, 'done', l.error)
     const tab = callOf(box, 'tab', 'create')
     const given = tab.flatMap((a, i) => (tab[i - 1] === '--env' ? [a] : [])).sort()
-    const home = dedicated ? homeIn(box) : theirs
-    assert.deepEqual(given, [`CODEX_HOME=${home}`, `MCP_DOCS_AUTHORIZATION=${CANARY}`])
+    // The home is config.json's codexHome or Codex's own, never the file's: the board looks in no other (#1593).
+    const home = dedicated ? [`CODEX_HOME=${homeIn(box)}`] : []
+    assert.deepEqual(given, [...home, `MCP_DOCS_AUTHORIZATION=${CANARY}`])
     // herdr's words that quote what it was given.
     box.state({ ...herdr, 'tab create': { error: `bad argument MCP_DOCS_AUTHORIZATION=${CANARY}` } })
     const failed = await launched(await started({ ...job, name: 'Codex fails' }))
@@ -2905,7 +2906,8 @@ test('#1588: a Codex gets the variables of the node’s env file beside CODEX_HO
     const { stdout, stderr } = await proc.exited
     const said = [page, stdout, stderr, JSON.stringify(proc.messages)].join('\n')
     assert.match(said, /launch Codex fails .*bad argument/)
-    assert.equal(said.includes('c4n4ry'), false)
+    assert.match(said, /CODEX_HOME in default\.env is left out for a Codex/)
+    assert.equal(said.includes('c4n4ry') || said.includes('home in the file'), false)
   }
 }, 60_000)
 

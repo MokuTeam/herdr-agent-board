@@ -13,6 +13,7 @@ import { askBoard } from '../../src/services/launch/spawn-board.ts'
 import { codexHome, hooksQuestion, LOCKED_CONFIG, trustIn } from '../support/codex-hooks.ts'
 import { gitDir, pluginRepo } from '../support/plugin-tar.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 // spawn-agent --agent codex (#426, stage B): its command line, its start against the fake herdr,
 // and what the other agents' starts must not pick up from it.
@@ -301,6 +302,27 @@ test('with no options Codex is started as it is: the user’s config.toml decide
   // No brief and no model: nothing waits for a session id, and no card is made.
   expect(callList(box).filter(c => c === 'pane get')).toHaveLength(1)
 }, 30_000)
+
+test('the node’s env file goes to a Codex without its CODEX_HOME, which only codexHome in config.json sets (#1593)', async () => {
+  const home = '/Users/me/.config/herdr/codex 100%'
+  for (const [cfg, own] of [
+    [{}, ''],
+    [{ codexHome: home }, ` --env CODEX_HOME=${home}`],
+  ] as const) {
+    const { box, dir } = await codexBox(cfg)
+    const env = join(stateFolder(box), 'node', 'env')
+    mkdirSync(env, { recursive: true })
+    writeFileSync(join(env, 'default.env'), 'CODEX_HOME=/elsewhere\nMCP_DOCS_AUTHORIZATION=c4n4ry\n')
+    const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex'])
+    assert.equal(r.code, 0, r.stderr)
+    assert.equal(
+      callList(box)[0],
+      `tab create --workspace wA --cwd ${dir} --label Helper --env MCP_DOCS_AUTHORIZATION=c4n4ry${own} --no-focus`,
+    )
+    assert.match(r.stderr, /CODEX_HOME in default\.env is left out for a Codex/)
+    assert.equal(/c4n4ry|elsewhere/.test(r.stderr), false)
+  }
+}, 60_000)
 
 test('codexHome in config.json is CODEX_HOME of the new tab; without it the tab has no env', async () => {
   const home = '/Users/me/.config/herdr/codex 100%'

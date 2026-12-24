@@ -5,6 +5,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type EnvMap, parseEnvFile } from '../core/node-env.ts'
+import { DEFAULT_PROFILE } from '../core/profiles.ts'
 import { nodeDir } from './node-store.ts'
 
 /** The env file of a profile on a node. */
@@ -41,6 +42,19 @@ export function readNodeEnv(profile: string, log: (text: string) => void): EnvMa
   const { vars, refused } = parseEnvFile(text)
   for (const name of refused) log(`node env: ${name} in ${profile}.env is set by the board itself: left out`)
   return vars
+}
+
+/**
+ * What a Codex gets: the default profile's file, as it has no Claude profile, without CODEX_HOME.
+ * config.json's `codexHome` sets that: in a home of the file's the board finds no rollout and has
+ * no hooks (#1593).
+ */
+export function readCodexNodeEnv(log: (text: string) => void): EnvMap | null {
+  const all = Object.entries(readNodeEnv(DEFAULT_PROFILE, log) ?? {})
+  const vars = all.filter(([name]) => name.toUpperCase() !== 'CODEX_HOME')
+  if (vars.length < all.length)
+    log(`node env: CODEX_HOME in ${DEFAULT_PROFILE}.env is left out for a Codex: set codexHome in config.json`)
+  return vars.length ? Object.fromEntries(vars) : null
 }
 
 /**
