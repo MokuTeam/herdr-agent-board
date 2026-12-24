@@ -404,14 +404,14 @@ const codexTotal = (u: Rec): CodexTotal => ({
   output: nonNegInt(u.output_tokens),
 })
 
-/** OpenAI's input_tokens has the cache's reads and writes in it: subtract both, or they count twice. */
+/**
+ * OpenAI's input_tokens has the cache's reads and writes in it: subtract both, or they count twice.
+ * The writes only split what is there, so they never make a request or a token of their own.
+ */
 function fromCodexTotal(u: CodexTotal): { input: number; output: number; cacheRead: number; cacheWrite: number } {
-  return {
-    input: Math.max(0, u.input - u.cached - u.written),
-    output: u.output,
-    cacheRead: u.cached,
-    cacheWrite: u.written,
-  }
+  const uncached = Math.max(0, u.input - u.cached)
+  const cacheWrite = Math.min(u.written, uncached)
+  return { input: uncached - cacheWrite, output: u.output, cacheRead: u.cached, cacheWrite }
 }
 
 /**
@@ -456,14 +456,15 @@ export function createCodexSpendParser(opts: SpendParseOptions = {}): SpendParse
         const grown: CodexTotal = {
           input: cur.input - (prevTotal?.input ?? 0),
           cached: cur.cached - (prevTotal?.cached ?? 0),
-          written: cur.written - (prevTotal?.written ?? 0),
+          // An older Codex that resumes the session writes the same totals without the writes: no reset.
+          written: Math.max(0, cur.written - (prevTotal?.written ?? 0)),
           output: cur.output - (prevTotal?.output ?? 0),
         }
-        const steps = Object.values(grown)
-        if (prevTotal && steps.every(n => n === 0)) return
         prevTotal = cur
         // Counter reset within the rollout: take last_token_usage if available, else current total.
-        delta = fromCodexTotal(steps.every(n => n >= 0) ? grown : codexTotal(last ?? tot))
+        const reset = Object.values(grown).some(n => n < 0)
+        // An event that repeats the totals grows by nothing and is left out below.
+        delta = fromCodexTotal(reset ? codexTotal(last ?? tot) : grown)
       } else if (last) {
         delta = fromCodexTotal(codexTotal(last))
       } else {
