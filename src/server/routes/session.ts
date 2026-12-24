@@ -18,10 +18,8 @@ import { herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
-import { paneHolder } from '../../adapters/pane-guard.ts'
 import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
 import { sessionCommands } from '../../adapters/slash-commands.ts'
-import { readMoveRecord } from '../../adapters/switch-records.ts'
 import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
@@ -41,7 +39,6 @@ import { isPiItem } from '../../core/pi.ts'
 import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
-import { giveUpHow } from '../../core/session-switch.ts'
 import { subId, subLanesOn } from '../../core/sub-lanes.ts'
 import { MOVING_REFUSED } from '../../core/switch-block.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
@@ -81,8 +78,8 @@ import { type HandoffApp, handoffSession } from '../../services/handoff.ts'
 import { forkSession } from '../../services/launch/fork.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
-import { keptReason } from '../../services/session-switch.ts'
 import { sessionSpend } from '../../services/spend.ts'
+import { movingRefusal } from '../../services/switch-held.ts'
 import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
 import { hasThreadWait } from '../../services/thread-stop.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
@@ -578,24 +575,10 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
  */
 const SERVICE_REFUSED: ReadonlySet<string> = new Set([...IN_MOKUPILOT_REFUSED, 'wake', 'message'])
 
-/**
- * The refusal while a move holds the card (its record) or its pane (another card's move, the target
- * of a move kept as it is running there, say): a kept one names why and the way out. Null: none.
- */
+/** The refusal of an action while a move to the other agent holds the card or its pane; null: none. */
 async function moving(item: Item): Promise<Result | null> {
-  const own = readMoveRecord(item.key)
-  const held = !own && item.pane ? await paneHolder(item.pane) : null
-  const rec = own ?? (held ? readMoveRecord(held.key) : null)
-  if (!rec) return null
-  const kept = keptReason(rec)
-  return {
-    ok: false,
-    code: 'moving',
-    error: kept
-      ? t('switch.kept', { why: kept, how: giveUpHow(rec) })
-      : t('switch.moving', { name: rec.key === item.key ? item.name : rec.name }),
-    why: 'session is being moved to the other agent',
-  }
+  const error = await movingRefusal(item)
+  return error ? { ok: false, code: 'moving', error, why: 'session is being moved to the other agent' } : null
 }
 
 /** `body`: its fields, taken only by the actions that read them (as main's did, so a null body fails only there). */

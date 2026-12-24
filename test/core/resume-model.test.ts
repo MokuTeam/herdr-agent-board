@@ -3,7 +3,7 @@
 // the model asked for. Only a plain model can be typed. Claude's inferred model (#1353) goes
 // straight into argv, so the shell never interprets the brackets in opus[1m].
 import { describe, expect, test } from 'bun:test'
-import { parseResume, plainModel, resumePlan } from '../../src/core/resume.ts'
+import { modelBack, parseResume, plainModel, resumePlan } from '../../src/core/resume.ts'
 import {
   agyFallbackArgv,
   agyResumeArgv,
@@ -96,6 +96,65 @@ describe('the model Claude resumes on (#1353)', () => {
       expect(plan(unknown, 'opus', 'sonnet').argv).toEqual(['claude', '--resume', SID])
     }
     expect(plan(null, 'opus', 'other/claude-opus-5-5').argv).toEqual(['claude', '--resume', SID])
+  })
+})
+
+describe('the model a move back to Claude Code starts on (#1178)', () => {
+  const back = (ran: string | undefined, profileModel?: unknown, want?: string, args: string[] = [], fits = true) =>
+    modelBack({ program: ['claude', ...args], profileModel, want, ran, fits })
+
+  test('as a wake would: the profile’s setting for its own family, else the alias of the family that ran', () => {
+    expect(back('claude-opus-5-5', 'opus[1m]')).toEqual({ setting: 'opus[1m]' })
+    expect(back('claude-haiku-5-5', 'opus[1m]')).toEqual({ model: 'haiku' })
+    expect(back('claude-haiku-5-5')).toEqual({ model: 'haiku' })
+    expect(back('claude-sonnet-5-5', 'opusplan')).toEqual({ setting: 'opusplan' })
+    expect(back('claude-haiku-5-5', 'opus', undefined, ['--model', 'haiku'])).toEqual({ setting: 'haiku' })
+    expect(back('us.anthropic.claude-haiku-5-5-v1:0', 'opus')).toEqual({ model: 'haiku' })
+  })
+
+  test('nothing known of it: the profile’s default, named when it is a model name', () => {
+    for (const ran of [undefined, '', 'unknown', 'gpt-5', 'gemini-4-neon-high']) {
+      expect(back(ran, 'opus')).toEqual({ setting: 'opus' })
+      expect(back(ran, 'opus;rm -rf /')).toEqual({})
+      expect(back(ran)).toEqual({})
+    }
+  })
+
+  test('a full name its start asked for wins, not on the line when a line cannot carry it; an alias is no pin', () => {
+    expect(back('claude-haiku-5-5', 'opus', 'claude-opus-5-5')).toEqual({ model: 'claude-opus-5-5' })
+    expect(back('claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5')).toEqual({ setting: 'claude-opus-5-5' })
+    for (const own of ['sonnet', 'opus', 'opus[1m]', undefined])
+      for (const fits of [true, false])
+        expect(back('claude-opus-5-5', own, 'claude-opus-5-5[1m]', [], fits)).toEqual({ pin: 'claude-opus-5-5[1m]' })
+    expect(back('claude-opus-5-5', 'opus', 'haiku')).toEqual({ setting: 'opus' })
+  })
+
+  test('a [1m] profile is not left for a model without it unless the conversation fits: its default, and the model to pick', () => {
+    const long = (ran: string, own?: string, want?: string, args?: string[]) => back(ran, own, want, args, false)
+    expect(long('claude-haiku-5-5', 'opus[1m]')).toEqual({ setting: 'opus[1m]', last: 'haiku' })
+    expect(long('claude-haiku-5-5', 'haiku', undefined, ['--model', 'opus[1m]'])).toEqual({
+      setting: 'opus[1m]',
+      last: 'haiku',
+    })
+    expect(long('claude-opus-5-5', 'opus[1m]', 'claude-haiku-4-5')).toEqual({
+      setting: 'opus[1m]',
+      last: 'claude-haiku-4-5',
+    })
+    // Its own family stays its own setting; a profile without [1m] has no larger window to lose.
+    expect(long('claude-opus-5-5', 'opus[1m]')).toEqual({ setting: 'opus[1m]' })
+    expect(long('claude-haiku-5-5', 'opus')).toEqual({ model: 'haiku' })
+    expect(long('claude-haiku-5-5')).toEqual({ model: 'haiku' })
+    // A [1m] of the log no line can carry and no card pins: not taken for the family without it.
+    expect(back('claude-sonnet-4-6[1m]', 'opus')).toEqual({ setting: 'opus', last: 'sonnet[1m]' })
+  })
+
+  test('a model for the line always goes on it, one kept off it never could', () => {
+    for (const ran of ['claude-opus-5-5', 'claude-haiku-5-5', 'Sonnet 5 (1M context)'])
+      for (const want of [undefined, 'claude-opus-5-5[1m]', 'us.anthropic.claude-haiku-5-5-v1:0']) {
+        const { model, pin, last } = back(ran, 'fable', want)
+        const line = wakeLine(SID, 'work', model ?? pin ?? last)
+        expect(line).toBe(model ? `board resume ${SID} --profile work --model ${model}` : null)
+      }
   })
 })
 

@@ -32,6 +32,8 @@ function writeSummariesDb(
   rows: {
     id: string
     title: string
+    /** The first prompt; the title when not given. */
+    preview?: string
     workspace: string
     status?: string
     parent?: string
@@ -65,7 +67,7 @@ function writeSummariesDb(
       ins.run(
         r.id,
         r.title,
-        r.title,
+        r.preview ?? r.title,
         r.modified ?? '2026-11-23 12:47:20.000+00:00',
         JSON.stringify([`file://${r.workspace}`]),
         r.status ?? 'CASCADE_RUN_STATUS_IDLE',
@@ -213,6 +215,31 @@ describe('AgyHome adapter (adapters/agy-home.ts)', () => {
     const history = await home.searchHistory(cwd, 'checklist', ID)
     expect(history.results).toHaveLength(2)
     expect(history.results[0]).toMatchObject({ session: OTHER, title: 'Deploy Run', source: 'agy' })
+  })
+
+  test('a title or preview without the tags of a paste carried from Claude Code (#1179); a tag alone is no title', async () => {
+    const root = makeRoot('agy paste 100%')
+    const paste = (text: string) => `<pasted_content id="aefc">\n${text}\n</pasted_content id="aefc">`
+    const PLAIN = 'b2c3d4e5-f6a7-4890-abcd-0123456789ef'
+    writeTranscript(root, ID, [
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-11-23T12:47:12Z', content: 'Посчитай 50%' },
+    ])
+    writeSummariesDb(root, [
+      { id: ID, title: '<pasted_content id="aefc">', preview: paste('Посчитай 50% от счёта'), workspace: root },
+      { id: CHILD, title: '', preview: paste('Проверь отчёт'), workspace: root, parent: ID },
+      { id: OTHER, title: paste('Named by agy'), preview: 'x', workspace: root },
+      { id: PLAIN, title: ' write <pasted_content> as a tag ', workspace: root },
+    ])
+    const home = createAgyHome(root)
+    expect([ID, OTHER, PLAIN].map(id => [home.sessionTitle(id), home.sessionNativeTitle(id)])).toEqual([
+      ['Посчитай 50% от счёта', ''],
+      ['Named by agy', 'Named by agy'],
+      ['write <pasted_content> as a tag', 'write <pasted_content> as a tag'],
+    ])
+    expect(home.transcriptInfo(ID)?.title).toBe('Посчитай 50% от счёта')
+    expect(home.sessionHelpers(ID).helpers.map(h => h.description)).toEqual(['Проверь отчёт'])
+    const { results } = await home.searchHistory(root, 'посчитай', OTHER)
+    expect(results.map(r => r.title)).toEqual(['Посчитай 50% от счёта'])
   })
 
   test('degrades cleanly when transcript or summaries DB is missing or unreadable', () => {

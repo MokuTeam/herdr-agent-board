@@ -4,11 +4,12 @@
 // a temp home. Once the move is done, wake forgets the old session wherever it kept it, so nothing
 // wakes it into that pane again.
 import { expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
 import { createMoveRecord, listMoveRecords, type MoveRecord } from '../../src/adapters/switch-records.ts'
+import { askWakeToForget, peekWakeForget } from '../../src/adapters/wake-files.ts'
 import { scheduledJobs } from '../../src/adapters/wake-transcripts.ts'
 import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
@@ -27,6 +28,7 @@ import { runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
 
 /** An Antigravity conversation id. */
 const AGY = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
+const AGY2 = '4e5f6071-8293-4b4c-9d5e-f6a7b8c9d0e1'
 /** A project folder with spaces, Cyrillic and %. */
 const PROJECT = process.platform === 'win32' ? 'C:\\Work\\Проект x 50%' : '/work/Проект x 50%'
 const MINUTE = 60_000
@@ -338,8 +340,8 @@ test("a sleeper's move kept as it is (#1129): held again at every look, past the
       log: () => {},
       now: () => w.clock.at,
       wake: {
-        hold: async (pane: string, session: string, release?: boolean) =>
-          release ? engine.release(pane, session) : engine.hold(pane, session),
+        hold: async (pane: string, session: string, release?: boolean, renew?: boolean) =>
+          release ? engine.release(pane, session) : engine.hold(pane, session, renew),
         moved: async (pane: string, from: string) => engine.moved(pane, from),
       } as unknown as BoardWake,
     })
@@ -515,6 +517,128 @@ test('moved: the old session forgotten wherever wake keeps it, the hold let go o
   expect(engine.moved('w1:p2', AGY)).toEqual({ ok: true, forgot: 0 })
   expect(engine.moved('w1:p2', '')).toEqual({ ok: false, error: 'a move names its pane and the session it left' })
   expect(await engine.sleepingAll()).toEqual([])
+})
+
+test('a renewal that comes after the move ended (#1181): refused, the pane held by nothing; one of a sleeper wake still keeps, taken', async () => {
+  const at = Date.now() - 60 * MINUTE
+  for (const agent of ['claude', 'agy'] as const) {
+    const id = agent === 'claude' ? SID : AGY
+    const w = world({
+      panes: [{ pane_id: 'w1:p1', tab_id: 't1', workspace_id: 'w1', cwd: PROJECT }],
+      ...(agent === 'claude'
+        ? { sessions: { 'w1:p1': { session: SID, name: 'Billing', cwd: PROJECT, seen_at: at, slept_at: at } } }
+        : { agys: { [AGY]: { session: AGY, name: 'Billing', pane: 'w1:p1', cwd: PROJECT, argv: [], slept_at: at } } }),
+    })
+    const engine = createWakeEngine(w.deps)
+    expect(engine.hold('w1:p1', id)).toMatchObject({ ok: true })
+    expect(engine.hold('w1:p1', id.toUpperCase(), true)).toMatchObject({ ok: true })
+    expect(engine.moved('w1:p1', id)).toEqual({ ok: true, forgot: 1 })
+    // The look read the move's record before its end, and its renewal lands after it.
+    expect(engine.hold('w1:p1', id, true)).toEqual({
+      ok: false,
+      error: `wake keeps ${id} no more: its hold is not renewed`,
+    })
+    expect(engine.held('w1:p1')).toBe(false)
+  }
+})
+
+/** Two moved sleepers wake still keeps, Claude's in its pane and by its id, agy's, and one no move took. */
+function movedSleepers(at: number) {
+  const freed = { pane: 'w1:p7', workspace: 'w1', workspaceLabel: 'Main', topic: 'Billing', at }
+  const agy = { name: 'Notes', cwd: PROJECT, argv: [], slept_at: at }
+  return {
+    panes: [
+      { pane_id: 'w1:p1', tab_id: 't1', workspace_id: 'w1', cwd: PROJECT },
+      { pane_id: 'w1:p2', tab_id: 't2', workspace_id: 'w1', cwd: PROJECT, label: '💤 Ledger' },
+    ] satisfies FakePane[],
+    sessions: {
+      'w1:p1': { session: SID, name: 'Billing', cwd: PROJECT, seen_at: at, slept_at: at },
+      [SID]: { session: SID, name: 'Billing', cwd: PROJECT, seen_at: at, slept_at: at, freed },
+      'w1:p2': { session: SID2, name: 'Ledger', cwd: PROJECT, seen_at: at, slept_at: at },
+    } as WakeSessions,
+    agys: { [AGY]: { session: AGY, pane: 'w1:p3', ...agy }, [AGY2]: { session: AGY2, pane: 'w1:p4', ...agy } },
+  }
+}
+
+test('wake down as a move was given up, started later (#1172): the old sessions the board wrote down are dropped at its start, the others stay, and the file goes', async () => {
+  const at = Date.now() - 60 * MINUTE
+  const w = world(movedSleepers(at))
+  const file = join(dirname(w.file), 'wake-forget.json')
+  askWakeToForget(SID.toUpperCase(), Date.now(), file)
+  askWakeToForget(AGY, Date.now(), file)
+  const engine = createWakeEngine(w.deps)
+  expect(Object.keys(readSessions(w.file))).toEqual(['w1:p2'])
+  expect(Object.keys(JSON.parse(readFileSync(join(dirname(w.file), 'wake-agy.json'), 'utf8')))).toEqual([AGY2])
+  expect(existsSync(file)).toBe(false)
+  for (const target of [SID, 'Billing', AGY])
+    expect(await engine.wake(target)).toEqual({ ok: false, error: `no session named ${target} in herdr` })
+  expect((await engine.sleepingAll()).map(s => s.session)).toContain(SID2)
+})
+
+test('wake up but refusing as a move was given up (#1172): dropped at its next look with the hold the move left; nothing written by a wake that only reads', async () => {
+  const at = Date.now() - 60 * MINUTE
+  const w = world(movedSleepers(at))
+  const file = join(dirname(w.file), 'wake-forget.json')
+  const engine = createWakeEngine(w.deps)
+  await engine.remember()
+  expect(engine.hold(SID, SID)).toMatchObject({ ok: true })
+  askWakeToForget(SID, Date.now(), file)
+  // Held until that look, as the move left it.
+  expect(await engine.wakePane('w1:p1')).toEqual({ ok: false, why: 'busy', error: MOVING })
+  const peeking = createWakeEngine({ ...w.deps, readOnly: true })
+  await peeking.remember()
+  expect(existsSync(file)).toBe(true)
+  expect(Object.keys(readSessions(w.file))).toContain('w1:p1')
+
+  await engine.remember()
+  expect(Object.values(readSessions(w.file)).map(s => s.session)).toEqual([SID2])
+  expect(engine.held(SID)).toBe(false)
+  expect(existsSync(file)).toBe(false)
+  expect(await engine.wakePane('w1:p1')).toEqual({
+    ok: false,
+    why: 'line',
+    error: 'no Claude session is known in w1:p1',
+  })
+  expect(touched(w.io)).toEqual([])
+})
+
+test('an old session its owner resumed after the give-up, asleep again (#1172): kept, the entry of the file gone', async () => {
+  const given = Date.now() - 30 * MINUTE
+  const w = world(movedSleepers(given + MINUTE))
+  const file = join(dirname(w.file), 'wake-forget.json')
+  askWakeToForget(SID, given, file)
+  askWakeToForget(AGY, given, file)
+  createWakeEngine(w.deps)
+  expect(Object.keys(readSessions(w.file)).sort()).toEqual([SID, 'w1:p1', 'w1:p2'].sort())
+  expect(Object.keys(JSON.parse(readFileSync(join(dirname(w.file), 'wake-agy.json'), 'utf8')))).toEqual([AGY, AGY2])
+  expect(existsSync(file)).toBe(false)
+})
+
+test("wake's own file that cannot be saved (#1172): the old session stays written down until a later look saves it", async () => {
+  const w = world(movedSleepers(Date.now() - 60 * MINUTE))
+  const file = join(dirname(w.file), 'wake-forget.json')
+  askWakeToForget(SID, Date.now(), file)
+  // A folder where the save writes its temporary file: every save of the session file fails.
+  const inTheWay = `${w.file}.${process.pid}.tmp`
+  mkdirSync(inTheWay)
+  const engine = createWakeEngine(w.deps)
+  await engine.remember()
+  expect([...peekWakeForget(file).keys()]).toEqual([SID])
+  expect(await engine.wake(SID)).toEqual({ ok: false, error: `no session named ${SID} in herdr` })
+  rmdirSync(inTheWay)
+  await engine.remember()
+  expect(Object.values(readSessions(w.file)).map(s => s.session)).toEqual([SID2])
+  expect(existsSync(file)).toBe(false)
+})
+
+test('a wake on a board that gave no move up: its sleepers and its files as before, none of them new', async () => {
+  const w = world(movedSleepers(Date.now() - 60 * MINUTE))
+  const before = readFileSync(w.file, 'utf8')
+  const engine = createWakeEngine(w.deps)
+  expect(readFileSync(w.file, 'utf8')).toBe(before)
+  await engine.remember()
+  expect(Object.values(readSessions(w.file)).map(s => s.session)).toContain(SID)
+  expect(readdirSync(dirname(w.file)).filter(n => n.includes('forget'))).toEqual([])
 })
 
 test('the reaper leaves a held pane up, and puts it to sleep once let go of', async () => {

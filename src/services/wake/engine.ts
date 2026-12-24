@@ -32,8 +32,10 @@ import { type MemRow, memoryTable, nothingUnder } from '../../adapters/pane-fact
 import type { LiveHit, ProfileHomes } from '../../adapters/profile-homes.ts'
 import type { StartGate, StartTake } from '../../adapters/start-gate.ts'
 import {
+  isToForget,
   peekAgySleepers,
   peekPiSleepers,
+  peekWakeForget,
   peekWakeSessions,
   readAgySleepers,
   readPiSleepers,
@@ -42,6 +44,7 @@ import {
   saveAgySleepers,
   savePiSleepers,
   saveWakeSessions,
+  wakeForgot,
   writeWakeLook,
 } from '../../adapters/wake-files.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
@@ -245,9 +248,11 @@ export interface WakeEngine {
    * A pane a move to another agent holds (#1117, `board switch`), for the session it moves: until
    * `release`, `moved` or HOLD_MS, a look neither marks it exited nor renames it, the reaper does
    * not put it to sleep, wake and sleep refuse it, and the Telegram router waits. Refused while wake
-   * is busy with that pane, or holds it for another session.
+   * is busy with that pane, or holds it for another session. `renew`: a sleeper's hold taken again by a
+   * look (#1129), refused for a session wake keeps no more: its move ended (`moved`) while the renewal
+   * was on its way, and nothing would let go of it (#1181).
    */
-  hold(pane: unknown, session: unknown): HoldAnswer
+  hold(pane: unknown, session: unknown, renew?: boolean): HoldAnswer
   /**
    * The pane's hold for the session let go of: the move did not happen, the session is where it was.
    * Refused when the pane is held for another session; `released: false` when it is held for none.
@@ -429,6 +434,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   const codexIO = () => (codexOps ??= defaultCodexOps(deps.herdr))
   const tabOps: TabOps = deps.tabs ?? piOps
   const follow: Follow = deps.follow ?? followFiles
+  const forgetFile = join(dirname(deps.sessionsFile), 'wake-forget.json')
+  forgetGivenUp()
   /** Sessions asleep in a pane kept before #204 are given it back once (tidy), then this file says so. */
   const tidyFile = deps.tidyFile ?? join(dirname(deps.sessionsFile), 'wake-tidy.json')
   const processTable = deps.processTable === undefined ? (platform === 'win32' ? memoryTable : null) : deps.processTable
@@ -481,12 +488,15 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
   }
 
-  function saveAgys(): void {
-    if (deps.readOnly) return
+  /** Whether it was saved. */
+  function saveAgys(): boolean {
+    if (deps.readOnly) return false
     try {
       saveAgySleepers(agys, agyFile)
+      return true
     } catch (err) {
       deps.log(`could not save ${agyFile}: ${messageOf(err)}`)
+      return false
     }
   }
 
@@ -514,13 +524,46 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
   }
 
-  /** A failed save is logged: what wake holds stays, and the next change saves it again. Read only, nothing is saved. */
-  function save(): void {
-    if (deps.readOnly) return
+  /**
+   * Whether it was saved. A failed save is logged: what wake holds stays, and the next change saves it
+   * again. Read only, nothing is saved.
+   */
+  function save(): boolean {
+    if (deps.readOnly) return false
     try {
       saveWakeSessions(sessions, deps.sessionsFile)
+      return true
     } catch (err) {
       deps.log(`could not save ${deps.sessionsFile}: ${messageOf(err)}`)
+      return false
+    }
+  }
+
+  /**
+   * The old sessions of moved sleepers the board wrote down for wake to forget (#1172, its move given
+   * up while wake did not answer or refused): dropped wherever wake keeps them, but for one its owner
+   * resumed since, with the holds the move left. Taken off the file only once wake's own files are
+   * saved without them, else tried again at the next look. No file: one look for it, nothing more.
+   */
+  function forgetGivenUp(): void {
+    const asked = peekWakeForget(forgetFile)
+    if (!asked.size) return
+    sessions = Object.fromEntries(
+      Object.entries(sessions).filter(
+        ([pane, s]) => going.has(pane) || !isToForget(asked, s.session, s.slept_at ?? s.seen_at),
+      ),
+    )
+    agys = Object.fromEntries(
+      Object.entries(agys).filter(([id, s]) => agyGoing.has(id) || !isToForget(asked, id, s.slept_at)),
+    )
+    for (const [key, h] of [...holds]) if (asked.has(h.session.toLowerCase())) holds.delete(key)
+    // Saved every time, changed or not: a save that failed at the last look left them on the disk.
+    if (!save() || (existsSync(agyFile) && !saveAgys())) return
+    try {
+      wakeForgot(asked, forgetFile)
+      deps.log(`forgot ${[...asked.keys()].join(', ')}: moved to another agent, the wait for wake given up`)
+    } catch (err) {
+      deps.log(`could not save ${forgetFile}: ${messageOf(err)}`)
     }
   }
 
@@ -632,6 +675,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
   /** A look that also keeps who runs where (router.mjs remember): saved, panes renamed, exits logged. */
   async function look(): Promise<Look> {
+    forgetGivenUp()
     const seen = await view()
     const live = new Map<string, Seen>()
     for (const [id, { session, home }] of seen.hits) {
@@ -2024,10 +2068,15 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       return { ok: true, entries: asleep.length }
     },
 
-    hold(pane, session) {
+    hold(pane, session, renew = false) {
       const p = String(pane ?? '').trim()
       const id = String(session ?? '').trim()
       if (!p || !id) return { ok: false, error: 'a hold names a pane and a session' }
+      if (
+        renew &&
+        ![...Object.values(sessions), ...Object.values(agys)].some(s => s.session.toLowerCase() === id.toLowerCase())
+      )
+        return { ok: false, error: `wake keeps ${id} no more: its hold is not renewed` }
       const other = holdOf(p)
       if (other && other.session.toLowerCase() !== id.toLowerCase())
         return { ok: false, error: `${p} is held for ${other.session}` }
