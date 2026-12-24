@@ -290,6 +290,104 @@ ws.close()
 EOF
 }
 
+mokutab_reload_script() {
+  cat <<'EOF'
+// mokutab-reload.mjs <bridge port> <extension folder> <profile>...: makes every profile run the mokutab build in the
+// folder. Chrome may keep the old service worker of an extension replaced in place, over its own restart too (#894);
+// only a reload of the extension reads it from disk again. The bridge reloads it (chrome_reload_extension), and each
+// profile is asked afterwards which build it runs. Exits 1 with the names of the profiles that do not run it.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const [port, dir, ...profiles] = process.argv.slice(2)
+if (!profiles.length) { console.error('usage: mokutab-reload.mjs <bridge port> <extension folder> <profile>...'); process.exit(1) }
+const waitMs = Number(process.env.MOKUTAB_RELOAD_WAIT_MS || 60000)
+const url = 'http://127.0.0.1:' + port + '/mcp'
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const byHand = 'open chrome://extensions in the profile (over noVNC, see README.md) and press the reload button of MokuTab'
+let disk
+try { disk = JSON.parse(readFileSync(join(dir, 'build-info.json'), 'utf8')).built_at } catch {}
+if (!disk) {
+  console.error('mokutab: ' + dir + ' has no build-info.json, so nothing says which build a profile runs. For each profile: ' + byHand)
+  process.exit(1)
+}
+
+// One call of the bridge's reload tool, in an MCP session of its own: the bridge restarts on the way and forgets them.
+// Null when it does not answer.
+const bridge = async args => {
+  const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
+  const post = async (body, ms) => {
+    const res = await fetch(url, {
+      method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', ...body }), signal: AbortSignal.timeout(ms),
+    })
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const session = res.headers.get('mcp-session-id')
+    if (session) headers['mcp-session-id'] = session
+    return res.text()
+  }
+  try {
+    const clientInfo = { name: 'agent-board-install', version: '1.0.0' }
+    await post({ id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo } }, 5000)
+    await post({ method: 'notifications/initialized' }, 5000)
+    const text = await post({ id: 2, method: 'tools/call', params: { name: 'chrome_reload_extension', arguments: args } }, 60000)
+    // plain JSON or an event stream
+    const parts = text.trim().startsWith('{') ? [text] : text.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5))
+    const reply = parts.map(p => JSON.parse(p)).find(d => d.id === 2)
+    return JSON.parse(reply.result.content[0].text)
+  } catch {
+    return null
+  } finally {
+    if (headers['mcp-session-id']) await fetch(url, { method: 'DELETE', headers, signal: AbortSignal.timeout(1000) }).catch(() => {})
+  }
+}
+
+// Which build each profile runs, or why that is not known. Reloads nothing.
+const look = async () => {
+  const seen = await bridge({ check_only: true })
+  return profiles.map(name => {
+    if (!seen) return { name, why: 'the bridge on port ' + port + ' does not answer' }
+    const p = seen.profiles?.find(x => x.profile === name)
+    if (!p) return { name, why: 'it is not connected to the bridge' }
+    return p.built_at ? { name, built: p.built_at, owner: p.owns_bridge === true } : { name, why: p.error || 'it does not say which build it runs' }
+  })
+}
+const lookUntil = async good => {
+  const end = Date.now() + waitMs
+  for (;;) {
+    const seen = await look()
+    if (seen.every(good) || Date.now() >= end) return seen
+    await sleep(Math.min(1000, waitMs / 10))
+  }
+}
+
+let seen = await lookUntil(p => p.built)
+// The profile that runs the bridge goes last: its reload restarts the bridge.
+const old = seen.filter(p => p.built && p.built !== disk).sort((a, b) => a.owner - b.owner)
+for (const p of old) {
+  console.log('mokutab: ' + p.name + ' runs the build of ' + p.built + ', reloading the extension')
+  await bridge({ profile: p.name })
+}
+if (old.length) seen = await lookUntil(p => p.built === disk)
+const bad = seen.filter(p => p.built !== disk)
+if (!bad.length) {
+  console.log('mokutab: every profile runs the build on disk (' + disk + '): ' + profiles.join(', '))
+  process.exit(0)
+}
+for (const p of bad) {
+  console.error('mokutab: ' + p.name + ' is not known to run the build on disk (' + disk + '): ' + (p.why ?? 'it runs the one of ' + p.built))
+}
+console.error('For each profile named here: ' + byHand + '. Then check again as the node user:')
+console.error('  ' + [process.execPath, ...process.argv.slice(1)].join(' '))
+process.exit(1)
+EOF
+}
+
+# reload_mokutab <profile>...: every profile runs the mokutab build in extensions/, once their Chromes are up; status 1,
+# with the names and what to do, when one does not.
+reload_mokutab() {
+  as_user "$NODE_BIN" "$B/bin/mokutab-reload.mjs" "$MOKUTAB_PORT" "$B/extensions/mokutab" "$@"
+}
+
 # Sourced with INSTALL_SH_FUNCTIONS_ONLY=1 (the repository's tests), the script stops after its functions.
 if [ "${INSTALL_SH_FUNCTIONS_ONLY:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 
@@ -471,6 +569,7 @@ done
 say "helper scripts"
 chrome_session_restore_script | put "$B/bin/chrome-session-restore.mjs" 0644
 chrome_close_script | put "$B/bin/chrome-close.mjs" 0644
+mokutab_reload_script | put "$B/bin/mokutab-reload.mjs" 0644
 chrome_profile_script | put "$B/bin/chrome-profile" 0755
 
 put "$B/bin/mokutab-seed-port.mjs" 0644 <<'EOF'
@@ -709,5 +808,11 @@ ucontrol enable $units >/dev/null 2>&1
 # shellcheck disable=SC2086
 ucontrol restart $units
 ucontrol --no-pager --plain list-units 'agent-board-*' | head -n 20
+say "the mokutab build in each profile"
+STATUS=0
+# shellcheck disable=SC2086
+reload_mokutab $NAMES || STATUS=1
 [ -d "$BACKUP" ] && echo "backups: $BACKUP"
 echo "herdr.service reads BW_SESSION after its next restart (systemctl --user restart herdr: it ends the node's running sessions)."
+[ "$STATUS" = 0 ] || echo "Everything is installed, but not every profile runs the new mokutab build: see above."
+exit "$STATUS"
