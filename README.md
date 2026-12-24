@@ -3215,12 +3215,15 @@ is asked, not you: the thread is `waiting`, with its name and the verifier's lin
 and it gets one line at once, which wakes it if it sleeps. It settles it one of two ways:
 `board thread done <key> "<summary>"` accepts the work (that done is not verified again, also in a
 lane that always verifies), `board thread post <key> --status doing "<what to fix>"` sends it back to
-the thread's assignee. Only when it cannot decide does it ask you, with `board thread ask <key>`; your
-answer goes back to it. You are asked as before when you made the thread, when it is shared, when the
+whoever said it was done and to the thread's assignee, with those words in their line. Until then the
+worker's line says whom the thread waits on, and a `done` or another status from anyone but that session
+and you is refused, so no second verifier starts over the question. Only when it cannot decide does it
+ask you, with `board thread ask <key>`; your answer goes back to it. You are asked as before when you made the thread, when it is shared, when the
 session that made it is the worker itself, and when that session is not on the board (archived, gone,
-or a new conversation after `/clear`). One that goes away after it was asked, or whose device is
-offline, for three minutes: the thread comes to you then. A MokuPilot day's next conversation takes
-its place. No verdict within `"limitMin"` (30), or a verifier that could not start
+or a new conversation after `/clear`). The thread comes to you later when that session goes away after
+it was asked, or its device is offline, for three minutes; when its line could not be typed in for
+`scheduleWaitMin` (four hours; a dialog, unsent text); and when verified done is switched off. A
+MokuPilot day's next conversation takes its place, and gets the line again if it is not settled yet. No verdict within `"limitMin"` (30), or a verifier that could not start
 (including a node that is offline, cannot start Claude, or has no usable profile), and
 the thread comes to you with the reason. Two verifiers run at once at most (`"max"`); the others wait
 their turn. After its verdict the verifier is archived once it is free. You can confirm a held done

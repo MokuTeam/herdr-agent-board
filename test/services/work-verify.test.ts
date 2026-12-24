@@ -12,7 +12,7 @@ import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-
 import { entriesOf, getThread, rekeySession, setScope, threadByKey } from '../../src/adapters/work-thread-store.ts'
 import { MAX_PER_SESSION, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
-import { NOTIFY_BY, type Party, type ThreadHead } from '../../src/core/work-threads.ts'
+import { NOTIFY_BY, type Party, type ThreadHead, threadsConfig } from '../../src/core/work-threads.ts'
 import { THREAD_USAGE, type ThreadCmdContext, threadCmd, VERIFY_USAGE } from '../../src/entrypoints/thread-cli.ts'
 import { holdEntries } from '../../src/services/archive.ts'
 import {
@@ -22,9 +22,10 @@ import {
   spawnAgentLauncher,
 } from '../../src/services/launch/launcher.ts'
 import type { LaunchState, StartOptions } from '../../src/services/launch/launches.ts'
+import { scheduleFollows } from '../../src/services/session-switch.ts'
 import { outgoing } from '../../src/services/work-share.ts'
 import { answerAsk } from '../../src/services/work-threads.ts'
-import { createVerifier, type VerifyHost } from '../../src/services/work-verify.ts'
+import { createVerifier, SWITCHED_OFF, type VerifyHost, verdictMissed } from '../../src/services/work-verify.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
@@ -1115,16 +1116,57 @@ test.each(['atlas', 'vlane'])('accepted: the done of the creator closes it unver
   await s.run(master, ['new', '--lane', lane, '--to', 'ben', '--verify', 'Map the price columns'])
   const key = `${lane}-1`
   await judged(s, key, 'unsure', 'no access to the orders', onBoard(master))
-  // Nobody else's done passes the gate meanwhile: it is held, and then the creator waits for its verdict.
-  assert.match((await s.run(cleo, ['done', key, 'looks fine'])).out, /done held/)
-  expect((await s.json(master, ['done', key, 'checked the orders'])).error).toBe('held')
-  await s.verifier().sweep(async () => [...s.items, { ...card(cleo), cwd: s.folder } as Item])
-  await s.run(verifierOf(s.head(key)), ['verdict', key, 'unsure', 'still no access'], onBoard(master))
   deliver(ben)
   expect((await s.run(master, ['done', key, 'checked the orders myself'])).out).toBe(`ok · ${key} · done`)
   expect(s.head(key)).toMatchObject({ status: 'done', summary: 'checked the orders myself', proposed: null })
   expect(s.head(key).verify).not.toHaveProperty('asked')
   expect(events(ben)[0]?.text).toBe(`${key} done: checked the orders myself. More: board thread changes`)
+  // Its notice had not gone out yet: there is nothing left to settle.
+  expect(notices(master)).toEqual([])
+})
+
+test.each(BOTH)(
+  '%s, then the worker is faster than the creator: nothing it says starts a verifier or takes the question away',
+  async how => {
+    const s = setUp()
+    await verifyThread(s)
+    await asks(s, how, onBoard(master))
+    const line = events(ben)[0]?.text
+    // It hears of a fail whom the thread waits on now, not only that it failed.
+    if (how === 'unsure') expect(line).toBeUndefined()
+    else
+      expect(line).toBe(
+        'atlas-1 verification failed, waits on master: row 4 still missing. Reasons: board thread show atlas-1. More: board thread changes',
+      )
+    const before = s.head('atlas-1')
+    const started = s.started.length
+    for (const args of [
+      ['done', 'atlas-1', 'now all of them'],
+      ['post', 'atlas-1', '--status', 'doing', 'on it again'],
+      ['post', 'atlas-1', '--waiting', 'nobody'],
+      ['ask', 'atlas-1', 'is it fine so?'],
+    ])
+      for (const who of [ben, cleo]) {
+        const r = await s.run(who, args)
+        expect(r.code).toBe(1)
+        expect(r.err).toContain('atlas-1 waits on master, who accepts the work or sends it back')
+      }
+    await s.verifier().sweep(async () => [...s.items, card(master)])
+    expect(s.head('atlas-1')).toEqual(before)
+    expect(s.started).toHaveLength(started)
+    // What it found out meanwhile it may still say.
+    expect((await s.run(ben, ['post', 'atlas-1', 'row 4 is empty in the source'])).code).toBe(0)
+    expect((await s.run(master, ['done', 'atlas-1', 'row 4 is empty, fine'])).out).toBe('ok · atlas-1 · done')
+  },
+)
+
+test('a fail its worker has not read yet, the work accepted meanwhile: the line says done, not what to fix', async () => {
+  const s = setUp()
+  await s.run(master, ['new', '--verify', 'Map the price columns'])
+  await asks(s, 'second fail', onBoard(master))
+  expect(events(ben)[0]?.text).toStartWith('atlas-1 verification failed, waits on master: ')
+  await s.run(master, ['done', 'atlas-1', 'row 4 is empty, fine'])
+  expect(events(ben).map(e => e.text)).toEqual(['atlas-1 done: row 4 is empty, fine. More: board thread changes'])
 })
 
 test('sent back: the worker hears it, its next done is verified again and the count starts anew', async () => {
@@ -1132,14 +1174,61 @@ test('sent back: the worker hears it, its next done is verified again and the co
   await verifyThread(s)
   await asks(s, 'second fail', onBoard(master))
   deliver(ben)
-  await s.run(master, ['post', 'atlas-1', '--status', 'doing', '--summary', 'row 4 is on sheet 2', 'look there'])
-  expect(events(ben)[0]?.text).toBe('atlas-1 doing: row 4 is on sheet 2. More: board thread changes')
+  await s.run(master, ['post', 'atlas-1', '--status', 'doing', 'fix row 4 on sheet 2'])
+  expect(events(ben).map(e => e.text)).toEqual([`${FIX}. More: board thread changes`])
+  expect(notices(master)).toEqual([])
   expect(s.head('atlas-1').verify).not.toHaveProperty('asked')
   // The creator's word was for that verdict only: from here its own done is held as any.
   const again = await judged(s, 'atlas-1', 'fail', 'row 5 missing', onBoard(master))
   expect(again.out).toBe('ok · atlas-1 · doing · verdict fail')
   expect(s.head('atlas-1').verify?.fails).toBe(1)
   expect((await s.run(master, ['done', 'atlas-1', 'fine'])).out).toContain('done held')
+})
+
+const FIX = 'atlas-1 sent back by master: fix row 4 on sheet 2'
+test.each([
+  ['no assignee', ['new', '--verify', 'Map the price columns'], [ben]],
+  ['another assignee', ['new', '--to', 'cleo', '--verify', 'Map the price columns'], [ben, cleo]],
+])('sent back on a thread with %s: whoever said the done hears it, with the words', async (_what, args, hear) => {
+  const s = setUp()
+  await s.run(master, args)
+  await asks(s, 'second fail', onBoard(master))
+  deliver(ben)
+  deliver(cleo)
+  await s.run(master, ['post', 'atlas-1', '--status', 'doing', 'fix row 4 on sheet 2'])
+  for (const p of hear) expect(events(p).map(e => e.text)).toEqual([`${FIX}. More: board thread changes`])
+  // Said once: a later note of the creator is not the worker's to hear on a thread it does not hold.
+  deliver(ben)
+  await s.run(master, ['post', 'atlas-1', 'thanks'])
+  expect(events(ben)).toEqual([])
+})
+
+test('sent back by the owner from the page: the same line, in the name of the owner', async () => {
+  const s = setUp()
+  await s.run(master, ['new', '--verify', 'Map the price columns'])
+  await asks(s, 'unsure', onBoard(master))
+  await s.run(owner, ['post', 'atlas-1', '--status', 'doing', 'use the export of May'])
+  expect(events(ben)[0]?.text).toStartWith('atlas-1 sent back by the owner: use the export of May')
+  expect(notices(master)).toEqual([])
+})
+
+test('a worker that moved to another device while the creator decides: it hears the send-back, also in a line made again', async () => {
+  const s = setUp()
+  await s.run(master, ['new', '--verify', 'Map the price columns'])
+  await asks(s, 'second fail', onBoard(master))
+  deliver(ben)
+  const move = (from: string, to: string) => {
+    withDb(db => db.write('test', tx => rekeySession(tx, from, to)))
+    scheduleFollows(from, to)
+  }
+  const far: Party = { kind: 'session', key: `@laptop:${keyOf(ben)}`, name: 'ben' }
+  move(keyOf(ben), keyOf(far))
+  await s.run(master, ['post', 'atlas-1', '--status', 'doing', 'fix row 4 on sheet 2'])
+  expect(events(far).map(e => e.text)).toEqual([`${FIX}. More: board thread changes`])
+  move(keyOf(far), keyOf(ben))
+  await s.run(far, ['watch', 'atlas-1', '--what', 'all'])
+  await s.run(master, ['post', 'atlas-1', 'and row 5'])
+  expect(events(ben)[0]?.text).toStartWith(FIX)
 })
 
 test('it asks the owner when it cannot decide, and the answer puts the thread back with it', async () => {
@@ -1266,6 +1355,38 @@ describe('a creator that goes away after it was asked', () => {
     await tick(11)
     await tick(14)
     expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: SAID['second fail'] })
+    // Back online it finds no notice of a thread that is the owner's by now.
+    expect(notices(far)).toEqual([])
+  })
+
+  test('its notice was missed: the owner is asked, once, and only while the thread waits on it', async () => {
+    const s = await asked()
+    const [notice] = notices(master) as [ScheduleEntry]
+    expect(notice.verdictOf).toBe(s.head('atlas-1').id)
+    removeEntry(notice.id)
+    const cfg = threadsConfig(VERIFY)
+    expect(verdictMissed(notice, cfg, NOW)).toBe(true)
+    expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: SAID['second fail'] })
+    expect(verdictMissed(notice, cfg, NOW)).toBe(false)
+    // Any other line that is missed is none of this.
+    expect(verdictMissed({}, cfg, NOW)).toBe(false)
+  })
+
+  test('its notice was missed after it asked the owner itself: that question stays', async () => {
+    const s = await asked()
+    const [notice] = notices(master) as [ScheduleEntry]
+    await s.run(master, ['ask', 'atlas-1', 'May row 4 stay empty?'])
+    expect(verdictMissed(notice, threadsConfig(VERIFY), NOW)).toBe(false)
+    expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: 'May row 4 stay empty?' })
+  })
+
+  test('verified done switched off: the thread goes to the owner, as the held ones do', async () => {
+    const s = await asked()
+    expect(s.verifier().switchedOff()).toBe(1)
+    expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: SAID['second fail'] })
+    withDb(db => expect(entriesOf(db, s.head('atlas-1').id).at(-1)?.text).toBe(SWITCHED_OFF))
+    expect(notices(master)).toEqual([])
+    expect(s.verifier().switchedOff()).toBe(0)
   })
 
   test('moved to another device: it settles the thread by its new key', async () => {

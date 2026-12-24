@@ -29,6 +29,7 @@ import { readKey } from '../adapters/team-store.ts'
 import {
   addWatchKept,
   appendEntry,
+  askedThreads,
   childrenOf,
   createThread,
   cursorOf,
@@ -90,6 +91,7 @@ import {
   OWNER as OWNER_PARTY,
   oneLine,
   type Party,
+  partyName,
   type SessionParty,
   SUMMARY_MAX,
   sameParty,
@@ -350,6 +352,7 @@ function notifySessions(
         by: NOTIFY_BY,
         from: { ...EVENT_FROM },
         ...(idle && { idle: true }),
+        ...(entry.set?.verdict && { verdictOf: head.id }),
       })
       told.push(t.key)
       delivered.push(party)
@@ -523,9 +526,17 @@ export function holdsDone(ctx: Pick<ThreadsCtx, 'cfg' | 'actor'>, head: ThreadHe
     !!head.verify?.on &&
     isOpen(head.status) &&
     head.status !== 'owner' &&
-    !(head.verify.asked && !head.proposed && isSession(head.createdBy, ctx.actor.key))
+    !(head.verify.asked && isSession(head.createdBy, ctx.actor.key))
   )
 }
+
+/** The notices that leave the thread's verdict to its creator (#1189) and have not gone out yet. */
+const verdictNotices = (schedule: EventSchedule, thread: string): ScheduleEntry[] =>
+  schedule.list().filter(e => e.verdictOf === thread && !e.claim)
+
+/** The newest verdict given on a thread. */
+export const lastVerdict = (db: BoardDb, thread: string): ThreadEntry | undefined =>
+  entriesOf(db, thread).findLast(e => e.set?.verdict)
 
 const URL_LIKE = /^https?:\/\/\S+$/i
 
@@ -637,6 +648,15 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
       'verifier',
       `the verifier of ${head.key} writes nothing but its verdict: board thread verdict`,
     )
+  // A verdict left to the session that made the thread (#1189): that one or the owner moves it on. A
+  // worker's next done would start another verifier over the question.
+  const asked = head.verify?.asked
+  const settles = ctx.actor.kind !== 'session' || isSession(head.createdBy, ctx.actor.key)
+  if (asked && ctx.cfg.verify && !settles && !set.verdict && (set.status ?? input.waitingOn) !== undefined)
+    throw new ThreadError(
+      'asked',
+      `${head.key} waits on ${partyName(head.createdBy)}, who accepts the work or sends it back: wait for that (a note without --status is fine)`,
+    )
   const [accept, ...moreAccept] = acceptLines(input.accept ?? [], head.verify?.accept.length ?? 0)
   if (accept) set.accept = accept
   if (holdsDone(ctx, head, set)) {
@@ -648,9 +668,12 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
     set.hold = true
   }
   // A held done that goes back to its writer names it when it goes by another key by now (#1358).
-  if (head.proposed?.verify && (set.verdict === 'fail' || (ctx.actor.kind === 'owner' && set.status === 'doing'))) {
+  const writer = head.proposed?.verify
+    ? (set.verdict === 'fail' || (ctx.actor.kind === 'owner' && set.status === 'doing')) && head.proposed.by
+    : settles && set.status === 'doing' && asked
+  if (writer) {
     const wrote = entriesOf(ctx.db, head.id).findLast(e => e.set?.hold)?.author
-    if (!sameParty(wrote, head.proposed.by)) set.back = head.proposed.by
+    if (!sameParty(wrote, writer)) set.back = writer
   }
   notMirrored(ctx, head, input.waitingOn !== undefined ? { ...set, waitingOn: input.waitingOn } : set)
   if (input.waitingOn !== undefined) {
@@ -747,6 +770,11 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   } catch (err) {
     for (const f of files) rmSync(filePath(f.ref, ctx.state), { force: true })
     throw err
+  }
+  // Settled, or the owner's by now: the creator's notice says nothing true any more (#1189).
+  if (asked && !done.written.head.verify?.asked) {
+    const schedule = ctx.schedule ?? fileSchedule
+    for (const e of verdictNotices(schedule, head.id)) schedule.takeBack(e.id)
   }
   const direct = notifySessions(ctx, done.written.head, done.written.entry, targets)
   const entry: ThreadEntry = direct.delivered.length
@@ -934,7 +962,8 @@ export const CARRIED_BY = 'threads-carried'
  * never moves back; the gap after the line holds. Its owner watch goes to `to` when that has none,
  * with a line of it that has not gone out, else both go (#1375). A notice sent to it alone (#1192)
  * goes along. Last, its open threads name `to` as their creator, assignee or the writer of a held
- * done, watched or not (followOpenThreads). How many watches and fields of threads moved.
+ * done, watched or not (followOpenThreads), and a verdict left to it, read and not settled, is told to
+ * `to` again (#1189). How many watches and fields of threads moved.
  */
 export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly string[]): number {
   const schedule = ctx.schedule ?? fileSchedule
@@ -967,10 +996,24 @@ export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly s
         dropWatch(tx, old, OWNER)
         moved++
       }
-      if (!ws.length) {
-        moved += followOpenThreads(tx, old, to)
-        continue
+      const owed = askedThreads(ctx.db).filter(h => isSession(h.createdBy, old))
+      moved += followOpenThreads(tx, old, to)
+      for (const h of owed) {
+        const e = verdictNotices(schedule, h.id).length ? undefined : lastVerdict(ctx.db, h.id)
+        if (!e) continue
+        schedule.add({
+          key: toKey,
+          ...(to.name && { name: to.name }),
+          text: notifyLine(h, e),
+          at: ctx.now,
+          next: ctx.now,
+          idle: true,
+          by: CARRIED_BY,
+          from: { ...EVENT_FROM },
+          verdictOf: h.id,
+        })
       }
+      if (!ws.length) continue
       const cursor = cursorOf(ctx.db, old)
       for (const w of ws) addWatchKept(tx, { ...w, session: to.key, name: to.name || w.name }, ctx.now)
       moved += ws.length
@@ -978,7 +1021,6 @@ export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly s
       setCursor(tx, old, null)
       const rev = threadsRev(ctx.db)
       moveCursor(tx, to.key, { seq: rev, at: cursor?.at ?? 0, asked: cursor?.asked ?? 0, given: rev })
-      moved += followOpenThreads(tx, old, to)
     }
     return moved
   })
@@ -1066,7 +1108,7 @@ interface Heard {
   ownerPosts: OwnerPostRef[]
   /** The entries (their seq) heard as an assignee's news: the hand-over, what the creator and the owner write (#1314). */
   news: number[]
-  /** The entries (their seq) heard as the writer of a held done that came back: a fail, one kept open (#1365). */
+  /** The entries (their seq) heard as the writer of a held done that came back: a fail, one kept open or sent back (#1365). */
   back: number[]
   /** Nothing else was heard: no answer, no verdict, no status a watch asked for. */
   onlyNews: boolean
@@ -1129,6 +1171,7 @@ export function heardSince(
     let ask: string | undefined
     let failed: string | undefined
     let kept = false
+    let sentBack: DigestItem['sentBack']
     let verified = false
     let closed: number | undefined
     let ownerNote: string | undefined
@@ -1148,7 +1191,9 @@ export function heardSince(
       // One a pending event tells stays in it, also when its creator has moved to another key since.
       const toHolder = holds && !noticed.has(e.at) && (!!news?.told.has(e.seq) || fromGiver(e, head))
       // The entry names the writer by the key it had then: one that moved since is known by its pending event (#1365).
-      const wrote = isSession(e.set?.back ?? st?.before?.proposed?.by, session) || !!news?.back.has(e.seq)
+      // Work whose verdict was left to the creator (#1189) goes back to whoever said it was done.
+      const back = st?.after.status === 'doing' ? st.before?.verify?.asked : undefined
+      const wrote = isSession(e.set?.back ?? st?.before?.proposed?.by ?? back, session) || !!news?.back.has(e.seq)
       // A failed verification (#492) is the held done's writer's to hear, as an answer is.
       const fails = e.set?.verdict === 'fail' && wrote
       // So is the owner keeping a held done open: it is back with its writer.
@@ -1158,7 +1203,8 @@ export function heardSince(
         !st.after.proposed &&
         st.after.status === 'doing' &&
         wrote
-      const level = fails || reopened ? LEVEL.answers : st ? entryLevel(e, st.before, st.after) : LEVEL.all
+      const returned = !!back && wrote
+      const level = fails || reopened || returned ? LEVEL.answers : st ? entryLevel(e, st.before, st.after) : LEVEL.all
       const began = ws.filter(w => e.seq > w.since)
       const asked = began.filter(w => all || LEVEL[w.what] >= level)
       const asNews =
@@ -1169,7 +1215,7 @@ export function heardSince(
       const forOwner = ownerTarget?.key === session && isDirect(e)
       if (!by.length && !forOwner) continue
       if (asNews.length) newsSeqs.push(e.seq)
-      if (fails || reopened) backSeqs.push(e.seq)
+      if (fails || reopened || returned) backSeqs.push(e.seq)
       if (asked.length || forOwner) onlyNews = false
       for (const w of by) matched.add(w)
       heard.push(e)
@@ -1178,6 +1224,11 @@ export function heardSince(
       if (e.type === 'ask') ask = e.text
       if (fails) failed = e.text
       if (reopened) kept = true
+      if (back)
+        sentBack = {
+          by: e.author.kind === 'owner' ? 'the owner' : partyName(e.author),
+          text: [e.set?.summary, e.text].filter(Boolean).join(' · '),
+        }
       if (e.set?.verdict === 'pass') verified = true
       if (e.closed) closed = e.closed
       if (forOwner) {
@@ -1204,6 +1255,7 @@ export function heardSince(
       ...(ask !== undefined && { ask: oneLine(ask, SUMMARY_MAX) }),
       ...(failed !== undefined && { failed: oneLine(failed, SUMMARY_MAX) }),
       ...(kept && { kept }),
+      ...(sentBack && { sentBack: { ...sentBack, text: oneLine(sentBack.text, SUMMARY_MAX) } }),
       ...(verified && { verified }),
       ...(closed && { closed }),
       ...(ownerNote !== undefined && { ownerNote: cleanText(ownerNote, MAX_TEXT) }),

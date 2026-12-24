@@ -294,17 +294,24 @@ into its archive phase.
 
 **Who settles it (#1189).** A second fail and an `unsure` go to the session that made the thread: status
 `waiting`, waiting on "<its name>: <the verifier's line>", and a direct notice (6, `--notify`) that
-wakes it and says how to settle it. Its `done` accepts the work and is not held (`verify.asked` in the
-head says the verdict waits on it; the thread's own creator only, and not while another done is
-held); its `doing` sends the work back, which the assignee hears as anything its creator writes. When
-it cannot decide it asks the owner (`board thread ask`), and the answer puts the thread back to
-`waiting` on it. The owner is asked in its place (status `owner`, as before #1189) when the owner made
+wakes it and says how to settle it. `verify.asked` in the head says the verdict waits on it, and keeps
+who said the done it was about. Its `done` accepts the work and is not held; its `doing` sends the work
+back: "atlas-13 sent back by lead: <its words>", to whoever said the done (as an answer, whether it
+holds the thread or not) and to the assignee. Until it or the owner has settled it, a status from any
+other session is refused, a `done` first of all: a worker faster than its creator would start one
+verifier after the other over the open question. The worker's line for that second fail says so:
+"atlas-13 verification failed, waits on lead: ...". When the creator cannot decide it asks the owner
+(`board thread ask`), and the answer puts the thread back to `waiting` on it. The owner is asked in its place (status `owner`, as before #1189) when the owner made
 the thread, when it is shared, when its creator said the held done itself, when the schedule takes no
 notice for it, and when it is not on the board under the key the thread names: archived, gone, or
 cleared (a conversation after `/clear` knows nothing of the work). The sweep looks after a verdict
 left to a creator: one off the board, or on a device that is offline, for three minutes sends the
-thread to the owner with the same line, once; the owner's own `waiting` after that stays. A creator
-moved to another key, or a day gone on in a new conversation, is followed by the head (6.2). A
+thread to the owner with the same line, once; the owner's own `waiting` after that stays. So does a
+notice the scheduler gives up on (`verdictOf` in its entry names the thread), and verified done being
+switched off, after which nothing sweeps. A notice still pending when the thread is settled, or the
+owner's, is taken back. A creator moved to another key, or a day gone on in a new conversation, is
+followed by the head (6.2); the new conversation gets the notice again when the earlier one had read it
+and settled nothing. A
 `timeout` and an `error` stay the owner's: no verifier judged the work. A thread that waited on the
 owner already when the board was updated stays there.
 

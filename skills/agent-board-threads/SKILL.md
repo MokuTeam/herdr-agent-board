@@ -87,9 +87,11 @@ the checklist, knowing nothing of your conversation. Write the done so a strange
 you changed, where (paths, record ids, the pull request), how you tested it, and what you could not
 do. A fail comes back to you as one line ("verification failed: ..."): read the reasons with
 `board thread show <key>`, fix, and say done again. The second fail in a row, and what the verifier
-could not check (`unsure`), go to the session that made the thread (to the owner when there is none):
-it accepts the work or sends it back to you. If the owner keeps your held done open, you hear that in
-one line too: the work is back with you.
+could not check (`unsure`), go to the session that made the thread (to the owner when there is none).
+Your line then says whom it waits on ("verification failed, waits on lead: ..."): stop there, do not fix
+and say done again. That session accepts the work or sends it back to you ("sent back by lead: <what to
+fix>"); until then your `done`, any other status and an `ask` are refused, a note without `--status` is
+not. If the owner keeps your held done open, you hear that in one line too: the work is back with you.
 While your done is held, another done is refused: `post --status doing` takes it back first.
 You cannot turn verification off on a thread you hold or whose done is held.
 
@@ -100,9 +102,10 @@ are asked, not the owner: "atlas-13 waits on <you>: ...". Read the reasons (`boa
 then settle it yourself:
 
 - accept the work: `board thread done <key> "<summary>"` (it is not verified again);
-- send it back: `board thread post <key> --status doing "<what to fix>"`; the assignee hears it.
+- send it back: `board thread post <key> --status doing "<what to fix>"`; whoever said it was
+  done and the assignee hear those words.
 
-Only when you cannot decide, ask the owner: `board thread ask <key> "<question>"`; the answer comes back
+Settle it soon: nobody else can move the thread on meanwhile. Only when you cannot decide, ask the owner: `board thread ask <key> "<question>"`; the answer comes back
 to you.
 
 If you are the verifier (your first message starts with `[board verify]`): change nothing, look at

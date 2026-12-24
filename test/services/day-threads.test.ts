@@ -328,7 +328,8 @@ describe('a held done', () => {
     expect(() => setFields(by(two), live(head), { verify: false })).toThrow('does not turn verification off')
   })
 
-  test('a verdict left to the day (#1189), not delivered when it goes on: the new conversation gets it and settles it', () => {
+  /** The verdict on ben's done, left to the day's first conversation (#1189). */
+  const leftToDay = (): ThreadHead => {
     const head = checked(one, ben)
     post(ben, head, { status: 'done', summary: 'all of them' })
     deliver(one, ben)
@@ -339,6 +340,32 @@ describe('a held done', () => {
       set: { verdict: 'unsure' },
       notify: [one],
     })
+    return head
+  }
+
+  test('a verdict left to the day, read and not settled: each next conversation gets it once, until one settles it', () => {
+    const head = leftToDay()
+    const asked = lines(one)
+    deliver(one)
+    goOn(two, [one])
+    expect(lines(two)).toEqual(asked)
+    expect(pending(two)[0]).toMatchObject({ verdictOf: head.id, idle: true })
+    expect(pending(two)[0]?.noWake).toBeUndefined()
+    goOn(two, [one])
+    expect(lines(two)).toEqual(asked)
+    deliver(two)
+    goOn(two, [one])
+    expect(lines(two)).toEqual([])
+    goOn(three, [one, two])
+    expect([lines(two), lines(three)]).toEqual([[], asked])
+    post(three, head, { status: 'doing', text: 'take the export' })
+    expect(lines(three)).toEqual([])
+    goOn(session('dddddddd-0000-4000-8000-0000000000a4', 'work-c3'), [one, two, three])
+    expect(listEntries().filter(e => e.verdictOf)).toEqual([])
+  })
+
+  test('a verdict left to the day (#1189), not delivered when it goes on: the new conversation gets it and settles it', () => {
+    const head = leftToDay()
     const [asked = ''] = lines(one)
     expect(asked).toStartWith('atlas-1 waits on work-c0: no access to the orders. Yours to settle: ')
     goOn(two, [one])

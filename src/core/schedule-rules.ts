@@ -117,6 +117,8 @@ export type ScheduleEntry = {
   threadsOnlyNews?: boolean
   /** In a thread event: the entries (their seq) that sent the session's held done back to it, whatever its key was then (#1365). */
   threadsBack?: number[]
+  /** The thread (its id) whose verdict this notice leaves to the session that made it (#1189): missed, the owner is asked. */
+  verdictOf?: string
   /** Telegram messages held for an offline node (#701), formatted with queued_at on delivery. */
   telegramItems?: RouteItem[]
   [extra: string]: unknown

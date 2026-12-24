@@ -206,7 +206,8 @@ export const isVerdict = (v: unknown): v is Verdict => VERDICTS.includes(v as Ve
  * A thread's verification (#492), folded from its entries: whether it asks for it (`lane`: turned
  * on by `verify.lanes` when it was made, which only the owner turns off), its acceptance lines, the
  * verifier running now, the fails in a row, and how the last one ended. `asked`: its verdict waits
- * on the session that made the thread (#1189), until that one or the owner settles it.
+ * on the session that made the thread (#1189), until that one or the owner settles it: who said the
+ * done it was about, whom a send-back is for.
  */
 export interface VerifyHead {
   on: boolean
@@ -215,7 +216,7 @@ export interface VerifyHead {
   run: VerifyRun | null
   fails: number
   last: Verdict | null
-  asked?: true
+  asked?: Party
 }
 
 /** A thread's head: what applying every entry's `set` in order gives, kept in its row. */
@@ -839,7 +840,8 @@ function foldVerify(head: ThreadHead, next: ThreadHead, s: EntrySet): VerifyHead
     v.run = null
     v.last = s.verdict
     v.fails = s.verdict === 'fail' && next.status === 'doing' ? v.fails + 1 : 0
-    if (next.status === 'waiting') v.asked = true
+    const by = s.back ?? head.proposed?.by
+    if (next.status === 'waiting' && by) v.asked = by
     else delete v.asked
   } else if (head.proposed?.verify && !next.proposed?.verify && s.verifier === undefined) v.run = null
   if (next.status !== 'waiting' && next.status !== 'owner') delete v.asked
@@ -1069,6 +1071,8 @@ export interface DigestItem {
   verified?: boolean
   /** The owner kept the held done of the session that hears it open (#492): it is back with it. */
   kept?: boolean
+  /** The work a verdict was left to the thread's creator for came back (#1189): who sent it, and the words. */
+  sentBack?: { by: string; text: string }
   /** An owner post on the thread (#693): the owner's note, shown when no status summary says it. */
   ownerNote?: string
   /** Among the entries heard the thread was handed to the session that hears it (#1314): who holds it now. */
@@ -1081,6 +1085,8 @@ function clause(d: DigestItem, detailMax: number): { text: string; detail: strin
   const key = d.handed ? `${h.key} (handed to ${d.handed})` : h.key
   // What it is about, for who may see it for the first time; a shared thread's title may be a peer's words.
   const about = d.handed && !sharingOf(h) ? h.title : ''
+  if (d.sentBack && h.status === 'doing')
+    return { text: `${key} sent back by ${d.sentBack.by}`, detail: detail(d.sentBack.text || h.summary) }
   if (d.status) {
     if (h.proposed && h.status === 'owner') return { text: `${key} proposed done`, detail: detail(h.proposed.why) }
     if (h.status === 'done' && d.verified) return { text: `${h.key} done (verified)`, detail: detail(h.summary) }
@@ -1090,8 +1096,17 @@ function clause(d: DigestItem, detailMax: number): { text: string; detail: strin
     const said = d.ownerNote || (h.status === 'waiting' || h.status === 'owner' ? h.waitingOn : h.summary) || about
     return { text: `${key} ${word}`, detail: detail(said) }
   }
-  if (d.failed !== undefined)
-    return { text: `${h.key} verification failed`, detail: detail(`${d.failed}. Reasons: board thread show ${h.key}`) }
+  // Closed meanwhile (its creator accepted the work, #1189): nothing is left to fix.
+  if (d.failed !== undefined && !isOpen(h.status))
+    return { text: `${key} ${STATUS_WORD[h.status]}`, detail: detail(h.summary) }
+  if (d.failed !== undefined) {
+    // Left to the thread's creator (#1189): the worker waits for its word instead of doing it again.
+    const waits = h.verify?.asked ? `, waits on ${partyName(h.createdBy)}` : ''
+    return {
+      text: `${h.key} verification failed${waits}`,
+      detail: detail(`${d.failed}. Reasons: board thread show ${h.key}`),
+    }
+  }
   if (d.kept) return { text: `${h.key} kept open by the owner: your done is back with you`, detail: '' }
   if (d.ask !== undefined) return { text: `${key} asks the owner`, detail: detail(d.ask) }
   if (d.ownerNote !== undefined) return { text: `${key} (owner)`, detail: detail(d.ownerNote) }
