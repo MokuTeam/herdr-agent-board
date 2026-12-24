@@ -92,6 +92,8 @@ const CTRL_D_GAP_MS = 400
 const TYPE_AFTER_RENAME_MS = 500
 /** How often a waking pane is looked at. */
 const READY_POLL_MS = 1000
+/** How long Codex has to go on once its question about the board's hooks was answered. */
+const HOOKS_TAKE_MS = 10_000
 /** How long putAgyToSleep waits for the prompt after dismissing the HaTS feedback survey. */
 const SURVEY_DISMISS_WAIT_MS = 3000
 const SURVEY_DISMISS_POLL_MS = 200
@@ -304,7 +306,7 @@ export async function waitAgyReady(
 ): Promise<'ready' | 'blocked' | 'locked' | 'timeout'> {
   const { sleep, now } = clock(t)
   const want = session.toLowerCase()
-  let hooksPassed = false
+  let hooksPassed = 0
   for (const deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
     const p = ops.codex ? await ops.herdr.pane(pane, { verifyCodexResume: true }) : await ops.herdr.pane(pane)
     if (!p) return 'timeout'
@@ -316,7 +318,7 @@ export async function waitAgyReady(
       if (codexOpenElsewhere(screen)) return 'locked'
       if (codexHooksMenu(screen)) {
         // Once: a second Enter could go to whatever comes after it.
-        hooksPassed ||= !!(await ops.codex.trustHooks?.(pane, session))
+        if (!hooksPassed && (await ops.codex.trustHooks?.(pane, session))) hooksPassed = now()
         if (!hooksPassed) return 'blocked'
         continue
       }
@@ -328,7 +330,8 @@ export async function waitAgyReady(
       }
       return 'ready'
     }
-    if (p.agent_status === 'blocked') return 'blocked'
+    // Just past that question herdr can still call it blocked.
+    if (p.agent_status === 'blocked' && !(hooksPassed && now() - hooksPassed < HOOKS_TAKE_MS)) return 'blocked'
   }
   return 'timeout'
 }
