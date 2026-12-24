@@ -651,6 +651,8 @@ export interface CollectOptions {
   startupDialogs?: boolean
   /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
   moves?: readonly MoveView[] | null
+  /** How herdr is asked, for the web board (adapters/herdr-socket.ts createSnapshots); its CLI without. */
+  snapshot?: typeof snapshot
 }
 
 /**
@@ -668,13 +670,14 @@ export async function collect(
     observed,
     startupDialogs = false,
     moves,
+    snapshot: ask = snapshot,
   }: CollectOptions = {},
 ): Promise<Item[]> {
   const { cfg } = deps
   const isNode = nodeConfig(cfg.node) !== null
   // The model rule (#429): null while config.json has none, and then nothing below reads it.
   const models = modelsConfig(cfg.models)
-  const [snap, asleep] = await Promise.all([snapshot(), deps.wake.sleepers()])
+  const [snap, asleep] = await Promise.all([ask(), deps.wake.sleepers()])
   // The registries of every profile, hidden ones too (their running sessions keep their names and
   // titles), and of the folder the board's own env points to.
   const profiles = deps.profiles()

@@ -22,7 +22,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { type BoardDb, dbFile, openDb, type Tx } from '../adapters/db.ts'
+import { type BoardDb, dbFile, openDb, sinceWritten, type Tx } from '../adapters/db.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries, type NewEntry, updateEntry } from '../adapters/schedule-store.ts'
@@ -1609,7 +1609,7 @@ export function changesFor(
 /** What the board's payload says of threads while they are on: the revision and how many wait on the owner. */
 export function threadsLine(db: BoardDb | null): ThreadsPayload {
   if (!db) return { rev: 0, needsOwner: 0 }
-  return { rev: threadsRev(db), needsOwner: needsOwner(db) }
+  return { rev: threadsRev(db), needsOwner: sinceWritten(db, 'needs the owner', () => needsOwner(db)) }
 }
 
 // The web board keeps one connection while threads are on; a command opens and closes its own.

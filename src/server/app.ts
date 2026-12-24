@@ -39,6 +39,7 @@ import {
   writeHandoverState,
 } from '../adapters/handover-store.ts'
 import { codexIn, notify, snapshot, workspaceList } from '../adapters/herdr.ts'
+import { createHerdrSocket, createSnapshots } from '../adapters/herdr-socket.ts'
 import { hasDesktop, observe as observeComputer } from '../adapters/idle.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { knownFolders } from '../adapters/known-folders.ts'
@@ -1407,10 +1408,12 @@ export async function startServer({
   const movesShown = createMovesShown(2 * switchLookMs, undefined, undefined, log)
   // How the moves asked through this board ended (#1119): on their cards for ten minutes.
   const switchEnds = createSwitchEnds(SWITCH_END_MS)
+  const herdrSocket = createHerdrSocket()
   const board = createBoardState({
     deps,
     launches,
     terminals,
+    snapshot: createSnapshots(herdrSocket),
     browserView: {
       summaryFor: k => browserView?.summaryFor(k),
       stopAll: () => browserView?.stopAll(),
@@ -3741,6 +3744,7 @@ export async function startServer({
       reminders.stop()
       team.stop()
       terminals.stopAll()
+      herdrSocket.close()
       browserView.stopAll()
       setup.stop()
       accessOut.cancel()

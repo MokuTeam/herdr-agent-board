@@ -74,7 +74,7 @@ import type { WorkdeskPayload } from '../core/workdesk.ts'
 import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
 import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
-import { collect } from '../services/board.ts'
+import { type CollectOptions, collect } from '../services/board.ts'
 import type { BrowserViewService } from '../services/browser-view.ts'
 import type { Deps } from '../services/deps.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
@@ -169,6 +169,8 @@ interface Options {
   nodeDecisions?: (items: readonly Item[]) => Item[]
   workdesk?: () => WorkdeskPayload | null
   workdeskDialog?: () => DialogStatus | null
+  /** How a refresh asks herdr (CollectOptions). */
+  snapshot?: NonNullable<CollectOptions['snapshot']>
   observeSessions?: NonNullable<Parameters<typeof collect>[1]>['observed']
   /** The away journal (#489, services/journal.ts): fed each refresh's items; its part of the payload, null while off. */
   journal?: { observe(items: readonly Item[]): void; view(): JournalPayload | null }
@@ -386,6 +388,7 @@ export function createBoardState({
   nodeDecisions: decideNodes,
   workdesk,
   workdeskDialog,
+  snapshot,
   observeSessions,
   observeFailure,
   nodes,
@@ -725,11 +728,12 @@ export function createBoardState({
 
   // GET always answers with the latest payload. Live clients get it again only when the board
   // changed (stale included): a refresh time that moves every few seconds alone is no news.
-  let sent = ''
+  let sent = { rest: '', schedules: '' }
   let lastSlices: BoardSlices = {}
   let lastItems: readonly Item[] = []
   let lastCategories: readonly BoardCategory[] = []
   let lastDecisions: DecisionsPayload | null = null
+  const schedulesText = listText()
   function publish(): void {
     // Turned off in config.json: no pane stays on show.
     if (!terminalOn(cfg)) terminals?.stopAll()
@@ -739,11 +743,13 @@ export function createBoardState({
     lastItems = next.items
     lastCategories = next.categories
     lastDecisions = next.decisions ?? null
-    const key = JSON.stringify(next)
+    const { schedules: list, ...others } = next
+    const rest = JSON.stringify(others)
+    const schedules = schedulesText(list)
     // The same with the refresh's time as its last field: made from the text, not from every card again.
-    payload = `${key.slice(0, -1)},"lastSuccessfulRefreshAt":${JSON.stringify(lastSuccessfulRefreshAt)}}`
-    if (key === sent) return
-    sent = key
+    payload = `${rest.slice(0, -1)},"schedules":${schedules},"lastSuccessfulRefreshAt":${JSON.stringify(lastSuccessfulRefreshAt)}}`
+    if (rest === sent.rest && schedules === sent.schedules) return
+    sent = { rest, schedules }
     push(payload)
   }
 
@@ -862,6 +868,7 @@ export function createBoardState({
           observeResumeLarge(snap, local, live, startupResume)
         },
         ...(moving && moving.length > 0 && { moves: moving }),
+        ...(snapshot && { snapshot }),
       })
       // How a move asked here ended (#1119): on its card for ten minutes.
       const ends = switchEnds?.()
@@ -944,6 +951,25 @@ export function createBoardState({
         void notify('Agent board: remote admin audit write failed', msg).catch(() => {})
       }
     },
+  }
+}
+
+/**
+ * JSON.stringify for a list that seldom changes, made again only when a field of an entry did (#1463):
+ * the schedule, with whole briefs in it, is most of the payload's text. A field that is an object
+ * counts as changed unless it is the very same one: what is inside a stored record nobody writes
+ * into (adapters/folder-records.ts).
+ */
+export function listText(): (list: readonly object[]) => string {
+  let had: [string, unknown][][] = []
+  let text = '[]'
+  return list => {
+    const now = list.map(entry => Object.entries(entry))
+    const same = (a: [string, unknown][], b: [string, unknown][] | undefined): boolean =>
+      a.length === b?.length && a.every(([key, value], i) => b[i]?.[0] === key && b[i]?.[1] === value)
+    if (now.length !== had.length || !now.every((entry, i) => same(entry, had[i]))) text = JSON.stringify(list)
+    had = now
+    return text
   }
 }
 

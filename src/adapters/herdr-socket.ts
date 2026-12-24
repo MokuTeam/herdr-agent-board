@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import { createConnection, type Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { HerdrError, herdrText } from './herdr.ts'
+import { HerdrError, type HerdrSnapshot, herdrText, snapshot } from './herdr.ts'
 import { isRecord } from './json-store.ts'
 
 /** Raised when the socket cannot be reached or drops before answering (triggers CLI fallback). */
@@ -561,4 +561,30 @@ export function createHerdrSocket({
   }
 
   return { call, subscribe, close }
+}
+
+/** How long the CLI alone is asked after the socket did not answer a snapshot. */
+const CLI_ONLY_MS = 60_000
+
+/**
+ * herdr.ts snapshot() without a process for each (#1463), for the web board, which asks at every
+ * refresh: the socket gives what `herdr api snapshot` prints. Where it does not (an older herdr, no
+ * socket, one that just ended) the CLI is asked at once, as everywhere else, and for the next minute.
+ */
+export function createSnapshots(
+  socket: Pick<HerdrSocket, 'call'> = createHerdrSocket(),
+  now: () => number = () => performance.now(),
+): () => Promise<HerdrSnapshot> {
+  let cliUntil = Number.NEGATIVE_INFINITY
+  return async () => {
+    if (now() < cliUntil) return snapshot()
+    try {
+      return await snapshot(await socket.call('session.snapshot', {}, 30_000))
+    } catch (err) {
+      // The CLI waits as long on the same socket: it is not asked to wait again.
+      if (err instanceof HerdrError && err.code === 'timeout') throw err
+      cliUntil = now() + CLI_ONLY_MS
+      return snapshot()
+    }
+  }
 }

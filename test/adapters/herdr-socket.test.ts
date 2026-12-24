@@ -4,15 +4,17 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HerdrError } from '../../src/adapters/herdr.ts'
+import { HerdrError, snapshot } from '../../src/adapters/herdr.ts'
 import {
   createHerdrSocket,
+  createSnapshots,
   formatSocketEndpoint,
   type HerdrSocketEvent,
   HerdrSocketTransportError,
   type HerdrSubState,
   locateHerdrSocket,
 } from '../../src/adapters/herdr-socket.ts'
+import { enterSandbox, sandbox } from '../support/sandbox.ts'
 
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -275,4 +277,63 @@ test('createHerdrSocket subscribes to pane_output_changed, reconnects on drop, a
     ['pane.closed', 'pane.exited'],
   ])
   unsub2()
+})
+
+test('the refresh has its snapshot from the socket, and from the CLI at once wherever the socket has none (#1463)', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const pane = {
+    pane_id: 'w1:p1',
+    tab_id: 'w1:t1',
+    workspace_id: 'w1',
+    agent: 'claude',
+    agent_status: 'working',
+    cwd: '/home/anna w/Тест 50%',
+    terminal_id: 'term_1',
+  }
+  const tabs = [{ tab_id: 'w1:t1', workspace_id: 'w1', label: 'x' }]
+  box.state({ 'api snapshot': { result: { snapshot: { panes: [pane], tabs, workspaces: [] } } } })
+  const printed = await snapshot()
+  assert.equal(printed.panes[0]?.cwd, pane.cwd)
+  const spawned = () => box.calls().filter(c => c[0] === 'api').length
+  let at = 0
+  let asked = 0
+  let answer: () => unknown = () => ({ type: 'session_snapshot', snapshot: structuredClone(printed) })
+  const ask = createSnapshots(
+    {
+      call: async <T>(method: string) => {
+        assert.equal(method, 'session.snapshot')
+        asked++
+        return answer() as T
+      },
+    },
+    () => at,
+  )
+  const before = spawned()
+  assert.deepEqual(await ask(), printed)
+  assert.deepEqual([asked, spawned() - before], [1, 0])
+  const failures: (() => unknown)[] = [
+    () => {
+      throw new HerdrSocketTransportError('herdr socket path unavailable')
+    },
+    () => {
+      throw new HerdrError(['session.snapshot'], 'invalid_request', 'unknown variant')
+    },
+    () => null,
+  ]
+  for (const fail of failures) {
+    const [a, s] = [asked, spawned()]
+    answer = fail
+    assert.deepEqual(await ask(), printed)
+    assert.deepEqual(await ask(), printed) // for a minute the socket is left alone
+    assert.deepEqual([asked - a, spawned() - s], [1, 2])
+    at += 60_000
+  }
+  // The CLI waits as long on the same socket: a refresh does not wait twice.
+  const s = spawned()
+  answer = () => {
+    throw new HerdrError(['session.snapshot'], 'timeout', 'timed out')
+  }
+  await assert.rejects(ask, err => err instanceof HerdrError && err.code === 'timeout')
+  assert.equal(spawned() - s, 0)
 })

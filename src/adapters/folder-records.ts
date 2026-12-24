@@ -38,6 +38,8 @@ const WATCHED_MS = 10_000
  * Only on Linux is a watcher taken at its word for which files were written: inotify names each one, in
  * order, within milliseconds, and the board refreshes for it as for any other change. Elsewhere, and
  * where the folder changed and no file was named, the look is at every file, as it is every WATCHED_MS.
+ * shortcut: what another computer writes to a network disk is named to nobody here, so beside a write
+ * of this one it can show WATCHED_MS late, when computers are to share a state folder.
  */
 const NAMES_FILES = process.platform === 'linux'
 
@@ -178,6 +180,7 @@ export function folderRecords<T>(named: (name: string) => boolean, guard: Guard<
       written.clear()
     } catch {
       last = null
+      watched = false
       return new Map()
     }
     let same = true
