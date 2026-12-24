@@ -10,7 +10,7 @@
 //   stuckWhy    why, a word of WORDS or a sentence as it is; never the text of an entry
 //   stuck       true once it is said: on the card, to the senders, to the picked session
 //   stuckTold   the keys of the sessions told in it, so none is told twice
-import { resolveBoardKey } from './node-key.ts'
+import { parseNodeKey, resolveBoardKey } from './node-key.ts'
 import { CODEX_DELIVERY_UNKNOWN, NODE_OFFLINE_WHY, type ScheduleEntry, type SessionRef } from './schedule-rules.ts'
 import type { Item, Translator } from './types.ts'
 import { span } from './when-format.ts'
@@ -123,7 +123,24 @@ export function stuckOn(
   return { n: mine.length, since: Math.min(...mine.map(e => num(e.stuckSince) ?? e.next)), why: first.stuckWhy }
 }
 
-/** A session as Settings keeps it (`wake.alertTo`): its key and its name when it was picked. */
+/** Who hears of a stuck session beside its senders (`wake.alertTo`): one session, or the day's, whichever runs then (#1447). */
+export type AlertTo = SessionRef | 'day'
+export const alertToOf = (v: unknown): AlertTo | null => (v === 'day' ? v : sessionRefOf(v))
+
+/**
+ * The MokuPilot day's session that runs now (#1447): this computer's, else that of a device that is
+ * `online`; the last one seen on any other may be over.
+ */
+export function dayOn<T extends Pick<Item, 'key' | 'day'>>(
+  items: readonly T[],
+  online: (device: string) => boolean,
+): T | undefined {
+  const on = (i: T): string | undefined => parseNodeKey(i.key)?.device
+  const days = items.filter(i => i.day)
+  return days.find(i => !on(i)) ?? days.find(i => online(on(i) ?? ''))
+}
+
+/** A session as Settings keeps it: its key and its name when it was picked. */
 export function sessionRefOf(v: unknown): SessionRef | null {
   if (!v || typeof v !== 'object') return null
   const { key, name } = v as Record<string, unknown>

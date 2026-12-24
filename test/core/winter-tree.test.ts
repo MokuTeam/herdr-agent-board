@@ -42,6 +42,22 @@ describe('two devices at the same tree', () => {
   })
 })
 
+test('the star goes up once, with the date of the first hand, whatever the other device says later', () => {
+  const once = all([hang('duck'), { op: 'tree-star' }])
+  expect(tree(once)).toMatchObject({ star: 101, hung: [{ id: 'duck' }] })
+  expect(applyWinter(once, { op: 'tree-star' }, 900)).toBe(once)
+})
+
+test('what becomes of the dry tree can be said again, and takes nothing off it', () => {
+  const stays = all([hang('duck'), { op: 'tree-later', to: 'stay' }])
+  expect(tree(stays)).toMatchObject({ later: 'stay', hung: [{ id: 'duck' }] })
+  expect(applyWinter(stays, { op: 'tree-later', to: 'stay' }, 900)).toBe(stays)
+  expect(tree(applyWinter(stays, { op: 'tree-later', to: 'away' }, 900))).toMatchObject({
+    later: 'away',
+    hung: [{ id: 'duck' }],
+  })
+})
+
 test('moved to another branch it still hangs since the day, and from the device, it was hung', () => {
   const w = applyWinter(all([{ ...hang('duck'), from: 'phone' } as TreeOp]), hang('duck', 0.7, 0.3), 5000)
   expect(tree(w).hung).toEqual([{ id: 'duck', x: 0.7, y: 0.3, at: 100, from: 'phone' }])
@@ -75,7 +91,15 @@ describe('reading', () => {
       hung: [good as Tree['hung'][number]],
       done: [],
       seen: 0,
+      star: 0,
+      later: '',
     })
+  })
+
+  test('the star and the word about the dry tree are read back, nonsense in their place is none', () => {
+    const read = (over: object) => tree(winterFrom({ tree: { ...emptyTree(), ...over } }))
+    expect(read({ star: 7, later: 'stay' })).toMatchObject({ star: 7, later: 'stay' })
+    expect(read({ star: 'gold', later: 'burn' })).toMatchObject({ star: 0, later: '' })
   })
 
   test('a file of the time before the tree reads as it did', () => {
@@ -89,6 +113,9 @@ describe('reading', () => {
       { op: 'tree-off', id: 'duck' },
       { op: 'tree-done', id: 'merge', won: ['both'] },
       { op: 'tree-seen', n: 4 },
+      { op: 'tree-star' },
+      { op: 'tree-later', to: 'away' },
+      { op: 'tree-later', to: '' },
     ])
       expect(winterOpOf(good)).toEqual(good as WinterOp)
     for (const bad of [
@@ -100,6 +127,7 @@ describe('reading', () => {
       { op: 'tree-done', id: 'merge', won: 'both' },
       { op: 'tree-done', id: 'merge', won: Array(20).fill('both') },
       { op: 'tree-seen', n: -1 },
+      { op: 'tree-later', to: 'fire' },
       { op: 'tree-fell', id: 'duck' },
     ])
       expect(winterOpOf(bad)).toBeNull()

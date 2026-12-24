@@ -18,6 +18,8 @@ export const viewerEntries = (web: string): Record<string, string> => ({
   'rain-worker.js': join(web, 'src', 'components', 'rain-worker.ts'),
   // Not a file's viewer, but asked for in the same way: only when somebody opens the tree (#1415).
   'tree-viewer.js': join(web, 'src', 'viewers', 'tree.ts'),
+  // And this one once a year, at New Year's midnight.
+  'midnight-viewer.js': join(web, 'src', 'viewers', 'midnight.ts'),
 })
 
 /** Served name to module: PDF.js's worker, minified by its makers, served as it is. */

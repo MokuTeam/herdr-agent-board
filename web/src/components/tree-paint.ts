@@ -1,7 +1,7 @@
 // The tree as a picture (#1415): its body with what hangs on it, at any size. The small tree on the
 // floor is this and nothing more.
-import type { HungToy } from '../../../src/core/winter-tree.ts'
-import { contextOf, SHEET, TOYS } from '../models/tree.ts'
+import type { Tree } from '../../../src/core/winter-tree.ts'
+import { CELLS, contextOf, SHEET, STAR, TOYS } from '../models/tree.ts'
 import { besideApp } from './files/viewers.ts'
 
 /**
@@ -16,33 +16,57 @@ export const picture = (name: string): Promise<HTMLImageElement> =>
     el.src = besideApp(name)
   })
 
+/** The needles go brown, the light and the shade in them stay; only over what is drawn there already. */
+export function dryOver(
+  ctx: CanvasRenderingContext2D,
+  body: CanvasImageSource,
+  width: number,
+  height: number,
+  dry: number,
+): void {
+  ctx.save()
+  ctx.globalCompositeOperation = 'color'
+  ctx.fillStyle = `rgba(176, 122, 58, ${0.82 * dry})`
+  ctx.fillRect(0, 0, width, height)
+  ctx.globalCompositeOperation = 'destination-in'
+  ctx.drawImage(body, 0, 0, width, height)
+  ctx.restore()
+}
+
 /** On the small tree things hang larger than life, or they would be specks. */
 const LARGER = 1.45
 
+/** The tree with what hangs on it, `height` high from the canvas's own zero down; its star stands over that. */
 export function paintTree(
   ctx: CanvasRenderingContext2D,
   body: CanvasImageSource,
   toys: HTMLImageElement,
-  hung: readonly HungToy[],
+  { hung, star }: Pick<Tree, 'hung' | 'star'>,
   width: number,
   height: number,
+  { larger = LARGER, dry = 0, garland }: { larger?: number; dry?: number; garland?: () => void } = {},
 ): void {
-  ctx.clearRect(0, 0, width, height)
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(body, 0, 0, width, height)
+  if (dry) dryOver(ctx, body, width, height, dry)
+  garland?.()
   const context = contextOf(hung).size
   // The sheet comes in two sizes: tree-toys.webp, and tree-toys-small.webp for the floor.
   const cell = toys.width / SHEET.cols
   for (const { id, x, y } of [...hung].sort((a, b) => a.y - b.y)) {
     const toy = TOYS[id]
     if (!toy) continue
-    const size = toy.size * height * LARGER * (id === 'context' ? context : 1)
-    const col = toy.cell % SHEET.cols
-    const row = Math.floor(toy.cell / SHEET.cols)
+    const size = toy.size * height * larger * (id === 'context' ? context : 1)
     ctx.save()
     ctx.translate(x * width, (y + (toy.heavy ?? 0)) * height)
     ctx.rotate(((toy.rest ?? 0) * Math.PI) / 180)
-    ctx.drawImage(toys, col * cell, row * cell, cell, cell, -toy.hook * size, 0, size, size)
+    picked(toy.cell, -toy.hook * size, 0, size)
     ctx.restore()
+  }
+  if (star)
+    picked(CELLS.star, (width - STAR.size * height) / 2, -STAR.size * height * (1 - STAR.over), STAR.size * height)
+
+  function picked(n: number, x: number, y: number, size: number): void {
+    ctx.drawImage(toys, (n % SHEET.cols) * cell, Math.floor(n / SHEET.cols) * cell, cell, cell, x, y, size, size)
   }
 }

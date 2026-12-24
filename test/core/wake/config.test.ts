@@ -30,6 +30,8 @@ test('alertTo: a session by key and name; anything else is nobody, and the field
   for (const v of [undefined, null, 's1', {}, { key: '', name: 'Atlas' }, { key: 's1' }])
     expect('alertTo' in wakeConfig({ alertTo: v })).toBe(false)
   expect('alertTo' in wakeConfig(false)).toBe(false)
+  // The day's session, whichever it is then (#1447).
+  expect(wakeConfig({ alertTo: 'day' }).alertTo).toBe('day')
 })
 
 test('resumeLarge: summary, full or ask as written; anything else is summary (#1226)', () => {

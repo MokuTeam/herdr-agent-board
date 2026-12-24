@@ -5,12 +5,25 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { emptyTree, type Tree } from '../../../src/core/winter-tree.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { reducedMotion } from '../models/spring.ts'
-import { BULB_COLORS, BULB_LAYERS, garland, garlandLit, hasNews, TREE_ASPECT } from '../models/tree.ts'
+import {
+  BULB_COLORS,
+  BULB_LAYERS,
+  dryness,
+  garland,
+  garlandLit,
+  hasNews,
+  LAST_GREEN,
+  STAR_ROOM,
+  TREE_ASPECT,
+  treeDay,
+} from '../models/tree.ts'
 import { useSeasons } from '../state/SeasonProvider.tsx'
 import { useStore } from '../state/store.ts'
-import { frogHere, openTree, useTreeStands } from '../state/tree.ts'
+import { frogHere, openTree, treeShine, useTreeStands } from '../state/tree.ts'
 import { useTreeKnown, useWinter } from '../state/winter.ts'
+import { classNames } from './class-names.ts'
 import { besideApp } from './files/viewers.ts'
+import { useMidnight } from './midnight.ts'
 import { paintTree, picture } from './tree-paint.ts'
 
 export function TreeCorner() {
@@ -20,7 +33,10 @@ export function TreeCorner() {
   // Not this page's to see (a guest's, a teammate's), or a board that does not know of it yet.
   const known = useTreeKnown()
   if (!on || !known) return null
-  return <SmallTree tree={winter.tree ?? NOTHING} news={hasNews(winter.tree ?? NOTHING, now)} />
+  const tree = winter.tree ?? NOTHING
+  // Past its time, and nobody has said what becomes of it: the frog has her broom out (snow.css).
+  const asks = treeDay(now) > LAST_GREEN && !tree.later
+  return <SmallTree tree={tree} news={hasNews(tree, now)} dry={dryness(now)} asks={asks} />
 }
 
 const NOTHING = emptyTree()
@@ -40,9 +56,17 @@ const lights = (layer: number): string =>
 
 const LIGHTS = Array.from({ length: BULB_LAYERS }, (_, i) => lights(i))
 
-const SmallTree = memo(function SmallTree({ tree, news }: { tree: Tree; news: boolean }) {
+interface SmallTreeProps {
+  tree: Tree
+  news: boolean
+  dry: number
+  asks: boolean
+}
+
+const SmallTree = memo(function SmallTree({ tree, news, dry, asks }: SmallTreeProps) {
   const t = useT()
   const frog = useStore(frogHere)
+  const shine = useStore(treeShine)
   const anchor = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -73,7 +97,7 @@ const SmallTree = memo(function SmallTree({ tree, news }: { tree: Tree; news: bo
   }, [])
 
   // What it shows of the tree, and nothing else of it: progress in a quest paints nothing.
-  const look = JSON.stringify(tree.hung.map(h => [h.id, h.x, h.y]))
+  const look = JSON.stringify([tree.star > 0, dry, tree.hung.map(h => [h.id, h.x, h.y])])
   // biome-ignore lint/correctness/useExhaustiveDependencies: `look` is what of the tree is painted
   useEffect(() => {
     let gone = false
@@ -82,10 +106,12 @@ const SmallTree = memo(function SmallTree({ tree, news }: { tree: Tree; news: bo
       const ctx = el?.getContext('2d')
       if (gone || !el || !ctx) return
       const scale = Math.min(2, window.devicePixelRatio || 1)
-      const height = Math.round(el.offsetHeight * scale)
-      el.height = height
+      // Its canvas goes over the top of the button by the room of the star.
+      el.height = Math.round(el.offsetHeight * scale)
+      const height = Math.round(el.height / (1 + STAR_ROOM))
       el.width = Math.round(height * TREE_ASPECT)
-      paintTree(ctx, body, toys, tree.hung, el.width, height)
+      ctx.translate(0, el.height - height)
+      paintTree(ctx, body, toys, tree, el.width, height, { dry })
       setPainted(true)
     }, noPicture)
     return () => {
@@ -102,6 +128,18 @@ const SmallTree = memo(function SmallTree({ tree, news }: { tree: Tree; news: bo
       delete root.dataset.treeNews
     }
   }, [news])
+
+  useEffect(() => {
+    if (!asks) return
+    const root = document.documentElement
+    root.dataset.treeAsks = '1'
+    root.style.setProperty('--tree-broom', `url("${besideApp('tree-broom.webp')}")`)
+    return () => {
+      delete root.dataset.treeAsks
+    }
+  }, [asks])
+
+  useMidnight(button)
 
   const lit = garlandLit(tree)
   // Lit for good, and now and then one layer goes dim and comes back. No endless animation: one of
@@ -128,7 +166,7 @@ const SmallTree = memo(function SmallTree({ tree, news }: { tree: Tree; news: bo
       <button
         ref={button}
         type="button"
-        className="tree-small"
+        className={classNames('tree-small', shine)}
         data-painted={painted || undefined}
         aria-label={t('tree.open')}
         title={t('tree.title')}
@@ -136,6 +174,7 @@ const SmallTree = memo(function SmallTree({ tree, news }: { tree: Tree; news: bo
       >
         <canvas ref={canvas} />
         {lit ? LIGHTS.map(image => <i key={image} style={{ backgroundImage: image }} />) : <b />}
+        {tree.star > 0 && <em />}
         {news && !frog && <span className="tree-gift" />}
       </button>
     </div>

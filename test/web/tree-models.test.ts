@@ -9,19 +9,26 @@ import { crossings, LEVELS, squashed, type Tangle, tangle, type Wire } from '../
 import {
   branchAt,
   contextOf,
+  dryness,
   edgeAt,
   freeSpot,
   garland,
   garlandHangs,
   garlandLit,
   hasNews,
+  openCount,
   QUESTS,
+  questsOpen,
   RIDDLE_TOYS,
   riddlesOpen,
   SHEET,
+  STAR_TOYS,
+  starReady,
   TOYS,
   tasksOpen,
+  treeAsks,
   treeStands,
+  treeSwitch,
 } from '../../web/src/models/tree.ts'
 import { atRest, sagAt, stepSwing, swing } from '../../web/src/models/tree-swing.ts'
 import { say } from '../../web/src/viewers/tree/host.ts'
@@ -59,7 +66,111 @@ describe('its days', () => {
     expect(riddlesOpen(on(2027, 1, 9))).toBe(RIDDLE_TOYS.length)
     // Switched on early.
     expect(riddlesOpen(on(2026, 11, 20))).toBe(1)
-    expect(tasksOpen(on(2026, 12, 15))).toHaveLength(QUESTS.length + 1)
+    expect(tasksOpen(on(2026, 12, 15))).toHaveLength(4)
+  })
+
+  test('three quests at once from the start, the others by and by, and none of them closes again', () => {
+    const open = (at: number) => questsOpen(at).length
+    expect([open(on(2026, 11, 20)), open(on(2026, 12, 15, 0)), open(on(2026, 12, 16, 23))]).toEqual([3, 3, 3])
+    let was = 3
+    for (let d = 16; d <= 45; d++) {
+      const n = open(on(2026, 12, d))
+      expect(n).toBeGreaterThanOrEqual(was)
+      was = n
+    }
+    expect(open(on(2026, 12, 23))).toBe(QUESTS.length)
+  })
+
+  test('its time over, a tree with something on it waits for a word, and one nobody touched just goes', () => {
+    const jan = on(2027, 1, 20)
+    const bare = emptyTree()
+    const full = with_({ hung: [hung('duck')] })
+    expect([treeStands(null, jan, bare), treeStands(null, jan, full), treeStands(null, jan)]).toEqual([
+      false,
+      true,
+      false,
+    ])
+    expect(treeStands(null, on(2027, 1, 31, 23), full)).toBe(true)
+    expect(treeStands(null, on(2027, 2, 1, 0), full)).toBe(false)
+    const [stays, away] = [
+      with_({ hung: [hung('duck')], later: 'stay' }),
+      with_({ hung: [hung('duck')], later: 'away' }),
+    ]
+    expect([treeStands(null, jan, away), treeStands(null, on(2027, 2, 28), stays)]).toEqual([false, true])
+    expect(treeStands(null, on(2027, 3, 1, 0), stays)).toBe(false)
+    // What was said in January is nothing to December, and one switched off is off.
+    expect(treeStands(null, on(2027, 12, 20))).toBe(true)
+    expect(treeStands('2026:0', jan, stays)).toBe(false)
+  })
+
+  test('switched on before the end of its time it only stands in its time; switched on after it, until it is put away', () => {
+    const [jan, june] = [on(2027, 1, 20), on(2027, 6, 10)]
+    const tree = (later: Tree['later']) => with_({ hung: [hung('duck')], later })
+    const early = [on(2026, 11, 20), on(2026, 12, 20), on(2027, 1, 14)].map(at => treeSwitch(true, at))
+    expect(early).toEqual(['2026:1', '2026:1', '2026:1'])
+    expect(treeStands('2026:1', on(2026, 11, 20))).toBe(true)
+    // As if nobody had touched the switch: it dries, it is asked about, and what is said counts.
+    for (const later of ['', 'stay', 'away'] as const)
+      for (const at of [jan, on(2027, 2, 20), june])
+        expect(treeStands('2026:1', at, tree(later))).toBe(treeStands(null, at, tree(later)))
+    expect(treeStands('2026:1', jan, tree(''))).toBe(true)
+    expect(treeStands('2026:1', june, tree('stay'))).toBe(false)
+    expect(treeAsks('2026:1', jan)).toBe(true)
+
+    const late = treeSwitch(true, jan)
+    expect([late, treeSwitch(true, june)]).toEqual(['2026:2', '2026:2'])
+    for (const at of [jan, june]) {
+      expect([tree(''), tree('stay'), emptyTree()].map(t => treeStands(late, at, t))).toEqual([true, true, true])
+      expect(treeStands(late, at, tree('away'))).toBe(false)
+      // So what the owner's other devices say of it is heard in June too.
+      expect(treeAsks(late, at)).toBe(true)
+      expect(treeStands(treeSwitch(false, at), at, tree(''))).toBe(false)
+    }
+    // Neither says anything of the next winter.
+    expect([treeStands('2026:1', on(2027, 11, 20)), treeStands(late, on(2027, 11, 20))]).toEqual([false, false])
+  })
+
+  test('the shared tree is asked about its end only in the weeks after its time', () => {
+    const asks = (y: number, m: number, d: number, raw: string | null = null) => treeAsks(raw, on(y, m, d))
+    expect([asks(2027, 1, 15), asks(2027, 2, 28)]).toEqual([true, true])
+    expect([asks(2026, 12, 20), asks(2027, 1, 14), asks(2027, 3, 1), asks(2027, 7, 1), asks(2026, 12, 1)]).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ])
+    expect(asks(2027, 1, 20, '2026:0')).toBe(false)
+  })
+
+  test('it is green to the last day, then dries, and no more than all through', () => {
+    expect([dryness(on(2026, 12, 24)), dryness(on(2027, 1, 14))]).toEqual([0, 0])
+    const [first, later, last] = [on(2027, 1, 15), on(2027, 1, 20), on(2027, 2, 20)].map(dryness) as [
+      number,
+      number,
+      number,
+    ]
+    expect(first).toBeGreaterThan(0)
+    expect(later).toBeGreaterThan(first)
+    expect(last).toBe(1)
+  })
+
+  test('the star opens on a tree that shines, with enough on it and not all, once', () => {
+    const toys = (n: number) => Array.from({ length: n }, (_, i) => hung(i ? `t${i}` : 'semicolon'))
+    const done = [{ id: 'merge', at: 1 }]
+    expect(starReady(with_({ done, hung: toys(STAR_TOYS) }))).toBe(true)
+    expect(starReady(with_({ done, hung: toys(STAR_TOYS - 1) }))).toBe(false)
+    expect(starReady(with_({ hung: toys(STAR_TOYS) }))).toBe(false)
+    expect(starReady(with_({ done, hung: toys(STAR_TOYS + 1).slice(1) }))).toBe(false)
+    expect(starReady(with_({ done, hung: toys(STAR_TOYS), star: 5 }))).toBe(false)
+    expect(STAR_TOYS).toBeLessThan(Object.keys(TOYS).length * 0.6)
+    // It is news too, also when every task of the day is done.
+    const now = on(2026, 12, 20)
+    const all = tasksOpen(now).map(id => ({ id, at: 1 }))
+    const ready = with_({ done: all, hung: toys(STAR_TOYS), seen: all.length })
+    expect([openCount(ready, now), hasNews(ready, now)]).toEqual([all.length + 1, true])
+    expect(hasNews({ ...ready, seen: all.length + 1 }, now)).toBe(false)
+    expect(hasNews({ ...ready, star: 5, seen: all.length + 1 }, now)).toBe(false)
   })
 
   test('there is news until somebody looked, and never once all is done', () => {
@@ -174,12 +285,14 @@ test('every decoration has its picture and its words, in both languages', () => 
   const cells = Object.values(TOYS).map(t => t.cell)
   expect(new Set(cells).size).toBe(cells.length)
   expect(Math.max(...cells)).toBeLessThan(SHEET.cols * SHEET.rows)
-  const given = [...QUESTS.flatMap(q => q.won), ...RIDDLE_TOYS]
+  // The last one is for whoever lets the dry tree stand.
+  const given = [...QUESTS.flatMap(q => q.won), ...RIDDLE_TOYS, 'cactus']
   expect(new Set(given).size).toBe(given.length)
   expect(Object.keys(TOYS).sort()).toEqual([...given].sort())
   const wanted = [
     ...given.flatMap(id => [`tree.toy.${id}`, `tree.toy.${id}.story`]),
-    ...QUESTS.flatMap(q => [`tree.quest.${q.id}`, `tree.quest.${q.id}.note`]),
+    ...[...QUESTS.map(q => q.id), 'stay'].map(id => `tree.quest.${id}`),
+    ...QUESTS.map(q => `tree.quest.${q.id}.note`),
     ...RIDDLES.flatMap(r => ['q', 'hint', 'yes', 'pick'].map(k => `tree.r.${r.toy}.${k}`)),
     ...RIDDLES.filter(r => r.near).map(r => `tree.r.${r.toy}.near`),
   ]
