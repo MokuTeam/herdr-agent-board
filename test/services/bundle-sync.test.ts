@@ -318,6 +318,85 @@ describe('bundle sync', () => {
     expect(s.asked.at(-1)).toBe('/api/node/bundle/default/commit')
   })
 
+  test('a sync cut short goes on where it stopped: what the node says it has is not sent again (#585)', async () => {
+    // A node that keeps what it was sent; its link goes once ten blobs are in. `says`: an older one does not.
+    const node = (says: boolean) => {
+      const held = new Set<string>()
+      let cut = true
+      const s = setup(
+        'online',
+        path => {
+          if (path.includes('/blob/')) {
+            if (cut && held.size >= 10) throw new Error('socket closed')
+            held.add(path.slice(path.lastIndexOf('/') + 1))
+          } else if (!path.endsWith('/commit'))
+            return Response.json({ seq: 0, hash: '', files: {}, ...(says && { blobs: [...held] }) })
+          return taking(path)
+        },
+        { skills: 40 },
+      )
+      return { s, mend: () => (cut = false) }
+    }
+    for (const [says, rest] of [
+      [true, 31],
+      [false, 41],
+    ] as const) {
+      const { s, mend } = node(says)
+      const first = await s.sync.syncIfBehind('server-1')
+      expect([first.ok, first.why, first.sent]).toEqual([false, 'node', 10])
+      mend()
+      const r = await s.sync.syncIfBehind('server-1')
+      expect([says, r.ok, r.sent]).toEqual([says, true, rest])
+    }
+  })
+
+  test("a node's answer with anything else for its blobs is a node that has none (#585)", async () => {
+    for (const blobs of [null, 'all', { a: 1 }, [7, null]]) {
+      const s = setup('online', path =>
+        /\/(blob\/|commit$)/.test(path) ? taking(path) : Response.json({ seq: 0, hash: '', files: {}, blobs }),
+      )
+      const r = await s.sync.syncIfBehind('server-1')
+      expect([r.ok, r.sent]).toEqual([true, 1])
+    }
+  })
+
+  test('a big blob has longer than a small request, and a timeout says what was sent (#585)', async () => {
+    const late = (init: RequestInit | undefined, ms: number, path: string): Promise<Response> =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(taking(path)), ms)
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer)
+          reject(init.signal?.reason)
+        })
+      })
+    let commitMs = 0
+    const s = setup(
+      'online',
+      (path, init) => {
+        const size = init?.body instanceof Uint8Array ? init.body.length : 0
+        if (size > 1024 * 1024) return late(init, 600, path)
+        return path.endsWith('/commit') && commitMs ? late(init, commitMs, path) : taking(path)
+      },
+      { skills: 1, requestMs: 200 },
+    )
+    writeFileSync(join(s.dir, 'skills', 'skill-0', 'big.bin'), Buffer.alloc(2 * 1024 * 1024, 'x'))
+    const r = await s.sync.syncIfBehind('server-1')
+    expect([r.ok, r.why, r.sent]).toEqual([true, undefined, 3])
+    // Any other request keeps its own limit.
+    commitMs = 5000
+    const cut = await s.sync.syncIfBehind('server-1')
+    expect([cut.ok, cut.why, cut.sent]).toEqual([false, 'timeout', 3])
+  })
+
+  test('two long paths the node kept stay two in the report (#585)', async () => {
+    const folder = `skills/${'a-long-name-'.repeat(8)}`
+    const kept = ['one.md', 'two.md'].map(name => ({ path: `${folder}/${name}`, why: 'not-owned' }))
+    const s = setup('online', path =>
+      path.endsWith('/commit') ? Response.json({ ok: true, applied: [], kept, backup: null }) : taking(path),
+    )
+    expect((await s.sync.syncIfBehind('server-1')).kept).toEqual(kept)
+  })
+
   test("the node's programs and the profile's acknowledgments reach what is committed (#602, #603)", async () => {
     let body = ''
     const s = setup(
