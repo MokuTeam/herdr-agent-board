@@ -2523,6 +2523,8 @@ export async function startServer({
     try {
       res = await dispatch(table, req, url, path, {
         ...guards,
+        // As through the tunnel and this board's own door: no file of the board's own by its path (#1573).
+        ownFiles: ownFileCheck(cfg),
         remote: true,
         relayFrom: device,
         ...(scope && { masterScope: true as const }),

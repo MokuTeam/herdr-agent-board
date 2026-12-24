@@ -6003,7 +6003,8 @@ What goes up is a declared list, one feature group at a time:
   machine's session, or, for a secret, when the form is on such a session's card; what names this
   computer's own session, or none, stays here. The files' bytes take the node's own `fsToken`, which stays
   on the node, and come as they are read; a file that breaks off on the way ends in an error, never
-  as a whole one. `POST /api/fs/open` for such a session is refused (403 `desktop`), as from away.
+  as a whole one. The board's own files are refused, as through the domain. `POST /api/fs/open` for
+  such a session is refused (403 `desktop`), as from away.
 
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
 and the master hands it to its own node proxy. So does one for its terminal

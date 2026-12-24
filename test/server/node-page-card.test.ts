@@ -6,7 +6,9 @@
 // - a task goes on that session's card, a secret into that machine's sink and nowhere else. On main
 //   both were 404;
 // - what names the node's own session, or none, stays there, as before;
-// - a session of the node is refused, and so is a file asked for without the page's token;
+// - a session of the node is refused, and so is a file asked for without the page's token, or one of the
+//   board's own;
+// - a file that breaks off on the way ends in an error, on the master's page too, and never looks whole;
 // - the other machine or the master away: one refusal that names it, and nothing from this disk.
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
@@ -257,6 +259,105 @@ test("a node's page reads, shows, downloads and sends files where the session ru
       body: { error: expect.stringContaining('30') },
     })
     expect(kept(m.box)).toHaveLength(1)
+  }
+}, 90_000)
+
+test("the board's own files are none of a node's page: refused on every machine, as through the tunnel", async () => {
+  const { page, far } = await threeMachines()
+  const t = await tokenOf(page)
+  for (const m of far) {
+    const config = join(m.box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board')
+    const state = stateFolder(m.box)
+    const own = [
+      join(config, 'config.json'),
+      join(config, 'work.env'),
+      join(state, 'nodes', 'kept.json'),
+      join(state, 'clip.mp4'),
+    ]
+    for (const path of own.slice(1)) {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, 'the board keeps this')
+    }
+    for (const path of own) {
+      const at = { who: m.who, path }
+      const q = `key=${encodeURIComponent(m.name)}&path=${encodeURIComponent(path)}&t=${t}`
+      const got = await Promise.all([
+        post(`${page}/api/fs/preview`, { key: m.name, path }),
+        post(`${page}/api/fs/html`, { key: m.name, path }),
+        fetch(`${page}/api/fs/download?${q}`).then(said),
+        fetch(`${page}/api/fs/raw?${q}`).then(said),
+        fetch(`${page}/api/fs/raw?${q}`, { headers: { range: 'bytes=0-3' } }).then(said),
+      ])
+      expect({ ...at, status: got.map(g => g.status) }).toEqual({ ...at, status: [403, 403, 403, 403, 403] })
+      expect(JSON.stringify(got)).not.toContain('keeps this')
+      // As through the tunnel, such a file is not there for the page: no link to it.
+      const stat = await post(`${page}/api/fs/stat`, { key: m.name, paths: [path] })
+      expect({ ...at, items: stat.body.items }).toMatchObject({ ...at, items: [{ exists: false }] })
+    }
+    const other = await post(`${page}/api/fs/preview`, { key: m.name, path: '~/notes.txt' })
+    expect({ who: m.who, text: other.body.text }).toEqual({ who: m.who, text: `notes of ${m.who}` })
+  }
+}, 90_000)
+
+test('a file that breaks off between the master and the other node never looks whole, on either page', async () => {
+  const { pair, page, far } = await threeMachines()
+  const ben = far[1] as Machine
+  const { proxy } = pair.nodes[1] as PairNode
+  const file = `key=${encodeURIComponent(ben.name)}&path=${encodeURIComponent('~/long.mp4')}`
+  /** The first of `answer`, and then the whole link goes. */
+  const cutAfter = (first: Uint8Array, type: string): Response => {
+    let sent = false
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        async pull(c) {
+          if (!sent) {
+            sent = true
+            c.enqueue(first)
+            return
+          }
+          await Bun.sleep(100)
+          await proxy.cut('drop')
+        },
+      }),
+      { headers: { 'content-type': type } },
+    )
+  }
+  for (const url of [page, pair.master.url]) {
+    const t = await tokenOf(url)
+    const load = (): Promise<Response> => fetch(`${url}/api/fs/download?${file}&t=${t}`)
+    for (const kind of ['download', 'stream'] as const) {
+      proxy.intercept = async (_method, path) =>
+        path === '/api/fs/download'
+          ? cutAfter(new Uint8Array(LONG.subarray(0, 1024 * 1024)), 'application/octet-stream')
+          : path.endsWith('/agent/stream')
+            ? cutAfter(new TextEncoder().encode('data: {"t":"frame"}\n\n'), 'text/event-stream')
+            : null
+      const res =
+        kind === 'download'
+          ? await load()
+          : await fetch(`${url}/api/term/${encodeURIComponent(ben.name)}/agent/stream?t=${t}`)
+      const end = await res.text().then(
+        x => `ended after ${x.length}`,
+        () => 'broke off',
+      )
+      // An event stream just ends: its page opens it again.
+      expect([url === page, kind, res.status, end]).toEqual([
+        url === page,
+        kind,
+        200,
+        kind === 'download' ? 'broke off' : 'ended after 21',
+      ])
+      proxy.intercept = null
+      proxy.restore()
+      await pair.waitDevice('server-2', d => d.link?.state === 'online', 15_000)
+    }
+    // One the page gives up on leaves nothing behind: the next comes whole.
+    await (await load()).body?.cancel()
+    const whole = await until('the file again', async () => {
+      const res = await load()
+      return res.ok && (await res.bytes())
+    })
+    expect(whole.byteLength).toBe('server-2'.length + LONG.byteLength)
   }
 }, 90_000)
 
