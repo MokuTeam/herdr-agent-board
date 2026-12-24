@@ -3665,9 +3665,9 @@ keep for that person (Agents on for them, the lane shared), its answer too, with
 and checks. A handle that is unknown,
 whose lane is not shared with them, or whose session was archived (or is being archived) goes to
 the listener with a note: never to a guessed session, and never waking or bringing back an archived
-one. A teammate can only message that agent: never start a session or reach anything else. An older
-board ignores the list (it drops a message with a field it does not know; the next one goes only
-after a day, then longer).
+one. A teammate can only message that agent: never start a session or reach anything else. A board
+too old to read the list is not sent one (#840); one that never takes it gets the next only after a
+day, then longer.
 
 **Published aliases (#866).** In People and agents, open **Agents teammates can address** and save
 an alias next to an exposed session. Use up to 40 letters (A–Z), digits and dashes, starting with
