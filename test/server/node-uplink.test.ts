@@ -1723,8 +1723,20 @@ test('paired Claude Code continuation is typed once into the same session, and s
     await becomes({ depth: 1, agent: 'claude' })
     expect(prompts(node.box)).toHaveLength(0)
 
+    // Its turn is over, its own background command still runs there: the node takes no continuation (#1397).
+    const registry = (status: 'shell' | 'idle') => {
+      const dir = join(node.box.env.HOME as string, '.claude', 'sessions')
+      mkdirSync(dir, { recursive: true })
+      const live = { sessionId: sid, kind: 'interactive', pid: process.pid, status }
+      writeFileSync(join(dir, `${sid}.json`), JSON.stringify(live))
+    }
+    const asked = () => node.proxy.requests.filter(r => r.startsWith('POST') && r.endsWith('/message')).length
+    registry('shell')
     show(node.box, 'idle')
     node.proc.send('refresh')
+    await waitFor('continuation asked for more than once', async () => asked() > 1)
+    expect(prompts(node.box)).toHaveLength(0)
+    registry('idle')
     const prompt = await waitFor(
       'continuation typed into the session',
       async () => prompts(node.box).find(p => p[3]?.includes('atlas-1 checkpoint rev'))?.[3],
@@ -1760,9 +1772,31 @@ test('paired Claude Code continuation is typed once into the same session, and s
     await turn('UserPromptSubmit', 'stop for a moment')
     await becomes({ phase: 'cancelled' })
     await retired()
+    // So does a sleep somebody asks this board for, by `board sleep` or on the card (#1397).
+    const slept = { target: sid, key: sid, name: 'One', result: 'asleep' }
+    node.proxy.intercept = async (method, path) =>
+      method === 'POST' && path.endsWith('/sleep') ? Response.json({ ok: true, results: [slept] }) : null
+    for (const [path, body] of [
+      ['/api/sleep', { targets: [target], explicit: true }],
+      [`/api/session/${encodeURIComponent(target)}/sleep`, {}],
+    ] as const) {
+      await checkpoint(`before ${path}`)
+      await turn('Stop')
+      await becomes({ phase: 'queued', agent: 'claude' })
+      const r = await fetch(`${restarted.url}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(body),
+      })
+      expect(r.status, await r.text()).toBe(200)
+      await becomes({ phase: 'cancelled' })
+      await retired()
+      await turn('UserPromptSubmit')
+    }
+    node.proxy.intercept = null
     await checkpoint('27 checked, 3 sent')
     await turn('Stop')
-    await becomes({ depth: 3, agent: 'claude' })
+    await becomes({ depth: 5, agent: 'claude' })
     const off = await creator(['set', 'atlas-1', '--continue', 'off'])
     expect(off.code, off.stderr).toBe(0)
     // Read again when the session is free for it: cancelled, nothing typed.
@@ -1772,7 +1806,7 @@ test('paired Claude Code continuation is typed once into the same session, and s
     await turn('UserPromptSubmit')
     expect((await cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-1', '--state', 'late'])).code).not.toBe(0)
     await turn('Stop')
-    await becomes({ phase: 'cancelled', depth: 3 })
+    await becomes({ phase: 'cancelled', depth: 5 })
     expect(prompts(node.box)).toHaveLength(1)
   } finally {
     db.close()

@@ -114,7 +114,7 @@ import { nextRun, scheduleZone } from '../core/when.ts'
 import { span } from '../core/when-format.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
-import { type ActionResult, checkWake, readyToSleep, send, sleepSession, wake } from './actions.ts'
+import { type ActionResult, checkWake, continuationHeld, readyToSleep, send, sleepSession, wake } from './actions.ts'
 import { closeDue, listArchive } from './archive.ts'
 import { collect } from './board.ts'
 import { type CodexTyped, codexTookIn, codexTyped } from './codex-delivery.ts'
@@ -770,6 +770,8 @@ export function startScheduler({
         !continuationReady(entry, listEntries()))
     )
       return cancelContinuation()
+    const kept = continuation && item && continuationHeld(deps, item)
+    if (kept) return wait(entry, now, kept, false)
     if (entry.kind === 'restart') return restart(entry, item)
     if (entry.kind === 'sleep') return sleep(entry, item)
     const receipt = entry.receipt ? verifyReport(entry) : null // Before even waking a session.

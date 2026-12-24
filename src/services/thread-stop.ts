@@ -15,6 +15,7 @@ import {
   claimedAgyTurn,
   continuationForPrompt,
   isContinuationForTurn,
+  isDisarmed,
   isNoWait,
   pairedContinuationStart,
   reserveContinuation,
@@ -93,12 +94,20 @@ export function beginThreadTurn(assignee: string, at = Date.now(), nativePrompt?
   })
 }
 
-export function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
+/** `asleep`: a queued sleep is no wait, whoever asked for it; it holds a continuation only (#1397). */
+export function hasThreadWait(assignee: string, from?: ContinuationTurn, asleep = false): boolean {
   const card = readCard(assignee)
   return !!(
     card?.wait ||
     card?.ask ||
-    listEntries().some(entry => entry.key === assignee && !isNoWait(entry) && !isContinuationForTurn(entry, from))
+    listEntries().some(
+      entry =>
+        entry.key === assignee &&
+        !isNoWait(entry) &&
+        !(asleep && entry.kind === 'sleep') &&
+        !isContinuationForTurn(entry, from) &&
+        !isDisarmed(entry),
+    )
   )
 }
 
@@ -141,7 +150,7 @@ export function stopThreadTurn(
               if (native && entry.set?.state) checkpoints.set(entry.thread, entry)
             }
           }
-          if (remoteWaiting || hasThreadWait(assignee, turn.continuation)) return false
+          if (remoteWaiting || hasThreadWait(assignee, turn.continuation, true)) return false
 
           const now = Date.now()
           for (const head of listThreads(db, { status: 'doing', assignee })) {

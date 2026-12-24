@@ -11,6 +11,7 @@ import { type ScheduleEntry, targetOf } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
 import { entryText } from '../../web/src/models/schedule.ts'
 import { unusedPort } from '../support/board-server.ts'
+import { reservedContinuation } from '../support/reserved-continuation.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
@@ -368,6 +369,49 @@ for (const draft of ['', 'unsent after Escape']) {
   })
 }
 
+test.each(['board sleep', 'the card', 'a sleep of its own'] as const)(
+  "%s and a thread's --continue that is ready: one asked for by somebody else is not woken again (#1397)",
+  async how => {
+    const box = await sandbox()
+    const one = { ...pane('p1', 'One', 'idle'), session: 'cccccccc-1111-4111-8111-111111111111' }
+    herdrWith(box, [one])
+    const wake = await fakeWake(box, [one])
+    const phase = reservedContinuation(box, one.session)
+    if (how === 'the card') {
+      const port = await unusedPort()
+      box.run('server', {
+        port,
+        language: 'en',
+        categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+        refreshSec: 3600,
+        scheduleTickSec: 3600,
+        wakeUrl: wake.url,
+      })
+      const url = `http://127.0.0.1:${port}`
+      await until(async () => {
+        const board = await fetch(`${url}/api/board`)
+          .then(r => r.json() as Promise<{ stale?: boolean; items?: Item[] }>)
+          .catch(() => null)
+        return !!board && !board.stale && !!board.items?.some(i => i.session === one.session)
+      })
+      const r = await fetch(`${url}/api/session/${one.session}/sleep`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: '{}',
+      })
+      assert.equal(r.status, 200, await r.text())
+    } else {
+      config(box, { wakeUrl: wake.url })
+      const self = how === 'a sleep of its own'
+      const env = { CLAUDE_CODE_SESSION_ID: one.session, HERDR_PANE_ID: 'p1' }
+      const r = await agentCli(box, ['sleep', self ? '--self' : 'One'], self ? env : {})
+      assert.match(r.out, /One \(p1\): asleep/)
+    }
+    assert.deepEqual(wake.targets(), ['p1'])
+    assert.equal(phase(), how === 'a sleep of its own' ? 'pending' : 'cancelled')
+  },
+)
+
 test('scheduled sleep still waits at Teach auto mode without typing', async () => {
   const box = await sandbox()
   const one = pane('p1', 'One', 'idle')
@@ -399,8 +443,8 @@ test('board sleep --when-free: the free ones now, the busy ones once they are fr
   const [e] = stored(box)
   assert.ok(e)
   assert.deepEqual(
-    [e.kind, e.idle, e.by, e.key, e.pane, e.text, e.from],
-    ['sleep', true, 'agent', 's-p2', 'p2', '', { key: 's-p3', name: 'Lead' }],
+    [e.kind, e.idle, e.by, e.key, e.pane, e.text, e.from, e.self],
+    ['sleep', true, 'agent', 's-p2', 'p2', '', { key: 's-p3', name: 'Lead' }, undefined],
   )
   const lines = r.out.split('\n')
   assert.match(lines[0] ?? '', /^ok · 1 put to sleep, 1 once free, 1 kept up · note: no board with the scheduler/)
@@ -445,8 +489,8 @@ test('board sleep --self: the session running it, once its turn is over, found a
   const [e] = stored(box)
   assert.ok(e)
   assert.deepEqual(
-    [e.kind, e.idle, e.by, e.key, e.pane, e.text, e.from],
-    ['sleep', true, 'agent', 's-p3', 'p3', '', undefined],
+    [e.kind, e.idle, e.by, e.key, e.pane, e.text, e.from, e.self],
+    ['sleep', true, 'agent', 's-p3', 'p3', '', undefined, true],
   )
   const lines = r.out.split('\n')
   assert.match(
@@ -469,6 +513,17 @@ test('board sleep --self: the session running it, once its turn is over, found a
   ])
   assert.match(again.out, /^ok · 0 put to sleep, 1 once free · note: /)
   assert.equal(stored(box).length, 1)
+  assert.equal(stored(box)[0]?.self, true)
+  // Another session asks for it too: the one entry is no longer its own (#1397).
+  const other = await agentCli(box, ['sleep', 'Lead', '--when-free'], {
+    CLAUDE_CODE_SESSION_ID: 's-p2',
+    HERDR_PANE_ID: 'p2',
+  })
+  assert.match(other.out, /goes to sleep once it is free \(asked before\)/)
+  assert.deepEqual(
+    stored(box).map(x => [x.id, x.self]),
+    [[e.id, undefined]],
+  )
 
   // A pane whose agent herdr names no session for (a pane-<id> key): not a Claude session, as when named.
   const pi = await agentCli(box, ['sleep', '--self'], { HERDR_PANE_ID: 'p4' })

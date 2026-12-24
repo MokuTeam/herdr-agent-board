@@ -48,6 +48,7 @@ import { scheduleZone } from '../../core/when.ts'
 import { callBoard } from '../../entrypoints/node-call.ts'
 import {
   checkWake,
+  continuationHeld,
   explicitSleepSession,
   focus,
   NAMED_POLL_MS,
@@ -317,6 +318,9 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       deps.log(`message ${item.name}: not typed, the session is not in that pane any more`)
       return changed(item)
     }
+    // As the scheduler holds a session of its own (#1397): the master asks again, as for one at work.
+    if (claude && continuationHeld(deps, fresh))
+      return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
     const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
     // The send says how it went in the log, whichever way (#1327); only what it was, never the words.
     const sent = await send(deps, fresh, text, {

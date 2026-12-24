@@ -125,10 +125,12 @@ export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationT
 export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'threads' && entry.threadsOnlyNews === true
 
 /**
- * A pending entry the session is not waiting on: news as above, and the board's own request to put
- * it to sleep, which `board sleep --self` queues before the turn's Stop runs.
+ * A pending entry the session is not waiting on: news as above, and a sleep that is its own, which
+ * `board sleep --self` queues before the turn's Stop runs, or that is a move (`moveTo`), which wakes
+ * it again. One somebody else asked for holds a continuation (#1397).
  */
-export const isNoWait = (entry: ScheduleEntry): boolean => isThreadNews(entry) || entry.kind === 'sleep'
+export const isNoWait = (entry: ScheduleEntry): boolean =>
+  isThreadNews(entry) || (entry.kind === 'sleep' && (entry.self === true || entry.moveTo !== undefined))
 
 /** What a thread's --continue holds for each agent: Codex's is the plain one. */
 const optInOf = (agent: ContinuationAgent) => (agent === CODEX_AGENT ? true : agent)
@@ -164,6 +166,18 @@ export function supersedeContinuations(db: BoardDb, sid: string, at: number, agy
   db.write('thread-continuation', tx => {
     tx.db.query(`UPDATE thread_continuations SET phase = 'cancelled' WHERE ${pending}`).run(...args)
   })
+}
+
+/**
+ * Somebody else put the session to sleep (#1397): what `--continue` had ready for it does not wake it
+ * again. The sleep stands whatever comes of this.
+ */
+export function holdForSleep(key: string): void {
+  try {
+    withThreadsDb(false, db => {
+      if (db) supersedeContinuations(db, key, Date.now())
+    })
+  } catch {}
 }
 
 function nextDepth(
@@ -230,6 +244,8 @@ export function reserveContinuation(
     const depth = nextDepth(tx, head.id, written.n, sid, agent, from)
     if (!depth) return false
     const capped = depth > MAX_CHAIN
+    // Its own turns go on past the limit: said once, not at every checkpoint until somebody writes (#1397).
+    const said = depth > MAX_CHAIN + 1
     const now = Date.now()
     tx.db
       .query(`
@@ -245,11 +261,11 @@ export function reserveContinuation(
         target.device,
         checkpoint,
         now,
-        Math.min(depth, MAX_CHAIN),
+        Math.min(depth, MAX_CHAIN + 1),
         capped ? 'cancelled' : 'pending',
         agent,
       )
-    if (capped)
+    if (capped && !said)
       recordNotice(
         tx,
         live,
@@ -592,6 +608,13 @@ export function settleContinuation(entry: ScheduleEntry, result: 'retry' | 'canc
     if (run.phase === 'dispatching' && result === 'retry') phase(db, run, 'queued', null)
   })
 }
+
+/**
+ * A Claude Code continuation that fresh input disarmed, its entry there until the scheduler looks again: the
+ * turn that disarmed it, the end of a background task it was held for (#1397), does not wait for it.
+ */
+export const isDisarmed = (entry: ScheduleEntry): boolean =>
+  withRun(entry, (_db, run) => run.agent === CLAUDE_AGENT && run.phase === 'cancelled') === true
 
 /** Dispatching entries belong to receipt recovery and must never re-enter the send path. */
 export function retireContinuation(entry: ScheduleEntry): boolean {

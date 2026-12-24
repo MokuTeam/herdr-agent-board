@@ -19,6 +19,7 @@ import { parseArgs, type ThreadCmdContext, threadCmd } from '../../src/entrypoin
 import { defaultDeps } from '../../src/services/deps.ts'
 import {
   CONTINUATION_KIND,
+  CONTINUATION_NOTICE,
   continuationPrompt,
   continuationReady,
   recoverContinuations,
@@ -731,6 +732,7 @@ test.each([
   ['reminder', [], false],
   ['turn-resume reminder', [], false],
   ['queued sleep', [], true],
+  ['sleep by the creator', [], true],
   ['self assignment', [], false],
   ['active verify', [], false],
   ['held verify', [], false],
@@ -831,7 +833,9 @@ test.each([
         })
       : null
   // `board sleep --self` as the last step of a turn queues it before Stop runs.
-  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent' })
+  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent', self: true })
+  if (scenario === 'sleep by the creator')
+    askSleep({ key: worker.key, name: worker.name, by: 'agent', from: { key: master.key, name: master.name } })
   if (scenario === 'active verify' || scenario === 'held verify') {
     const db = openDb({ create: false })
     assert.ok(db)
@@ -943,6 +947,10 @@ test.each([
   ['ask', undefined],
   ['pending reminder', undefined],
   ['queued sleep', 'queued'],
+  ['queued move to a profile', 'queued'],
+  ['sleep by the creator', undefined],
+  ['sleep by the owner after its own', undefined],
+  ['sleep by the creator after the checkpoint', undefined],
   ['new native turn supersedes a pending checkpoint', undefined],
 ] as const)('local continuation · %s', async (scenario, expected) => {
   const { run } = setUp({ threads: { cases: true } })
@@ -974,10 +982,18 @@ test.each([
   if (scenario === 'wait') writeCard(worker.key, { wait: 'CI' })
   if (scenario === 'ask') writeCard(worker.key, { ask: 'Approve?' })
   if (scenario === 'pending reminder') addEntry({ key: worker.key, text: 'backup', next: Date.now() + 60_000 })
-  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent' })
+  const asleep = { key: worker.key, name: worker.name, by: 'agent' }
+  if (scenario === 'queued sleep' || scenario === 'sleep by the owner after its own')
+    askSleep({ ...asleep, self: true })
+  // `board move --when-free` wakes it again itself.
+  if (scenario === 'queued move to a profile') askSleep({ ...asleep, moveTo: 'work' })
+  if (scenario === 'sleep by the owner after its own') expect(askSleep(asleep).again).toBe(true)
+  if (scenario === 'sleep by the creator') askSleep({ ...asleep, from: { key: master.key, name: master.name } })
   const target = scenario === 'wrong assignee' ? master : worker
   stopThreadTurn(target.key, Date.now(), true)
   stopThreadTurn(target.key, Date.now(), true)
+  if (scenario === 'sleep by the creator after the checkpoint')
+    askSleep({ ...asleep, from: { key: master.key, name: master.name } })
   if (scenario === 'new native turn supersedes a pending checkpoint')
     beginThreadTurn(worker.key, Date.now() + 1, 'another native user input')
   const rollout = join(stateDir(), 'codex-rollout.jsonl')
@@ -1651,8 +1667,25 @@ test('Claude Code continuation: one per checkpoint, its prompt is the receipt, t
   expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
 })
 
+test('Claude Code continuation: one held while a task ran does not hold the checkpoint of the turn its end starts (#1397)', async () => {
+  const { hook, checkpoint, row, queued } = await claudeThread()
+  await hook('UserPromptSubmit')
+  await checkpoint('9 checked, the build runs')
+  await hook('Stop')
+  const [held] = queued()
+  assert.ok(held)
+  // The scheduler has not looked again since: the entry of the first one is still there.
+  await hook('UserPromptSubmit', '<task-notification>\n<status>completed</status>\n</task-notification>')
+  expect(row()?.phase).toBe('cancelled')
+  await checkpoint('the build is green')
+  await hook('Stop')
+  expect(row()).toEqual({ phase: 'pending', depth: 2, agent: 'claude' })
+  expect(retireContinuation(held)).toBe(true)
+  expect(queued()).toHaveLength(1)
+})
+
 test('Claude Code continuation stops at 20 in a row, with one line in the thread', async () => {
-  const { json, hook, checkpoint, row, queued, deliver } = await claudeThread()
+  const { run, json, hook, checkpoint, row, queued, deliver } = await claudeThread()
   await hook('UserPromptSubmit')
   for (let pass = 1; pass <= 20; pass++) {
     await checkpoint(`pass ${pass}`)
@@ -1660,12 +1693,37 @@ test('Claude Code continuation stops at 20 in a row, with one line in the thread
     await hook('UserPromptSubmit', deliver())
   }
   expect(row()).toEqual({ phase: 'started', depth: 20, agent: 'claude' })
-  await checkpoint('pass 21')
+  const notices = async () =>
+    (await json(master, ['show', 'atlas-1', '--last', '100'])).entries.filter((e: { text: string }) =>
+      e.text.includes('20 consecutive continuations'),
+    ).length
+  const told = () => listEntries().filter(e => e.kind === CONTINUATION_NOTICE)
+  // Its own turns go on (a background task reports back): the limit is said once, not at each checkpoint (#1397).
+  for (let pass = 21; pass <= 23; pass++) {
+    await checkpoint(`pass ${pass}`)
+    await hook('Stop')
+    expect(row()?.phase).toBe('cancelled')
+    expect(queued()).toHaveLength(0)
+    expect(await notices()).toBe(1)
+    // The creator's line went out after the first one.
+    expect(told()).toHaveLength(pass === 21 ? 1 : 0)
+    for (const e of told()) removeEntry(e.id)
+    await hook('UserPromptSubmit')
+  }
+
+  // Somebody writes in the thread: a new count, whose limit is said again.
+  expect((await run(master, ['post', 'atlas-1', '--summary', 'Looked, go on'])).code).toBe(0)
+  await checkpoint('pass 24')
   await hook('Stop')
-  expect(row()).toEqual({ phase: 'cancelled', depth: 20, agent: 'claude' })
-  expect(queued()).toHaveLength(0)
-  const shown = await json(master, ['show', 'atlas-1'])
-  expect(shown.entries.filter((e: { text: string }) => e.text.includes('20 consecutive continuations'))).toHaveLength(1)
+  expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
+  const db = openDb({ create: false })
+  assert.ok(db)
+  db.db.exec("UPDATE thread_continuations SET depth = 20, phase = 'started'")
+  db.close()
+  await hook('UserPromptSubmit')
+  await checkpoint('pass 25')
+  await hook('Stop')
+  expect(await notices()).toBe(2)
 }, 60_000)
 
 test.each(['owner stop', 'ask', 'off', 'off after reserving', 'codex turn'] as const)(

@@ -3314,7 +3314,7 @@ async function sleep(): Promise<void> {
         : []
       const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
       const selfOutcomes =
-        self && from ? await sleepMany(deps, localItems, [from.key], { whenFree: true, by: 'agent' }) : []
+        self && from ? await sleepMany(deps, localItems, [from.key], { whenFree: true, by: 'agent', self: true }) : []
       const results: SleepOutcome[] = [
         ...uniqueAsked.flatMap((t): SleepOutcome[] => {
           const hit = hits.get(t)
@@ -3411,7 +3411,8 @@ async function sleep(): Promise<void> {
           )
         : []
       const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
-      const selfOutcomes = self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent' }) : []
+      const selfOutcomes =
+        self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent', self: true }) : []
       const results: SleepOutcome[] = [
         ...asked.flatMap((t): SleepOutcome[] => {
           const hit = matches.get(t)
@@ -3467,7 +3468,7 @@ async function sleep(): Promise<void> {
       ? await sleepMany(deps, items, others, { whenFree, by: 'agent', explicit: true, ...(from && { from }) })
       : []),
     // Itself last, so the others go first; its entry is its own, set by no other session.
-    ...(self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent' }) : []),
+    ...(self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent', self: true }) : []),
   ]
   return printSleepResults(results, { whenFree, self, from })
 }
