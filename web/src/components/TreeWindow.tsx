@@ -12,11 +12,12 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import { FROM_BELOW, type GrowFrom, paintWindow } from '../models/grow.ts'
 import { reducedMotion, Spring } from '../models/spring.ts'
 import { useStore } from '../state/store.ts'
-import { closeTree, type TreeWindowState, treeGone, treeTask, treeWindow } from '../state/tree.ts'
+import { closeTree, slowSnow, type TreeWindowState, treeGone, treeShine, treeTask, treeWindow } from '../state/tree.ts'
 import { changeWinter, peekWinter, readWinter, watchWinter } from '../state/winter.ts'
 import type { mount as treeMount } from '../viewers/tree.ts'
 import { FileIcon } from './files/FileChip.tsx'
 import { besideApp, loadViewer } from './files/viewers.ts'
+import { ringBells } from './SleighBells.tsx'
 import { FrogFigure } from './SnowFrog.tsx'
 import { picture } from './tree-paint.ts'
 
@@ -110,6 +111,12 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
             return one ?? null
           },
           task: next => treeTask.set(next),
+          shine(at) {
+            if (at === 'lit') return ringBells()
+            treeShine.set('dark')
+            slowSnow()
+          },
+          close: closeTree,
           still: () => reducedMotion.matches,
         })
       },

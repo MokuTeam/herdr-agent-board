@@ -116,6 +116,32 @@ describe('SleighBells (#1091)', () => {
     expect(bellTimers().length).toBe(0)
   })
 
+  test('for an occasion they ring at once, only when they are on, may sound, and somebody looks (#1415)', async () => {
+    const { ringBells } = await import('../../web/src/components/SleighBells.tsx')
+    started.length = 0
+    win.AudioContext = FakeCtx
+    dom.window.localStorage.setItem(BELLS_KEY, '0')
+    let unmount = await mount()
+    await touch()
+    ringBells()
+    expect(started.length).toBe(0)
+    await unmount()
+    dom.window.localStorage.setItem(BELLS_KEY, '1')
+    unmount = await mount()
+    ringBells() // no gesture yet
+    expect(started.length).toBe(0)
+    await touch()
+    visible = false
+    ringBells()
+    expect(started.length).toBe(0)
+    visible = true
+    ringBells()
+    expect(started.length).toBe(1)
+    await unmount()
+    ringBells()
+    expect(started.length).toBe(1)
+  })
+
   test('switch off: no timers at all; no AudioContext: no error', async () => {
     started.length = 0
     dom.window.localStorage.setItem(BELLS_KEY, '0')

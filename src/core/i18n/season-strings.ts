@@ -77,6 +77,7 @@ export const SEASON_STRINGS: Record<Lang, Record<string, string>> = {
     'tree.failed': 'The tree got lost on the way.',
     'tree.retry': 'Send for it again',
     'tree.back': 'Back to the tree',
+    'tree.midnight': '{old} is deprecated. Please move to {next}. It is not backwards compatible.',
   },
   ru: {
     'season.title': 'Времена года',
@@ -153,5 +154,6 @@ export const SEASON_STRINGS: Record<Lang, Record<string, string>> = {
     'tree.failed': 'Ёлка не доехала.',
     'tree.retry': 'Послать за ней ещё раз',
     'tree.back': 'К ёлке',
+    'tree.midnight': '{old} год объявлен устаревшим. Переходим на {next}, обратной совместимости нет.',
   },
 }
