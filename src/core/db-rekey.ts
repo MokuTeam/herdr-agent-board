@@ -29,6 +29,7 @@ export type ColumnRekeyKind =
   | 'json-state'
   | 'json-verify'
   | 'json-entry-set'
+  | 'json-by-key'
 
 export interface TableSchemaSpec {
   /** Lazy tables created outside db-schema.ts MIGRATIONS (e.g. Workdesk integration tables). */
@@ -181,6 +182,7 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       name: 'none',
       at: 'none',
       since: 'none',
+      terminal: 'none',
     },
   },
   thread_cursor: {
@@ -190,6 +192,7 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       at: 'none',
       asked: 'none',
       given: 'none',
+      was: 'json-by-key',
     },
   },
   workdesk_dialog_bindings: {
@@ -405,6 +408,12 @@ export function mapColumnValue(
   }
 
   if (!isObj(val)) return { value: raw, changed: false }
+
+  if (kind === 'json-by-key') {
+    const mapped = Object.fromEntries(Object.entries(val).map(([key, v]) => [map(key), v]))
+    const changed = Object.keys(val).some(key => map(key) !== key)
+    return changed ? { value: JSON.stringify(mapped), changed: true } : { value: raw, changed: false }
+  }
 
   if (kind === 'json-proposed' || kind === 'json-state') {
     const r = mapParty(val.by, map)

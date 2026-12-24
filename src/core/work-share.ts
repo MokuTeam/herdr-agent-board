@@ -181,7 +181,7 @@ export function wireParty(p: Party, me: string): WorkParty {
     return { peer: p.peer, ...(agent && { agent }) }
   }
   if (p.kind === 'owner') return { peer: me }
-  const agent = agentName(p.name || p.key.slice(0, 8))
+  const agent = agentName(partyName(p))
   return { peer: me, ...(agent && { agent }) }
 }
 

@@ -1,6 +1,6 @@
 import { beforeAll, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, utimesSync } from 'node:fs'
 import { clearHelperCache, countTools, helperDetail, helpersOf } from '../../src/adapters/helpers.ts'
 import { summarize } from '../../src/core/helpers.ts'
 import { useLanguage } from '../../src/core/lang.ts'
@@ -173,6 +173,34 @@ test('every helper of a session: subagents, forks, teammates, workflow runs, nes
   s.append('subagents/agent-afork2.jsonl', [line.result(13, 'g1', 'a.txt'), line.said(14, 'Slice a is clean.')])
   const after = helpersOf(s.transcript, { alive: true, since: 0 }).helpers.find(h => h.id === 'afork2')
   assert.deepEqual([after?.status, after?.result], ['done', 'Slice a is clean.'])
+})
+
+test('helpers that are long done are not looked at one by one, and a new one or a process that ends shows at once (#1450)', () => {
+  const s = session()
+  const old = new Date(Date.now() - 3_600_000)
+  const quiet = (id: string, meta: Record<string, unknown>): void =>
+    utimesSync(s.helper(id, meta, [line.user(0, 'Look.'), line.said(5, 'Done.')]), old, old)
+  quiet('aone', { agentType: 'general-purpose', description: 'One' })
+  quiet('atwo', { agentType: 'general-purpose', description: 'Two' })
+  const look = (alive = true) => helpersOf(s.transcript, { alive, since: 0 })
+  const first = look()
+  assert.deepEqual(first.helpers.map(h => [h.id, h.status, h.result]).sort(), [
+    ['aone', 'done', 'Done.'],
+    ['atwo', 'done', 'Done.'],
+  ])
+  for (let i = 0; i < 3; i++) assert.deepEqual(look(), first)
+  // The list is the caller's own.
+  look().helpers.pop()
+  assert.deepEqual(look(), first)
+  s.helper('athree', { agentType: 'general-purpose', description: 'Three' }, [
+    line.user(10, 'And this.'),
+    line.call(11, 'g1', 'Glob', { pattern: '*' }),
+  ])
+  const three = (alive?: boolean) => look(alive).helpers.find(h => h.id === 'athree')?.status
+  assert.deepEqual([three(), three()], ['running', 'running'])
+  assert.deepEqual([three(false), three(false), three(true)], ['stopped', 'stopped', 'running'])
+  s.append('subagents/agent-athree.jsonl', [line.result(12, 'g1', 'a.txt'), line.said(13, 'Three.')])
+  assert.equal(three(), 'done')
 })
 
 test('one helper for its window: its conversation and its own tool calls only', async () => {

@@ -2,7 +2,8 @@
 // grows, so each one is read once, in the background, and from then on only from where the last
 // read stopped. Only the lines with one of a few markers are parsed. Nothing here writes; whoever
 // keeps the events (adapters/edge-log.ts) gets each new one with where it was read (onEvents).
-import { open, stat } from 'node:fs/promises'
+import { statSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { type EventSource, type LinkEvent, type LinkState, lineEvents, newState } from '../core/links.ts'
 
@@ -82,7 +83,9 @@ export function createLinks({
   async function read(path: string): Promise<boolean> {
     const f = files.get(path) ?? { offset: 0, events: [], state: newState() }
     files.set(path, f)
-    const st = await stat(path).catch(() => null)
+    // Not in the background as the read is: every transcript is asked for at every refresh, and a
+    // look costs a tenth of handing it to another thread (#1450).
+    const st = statSync(path, { throwIfNoEntry: false })
     if (!st) return false
     // Rewritten from the start (it never is, but a smaller file cannot be read on from the old place).
     if (st.size < f.offset) Object.assign(f, { offset: 0, events: [], state: newState() })

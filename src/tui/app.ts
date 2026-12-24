@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, unlinkSync, watch, writeFileSync } from 'node:
 import { join } from 'node:path'
 import { writeCard } from '../adapters/cards.ts'
 import { liveConfig } from '../adapters/config-file.ts'
+import { folderTouched } from '../adapters/folder-records.ts'
 import { boardFile, cardsDir, stateDir } from '../adapters/paths.ts'
 import { isolateProcessScope } from '../adapters/process-scope.ts'
 import { listEntries } from '../adapters/schedule-store.ts'
@@ -441,6 +442,7 @@ process.stdin.on('data', onData)
 let watchTimer: ReturnType<typeof setTimeout> | undefined
 try {
   watch(cardsDir(), () => {
+    folderTouched(cardsDir())
     clearTimeout(watchTimer)
     watchTimer = setTimeout(() => void refresh(), 150)
   })
