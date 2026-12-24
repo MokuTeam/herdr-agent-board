@@ -479,6 +479,41 @@ test('a failed key stops the rest of its request; keys that waited too long are 
   assert.ok(!h.calls.slice(before + 1).some(c => /^send-/.test(c[1] ?? '')))
 })
 
+test('a batch another machine sent is begun by when it was sent, and then typed whole; one cut says so (#1500)', async () => {
+  const { h, file, clock } = setup()
+  /** What each herdr call takes. */
+  let each = 0
+  const herdr: Herdr = async (args, ms) => {
+    const r = await h.herdr(args, ms)
+    if (/^send-/.test(args[1] ?? '')) clock.t += each
+    return r
+  }
+  const terms = createTerminals({ herdr, herdrText: h.herdrText, file, sleep: async () => {}, now: () => clock.t })
+  /** Sent `ago` before it came here: how many calls were made, how long they took, and what the page hears. */
+  const batch = async (steps: unknown[], ago?: number): Promise<[number, number, string]> => {
+    const [before, at] = [h.calls.length, clock.t]
+    const r = await terms.input('w1:p1', steps, ago === undefined ? {} : { since: clock.t - ago })
+    const sends = h.calls.slice(before).filter(c => /^send-/.test(c[1] ?? '')).length
+    return [sends, clock.t - at, r.ok ? 'ok' : r.error]
+  }
+  const yes = [{ text: 'yes' }, { key: 'enter' }]
+  const paste = Array.from({ length: 60 }, (_, i) => [{ text: `line ${i}` }, { key: 'enter' }]).flat()
+
+  // A stall of over 3 s, and a herdr that is not quick: both, or nothing once it is past its time.
+  each = 500
+  assert.deepEqual(await batch(yes, 3600), [2, 1000, 'ok'])
+  assert.deepEqual(await batch(yes, 4001), [0, 0, 'term.err.late'])
+  // A long paste over a slow link gets the time it has here.
+  each = 32
+  assert.deepEqual(await batch(paste), [120, 3840, 'ok'])
+  assert.deepEqual(await batch(paste, 400), [120, 3840, 'ok'])
+  assert.deepEqual(await batch(paste, 1000), [120, 3840, 'ok'])
+  // Past the page's own wait nothing starts, and what was typed is not said to be missing.
+  each = 100
+  assert.deepEqual(await batch(paste, 3500), [16, 1600, 'term.err.part'])
+  assert.deepEqual(await batch(paste), [41, 4100, 'term.err.part'])
+})
+
 test('the shells file: an array or entries that are not the board’s are left out', async () => {
   const { file, make } = setup()
   writeFileSync(file, JSON.stringify([{ pane: 'w1:p1' }]))

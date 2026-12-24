@@ -1939,9 +1939,9 @@ It runs commands on this computer, so:
 - Keys never land late: a request herdr is slow with shows "Waiting for herdr", the page gives
   it up after 8 s and drops what was typed meanwhile (and says so), and the server starts no
   herdr call for a request older than 4 s. The first call that fails stops the rest of it. For a
-  session on another computer the 4 s count from when the master sent the request (it tells the
-  node, by the node's own clock), so what a link that stood still brings later is not typed, and
-  opens or closes no shell.
+  session on another computer the request also starts within 4 s of when the master sent it (it
+  tells the node, by the node's own clock), so what a link that stood still brings later is not
+  typed, and opens or closes no shell.
 - `"terminal": false` in config.json turns it off: no button, and every terminal route answers
   404 (for a board opened from a phone through a tunnel, say).
 

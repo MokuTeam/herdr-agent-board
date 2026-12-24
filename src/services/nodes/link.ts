@@ -133,6 +133,9 @@ export const DEAD_MS = 90_000
 export const STATUS_MS = 30_000
 /** The status within this long (6.3). A deadline, never paced. */
 export const ASK_MS = 1500
+/** How many statuses the node's clock is read from, and how many missed in a row make it unknown. */
+const CLOCKS_KEPT = 5
+const STATUS_MISSED_MOST = 3
 /** Hello within this long: the first request through a fresh ssh channel may take a while. */
 const HELLO_MS = 5000
 /** A stream that lasted this long (paced): the backoff starts over when it ends. */
@@ -387,8 +390,12 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   let payload: BoardPayload | null = null
   let payloadAt: number | null = null
   let nodeStatus: NodeStatus | null = null
-  /** The node's clock less this one's, by its last status: never more than it is, as the answer took a while. */
-  let ahead: number | null = null
+  /**
+   * The node's clock less this one's, as its last statuses say it: each read its `at` somewhere between the
+   * call and the answer, so the difference is in between these two. The narrowest says it best.
+   */
+  let clocks: { least: number; most: number }[] = []
+  let statusMissed = 0
   /** The door, once its hello said it is this device's; null before, while refused, and when the pipe fails. */
   let door: Door | null = null
   let pinnedClient: {
@@ -527,6 +534,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     const o = door
     const token = deps.token()
     if (!o || !token || status.state === 'refused') return null
+    const asked = clock.now()
     try {
       const res = await call(
         o,
@@ -538,7 +546,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       if (!res.ok) await res.body?.cancel()
       if (got) {
         nodeStatus = got
-        ahead = got.at - clock.now()
+        clockSaid(got.at - clock.now(), got.at - asked)
       }
       tellStatus(got)
       return got
@@ -546,6 +554,19 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       if (o.tls && isCertError(err)) refuseCert()
       return null
     }
+  }
+
+  function clockSaid(least: number, most: number): void {
+    // One it cannot agree with is from before a clock was set, however narrow; so are all, set during this call.
+    const agree = least > most ? [] : [...clocks.filter(c => c.least <= most && least <= c.most), { least, most }]
+    clocks = agree.slice(-CLOCKS_KEPT)
+  }
+
+  /** The node's clock now, or null while nothing says it. */
+  function nodeNow(): number | null {
+    if (!clocks.length) return null
+    const best = clocks.reduce((a, b) => (b.most - b.least <= a.most - a.least ? b : a))
+    return Math.floor(clock.now() + (best.least + best.most) / 2)
   }
 
   /** The listeners hear a status only when its shown figures moved; one that throws stops nothing. */
@@ -569,8 +590,16 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   }
   function statusOn(): void {
     statusOff()
+    // A new stream learns the node's clock anew. Until it is up the old one holds: a link that stands still
+    // is dropped too, and what is sent into it is what comes late.
+    clocks = []
+    statusMissed = 0
     void askStatus()
-    statusTimer = clock.setInterval(() => void askStatus(), cfg.statusMs)
+    statusTimer = clock.setInterval(async () => {
+      if (await askStatus()) statusMissed = 0
+      // Only while the stream goes on: a clock set meanwhile would refuse every key. One silent too stands still.
+      else if (clock.now() - lastByte < cfg.statusMs && ++statusMissed >= STATUS_MISSED_MOST) clocks = []
+    }, cfg.statusMs)
   }
 
   /** Every byte counts as the node being there. */
@@ -779,8 +808,8 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       if (!o || closed || status.state === 'refused') return offline()
       const headers = new Headers(init?.headers)
       // A terminal's request that the link holds up is not done long after (#1500): the node is told when it left.
-      if (ahead !== null && init?.method === 'POST' && path.startsWith('/api/term/'))
-        headers.set(TERM_SENT_HEADER, String(Math.floor(clock.now() + ahead)))
+      const sent = init?.method === 'POST' && path.startsWith('/api/term/') ? nodeNow() : null
+      if (sent !== null) headers.set(TERM_SENT_HEADER, String(sent))
       try {
         return await call(o, path, { ...init, headers }, deps.token())
       } catch (err) {

@@ -52,6 +52,7 @@ export const TERMINAL_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'term.err.gone': 'The pane is gone',
     'term.err.herdr': 'herdr: {why}',
     'term.err.late': 'herdr took too long: these keys were not typed',
+    'term.err.part': 'It took too long: only the first of these keys were typed, look at the screen before you go on',
     // Another computer's terminal (#830)
     'term.err.held': 'The link stood still for a while, and this came too late: nothing was done, try again',
     'term.err.noAnswer': 'No answer in time from the computer the session runs on: the link to it is slow or down',
@@ -115,6 +116,7 @@ export const TERMINAL_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'term.err.gone': 'Панели больше нет',
     'term.err.herdr': 'herdr: {why}',
     'term.err.late': 'herdr ответил слишком поздно: эти клавиши не напечатаны',
+    'term.err.part': 'Слишком долго: напечатано только начало, посмотрите на экран, прежде чем продолжать',
     // Another computer's terminal (#830)
     'term.err.held': 'Связь на время встала, и запрос пришёл слишком поздно: ничего не сделано, попробуйте ещё раз',
     'term.err.noAnswer': 'Компьютер, где идёт сессия, не ответил вовремя: связь с ним медленная или пропала',

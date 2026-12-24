@@ -395,6 +395,11 @@ function fakeClock(start = 1_000_000) {
   return {
     clock,
     live: () => timers.size,
+    now: () => now,
+    /** Time that goes by inside a call, no timer run in it. */
+    jump(ms: number): void {
+      now += ms
+    },
     async advance(ms: number): Promise<void> {
       const end = now + ms
       for (;;) {
@@ -402,13 +407,13 @@ function fakeClock(start = 1_000_000) {
         for (const t of timers) if (t[1].at <= end && (!next || t[1].at < next[1].at)) next = t
         if (!next) break
         const [id, t] = next
-        now = t.at
+        now = Math.max(now, t.at)
         if (t.every) t.at += t.every
         else timers.delete(id)
         t.fn()
         await settle()
       }
-      now = end
+      now = Math.max(now, end)
       await settle()
     },
   }
@@ -624,6 +629,141 @@ test("a terminal's request says when it left, by the node's own clock (#1500); n
   await l.fetch('/api/term/s1/agent/stream')
   await l.fetch('/api/session/s1/message', { method: 'POST', body: '{}' })
   expect(sent).toEqual(['5000000', '5012000', '4000000', null, null])
+})
+
+/** A link to a node whose clock is `t.ahead` before this one, with its statuses' way there and back; `sent()` is how far off a terminal's request is told. */
+async function clockLink() {
+  const t = fakeClock()
+  const enc = new TextEncoder()
+  const n = {
+    ahead: 7_000_000,
+    out: 0,
+    back: 0,
+    fails: false,
+    /** The link stands still: nothing answers, and what the page sends is only written into it. */
+    still: false,
+    stream: null as ReadableStreamDefaultController<Uint8Array> | null,
+    streams: 0,
+  }
+  const heard: (string | null)[] = []
+  const l = linkTo(
+    device('server-1', { kind: 'direct', url: 'http://127.0.0.1:9' }),
+    {
+      token: () => 'T'.repeat(43),
+      clock: t.clock,
+      random: () => 0,
+      fetch: async (url: string, init: RequestInit) => {
+        if (n.still && !url.includes('/api/term/')) throw new Error('no answer')
+        if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
+        if (url.endsWith('/api/node/status')) {
+          if (n.fails) return new Response('', { status: 503 })
+          t.jump(n.out)
+          const at = t.now() + n.ahead
+          t.jump(n.back)
+          return Response.json({ ...STATUS, at })
+        }
+        if (url.endsWith('/api/events?delta=1')) {
+          n.streams++
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(c) {
+                n.stream = c
+                c.enqueue(enc.encode(': here\n\n'))
+              },
+            }),
+            { headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        heard.push(new Headers(init.headers).get('x-term-sent'))
+        return Response.json({ ok: true })
+      },
+    },
+    { deadMs: 90_000, statusMs: 30_000, pace: 1 },
+  )
+  return {
+    t,
+    n,
+    /** The next status, with the stream saying something on the way unless the link stands still. */
+    async status(): Promise<void> {
+      for (let i = 0; i < 2; i++) {
+        if (!n.still) n.stream?.enqueue(enc.encode(': ping\n\n'))
+        await t.advance(15_000)
+      }
+    },
+    async sent(): Promise<number | null> {
+      await l.fetch('/api/term/s1/agent/input', { method: 'POST', body: '{}' })
+      const said = heard.pop()
+      return said ? Number(said) - t.now() - n.ahead : null
+    },
+  }
+}
+
+describe("the node's clock, as a terminal's request is told by it (#1500)", () => {
+  test('a slow way there and back does not count as time on the way', async () => {
+    const { t, n, sent } = await clockLink()
+    n.out = 400
+    n.back = 400
+    await t.advance(0)
+    expect(await sent()).toBe(0)
+  })
+
+  test('one answer that comes late moves nothing, and a clock set on either side wins over any before', async () => {
+    const { t, n, status, sent } = await clockLink()
+    n.out = 5
+    n.back = 5
+    await t.advance(0)
+    expect(await sent()).toBe(0)
+    n.back = 1300
+    await status()
+    expect(await sent()).toBe(0)
+    // Set forward, then back, seen first by an answer slower than those before it.
+    for (const step of [60_000, -90_000]) {
+      n.ahead += step
+      n.back = 105
+      await status()
+      expect(await sent()).toBe(-50)
+      n.back = 5
+      await status()
+      expect(await sent()).toBe(0)
+    }
+    // Five later, the narrowest of long ago no longer says it.
+    n.back = 105
+    for (let i = 0; i < 5; i++) await status()
+    expect(await sent()).toBe(-50)
+  })
+
+  test('statuses that fail while the stream goes on leave it unknown, as with an older master; the next one says it again', async () => {
+    const { t, n, status, sent } = await clockLink()
+    await t.advance(0)
+    n.fails = true
+    n.ahead += 60_000
+    await status()
+    await status()
+    expect(await sent()).toBe(-60_000)
+    await status()
+    expect(await sent()).toBeNull()
+    n.fails = false
+    await status()
+    expect(await sent()).toBe(0)
+  })
+
+  test('a link that stands still keeps it, or what is sent into it would be done late; the next stream learns it anew', async () => {
+    const { t, n, status, sent } = await clockLink()
+    await t.advance(0)
+    n.still = true
+    // Long enough for the stream to be given up and asked for again.
+    for (let i = 0; i < 6; i++) await status()
+    expect(await sent()).toBe(0)
+    expect(n.streams).toBe(1)
+    n.still = false
+    n.fails = true
+    for (let i = 0; i < 4 && n.streams < 2; i++) await status()
+    expect(n.streams).toBe(2)
+    expect(await sent()).toBeNull()
+    n.fails = false
+    await status()
+    expect(await sent()).toBe(0)
+  })
 })
 
 test('a status tells the listeners only when its shown figures moved, not on every poll (#500)', async () => {

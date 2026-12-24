@@ -32,6 +32,9 @@ const FURNITURE_MS = 10_000
 // (8 s, hooks/useTerminal.ts): once it gave up on a request, nothing of it is typed any more.
 const CALL_MS = 3000
 export const LATE_MS = 4000
+// The same for a request sent from another machine's page, whose way here took a while: its first call
+// starts within LATE_MS of when it was sent, and no call later than this.
+const SENT_MS = 5000
 // How long a shell identity or agent-pane session check stays valid across a burst of keys.
 const CHECK_TTL_MS = 3000
 const MAX_ORDER_STATES = 512
@@ -616,7 +619,8 @@ export function createTerminals({
       return { ok: false, error: 'term.err.input', why: checked.error }
     }
 
-    const received = opts?.since ?? now()
+    const received = now()
+    const since = opts?.since ?? received
     if (state && order) {
       if (state.failed || order.seq < state.next || state.waiting.has(order.seq)) {
         if (trace) logTrace(pane, trace, 'term.err.late')
@@ -671,9 +675,10 @@ export function createTerminals({
       }
       try {
         let via: 'socket' | 'cli' = sock ? 'socket' : 'cli'
-        for (const c of calls) {
-          if (opts?.signal?.aborted || now() - received > LATE_MS)
-            throw Object.assign(new Error('late'), { code: 'late' })
+        for (const [i, c] of calls.entries()) {
+          const at = now()
+          if (opts?.signal?.aborted || at - received > LATE_MS || at - since > (i ? SENT_MS : LATE_MS))
+            throw Object.assign(new Error('late'), { code: i ? 'part' : 'late' })
           if (sock && via === 'socket') {
             try {
               // Send each step as its own RPC so herdr never reorders text vs keys inside one call.
@@ -708,7 +713,13 @@ export function createTerminals({
         }
         return {
           ok: false,
-          error: paneGone(err) ? 'term.err.gone' : codeOf(err) === 'late' ? 'term.err.late' : 'term.err.herdr',
+          error: paneGone(err)
+            ? 'term.err.gone'
+            : codeOf(err) === 'late'
+              ? 'term.err.late'
+              : codeOf(err) === 'part'
+                ? 'term.err.part'
+                : 'term.err.herdr',
           why: paneGone(err) ? '' : String(codeOf(err) || 'no answer'),
         }
       },

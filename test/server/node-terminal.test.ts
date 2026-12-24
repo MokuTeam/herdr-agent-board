@@ -342,6 +342,16 @@ test('nor while the link from the master to the node that runs the session stood
       ['send-text', 'w1:p1', 'yes'],
       ['send-keys', 'w1:p1', 'enter'],
     ])
+    // Its page still waits after 3 seconds: typed whole, once.
+    goOn = net.stall()
+    const waited = post(at('agent/input'), yes)
+    await Bun.sleep(3000)
+    goOn()
+    expect([name, (await waited).status]).toEqual([name, 200])
+    expect(typed(m.b.box).slice(before + 2)).toEqual([
+      ['send-text', 'w1:p1', 'yes'],
+      ['send-keys', 'w1:p1', 'enter'],
+    ])
     // A close given up on leaves the shell.
     expect((await post(at('shell/open'))).status).toBe(200)
     goOn = net.stall()
