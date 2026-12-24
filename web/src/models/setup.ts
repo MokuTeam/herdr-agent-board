@@ -92,18 +92,15 @@ const isCheck = (v: unknown): v is SetupCheck =>
 
 /** The board payload's `setup` (null before the server's first check). */
 export const isSetupSummary = (v: unknown): v is SetupSummary =>
-  isRecord(v) && typeof v.todo === 'number' && typeof v.sig === 'string'
+  isRecord(v) &&
+  typeof v.todo === 'number' &&
+  typeof v.sig === 'string' &&
+  (v.machine === undefined || typeof v.machine === 'string')
 
 /** GET /api/setup: the checks, and the summary the board would send. */
-export interface SetupReply {
+export interface SetupReply extends SetupSummary {
   checks: SetupCheck[]
-  todo: number
-  sig: string
 }
 
 export const isSetupReply = (v: unknown): v is SetupReply =>
-  isRecord(v) &&
-  Array.isArray(v.checks) &&
-  v.checks.every(isCheck) &&
-  typeof v.todo === 'number' &&
-  typeof v.sig === 'string'
+  isRecord(v) && Array.isArray(v.checks) && v.checks.every(isCheck) && isSetupSummary(v)

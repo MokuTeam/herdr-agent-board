@@ -550,7 +550,8 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
 - "Setup incomplete" in the toolbar, quietly, while something the board needs does not work on
   this computer (the checks of `board doctor`, run when the board starts and every 10 minutes).
   It opens the list: what is set up, what is not, what each missing piece costs and how to fix
-  it, with the commands to copy. Optional parts that are off (sleep and wake turned off,
+  it, with the commands to copy. On a board with nodes the list names the computer it checks: the
+  page may be open on another. Optional parts that are off (sleep and wake turned off,
   notifications) are listed but never raise it. "Hide until something changes" puts it away until
   the problems are other ones. Sleep and wake on but not running for more than a minute has a
   quiet note of its own, "Wake stopped", which opens Settings → "Sleep and wake…".
@@ -5157,6 +5158,8 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   any code change, and the new board runs the install again when hooks, skills or launchers changed
   (a dated copy of each `settings.json` first, in `self-update/settings` in the state folder). A
   board that does not come back within 3 minutes is a red line in the panel and in `board doctor`.
+  A board installed from an archive (no `.git`, its commit in `.archive-commit`) has the same
+  controls: its first check turns the folder into a git checkout.
   A node follows its master's version. Settings → Updates on a paired node manages that master's
   schedule. Each update is a line in `web.log`.
 
@@ -5235,7 +5238,8 @@ page's own `Origin`, as a launch does.
 
 Setup (`src/core/setup.ts`, `src/adapters/setup-facts.ts`, `src/services/setup-check.ts`,
 `web/src/components/SetupPop.tsx`): `GET /api/setup` runs the checks again and answers
-`{ checks, todo, sig }`; the board payload has `setup: { todo, sig }` from the last check.
+`{ checks, todo, sig }`; the board payload has `setup: { todo, sig }` from the last check. On a board
+with nodes both also have `machine`, the name of the computer checked.
 
 ## Board keys
 

@@ -27,6 +27,7 @@ import {
 import { type Board, BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
 import { answers, restoreFetch } from './support/fetch-answers.ts'
+import { byClass, findAll, hasClass, type Node, parseHtml } from './support/markup.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
 const MAPPER = '0b0b0b0b-0000-4000-8000-00000000000b'
@@ -422,6 +423,28 @@ test('a thread opens from its link: the page opened for it, the address followed
 
 // Case files (#488): a state written with nothing else is a line in the feed with its first lines,
 // not "changed the head" with no words.
+test('#692 each day of the feed is a box of its own, so a pinned date never lies over the next one', () => {
+  const words = (n: number, day: number, author: Party) =>
+    entry(n, { author, text: `words ${n}`, at: new Date(2026, 10, day, 12, n).getTime() })
+  const view: ThreadView = {
+    head: row({ key: 'atlas-3', status: 'doing', assignee: mapper }),
+    children: [],
+    entries: [words(1, 10, mapper), words(2, 10, mapper), words(3, 11, mapper), words(4, 12, master)],
+    earlier: 0,
+    ask: null,
+  }
+  const nodes = parseHtml(render(<ThreadPane view={view} onOpen={() => {}} onBack={() => {}} />, board(), threads()))
+  const lines = (at: Node[]) => findAll(at, el => el.attrs.has('data-line')).map(el => el.attrs.get('data-line'))
+  const days = byClass(nodes, 'wt-scroll').children
+  expect(days.map(d => d.kind === 'element' && hasClass(d, 'team-day-group'))).toEqual([true, true, true])
+  // One date in each box, over that day's lines; the date is sticky inside its box only.
+  expect(days.map(d => findAll([d], el => hasClass(el, 'team-day')).length)).toEqual([1, 1, 1])
+  expect(days.map(d => lines([d]))).toEqual([['e1', 'e2'], ['e3'], ['e4']])
+  // Two messages in a row on one day keep their run; a new day starts one, as before.
+  const runs = (name: string) => findAll(nodes, el => hasClass(el, 'team-msg') && hasClass(el, name)).length
+  expect([runs('first'), runs('last')]).toEqual([3, 3])
+})
+
 test('a state-only entry in the feed: "wrote the state" and its first lines; a summary beside it stays', () => {
   const view: ThreadView = {
     head: row({ key: 'atlas-3', status: 'doing', assignee: mapper }),
