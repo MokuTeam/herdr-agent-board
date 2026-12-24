@@ -282,6 +282,21 @@ test('board move --device takes a sleeping session in a clean pushed checkout to
       () => node.proc.send('refresh'),
     )
     resumable(pair.master.box, sub)
+    // The answer to its pack is lost on the way: refused, and called off there, so it can be moved again (#1482).
+    let calledOff = false
+    node.proxy.intercept = async (_method, path, forward) => {
+      if (path !== '/api/node/move/out' && path !== '/api/node/move/out/abort') return null
+      const answer = await forward()
+      calledOff = path.endsWith('/abort')
+      return calledOff ? answer : new Response('', { status: 502 })
+    }
+    const lost = await post(pair.master.url, { targets: [`@server-1:${S}`], device: 'local' })
+    expect((lost.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'refused' })
+    await waitFor(
+      async () => calledOff,
+      () => {},
+    )
+    node.proxy.intercept = null
     const back = await post(pair.master.url, { targets: [`@server-1:${S}`], device: 'local' })
     expect(back.status).toBe(200)
     const r = (back.body.results as Record<string, unknown>[])[0]

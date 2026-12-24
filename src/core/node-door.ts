@@ -107,9 +107,10 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: /^\/api\/node\/sink\/[a-z0-9][a-z0-9_-]{0,39}$/, door: true },
   // The master revokes this node (#510, 11.4): its sessions to sleep when asked, then it is forgotten.
   { method: 'POST', path: '/api/node/leave', door: true },
-  // A session moved to or from another device (#616): the source's pack, a file of it, the call-off
-  // and the finish; the target's check, a blob by its hash, the commit, the settle, its start's state.
+  // A session moved to or from another device (#616): the source's pack, its call-off by
+  // the move's id (#1482), a file of it, the call-off and the finish; the target's check, a blob by its hash, the commit, the settle, its start's state.
   { method: 'POST', path: '/api/node/move/out', door: true },
+  { method: 'POST', path: '/api/node/move/out/abort', door: true },
   { method: 'GET', path: new RegExp(`^/api/node/move/out/${MOVE_SESSION}/file/\\d{1,5}$`), door: true },
   { method: 'POST', path: new RegExp(`^/api/node/move/out/${MOVE_SESSION}/(abort|finish)$`), door: true },
   { method: 'POST', path: '/api/node/move/in/check', door: true },

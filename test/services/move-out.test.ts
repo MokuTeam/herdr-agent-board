@@ -234,7 +234,8 @@ test('a session a move to the other agent holds (#1169): not packed for another 
   expect(asked).toEqual([cwd])
 })
 
-test('a move to the other agent begun while the session goes to sleep (#1169): not packed, woken again; one move at a time, and the card on its way from before the sleep until it is called off', async () => {
+/** The half of a board where S is awake and idle in its pane; `seen`: what was asked of wake. */
+async function awakeSession() {
   const box = await sandbox()
   enterSandbox(box)
   const dir = join(box.env.HOME as string, '.claude')
@@ -250,7 +251,8 @@ test('a move to the other agent begun while the session goes to sleep (#1169): n
     'pane get': { result: { pane: { pane_id: 'w1:p1', terminal_id: 'term-1' } } },
   })
   const seen: string[] = []
-  let asleep = (): void => {}
+  /** What happens while it goes to sleep. */
+  const on = { sleep: (): void => {} }
   const own = { id: 'default', dir, title: 'Default', hidden: false }
   const deps = {
     cfg: {},
@@ -259,7 +261,7 @@ test('a move to the other agent begun while the session goes to sleep (#1169): n
     wake: {
       sleep: async () => {
         seen.push(`sleep, on its way: ${out.holds(S)}`)
-        asleep()
+        on.sleep()
         return { ok: true }
       },
       wake: async () => {
@@ -298,7 +300,12 @@ test('a move to the other agent begun while the session goes to sleep (#1169): n
       changes: async () => ({ head: 'c'.repeat(40), changes: { files: [], deleted: [], odd: [] } }),
     },
   })
-  asleep = () =>
+  return { out, seen, cwd, on }
+}
+
+test('a move to the other agent begun while the session goes to sleep (#1169): not packed, woken again; one move at a time, and the card on its way from before the sleep until it is called off', async () => {
+  const { out, seen, cwd, on } = await awakeSession()
+  on.sleep = () => {
     createMoveRecord({
       v: 1,
       pid: process.pid,
@@ -313,12 +320,13 @@ test('a move to the other agent begun while the session goes to sleep (#1169): n
       source: { agent: 'claude', session: S },
       target: { agent: 'agy', session: '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0' },
     })
+  }
   expect(await out.pack(S, 'server-1')).toEqual({ ok: false, kind: 'busy', why: t('switch.moving', { name: 'Atlas' }) })
   expect(seen).toEqual(['sleep, on its way: true', 'wake'])
   expect([out.holds(S), out.file(S, 0)]).toEqual([false, null])
 
   dropMoveRecord(S)
-  asleep = () => {}
+  on.sleep = () => {}
   seen.length = 0
   const busy = { ok: false, kind: 'busy', why: 'a move of it is on its way already' } as const
   const first = out.pack(S, 'server-1')
@@ -331,6 +339,33 @@ test('a move to the other agent begun while the session goes to sleep (#1169): n
   // A list shown before a move puts no session on its way.
   expect((await out.pack(S, 'server-1', true)).ok).toBe(true)
   expect(out.holds(S)).toBe(false)
+})
+
+test('a move called off by its id (#1482): awake again and free to move, its pack made, still being made or asked for later; no other move', async () => {
+  const { out, seen, on } = await awakeSession()
+  const off = { ok: false, kind: 'busy', why: 'this move was called off' } as const
+  const slept = ['sleep, on its way: true', 'wake']
+  // Its pack is made: the answer was lost on the way.
+  expect((await out.pack(S, 'server-1', false, 'move-1')).ok).toBe(true)
+  // Another move, one that was refused because of this one: this one stays.
+  expect(await out.callOff('move-2')).toEqual({ ok: true, woken: false })
+  expect([out.holds(S), seen]).toEqual([true, slept.slice(0, 1)])
+  expect(await out.callOff('move-1')).toEqual({ ok: true, woken: true })
+  expect([out.holds(S), seen]).toEqual([false, slept])
+  // The request of the other one comes only now: refused before the session is put to sleep.
+  expect(await out.pack(S, 'server-1', false, 'move-2')).toEqual(off)
+  expect(seen).toEqual(slept)
+
+  // Still being made: no pack to call off yet, so it goes once it would be there.
+  seen.length = 0
+  on.sleep = () => void out.callOff('move-3')
+  expect(await out.pack(S, 'server-1', false, 'move-3')).toEqual(off)
+  expect([out.holds(S), out.file(S, 0), seen]).toEqual([false, null, slept])
+  on.sleep = () => {}
+  expect((await out.pack(S, 'server-1', false, 'move-4')).ok).toBe(true)
+  // A master of the version before gives no id, and calls off by the session.
+  await out.abort(S)
+  expect((await out.pack(S, 'server-1')).ok).toBe(true)
 })
 
 test('finish() has wake forget the session it keeps here (#681), and leaves the file alone where wake keeps none; one that cannot be written down is said', async () => {

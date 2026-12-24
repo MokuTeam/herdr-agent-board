@@ -21,6 +21,7 @@ import {
   type MasterScheduleOps,
   moveToDevice,
 } from '../../src/services/nodes/move-device.ts'
+import { until } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const SHA = 'a'.repeat(64)
@@ -90,6 +91,7 @@ function world(door: Door, over: Partial<DeviceMoveOptions> = {}) {
       asked.push('abort')
       return { ok: true, woken: true }
     },
+    callOff: async () => ({ ok: true, woken: false }),
     finish: async () => {
       asked.push('finish')
       return { ok: true, notes: [] }
@@ -298,6 +300,71 @@ test('a node that stops answering a move does not hold it for good: each request
     expect([at, r?.result, held]).toEqual([at, result, 0])
     expect(r?.why ?? r?.notes?.join('\n')).toContain(says)
   }
+})
+
+/** A move from server-1 to this board whose pack `answers`; what was asked of the node after it, and with which move id. */
+async function lostPack(answers: () => Response, after: (path: string, n: number) => Response, over = {}) {
+  const asked: { path: string; move: unknown }[] = []
+  const w = world(
+    (path, init) => {
+      const { move } = JSON.parse(String(init.body)) as { move?: unknown }
+      asked.push({ path: path.replace('/api/node/move/out', ''), move })
+      return path === '/api/node/move/out' ? answers() : after(path, asked.length - 1)
+    },
+    { items: () => [{ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item], ...over },
+  )
+  const [r] = await w.run('local')
+  return { r, asked, after: () => asked.slice(1).map(a => a.path) }
+}
+const gone = (): Response => {
+  throw new Error('socket closed')
+}
+
+test('a pack that got no answer is called off at its node by the id of the move, again until the node says so (#1482)', async () => {
+  for (const answers of [gone, () => new Response('', { status: 502 })]) {
+    const w = await lostPack(answers, (_path, n) =>
+      n === 1 ? gone() : n === 2 ? new Response('', { status: 503 }) : ok({ ok: true, woken: true }),
+    )
+    expect(w.r?.result).toBe('refused')
+    expect(w.r?.why).toContain('the move is called off there as soon as it can be reached')
+    await until(() => w.asked.length === 4)
+    await Bun.sleep(700) // the wait before a next try: 60 s at this pace
+    expect(w.after()).toEqual(['/abort', '/abort', '/abort'])
+    const ids = new Set(w.asked.map(a => a.move))
+    expect([ids.size, typeof [...ids][0]]).toEqual([1, 'string'])
+  }
+})
+
+test('a node that refused the pack, or was never asked, is not told to call anything off: it may hold the move of somebody else (#1482)', async () => {
+  for (const [answer, why] of [
+    [
+      () => ok({ ok: false, kind: 'busy', why: 'a move of it is on its way already' }),
+      'a move of it is on its way already',
+    ],
+    [() => new Response('', { status: 503 }), 'server-1 is not reachable now'],
+    [() => new Response('', { status: 404 }), 'server-1 runs a board without device moves: update it first'],
+  ] as const) {
+    const w = await lostPack(answer, gone)
+    expect(w.r).toMatchObject({ result: 'refused', why })
+    await Bun.sleep(50)
+    expect(w.after()).toEqual([])
+  }
+})
+
+test('a node on a board before #1482 knows no move by its id: called off by the session a few times, not while another move from it runs', async () => {
+  const older = (path: string, n: number): Response =>
+    path.endsWith('/out/abort') ? new Response('', { status: 404 }) : ok({ ok: true, woken: n > 4 })
+  const w = await lostPack(gone, older)
+  await until(() => w.asked.length === 7)
+  await Bun.sleep(700)
+  expect(w.after()).toEqual(['/abort', `/${S}/abort`, '/abort', `/${S}/abort`, '/abort', `/${S}/abort`])
+  // another one's pack is there under the same session, for all this board knows
+  const moves = new Set<readonly string[]>([['server-1', 'server-2']])
+  const held = await lostPack(gone, older, { moves })
+  await until(() => held.asked.length >= 3)
+  expect(new Set(held.after())).toEqual(new Set(['/abort']))
+  moves.clear()
+  await until(() => held.after().includes(`/${S}/abort`))
 })
 
 test("the node's work has its whole limit: Bun's own, 5 minutes without a byte, is off (#1467)", async () => {
@@ -695,6 +762,7 @@ test('master to node move carries pack entries and re-keys non-pack master entri
     holds: () => false,
     file: () => join(dir, 't.jsonl'),
     abort: async () => ({ ok: true, woken: false }),
+    callOff: async () => ({ ok: true, woken: false }),
     finish: async () => {
       store.ops.removeEntry('p1')
       return { ok: true, notes: [] }

@@ -39,14 +39,21 @@ export interface MoveOut {
   /**
    * The session `key` checked, put to sleep and packed; `from`: this board's id as the master names
    * it. `dryRun`: only checked and listed, nothing put to sleep or kept (the list shown before a move).
+   * `move`: the master's id of this move, for `callOff`.
    */
-  pack(key: string, from: string, dryRun?: boolean): Promise<PackResult>
+  pack(key: string, from: string, dryRun?: boolean, move?: string): Promise<PackResult>
   /** Whether a move of the card `key` is on its way: from before its session is put to sleep until it is finished or called off. */
   holds(key: string): boolean
   /** The file `n` of the pack of `session` on this computer, while its move is on its way; null when none. */
   file(session: string, n: number): string | null
   /** The move called off: the session woken again when it was awake before. */
   abort(session: string): Promise<{ ok: true; woken: boolean }>
+  /**
+   * The same by the move's id, for a master that got no answer to its `pack` and cannot say how far it
+   * came (#1482): one still being made is called off once it is, one whose request comes later at once.
+   * Never the move of somebody else.
+   */
+  callOff(move: string): Promise<{ ok: true; woken: boolean }>
   /** The move done: marked moved, forgotten by wake, its entries that went removed, its pane closed. */
   finish(session: string, to: string): Promise<{ ok: true; notes: string[] } | { ok: false; why: string }>
 }
@@ -70,6 +77,7 @@ export interface MoveOutDeps {
 
 interface Packed {
   item: Item
+  move: string | undefined
   /** The pane snapshotted at pack time so finish() only closes it if terminal_id and label still match. */
   pane: { id: string; terminal: string | null; label: string } | null
   files: ListedFile[]
@@ -97,9 +105,12 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   const packs = new Map<string, Packed>()
   /** The cards being packed, by key: a move of theirs is on its way already, with no pack to show yet. */
   const packing = new Set<string>()
+  /** The moves called off by their id with no pack to show for it, and when: kept as long as a pack. */
+  const calledOff = new Map<string, number>()
   const drop = (): void => {
     const now = Date.now()
     for (const [s, p] of packs) if (now - p.at > PACK_KEPT_MS) packs.delete(s)
+    for (const [m, at] of calledOff) if (now - at > PACK_KEPT_MS) calledOff.delete(m)
   }
 
   const no = (why: MoveWhy): PackResult => ({ ok: false, why: moveWhyText(why), kind: why.kind })
@@ -148,10 +159,12 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   }
 
   const busy = { ok: false, why: 'a move of it is on its way already', kind: 'busy' } as const
+  const off = { ok: false, why: 'this move was called off', kind: 'busy' } as const
 
   const out: Omit<MoveOut, 'holds'> = {
-    async pack(key, from, dryRun = false) {
+    async pack(key, from, dryRun = false, move) {
       drop()
+      if (move && calledOff.has(move)) return off
       const items = o.items()
       const item = items.find(i => i.key === key)
       if (!item) return { ok: false, why: 'no such session on the board', kind: 'gone' }
@@ -232,9 +245,14 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
           if (!paneGone(err)) pane = { id: item.pane, terminal: null, label: '' }
         }
       }
+      if (move && calledOff.has(move)) {
+        await wakeBack()
+        return off
+      }
       if (!dryRun)
         packs.set(session, {
           item,
+          move,
           pane,
           files: all,
           entries: carried.map(e => e.id),
@@ -278,6 +296,14 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       const r = await wake(deps, { ...p.item, pane: null, sleeping: true }).catch(() => ({ ok: false }))
       deps.wake.forget()
       return { ok: true, woken: r.ok }
+    },
+
+    async callOff(move) {
+      const made = [...packs].find(([, p]) => p.move === move)
+      if (made) return out.abort(made[0])
+      drop()
+      calledOff.set(move, Date.now())
+      return { ok: true, woken: false }
     },
 
     async finish(session, to) {
@@ -362,12 +388,12 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
      * Marked before it looks for a move to the other agent: board switch writes its record first and
      * then asks for the mark (services/session-switch.ts), so of two begun at once one sees the other.
      */
-    async pack(key, from, dryRun = false) {
+    async pack(key, from, dryRun = false, move) {
       if (packing.has(key)) return busy
       if (dryRun) return out.pack(key, from, true)
       packing.add(key)
       try {
-        return await out.pack(key, from)
+        return await out.pack(key, from, false, move)
       } finally {
         packing.delete(key)
       }
