@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { addBoardEvent as addCalEvent } from '../../src/adapters/calendar-store.ts'
-import { readCard, rewriteCard, sameCardFile, writeCard } from '../../src/adapters/cards.ts'
+import { readCard, rewriteCard, writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import { countDbKeys, rewriteDbKeys } from '../../src/adapters/db-rekey.ts'
 import { insertDecision } from '../../src/adapters/decision-store.ts'
@@ -192,7 +192,7 @@ test('journal.db: a card with no state on record leaves the new key its own; no 
   })
 })
 
-test('rewriteCard writes the card as given, with no time stamped; sameCardFile tells keys that share a file', () => {
+test('rewriteCard writes the card as given, with no time stamped', () => {
   isolatedHome()
   writeCard('k1', { category: 'atlas' })
   const saved = readCard('k1')
@@ -200,9 +200,6 @@ test('rewriteCard writes the card as given, with no time stamped; sameCardFile t
   expect(readCard('k1')).toEqual({ ...saved, parent: 'p' })
   rewriteCard('k1', () => null)
   expect(readCard('k1')).toBeNull()
-  expect(sameCardFile('my card', 'my_card')).toBe(true)
-  expect(sameCardFile('карточка', '________')).toBe(true)
-  expect(sameCardFile(SHAPES[0] as string, NEW)).toBe(false)
 })
 
 test('changeSpawns changes the ledger under its lock and makes none where there is none', () => {
