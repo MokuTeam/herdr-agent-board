@@ -8,8 +8,8 @@ import { openDb } from '../../src/adapters/db.ts'
 import { createThread, getThread } from '../../src/adapters/work-thread-store.ts'
 import { dayName } from '../../src/core/mokupilot-day.ts'
 import type { Item } from '../../src/core/types.ts'
-import { nodePair, type PairNode } from '../support/node-pair.ts'
-import { type Sandbox, until } from '../support/sandbox.ts'
+import { nodePair, type Pair, type PairNode } from '../support/node-pair.ts'
+import { type ChildResult, type Sandbox, until } from '../support/sandbox.ts'
 
 const id = (n: string): string => `01a279f4-3909-7e70-bc61-aea44d7687${n}`
 const DAYS = ['a1', 'a2', 'a3'].map(id)
@@ -23,8 +23,18 @@ function putDay(box: Sandbox, ago: number, state: string): void {
   writeFileSync(join(folder, 'state.json'), state)
 }
 
+/** The master's config where its commands read it; returns a run of one of them. */
+function masterCli(pair: Pair): (args: string[]) => Promise<ChildResult> {
+  const { box, url } = pair.master
+  const dir = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
+  mkdirSync(dir, { recursive: true })
+  const cfg = { language: 'en', port: Number(new URL(url).port), wakeUrl: null, nodes: pair.masterConfig.nodes }
+  writeFileSync(join(dir, 'config.json'), JSON.stringify(cfg))
+  return args => box.run('cli', { args }).exited
+}
+
 /** The day's `n`th conversation running, as MokuPilot writes it. */
-const dayRuns = (box: Sandbox, n: number, name = `work-c${n}`): void =>
+const dayRuns = (box: Sandbox, n: number, name = `work-c${n}`, over: Record<string, unknown> = {}): void =>
   putDay(
     box,
     0,
@@ -36,6 +46,7 @@ const dayRuns = (box: Sandbox, n: number, name = `work-c${n}`): void =>
       fork_session: DAYS[n],
       rotated_from: DAYS.slice(0, n),
       ended_at: null,
+      ...over,
     }),
   )
 
@@ -79,6 +90,97 @@ test("a day on a node: its open threads on the master follow it, a closed one an
     expect([key(closed, 'createdBy'), key(other, 'createdBy')]).toEqual([at(0), ben.key])
   } finally {
     db.close()
+  }
+}, 90_000)
+
+test("a call's report with an id for a node's day that is away (#1537): it goes on there, and the master finds its receipt", async () => {
+  const pair = await nodePair({
+    masterCfg: { refreshSec: 1 },
+    masterPanes: () => [],
+    panes: () => [],
+    nodeCfg: () => ({ refreshSec: 1, scheduleTickSec: 1 }),
+    nodeSetup: (_id, box) => dayRuns(box, 0, 'work-c0', { alive_at: 0 }),
+  })
+  const node = pair.nodes[0] as PairNode
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  const { box, url } = pair.master
+  const at = (n: number): string => `@${node.id}:${DAYS[n]}`
+  const cli = masterCli(pair)
+  const file = join(box.dir, 'report.md')
+  writeFileSync(file, 'the results;')
+  const call = (args: string[]) => cli(['call-report', '--report-id', 'rep-1', ...args])
+  const items = async (): Promise<Item[]> =>
+    ((await (await fetch(`${url}/api/board`)).json()) as { items?: Item[] }).items ?? []
+  await until(async () => (await items()).some(i => i.key === at(0) && i.dayAway), 20_000)
+
+  const sent = await call(['--session', at(0), '--file', file])
+  expect(sent.code, sent.stderr).toBe(0)
+  const receipt = JSON.parse(sent.stdout) as Record<string, unknown>
+  expect(receipt).toMatchObject({ session: DAYS[0], state: 'queued' })
+
+  dayRuns(node.box, 1)
+  await until(async () => (await items()).some(i => i.key === at(1)), 20_000)
+  let last = ''
+  for (const session of [DAYS[0] as string, at(0), at(1)])
+    await until(async () => {
+      const r = await call(['--session', session, '--status'])
+      last = `${session}: ${r.stdout}${r.stderr}`
+      return r.code === 0 && JSON.parse(r.stdout).state === 'sent' && last
+    }, 20_000).catch(() => expect(last).toBe('sent'))
+  const now = await call(['--session', DAYS[0] as string, '--status'])
+  expect(JSON.parse(now.stdout)).toEqual({ ...receipt, state: 'sent', followedTo: DAYS[1] })
+  // A master of the version before names no conversation: the card's own finds it.
+  const old = await fetch(`${url}/api/session/${encodeURIComponent(at(1))}/callreport`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-board': '1' },
+    body: JSON.stringify({ status: true, reportId: 'rep-1' }),
+  })
+  expect(await old.json()).toMatchObject({ ok: true, receipt: { state: 'sent', followedTo: DAYS[1] } })
+}, 90_000)
+
+test("receipts of a node's session that moved to another agent (#1537 leaves them): the master finds them by its earlier id too", async () => {
+  const [before, now] = [id('d1'), id('d2')]
+  const pair = await nodePair({
+    masterCfg: { refreshSec: 1 },
+    masterPanes: () => [],
+    panes: (_id, box) => [
+      { pane_id: 'p1', agent: 'claude', agent_session: { value: now }, agent_status: 'working', cwd: box.dir },
+    ],
+    nodeCfg: () => ({ refreshSec: 1 }),
+    nodeSetup: (_id, box) => {
+      mkdirSync(box.cards, { recursive: true })
+      const chain = [
+        { provider: 'agy', session: before, to: 1 },
+        { provider: 'claude', session: now, from: 1 },
+      ]
+      writeFileSync(join(box.cards, `${now}.json`), JSON.stringify({ key: now, name: 'Invoices', chain }))
+    },
+  })
+  const node = pair.nodes[0] as PairNode
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  const { box, url } = pair.master
+  await until(async () => {
+    const b = (await (await fetch(`${url}/api/board`)).json()) as { items?: Item[] }
+    return b.items?.some(i => i.key === `@${node.id}:${now}` && i.chain)
+  }, 20_000)
+  const cli = masterCli(pair)
+  const file = join(box.dir, 'report.md')
+  writeFileSync(file, 'the results;')
+  const start = ['--start', new Date().toISOString()]
+  for (const [cmd, by, more] of [
+    ['call-report', ['--report-id', 'rep-1'], ['--file', file]],
+    ['call-start', ['--call-id', 'call-1'], start],
+    ['call-end', ['--call-id', 'call-1'], []],
+  ] as [string, string[], string[]][]) {
+    const sent = await cli([cmd, '--session', before, ...by, ...more])
+    expect(sent.code, sent.stderr).toBe(0)
+    const { updated: _u, ...receipt } = JSON.parse(sent.stdout) as Record<string, unknown>
+    expect(receipt).toMatchObject({ session: now, state: 'queued' })
+    for (const session of [before, now]) {
+      const asked = await cli([cmd, '--session', session, ...by, '--status'])
+      expect(asked.code, `${cmd} by ${session}: ${asked.stderr}`).toBe(0)
+      expect(JSON.parse(asked.stdout)).toEqual(receipt)
+    }
   }
 }, 90_000)
 

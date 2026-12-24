@@ -5649,7 +5649,7 @@ Behavior:
 - Ending without a report (`call-end`): clears only that call's card wait and queues one short
   `[mokupilot call end]` line (idempotent by `--call-id`).
 - Receipt JSON (when `--call-id`, `call-end`, or `--status` is used):
-  `{"callId","session","entryId","state","reused","updated"?}`. Exits with code 2 when `state` is
+  `{"callId","session","entryId","state","reused","updated"?,"followedTo"?}`. Exits with code 2 when `state` is
   `dispatching` or `delivery-unknown` (do not replay).
 - Node bridge HTTP endpoints (for remote MokuPilot calls over `$MOKUPILOT_NODE_CALL_URL`):
   `POST $MOKUPILOT_NODE_CALL_URL/call-start` with JSON `{ fork?, title?, start, callId?, harness? }`,
@@ -5681,7 +5681,13 @@ BOM, line endings and outer whitespace are normalized before hashing, including 
 
 States:
 - `queued`: accepted locally; waits for the original session to be free. Unlike legacy reminders,
-  receipt-backed exports do not follow a replacement session after `/clear`.
+  receipt-backed exports do not follow a replacement session after `/clear`. One that waits for a
+  MokuPilot day goes on with the day to its next conversation, as everything else sent to the day does,
+  and so do `call-start` and `call-end` with a `--call-id`. The receipt then has one more field,
+  `followedTo`, the conversation it went on to; `session` stays the one it was sent to. On the day's own
+  computer `--status` and a retry find it by either id; a master asks a node's day by either with `--status`.
+  A report sent again to the next conversation before the first one went on there still goes once: the first
+  ends, and its receipt tells how far the other got. Other content under the same id goes as well.
 - `dispatching`: the transport attempt was recorded before sending. Exit code 2 means do not replay.
 - `sent`: Herdr's prompt command returned success. This does **not** prove the agent read, understood,
   or executed anything. The report remains informational, with the existing no-auto-work instruction.
