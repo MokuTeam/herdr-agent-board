@@ -612,16 +612,16 @@ const WINDOWS_FILE = /^[A-Za-z]:(?:\\[^\\/:*?"<>|]*[^\\/:*?"<>|. ])+$/
  * one key with backslashes. In the one spelling the page and nodePath write it, with every one encoded.
  */
 function windowsPi(segment: string): boolean {
-  let key: string
   try {
-    key = decodeURIComponent(segment)
+    const key = decodeURIComponent(segment)
+    const file = parseNodeKey(key)?.key ?? key
+    return (
+      encodeURIComponent(key) === segment && /\.jsonl$/i.test(file) && WINDOWS_FILE.test(file) && !hasUnprintable(file)
+    )
   } catch {
+    // A broken escape, or half of a character pair, which has no encoding.
     return false
   }
-  const file = parseNodeKey(key)?.key ?? key
-  return (
-    encodeURIComponent(key) === segment && /\.jsonl$/i.test(file) && WINDOWS_FILE.test(file) && !hasUnprintable(file)
-  )
 }
 
 /**

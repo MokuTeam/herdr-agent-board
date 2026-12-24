@@ -392,6 +392,13 @@ describe('plainPath: the path checked is the path that runs', () => {
         expect([seg, plainPath(`/api/session/${seg}/message`)]).toEqual([seg, false])
   })
 
+  test('nor is one that has no encoding, half of a character pair: said, not thrown', () => {
+    for (const half of ['\ud800', '\udc00'])
+      for (const key of [half, `%40ben%3A${half}`, `C%3A%5C${half}.jsonl`])
+        for (const area of ['session', 'term'])
+          expect([area, key, plainPath(`/api/${area}/${key}/message`)]).toEqual([area, key, false])
+  })
+
   test('a letter spelled as %XX is another spelling of a path, not plain', () => {
     expect(plainPath('/api/threads/%65vents')).toBe(false)
     expect(plainPath('/api/thr%65ads')).toBe(false)
