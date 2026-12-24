@@ -1,5 +1,14 @@
 import { expect, test } from 'bun:test'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { BOARD_RULES } from '../../src/adapters/codex-dedicated.ts'
 import { codexHookHashes, planCodexHooks } from '../../src/core/codex-hooks.ts'
@@ -374,6 +383,37 @@ test('--codex-master adds the herdr agent rule to the dedicated home; without it
   expect(alone.stdout).toContain('ignored --codex-master')
   expect(existsSync(join(box.dir, 'plain/rules'))).toBe(false)
   expect(existsSync(join(home, '.config/herdr/codex'))).toBe(false)
+})
+
+test("--codex-home --codex-master leaves the board's rules and skill of ~/.codex alone and says which link went (#1538)", async () => {
+  const box = await sandbox()
+  const global = join(box.env.USERPROFILE as string, '.codex')
+  const dir = join(box.dir, 'Codex дом 100%')
+  const rules = 'prefix_rule(pattern=["board"], decision="allow")\n'
+  const skill = readFileSync(join(root, 'skills/herdr-agents/SKILL.md'), 'utf8')
+  for (const [name, text] of [
+    ['rules/agent-board.rules', rules],
+    ['skills/herdr-agents/SKILL.md', skill],
+  ] as const) {
+    mkdirSync(dirname(join(global, name)), { recursive: true })
+    writeFileSync(join(global, name), text)
+  }
+  // As an earlier install left it.
+  mkdirSync(join(dir, 'rules'), { recursive: true })
+  symlinkSync(join(global, 'rules/agent-board.rules'), join(dir, 'rules/agent-board.rules'))
+  for (let n = 0; n < 2; n++) {
+    const result = await install(box, ['--codex', '--codex-home', dir, '--codex-master'])
+    expect(result.code).toBe(0)
+    expect(result.stdout.includes(`no longer a link: ${join('rules', 'agent-board.rules')}.`)).toBe(n === 0)
+    expect(readFileSync(join(global, 'rules/agent-board.rules'), 'utf8')).toBe(rules)
+    expect(readFileSync(join(global, 'skills/herdr-agents/SKILL.md'), 'utf8')).toBe(skill)
+    expect(readFileSync(join(dir, 'rules/agent-board.rules'), 'utf8')).toContain('"herdr"')
+    expect(readFileSync(join(dir, 'skills/herdr-agents/SKILL.md'), 'utf8')).not.toBe(skill)
+  }
+  // ~/.codex with the slash a shell's completion adds is the global folder all the same.
+  const same = await install(box, ['--codex', '--codex-home', `${global}/`])
+  expect([same.code, same.stderr]).toEqual([1, expect.stringContaining('is the global one')])
+  expect(existsSync(join(global, 'hooks.json'))).toBe(false)
 })
 
 test("the dedicated home gets the Codex herdr-agents skill; Claude's skill file is the one it was", async () => {

@@ -4,9 +4,21 @@
 // refresh tokens drift apart, and a copy of config.toml loses later edits. Codex writes through a
 // link (config.toml, checked with codex 0.169 features enable), so its trust entries land in the
 // shared file. Hooks, sessions and the rest stay the dedicated folder's own.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { SKILL, skillAction, THREADS_SKILL } from '../core/setup.ts'
+import { isLink, skillIn } from './agents-skill.ts'
 
 /** Where the dedicated folder goes when --codex-home names none. */
 export const defaultCodexHome = (home = homedir()): string => join(home, '.config', 'herdr', 'codex')
@@ -49,19 +61,56 @@ const present = (path: string): boolean => {
   }
 }
 
+/** Where a path leads; the path itself, absolute, when nothing is there. */
+const real = (path: string): string => {
+  try {
+    return realpathSync(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
 /**
  * `dir` made ready: the shared files and folders of `source` linked in where `dir` has none, and
- * `skills/` and `rules/` real folders with a link per entry of `source`'s (the board's own skills
- * and its rules are written there as files; `master`: with the master's too). Returns what was linked and what could not be (no right to link, as on Windows
- * without developer mode); nothing there is replaced.
+ * `skills/` and `rules/` real folders with a link per entry of `source`'s. The board's rules (`master`:
+ * with the master's too) and its skills, which install.ts writes after this, are `dir`'s own and never
+ * behind a link: the write would go into `source`, which Codex Desktop reads too (#1538). Returns what
+ * was linked, what could not be (no right to link, as on Windows without developer mode), and which
+ * links gave way to the board's own; nothing else there is replaced, and what a link led to stays.
  */
 export function prepareCodexHome(
   dir: string,
   source: string,
   { master = false }: { master?: boolean } = {},
-): { linked: string[]; failed: string[] } {
-  if (join(dir) === join(source)) throw new Error('the dedicated Codex home is the global one')
-  for (const folder of FOLDERS) mkdirSync(join(dir, folder), { recursive: true })
+): { linked: string[]; failed: string[]; unlinked: string[] } {
+  if (real(dir) === real(source)) throw new Error('the dedicated Codex home is the global one')
+  const unlinked: string[] = []
+  const unlink = (name: string): void => {
+    if (!isLink(join(dir, name))) return
+    unlinkSync(join(dir, name))
+    unlinked.push(name)
+  }
+  for (const folder of FOLDERS) {
+    if (real(join(dir, folder)) === real(join(source, folder))) unlink(folder)
+    mkdirSync(join(dir, folder), { recursive: true })
+  }
+  // The board's own come first: the links below go only where there is nothing.
+  unlink(join('rules', RULES_FILE))
+  const rules = join(dir, 'rules', RULES_FILE)
+  let had: string | null = null
+  try {
+    had = readFileSync(rules, 'utf8')
+  } catch {}
+  const wanted = master ? RULES + MASTER_RULES : RULES
+  if (had !== wanted) writeFileSync(rules, wanted)
+  for (const name of [SKILL, THREADS_SKILL]) {
+    // Someone else's skill of that name is linked as any other: the install leaves it alone.
+    const at = present(join(dir, 'skills', name)) ? dir : source
+    if (skillAction(skillIn(at, null, name).installed, null) === 'foreign') continue
+    unlink(join('skills', name))
+    unlink(join('skills', name, 'SKILL.md'))
+    mkdirSync(join(dir, 'skills', name), { recursive: true })
+  }
   const linked: string[] = []
   const failed: string[] = []
   const link = (from: string, to: string, name: string): void => {
@@ -79,12 +128,5 @@ export function prepareCodexHome(
       for (const entry of readdirSync(join(source, folder)))
         link(join(source, folder, entry), join(dir, folder, entry), join(folder, entry))
     } catch {} // None there, or none readable: the dedicated folder has the board's own.
-  const rules = join(dir, 'rules', RULES_FILE)
-  let had: string | null = null
-  try {
-    had = readFileSync(rules, 'utf8')
-  } catch {}
-  const wanted = master ? RULES + MASTER_RULES : RULES
-  if (had !== wanted) writeFileSync(rules, wanted)
-  return { linked, failed }
+  return { linked, failed, unlinked }
 }

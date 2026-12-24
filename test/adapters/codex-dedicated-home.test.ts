@@ -1,7 +1,17 @@
 import { afterEach, expect, test } from 'bun:test'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installSkill } from '../../src/adapters/agents-skill.ts'
 import { prepareCodexHome } from '../../src/adapters/codex-dedicated.ts'
 import { createCodexHome } from '../../src/adapters/codex-home.ts'
 
@@ -97,4 +107,103 @@ test('prepareCodexHome: the master rule for herdr agent only with master, and on
   // Installed again without the option, the file is the default one.
   prepareCodexHome(b.own, b.global)
   expect(readFileSync(rules, 'utf8')).not.toContain('"herdr"')
+})
+
+// The board's own files in the dedicated home never go through a link into the global one (#1538).
+const MARK = '<!-- agent-board: installed by the install action -->\n'
+const SKILLS = ['herdr-agents', 'agent-board-threads']
+const RULES = join('rules', 'agent-board.rules')
+const isLink = (...path: string[]) => lstatSync(join(...path)).isSymbolicLink()
+const put = (file: string, text: string) => {
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, text)
+}
+/** What install.ts --codex-home does with these folders. */
+function install(own: string, global: string, master = false) {
+  const out = prepareCodexHome(own, global, { master })
+  for (const name of SKILLS) installSkill(own, `${MARK}new ${name}\n`, name)
+  return out
+}
+/** Every file under `dir` with its text, links followed by none. */
+function filesOf(dir: string): Record<string, string> {
+  const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile())
+  return Object.fromEntries(
+    files.map(e => [join(e.parentPath, e.name), readFileSync(join(e.parentPath, e.name), 'utf8')]),
+  )
+}
+
+test("the board's rules and skills in the global folder stay as they are; the dedicated home has its own", () => {
+  const b = boxWith(undefined)
+  put(join(b.global, 'auth.json'), 'A')
+  put(join(b.global, 'config.toml'), 'C')
+  put(join(b.global, 'rules/default.rules'), 'D')
+  put(join(b.global, RULES), 'by hand\n')
+  put(join(b.global, 'skills/mine/SKILL.md'), 'M')
+  for (const name of SKILLS) put(join(b.global, 'skills', name, 'SKILL.md'), `${MARK}old\n`)
+  const before = filesOf(b.global)
+  for (const master of [false, true, true, false]) {
+    const out = install(b.own, b.global, master)
+    expect(filesOf(b.global)).toEqual(before)
+    expect(out).toMatchObject({ failed: [], unlinked: [] })
+    expect(isLink(b.own, RULES)).toBe(false)
+    expect(readFileSync(join(b.own, RULES), 'utf8').includes('"herdr"')).toBe(master)
+    for (const name of SKILLS) {
+      expect(isLink(b.own, 'skills', name)).toBe(false)
+      expect(readFileSync(join(b.own, 'skills', name, 'SKILL.md'), 'utf8')).toBe(`${MARK}new ${name}\n`)
+    }
+    for (const shared of ['auth.json', 'config.toml', 'rules/default.rules', 'skills/mine'])
+      expect(isLink(b.own, shared)).toBe(true)
+  }
+})
+
+test('a link of an earlier install gives way to a file of its own, also one that leads nowhere', () => {
+  for (const there of [true, false]) {
+    const b = boxWith(undefined)
+    const names = [RULES, ...SKILLS.map(name => join('skills', name))]
+    if (there) {
+      put(join(b.global, RULES), 'an earlier install wrote here\n')
+      for (const name of SKILLS) put(join(b.global, 'skills', name, 'SKILL.md'), `${MARK}old\n`)
+    } else for (const folder of ['rules', 'skills']) mkdirSync(join(b.global, folder), { recursive: true })
+    for (const folder of ['rules', 'skills']) mkdirSync(join(b.own, folder), { recursive: true })
+    for (const name of names) symlinkSync(join(b.global, name), join(b.own, name))
+    const before = filesOf(b.global)
+    const out = install(b.own, b.global, true)
+    expect(filesOf(b.global)).toEqual(before)
+    expect(out.unlinked).toEqual(names)
+    for (const name of names) expect(isLink(b.own, name)).toBe(false)
+    expect(readFileSync(join(b.own, RULES), 'utf8')).toContain('"herdr"')
+    expect(install(b.own, b.global, true).unlinked).toEqual([])
+  }
+})
+
+test('a rules or skills folder linked whole becomes a real one with a link per entry', () => {
+  const b = boxWith(undefined)
+  put(join(b.global, 'rules/default.rules'), 'D')
+  put(join(b.global, 'skills/mine/SKILL.md'), 'M')
+  mkdirSync(b.own)
+  for (const folder of ['rules', 'skills']) symlinkSync(join(b.global, folder), join(b.own, folder))
+  const before = filesOf(b.global)
+  const out = install(b.own, b.global)
+  expect(filesOf(b.global)).toEqual(before)
+  expect(out.unlinked.sort()).toEqual(['rules', 'skills'])
+  expect(out.linked.sort()).toEqual([join('rules', 'default.rules'), join('skills', 'mine')])
+})
+
+test("someone else's skill of a board name stays linked and is left alone", () => {
+  const b = boxWith(undefined)
+  put(join(b.global, 'skills/herdr-agents/SKILL.md'), '# mine\n')
+  for (let n = 0; n < 2; n++) {
+    install(b.own, b.global)
+    expect(isLink(b.own, 'skills/herdr-agents')).toBe(true)
+    expect(readFileSync(join(b.global, 'skills/herdr-agents/SKILL.md'), 'utf8')).toBe('# mine\n')
+  }
+})
+
+test('the global folder under another spelling is still the global one: refused, nothing written', () => {
+  const b = boxWith(undefined)
+  put(join(b.global, 'auth.json'), 'A')
+  symlinkSync(b.global, b.own)
+  for (const dir of [b.global, `${b.global}/`, b.own])
+    expect(() => prepareCodexHome(dir, b.global)).toThrow('is the global one')
+  expect(readdirSync(b.global)).toEqual(['auth.json'])
 })
