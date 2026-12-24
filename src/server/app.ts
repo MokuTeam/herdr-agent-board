@@ -684,6 +684,12 @@ export async function startServer({
     wakeBack: since => wakeBack(since),
     load: () => readSelfUpdate(),
     save: s => saveSelfUpdate(s),
+    tellBehind: ms => {
+      const n = Math.floor(ms / 3_600_000)
+      void notify(t('selfUpdate.behind.title'), t('selfUpdate.behind.body', { n })).catch(err =>
+        log(`self-update: telling the owner: ${messageOf(err)}`),
+      )
+    },
     log,
     now: Date.now,
     changed: () => board.publish(),

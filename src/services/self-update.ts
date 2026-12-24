@@ -11,17 +11,23 @@
 // say so in red.
 //
 // A MokuPilot call whose agent this board runs ends with the board's restart (#1024): the update
-// waits for it, asked or not, and goes on at the first look after it (tick, each minute). A call that
-// was never ended ends by itself: its run closes 5 minutes after MokuPilot went, and after 4 hours in
-// any case (services/node/pilot-call.ts). A call whose agent runs on a node does not hold it: the
-// node keeps the run and what it says, and MokuPilot comes back to it once this board is up.
+// waits for it, asked or not, and goes on at the first look after it (tick, each minute). It is kept
+// in the state file, so a board that restarts meanwhile goes on with it, and until a check gets past a
+// start in flight and the fetch. Calls one after another can hold it for long: after BEHIND_MS the
+// owner is told, as of a device that stays behind. A call that was never ended ends by itself: its run
+// closes 5 minutes after MokuPilot went, and after 4 hours in any case (services/node/pilot-call.ts).
+// A call whose agent runs on a node does not hold it: the node keeps the run and what it says, and
+// MokuPilot comes back to it once this board is up.
 import {
   afterFetch,
   autoUpdateConfig,
   BACK_MS,
+  BEHIND_MS,
+  BUSY_RETRY_MS,
   due,
   type FailReason,
   firstLines,
+  type HeldUpdate,
   lockChanges,
   notDone,
   type PendingUpdate,
@@ -85,6 +91,8 @@ export interface SelfUpdateDeps {
   wakeBack(since: number): Promise<boolean>
   load(): UpdateState
   save(state: UpdateState): void
+  /** Tells the owner that calls have held the update for `ms`. */
+  tellBehind(ms: number): void
   /** One line in the board's log (web.log). */
   log(text: string): void
   now(): number
@@ -118,8 +126,8 @@ const FETCH_MS = 120_000
 
 export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
   let running = false
-  /** The update a call holds, as it was asked for. */
-  let held: CheckAsk | null = null
+  /** The update a call holds, as the state file has it once `resume` read it. */
+  let held: HeldUpdate | null = null
   const startedAt = d.now()
 
   /** The state with `change` made to it, saved; the payload goes out again. */
@@ -128,6 +136,15 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
     change(s)
     d.save(s)
     d.changed?.()
+  }
+
+  function hold(next: HeldUpdate | null): void {
+    if (!next && !held) return
+    held = next
+    update(s => {
+      if (next) s.held = next
+      else delete s.held
+    })
   }
 
   function record(r: UpdateRecord, o: { pending?: null; failure?: UpdateRecord | null } = {}): UpdateRecord {
@@ -244,14 +261,13 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
   async function check({ byHand = false, force = false, by }: CheckAsk): Promise<CheckResult> {
     const at = d.now()
     const asked = by ? ` (${by}${force ? ', --force' : ''})` : ''
-    held = null
     const skip = (reason: SkipReason, more: Partial<UpdateRecord> = {}): UpdateRecord => {
       const r: UpdateRecord = { at, outcome: 'skipped', reason, ...more, ...(byHand && { byHand }) }
       d.log(`self-update: skipped (${reason})${more.detail ? `: ${firstLines(more.detail, 1)}` : ''}${asked}`)
       return record(r)
     }
     const waitForCall = (more: Partial<UpdateRecord>): UpdateRecord => {
-      held = { byHand, ...(by && { by }) }
+      hold({ since: held?.since ?? at, byHand, ...(by && { by }), ...(held?.told && { told: true }) })
       return skip('call', more)
     }
     // A node takes its master's commit: nothing of git is asked.
@@ -410,12 +426,17 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       if (running) return { at: d.now(), outcome: 'skipped', reason: 'running' }
       running = true
       try {
-        return await check(o)
+        const r = await check(o)
+        if (r.reason !== 'call' && r.reason !== 'busy' && r.reason !== 'fetch') hold(null)
+        return r
       } finally {
         running = false
       }
     },
     async resume() {
+      const kept = d.load().held
+      // The call ended with the board before this one: the time starts again.
+      if (kept && !held) hold({ ...kept, since: d.now() })
       if (running) return null
       running = true
       try {
@@ -433,7 +454,20 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       if (running) return null
       const cfg = autoUpdateConfig(d.config())
       // One asked for goes after the call with the schedule off too.
-      if (held && (cfg.on || held.byHand)) return d.inCall() || d.busy() ? null : api.check(held)
+      if (held && (cfg.on || held.byHand)) {
+        const now = d.now()
+        const last = d.load().last
+        const later = last?.reason !== 'call' && now - (last?.at ?? 0) < BUSY_RETRY_MS
+        if (!d.inCall() && !d.busy() && !later)
+          return api.check({ byHand: held.byHand, ...(held.by && { by: held.by }) })
+        const waits = now - held.since
+        if (!held.told && waits >= BEHIND_MS) {
+          hold({ ...held, told: true })
+          d.log(`self-update: calls have held it for ${Math.floor(waits / 60_000)} min: the owner is told`)
+          d.tellBehind(waits)
+        }
+        return null
+      }
       if (!cfg.on) return null
       const s = d.load()
       // A pending update this board did not finish at its start is not looked at again here.

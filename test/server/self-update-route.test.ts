@@ -5,6 +5,7 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { configFile, editAutoUpdate } from '../../src/adapters/config-file.ts'
+import { readSelfUpdate, saveSelfUpdate } from '../../src/adapters/self-update.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import { autoUpdateConfig, type UpdateState } from '../../src/core/self-update.ts'
 import { dispatch } from '../../src/server/http.ts'
@@ -121,6 +122,15 @@ test('the route stays on the computer, wants X-Board, and answers with its view'
     { byHand: true, force: true, by: 'asked by the command line, this computer' },
     { byHand: true, force: false, by: 'asked by the page, this computer' },
   ])
+})
+
+test('the state file keeps an update a call holds, as it was asked for (#1024)', () => {
+  fresh({})
+  const held = { since: 5, byHand: true, by: 'asked by the page, this computer', told: true }
+  saveSelfUpdate({ last: { at: 5, outcome: 'skipped', reason: 'call', byHand: true }, held })
+  expect(readSelfUpdate()).toEqual({ last: { at: 5, outcome: 'skipped', reason: 'call', byHand: true }, held })
+  saveSelfUpdate({ held: { since: 'long' } as never })
+  expect(readSelfUpdate()).toEqual({})
 })
 
 test('an archive install says its commit until it is a checkout; a node and a bare copy say none (#751)', async () => {

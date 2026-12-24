@@ -6194,9 +6194,8 @@ async function selfUpdateNow(force: boolean): Promise<void> {
   }
   if (r.restarting !== true) {
     const bad = r.outcome === 'failed' || (r.outcome === 'skipped' && r.reason !== 'node')
-    if (r.outcome === 'skipped' && r.reason === 'call')
-      console.log(`not updated · ${says(body.view)} board update --force does not wait.`)
-    else console.log(`${r.outcome === 'failed' ? 'failed' : 'ok'} · ${says(body.view)}`)
+    const how = r.outcome === 'failed' ? 'failed' : r.reason === 'call' ? 'not updated' : 'ok'
+    console.log(`${how} · ${says(body.view)}`)
     if (r.outcome === 'updated') came(r)
     if (bad) process.exitCode = 1
     return

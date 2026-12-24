@@ -105,9 +105,20 @@ export interface PendingUpdate {
   wake: boolean
 }
 
+/** An update a call holds (#1024), kept until a check gets past it: as it was asked for, and since when it waits. */
+export interface HeldUpdate {
+  since: number
+  byHand: boolean
+  /** Who asked, in the log's words. */
+  by?: string
+  /** The owner was told that it waits for long. */
+  told?: boolean
+}
+
 export interface UpdateState {
   /** The last check, whatever came of it. */
   last?: UpdateRecord
+  held?: HeldUpdate
   /** The last check that updated: what came in last time. */
   lastUpdate?: UpdateRecord
   pending?: PendingUpdate
@@ -125,8 +136,10 @@ export interface UpdateState {
 
 /** A pending update older than this is a board that did not come back. */
 export const BACK_MS = 3 * 60_000
-/** A check that waited on a launch in flight, or on a call of the board before this one, is tried again this soon. */
+/** A check that waited on a launch in flight is tried again this soon. */
 export const BUSY_RETRY_MS = 5 * 60_000
+/** A board that could update and did not for this long is said to the owner: this one, or a device (services/nodes/update.ts). */
+export const BEHIND_MS = 3 * 60 * 60_000
 const HOUR = 60 * 60_000
 
 /** The checkout as it is before the fetch. */
@@ -255,13 +268,11 @@ export function lastSlot(at: string, now: number): number {
  * Whether the schedule asks for a check now. Every hour: an hour after the last check (at once when
  * there is none). Once a day: the day's time passed since the last check, or, with none, since the
  * board started (a board started after the time waits for the next day's). A check that waited on a
- * launch in flight is tried again five minutes later; so is one that waited on a call when the board
- * restarted meanwhile (else services/self-update.ts goes on at once after the call).
+ * launch in flight is tried again five minutes later.
  */
 export function due(cfg: AutoUpdateConfig, last: UpdateRecord | undefined, now: number, startedAt: number): boolean {
   if (!cfg.on) return false
-  if (last?.outcome === 'skipped' && (last.reason === 'busy' || last.reason === 'call') && !last.byHand)
-    return now - last.at >= BUSY_RETRY_MS
+  if (last?.outcome === 'skipped' && last.reason === 'busy' && !last.byHand) return now - last.at >= BUSY_RETRY_MS
   if (cfg.every === 'hour') return !last || now - last.at >= HOUR
   return lastSlot(cfg.at, now) > (last?.at ?? startedAt)
 }
@@ -316,9 +327,16 @@ export function standing(cfg: AutoUpdateConfig, s: UpdateState, now: number): Up
       key: `failed.${last.reason ?? 'install'}`,
       values: { from: shortSha(last.from), to: shortSha(last.to), detail: last.detail ?? '' },
     }
+  if (last.outcome === 'skipped' && last.reason === 'call') {
+    // The schedule's own, turned off since: nothing waits any more.
+    if (!cfg.on && !last.byHand) return null
+    const waits = now - (s.held?.since ?? last.at)
+    if (waits < BEHIND_MS) return { level: 'ok', key: 'skipped.call', values: {} }
+    return { level: 'warn', key: 'waitsLong', values: { n: Math.floor(waits / HOUR) } }
+  }
   if (last.outcome === 'skipped')
     return {
-      level: ['node', 'busy', 'call', 'running'].includes(last.reason ?? '') ? 'ok' : 'warn',
+      level: last.reason === 'node' || last.reason === 'busy' || last.reason === 'running' ? 'ok' : 'warn',
       key: `skipped.${last.reason ?? 'fetch'}`,
       values: { branch: last.branch ?? '', detail: last.detail ?? '' },
     }
@@ -360,7 +378,9 @@ export function selfUpdateCheck(raw: unknown, s: UpdateState, now: number, t: Tr
               ? 'selfUpdate.doctor.fixBack'
               : st.key === 'failed.installer'
                 ? 'selfUpdate.doctor.fixInstaller'
-                : 'selfUpdate.doctor.fix',
+                : st.key === 'waitsLong'
+                  ? 'selfUpdate.doctor.fixCall'
+                  : 'selfUpdate.doctor.fix',
           ),
     code: '',
   }

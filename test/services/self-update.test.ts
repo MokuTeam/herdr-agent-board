@@ -4,12 +4,13 @@
 // the copies of settings.json before the installer); what a failure leaves behind; a node that asks
 // git for nothing; and the new board finishing what the old one merged.
 import { expect, test } from 'bun:test'
-import type { SkipReason, UpdateState } from '../../src/core/self-update.ts'
+import { autoUpdateConfig, type SkipReason, standing, type UpdateState } from '../../src/core/self-update.ts'
 import { createSelfUpdate, type GitResult, type SelfUpdateDeps } from '../../src/services/self-update.ts'
 
 const A = 'a'.repeat(40)
 const B = 'b'.repeat(40)
 const MIN = 60_000
+const HOUR = 60 * MIN
 
 interface Repo {
   checkout: boolean
@@ -110,6 +111,7 @@ function world(repo: Partial<Repo> = {}, over: Partial<SelfUpdateDeps> = {}) {
       if (s.pending && !state.pending) events.push('pending')
       state = structuredClone(s)
     },
+    tellBehind: ms => events.push(`told ${ms / HOUR} h`),
     log: () => {},
     now: () => clock,
     ...over,
@@ -380,6 +382,73 @@ test('a call: --force does not wait; an update with no restart, and none at all,
   expect(await createSelfUpdate(busy.deps).check(ask)).toMatchObject({ outcome: 'skipped', reason: 'busy' })
 })
 
+test('an asked update a call held is not lost to a failed fetch, a start in flight or a restart, with the schedule off (#1024)', async () => {
+  const ask = { byHand: true, by: 'asked by the command line, this computer' }
+  const at = { inCall: true, busy: null as string | null }
+  const over = { config: () => undefined, inCall: () => at.inCall, busy: () => at.busy }
+  const w = world({ changed: ['bun.lock'], locks: 'M\tbun.lock' }, over)
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check(ask)).toMatchObject({ reason: 'call' })
+  at.inCall = false
+  // the fetch fails: tried again in five minutes, not each minute
+  w.repo.fetchFails = 'no network'
+  expect(await u.tick()).toMatchObject({ outcome: 'skipped', reason: 'fetch' })
+  w.tick(MIN)
+  expect(await u.tick()).toBeNull()
+  delete w.repo.fetchFails
+  w.tick(4 * MIN)
+  // a start begins during bun install
+  const install = w.deps.install
+  w.deps.install = async () => {
+    at.busy = '1 session start in flight'
+    return install()
+  }
+  expect(await u.tick()).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+  w.deps.install = install
+  w.tick(5 * MIN)
+  expect(await u.tick()).toBeNull()
+  at.busy = null
+  // the board restarts meanwhile
+  const next = createSelfUpdate(w.deps)
+  expect(await next.resume()).toBeNull()
+  expect(await next.tick()).toMatchObject({ outcome: 'updated', byHand: true, restarting: true })
+  expect(w.state().held).toBeUndefined()
+  // one a call never held is not kept: said, and asked again by hand
+  const plain = world({ fetchFails: 'no network' }, over)
+  const v = createSelfUpdate(plain.deps)
+  expect(await v.check(ask)).toMatchObject({ reason: 'fetch' })
+  plain.tick(HOUR)
+  expect(await v.tick()).toBeNull()
+})
+
+test('calls one after another hold it: after three hours Settings warns and the owner is told once (#1024)', async () => {
+  let inCall = true
+  const w = world({}, { inCall: () => inCall })
+  const u = createSelfUpdate(w.deps)
+  const how = () => standing(autoUpdateConfig(true), w.state(), w.deps.now())
+  expect(await u.check()).toMatchObject({ reason: 'call' })
+  for (let min = 0; min < 179; min++) {
+    w.tick(MIN)
+    expect(await u.tick()).toBeNull()
+  }
+  expect(how()).toMatchObject({ level: 'ok', key: 'skipped.call' })
+  // asked again meanwhile: the time goes on
+  expect(await u.check({ byHand: true })).toMatchObject({ reason: 'call' })
+  for (let min = 0; min < 90; min++) {
+    w.tick(MIN)
+    expect(await u.tick()).toBeNull()
+  }
+  expect(w.events.filter(e => e.startsWith('told'))).toEqual(['told 3 h'])
+  expect(how()).toEqual({ level: 'warn', key: 'waitsLong', values: { n: 4 } })
+  // a restart ended the call: the time starts again, and the owner is not told twice
+  const next = createSelfUpdate(w.deps)
+  await next.resume()
+  expect(how()).toMatchObject({ level: 'ok' })
+  inCall = false
+  expect(await next.tick()).toMatchObject({ outcome: 'updated' })
+  expect(w.events.filter(e => e.startsWith('told'))).toHaveLength(1)
+})
+
 test('a scheduled update a call held does not go once the updates are turned off (#1024)', async () => {
   let inCall = true
   let on = true
@@ -390,6 +459,7 @@ test('a scheduled update a call held does not go once the updates are turned off
   on = false
   expect(await u.tick()).toBeNull()
   expect(w.events).toEqual(['fetch'])
+  expect(standing(autoUpdateConfig(false), w.state(), w.deps.now())).toBeNull()
 })
 
 test('the schedule: off reads nothing; a recent pending record waits; one check at a time', async () => {

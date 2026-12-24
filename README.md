@@ -5274,8 +5274,10 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   in the panel and in `board doctor`, and tried again at the next check; so is a session that is
   being started (again in 5 minutes). A MokuPilot call whose agent runs on this board, which the
   restart would cut off, holds the update until it ends, `board update` too: it says so and goes in
-  within a minute after the call, and `board update --force` does not wait. A call whose agent runs on
-  a node does not hold it: the node keeps the agent and what it says while the board restarts. When
+  within a minute after the call, over a restart of the board too, and `board update --force` does not
+  wait. When calls one after another have held it for 3 hours, the panel and `board doctor` warn and
+  the owner gets one herdr notification. A call whose agent runs on a node does not hold it: the node
+  keeps the agent and what it says while the board restarts. When
   `package.json` or `bun.lock` changed, `bun install` runs before the merge, while the old code still
   runs; after it the board and wake restart as on any code change, and the new board runs the install
   again when hooks, skills or launchers changed (a dated copy of each `settings.json` first, in
@@ -5883,7 +5885,8 @@ Since #786 a terminal on a node also has `board nodes` (the master's devices; `u
 `sync <id>` asked of the master), `board update` (the master ships its commit to this node; the
 update restarts the board its answer comes back through, so a lost answer is looked for after, and it
 says whether the node runs the master's commit now, #1400; both updates are refused during a
-MokuPilot call or a session's move there, and go by themselves after it or now with `--force`, #1024), and
+MokuPilot call or a session's move there, and go by themselves right after it, a session in a turn or
+not, or now with `--force`, #1024), and
 `board sleep`, `board archive --session`, `board unschedule` (`@<device>:<id>` or `all --session <target>`) and `board fork --session` resolving sessions board-wide by bare id, 8-hex ref, pane, name, `"Name [ref]"`, or `@<device>:<key>`, which go through the node's own board and its relay (#997). The node's own page shows
 the master's devices with this computer as the row with no link (`relayedDevices`), and the Team
 panel while the master runs Team.

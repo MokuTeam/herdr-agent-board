@@ -157,11 +157,6 @@ test('a check that waited on a launch is tried again in five minutes, whatever t
   expect(due(daily, busy, now + 5 * MIN, 0)).toBe(true)
   // by hand it does not come back by itself
   expect(due(daily, { ...busy, byHand: true }, now + 5 * MIN, 0)).toBe(false)
-  // held by a call when the board restarted, which forgets what it held (#1024)
-  const call: UpdateRecord = { at: now, outcome: 'skipped', reason: 'call' }
-  expect(due(daily, call, now + 4 * MIN, 0)).toBe(false)
-  expect(due(daily, call, now + 5 * MIN, 0)).toBe(true)
-  expect(standing(daily, { last: call }, now)).toMatchObject({ level: 'ok', key: 'skipped.call' })
 })
 
 test('how it stands: a board that did not come back first, then failures, skips, and the plain states', () => {

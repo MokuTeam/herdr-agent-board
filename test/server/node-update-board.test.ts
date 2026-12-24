@@ -248,8 +248,8 @@ describe('a node updates to its master’s commit', () => {
       const ended = await Promise.race([node.proc.exited, Bun.sleep(30_000).then(() => null)])
       expect(ended?.code).toBe(75)
       expect(text(root, '.archive-commit')).toBe(`${repo.b}\n`)
-      const by = how === 'hung up' ? '' : ' (asked by the command line, server-1, --force)'
-      expect(logs()).toContain(`nodes: updating server-1 to ${to}${by}`)
+      const forced = how === 'hung up' ? '' : ', --force'
+      expect(logs()).toContain(`nodes: updating server-1 to ${to} (asked by the command line, server-1${forced})`)
     }, 90_000)
 
   test("the master's own update waits for a call whose agent it runs, not for one on a node (#1024)", async () => {
@@ -285,7 +285,7 @@ describe('a node updates to its master’s commit', () => {
     const r = await cliOn(pair.master.box, pair.master.url, pair.masterConfig)(['update'])
     expect([r.code, r.stdout]).toEqual([
       1,
-      'not updated · Waiting for a MokuPilot call: the restart would cut it off. The update goes in once the call ends. board update --force does not wait.\n',
+      'not updated · Waiting for a MokuPilot call: the restart would cut it off. The update goes in once the call ends; board update --force does not wait.\n',
     ])
     expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.a)
     await postJson(`${node.url}${own.path}/end`, own.auth, {})
