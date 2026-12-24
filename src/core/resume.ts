@@ -35,8 +35,8 @@ type Env = Record<string, string | undefined>
 
 /** A Claude session id. */
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-// A word herdr takes as a command's first word, and types as it is.
-const PLAIN = /^[A-Za-z0-9_.-]+$/
+// A word herdr takes as a command's first word, and types as it is; a profile id the wake line carries (core/wake/rules.ts).
+export const PLAIN = /^[A-Za-z0-9_.-]+$/
 // A model name a resume line may carry (#1117): typed into a pane as one word, so letters, digits,
 // `.`, `_`, `:` and `-` only, and not a dash first, which would read as an option.
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/
@@ -342,11 +342,15 @@ export function resumeProfileId(o: ResumeInput): string {
 export const withNodeEnv = (env: Env, vars: Readonly<Record<string, string>> | null): Env =>
   vars && Object.keys(vars).length ? { ...env, ...vars } : env
 
+/** The root of a disk: its separator is the folder's own name, not a trailing one. */
+const ROOT_DIR = /^(?:[A-Za-z]:)?[\\/]$/
+
 /**
  * The folder Claude keeps a project's transcripts in under projects/: the cwd without trailing
- * separators, every other character than A-Z a-z 0-9 a dash.
+ * separators, every other character than A-Z a-z 0-9 a dash; a root keeps its own (`/` is `-`, `C:\` is `C--`).
  */
-export const projectFolderName = (cwd: string): string => cwd.replace(/[\\/]+$/, '').replace(/[^a-zA-Z0-9]/g, '-')
+export const projectFolderName = (cwd: string): string =>
+  (ROOT_DIR.test(cwd) ? cwd : cwd.replace(/[\\/]+$/, '')).replace(/[^a-zA-Z0-9]/g, '-')
 
 /** Where `board resume` looks for the project folder to resume the session in. */
 export interface ResumeDirFacts {

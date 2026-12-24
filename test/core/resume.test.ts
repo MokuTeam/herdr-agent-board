@@ -250,6 +250,20 @@ test('board resume on Linux and macOS', () => {
   })
 })
 
+test('the project folder’s name: a root keeps its separator, any other folder loses a trailing one', () => {
+  for (const [cwd, name] of [
+    ['/', '-'],
+    ['C:\\', 'C--'],
+    ['c:/', 'c--'],
+    ['/srv/a b/', '-srv-a-b'],
+    ['/srv/a:/', '-srv-a-'],
+    ['C:\\Work\\', 'C--Work'],
+    ['C:\\Work', 'C--Work'],
+    ['', ''],
+  ] as const)
+    expect(projectFolderName(cwd), cwd).toBe(name)
+})
+
 test('board resume’s folder: the pane’s when the transcript is there, else the one the transcript recorded, else as today', () => {
   expect(projectFolderName('C:\\Work\\Проект x 50%\\')).toBe('C--Work--------x-50-')
   expect(
