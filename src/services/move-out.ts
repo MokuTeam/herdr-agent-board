@@ -23,7 +23,15 @@ import { askWakeToForget, peekWakeSessions, wakeSessionsFile } from '../adapters
 import { isSidebarPane } from '../core/board-pane.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { claudeStateFile } from '../core/move.ts'
-import { entriesToCarry, type MovePack, type MoveWhy, moveWhyText, packFolder } from '../core/move-device.ts'
+import {
+  entriesToCarry,
+  type MovePack,
+  type MoveWhy,
+  movePackOf,
+  moveWhyText,
+  packFolder,
+  unsureMove,
+} from '../core/move-device.ts'
 import { SESSION_ID } from '../core/resume.ts'
 import type { Item } from '../core/types.ts'
 import { wake } from './actions.ts'
@@ -34,6 +42,8 @@ import { movingRefusal } from './switch-held.ts'
 export type PackResult =
   | { ok: true; pack: MovePack; key: string; wasAwake: boolean }
   | { ok: false; why: string; kind?: MoveWhy['kind'] | 'gone' | 'busy'; sleep?: SleepOutcome }
+
+export type FinishResult = { ok: true; notes: string[] } | { ok: false; why: string; gone?: true }
 
 export interface MoveOut {
   /**
@@ -54,8 +64,16 @@ export interface MoveOut {
    * Never the move of somebody else. Not `ok`: not over yet (still being made, or its wake failed), ask again.
    */
   callOff(move: string): Promise<{ ok: boolean; woken: boolean }>
-  /** The move done: marked moved, forgotten by wake, its entries that went removed, its pane closed. */
-  finish(session: string, to: string): Promise<{ ok: true; notes: string[] } | { ok: false; why: string }>
+  /**
+   * The target `to` has not said whether the session runs there (#1529): the card says so and what to
+   * do, and nothing but its owner wakes the session here until the move is finished or called off.
+   */
+  hold(session: string, move: string, to: string): Promise<{ ok: true }>
+  /**
+   * The move done: marked moved, forgotten by wake, its entries that went removed, its pane closed.
+   * `gone`: this board has no pack of it (it restarted since): asked again with `pack`, it goes by that.
+   */
+  finish(session: string, to: string, pack?: unknown): Promise<FinishResult>
 }
 
 export interface MoveOutDeps {
@@ -87,6 +105,8 @@ interface Packed {
   files: ListedFile[]
   entries: string[]
   wasAwake: boolean
+  /** Its target has not said whether it runs there (hold). */
+  unsure?: true
   /** Its call-off under way: one asked for meanwhile waits for the same. */
   ending?: Promise<CallOff>
   cwd: string
@@ -176,16 +196,16 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   const sleptSince = (session: string, at: number): boolean =>
     Object.values(peekWakeSessions()).some(e => e.session === session && (e.slept_at ?? 0) > at)
 
-  /** The mark that a move put it to sleep, taken off its card. */
-  const unmark = (key: string): void => {
-    if (readCard(key)?.leaving) writeCard(key, { leaving: '' })
+  /** The mark that a move put it to sleep, taken off its card; `move`: only that one's. */
+  const unmark = (key: string, move?: string): void => {
+    const left = readCard(key)?.leaving
+    if (left && (!move || (isRecord(left) && left.move === move))) writeCard(key, { leaving: '' })
   }
 
   /** The call-off itself: the session woken when this move put it to sleep. */
   async function wakeBackFrom({ item, at }: Pick<Packed, 'item' | 'at'>): Promise<CallOff> {
     const due = !sleptSince(item.session ?? '', at)
     const woken = due && (await wakeAgain(item))
-    if (woken || !due) unmark(item.key)
     return { ok: woken || !due, woken }
   }
 
@@ -201,7 +221,10 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       if (holds(item.key)) return { ok: false, woken: false }
       packing.set(item.key, undefined)
       try {
-        return await wakeBackFrom({ item, at: Number(left.at) || 0 })
+        // `asleep`: it slept before the move too.
+        const r = left.asleep ? { ok: true, woken: false } : await wakeBackFrom({ item, at: Number(left.at) || 0 })
+        if (r.ok) unmark(item.key)
+        return r
       } finally {
         packing.delete(item.key)
       }
@@ -215,8 +238,34 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       delete p.ending
     })
     const r = await p.ending
+    if (r.ok && p.move) unmark(p.item.key, p.move)
     if ((r.ok || !keep) && packs.get(session) === p) packs.delete(session)
     return r
+  }
+
+  /** What a pack of `session` that went with a restart of this board had, by the master's copy of it. */
+  function packedBefore(session: string, raw: unknown): Packed | null {
+    const pack = movePackOf(raw)
+    const item = o.items().find(i => i.session === session)
+    if ('field' in pack || pack.session !== session || !item) return null
+    const went = new Set(pack.entries.map(e => e.id))
+    return {
+      item,
+      move: undefined,
+      pane: null,
+      files: [],
+      entries: listEntries()
+        .filter(e => e.key === item.key && went.has(e.id))
+        .map(e => e.id),
+      wasAwake: false,
+      ...(unsureMove(readCard(item.key)) && { unsure: true as const }),
+      cwd: pack.cwd,
+      at: Date.now(),
+      changes: Object.fromEntries([
+        ...pack.files.filter(f => f.kind === 'change').map(f => [f.path, f.sha256] as const),
+        ...pack.folder.deleted.map(path => [path, null] as const),
+      ]),
+    }
   }
 
   const busy = { ok: false, why: 'a move of it is on its way already', kind: 'busy' } as const
@@ -231,6 +280,14 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       if (!item) return { ok: false, why: 'no such session on the board', kind: 'gone' }
       if (item.agent !== 'claude' || !item.session || !SESSION_ID.test(item.session)) return no({ kind: 'not-claude' })
       const session = item.session
+      const unsure = unsureMove(readCard(key))
+      const left = packs.get(session)
+      if ((unsure || left?.unsure) && !dryRun && (!item.sleeping || (left && sleptSince(session, left.at)))) {
+        // Its owner had it up here since: that settles where it runs.
+        packs.delete(session)
+        unmark(key)
+      } else if (unsure && item.sleeping)
+        return { ok: false, why: `${unsure.to} has not said yet whether it runs there`, kind: 'busy' }
       // One move of a session at a time: a second would take the first's pack, and its call-off.
       if (packs.has(session)) return busy
       // Nor while a move to the other agent holds it (#1169): that one reads and writes the same files.
@@ -367,10 +424,35 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       return [...packing.values()].includes(move) ? { ok: false, woken: false } : callOffMarked(move)
     },
 
-    async finish(session, to) {
+    async hold(session, move, to) {
       const p = packs.get(session)
-      if (!p) return { ok: false, why: 'no move of it is on its way here' }
+      const key = p?.item.key ?? o.items().find(i => i.session === session)?.key
+      if (!key) return { ok: true }
+      if (p) p.unsure = true
+      const left = readCard(key)?.leaving
+      const mark = isRecord(left) && left.move === move ? left : { move, at: Date.now(), asleep: true }
+      writeCard(key, { leaving: { ...mark, to, unsure: Date.now() } })
+      await o.refresh?.()
+      return { ok: true }
+    },
+
+    async finish(session, to, pack) {
+      const p = packs.get(session) ?? packedBefore(session, pack)
+      if (!p) {
+        // Asked again: the answer to the first was lost.
+        const done = readCard(session)?.moved
+        if (isRecord(done) && done.to === to) return { ok: true, notes: [] }
+        return { ok: false, why: 'no move of it is on its way here', ...(pack === undefined && { gone: true }) }
+      }
       packs.delete(session)
+      if (p.unsure) {
+        await o.refresh?.()
+        const now = o.items().find(i => i.key === p.item.key)
+        if ((now && !now.sleeping) || sleptSince(session, p.at)) {
+          unmark(p.item.key)
+          return { ok: false, why: 'it was woken here meanwhile, so its card here stays' }
+        }
+      }
       const notes: string[] = []
       // What of the checkout went with it, so a move back here takes these same changes as its own.
       const changed = Object.keys(p.changes).length
@@ -464,7 +546,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
     },
     holds(key) {
       drop()
-      return holds(key)
+      return holds(key) || (!!unsureMove(readCard(key)) && o.items().some(i => i.key === key && !!i.sleeping))
     },
   }
 }

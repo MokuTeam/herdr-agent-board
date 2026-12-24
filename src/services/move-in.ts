@@ -52,6 +52,7 @@ import {
   setRepoIdentity,
   worktreeWith,
 } from '../adapters/node-repo.ts'
+import { pace } from '../adapters/pacing.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { restoreEntry } from '../adapters/schedule-store.ts'
 import { sameIdentity } from '../core/git-access.ts'
@@ -60,7 +61,7 @@ import { claudeStateFile } from '../core/move.ts'
 import { MAX_PACK_FILE_BYTES, type MovePack, movePackOf } from '../core/move-device.ts'
 import type { NodeConfig, NodesConfig } from '../core/nodes.ts'
 import type { ProfileSet } from '../core/profiles.ts'
-import type { Card, LaunchView } from '../core/types.ts'
+import type { Card, Item, LaunchView } from '../core/types.ts'
 import type { StartResult } from './launch/launches.ts'
 import { type FolderFacts, projectFolders } from './launch/project-folders.ts'
 import { cloneUrl, findOwnCheckout, folderName } from './node/checkout.ts'
@@ -98,6 +99,8 @@ export interface MoveInDeps {
   /** The board's own launches.start for a resume of `session` (the archive's Return path). */
   start(body: unknown, session: string): Promise<StartResult>
   launch(id: string): LaunchView | undefined
+  /** This board's sessions as they are now; null when they could not be read. */
+  look?(): Promise<Item[] | null>
   workspaces(): Promise<{ id: string; label: string | undefined }[]>
   /** The lanes this board has: a session of a lane it lacks comes in as `other`, as from the archive. */
   lanes(): ReadonlySet<string>
@@ -116,14 +119,24 @@ export type MoveInRefusal = { ok: false; error: 'pack' | 'profile' | 'repo' | 'f
 
 export type MoveInCheck = { ok: true; cwd: string; missing: string[] } | MoveInRefusal
 export type MoveInCommit = { ok: true; cwd: string; launch: string; notes: string[] } | MoveInRefusal
+/** What came of a move's commit: started (`launch` '' when only the session is seen here), or not. Not `ok`: not known yet. */
+export type MoveInOutcome =
+  | { ok: true; started: true; cwd: string; launch: string; notes: string[] }
+  | { ok: true; started: false; why: string }
+  | { ok: false; why: string }
 
 export interface MoveIn {
   /** Whether the session can come here, its folder made ready, and the blobs still missing. */
   check(raw: unknown): Promise<MoveInCheck>
   /** One file's bytes, kept by their hash until the commit. */
   put(sha: string, body: ReadableStream<Uint8Array> | null): Promise<{ ok: true } | { ok: false; why: string }>
-  /** The files written and the session resumed: its launch's id. */
-  commit(raw: unknown): Promise<MoveInCommit>
+  /** The files written and the session resumed: its launch's id. `move`: the master's id of this move, for `outcome`. */
+  commit(raw: unknown, move?: string): Promise<MoveInCommit>
+  /**
+   * What came of the commit of `move`, for a master that got no answer to it (#1529): one under way is
+   * waited for. A move not started here by then never is: its commit is refused if it still comes.
+   */
+  outcome(move: string, session: string): Promise<MoveInOutcome>
   /** The start is on its way: the schedule entries put in, the blobs dropped. */
   settle(raw: unknown): { ok: true; entries: number } | MoveInRefusal
   /** A launch's state by its id, for the master's wait; null once the board forgot it. */
@@ -132,6 +145,11 @@ export interface MoveIn {
 
 /** Blobs of a move that never committed go after a day. */
 const BLOBS_KEPT_MS = 24 * 3600_000
+
+/** The commits remembered by their move's id, and the moves not to start any more: longer than a request may be on its way. */
+const COMMITS_KEPT_MS = 24 * 3600_000
+/** A session started just before this board restarted is seen here by then. */
+const SEEN_AFTER_MS = 2 * 60_000
 
 /** A path of the checkout at `at` on this computer. */
 const place = (at: string, path: string): string => join(at, ...path.split('/'))
@@ -193,6 +211,9 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
   const pathMod = platform === 'win32' ? win32 : posix
   const exists = d.exists ?? existsSync
   const isDir = d.isDir ?? ((dir: string) => !!statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+  const commits = new Map<string, { at: number; done: Promise<MoveInCommit> }>()
+  const notStarted = new Map<string, { at: number }>()
+  const since = Date.now()
   /** One move at a time in a checkout: two clones or worktrees in one folder would fail each other. */
   const chains = new Map<string, Promise<unknown>>()
   function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -571,14 +592,30 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     if (!started.ok) return callOff(refuse('launch', `its resume did not start: ${started.error}`))
     // Its name and lane, and no mark of a move away from here before (a move back), once its resume
     // is on its way: a start that failed leaves the mark, and the folder it names, for the next try.
-    writeCard(p.session, {
-      ...(p.name && { name: p.name }),
-      ...(p.category && { category }),
-      ...(p.teamMaster !== undefined && { teamMaster: p.teamMaster || '' }),
-      moved: '',
-    })
+    try {
+      writeCard(p.session, {
+        ...(p.name && { name: p.name }),
+        ...(p.category && { category }),
+        ...(p.teamMaster !== undefined && { teamMaster: p.teamMaster || '' }),
+        moved: '',
+      })
+    } catch (err) {
+      // It runs here all the same: said as a failure, the source would wake it there too (#1529).
+      notes.push(`its card there could not be written (${messageOf(err)})`)
+    }
     d.log(`move: ${p.name || p.session} from ${p.from} resumed in ${cwd}`)
     return { ok: true, cwd, launch: started.id, notes }
+  }
+
+  async function commitNow(raw: unknown): Promise<MoveInCommit> {
+    const p = packOf(raw)
+    if ('ok' in p) return p
+    const profile = profileOf(p)
+    if ('ok' in profile) return profile
+    const missing = p.files.filter(f => !blobs.has(f.sha256))
+    if (missing.length) return refuse('files', `${missing.length} of its files did not arrive`)
+    // One move at a time in a checkout, from its clone to its resume.
+    return oneAtATime(p.folder.address, () => commitIn(p, profile))
   }
 
   return {
@@ -596,17 +633,33 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
 
     put: (sha, body) => blobs.put(sha, body, MAX_PACK_FILE_BYTES),
 
-    async commit(raw) {
-      const p = packOf(raw)
-      if ('ok' in p) return p
-      const profile = profileOf(p)
-      if ('ok' in profile) return profile
-      const missing = p.files.filter(f => !blobs.has(f.sha256))
-      if (missing.length) return refuse('files', `${missing.length} of its files did not arrive`)
-      // One move at a time in a checkout, from its clone to its resume.
-      return oneAtATime(p.folder.address, () => commitIn(p, profile))
+    async commit(raw, move) {
+      if (!move) return commitNow(raw)
+      for (const kept of [commits, notStarted])
+        for (const [id, { at }] of kept) if (Date.now() - at > COMMITS_KEPT_MS) kept.delete(id)
+      if (notStarted.has(move)) return refuse('launch', 'this move was called off')
+      const known = commits.get(move)
+      if (known) return known.done
+      const done = commitNow(raw)
+      commits.set(move, { at: Date.now(), done })
+      return done
     },
 
+    async outcome(move, session) {
+      const known = commits.get(move)
+      if (known) {
+        const r = await known.done.catch((err: unknown) => refuse('launch', messageOf(err)))
+        return r.ok ? { ...r, started: true } : { ok: true, started: false, why: r.why }
+      }
+      notStarted.set(move, { at: Date.now() })
+      // This board has not seen the commit: it never came, or came before a restart. The session tells.
+      const items = (await d.look?.()) ?? null
+      if (!items) return { ok: false, why: 'its sessions could not be read' }
+      const here = items.find(i => i.session === session && !i.launchOnly)
+      if (here) return { ok: true, started: true, cwd: here.cwd ?? '', launch: '', notes: [] }
+      if (Date.now() - since < SEEN_AFTER_MS * pace()) return { ok: false, why: 'its board has just started' }
+      return { ok: true, started: false, why: 'it did not start there' }
+    },
     settle(raw) {
       const p = packOf(raw)
       if ('ok' in p) return p

@@ -82,7 +82,7 @@ import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
-import { rekeyMovedEntry } from '../core/move-device.ts'
+import { rekeyMovedEntry, unsureMove } from '../core/move-device.ts'
 import { matchNodeKey, nodeConfig, nodeKey, parseNodeKey } from '../core/nodes.ts'
 import { callTitle } from '../core/notices.ts'
 import { profileLabel, sessionProfile } from '../core/profiles.ts'
@@ -673,6 +673,8 @@ export function startScheduler({
         // typed into its pane meanwhile. The entry waits, unclaimed, and goes to the session its card
         // follows once the move ends (the card's move takes its entries along).
         if (switchUnderWay(entry.key) || (item && item.key !== entry.key && switchUnderWay(item.key))) continue
+        // Nor does it wake one asleep for a move whose target may run it already (#1529).
+        if (item?.sleeping && unsureMove(readCard(item.key))) continue
         // One-time recovery (#869): an entry held as "gone" under a node session's bare key is
         // retargeted to its full `@<node>:<key>` once, when uniquely matched on the aggregate.
         if (!item && !other && via && retargetKey) {

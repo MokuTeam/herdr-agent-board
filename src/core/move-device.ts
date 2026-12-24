@@ -22,6 +22,7 @@ import { SESSION_ID } from './resume.ts'
 import { CODEX_DELIVERY_UNKNOWN, type ScheduleEntry } from './schedule-rules.ts'
 import { withoutStretch } from './stuck.ts'
 import { SUB_ID } from './sub-lanes.ts'
+import type { Card } from './types.ts'
 import type { WatchEntry } from './watches.ts'
 
 export { LOCAL }
@@ -309,6 +310,17 @@ const line = (v: unknown, max: number): string | null =>
 export function packPathOk(kind: PackFileKind, path: string): boolean {
   if (kind === 'change') return changePathOk(path)
   return kind === 'transcript' ? path === '' : path !== '' && subdirTravels(path)
+}
+
+/**
+ * A card whose session was put to sleep for a move to another device that has not said whether it runs
+ * there (#1529, services/move-out.ts hold): which device, and since when. Null for any other card.
+ */
+export function unsureMove(card: Card | null | undefined): { to: string; at: number } | null {
+  const l = card?.leaving
+  return isObject(l) && typeof l.to === 'string' && l.to && typeof l.unsure === 'number'
+    ? { to: l.to, at: l.unsure }
+    : null
 }
 
 /** A pack as it came over a link, checked field by field; or the field at fault. Never trusted as a path. */

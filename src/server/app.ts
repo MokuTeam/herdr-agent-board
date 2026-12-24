@@ -58,6 +58,7 @@ import {
 import { readNsNotifyPrefs, updateNsNotifyPrefs } from '../adapters/ns-sessions-prefs.ts'
 import { createNsTokens, NS_TOKEN_RESCAN_MS, nsBridgeDirs } from '../adapters/ns-store-tokens.ts'
 import { omarchyTheme } from '../adapters/omarchy.ts'
+import { createOpenMoves, type OpenMoves } from '../adapters/open-moves.ts'
 import { ownFileCheck } from '../adapters/own-files.ts'
 import { knobMs, pace, pause } from '../adapters/pacing.ts'
 import { archiveDir, cardsDir, pluginRoot, ROOT, scheduleDir, stateDir } from '../adapters/paths.ts'
@@ -271,7 +272,7 @@ import { createNodeLinks, linkTimes, type NodeLinks } from '../services/nodes/li
 import { masterFlagsFor } from '../services/nodes/master-flags.ts'
 import { createMasterRelayRunner, type MasterRelayRunner } from '../services/nodes/master-relay.ts'
 import { createNodeMokupilotLaunch } from '../services/nodes/mokupilot-launch.ts'
-import { moveToDevice } from '../services/nodes/move-device.ts'
+import { type DeviceMoveOptions, moveToDevice, resumeMoves } from '../services/nodes/move-device.ts'
 import { createPilotBridgeRunner, type PilotBridgeRunner } from '../services/nodes/pilot-bridge.ts'
 import { createNodePilotCalls, type NodePilotCalls } from '../services/nodes/pilot-call.ts'
 import { createPlacer, type Placer } from '../services/nodes/placer.ts'
@@ -1328,11 +1329,43 @@ export async function startServer({
         profiles: () => deps.profiles(),
         start: (body, session) => launches.start(body, board.items(), { resume: session }),
         launch: id => launches.list().find(l => l.id === id),
+        look: async () => {
+          await board.refresh()
+          return board.stale() ? null : board.items()
+        },
         workspaces: () => workspaceList(8000),
         lanes: () => new Set([...cfg.categories.map(c => c.id), ...board.items().map(i => i.category)]),
         log,
       }),
     })
+  /** The moves whose end this board does not know yet (#1529), read when it carries its first or starts as a master. */
+  let openMoves: OpenMoves | null = null
+  /** What a move between devices needs of this board, a master. */
+  const deviceMoveOptions = (): DeviceMoveOptions & { open: OpenMoves } => {
+    const moveNodes = () => nodesConfig(cfg.nodes, hostname())
+    openMoves ??= createOpenMoves(join(stateDir(), 'open-moves'))
+    return {
+      nodes: moveNodes,
+      link: id => nodeLinks?.link(id) ?? null,
+      ...movers(),
+      items: () => dropMovedCards([...board.items(), ...(nodeAggregate?.part()?.items ?? [])], moveNodes()?.id ?? ''),
+      rekeyThreads: (from, to) => {
+        withThreadsDb(false, db => db?.write('board', tx => rekeySession(tx, from, to)))
+      },
+      masterSchedule: {
+        listEntries,
+        updateEntry,
+        removeEntry: id => removeEntry(id, 'cancelled'),
+        listWatches,
+        rekeyWatch,
+      },
+      log,
+      updating: deviceUpdating,
+      moves: deviceMoves,
+      open: openMoves,
+      startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
+    }
+  }
   // Declared before createBoardState so board.publish() never hits TDZ before doorFollows() runs.
   let door: NodeListener | null = null
   let doorStore: NodeStore | null = null
@@ -1984,37 +2017,10 @@ export async function startServer({
       deps,
       items: board.items,
       refresh,
-      toDevice: (targets, device, how) => {
-        const moveNodes = () => nodesConfig(cfg.nodes, hostname())
-        const masterId = moveNodes()?.id ?? ''
-        return nodeLinks && moveNodes()
-          ? moveToDevice(
-              {
-                nodes: moveNodes,
-                link: id => nodeLinks?.link(id) ?? null,
-                ...movers(),
-                items: () => dropMovedCards([...board.items(), ...(nodeAggregate?.part()?.items ?? [])], masterId),
-                rekeyThreads: (from, to) => {
-                  withThreadsDb(false, db => db?.write('board', tx => rekeySession(tx, from, to)))
-                },
-                masterSchedule: {
-                  listEntries,
-                  updateEntry,
-                  removeEntry: id => removeEntry(id, 'cancelled'),
-                  listWatches,
-                  rekeyWatch,
-                },
-                log,
-                updating: deviceUpdating,
-                moves: deviceMoves,
-                startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
-              },
-              targets,
-              device,
-              how,
-            )
-          : null
-      },
+      toDevice: (targets, device, how) =>
+        nodeLinks && nodesConfig(cfg.nodes, hostname())
+          ? moveToDevice(deviceMoveOptions(), targets, device, how)
+          : null,
     }),
     // Settings → Sleep and wake… (services/wake/control.ts), for this computer only.
     ...wakeRoutes(wake),
@@ -3134,6 +3140,8 @@ export async function startServer({
       updateWaits: id => nodeUpdater?.waits(id) ?? null,
       allowCallParent: (device, parentKey) => nodePilotCalls?.allowsCallParent(device, parentKey) ?? false,
     })
+    // Moves a restart cut short after the target was asked to start the session (#1529).
+    resumeMoves(deviceMoveOptions())
     // This board's commit shipped to a node on another one (#590): by itself when none of its
     // sessions is in a turn, at once when asked. A board with no git checkout has nothing to send.
     const root = pluginRoot()

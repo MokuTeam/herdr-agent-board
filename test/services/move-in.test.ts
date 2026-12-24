@@ -13,6 +13,7 @@ import { claudeProjects } from '../../src/adapters/known-folders.ts'
 import { worktreePath } from '../../src/core/launch/names.ts'
 import type { MovePack } from '../../src/core/move-device.ts'
 import { nodesConfig } from '../../src/core/nodes.ts'
+import type { Item } from '../../src/core/types.ts'
 import { createMoveIn, defaultMoveRepo, type MoveIn, type MoveInDeps } from '../../src/services/move-in.ts'
 import { isolatedHome } from '../support/env.ts'
 
@@ -145,6 +146,58 @@ test('a resume that does not start takes the changes out again: the next try fin
   expect(again.ok).toBe(true)
   expect(readFileSync(join(co, 'notes', 'a.md'), 'utf8')).toBe('note\n')
   expect(existsSync(join(co, 'README.md'))).toBe(false)
+})
+
+test('what came of a commit is told by the id of its move, one under way waited for; one that never came is not started any more (#1529)', async () => {
+  let go = (): void => {}
+  const held = new Promise<void>(done => (go = done))
+  const m = moveIn({
+    start: async (body, session) => {
+      await held
+      started.push({ body: body as Record<string, unknown>, session })
+      return startOk ? { ok: true, id: 'L1' } : { ok: false, field: 'launch', error: 'herdr did not answer' }
+    },
+    look: async () => [],
+  })
+  const p = await pack(m, {})
+  const committed = m.commit(p, 'move-1')
+  const asked = m.outcome('move-1', S)
+  expect(await Promise.race([asked, Bun.sleep(50).then(() => 'waits')])).toBe('waits')
+  go()
+  expect(await committed).toMatchObject({ ok: true, launch: 'L1' })
+  expect(await asked).toMatchObject({ ok: true, started: true, launch: 'L1', cwd: co })
+  // The same request again starts nothing again.
+  expect(await m.commit(p, 'move-1')).toMatchObject({ ok: true, launch: 'L1' })
+  expect(started.length).toBe(1)
+
+  const left = () => writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+  left()
+  startOk = false
+  expect(await m.commit(p, 'move-2')).toMatchObject({ ok: false, error: 'launch' })
+  expect(await m.outcome('move-2', S)).toMatchObject({ ok: true, started: false })
+  startOk = true
+  started.length = 0
+  const paced = process.env.BOARD_TEST_PACE
+  process.env.BOARD_TEST_PACE = '0.00001'
+  try {
+    expect(await m.outcome('move-3', S)).toMatchObject({ ok: true, started: false })
+  } finally {
+    if (paced === undefined) delete process.env.BOARD_TEST_PACE
+    else process.env.BOARD_TEST_PACE = paced
+  }
+  expect(await m.commit(p, 'move-3')).toEqual({ ok: false, error: 'launch', why: 'this move was called off' })
+  expect(started).toEqual([])
+  // A master of the version before gives no id.
+  expect((await m.commit(p)).ok).toBe(true)
+})
+
+test('a board that restarted since a commit goes by its sessions, once it has had the time to see them (#1529)', async () => {
+  const at = (items: Item[] | null) => moveIn({ look: async () => items })
+  const item = { key: S, session: S, name: 'Atlas', agent: 'claude', cwd: co } as Item
+  expect(await at([item]).outcome('move-1', S)).toEqual({ ok: true, started: true, cwd: co, launch: '', notes: [] })
+  expect(await at([]).outcome('move-1', S)).toEqual({ ok: false, why: 'its board has just started' })
+  expect(await at([{ ...item, launchOnly: true } as Item]).outcome('move-1', S)).toMatchObject({ ok: false })
+  expect(await at(null).outcome('move-1', S)).toEqual({ ok: false, why: 'its sessions could not be read' })
 })
 
 test('a file that became a folder: the deletion goes first', async () => {

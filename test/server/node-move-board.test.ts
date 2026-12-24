@@ -16,6 +16,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import type { Item } from '../../src/core/types.ts'
+import { serveBoard } from '../support/board-server.ts'
 import { nodePair, type Pair } from '../support/node-pair.ts'
 import type { Sandbox } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
@@ -306,6 +307,96 @@ test('board move --device takes a sleeping session in a clean pushed checkout to
     expect(cardOf(node.box).moved).toMatchObject({ to: 'laptop' })
     expect(existsSync(entryFile(node.box, 'abc123'))).toBe(false)
     expect(JSON.parse(readFileSync(entryFile(pair.master.box, 'abc123'), 'utf8'))).toMatchObject({ key: S })
+  } finally {
+    close()
+  }
+}, 90_000)
+
+test('a commit whose answer is lost never runs the session on both boards: asleep on the master, its card saying why, until the node tells, also after a restart of the master (#1529)', async () => {
+  const { pair, cwd, nodeAsleep, close } = await pairWithSession()
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'))
+    resumable(pair.master.box, join(cwd, 'web'))
+    const resumes = (box: Sandbox): number => calls(box).filter(c => c.includes(`--resume ${S}`)).length
+    // The node takes the commit and starts the session; neither that nor what came of it is heard.
+    let deaf = true
+    node.proxy.intercept = async (_method, path, forward) => {
+      if (!deaf || !/\/move\/in\/(commit|outcome)$/.test(path)) return null
+      await forward()
+      return new Response('', { status: 502 })
+    }
+    const lost = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((lost.body.results as Record<string, unknown>[])[0]).toMatchObject({
+      result: 'refused',
+      why: expect.stringContaining('it may run there, so it stays asleep on local until server-1 says'),
+    })
+    await waitFor(
+      async () => resumes(node.box) === 1,
+      () => {},
+    )
+    const here = (await items(pair.master.url)).find(i => i.key === S)
+    expect(here).toMatchObject({ sleeping: true, column: 'ext', wait: expect.stringContaining('Look at server-1') })
+
+    // Nothing but its owner wakes it here: a reminder that is due waits, a message is refused.
+    const reminder = JSON.parse(readFileSync(entryFile(pair.master.box, 'abc123'), 'utf8'))
+    writeFileSync(entryFile(pair.master.box, 'abc123'), JSON.stringify({ ...reminder, next: Date.now() - 1000 }))
+    const said = await fetch(`${pair.master.url}/api/session/${S}/message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      body: JSON.stringify({ text: 'hi', session: S, requestId: 'r1' }),
+    })
+    expect(await said.json()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('may run on server-1 already'),
+    })
+    await Bun.sleep(1500)
+    expect([resumes(pair.master.box), existsSync(entryFile(pair.master.box, 'abc123'))]).toEqual([0, true])
+
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const back = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    await waitFor(
+      async () => (await items(back.url)).some(i => i.key === S && i.column === 'ext'),
+      () => back.proc.send('refresh'),
+    )
+    deaf = false
+    await waitFor(
+      async () => !!cardOf(pair.master.box).moved,
+      () => {},
+    )
+    expect(cardOf(pair.master.box)).toMatchObject({ moved: { to: 'server-1', cwd: join(cwd, 'web') } })
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(false)
+    expect(JSON.parse(readFileSync(entryFile(node.box, 'abc123'), 'utf8'))).toMatchObject({ key: S })
+    expect([resumes(node.box), resumes(pair.master.box)]).toEqual([1, 0])
+
+    // Back again, and the node's answer to the last step is lost: it is asked until it is heard.
+    nodeAsleep(true)
+    await waitFor(
+      async () => (await items(back.url)).some(i => i.key === `@server-1:${S}` && i.sleeping),
+      () => node.proc.send('refresh'),
+    )
+    let finishes = 0
+    node.proxy.intercept = async (_method, path, forward) => {
+      if (!path.endsWith('/finish') || ++finishes > 2) return null
+      if (finishes === 2) await forward()
+      return new Response('', { status: 502 })
+    }
+    const home = await post(back.url, { targets: [`@server-1:${S}`], device: 'local' })
+    const r = (home.body.results as Record<string, unknown>[])[0]
+    expect(r).toMatchObject({
+      result: 'moved',
+      notes: expect.arrayContaining([expect.stringContaining('do not wake it there')]),
+    })
+    await waitFor(
+      async () => finishes > 2,
+      () => {},
+    )
+    expect(cardOf(node.box).moved).toMatchObject({ to: 'laptop' })
+    await Bun.sleep(1000)
+    expect(finishes).toBe(3)
   } finally {
     close()
   }

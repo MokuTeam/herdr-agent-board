@@ -5,9 +5,10 @@
 // start that is gone, and once the start is on its way what fails is a note and the source is
 // finished all the same.
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createOpenMoves } from '../../src/adapters/open-moves.ts'
 import { type MovePack, rekeyMovedWatch } from '../../src/core/move-device.ts'
 import type { LinkStatus, NodesConfig } from '../../src/core/nodes.ts'
 import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
@@ -20,6 +21,7 @@ import {
   type DeviceMoveOutcome,
   type MasterScheduleOps,
   moveToDevice,
+  resumeMoves,
 } from '../../src/services/nodes/move-device.ts'
 import { until } from '../support/sandbox.ts'
 
@@ -91,7 +93,14 @@ function world(door: Door, over: Partial<DeviceMoveOptions> = {}, state = () => 
       asked.push('abort')
       return { ok: true, woken: true }
     },
-    callOff: async () => ({ ok: true, woken: false }),
+    callOff: async () => {
+      asked.push('callOff')
+      return { ok: true, woken: true }
+    },
+    hold: async () => {
+      asked.push('hold')
+      return { ok: true }
+    },
     finish: async () => {
       asked.push('finish')
       return { ok: true, notes: [] }
@@ -106,23 +115,19 @@ function world(door: Door, over: Partial<DeviceMoveOptions> = {}, state = () => 
       return door(path, init)
     },
   }
-  const run = (to = 'server-1') =>
-    moveToDevice(
-      {
-        nodes: () => NODES,
-        link: () => link,
-        out,
-        in: {} as MoveIn,
-        items: () => [{ key: S, session: S, name: 'Atlas', agent: 'claude' } as Item],
-        rekeyThreads: () => asked.push('rekey'),
-        log: () => {},
-        startWaitMs: 2000,
-        ...over,
-      },
-      [S],
-      to,
-    )
-  return { asked, seen, out, run }
+  const options: DeviceMoveOptions = {
+    nodes: () => NODES,
+    link: () => link,
+    out,
+    in: {} as MoveIn,
+    items: () => [{ key: S, session: S, name: 'Atlas', agent: 'claude' } as Item],
+    rekeyThreads: () => asked.push('rekey'),
+    log: () => {},
+    startWaitMs: 2000,
+    ...over,
+  }
+  const run = (to = 'server-1') => moveToDevice(options, [S], to)
+  return { asked, seen, out, options, run }
 }
 
 /** A door that takes every step, with `over` answering some paths its own way. */
@@ -269,7 +274,8 @@ test('a node that stops answering a move does not hold it for good: each request
     const { r, w, held } = await run(hangs(at))
     expect([at, r?.result, held]).toEqual([at, result, 0])
     expect(r?.why ?? r?.notes?.join('\n')).toContain(says)
-    expect(w.asked.includes('abort')).toBe(result === 'refused')
+    // The commit may have come through: it is not called off before the node says so (#1529).
+    expect(w.asked.includes('abort')).toBe(result === 'refused' && at !== '/in/commit')
   }
   // from the node to this board
   const here: MoveIn = {
@@ -280,6 +286,7 @@ test('a node that stops answering a move does not hold it for good: each request
     },
     commit: async () => ({ ok: true, cwd: '/w/atlas', launch: 'L1', notes: [] }),
     settle: () => ({ ok: true, entries: 0 }),
+    outcome: async () => ({ ok: false, why: 'not asked' }),
     launchState: () => 'done',
   }
   const items = () => [{ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item]
@@ -434,6 +441,162 @@ test('a node on a board before #1482 knows no move by its id: called off by the 
   expect(new Set(held.after())).toEqual(new Set(['/abort']))
   moves.clear()
   await until(() => held.after().includes(`/${S}/abort`))
+})
+
+/** A move to server-1 whose commit `answers` with nothing readable; `says`: what the node says came of it, look by look. */
+async function lostCommit(
+  answers: () => Response,
+  says: (n: number) => Response | { ok: boolean; started?: boolean },
+  over: Partial<DeviceMoveOptions> = {},
+  state?: () => string,
+) {
+  let looks = 0
+  const w = world(
+    doorWith(path => {
+      if (path === '/api/node/move/in/commit') return answers()
+      if (path !== '/api/node/move/in/outcome') return null
+      const r = says(looks++)
+      return r instanceof Response ? r : ok({ cwd: '/n/atlas', launch: 'L1', notes: [], why: 'not yet', ...r })
+    }),
+    over,
+    state,
+  )
+  const [r] = await w.run()
+  return { ...w, r, looks: () => looks }
+}
+
+test('a commit that got no answer: the node is asked what came of it, and only what it says ends the move at the source (#1529)', async () => {
+  const lost = [
+    gone,
+    () => new Response('', { status: 502 }),
+    () => Response.json({ error: 'server' }, { status: 500 }),
+  ]
+  for (const answers of lost) {
+    const runs = await lostCommit(answers, () => ({ ok: true, started: true }))
+    expect(runs.r).toMatchObject({ result: 'moved', newKey: `@server-1:${S}` })
+    expect(runs.asked).toEqual(['pack', 'finish', 'rekey'])
+    const not = await lostCommit(answers, () => ({ ok: true, started: false }))
+    expect(not.r).toMatchObject({ result: 'refused', why: 'it did not start on server-1, and stays on local' })
+    expect(not.asked).toEqual(['pack', 'callOff'])
+  }
+  // It says nothing yet: the session stays asleep where it is, its card says so, once.
+  const quiet = [gone, () => new Response('', { status: 503 }), () => ({ ok: false }), gone]
+  for (const [started, end] of [
+    [true, ['finish', 'rekey']],
+    [false, ['callOff']],
+  ] as const) {
+    const w = await lostCommit(gone, n => quiet[n]?.() ?? { ok: true, started })
+    expect(w.r?.why).toContain('it may run there, so it stays asleep on local until server-1 says')
+    expect(w.asked).toEqual(['pack', 'hold'])
+    await until(() => w.asked.length > 2, 3000)
+    await Bun.sleep(400)
+    expect([w.asked, w.looks()]).toEqual([['pack', 'hold', ...end], quiet.length + 1])
+  }
+})
+
+test('a node away since the commit is asked once it is back, and holds no update until then (#1529)', async () => {
+  let state = 'online'
+  const moves = new Set<readonly string[]>()
+  const away = () => {
+    state = 'offline'
+    return gone()
+  }
+  const w = await lostCommit(
+    away,
+    () => ({ ok: true, started: true }),
+    { moves },
+    () => state,
+  )
+  await Bun.sleep(400)
+  expect([w.asked, w.looks(), moves.size]).toEqual([['pack', 'hold'], 0, 0])
+  state = 'online'
+  await until(() => w.asked.includes('rekey'), 3000)
+  expect(w.asked).toEqual(['pack', 'hold', 'finish', 'rekey'])
+})
+
+test('a board before #1529 cannot say what came of a commit: its card of the session does, and without one the source is not woken', async () => {
+  const items: Item[] = [{ key: S, session: S, name: 'Atlas', agent: 'claude' } as Item]
+  const w = await lostCommit(gone, () => new Response('', { status: 404 }), { items: () => items })
+  await Bun.sleep(400)
+  expect([w.r?.result, w.asked]).toEqual(['refused', ['pack', 'hold']])
+  items.push({ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude', cwd: '/n/atlas' } as Item)
+  await until(() => w.asked.includes('rekey'), 3000)
+  expect(w.asked).toEqual(['pack', 'hold', 'finish', 'rekey'])
+})
+
+test('a session whose move is not settled goes nowhere else; awake where it left from, its owner settled it (#1529)', async () => {
+  const open = createOpenMoves()
+  const items: Item[] = [{ key: S, session: S, name: 'Atlas', agent: 'claude', sleeping: true } as Item]
+  const w = await lostCommit(gone, () => ({ ok: false }), { open, items: () => items })
+  const [again] = await w.run()
+  expect(again?.why).toBe('its move to Server 1 is not settled yet: try again once both devices have answered')
+  expect(w.asked).toEqual(['pack', 'hold'])
+  items[0] = { ...items[0], sleeping: false } as Item
+  const first = open.all()[0]?.move
+  await w.run()
+  expect(w.asked.filter(a => a === 'pack').length).toBe(2)
+  expect(open.all().map(r => r.move === first)).toEqual([false])
+})
+
+test('a source that did not answer the finish is asked again until it does; one that lost its pack goes by the one it is given (#1529)', async () => {
+  const here: MoveIn = {
+    check: async () => ({ ok: true, cwd: '/w/atlas', missing: [] }),
+    put: async () => ({ ok: true }),
+    commit: async () => ({ ok: true, cwd: '/w/atlas', launch: 'L1', notes: [] }),
+    outcome: async () => ({ ok: false, why: 'not asked' }),
+    settle: () => ({ ok: true, entries: 0 }),
+    launchState: () => 'done',
+  }
+  const run = async (finish: (n: number) => Response) => {
+    const bodies: Record<string, unknown>[] = []
+    const w = world(
+      (path, init) => {
+        if (path === '/api/node/move/out') return ok({ ok: true, pack: PACK, key: S, wasAwake: true })
+        if (!path.endsWith('/finish')) return new Response('', { status: 404 })
+        bodies.push(JSON.parse(String(init.body)))
+        return finish(bodies.length)
+      },
+      { in: here, items: () => [{ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item] },
+    )
+    const [r] = await w.run('local')
+    return { r, w, bodies }
+  }
+  const done = () => ok({ ok: true, notes: [] })
+  const lost = await run(n => (n === 1 ? gone() : n === 2 ? new Response('', { status: 502 }) : done()))
+  expect(lost.r?.result).toBe('moved')
+  expect(lost.r?.notes?.join('\n')).toContain('until it answers: do not wake it there')
+  await until(() => lost.bodies.length === 3, 3000)
+  await Bun.sleep(400)
+  // Only the finish: the rest was done the first time.
+  expect([lost.bodies.length, lost.w.asked]).toEqual([3, ['rekey']])
+  const restarted = await run(n => (n === 1 ? ok({ ok: false, why: 'no move of it', gone: true }) : done()))
+  expect(restarted.bodies).toEqual([{ to: 'laptop' }, { to: 'laptop', pack: PACK }])
+  // An older board that refuses has answered.
+  const older = await run(() => ok({ ok: false, why: 'no move of it is on its way here' }))
+  await Bun.sleep(400)
+  expect(older.bodies.length).toBe(1)
+})
+
+test('a restart of this board settles the moves it left open, from what it wrote down (#1529)', async () => {
+  const kept = join(dir, 'open')
+  const w = await lostCommit(gone, () => ({ ok: false }), { open: createOpenMoves(kept) })
+  expect(w.asked).toEqual(['pack', 'hold'])
+  writeFileSync(join(kept, 'odd.json'), '{"v":1}')
+  // The board started again reads the folder; the one before is gone with its process.
+  const open = createOpenMoves(kept)
+  expect(open.all()).toMatchObject([{ source: 'local', target: 'server-1', state: 'asked', told: true, pack: PACK }])
+  const file = join(kept, `${open.all()[0]?.move}.json`)
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
+  const now = world(
+    doorWith(path =>
+      path === '/api/node/move/in/outcome'
+        ? ok({ ok: true, started: true, cwd: '/n/atlas', launch: 'L1', notes: [] })
+        : null,
+    ),
+  )
+  resumeMoves({ ...now.options, open })
+  await until(() => now.asked.includes('rekey'), 3000)
+  expect([now.asked, existsSync(file), createOpenMoves(kept).all()]).toEqual([['finish', 'rekey'], false, []])
 })
 
 test("the node's work has its whole limit: Bun's own, 5 minutes without a byte, is off (#1467)", async () => {
@@ -664,6 +827,7 @@ test('node to master move re-keys master-held entries and watches without duplic
       settledPacks.push(p)
       return { ok: true, entries: p.entries.length }
     },
+    outcome: async () => ({ ok: false, why: 'not asked' }),
     launchState: () => 'done',
   }
   const opts = {
@@ -832,6 +996,7 @@ test('master to node move carries pack entries and re-keys non-pack master entri
     file: () => join(dir, 't.jsonl'),
     abort: async () => ({ ok: true, woken: false }),
     callOff: async () => ({ ok: true, woken: false }),
+    hold: async () => ({ ok: true }),
     finish: async () => {
       store.ops.removeEntry('p1')
       return { ok: true, notes: [] }

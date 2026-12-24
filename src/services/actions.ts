@@ -37,6 +37,7 @@ import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { sameDir } from '../core/launch/names.ts'
+import { unsureMove } from '../core/move-device.ts'
 import { boardNotice } from '../core/notices.ts'
 import { isPiItem, PI_AGENT, piTurnOver } from '../core/pi.ts'
 import {
@@ -1039,6 +1040,9 @@ export async function send(
   // Being moved to the other agent (#1117): nothing typed, it waits as for a session at work.
   if (item?.key && switchUnderWay(item.key))
     return { ok: false, error: t('switch.moving', { name: item.name }), busy: true }
+  // Asleep for a move whose target may run it already (#1529): only its owner wakes it here.
+  const unsure = item?.sleeping ? unsureMove(readCard(item.key)) : null
+  if (unsure) return { ok: false, error: t('node.move.held', { name: item.name, to: unsure.to }), busy: true }
   // A sleeping session whose pane is gone wakes in a new tab: pi's (#178), Claude's that wake closed (#204).
   if (!item?.pane && !item?.sleeping) return { ok: false, error: t('err.noPane') }
   const expectedSession = item.session ?? null
