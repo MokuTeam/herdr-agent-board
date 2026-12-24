@@ -3,6 +3,7 @@
 // count, and the master's devices. The master gives them over the relay (GET /api/board-slices,
 // core/master-relay.ts); the node keeps the last ones and puts them in its own payload, whose
 // config.json no longer has these features (the handover took them out). No I/O.
+import type { PublicArchiveRecord } from './archive.ts'
 import type { DecisionsPayload } from './decisions.ts'
 import { deviceMarkerOf } from './device-marker.ts'
 import { BOARD_SLICE_KEYS } from './master-relay.ts'
@@ -221,6 +222,33 @@ export function nodeSlicesView(
     }
   }
   return out
+}
+
+/**
+ * The archive's list (GET /api/archive) as node `device`'s page reads it (#1576): the node's own
+ * records by their bare keys, the master's under its id `selfId`, the other nodes' as the master has
+ * them. Anything that is no such answer as it came.
+ */
+export function archiveForNode(raw: unknown, device: string, selfId: string): unknown {
+  if (!isObject(raw) || !Array.isArray(raw.records) || !device || !selfId) return raw
+  const named = (key: string): string => {
+    const at = parseNodeKey(key)
+    if (at) return at.device === device ? at.key : key
+    return nodeKey(selfId, key)
+  }
+  const link = <T extends { key: string }>(l: T | undefined): T | undefined => l && { ...l, key: named(l.key) }
+  const records = (raw.records as PublicArchiveRecord[]).map(r => {
+    // The entries themselves stay with this board: Move and Unschedule act on its own archive only.
+    const { device: at, parked: _parked, from, handoffTo, ...rest } = r
+    return {
+      ...rest,
+      key: named(r.key),
+      ...(from && { from: link(from) }),
+      ...(handoffTo && { handoffTo: link(handoffTo) }),
+      ...(at !== device && { device: at ?? selfId }),
+    }
+  })
+  return { ...raw, records }
 }
 
 /**

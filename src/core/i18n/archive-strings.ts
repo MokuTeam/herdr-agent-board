@@ -93,6 +93,8 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.removeHint':
       'Remove from the archive: the record, its card and its reminders go. Claude keeps the conversation',
     'archive.by': 'by {name}',
+    'archive.missing': 'Not shown: the archive on {names} (no answer)',
+    'archive.missingOld': 'Not shown: the archive on {names} (the board there is too old)',
 
     // tidying up the sleeping ones
     'archive.tidy.menu': 'Archive the sleeping ones',
@@ -218,6 +220,8 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.removeConfirm': 'Убрать?',
     'archive.removeHint': 'Убрать из архива: запись, карточка и напоминания удалятся. Переписку хранит Claude',
     'archive.by': 'убрала {name}',
+    'archive.missing': 'Не показан архив с {names} (нет ответа)',
+    'archive.missingOld': 'Не показан архив с {names} (доска там старой версии)',
 
     'archive.tidy.menu': 'Убрать спящие в архив',
     'archive.tidy.days': ['Спят больше {n} дня', 'Спят больше {n} дней', 'Спят больше {n} дней'],

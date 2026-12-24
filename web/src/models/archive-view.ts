@@ -2,13 +2,20 @@
 // how long a toast offers Return, what the toasts say when sessions go and come back, the rows of
 // the archive's panel by the day they went, and how the archive went for this page (a close the
 // server called off, said once). hooks/useArchive.ts and components/archive/ArchivePanel.tsx use it.
-import type { ArchiveLogEntry, ParkedEntry, PublicArchiveRecord, ReturnedOne } from '../../../src/core/archive.ts'
+import type {
+  ArchiveLogEntry,
+  ArchiveMissing,
+  ParkedEntry,
+  PublicArchiveRecord,
+  ReturnedOne,
+} from '../../../src/core/archive.ts'
 import { baseName } from '../../../src/core/launch/names.ts'
-import type { BoardCategory } from '../../../src/core/payload.ts'
+import type { BoardCategory, BoardPayload } from '../../../src/core/payload.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { capital, dayLabel, longWhen, shortWhen, timeOf } from '../../../src/core/when-format.ts'
 import { categoryInfo } from './board-view.ts'
 import { plain } from './card.ts'
+import { deviceOf, deviceTitle } from './devices.ts'
 import { entryText } from './schedule.ts'
 
 /** A text's first letter in lower case, for a reason inside a sentence. */
@@ -189,6 +196,46 @@ export const archiveDayText =
   (t: Translator, now = Date.now()) =>
   (ms: number): string =>
     `${dayLabel(ms, t, now)} ${timeOf(ms, t)}`
+
+// ---------------------------------------------------------------- the other machines (#1576)
+
+/** What the panel says of the machines whose archive it is without: one line for those that did not answer, one for those too old. */
+export function missingLines(
+  missing: readonly ArchiveMissing[],
+  devices: BoardPayload['devices'],
+  t: Translator,
+): string[] {
+  const line = (key: string, list: readonly ArchiveMissing[]): string[] => {
+    const names = list.map(m => {
+      const d = deviceOf(devices, m.device)
+      return d ? deviceTitle(d, t) : m.device
+    })
+    return names.length ? [t(key, { names: names.join(', ') })] : []
+  }
+  return [
+    ...line(
+      'archive.missing',
+      missing.filter(m => !m.old),
+    ),
+    ...line(
+      'archive.missingOld',
+      missing.filter(m => m.old),
+    ),
+  ]
+}
+
+/** Every other machine, when a node's page got no list from its master: by name while the page knows only the master's. */
+export function othersMissing(
+  data: Pick<BoardPayload, 'devices' | 'masterFlags' | 'nodeMaster'>,
+  old: boolean,
+): ArchiveMissing[] {
+  const others = (data.devices ?? []).filter(d => d.id !== 'local' && !d.revoked).map(d => d.id)
+  const master = data.masterFlags?.master || data.nodeMaster?.name
+  return (others.length ? others : master ? [master] : []).map(device => ({
+    device,
+    ...(old && { old: true as const }),
+  }))
+}
 
 // ---------------------------------------------------------------- the entries parked with a session
 

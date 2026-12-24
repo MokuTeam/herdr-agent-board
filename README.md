@@ -2958,6 +2958,11 @@ it); Claude keeps the conversation on disk, so it can come back.
   in "Idle" for over 3 days, it offers to take them along. Each row has Return and, two clicks,
   "Remove from the archive": the record, the card and the held reminders go; Claude's
   transcript is never touched.
+- On a board with `nodes` the list is every machine's (#1576), on the master's page and on a node's
+  own: each row names its machine, and Return and Remove act there. This computer's sessions show at
+  once; a machine that does not answer within 3 seconds, is offline or runs a board too old to be
+  asked is named above the list. Reminders that wait with another machine's session show as a count:
+  Move and Unschedule are on that machine's own page.
 - Return from the list (or a toast whose time is up) resumes the session in a new herdr tab the way new sessions start (see
   [New sessions](#new-sessions)): `launch.claude --resume <id>` through the board's spawn-agent,
   `{resume}` for your own `launch.command` (without it the board's spawn-agent does it),
@@ -5975,6 +5980,8 @@ What goes up is a declared list, one feature group at a time:
 - Starts (#786): `GET /api/launch/options`, `POST /api/launch` and a start's dismiss, trust and close
   (a start the master placed on this node stays its own). The master's placer picks the machine.
 - Moves, bulk requests and schedule cancellations (#786, #997): `POST /api/move` with a device other than `local` (or a profile move naming another machine's session), `POST /api/sleep` or `POST /api/archive` that name another machine's session, and `POST /api/schedule` (`cancel` or `cancel-all`) naming another machine's entry id or session. The node names its own sessions in bulk requests by `@<its id>:<key>` (and `local` by its id), so the master's node proxy hands them back; anything else stays with the node's own route.
+- The archive (#1576): `GET /api/archive`, every machine's records in the node's own terms;
+  `?local=1` asks the node for its own only.
 
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
 and the master hands it to its own node proxy. So does one for its terminal

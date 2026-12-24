@@ -7,20 +7,29 @@
 // in "Idle" at once. The panel is read from the server when it opens and again whenever the board
 // changes while it is open; a close the server called off is said once (models/archive-view.ts).
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { manualArchiveBlock, type PublicArchiveRecord, tidyList } from '../../../src/core/archive.ts'
+import {
+  type ArchiveMissing,
+  manualArchiveBlock,
+  newestFirst,
+  type PublicArchiveRecord,
+  tidyList,
+} from '../../../src/core/archive.ts'
 import type { Item } from '../../../src/core/types.ts'
-import { type ArchiveReply, archiveApi } from '../api/client.ts'
+import { ApiError, type ArchiveReply, archiveApi } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import {
   archivedManyText,
   archiveNotes,
   lowerFirst,
+  othersMissing,
   returnedText,
   returnToastMs,
   UNDO_MS,
 } from '../models/archive-view.ts'
 import { catOf, subOf } from '../models/board-view.ts'
+import { hasNodes } from '../models/devices.ts'
 import { itemShown } from '../models/lane-picks.ts'
+import { onNodePage } from '../models/master-owned.ts'
 import { pickedProfile, profileShown } from '../models/profiles.ts'
 import { reducedMotion, Spring } from '../models/spring.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
@@ -142,6 +151,8 @@ export interface ArchivePanelState {
   open: boolean
   /** What the archive holds, as the server last said (GET /api/archive). */
   records: readonly PublicArchiveRecord[]
+  /** The machines whose archive is not among them (#1576). */
+  missing: readonly ArchiveMissing[]
   /** Keys whose Return is on its way from this page. */
   returning: ReadonlySet<string>
   /**
@@ -219,6 +230,7 @@ export function useArchive(): Archive {
   const [panel, setPanel] = useState<ArchivePanelState>({
     open: false,
     records: [],
+    missing: [],
     returning: new Set(),
     armed: null,
     query: '',
@@ -257,9 +269,22 @@ export function useArchive(): Archive {
       }
       o.loading = true
       try {
-        const r = await archiveApi.list()
-        o.undoMs = r.undoMs ?? o.undoMs
-        setPanel(p => ({ ...p, records: r.records }))
+        const { data } = page().board
+        const several = hasNodes(data?.devices) || onNodePage(data)
+        const mine = await archiveApi.list(several)
+        o.undoMs = mine.undoMs ?? o.undoMs
+        const show = (others: readonly PublicArchiveRecord[], missing: readonly ArchiveMissing[]) =>
+          setPanel(p => ({ ...p, records: newestFirst([...mine.records, ...others]), missing }))
+        if (!data || !several) return setPanel(p => ({ ...p, records: mine.records, missing: [] }))
+        // This computer's sessions show at once (#1576): another machine may take its time to answer.
+        const far = (list: readonly PublicArchiveRecord[]) => list.filter(r => r.device)
+        show(far(page().panel.records), page().panel.missing)
+        try {
+          const all = await archiveApi.list()
+          show(far(all.records), all.missing ?? [])
+        } catch (err) {
+          show([], othersMissing(data, err instanceof ApiError && err.reply.error === 'master-relay-path'))
+        }
       } catch {
         // The next board reads it again.
       } finally {

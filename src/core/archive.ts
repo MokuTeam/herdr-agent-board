@@ -255,6 +255,8 @@ export interface PublicArchiveRecord extends ArchiveFacts {
   parked?: ParkedEntry[]
   /** A Return of it is on its way. */
   returning: boolean
+  /** The machine it is on (#1576), its key prefixed with it; none for this computer's own. */
+  device?: string
 }
 
 /** A held entry as the page lists it, due when `due` says. */
@@ -303,11 +305,26 @@ export interface ArchiveLogEntry {
   [extra: string]: unknown
 }
 
-/** GET /api/archive: every record, newest first, and how long a session keeps its pane for Return. */
+/** A machine whose archive is not in the list: it did not answer, or its board is too old to be asked (`old`). */
+export interface ArchiveMissing {
+  device: string
+  old?: true
+}
+
+/**
+ * GET /api/archive: every record, newest first, and how long a session keeps its pane for Return. On
+ * a board with nodes, every machine's (#1576), with the machines that did not give theirs, if any;
+ * `?local=1`: this computer's only.
+ */
 export interface ArchiveList {
   records: PublicArchiveRecord[]
   undoMs: number
+  missing?: ArchiveMissing[]
 }
+
+/** Records of several machines as one list, newest first. */
+export const newestFirst = <R extends Pick<PublicArchiveRecord, 'archivedAt'>>(records: readonly R[]): R[] =>
+  [...records].sort((a, b) => b.archivedAt - a.archivedAt)
 
 export type ArchiveOp = 'archive' | 'return' | 'remove'
 

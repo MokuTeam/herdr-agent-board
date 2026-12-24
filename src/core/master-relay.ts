@@ -125,6 +125,7 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'moves', method: 'POST', path: /^\/api\/move$/, when: 'device', headMs: RELAY_MOVE_HEAD_MS },
   { group: 'moves', method: 'POST', path: /^\/api\/sleep$/, when: 'foreign' },
   { group: 'moves', method: 'POST', path: /^\/api\/archive$/, when: 'foreign' },
+  { group: 'archive', method: 'GET', path: /^\/api\/archive$/ },
   { group: 'moves', method: 'POST', path: /^\/api\/schedule$/, when: 'foreign' },
   { group: 'payload', method: 'GET', path: /^\/api\/board-slices$/, relayOnly: true },
   { group: 'cli', method: 'POST', path: /^\/api\/node-cli$/, relayOnly: true },
