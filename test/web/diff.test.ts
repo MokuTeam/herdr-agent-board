@@ -11,6 +11,8 @@ test('git status: codes, renames, untracked and quoted paths', () => {
     '?? draft/',
     'UU both.js',
     '?? "caf\\303\\251.txt"',
+    '?? "notes -> done.txt"',
+    'R  "a -> b.txt" -> "c \\"d\\".txt"',
   ].join('\n')
   assert.deepEqual(parseStatus(status), [
     { path: 'src/app.js', from: null, code: 'M' },
@@ -20,6 +22,8 @@ test('git status: codes, renames, untracked and quoted paths', () => {
     { path: 'draft/', from: null, code: '??' },
     { path: 'both.js', from: null, code: 'U' },
     { path: 'café.txt', from: null, code: '??' },
+    { path: 'notes -> done.txt', from: null, code: '??' },
+    { path: 'c "d".txt', from: 'a -> b.txt', code: 'R' },
   ])
 })
 

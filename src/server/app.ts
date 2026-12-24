@@ -464,11 +464,13 @@ export const ACCESS_PUBLISH_MS = 1000
 
 /**
  * `fn` at most once every `ms`: a call in a quiet time runs it at once; the calls during the
- * window after it run it once more at the window's end, which opens another.
+ * window after it run it once more at the window's end, which opens another. After `cancel`, never:
+ * what the board closes later still calls it.
  */
 function atMostEvery(ms: number, fn: () => void): { call(): void; cancel(): void } {
   let timer: ReturnType<typeof setTimeout> | undefined
   let again = false
+  let over = false
   const windowEnds = (): void => {
     timer = undefined
     if (!again) return
@@ -478,6 +480,7 @@ function atMostEvery(ms: number, fn: () => void): { call(): void; cancel(): void
   }
   return {
     call() {
+      if (over) return
       if (timer) {
         again = true
         return
@@ -486,9 +489,8 @@ function atMostEvery(ms: number, fn: () => void): { call(): void; cancel(): void
       timer = setTimeout(windowEnds, ms)
     },
     cancel() {
+      over = true
       clearTimeout(timer)
-      timer = undefined
-      again = false
     },
   }
 }
@@ -878,7 +880,6 @@ export async function startServer({
   const acmeRoot = process.env.BOARD_SETUP_ACME_CA_ROOT
   const serverSetup = createServerSetup({
     cfg,
-    webPort: port,
     ssh: () => sshBin(),
     sshVersion,
     knownHosts: knownHostsReady,

@@ -156,7 +156,9 @@ export function ServerSetupBody({
   const { phase, plan, progress, facts, choice } = s
   const admin = s.admin.user || DEFAULT_LOGIN
   const running = phase === 'applying' || phase === 'undoing'
-  const busy = running || phase === 'looking'
+  // Apply is done, Test connection waits for the domain.
+  const waiting = phase === 'testing'
+  const busy = running || waiting || phase === 'looking'
   // Asked without the board's address: said until it is there.
   const noDomain = view.tunnel.settings.domain === ''
   const needDomain = t('server.panel.needDomain')
@@ -366,7 +368,8 @@ export function ServerSetupBody({
         aria-label={label}
         // Uncontrolled: the typed password never becomes an attribute of the page.
         defaultValue=""
-        autoComplete="off"
+        // Chrome takes "off" on a password for "offer to save it"; this it never fills in or saves.
+        autoComplete="new-password"
         spellCheck={false}
         disabled={!canEdit}
         onChange={e =>
@@ -382,7 +385,7 @@ export function ServerSetupBody({
   const needs = (p: Plan): boolean =>
     (p.ticks.includes('docker') && !state.docker) ||
     (s.sudo === 'password' && state.password === '' && state.sudoPassword === '')
-  const ran = plan && progress && (running || phase === 'done' || phase === 'failed')
+  const ran = plan && progress && (running || waiting || phase === 'done' || phase === 'failed')
   const lookWhyLine = lookWhy && <p className="access-look-why">{lookWhy}</p>
   const hostKey = hostKeyLine(s, t)
   const tickBox = (tick: Tick, label: string) => (
@@ -396,6 +399,12 @@ export function ServerSetupBody({
       />
       <span>{label}</span>
     </label>
+  )
+
+  const cancelButton = (
+    <button type="button" className="button" disabled={!canEdit} onClick={cancel}>
+      {t('access.cancel')}
+    </button>
   )
 
   return (
@@ -459,6 +468,7 @@ export function ServerSetupBody({
             >
               {phase === 'looking' ? t('server.panel.looking') : t('server.panel.setUpServer')}
             </button>
+            {phase === 'looking' && cancelButton}
           </div>
           {lookWhyLine}
         </>
@@ -565,13 +575,18 @@ export function ServerSetupBody({
               {t(plan.kind === 'undo' ? 'server.panel.undo' : 'server.panel.apply')}
             </button>
           )}
-          <button type="button" className="button" disabled={!canEdit} onClick={cancel}>
-            {t('access.cancel')}
-          </button>
+          {cancelButton}
         </div>
       )}
 
       {plan && ran && <PlanSteps plan={plan} progress={progress} phase={phase} now={now} />}
+
+      {waiting && (
+        <>
+          <p className="access-result">{t('server.panel.testing')}</p>
+          <div className="access-actions">{cancelButton}</div>
+        </>
+      )}
 
       {phase === 'failed' && (
         <div className="access-failure">
@@ -605,7 +620,7 @@ export function ServerSetupBody({
       )}
 
       {phase === 'done' && plan?.kind === 'undo' && <p className="access-result">{t('server.panel.undone')}</p>}
-      {phase === 'done' && s.testAfter && (
+      {(phase === 'done' || waiting) && s.testAfter && (
         <div className="access-test-after">
           <p className="access-sub">{t('server.panel.testAfter')}</p>
           <ul className="access-steps access-after">

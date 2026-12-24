@@ -881,10 +881,14 @@ export function sessionRoutes(app: SessionApp): Route[] {
     {
       method: 'GET',
       path: /^\/api\/session\/([^/]+)\/changes$/,
-      // Through the tunnel, not for a card working in the board's own files: a session starts anywhere.
-      handle: withItem(async (item, _req, ctx) =>
-        ctx.ownFile(item.cwd) ? json(403, { error: t('err.fs.own') }) : json(200, await checkoutChanges(item.cwd)),
-      ),
+      // Through the tunnel, not for a card working in the board's own files (a session starts
+      // anywhere), nor for a checkout around them whose changes show one.
+      handle: withItem(async (item, _req, ctx) => {
+        const own = (): Response => json(403, { error: t('err.fs.own') })
+        if (ctx.ownFile(item.cwd)) return own()
+        const changes = await checkoutChanges(item.cwd, ctx.remote ? ctx.ownFile : undefined)
+        return 'own' in changes ? own() : json(200, changes)
+      }),
     },
     {
       method: 'GET',

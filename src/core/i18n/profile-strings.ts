@@ -9,6 +9,7 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'err.profile.title': 'A profile needs a name',
     'err.profile.lastShown': 'At least one profile stays shown',
     'err.profile.noFolder': 'There is no folder {path}',
+    'err.profile.own': '{path} is one of the board’s own folders: a profile needs a folder of its own',
     'err.profile.exists': '{path} is the profile {title} already',
     // a profile's start command, refused by the Profiles panel's edit, a launch from the board and
     // spawn-agent (core/launch/spawn-args.ts profileCommand)
@@ -150,6 +151,7 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'err.profile.title': 'Профилю нужно название',
     'err.profile.lastShown': 'Хотя бы один профиль остаётся показанным',
     'err.profile.noFolder': 'Нет папки {path}',
+    'err.profile.own': '{path}: это папка самой доски, профилю нужна своя',
     'err.profile.exists': '{path} — это уже профиль {title}',
     // a profile's start command, refused by the Profiles panel's edit, a launch from the board and
     // spawn-agent (core/launch/spawn-args.ts profileCommand)

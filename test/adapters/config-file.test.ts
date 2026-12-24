@@ -7,6 +7,7 @@ import {
   readFileSync,
   renameSync,
   rmdirSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -48,7 +49,7 @@ import {
   takeOverWake,
 } from '../../src/adapters/config-file.ts'
 import { isRecord, renameWithRetry, replaceFile } from '../../src/adapters/json-store.ts'
-import { configDir } from '../../src/adapters/paths.ts'
+import { configDir, stateDir } from '../../src/adapters/paths.ts'
 import { loadProfiles } from '../../src/adapters/profiles.ts'
 import { TimeError } from '../../src/adapters/time-store.ts'
 import { useLanguage } from '../../src/core/lang.ts'
@@ -62,6 +63,7 @@ import { editCalendarSettings } from '../../src/services/calendar-settings.ts'
 import { withNewProject } from '../../src/services/time.ts'
 import { createWakeControl } from '../../src/services/wake/control.ts'
 import { isolatedHome } from '../support/env.ts'
+import { canSymlink } from '../support/fs.ts'
 
 const saved = (): Record<string, unknown> => JSON.parse(readFileSync(configFile(), 'utf8'))
 const seed = (obj: unknown) => {
@@ -589,6 +591,26 @@ test('editProfiles adds a folder somewhere else, ~ included; not twice, not one 
   expect(editProfiles({ op: 'add', dir: file }, { home })).toEqual({ ok: false, error: `There is no folder ${file}` })
   expect(editProfiles({ op: 'add', dir: 'acme' }, { home })).toEqual({ ok: false, error: 'There is no folder acme' })
   expect(savedIds()).toEqual(['default', 'gamedev', 'work', 'acme'])
+})
+
+test('editProfiles adds none of the board’s own folders: state, config, one inside them, the tunnel key’s; what lies beside that key it does', () => {
+  const home = profileHome()
+  useLanguage('en')
+  const beside = join(home, 'beside')
+  const uploads = join(stateDir(), 'uploads')
+  for (const dir of [uploads, configDir(), beside]) mkdirSync(dir, { recursive: true })
+  seed({ language: 'en', tunnel: { key: join(home, 'id_board') } })
+  for (const dir of [stateDir(), uploads, configDir(), home])
+    expect([dir, editProfiles({ op: 'add', dir }, { home })]).toEqual([
+      dir,
+      { ok: false, error: `${dir} is one of the board’s own folders: a profile needs a folder of its own` },
+    ])
+  if (canSymlink) {
+    symlinkSync(stateDir(), join(home, 'link'))
+    expect(editProfiles({ op: 'add', dir: join(home, 'link') }, { home }).ok).toBe(false)
+  }
+  ok(editProfiles({ op: 'add', dir: beside }, { home }))
+  expect(savedIds()).toEqual(['default', 'gamedev', 'work', 'beside'])
 })
 
 test('a profile edit writes back the file’s own entries: what it does not set stays as typed, and what is no profile stays', () => {
