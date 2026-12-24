@@ -418,7 +418,7 @@ interface Fall {
 }
 
 /** Gold dust off the star, and then a slow snow over the whole evening. */
-function fall(scene: HTMLElement, from: { x: number; y: number }, high: number): Fall {
+export function fall(scene: HTMLElement, from: { x: number; y: number }, high: number, grains = 54): Fall {
   const canvas = make('canvas', 'tree-fall', { 'aria-hidden': 'true' })
   scene.append(canvas)
   const [w, h] = [scene.clientWidth, scene.clientHeight]
@@ -426,7 +426,7 @@ function fall(scene: HTMLElement, from: { x: number; y: number }, high: number):
   canvas.width = w
   canvas.height = h
   const ctx = canvas.getContext('2d')
-  const dust = Array.from({ length: 54 }, () => {
+  const dust = Array.from({ length: grains }, () => {
     const a = Math.random() * Math.PI * 2
     const v = high * (0.05 + Math.random() * 0.17)
     return {

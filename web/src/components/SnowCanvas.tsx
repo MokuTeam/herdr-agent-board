@@ -9,7 +9,15 @@
 // somebody was here in the last three minutes and the computer keeps up with them (#1065); with
 // reduced motion there are none.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { type FlipSnapshot, observeFlip } from '../hooks/useFlip.ts'
 import { useOptionalT } from '../i18n/I18nProvider.tsx'
 import { FROST_KINDS, type FrostKind, type FrostPicture, type FrostTheme, frostPictures } from '../models/frost.ts'
@@ -131,6 +139,17 @@ const SHRINK_AFTER_PX = 384
 const SETTLE_PAINT_MS = 160
 /** Longer than the frost takes to come over the cards (styles/snow.css, snow-comes). */
 const COMES_MS = 1500
+/** So long somebody has looked away before a snowman stands the other way. */
+const AWAY_MS = 20_000
+
+interface FrogActions {
+  press(down: boolean): void
+  click(): void
+  /** The hand moves over her, pressed or not. */
+  rub(x: number, down: boolean): void
+  key(e: ReactKeyboardEvent): void
+}
+const NO_FROG: FrogActions = { press() {}, click() {}, rub() {}, key() {} }
 
 export const FLAKE_ATLAS_SRC = 'snowflakes.png'
 export const FLAKE_CELL_HI = 40
@@ -633,10 +652,7 @@ export function SnowCanvas({
   const armWaveRef = useRef<SVGGElement>(null)
   const sparkleRef = useRef<SVGGElement>(null)
   const snowmanRef = useRef<HTMLDivElement>(null)
-  const frogActionsRef = useRef<{ press: (down: boolean) => void; click: () => void }>({
-    press: () => {},
-    click: () => {},
-  })
+  const frogActionsRef = useRef<FrogActions>(NO_FROG)
   const measureTriggerRef = useRef<(() => void) | null>(null)
   const ensureRunningRef = useRef<(() => void) | null>(null)
   const frostColsRef = useRef(new Map<string, CardCol>())
@@ -955,6 +971,12 @@ export function SnowCanvas({
     let placedKey = ''
     let ballKnocks = 0
     let pokes = 0
+    /** Taps on one nose, and when the last of them was. */
+    let nose = { id: '', n: 0, at: 0 }
+    /** The hand going to and fro over the frog: where it turned about last, which way it goes, how often. */
+    const rub = { x: 0, way: 0, n: 0, at: 0 }
+    let petted = false
+    let awaySince = 0
     const hatTimers = new Set<ReturnType<typeof setTimeout>>()
     const clearOpts = { chutePx: 0, chuteYPx: 0, sprayDir: 1 as -1 | 1, fraction: 1 }
     const icicleStepOpts = { allowSpawns: true }
@@ -1065,11 +1087,77 @@ export function SnowCanvas({
       void (el as HTMLElement).offsetWidth
       el.setAttribute('data-knock', '1')
     }
-    const setMood = (mood: 'sulk' | null) => {
+    const setMood = (mood: 'sulk' | 'purr' | null) => {
       if (!frogBtnRef.current) return
       if (mood) frogBtnRef.current.dataset.mood = mood
       else delete frogBtnRef.current.dataset.mood
     }
+    /** What nobody announces: the frog keeps it in her log, with the tree's things (viewers/tree/log.ts). */
+    const found = (name: string) => changeWinter({ op: 'tree-done', id: `egg-${name}`, won: [] })
+    /** The carrot goes a little further than the rest of it. */
+    const sneeze = (at: Placed) => {
+      nose.n = 0
+      const el = frogTrackRef.current?.querySelector<HTMLElement>(`[data-man="${at.man.id}"]`)
+      if (el) {
+        delete el.dataset.sneeze
+        void el.offsetWidth
+        el.dataset.sneeze = '1'
+      }
+      manSays('man.sneeze', at)
+      found('nose')
+    }
+    const pokeMan = (at: Placed, inFace: boolean) => {
+      const now = performance.now()
+      nose = {
+        id: at.man.id,
+        n: inFace && nose.id === at.man.id && now - nose.at < 1500 ? nose.n + 1 : Number(inFace),
+        at: now,
+      }
+      if (at.man.melt >= 1) {
+        manSays('man.gone', at)
+        changeWinter({ op: 'snowman-off', id: at.man.id })
+        return
+      }
+      knock(at.man.id)
+      if (nose.n === 3) return sneeze(at)
+      if (frogTrackRef.current?.dataset.turned) {
+        delete frogTrackRef.current.dataset.turned
+        manSays('man.turned', at)
+        found('turned')
+        return
+      }
+      const line = 1 + (pokes++ % LINES)
+      manSays(at.man.melt > 0.35 ? `man.melt.${line}` : `man.${lookOf(at.man.look).id}.${line}`, at)
+    }
+    /** One stroke more; a few of them to and fro, and she purrs. */
+    const stroke = () => {
+      const now = performance.now()
+      rub.n = now - rub.at < 1200 ? rub.n + 1 : 1
+      rub.at = now
+      if (rub.n < 4 || (frog.phase !== 'idle' && frog.phase !== 'sulk')) return
+      rub.n = 0
+      petted = true
+      const cross = frog.phase === 'sulk'
+      if (cross) {
+        frog.phase = 'idle'
+        frog.grudge = false
+      }
+      setMood('purr')
+      clearTimeout(purrTimer)
+      purrTimer = setTimeout(() => frog.phase !== 'sulk' && setMood(null), 2600)
+      frogSays(cross ? 'frog.forgiven' : 'frog.purr')
+      found('pet')
+    }
+    let purrTimer: ReturnType<typeof setTimeout> | undefined
+    /** They stand still while somebody looks. */
+    const onAway = () => {
+      const track = frogTrackRef.current
+      if (document.hidden) awaySince = performance.now()
+      else if (track && awaySince && performance.now() - awaySince > AWAY_MS)
+        if (track.dataset.turned) delete track.dataset.turned
+        else track.dataset.turned = '1'
+    }
+    if (!reducedMotion) document.addEventListener('visibilitychange', onAway)
     const sulk = () => {
       frog.grudge = false
       frog.phase = 'sulk'
@@ -1635,16 +1723,7 @@ export function SnowCanvas({
           ballKnocks += broken
           return broken
         },
-        poke(at) {
-          if (at.man.melt >= 1) {
-            manSays('man.gone', at)
-            changeWinter({ op: 'snowman-off', id: at.man.id })
-            return
-          }
-          knock(at.man.id)
-          const line = 1 + (pokes++ % LINES)
-          manSays(at.man.melt > 0.35 ? `man.melt.${line}` : `man.${lookOf(at.man.look).id}.${line}`, at)
-        },
+        poke: pokeMan,
         apart: at => changeWinter({ op: 'snowman-off', id: at.man.id }),
       })
     yardRef.current = yard
@@ -2025,14 +2104,46 @@ export function SnowCanvas({
 
     frogActionsRef.current = {
       press(down) {
+        // One press is one hand: tapping her in several places is no stroke.
+        if (down) rub.n = 0
         if (disposed || reducedMotion) return
         frog.scaleTarget = down ? 0.92 : 1
         if (down) {
           engine.wake()
         }
       },
+      rub(x, down) {
+        if (disposed || !enabledRef.current) return
+        if (!down && petted) petted = false
+        const by = x - rub.x
+        const way = Math.sign(by)
+        if (way === rub.way) rub.x = x
+        else if (Math.abs(by) > 7) {
+          rub.x = x
+          rub.way = way
+          stroke()
+        }
+      },
+      key(e) {
+        if (disposed || !enabledRef.current) return
+        const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+        if (way && way !== rub.way) {
+          rub.way = way
+          stroke()
+          petted = false
+        }
+        // The nearest of them is within her reach.
+        const near = yard?.men().at(-1)
+        if (e.key === 'ArrowUp' && near && !e.repeat) pokeMan(near, true)
+        if (way || (e.key === 'ArrowUp' && near)) e.preventDefault()
+      },
       click() {
         if (disposed || !enabledRef.current) return
+        // That was a hand that had stroked her, and no word to go to work.
+        if (petted) {
+          petted = false
+          return
+        }
         if (reducedMotion) {
           if (fadeTimer !== undefined) {
             clearInterval(fadeTimer)
@@ -2328,11 +2439,13 @@ export function SnowCanvas({
 
     return () => {
       disposed = true
+      clearTimeout(purrTimer)
+      document.removeEventListener('visibilitychange', onAway)
       measureTriggerRef.current = null
       ensureRunningRef.current = null
       icicleToggleTriggerRef.current = null
       lightTriggerRef.current = null
-      frogActionsRef.current = { press: () => {}, click: () => {} }
+      frogActionsRef.current = NO_FROG
       engine.dispose()
       disposeIcicleSprites(icicleSprites)
       spriteGen++
@@ -2470,6 +2583,11 @@ export function SnowCanvas({
   const onFrogDown = useCallback(() => frogActionsRef.current.press(true), [])
   const onFrogUp = useCallback(() => frogActionsRef.current.press(false), [])
   const onFrogClick = useCallback(() => frogActionsRef.current.click(), [])
+  const onFrogRub = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => frogActionsRef.current.rub(e.clientX, !!e.buttons),
+    [],
+  )
+  const onFrogKey = useCallback((e: ReactKeyboardEvent<HTMLElement>) => frogActionsRef.current.key(e), [])
 
   if (!mounted) return null
 
@@ -2509,6 +2627,8 @@ export function SnowCanvas({
           onPointerDown={onFrogDown}
           onPointerUp={onFrogUp}
           onPointerCancel={onFrogUp}
+          onPointerMove={onFrogRub}
+          onKeyDown={onFrogKey}
           onClick={onFrogClick}
         />
       )}

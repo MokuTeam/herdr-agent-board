@@ -90,10 +90,28 @@ describe('reading', () => {
       ],
       hung: [good as Tree['hung'][number]],
       done: [],
+      made: [],
       seen: 0,
       star: 0,
       later: '',
     })
+  })
+
+  test('what was made by hand is kept by its name, the last word of it counts, and it has an end (#1495)', () => {
+    const made = (id: string, how: string): TreeOp => ({ op: 'tree-made', id, how })
+    const w = all([made('flake', 'a'), made('letter', 'Hello'), made('flake', 'b'), made('flake', 'b')])
+    expect(tree(w).made).toEqual([
+      { id: 'letter', how: 'Hello', at: 101 },
+      { id: 'flake', how: 'b', at: 102 },
+    ])
+    expect(winterFrom(JSON.parse(JSON.stringify(w)))).toEqual(w)
+    expect(winterOpOf(made('flake', 'x'.repeat(2000)))).toEqual(made('flake', 'x'.repeat(2000)))
+    expect(winterOpOf(made('flake', 'x'.repeat(2001)))).toBeNull()
+    expect(winterOpOf({ op: 'tree-made', id: 'flake', how: 7 })).toBeNull()
+    expect(tree(all(Array.from({ length: 30 }, (_, i) => made(`flake-${i}`, 'a')))).made).toHaveLength(20)
+    expect(tree(winterFrom({ tree: { made: [{ id: 'flake' }, 'x', { id: 'letter', how: 'Hi' }] } })).made).toEqual([
+      { id: 'letter', how: 'Hi', at: 0 },
+    ])
   })
 
   test('the star and the word about the dry tree are read back, nonsense in their place is none', () => {

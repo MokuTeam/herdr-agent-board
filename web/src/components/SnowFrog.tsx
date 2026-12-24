@@ -1,4 +1,11 @@
-import { memo, type PointerEventHandler, type ReactNode, type RefObject, useEffect } from 'react'
+import {
+  type KeyboardEventHandler,
+  memo,
+  type PointerEventHandler,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+} from 'react'
 import { frogHere, openTree } from '../state/tree.ts'
 import { FrogFigure } from './FrogFigure.tsx'
 import { seasonAnchor, seasonSheet } from './season-engine.ts'
@@ -30,6 +37,8 @@ export interface SnowFrogProps {
   onPointerDown?: PointerEventHandler<HTMLButtonElement>
   onPointerUp?: PointerEventHandler<HTMLButtonElement>
   onPointerCancel?: PointerEventHandler<HTMLButtonElement>
+  onPointerMove?: PointerEventHandler<HTMLButtonElement>
+  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>
   onClick: () => void
 }
 
@@ -55,6 +64,8 @@ export const SnowFrog = memo(function SnowFrog({
   onPointerDown,
   onPointerUp,
   onPointerCancel,
+  onPointerMove,
+  onKeyDown,
   onClick,
 }: SnowFrogProps) {
   useEffect(() => {
@@ -126,6 +137,8 @@ export const SnowFrog = memo(function SnowFrog({
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
+          onPointerMove={onPointerMove}
+          onKeyDown={onKeyDown}
           onClick={onClick}
         >
           <FrogFigure

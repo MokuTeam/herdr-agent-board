@@ -10,7 +10,9 @@ import { useModalFocus } from '../hooks/useModalFocus.ts'
 import { measureFrom } from '../hooks/useQuickLook.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { FROM_BELOW, type GrowFrom, paintWindow } from '../models/grow.ts'
+import { forecastKey } from '../models/seasons.ts'
 import { reducedMotion, Spring } from '../models/spring.ts'
+import { useSeasons } from '../state/SeasonProvider.tsx'
 import { useStore } from '../state/store.ts'
 import { closeTree, slowSnow, type TreeWindowState, treeGone, treeShine, treeTask, treeWindow } from '../state/tree.ts'
 import { changeWinter, peekWinter, readWinter, watchWinter } from '../state/winter.ts'
@@ -45,7 +47,9 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
   const [tries, setTries] = useState(0)
   const task = useStore(treeTask)
   const focus = useModalFocus(refs.layer, refs.win)
-  const latest = useLatest({ focus, state })
+  const { settings, forecasts } = useSeasons()
+  const weather = settings.weather ? forecasts.get(forecastKey(settings.home)) : null
+  const latest = useLatest({ focus, state, weather })
 
   const [motion] = useState(
     () =>
@@ -118,6 +122,11 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
           },
           close: closeTree,
           still: () => reducedMotion.matches,
+          weather() {
+            const { weather } = latest.current
+            const wet = ['snow', 'rain', 'storm'].includes(weather?.sky ?? '')
+            return weather ? { t: weather.temperature, wet } : null
+          },
         })
       },
       () => {

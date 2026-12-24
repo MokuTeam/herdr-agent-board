@@ -32,10 +32,14 @@ export interface PageHost {
   close(): void
   /** Reduced motion. */
   still(): boolean
+  /** What it is like outside, where the board knows: °C, and whether something falls from the sky. */
+  weather(): { t: number; wet: boolean } | null
 }
 
 export interface TreeHost extends PageHost {
   t: Say
+  /** Something nobody had announced was found: the frog writes it into her log (log.ts), once. */
+  found(name: string): void
 }
 
 export interface TaskHost extends TreeHost {

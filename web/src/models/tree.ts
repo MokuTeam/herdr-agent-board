@@ -56,6 +56,8 @@ export const dryness = (now: number): number => {
 export interface Toy {
   /** Its cell in the sprite sheet. */
   cell: number
+  /** In the second sheet (#1495), which is asked for only by a tree that has something of it. */
+  more?: true
   /** Where its ring is, a share of the cell's width; the ring is at the top. */
   hook: number
   /** Its height, a share of the tree's. */
@@ -67,7 +69,7 @@ export interface Toy {
   rest?: number
 }
 
-/** The sprite sheet: square cells in rows of six. */
+/** Either sprite sheet: square cells in rows of six. */
 export const SHEET = { cols: 6, rows: 5, cell: 160 } as const
 
 export const TOYS: Record<string, Toy> = {
@@ -96,10 +98,21 @@ export const TOYS: Record<string, Toy> = {
   final: { cell: 29, hook: 0.5, size: 0.098 },
   feature: { cell: 13, hook: 0.5, size: 0.108 },
   cactus: { cell: 22, hook: 0.499, size: 0.1 },
+  mandarin: { cell: 0, more: true, hook: 0.498, size: 0.112 },
+  cat: { cell: 3, more: true, hook: 0.419, size: 0.112 },
+  candy: { cell: 5, more: true, hook: 0.504, size: 0.108 },
+  globe: { cell: 6, more: true, hook: 0.501, size: 0.142, weight: 1.5 },
+  receipt: { cell: 7, more: true, hook: 0.5, size: 0.1 },
+  mitten: { cell: 8, more: true, hook: 0.488, size: 0.104 },
+  house: { cell: 9, more: true, hook: 0.498, size: 0.118, weight: 1.3 },
+  walnut: { cell: 12, more: true, hook: 0.501, size: 0.088 },
+  sparkler: { cell: 14, more: true, hook: 0.505, size: 0.13 },
 }
 
-/** Other pictures in the sheet. */
+/** Other pictures in the first sheet. */
 export const CELLS = { flakyRed: 2, bug: 12, bugHat: 13, star: 26, box: 27, bulb: 28 } as const
+/** And in the second. */
+export const MORE_CELLS = { peeled: 1, peel: 2, paw: 4, sunny: 10, rainy: 11, nutOpen: 13 } as const
 
 export interface Quest {
   id: string
@@ -146,14 +159,28 @@ export const riddleId = (toy: string): string => `r-${toy}`
 /** How many riddles are open: one more each day, and all of the missed ones for who comes late. */
 export const riddlesOpen = (now: number): number => Math.max(1, Math.min(RIDDLE_TOYS.length, treeDay(now)))
 
+/**
+ * The suitcase from the top of the cupboard (#1495): a parcel for each day from 22 December on, so that who
+ * opens it on the first day has three. A parcel's name among the tasks is its day's.
+ */
+export const PARCELS = 10
+export const PARCEL_DAY = 8
+export const parcelId = (n: number): string => `day-${PARCEL_DAY + n}`
+/** How many have been found by now, those of the missed days too. */
+export const parcelsOpen = (now: number): number => Math.max(0, Math.min(PARCELS, treeDay(now) - PARCEL_DAY + 1))
+
 /** The quests open by now; before the tree's first day (switched on early) those of that day. */
 export const questsOpen = (now: number): Quest[] => QUESTS.filter(q => q.day <= Math.max(1, treeDay(now)))
 
 export const isDone = (tree: Tree, id: string): boolean => tree.done.some(d => d.id === id)
 
-/** The tasks open today, in order: the quests, then the riddles. */
+/** The tasks open today, in order: the quests, the riddles, then the parcels. */
 export function tasksOpen(now: number): string[] {
-  return [...questsOpen(now).map(q => q.id), ...RIDDLE_TOYS.slice(0, riddlesOpen(now)).map(riddleId)]
+  return [
+    ...questsOpen(now).map(q => q.id),
+    ...RIDDLE_TOYS.slice(0, riddlesOpen(now)).map(riddleId),
+    ...Array.from({ length: parcelsOpen(now) }, (_, n) => parcelId(n)),
+  ]
 }
 
 /** How much there is to see by now: the open tasks, and the star once it is open. */
