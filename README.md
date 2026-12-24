@@ -924,11 +924,12 @@ with changes is refused with the reason, and so is anything over the caps, a bra
 detached HEAD or a checkout with no remote. Ignored files (`node_modules`, a venv, build output,
 caches, `.env`) never travel; the target rebuilds what it needs, and a secret goes the way a node
 gets secrets. A session at work is refused too ("try again when it is free"): its conversation must be
-whole before it is copied, and `--when-free` stays a profile move's. A free one is put to sleep
-first, as `board sleep` does. On a node the repository is an existing checkout of that address
-(`node.repos`, else the folders of local sessions, the archive and Claude profiles), or the clone
-under `node.workRoot` by its address, cloned when missing (matching a placed start's lookup,
-#816). On this computer (the master), a session that left here returns to
+whole before it is copied, and `--when-free` stays a profile move's. So is a move to or from a node
+whose board is being updated ("try again in a minute"); an update that would go by itself waits for a
+move that runs. A free session is put to sleep first, as `board sleep` does. On a node the repository
+is an existing checkout of that address (`node.repos`, else the folders of local sessions, the
+archive and Claude profiles), or the clone under `node.workRoot` by its address, cloned when missing
+(matching a placed start's lookup, #816). On this computer (the master), a session that left here returns to
 the checkout it left when that folder is still there; a session that never ran here, or whose old
 checkout is gone, runs in an existing checkout of that address (`nodes.repos`, else the folders of
 local sessions, the archive and Claude profiles), or clones it under `nodes.workRoot` (default

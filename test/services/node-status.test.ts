@@ -103,6 +103,13 @@ describe('the status', () => {
     }
   })
 
+  test('says how many calls its board runs; a status without that, or with nonsense, is one of an older board (#1454)', async () => {
+    const s = await createNodeStatus(sources({ calls: () => 1 })).answer()
+    expect(nodeStatusOf(s)?.calls).toBe(1)
+    expect(nodeStatusOf({ ...s, calls: 0 })?.calls).toBe(0)
+    for (const calls of [undefined, -1, 1.5, '1', null]) expect(nodeStatusOf({ ...s, calls })?.calls).toBeUndefined()
+  })
+
   test('macOS: memory from vm_stat; a profile without the file may still be logged in (the Keychain)', async () => {
     const status = createNodeStatus(
       sources({

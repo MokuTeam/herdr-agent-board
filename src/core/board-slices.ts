@@ -12,7 +12,10 @@ import type { BoardCategory, BoardDevice, BoardPayload } from './payload.ts'
 import type { Item } from './types.ts'
 
 /** What devicesForNode reads of a device row: the payload's and GET /api/nodes' rows both have it. */
-type DeviceRow = Pick<BoardDevice, 'id' | 'kind' | 'link' | 'status' | 'selfId' | 'revoked' | 'update' | 'held'>
+type DeviceRow = Pick<
+  BoardDevice,
+  'id' | 'kind' | 'link' | 'status' | 'selfId' | 'revoked' | 'update' | 'updateWaits' | 'held'
+>
 
 /** The Team panel's numbers (#786): its revision and what is unread. What waits for the passkey stays on the master's screen. */
 export const BOARD_SLICE_TEAM_KEYS = ['teamRev', 'teamUnread'] as const
@@ -167,7 +170,7 @@ export function devicesForNode<T extends DeviceRow>(devices: readonly T[], self:
   const now = Date.now()
   return devices.map((d): T => {
     if (d === mine) {
-      const { selfId: _s, revoked: _r, update: _u, held: _h, ...rest } = d
+      const { selfId: _s, revoked: _r, update: _u, updateWaits: _w, held: _h, ...rest } = d
       return { ...rest, id: 'local', selfId: self, kind: null, link: null } as T
     }
     if (d === master) {

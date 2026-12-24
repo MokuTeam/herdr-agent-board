@@ -245,6 +245,8 @@ import {
   nodeKey,
   nodesConfig,
   parseNodeKey,
+  type UpdateWait,
+  updateWaitWords,
 } from '../core/nodes.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
 import { isPiSessionFile, piSessionId } from '../core/pi.ts'
@@ -4963,12 +4965,16 @@ function deviceLine(d: Record<string, unknown>, masterId?: string): string {
   const since = typeof link.since === 'number' ? ` since ${clock(link.since)}` : ''
   const next = typeof link.nextAt === 'number' ? `, next try ${clock(link.nextAt, true)}` : ''
   const commit = d.sameCommit === false ? ' · another commit' : ''
+  // What its update waits for before it goes by itself (#1454).
+  const waits = isRecord(d.updateWaits)
+    ? ` · its update waits for ${updateWaitWords(d.updateWaits as unknown as UpdateWait)}`
+    : ''
   // How the node takes an update (#793), from a node that says it.
   const status = isRecord(d.status) ? d.status : null
   const updates =
     status?.updates === 'git' ? ' · updates by git' : status?.updates === 'archive' ? ' · updates from archive' : ''
   const held = typeof d.held === 'number' && d.held > 0 ? ` · ${d.held} held` : ''
-  return `${parts.join(' ')}${since}${next}${commit}${updates}${held}${said}`
+  return `${parts.join(' ')}${since}${next}${commit}${waits}${updates}${held}${said}`
 }
 const TUNNEL_OFF = 'tunnel off · Settings → Remote access… on the web board sets it up'
 /** A time of today for the tunnel's lines: 14:02, or 14:02:07. */

@@ -297,7 +297,7 @@ export interface DeviceRow {
 
 /** A node's version against this board's (#590): what its row says, and whether it offers Update. */
 export interface UpdateLine {
-  state: 'behind' | 'updating' | 'restarting' | 'failed'
+  state: 'behind' | 'waits' | 'updating' | 'restarting' | 'failed'
   text: string
   offer: boolean
 }
@@ -354,7 +354,7 @@ const UPDATE_CODES: ReadonlySet<string> = new Set([
  * version with nothing under way. Update is offered only while the device is online.
  */
 export function updateLine(
-  d: Pick<BoardDevice, 'kind' | 'sameCommit' | 'update' | 'link' | 'status' | 'revoked'>,
+  d: Pick<BoardDevice, 'kind' | 'sameCommit' | 'update' | 'updateWaits' | 'link' | 'status' | 'revoked'>,
   t: Translator,
 ): UpdateLine | null {
   if (d.kind === null || d.revoked) return null
@@ -362,6 +362,18 @@ export function updateLine(
   const u = d.update
   if (u?.state === 'updating') return { state: 'updating', text: t('node.dev.updating'), offer: false }
   if (u?.state === 'restarting') return { state: 'restarting', text: t('node.dev.restarting'), offer: false }
+  // It goes by itself once these end (#1454); Update sends it now.
+  const w = d.updateWaits
+  if (w) {
+    const what = [
+      ...(w.turns ? [t('node.dev.waitsTurns', { n: w.turns, names: w.names.join(', ') })] : []),
+      ...(w.starts ? [t('node.dev.waitsStarts', { n: w.starts })] : []),
+      ...(w.call ? [t('node.dev.waitsCall')] : []),
+      ...(w.move ? [t('node.dev.waitsMove')] : []),
+    ].join(', ')
+    // None of these: a kind of a newer master's.
+    return { state: 'waits', text: t('node.dev.waits', { what: what || t('node.dev.waitsOther') }), offer: online }
+  }
   if (u?.state === 'failed') {
     const error = u.error ?? ''
     const why = UPDATE_CODES.has(error) ? t(`node.dev.upd.${error}`) : t('node.dev.upd.other', { error })
