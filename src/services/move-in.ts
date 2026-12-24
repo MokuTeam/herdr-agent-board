@@ -53,8 +53,9 @@ import {
   setRepoIdentity,
   worktreeWith,
 } from '../adapters/node-repo.ts'
+import { pause } from '../adapters/pacing.ts'
 import { stateDir } from '../adapters/paths.ts'
-import { restoreEntry } from '../adapters/schedule-store.ts'
+import { getEntry, removeEntry, restoreEntry } from '../adapters/schedule-store.ts'
 import { sameIdentity } from '../core/git-access.ts'
 import { UNSAFE_CHARS, worktreePath } from '../core/launch/names.ts'
 import { claudeStateFile } from '../core/move.ts'
@@ -123,11 +124,17 @@ export type MoveInRefusal = {
 
 /**
  * `ids`: this board keeps what comes of a commit by its move's id, on disk (#1529). `once`: also which of
- * its schedule entries went in, so it can be asked to `settle` again (#1541).
+ * its schedule entries went in, so it can be asked to `settle` again (#1541). `ends`: also how the start
+ * ended (#1582).
  */
-export type MoveInCheck = { ok: true; cwd: string; missing: string[]; ids?: true; once?: true } | MoveInRefusal
+export type MoveInCheck =
+  | { ok: true; cwd: string; missing: string[]; ids?: true; once?: true; ends?: true }
+  | MoveInRefusal
 export type MoveInCommit = { ok: true; cwd: string; launch: string; notes: string[] } | MoveInRefusal
-/** What came of a move's commit: started (`launch` '' when only the session is seen here), or not. Not `ok`: not known yet. */
+/**
+ * What came of a move's commit: started, or not. `launch`: the start is still on its way; '' once it has come
+ * up, or the session is seen here. Not `ok`: not known yet.
+ */
 export type MoveInOutcome =
   | { ok: true; started: true; cwd: string; launch: string; notes: string[] }
   | { ok: true; started: false; why: string }
@@ -147,9 +154,10 @@ export interface MoveIn {
   outcome(move: string, session: string): Promise<MoveInOutcome>
   /**
    * The start is on its way: the schedule entries put in, the blobs dropped. With the move's id each goes in
-   * once, however often this is asked (#1541); not `ok` until all are in.
+   * once, however often this is asked (#1541); not `ok` until all are in. `cancelled`: those cancelled at
+   * the source before it let go of the session, taken out again if they are in (#1582).
    */
-  settle(raw: unknown, move?: string): { ok: true; entries: number } | MoveInRefusal
+  settle(raw: unknown, move?: string, cancelled?: readonly string[]): { ok: true; entries: number } | MoveInRefusal
   /** A launch's state by its id, for the master's wait; null once the board forgot it. */
   launchState(id: string): string | null
 }
@@ -166,7 +174,10 @@ const BLOBS_KEPT_MS = 24 * 3600_000
 interface CommitRecord {
   move: string
   at: number
-  /** starting: written before the session's start is asked for, so it stays when this board stops right there. */
+  /**
+   * starting: written before the session's start is asked for, and until it came up or failed: the launch
+   * itself is forgotten after a while, and by a restart of this board (#1582). started: it came up.
+   */
   state: 'starting' | 'started' | 'not'
   cwd?: string
   launch?: string
@@ -628,7 +639,12 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     // From here on it runs here: what fails is a note, or the source would wake it there too (#1529).
     const done: MoveInCommit = { ok: true, cwd, launch: started.id, notes }
     try {
-      if (move) saveCommit({ move, state: 'started', cwd, launch: started.id, notes })
+      if (move) {
+        saveCommit({ move, state: 'starting', cwd, launch: started.id, notes })
+        void follow(move, p.session, started.id).catch((err: unknown) =>
+          d.log(`move: how the start of ${p.session} ended could not be written down: ${messageOf(err)}`),
+        )
+      }
     } catch (err) {
       d.log(`move: the start of ${p.session} could not be written down: ${messageOf(err)}`)
     }
@@ -646,6 +662,31 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     }
     d.log(`move: ${p.name || p.session} from ${p.from} resumed in ${cwd}`)
     return done
+  }
+
+  /** Whether the session runs here, by a fresh look; null: the board could not read its sessions. */
+  async function runsHere(session: string): Promise<Item | false | null> {
+    const items = await d.look?.()
+    if (items === null) return null
+    return items?.find(i => i.session === session && !i.sleeping && !i.launchOnly) ?? false
+  }
+
+  /** The move's start watched to its end, which is written down. One not shown any more is left open (outcome). */
+  async function follow(move: string, session: string, launch: string): Promise<void> {
+    for (;;) {
+      const l = d.launch(launch)
+      if (!l) return
+      // Failed, it may be up all the same: its launch gives up on a dialog that its owner answers later.
+      const up = l.state === 'done' || (l.state === 'failed' && (await runsHere(session)))
+      if (up || (l.state === 'failed' && up === false && l.kind !== 'dialog')) {
+        const rec = readCommit(move)
+        if (rec?.state !== 'starting') return
+        return saveCommit(
+          up ? { ...rec, state: 'started', launch: '' } : { ...rec, state: 'not', why: 'its resume failed there' },
+        )
+      }
+      await pause(l.state === 'failed' ? 5000 : 500)
+    }
   }
 
   async function commitNow(raw: unknown, move?: string): Promise<MoveInCommit> {
@@ -669,7 +710,7 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       if (!folder.ok) return folder
       blobs.sweep(BLOBS_KEPT_MS)
       const missing = [...new Set(p.files.map(f => f.sha256))].filter(sha => !blobs.has(sha))
-      return { ok: true, cwd: folder.cwd, missing, ids: true, once: true }
+      return { ok: true, cwd: folder.cwd, missing, ids: true, once: true, ends: true }
     },
 
     put: (sha, body) => blobs.put(sha, body, MAX_PACK_FILE_BYTES),
@@ -700,16 +741,16 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
         return { ok: true, started: false, why }
       }
       if (rec.state === 'not') return { ok: true, started: false, why: rec.why ?? '' }
-      if (rec.state === 'started')
+      if (rec.state === 'started' || (rec.launch && d.launch(rec.launch)))
         return { ok: true, started: true, cwd: rec.cwd ?? '', launch: rec.launch ?? '', notes: rec.notes ?? [] }
-      // This board stopped right at its start: only the session, up here, tells that it came to it.
-      const up = (await d.look?.())?.find(i => i.session === session && !i.sleeping && !i.launchOnly)
+      // This board stopped before the start came up: only the session, up here, tells that it came to it.
+      const up = await runsHere(session)
       return up
         ? { ok: true, started: true, cwd: up.cwd ?? '', launch: '', notes: [] }
-        : { ok: false, why: 'its board stopped while it was starting it' }
+        : { ok: false, why: 'how its start there ended is not known' }
     },
 
-    settle(raw, move) {
+    settle(raw, move, cancelled = []) {
       if (move !== undefined && !MOVE_ID.test(move)) return refuse('pack', "the move's id does not check out")
       const p = packOf(raw)
       if ('ok' in p) return p
@@ -726,6 +767,7 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
           d.log(`move: an entry of ${p.session} was not put back: ${failed}`)
         }
       }
+      for (const id of cancelled) if (getEntry(id)?.key === p.session) removeEntry(id)
       for (const f of p.files) blobs.drop(f.sha256)
       if (move !== undefined) {
         // shortcut: a board that stops between the entries and this line puts in once more one that fires

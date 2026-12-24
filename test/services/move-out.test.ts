@@ -6,7 +6,7 @@ import { beforeEach, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readCard } from '../../src/adapters/cards.ts'
-import { addEntry, listEntries } from '../../src/adapters/schedule-store.ts'
+import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { createMoveRecord, dropMoveRecord, type MoveRecord } from '../../src/adapters/switch-records.ts'
 import {
   askWakeToForget,
@@ -711,6 +711,25 @@ test("finish() on a board that restarted since goes by the master's copy of the 
   expect(mine.id).not.toBe(later.id)
   expect(await now.finish(S, 'server-1')).toEqual({ ok: true, notes: [] })
   expect((await now.finish(S, 'server-2')).ok).toBe(false)
+})
+
+test('finish() says which of the reminders that went were cancelled here since the pack, asked again and by a board that restarted too (#1582)', async () => {
+  for (const restart of [false, true]) {
+    const { out, on, restarted } = await awakeSession()
+    const [gone, mine] = ['check the map', 'look at the log'].map(text =>
+      addEntry({ key: S, text, next: Date.now() + 86_400_000, name: 'Atlas', by: 'agent' }),
+    )
+    const made = await out.pack(S, 'laptop', false, 'move-1', 'server-1')
+    if (!made.ok) throw new Error(made.why)
+    on.asleep = true
+    removeEntry(gone?.id)
+    const board = restart ? restarted() : out
+    expect([made.pack.entries.length, mine?.id === gone?.id]).toEqual([2, false])
+    // Its answer lost, it says the same again.
+    for (let i = 0; i < 2; i++)
+      expect(await board.finish(S, 'server-1', made.pack)).toMatchObject({ ok: true, cancelled: [gone?.id] })
+    expect(listEntries()).toEqual([])
+  }
 })
 
 test('finish() has wake forget the session it keeps here (#681), and leaves the file alone where wake keeps none; one that cannot be written down is said', async () => {

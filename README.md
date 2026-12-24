@@ -967,10 +967,12 @@ the checkout there must be at. They stay at the source too: copied, not moved. T
 session's own folder and its file history go into the device's profile (a device's `profiles` map
 names it) under the project folder of the new path, the source profile's trust in the folder with
 them, and the session is resumed there with its name and lane, as Return from the archive resumes
-one. Its reminders go with it; the threads here follow its new key. Once its start there is on its
-way, the old card is marked moved and leaves the board, wake there forgets it (at once, or when it
-starts next, by `<state>/wake-forget.json`; until then the board there does not wake it from wake's
-file either), and its pane closes. Anything that fails
+one. Its reminders go with it, but not one cancelled here before the old card went; the threads here
+follow its new key. Once it has come up there, the old card is marked moved and leaves the board, wake
+there forgets it (at once, or when it starts next, by `<state>/wake-forget.json`; until then the board
+there does not wake it from wake's file either), and its pane closes. A start that takes longer than 2
+minutes (a dialog waits there, say) is asked for until it has: the answer says so, and the session
+sleeps where it was meanwhile. Anything that fails
 before that leaves the session where it was (woken again when it was awake). So does a device that
 stops answering: it has 2 minutes for a question, 30 for the work (sleep, git), and for a file 2
 minutes and its size at 16 KB/s. Per-project memory is

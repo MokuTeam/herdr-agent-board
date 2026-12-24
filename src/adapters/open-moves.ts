@@ -18,7 +18,7 @@ export interface OpenMove {
   pack: MovePack | null
   /**
    * off: it does not run on the target (not asked to yet, or `why`), and the source may have its session
-   * back. asked: the target was told to start it, and whether it did is not known. runs: it did.
+   * back. asked: the target was told to start it, and whether it came up is not known. runs: it did.
    * finish: this board's own records follow it there; `settled` and `finished` say what is left, either first.
    */
   state: 'off' | 'asked' | 'runs' | 'finish'
@@ -30,14 +30,18 @@ export interface OpenMove {
   wakes?: number
   /** The target notes which schedule entries it has put in, so it can be asked again until it has them all (#1541). */
   once?: true
-  /** Its start there, once known; `launch` '' when only the session was seen there. */
+  /** The target keeps how the start ended by the move's id, so it is waited for until that says (#1582). */
+  ends?: true
+  /** Its start there, once known; `launch` '' when the session was seen there: nothing to wait for. */
   there?: { cwd: string; launch: string }
   /** The source's card says that the target has not answered. */
   told?: true
   /** The target's board keeps nothing by a move's id (before #1529): only the session, up there, tells. */
   byCard?: true
   /** The target has its schedule entries, or they stay where they were: not asked again. */
-  settled?: true
+  settled?: boolean
+  /** Those of its schedule entries that were cancelled at the source before it was finished (#1582). */
+  cancelled?: string[]
   /** The source has answered that it is finished, or that it keeps the session: not asked again. */
   finished?: true
 }

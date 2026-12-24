@@ -11,11 +11,11 @@ import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { claudeProjects } from '../../src/adapters/known-folders.ts'
 import { stateDir } from '../../src/adapters/paths.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { worktreePath } from '../../src/core/launch/names.ts'
 import type { MovePack } from '../../src/core/move-device.ts'
 import { nodesConfig } from '../../src/core/nodes.ts'
-import type { Item } from '../../src/core/types.ts'
+import type { Item, LaunchView } from '../../src/core/types.ts'
 import { createMoveIn, defaultMoveRepo, type MoveIn, type MoveInDeps } from '../../src/services/move-in.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/sandbox.ts'
@@ -161,6 +161,7 @@ test('what came of a commit is told by the id of its move, one under way waited 
       return startOk ? { ok: true, id: 'L1' } : { ok: false, field: 'launch', error: 'herdr did not answer' }
     },
     look: async () => [],
+    launch: () => ({ state: 'starting' }) as LaunchView,
   })
   const p = await pack(m, {})
   const committed = m.commit(p, 'move-1')
@@ -192,13 +193,13 @@ test('what came of a commit is told by the id of its move, one under way waited 
 test('what came of a commit is known by its id over a restart, whatever the session does since: closed here, or a card asleep from before (#1529)', async () => {
   const item = { key: S, session: S, name: 'Atlas', agent: 'claude', cwd: co } as Item
   const asleep = { ...item, sleeping: true } as Item
-  const m = moveIn()
+  const m = moveIn({ launch: () => ({ state: 'done' }) as LaunchView })
   const p = await pack(m, {})
   expect((await m.commit(p, 'move-1')).ok).toBe(true)
   const restarted = (items: Item[] | null, over: Partial<MoveInDeps> = {}) =>
     moveIn({ look: async () => items, ...over })
   // It ran here and was closed since: woken at its source, the old conversation would go on beside this one.
-  expect(await restarted([]).outcome('move-1', S)).toMatchObject({ ok: true, started: true, cwd: co, launch: 'L1' })
+  expect(await restarted([]).outcome('move-1', S)).toMatchObject({ ok: true, started: true, cwd: co, launch: '' })
   // The commit never came: a card that a move before left here asleep is no start.
   expect(await restarted([asleep]).outcome('move-2', S)).toMatchObject({ ok: true, started: false })
 
@@ -212,12 +213,101 @@ test('what came of a commit is known by its id over a restart, whatever the sess
   expect(await restarted([item]).outcome('move-3', S)).toMatchObject({ ok: true, started: true, cwd: co })
 })
 
-test('the reminders of a move are put in once, however often it is asked and over a restart: one that fired here since does not come back (#1541)', async () => {
-  const logs: string[] = []
-  const m = moveIn({ log: text => logs.push(text) })
+test('how the start of a move ended is known by its id once its launch is forgotten, over a restart too; one not seen to its end is not said to run (#1582)', async () => {
+  const pace = process.env.BOARD_TEST_PACE
+  process.env.BOARD_TEST_PACE = '0.01'
+  try {
+    const launches = new Map<string, LaunchView>()
+    const show = (id: string, state: string) => launches.set(id, { state } as LaunchView)
+    let n = 0
+    const m = moveIn({
+      start: async () => {
+        show(`L${++n}`, 'starting')
+        return { ok: true, id: `L${n}` }
+      },
+      launch: id => launches.get(id),
+      look: async () => [],
+    })
+    const recorded = (move: string): string => readFileSync(join(stateDir(), 'moves-in', `${move}.json`), 'utf8')
+    for (const [move, launch, end, said] of [
+      ['move-1', 'L1', 'done', { ok: true, started: true, cwd: co, launch: '' }],
+      ['move-2', 'L2', 'failed', { ok: true, started: false, why: 'its resume failed there' }],
+    ] as const) {
+      writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+      expect(await m.commit(await pack(m, {}), move)).toMatchObject({ ok: true, launch })
+      // On its way: a master before this waits for the launch it is given.
+      expect(await m.outcome(move, S)).toMatchObject({ ok: true, started: true, launch })
+      expect((await moveIn({ look: async () => [] }).outcome(move, S)).ok).toBe(false)
+      show(launch, end)
+      await until(() => !recorded(move).includes('"starting"'))
+      launches.clear()
+      for (const board of [m, moveIn({ look: async () => [] })])
+        expect(await board.outcome(move, S)).toMatchObject(said)
+    }
+  } finally {
+    if (pace === undefined) delete process.env.BOARD_TEST_PACE
+    else process.env.BOARD_TEST_PACE = pace
+  }
+})
+
+test('a launch that failed says nothing of a session that is up: not one that waits at a dialog, nor one that runs all the same (#1582)', async () => {
+  const pace = process.env.BOARD_TEST_PACE
+  process.env.BOARD_TEST_PACE = '0.01'
+  try {
+    let items: Item[] | null = []
+    const over = { look: async () => items }
+    let launch: Partial<LaunchView> | undefined = { state: 'failed', kind: 'dialog' }
+    const m = moveIn({ ...over, launch: () => launch as LaunchView | undefined })
+    expect((await m.commit(await pack(m, {}), 'move-1')).ok).toBe(true)
+    await Bun.sleep(150)
+    // Its owner may answer the dialog yet: neither up nor failed, also once the launch is not shown any more.
+    expect(await m.outcome('move-1', S)).toMatchObject({ ok: true, started: true, launch: 'L1' })
+    expect((await moveIn(over).outcome('move-1', S)).ok).toBe(false)
+    items = [{ key: S, session: S, name: 'Atlas', agent: 'claude', cwd: co } as Item]
+    await until(async () => ((await m.outcome('move-1', S)) as { launch?: string }).launch === '')
+    items = []
+    expect(await moveIn(over).outcome('move-1', S)).toMatchObject({ ok: true, started: true, launch: '' })
+
+    // The board cannot read its sessions: it does not say that it failed before it can.
+    writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+    launch = { state: 'failed', kind: 'other' }
+    items = null
+    expect((await m.commit(await pack(m, {}), 'move-2')).ok).toBe(true)
+    await Bun.sleep(150)
+    expect(await m.outcome('move-2', S)).toMatchObject({ ok: true, started: true, launch: 'L1' })
+    items = []
+    await until(async () => {
+      const r = await m.outcome('move-2', S)
+      return r.ok && !r.started
+    })
+  } finally {
+    if (pace === undefined) delete process.env.BOARD_TEST_PACE
+    else process.env.BOARD_TEST_PACE = pace
+  }
+})
+
+test('a reminder cancelled at the source is taken out again, and only from this session (#1582)', async () => {
+  const m = moveIn()
   const entries = ['aaa111', 'bbb222'].map(id => ({ id, text: `look at ${id}`, next: 1000 }))
   const p = { ...(await pack(m, {})), entries }
-  expect(await m.check(p)).toMatchObject({ ok: true, once: true })
+  expect((await m.commit(p, 'move-1')).ok).toBe(true)
+  expect(m.settle(p, 'move-1')).toEqual({ ok: true, entries: 2 })
+  const other = addEntry({ key: 'other', text: 'mine', next: 1000 })
+  const left = { ...p, entries: entries.slice(1) }
+  for (let i = 0; i < 2; i++) expect(m.settle(left, 'move-1', ['aaa111', other.id, '../x'])).toMatchObject({ ok: true })
+  expect(
+    listEntries()
+      .map(e => e.id)
+      .sort(),
+  ).toEqual(['bbb222', other.id].sort())
+})
+
+test('the reminders of a move are put in once, however often it is asked and over a restart: one that fired here since does not come back (#1541)', async () => {
+  const logs: string[] = []
+  const m = moveIn({ log: text => logs.push(text), launch: () => ({ state: 'done' }) as LaunchView })
+  const entries = ['aaa111', 'bbb222'].map(id => ({ id, text: `look at ${id}`, next: 1000 }))
+  const p = { ...(await pack(m, {})), entries }
+  expect(await m.check(p)).toMatchObject({ ok: true, once: true, ends: true })
   expect((await m.commit(p, 'move-1')).ok).toBe(true)
   // One cannot be written here now: it is said, and only that one goes in the next time.
   const blocked = join(stateDir(), 'schedule', 'bbb222.json')
@@ -232,7 +322,7 @@ test('the reminders of a move are put in once, however often it is asked and ove
   expect(moveIn().settle(p, 'move-1')).toEqual({ ok: true, entries: 2 })
   expect(listEntries()).toEqual([])
   // What came of the commit is still told.
-  expect(await moveIn().outcome('move-1', S)).toMatchObject({ ok: true, started: true, launch: 'L1' })
+  expect(await moveIn().outcome('move-1', S)).toMatchObject({ ok: true, started: true, launch: '' })
   // A master of the version before gives no id: put in each time it asks, as before.
   expect(m.settle(p)).toEqual({ ok: true, entries: 2 })
   expect(listEntries().length).toBe(2)

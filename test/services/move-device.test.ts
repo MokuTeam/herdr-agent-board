@@ -2,7 +2,7 @@
 // stub of this board's halves and a node's door as a fetch: a step that fails or throws before the
 // target's start calls the move off at the source (which wakes it again when it was awake), a start
 // that fails does too, a door that does not answer a poll is waited on rather than taken for a
-// start that is gone, and once the start is on its way what fails is a note and the source is
+// start that is gone, and once the start has come up what fails is a note and the source is
 // finished all the same.
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -326,7 +326,7 @@ test('a move known to run there finishes its source also while the target is awa
     { open, startWaitMs: 1 },
     () => state,
   )
-  const there = { cwd: '/n/atlas', launch: 'L1' }
+  const there = { cwd: '/n/atlas', launch: '' }
   const rec = { v: 1, move: MOVE, source: 'local', target: 'server-1', session: S, pack: WITH_REMINDER } as const
   open.save({ ...rec, state: 'runs', once: true, there })
   resumeMoves({ ...w.options, open })
@@ -346,7 +346,7 @@ test('a target before #1541 is asked only once, so its source is not finished be
     { open, startWaitMs: 1 },
     () => state,
   )
-  const there = { cwd: '/n/atlas', launch: 'L1' }
+  const there = { cwd: '/n/atlas', launch: '' }
   open.save({
     v: 1,
     move: MOVE,
@@ -363,6 +363,171 @@ test('a target before #1541 is asked only once, so its source is not finished be
   state = 'online'
   await until(() => !open.all().length, 3000)
   expect([w.asked, w.seen.filter(s => s.endsWith('/settle')).length]).toEqual([['finish', 'rekey'], 1])
+})
+
+/** What a restart of this board finds of `open`'s one move, written in the folder `kept`. */
+function restartOf(open: ReturnType<typeof createOpenMoves>, kept: string): ReturnType<typeof createOpenMoves> {
+  const [rec] = open.all()
+  if (!rec) throw new Error('no open move')
+  open.drop(rec.move)
+  writeFileSync(join(kept, `${rec.move}.json`), JSON.stringify(rec))
+  return createOpenMoves(kept)
+}
+
+/** The node's answer to the check on a board that keeps how a start ended too (#1582). */
+const checkEnds = (path: string): Response | null =>
+  path === '/api/node/move/in/check'
+    ? ok({ ok: true, cwd: '/n/atlas', missing: [], ids: true, once: true, ends: true })
+    : null
+const onItsWay = () => ok({ ok: true, started: true, cwd: '/n/atlas', launch: 'L1', notes: [] })
+
+test('a start that failed while its target was away never has its source finished, over a restart of this board too (#1582)', async () => {
+  for (const restart of [false, true]) {
+    // A board before #1582 says how a start went while it still shows its launch.
+    for (const ends of [true, false]) {
+      const kept = join(dir, `start-${restart}-${ends}`)
+      let state = 'online'
+      const w = world(
+        doorWith(path => {
+          if (state === 'offline') return new Response('', { status: 503 })
+          if (path === '/api/node/move/in/outcome' || path.startsWith('/api/node/move/in/launch/')) {
+            expect(path.endsWith('/outcome')).toBe(ends)
+            if (state === 'back') return ok(ends ? { ok: true, started: false, why: 'it failed' } : { state: 'failed' })
+            state = 'offline'
+            return ends ? onItsWay() : ok({ state: 'starting' })
+          }
+          return (ends ? checkEnds : checkOnce)(path)
+        }),
+        { startWaitMs: 40 },
+        () => (state === 'offline' ? 'offline' : 'online'),
+      )
+      const first = createOpenMoves(kept)
+      const [r] = await moveToDevice({ ...w.options, open: first }, [S], 'server-1')
+      expect(r?.result).toBe('refused')
+      expect(r?.why).toContain('its start on server-1 has not come up yet: it may run there')
+      const open = restart ? restartOf(first, kept) : first
+      if (restart) resumeMoves({ ...w.options, open })
+      await Bun.sleep(400)
+      expect([w.asked, open.all().length]).toEqual([['pack', 'hold'], 1])
+      state = 'back'
+      await until(() => !open.all().length, 3000)
+      expect(w.asked).toEqual(['pack', 'hold', 'callOff'])
+    }
+  }
+})
+
+test('a move that a board before #1582 wrote down as running, its start not seen to its end: the target says first how it went', async () => {
+  for (const [state, end] of [
+    ['done', ['finish', 'rekey']],
+    ['failed', ['callOff']],
+  ] as const) {
+    const open = createOpenMoves()
+    let link = 'offline'
+    const w = world(
+      doorWith(path => {
+        if (link === 'offline') return new Response('', { status: 503 })
+        return path.startsWith('/api/node/move/in/launch/') ? ok({ state }) : checkOnce(path)
+      }),
+      { open, startWaitMs: 1 },
+      () => link,
+    )
+    const rec = { v: 1, move: MOVE, source: 'local', target: 'server-1', session: S, pack: WITH_REMINDER } as const
+    open.save({ ...rec, state: 'runs', once: true, there: { cwd: '/n/atlas', launch: 'L1' } })
+    resumeMoves({ ...w.options, open })
+    await Bun.sleep(400)
+    expect([w.asked, open.all().length]).toEqual([['hold'], 1])
+    link = 'online'
+    await until(() => !open.all().length, 3000)
+    expect(w.asked).toEqual(['hold', ...end])
+  }
+})
+
+test('a start that takes longer than the move waits: the source is finished once it has come up, or gets its session back once it failed (#1582)', async () => {
+  for (const [launch, end] of [
+    ['', ['finish', 'rekey']],
+    [null, ['callOff']],
+  ] as const) {
+    let over = false
+    const w = world(
+      doorWith(path => {
+        if (path !== '/api/node/move/in/outcome') return checkEnds(path)
+        if (!over) return onItsWay()
+        return ok({ ok: true, started: launch !== null, cwd: '/n/atlas', launch, notes: [], why: 'it failed' })
+      }),
+      { startWaitMs: 20 },
+    )
+    const [r] = await w.run()
+    expect(r?.why).toContain('its start on server-1 has not come up yet')
+    await Bun.sleep(400)
+    expect(w.asked).toEqual(['pack', 'hold'])
+    over = true
+    await until(() => w.asked.includes(end[0]), 3000)
+    await Bun.sleep(50)
+    expect(w.asked).toEqual(['pack', 'hold', ...end])
+  }
+})
+
+test('a target before #1582 whose start is still on its way after the wait, or forgotten there: the source is finished as before', async () => {
+  for (const state of ['starting', null]) {
+    // Before #1529 it knows no move by its id.
+    for (const ids of [false, true]) {
+      const w = world(
+        doorWith(path => {
+          if (path === '/api/node/move/in/check')
+            return ok({ ok: true, cwd: '/n/atlas', missing: [], ...(ids && { ids }) })
+          return path.startsWith('/api/node/move/in/launch/') ? ok({ state }) : null
+        }),
+        { startWaitMs: 20 },
+      )
+      const [r] = await w.run()
+      expect([r?.result, w.asked]).toEqual(['moved', ['pack', 'finish', 'rekey']])
+      expect(r?.notes).toContain(state === null ? 'its start there is no longer shown' : 'its start there is starting')
+    }
+  }
+})
+
+test('a reminder cancelled at the source before that is finished does not come back at the target, whichever answers first (#1582)', async () => {
+  const kept = { id: 'def456', text: 'look at the log', next: 2000 }
+  for (const first of ['source', 'target']) {
+    const open = createOpenMoves()
+    const logs: string[] = []
+    const settles: { ids: string[]; cancelled: unknown }[] = []
+    let back = false
+    const w = world(
+      async (path, init) => {
+        if (path === '/api/node/move/out') return ok({ ok: true, pack: { ...PACK, entries: [REMINDER, kept] }, key: S })
+        if (path.includes('/file/')) return new Response('{}\n')
+        if (!path.endsWith('/finish')) return doorWith()(path, init)
+        return first === 'source' || back ? ok({ ok: true, notes: [], cancelled: [REMINDER.id] }) : gone()
+      },
+      {
+        open,
+        log: text => logs.push(text),
+        items: () => [{ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item],
+        in: {
+          check: async () => ({ ok: true, cwd: '/w/atlas', missing: [], ids: true, once: true }),
+          commit: async () => ({ ok: true, cwd: '/w/atlas', launch: 'L1', notes: [] }),
+          launchState: () => 'done',
+          settle: (pack: MovePack, _move: string, cancelled: unknown) => {
+            settles.push({ ids: pack.entries.map(e => e.id), cancelled })
+            return { ok: true, entries: pack.entries.length }
+          },
+        } as unknown as MoveIn,
+      },
+    )
+    const [r] = await w.run('local')
+    expect([first, r?.result]).toEqual([first, 'moved'])
+    const after = { ids: [kept.id], cancelled: [REMINDER.id] }
+    if (first === 'source') expect([settles, open.all()]).toEqual([[after], []])
+    else {
+      // It has them all by now: asked once more, it takes the cancelled one out.
+      expect(settles).toEqual([{ ids: [REMINDER.id, kept.id], cancelled: undefined }])
+      back = true
+      await until(() => !open.all().length, 3000)
+      expect(settles.slice(1)).toEqual([after])
+      expect(logs.some(text => text.includes('arrived'))).toBe(false)
+    }
+  }
 })
 
 test('a session its owner has up at the source keeps its reminders there: they are not sent to the target too (#1541)', async () => {
@@ -490,14 +655,14 @@ test('a node that stops answering a move does not hold it for good: each request
     ['/in/check', 'refused', 'server-1 did not answer ('],
     ['/in/blob/', 'refused', 'a file did not go to server-1: server-1 did not answer ('],
     ['/in/commit', 'refused', 'server-1 did not answer ('],
-    ['/in/launch/', 'moved', 'its start there is unknown'],
+    ['/in/launch/', 'refused', 'its start on server-1 has not come up yet: it may run there'],
     ['/in/settle', 'moved', 'its schedule entries may not have arrived on server-1 (server-1 did not answer ('],
   ] as const) {
     const { r, w, held } = await run(hangs(at))
     expect([at, r?.result, held]).toEqual([at, result, 0])
     expect(r?.why ?? r?.notes?.join('\n')).toContain(says)
     // The commit may have come through: it is not called off before the node says so (#1529).
-    expect(w.asked.includes('callOff')).toBe(result === 'refused' && at !== '/in/commit')
+    expect(w.asked.includes('callOff')).toBe(at === '/in/check' || at === '/in/blob/')
   }
   // from the node to this board
   const here: MoveIn = {
