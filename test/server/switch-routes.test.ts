@@ -114,6 +114,14 @@ describe('the routes', () => {
     expect(f.recovered).toEqual([KEY, undefined])
   })
 
+  test('recover says when the card is on its way to another device (#1169), and nothing of it otherwise', async () => {
+    const f = fake()
+    f.app.leaving = key => key === KEY
+    expect((await call(f, '/api/switch/recover', { key: KEY })).body).toMatchObject({ ok: true, leaving: true })
+    expect((await call(f, '/api/switch/recover', { key: 'other' })).body).not.toHaveProperty('leaving')
+    expect((await call(f, '/api/switch/recover', {})).body).toEqual({ ok: true, lines: [] })
+  })
+
   test('give up: by key; the answer as it is, refused 409; the board reads its sessions again', async () => {
     const f = fake()
     expect((await call(f, '/api/switch/recover', { giveUp: true })).status).toBe(400)

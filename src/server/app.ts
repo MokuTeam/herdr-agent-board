@@ -1976,6 +1976,7 @@ export async function startServer({
         movesShown.begins()
         return recoverSwitch(key)
       },
+      leaving: key => moveHalves?.out.holds(key) ?? false,
       giveUp: key => inSwitchTurn(() => giveUpMove(recoverPorts(), key)),
       run: (argv, fromMaster) => {
         movesShown.begins()
