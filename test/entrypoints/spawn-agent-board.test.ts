@@ -386,6 +386,17 @@ test('--trust goes with the start the board places (#798): posted as trust: true
   assert.equal(q.stdout.trim(), 'queued=abcd1234 name=Acme invoices waiting=server-1:sessions')
   assert.equal(trusted.posted()?.trust, true)
   assert.deepEqual(a.box.calls(), [])
+  // #831: a Codex start too, to a device named by hand; config.toml here is not touched.
+  const codexOne = queuedOf()
+  const c = await startBox({ port: codexOne.port, nodes: {} })
+  const named = ['--agent', 'codex', '--trust', '--device', 'local']
+  const cq = await runSpawn(c.box, ['--name', 'Acme invoices', '--cwd', c.dir, '--workspace', 'wA', ...named])
+  assert.equal(cq.code, 0, cq.stderr)
+  assert.deepEqual(
+    [codexOne.posted()?.agent, codexOne.posted()?.trust, codexOne.posted()?.pin],
+    ['codex', true, { device: 'local' }],
+  )
+  assert.deepEqual(c.box.calls(), [])
   const plainOne = queuedOf()
   const b = await startBox({ port: plainOne.port, nodes: {} })
   assert.equal((await runSpawn(b.box, ['--name', 'Acme invoices', '--cwd', b.dir, '--workspace', 'wA'])).code, 0)

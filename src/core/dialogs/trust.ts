@@ -1,5 +1,6 @@
 // Claude Code asks to trust a folder or its repository. Both the path and the cursor position
-// come from the screen, including on older nodes that still show "Accessing workspace:".
+// come from the screen, including on older nodes that still show "Accessing workspace:". So do
+// Antigravity and Codex, each with a parser of its own.
 import { homedir } from 'node:os'
 import { isAbsolutePath } from '../launch/names.ts'
 import { underFolder } from '../own-files.ts'
@@ -130,6 +131,57 @@ export function agyTrustDialog(screen: unknown): TrustDialog | null {
   return { folder, options, selected }
 }
 
+// Codex's folder question, word for word as codex 0.169 to 0.180 draws it (codex-rs/tui/src/onboarding/trust_directory.rs).
+const CODEX_ASK =
+  'Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. ' +
+  'Folder settings can run code automatically, even without a model request. ' +
+  'Continue only if you trust these files. Your trust decision will be saved.'
+const CODEX_REPOSITORY = 'Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:'
+const CODEX_OPTION = /^(›\s*)?([12])\. (.+)$/
+const CODEX_FOOTER = /^enter continue · esc (?:quit|back)(?: · (?:⌃|\^|ctrl\+)c quit)?$/
+
+/**
+ * Codex's folder question at the bottom of `screen` (plain or ANSI): "Folder access", the session's
+ * folder, for one inside a Git project the repository root the answer covers (a linked worktree names
+ * its main checkout there), the question, "1. Trust and continue" and "2. Quit" or "2. Back to Agent
+ * Command Center". A repository question gives its root as `folder` and the session's folder as
+ * `openedFrom`. Null for anything that differs: other words, a path cut in the middle ("…"), the
+ * restricted folder's choices, an error under the options, Enter that also creates a Windows sandbox.
+ */
+export function codexTrustDialog(screen: unknown): TrustDialog | null {
+  const lines = stripAnsi(String(screen ?? ''))
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+  const head = lines.lastIndexOf('Folder access')
+  if (head < 0) return null
+  const rest = lines.slice(head + 1)
+  const ask = rest.findIndex(l => l.startsWith('Trust this folder?'))
+  const first = rest.findIndex((l, i) => i > ask && CODEX_OPTION.test(l))
+  if (ask <= 0 || first < 0 || rest.slice(ask, first).join(' ') !== CODEX_ASK) return null
+  const [yes, no] = rest.slice(first, first + 2).map(l => CODEX_OPTION.exec(l))
+  if (yes?.[2] !== '1' || yes[3] !== 'Trust and continue') return null
+  if (no?.[2] !== '2' || !/^(?:Quit|Back to Agent Command Center)$/.test(no[3] ?? '')) return null
+  if (!CODEX_FOOTER.test(rest.slice(first + 2).join(' '))) return null
+  const options: TrustAnswer[] = ['yes', 'no']
+  const selected = yes[1] ? (no[1] ? null : 'yes') : no[1] ? 'no' : null
+  const path = (from: number, to: number): string | null => {
+    const shown = rest.slice(from, to).join('')
+    return isAbsolutePath(shown) && !shown.includes('…') ? shown : null
+  }
+  const note = rest.findIndex((l, i) => i < ask && l.startsWith('Note: '))
+  if (note < 0) {
+    const folder = path(0, ask)
+    return folder ? { folder, scope: 'folder', options, selected } : null
+  }
+  let end = note + 1
+  while (end < ask && rest.slice(note, end).join(' ').length < CODEX_REPOSITORY.length) end++
+  if (rest.slice(note, end).join(' ') !== CODEX_REPOSITORY) return null
+  const openedFrom = path(0, note)
+  const folder = path(end, ask)
+  return openedFrom && folder ? { folder, scope: 'repository', openedFrom, options, selected } : null
+}
+
 // Claude may wrap where a space was and show the home folder as ~.
 const unwrapped = (path: unknown, home: string): string =>
   String(path ?? '')
@@ -148,9 +200,10 @@ export function sameFolder(onScreen: unknown, cwd: unknown, home: string): boole
 
 /** Only an explicit repository question can cover a start in a subfolder. */
 export function trustFor(screen: unknown, agent: string, cwd: string, home = homedir()): TrustDialog | null {
-  const dialog = agent === 'agy' ? agyTrustDialog(screen) : trustDialog(screen)
+  const dialog =
+    agent === 'agy' ? agyTrustDialog(screen) : agent === 'codex' ? codexTrustDialog(screen) : trustDialog(screen)
   if (!dialog) return null
-  if (dialog.scope && agent !== 'claude') return null
+  if (dialog.scope && agent !== 'claude' && agent !== 'codex') return null
   if (dialog.scope !== 'repository') return sameFolder(dialog.folder, cwd, home) ? dialog : null
   // A linked worktree may be outside the main checkout. Its own path takes precedence.
   if (dialog.openedFrom) return sameFolder(dialog.openedFrom, cwd, home) ? dialog : null

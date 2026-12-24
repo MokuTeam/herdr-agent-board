@@ -69,15 +69,15 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.step.message': 'Sending your first message…',
     'launch.step.command': 'Starting with {name}…',
     'launch.step.done': 'Started; waiting for herdr to show it…',
-    'launch.step.trust': 'Claude asks to trust this folder',
+    'launch.step.trust': '{agent} asks to trust this folder',
     'launch.step.trusting': 'Trusting the folder…',
     'launch.step.queue': 'Waiting for its turn to start…',
     'launch.turn.memory': 'Waiting for memory: {free} MB free, starts wait below {need} MB',
     'launch.turn.starts': 'Waiting for its turn: {running} of {max} starts and wakes under way',
     'launch.turn.order': 'Waiting for its turn: {ahead} ahead',
-    'launch.trust.title': 'Claude asks to trust this folder',
-    'launch.trust.repository': 'Claude asks to trust this repository',
-    'launch.trust.repositoryHint': 'Claude can then read, edit and run files anywhere in this repository.',
+    'launch.trust.title': '{agent} asks to trust this folder',
+    'launch.trust.repository': '{agent} asks to trust this repository',
+    'launch.trust.repositoryHint': '{agent} can then read, edit and run files anywhere in this repository.',
     'launch.trust.trustingRepository': 'Trusting the repository…',
     'launch.trust.hint':
       'It can then read, edit and run files there. Trust it if you know what is in it; else close the tab.',
@@ -86,6 +86,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.trust.closed': 'Tab closed',
     'launch.err.notTrust': 'The tab does not show the trust dialog for this folder now: look at it in herdr',
     'launch.err.trustCursor': 'Could not tell which answer is picked in the trust dialog: answer it in herdr',
+    'launch.err.trustOther': 'Another answer is picked in the trust dialog now: answer it in herdr',
     'launch.err.message.draft': 'Something is typed in its input box, so the first message was not sent',
     'launch.failed': 'Did not start',
     'launch.retry': 'Retry…',
@@ -94,6 +95,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.copyError': 'Copy the error',
     'launch.hint.dialog':
       '{agent} asks something before it starts, usually whether to trust this folder. Answer in herdr and the board will continue.',
+    'launch.hint.dialogNamed': '{agent} waits at: {dialog}. Answer in herdr and the board will continue.',
     'launch.hint.dialogFailed':
       '{agent} asks something before it starts, usually whether to trust this folder. Answer in herdr, then name the session and send the first message there, or dismiss this and retry.',
     'launch.hint.timeout':
@@ -272,15 +274,15 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.step.message': 'Отправляю первое сообщение…',
     'launch.step.command': 'Запускаю через {name}…',
     'launch.step.done': 'Запущена, жду, когда herdr её покажет…',
-    'launch.step.trust': 'Claude спрашивает, доверять ли этой папке',
+    'launch.step.trust': '{agent} спрашивает, доверять ли этой папке',
     'launch.step.trusting': 'Доверяю папке…',
     'launch.step.queue': 'Ждёт очереди на запуск…',
     'launch.turn.memory': 'Ждёт памяти: свободно {free} МБ, запуски ждут ниже {need} МБ',
     'launch.turn.starts': 'Ждёт очереди: идут {running} из {max} запусков и пробуждений',
     'launch.turn.order': 'Ждёт очереди: впереди {ahead}',
-    'launch.trust.title': 'Claude спрашивает, доверять ли этой папке',
-    'launch.trust.repository': 'Claude спрашивает, доверять ли этому репозиторию',
-    'launch.trust.repositoryHint': 'Тогда Claude сможет читать, менять и запускать файлы во всём репозитории.',
+    'launch.trust.title': '{agent} спрашивает, доверять ли этой папке',
+    'launch.trust.repository': '{agent} спрашивает, доверять ли этому репозиторию',
+    'launch.trust.repositoryHint': 'Тогда {agent} сможет читать, менять и запускать файлы во всём репозитории.',
     'launch.trust.trustingRepository': 'Доверяю репозиторию…',
     'launch.trust.hint':
       'Тогда он сможет читать, менять и запускать файлы в ней. Доверяй, если знаешь, что там; иначе закрой вкладку.',
@@ -289,6 +291,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.trust.closed': 'Вкладка закрыта',
     'launch.err.notTrust': 'Во вкладке сейчас нет вопроса о доверии к этой папке: посмотри её в herdr',
     'launch.err.trustCursor': 'Не понял, какой ответ выбран в вопросе о доверии: ответь в herdr',
+    'launch.err.trustOther': 'В вопросе о доверии сейчас выбран другой ответ: ответь в herdr',
     'launch.err.message.draft': 'В поле ввода уже что-то набрано, первое сообщение не отправлено',
     'launch.failed': 'Не запустилась',
     'launch.retry': 'Повторить…',
@@ -297,6 +300,8 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.copyError': 'Скопировать ошибку',
     'launch.hint.dialog':
       '{agent} о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Перейди в herdr и ответь, дальше доска продолжит сама.',
+    'launch.hint.dialogNamed':
+      '{agent} ждёт на вопросе: {dialog}. Перейди в herdr и ответь, дальше доска продолжит сама.',
     'launch.hint.dialogFailed':
       '{agent} о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Ответь в herdr, потом дай сессии имя и отправь первое сообщение там, или убери это и повтори.',
     'launch.hint.timeout': 'Слишком долго. Посмотри её вкладку в herdr: она может ещё грузиться или ждать ответа.',

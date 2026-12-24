@@ -34,9 +34,14 @@ import { run } from '../../adapters/process.ts'
 import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
 import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
-import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
+import { CODEX_AGENT, codexHooksReview, isCodexSession } from '../../core/codex.ts'
 import { compactWindowTokens } from '../../core/compact.ts'
-import { codexChoiceDialog, startupDialogTitle } from '../../core/dialogs/codex-input.ts'
+import {
+  codexChoiceDialog,
+  codexComposerUp,
+  codexKeyedDialog,
+  startupDialogTitle,
+} from '../../core/dialogs/codex-input.ts'
 import { keyTowardYes, type TrustDialog, trustFor } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
@@ -124,6 +129,8 @@ export interface Launch extends LaunchRequest {
   abort: AbortController
   trusting: boolean
   trustTarget?: TrustTarget
+  /** The dialog a Codex fork waits at, by its fixed name: it has no session card to name it on yet (#1407). */
+  dialog?: string
 }
 
 /**
@@ -446,6 +453,14 @@ export function launchRunner({
     for (;;) {
       if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
       const agent = await agentNow(l)
+      if (agent?.kind === CODEX_AGENT && !agent.session && (agent.status === 'blocked' || ready(agent))) {
+        const screen = await codexScreen(pane)
+        const dialog = startupDialogTitle(screen, CODEX_AGENT, codexKeyedDialog(screen)) ?? ''
+        if (screen && dialog !== (l.dialog ?? '')) {
+          l.dialog = dialog
+          step(l, 'agent')
+        }
+      }
       if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
       if (agent?.kind && (agent.kind !== 'codex' || agent.session?.toLowerCase() === l.fork?.toLowerCase()))
         throw new LaunchError(t('fork.err.identity'), 'other')
@@ -564,10 +579,18 @@ export function launchRunner({
     await openLaunchTab(l, ws, !existing)
   }
 
+  const codexScreen = (pane: string): Promise<string> =>
+    herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+
   /** Shared wait loop for a confirmed Codex startup/model chooser (#1252). */
   async function waitPastCodexDialog(l: Launch, pane: string): Promise<void> {
-    let screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+    let screen = await codexScreen(pane)
     if (!screen || !codexChoiceDialog(screen)) return
+    // herdr can call a Codex idle at its folder question: the card asks it here too (#831).
+    if (await trustShown(l)) {
+      await holdForTrust(l)
+      return
+    }
     l.state = 'waiting'
     step(l, 'dialog')
     const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
@@ -577,7 +600,7 @@ export function launchRunner({
         throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
       await pause(1500)
       await agentNow(l)
-      screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+      screen = await codexScreen(pane)
     }
     l.state = 'starting'
   }
@@ -619,7 +642,7 @@ export function launchRunner({
     } else if (kind === AGY_AGENT && !l.resume) {
       step(l, 'rename')
       await agyRename(pane, l.name).catch(err => deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`))
-    } else if (kind === CODEX_AGENT && l.message) {
+    } else if (kind === CODEX_AGENT && (l.message || (await trustShown(l)))) {
       await waitPastCodexDialog(l, pane)
     }
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
@@ -818,13 +841,17 @@ export function launchRunner({
         }
         continue
       }
-      if (ready(agent)) {
+      // herdr can call a Codex idle at a dialog, and what is typed there answers it: only its screen says.
+      const screen = l.agent === CODEX_AGENT ? await codexScreen(paneOf(l)) : null
+      const past = screen === null || (codexComposerUp(screen) && !codexHooksReview(screen))
+      if (ready(agent) && past) {
         l.state = 'starting'
         return agent
       }
       // Trusted, and Claude asks something else (a project's MCP servers, say): that one is
       // answered in herdr, and the card says so instead of "trusting" on and on.
-      if (l.state === 'trust' && agent?.status === 'blocked' && !(await trustShown(l))) {
+      const asks = screen === null ? agent?.status === 'blocked' : codexKeyedDialog(screen) || codexHooksReview(screen)
+      if (l.state === 'trust' && asks && !(await trustShown(l))) {
         l.state = 'waiting'
         step(l, 'dialog')
       }
@@ -911,7 +938,8 @@ export function launchRunner({
   /**
    * "Trust and continue" for a launch held at the trust dialog: only on the dialog for its folder,
    * the cursor moved one key at a time to "Yes" as the screen shows it, then Enter. The launch
-   * goes on by itself once Claude is ready.
+   * goes on by itself once Claude is ready. Codex opens with "Trust and continue" marked, so it gets
+   * Enter or nothing: another mark means somebody is answering in that terminal (#831).
    */
   async function answerTrust(l: Launch): Promise<TrustAnswer> {
     if (l.trusting) return { ok: true }
@@ -922,6 +950,7 @@ export function launchRunner({
         if (!d || !l.pane) return { ok: false, error: t('launch.err.notTrust') }
         const key = keyTowardYes(d)
         if (key === null) return { ok: false, error: t('launch.err.trustCursor') }
+        if (key && l.agent === CODEX_AGENT) return { ok: false, error: t('launch.err.trustOther') }
         if (key === '') {
           await herdr(['pane', 'send-keys', l.pane, 'enter'])
           step(l, 'trusting')

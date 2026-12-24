@@ -241,6 +241,8 @@ export interface LaunchView {
   step: LaunchStep
   /** What accepting the dialog will trust. Older nodes only sent cwd. */
   trustTarget?: TrustTarget
+  /** The dialog it waits at, by name, where no session card names it (a Codex fork, #1407). */
+  dialog?: string
   error: string
   kind: LaunchFailure | ''
   pane: string | null
