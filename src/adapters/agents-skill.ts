@@ -33,7 +33,7 @@ export function installSkill(dir: string, source: string, name: string = SKILL):
 }
 
 /** Whether a path is itself a link (a junction on Windows too). */
-function isLink(path: string): boolean {
+export function isLink(path: string): boolean {
   try {
     return lstatSync(path).isSymbolicLink()
   } catch {
