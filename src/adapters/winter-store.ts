@@ -12,11 +12,20 @@ export const winterFile = (): string => join(stateDir(), 'winter.json')
 export interface WinterView {
   year: string
   winter: Winter
+  /** What the owner wrote the winter before for this one (#1495), once it is there to be read. */
+  letter?: string
+}
+
+/** The letter out of the winter before `year`. */
+function letterFor(all: Record<string, unknown> | null | undefined, year: string): { letter?: string } {
+  const how = winterFrom(all?.[String(Number(year) - 1)]).tree?.made.find(m => m.id === 'letter')?.how
+  return how ? { letter: how } : {}
 }
 
 export function readWinter(now = Date.now()): WinterView {
   const year = winterOf(now)
-  return { year, winter: winterFrom(readJson(winterFile(), isRecord)?.[year]) }
+  const all = readJson(winterFile(), isRecord)
+  return { year, winter: winterFrom(all?.[year]), ...letterFor(all, year) }
 }
 
 /** A file that is no JSON object is put aside under a name of its own before the first write, never written over. */
@@ -33,11 +42,13 @@ export function changeWinter(op: WinterOp, now = Date.now()): WinterView {
   const year = winterOf(now)
   const file = winterFile()
   let winter = winterFrom(null)
+  let letter: { letter?: string } = {}
   updateJson(
     file,
     current => {
       if (!current) keepBroken(file)
       const kept = current?.[year]
+      letter = letterFor(current, year)
       const before = winterFrom(kept)
       winter = applyWinter(before, op, now)
       if (winter === before) return undefined
@@ -47,5 +58,5 @@ export function changeWinter(op: WinterOp, now = Date.now()): WinterView {
     },
     isRecord,
   )
-  return { year, winter }
+  return { year, winter, ...letter }
 }

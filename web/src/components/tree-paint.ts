@@ -3,6 +3,7 @@
 import type { HungToy, Tree } from '../../../src/core/winter-tree.ts'
 import { CELLS, contextOf, SHEET, STAR, TOYS } from '../models/tree.ts'
 import { besideApp } from './files/viewers.ts'
+import { flakePicture } from './flake-paint.ts'
 
 /**
  * A picture the board serves beside app.js. Nobody keeps it: unpacked it is megabytes, needed for the
@@ -58,7 +59,7 @@ export function paintTree(
   ctx: CanvasRenderingContext2D,
   body: CanvasImageSource,
   { toys, more }: Sheets,
-  { hung, star }: Pick<Tree, 'hung' | 'star'>,
+  { hung, star, made }: Pick<Tree, 'hung' | 'star' | 'made'>,
   width: number,
   height: number,
   { larger = LARGER, dry = 0, garland }: { larger?: number; dry?: number; garland?: () => void } = {},
@@ -75,7 +76,10 @@ export function paintTree(
     ctx.save()
     ctx.translate(x * width, (y + (toy.heavy ?? 0)) * height)
     ctx.rotate(((toy.rest ?? 0) * Math.PI) / 180)
-    picked(toy.cell, -toy.hook * size, 0, size, toy.more && more)
+    if (toy.drawn) {
+      const how = made.find(m => m.id === id)?.how
+      ctx.drawImage(flakePicture(how, Math.ceil(size)), -toy.hook * size, 0, size, size)
+    } else picked(toy.cell, -toy.hook * size, 0, size, toy.more && more)
     ctx.restore()
   }
   if (star)

@@ -32,6 +32,8 @@ export interface PageHost {
   close(): void
   /** Reduced motion. */
   still(): boolean
+  /** What the owner wrote last winter to be read in this one; '': nothing. */
+  letter(): string
   /** What it is like outside, where the board knows: °C, and whether something falls from the sky. */
   weather(): { t: number; wet: boolean } | null
 }

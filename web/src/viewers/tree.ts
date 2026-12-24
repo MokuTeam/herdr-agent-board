@@ -18,13 +18,16 @@ import {
   treeDay,
 } from '../models/tree.ts'
 import { lamps } from './tree/bisect.ts'
-import { button, make } from './tree/dom.ts'
+import { button, make, readMade } from './tree/dom.ts'
+import { flake } from './tree/flake.ts'
+import { fridge } from './tree/fridge.ts'
+import { hill } from './tree/hill.ts'
 import { history } from './tree/history.ts'
 import { type PageHost, say, type Task, type TaskHost, type TreeHost } from './tree/host.ts'
 import { hunt } from './tree/hunt.ts'
 import { FOUND, log } from './tree/log.ts'
 import { merge } from './tree/merge.ts'
-import { givenBy, nextParcel, parcel, parcelDate, suitcase } from './tree/parcels.ts'
+import { givenBy, mail, nextParcel, parcel, parcelDate, suitcase } from './tree/parcels.ts'
 import { permits } from './tree/permits.ts'
 import { riddle } from './tree/riddle.ts'
 import { shot } from './tree/shot.ts'
@@ -38,10 +41,14 @@ const PLAY: Record<string, (host: TaskHost) => Task> = {
   bisect: lamps,
   history,
   hunt,
+  flake,
+  fridge,
+  hill,
 }
 
 const CASE = 'case'
 const LOG = 'log'
+const MAIL = 'mail'
 
 export interface TreeView {
   /** A key before the page sees it; true when it was for the tree. */
@@ -71,6 +78,7 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
       big?.writes()
     },
   }
+  readMade(id => page.tree().made.find(m => m.id === id)?.how)
   const box = make('div', 'tree-box')
   const list = make('div', 'tree-list')
   const side = make(
@@ -84,7 +92,7 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
   const picture = button(t('tree.shot'), 'button tree-snap', () => start('shot', t('tree.shot.title'), shot, []))
   const view = make('div', 'tree-view', {}, {}, side, picture)
   const room = make('div', 'tree-play', { hidden: '' })
-  for (const name of ['toys', 'more', 'parcel', 'twine', 'case'])
+  for (const name of ['toys', 'more', 'parcel', 'twine', 'case', 'alive', 'dishes', 'key'])
     root.style.setProperty(`--tree-${name}`, `url("${host.asset(`tree-${name}.webp`)}")`)
   root.append(view, room)
 
@@ -183,6 +191,8 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
       return row(title, t(`tree.quest.${q.id}.note`), isDone(tree, q.id), () => {
         const play = PLAY[q.id]
         if (play) start(q.id, title, play, q.won)
+        // The key is on the tree, where one sees what it does.
+        else big?.wind()
       })
     })
     const n = nextRiddle()
@@ -199,6 +209,14 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
         startCase,
       )
       el.classList.add('tree-case-row', wrapped ? 'open' : 'read')
+      rows.push(el)
+    }
+    if (host.letter()) {
+      const read = isDone(tree, MAIL)
+      const el = row(t('tree.mail'), t(read ? 'tree.mail.read' : 'tree.mail.note'), false, () =>
+        start(MAIL, t('tree.mail'), mail, []),
+      )
+      el.classList.add(read ? 'read' : 'open')
       rows.push(el)
     }
     const finds = tree.done.filter(d => d.id.startsWith(FOUND)).length

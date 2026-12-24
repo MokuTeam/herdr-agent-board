@@ -607,3 +607,119 @@
 }
 @keyframes tree-writes-still { 0%, 100% { opacity: 0; } 15%, 85% { opacity: 1; transform: rotate(90deg); } }
 @keyframes tree-comet-still { 0%, 100% { opacity: 0; } 30%, 60% { opacity: 1; } }
+
+/* ================================================================ the holidays (#1495) */
+/* What rings lights up around itself. */
+.tree-toy::after { content: ''; position: absolute; inset: -46%; border-radius: 50%; background: radial-gradient(circle, rgba(255, 226, 150, 0.72), rgba(255, 206, 120, 0.2) 44%, transparent 68%); opacity: 0; pointer-events: none; }
+.tree-sprite.drawn { background: none; }
+.tree-sprite.drawn canvas { display: block; width: 100%; height: 100%; }
+.tree-toy[data-toy="icicle"] .tree-sprite { transition: scale 0.6s ease; }
+.tree-toy.on-air .tree-sprite { filter: drop-shadow(0 0 9px rgba(255, 190, 96, 0.9)); }
+
+/* The key, and the light that goes round */
+.tree-key { position: absolute; top: calc(var(--size) / -2); left: 0; z-index: 3; width: var(--size); height: var(--size); padding: 0; border: 0; background: none; cursor: grab; touch-action: none; }
+.tree-key[hidden] { display: none; }
+.tree-key i { display: block; width: 100%; height: 100%; background: var(--tree-key) center / contain no-repeat; filter: drop-shadow(0 3px 3px rgba(4, 12, 24, 0.45)); }
+.tree-key:hover i { filter: drop-shadow(0 0 7px rgba(255, 214, 128, 0.75)); }
+.tree-key.held { cursor: grabbing; }
+.tree-key:focus-visible { outline: 2px solid #ffd27a; outline-offset: 3px; border-radius: 12px; }
+.tree-hall { position: absolute; inset: 0; overflow: hidden; background: rgba(8, 14, 34, 0.34); opacity: 0; transition: opacity 0.9s ease; pointer-events: none; }
+.plays .tree-hall { opacity: 1; }
+.tree-beam { position: absolute; top: 0; bottom: 0; left: calc(var(--wide) / -2); width: var(--wide); background: linear-gradient(90deg, transparent, rgba(255, 228, 164, 0.2) 24%, rgba(255, 236, 190, 0.5) 50%, rgba(255, 228, 164, 0.2) 76%, transparent); mask-image: linear-gradient(transparent, #000 16% 84%, transparent); }
+.tree-room .tree-tune { top: 56px; }
+.tree-tune[hidden] { display: none; }
+.hush .tree-tune, .hush .tree-key { opacity: 0; }
+
+/* Who came by post */
+.tree-room .tree-cousin { left: auto; right: clamp(8px, 7%, 64px); width: 66px; }
+.tree-cousin svg, .cousin svg { transform: scaleX(-1); filter: hue-rotate(-42deg) saturate(0.86); }
+.tree-room .tree-say.hers { left: auto; right: clamp(14px, 7%, 64px); bottom: calc(3% + 104px); border-radius: 15px 15px 4px 15px; transform-origin: 80% 100%; }
+.cousin { width: min(150px, 34vw); }
+.cousin svg { display: block; width: 100%; height: auto; overflow: visible; stroke: none; }
+.alive { --tree-parcel: var(--tree-alive); }
+
+/* The telegram, the letter */
+.post.wire { display: block; padding: 20px 26px; background: repeating-linear-gradient(transparent 0 33px, rgba(58, 52, 40, 0.16) 33px 34px) 0 14px, #ece2c6; font: 600 17px/34px ui-monospace, 'Cascadia Mono', Menlo, monospace; letter-spacing: 0.04em; }
+.wire b { display: block; letter-spacing: 0.28em; }
+.letter, .tree-mail { display: grid; justify-items: center; gap: 14px; }
+.letter textarea, .letter-open { width: min(430px, 84vw); padding: 20px 22px; border: 0; border-radius: 4px; background: repeating-linear-gradient(transparent 0 29px, rgba(76, 110, 168, 0.24) 29px 30px) 0 18px, #fbf8ef; color: #27324d; font: italic 17px/30px Georgia, 'Times New Roman', serif; box-shadow: 0 12px 28px rgba(4, 10, 28, 0.44); resize: none; }
+.letter textarea { height: 226px; }
+.letter textarea:focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; }
+.letter textarea::placeholder { color: rgba(39, 50, 77, 0.5); }
+.letter-open { max-height: 52vh; overflow: auto; overflow-wrap: anywhere; }
+.tree-mail { align-content: center; min-height: 100%; padding: 24px; }
+.letter-envelope { position: relative; display: grid; place-items: end center; width: min(330px, 80vw); aspect-ratio: 1.6; padding: 18px; border-radius: 6px; background: linear-gradient(to bottom right, transparent 49.6%, rgba(90, 70, 40, 0.26) 50%, transparent 50.6%) left top / 50% 62% no-repeat, linear-gradient(to bottom left, transparent 49.6%, rgba(90, 70, 40, 0.26) 50%, transparent 50.6%) right top / 50% 62% no-repeat, #f0e5cb; color: #3a3428; font: italic 15px/1.4 Georgia, 'Times New Roman', serif; box-shadow: 0 12px 28px rgba(4, 10, 28, 0.44); }
+.letter-envelope i { position: absolute; left: 50%; top: 61%; width: 46px; height: 46px; margin: -23px; border-radius: 50%; background: radial-gradient(circle at 38% 32%, #e2604f, #a92f27 70%); box-shadow: 0 2px 4px rgba(60, 20, 10, 0.5), inset 0 0 0 5px rgba(120, 24, 20, 0.35); }
+.open .parcel:has(.letter) { width: auto; aspect-ratio: auto; }
+.open .parcel-inside:has(.letter) { position: static; }
+.letter-small { display: block; margin: 10% 14%; aspect-ratio: 0.8; border-radius: 2px; background: repeating-linear-gradient(transparent 0 14%, rgba(76, 110, 168, 0.36) 14% 18%), #fbf8ef; box-shadow: 0 2px 4px rgba(40, 20, 6, 0.42); }
+.case-pinned .cousin { width: 78%; margin: 0 auto; }
+
+/* The three of the holidays: a field, and under it what is said and the buttons */
+.tree-flake, .tree-fridge { grid-template-rows: minmax(0, 1fr) auto; }
+/* The end of these two lies over the scene, which stays where it is. */
+.tree-hill, .tree-fridge { position: relative; }
+.tree-hill { grid-template-rows: minmax(0, 1fr); }
+.tree-hill .hill-field { margin: 0; border-radius: 0; }
+.tree-hill .hill-foot { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; }
+.tree-fridge { grid-template-rows: minmax(0, 1fr) 74px; }
+.tree-fridge .fridge-foot { z-index: 6; align-self: end; }
+.tree-fridge .fridge-foot:has(.tree-end) { position: absolute; right: 7%; bottom: 24%; }
+.tree-hill .hill-foot:has(.tree-end) { right: auto; left: 3%; bottom: 3%; }
+.tree-room :is(.flake-foot, .fridge-foot, .hill-foot):not(:has(> :not(:empty))) { visibility: hidden; }
+.flake-foot, .fridge-foot, .hill-foot { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: start; gap: 10px; width: max-content; max-width: calc(100% - 20px); margin: 0 auto 16px; padding: 12px 24px 15px; border-radius: 20px; background: rgba(20, 30, 60, 0.86); text-align: center; }
+.tree-room :is(.flake-foot, .fridge-foot, .hill-foot):has(.tree-end) { padding: 0; background: none; }
+.tree-room :is(.flake-foot, .fridge-foot, .hill-foot) .tree-end { max-width: 100%; margin: 0; background: rgba(20, 30, 60, 0.9); }
+.flake-field { cursor: crosshair; }
+.flake-swap { display: flex; align-items: center; gap: 14px; }
+.flake-old canvas { display: block; width: 74px; height: 74px; }
+
+.fridge-field { --c: 60px; }
+.fridge-box { position: absolute; left: var(--fx); top: var(--fy); width: calc(var(--c) * 4); height: calc(var(--c) * 6); border-radius: 6px; background: repeating-linear-gradient(transparent 0 calc(var(--c) - 2px), rgba(110, 150, 184, 0.34) calc(var(--c) - 2px) var(--c)), linear-gradient(#f9fdff, #cfe2f1); box-shadow: 0 0 0 calc(var(--c) * 0.15) #e8edf5, 0 0 0 calc(var(--c) * 0.15 + 1.5px) #b9c5d8, 0 26px 50px rgba(4, 10, 28, 0.46); }
+.fridge-lamp { position: absolute; inset: 0; border-radius: 6px; background: radial-gradient(60% 34% at 50% 0, rgba(255, 246, 206, 0.95), transparent); }
+.fridge-ghost { position: absolute; width: calc(var(--w) * var(--c)); height: calc(var(--h) * var(--c)); border-radius: 10px; background: rgba(66, 132, 214, 0.2); box-shadow: inset 0 0 0 2px rgba(66, 132, 214, 0.6); }
+.fridge-ghost[hidden] { display: none; }
+.fridge-mustard { position: absolute; left: calc(var(--c) * 3); top: calc(var(--c) * 5); width: var(--c); height: var(--c); padding: 0; border: 0; background: none; cursor: pointer; }
+.fridge-mustard .tree-sprite { width: 100%; height: 100%; }
+.fridge-table { position: absolute; left: calc(var(--tx) - var(--c) * 0.12); top: calc(var(--ty) - var(--c) * 0.12); width: calc(var(--c) * 6.24); height: calc(var(--c) * 4.24); border-radius: 10px; background: linear-gradient(rgba(196, 62, 54, 0.62) 0 0) center / calc(100% - 14px) 3px no-repeat, linear-gradient(#efe6d6, #e2d6c1); background-position: center 9px, center; box-shadow: inset 0 0 0 6px #efe6d6, inset 0 0 0 9px rgba(196, 62, 54, 0.62), 0 14px 30px rgba(4, 10, 28, 0.36); }
+.fridge-dish { position: absolute; top: 0; left: 0; z-index: 2; width: calc(var(--w) * var(--c)); height: calc(var(--h) * var(--c)); padding: 0; border: 0; background: var(--tree-dishes) calc(var(--col) * var(--c) * -1) calc(var(--row) * var(--c) * -1) / calc(var(--c) * 4) calc(var(--c) * 6) no-repeat; cursor: grab; touch-action: none; transition: transform 0.34s cubic-bezier(0.3, 1.25, 0.5, 1), opacity 0.5s ease; filter: drop-shadow(0 3px 3px rgba(30, 40, 60, 0.3)); }
+.fridge-dish.held { z-index: 5; cursor: grabbing; transition: none; filter: drop-shadow(0 14px 12px rgba(20, 30, 50, 0.42)); }
+.fridge-dish:focus-visible, .fridge-mustard:focus-visible { outline: 2px solid #f3b43f; outline-offset: -1px; border-radius: 10px; }
+.fridge-dish.out { opacity: 0; }
+.fridge-door { position: absolute; left: calc(var(--fx) - var(--c) * 0.15); top: calc(var(--fy) - var(--c) * 0.15); z-index: 4; width: calc(var(--c) * 4.3); height: calc(var(--c) * 6.3); border-radius: 9px; background: linear-gradient(#a9b6ca 0 0) calc(100% - var(--c) * 0.22) 36% / calc(var(--c) * 0.12) 24% no-repeat, radial-gradient(circle, #e2604f 0 52%, transparent 56%) 24% 22% / calc(var(--c) * 0.3) calc(var(--c) * 0.3) no-repeat, radial-gradient(circle, #f3b43f 0 52%, transparent 56%) 37% 31% / calc(var(--c) * 0.24) calc(var(--c) * 0.24) no-repeat, radial-gradient(circle, #53a86b 0 52%, transparent 56%) 26% 40% / calc(var(--c) * 0.26) calc(var(--c) * 0.26) no-repeat, linear-gradient(100deg, #ffffff, #e3e9f3); box-shadow: inset 0 0 0 1.5px #c3cede; transform: perspective(calc(var(--c) * 22)) rotateY(-101deg); transform-origin: 0 50%; transition: transform 0.85s cubic-bezier(0.5, 0, 0.3, 1.12); pointer-events: none; }
+.fridge-note { position: absolute; left: 17%; top: 23%; width: 34%; padding: 9% 7% 4%; background: #fffdf4; box-shadow: 0 2px 5px rgba(60, 80, 110, 0.3); transform: rotate(-4deg); }
+.fridge-note svg { display: block; width: 100%; height: auto; overflow: visible; stroke: none; }
+.shut .fridge-door { transform: perspective(calc(var(--c) * 22)) rotateY(0); }
+
+.hill-field { cursor: ns-resize; overflow: hidden; border-radius: 14px; }
+.hill-grip { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 30px; height: 30px; margin: -15px; padding: 0; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.96); color: #4a74b4; cursor: ns-resize; box-shadow: 0 2px 7px rgba(20, 40, 84, 0.38); transition: opacity 0.3s ease; }
+.hill-grip::before { content: '↕'; font: 700 15px/1 system-ui, sans-serif; }
+.hill-grip.held { background: #ffd27a; color: #4a3208; }
+.hill-grip:focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; }
+.riding .hill-grip { opacity: 0.25; }
+.hill-sledge { position: absolute; top: calc(var(--k, 8px) * -10.6); left: calc(var(--k, 8px) * -5.5); z-index: 3; width: calc(var(--k, 8px) * 11); height: calc(var(--k, 8px) * 11); transform-origin: 50% 96%; pointer-events: none; }
+/* Its rope is for the way up. */
+.hill-sledge .tree-sprite { width: 100%; height: 100%; clip-path: inset(50% 0 0); transform: scaleX(-1); }
+.hill-sledge i { position: absolute; left: 27%; bottom: 32%; width: 44%; transition: transform 0.4s cubic-bezier(0.3, 1.4, 0.5, 1); transform-origin: 50% 90%; }
+.hill-sledge i svg { display: block; width: 100%; height: auto; overflow: visible; stroke: none; }
+.hill-sledge.over i { transform: translate(46%, 26%) rotate(104deg); }
+.hill-sledge.wet .tree-sprite { opacity: 0.5; }
+.hill-tea { position: absolute; top: calc(var(--k, 8px) * -8.2); left: calc(var(--k, 8px) * -4); width: calc(var(--k, 8px) * 8); height: calc(var(--k, 8px) * 8); }
+.hill-tea .tree-sprite { width: 100%; height: 100%; }
+
+@media (max-width: 760px) {
+  .case-in:has(> :nth-child(17)) .case-parcel { width: 18%; }
+  .tree-room .tree-tune { top: 48px; }
+  .tree-room .tree-cousin { width: 40px; right: 8px; }
+  .tree-room .tree-say.hers { right: 10px; bottom: calc(3% + 66px); }
+  .tree-hill .hill-foot:has(.tree-end) { inset: 12px 0 auto; }
+  .tree-room :is(.flake-foot, .fridge-foot, .hill-foot) .tree-end { padding: 16px 20px; }
+  .flake-foot, .fridge-foot, .hill-foot { margin-bottom: 10px; padding: 10px 14px 12px; }
+  .hill-grip { width: 26px; height: 26px; margin: -13px; }
+  .tree-fridge { grid-template-rows: minmax(0, 1fr) 84px; }
+  .tree-fridge .fridge-foot:has(.tree-end) { right: 0; left: 0; bottom: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tree-beam { display: none; }
+  .fridge-dish, .fridge-door, .hill-sledge i { transition: none; }
+}

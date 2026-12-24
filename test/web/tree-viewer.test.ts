@@ -15,6 +15,7 @@ import {
   tasksOpen,
 } from '../../web/src/models/tree.ts'
 import { say } from '../../web/src/viewers/tree/host.ts'
+import { parcelDate } from '../../web/src/viewers/tree/parcels.ts'
 import { mount, type TreeView } from '../../web/src/viewers/tree.ts'
 
 const dom = new JSDOM('<!doctype html><body><div id="room"></div></body>', {
@@ -45,6 +46,7 @@ let head: { title: string; back: () => void } | null
 let listeners: Set<() => void>
 let shone: string[]
 let closed: number
+let letter = ''
 
 beforeAll(() => {
   for (const name of NAMES) {
@@ -117,6 +119,7 @@ async function open(from: Partial<Tree> = {}): Promise<void> {
     still: () => true,
     weather: () => null,
     shine: at => void shone.push(at),
+    letter: () => letter,
     close: () => void closed++,
   })
   // Its style sheet has come.
@@ -239,8 +242,8 @@ test('the first look says what there is to do, what it is for, and that more com
   // Right under the heading: on a phone the end of the list is out of view.
   expect(one('.tree-backlog h4').nextElementSibling?.firstElementChild?.textContent).toBe(t('tree.more'))
   view?.destroy()
-  // Switched on in November there is nothing new for weeks, and in January there is no more to come.
-  for (const day of [new Date(2026, 10, 20), new Date(2027, 0, 5)]) {
+  // Switched on in November there is nothing new for weeks, and on 14 January there is no more to come.
+  for (const day of [new Date(2026, 10, 20), new Date(2027, 0, 14)]) {
     setSystemTime(day)
     await open()
     expect(all('.tree-later')).toEqual([])
@@ -254,7 +257,7 @@ test('all of today answered: it says when the next one comes, and after the last
   await open({ done: done.slice(0, 6) })
   expect(one('.tree-later').textContent).toBe(t('tree.tomorrow'))
   view?.destroy()
-  setSystemTime(new Date(2027, 0, 5))
+  setSystemTime(new Date(2027, 0, 14))
   const parcels = Array.from({ length: PARCELS }, (_, n) => ({ id: parcelId(n), at: 1 }))
   const all_ = [...done, ...QUESTS.map(q => ({ id: q.id, at: 1 }))]
   // A tree finished with the version before has the suitcase to go on with, and its star.
@@ -692,4 +695,182 @@ test('a decoration of a newer version stays where it hangs, and hanging another 
   await until(() => tree.hung.length === 2)
   expect(tree.hung[0]).toEqual(hangs('train-from-2031', 0.4, 0.4))
   expect(ops.map(op => op.op)).toEqual(['tree-seen', 'tree-hang'])
+})
+
+const JAN = new Date(2027, 0, 14, 12)
+
+test('a snowflake is cut, unfolded and hung, three of them; the fourth asks before it takes a place', async () => {
+  setSystemTime(JAN)
+  await open()
+  const cutOne = async () => {
+    task(t('tree.quest.flake')).click()
+    const [snip, undo, unfold] = all('.flake-foot button') as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
+    expect([undo.disabled, unfold.disabled]).toEqual([true, true])
+    for (let i = 0; i < 4; i++) snip.click()
+    undo.click()
+    unfold.click()
+    await until(() => all('.tree-end').length)
+  }
+  for (const n of [1, 2, 3]) {
+    await cutOne()
+    expect(one('.tree-end .tree-sprite').classList.contains('drawn')).toBe(true)
+    expect([tree.made.length, tree.won.length]).toEqual([n, n])
+    head?.back()
+  }
+  expect(tree.made.map(m => m.id)).toEqual(tree.won.map(w => w.id))
+  const kept = structuredClone(tree.made)
+  await cutOne()
+  expect(tree.made).toEqual(kept)
+  one('.flake-swap button').click()
+  expect(tree.made).toHaveLength(3)
+  expect(tree.made.filter((m, i) => m.how !== kept[i]?.how)).toHaveLength(1)
+  head?.back()
+  expect(all('.tree-item .tree-sprite.drawn')).toHaveLength(3)
+  setSystemTime(DEC)
+})
+
+test('the fridge by Enter alone, taken out again and moved with the arrows; or some of it goes out in the cold', () =>
+  hurried(async () => {
+    setSystemTime(JAN)
+    await open()
+    task(t('tree.quest.fridge')).click()
+    const dish = (id: string) => {
+      const el = all('.fridge-dish').find(d => d.getAttribute('aria-label') === t(`tree.k.${id}`))
+      if (!el) throw new Error(`No ${id}`)
+      return (key: string) => el.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true }))
+    }
+    const said = () => one('.fridge-foot .tree-reply').textContent
+    dish('pot')('Enter')
+    dish('pot')('ArrowRight')
+    dish('pot')('ArrowUp')
+    expect(said()).toBe(t('tree.k.no'))
+    dish('pot')('Enter')
+    for (const id of ['pot', 'cake', 'herring', 'cheese', 'bottle', 'pickles', 'salad']) dish(id)('Enter')
+    expect(all('.fridge-dish.in')).toHaveLength(7)
+    dish('jelly')('Enter')
+    await until(() => all('.tree-end').length)
+    expect(tree.won).toMatchObject([{ id: 'mustard', by: 'fridge' }])
+    expect(one('.tree-end').textContent).toContain(t('tree.k.after'))
+
+    // Once more, the other way: no room, no room, and there is a balcony.
+    one('.tree-end button').click()
+    dish('pot')('Enter')
+    for (let i = 0; i < 6; i++) dish('pot')('ArrowUp')
+    one('.fridge-foot button').click()
+    await until(() => all('.tree-end').length)
+    expect(one('.tree-end').textContent).toContain(t('tree.k.after.balcony'))
+    expect(tree.won).toHaveLength(1)
+    setSystemTime(DEC)
+  }))
+
+test('the hill: into the stream first, then a heap is raised with the arrows and she gets her tea', () =>
+  hurried(async () => {
+    setSystemTime(JAN)
+    await open()
+    task(t('tree.quest.hill')).click()
+    const go = one('.hill-foot button')
+    go.click()
+    expect(one('.hill-foot .tree-reply').textContent).toBe(t('tree.h.stream'))
+    const heap = all('.hill-grip')[3]
+    const was = Number(heap?.getAttribute('aria-valuenow'))
+    for (let i = 0; i < 6; i++) heap?.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(Number(heap?.getAttribute('aria-valuenow'))).toBe(was + 12)
+    go.click()
+    await until(() => all('.tree-end').length)
+    expect(one('.tree-end').textContent).toContain(t('tree.h.won', { n: 2 }))
+    expect(tree.won).toMatchObject([{ id: 'sledge', by: 'hill' }])
+    setSystemTime(DEC)
+  }))
+
+test('the key: not there before its day; wound up it plays without a sound of the machine too, and is found', async () => {
+  // A clock of its own: a turn takes seconds.
+  const [now, frame] = [performance.now, globalThis.requestAnimationFrame]
+  let clock = 1000
+  try {
+    await open({ hung: ['duck', 'cat', 'bulb', 'candy', 'carrot'].map((id, i) => hangs(id, 0.3 + i * 0.1, 0.5)) })
+    expect(one('.tree-key').hidden).toBe(true)
+    view?.destroy()
+    setSystemTime(JAN)
+    performance.now = () => clock
+    globalThis.requestAnimationFrame = (fn: (at: number) => void) =>
+      setTimeout(() => {
+        clock += 90
+        fn(clock)
+      }, 0) as unknown as number
+    await open({ hung: ['duck', 'cat', 'bulb', 'candy', 'carrot'].map((id, i) => hangs(id, 0.3 + i * 0.1, 0.5)) })
+    expect([one('.tree-key').hidden, one('.tree-tune').hidden]).toEqual([false, true])
+    one('.tree-key').click()
+    expect(one('.tree-view').classList.contains('plays')).toBe(true)
+    const real = now.bind(performance)
+    for (const end = real() + 4000; one('.tree-view').classList.contains('plays') && real() < end; ) await later(5)
+    expect(one('.tree-say').textContent).toBe(t('tree.c.first'))
+    expect(tree.done.map(d => d.id)).toEqual(['chime', 'egg-chime'])
+    expect(one('.tree-tune').hidden).toBe(false)
+    // A task over the tree and it is quiet at once.
+    task(t('tree.quest.chime')).click()
+    expect(one('.tree-view').classList.contains('plays')).toBe(true)
+    task(t('tree.quest.hill')).click()
+    expect(one('.tree-view').classList.contains('plays')).toBe(false)
+  } finally {
+    performance.now = now
+    globalThis.requestAnimationFrame = frame
+    setSystemTime(DEC)
+  }
+})
+
+test('the last three parcels: a wire, somebody who stays, and a letter that is there again in December', async () => {
+  setSystemTime(JAN)
+  await open()
+  const unwrap = (n: number) => {
+    task(t('tree.case')).click()
+    all('.case-parcel')
+      .find(p => p.title === parcelDate(n, 'en'))
+      ?.click()
+    for (let i = 0; i < 8; i++) one('.parcel-foot button').click()
+  }
+  unwrap(21)
+  expect(one('.post.wire').textContent).toContain(t('tree.post.6').split('\n')[1] ?? '?')
+  head?.back()
+  head?.back()
+  expect(all('.tree-cousin')).toEqual([])
+  unwrap(22)
+  head?.back()
+  head?.back()
+  one('.tree-cousin').click()
+  expect(one('.tree-say').textContent).toBe(t('tree.cousin.1'))
+  unwrap(23)
+  const sheet = () => one('.letter textarea') as unknown as HTMLTextAreaElement
+  sheet().value = 'The lights are in the blue box'
+  sheet().dispatchEvent(new win.Event('input'))
+  // Called away: what was written is still there.
+  press('Escape')
+  all('.case-pinned').at(-1)?.click()
+  expect(sheet().value).toBe('The lights are in the blue box')
+  one('.letter button').click()
+  expect(tree.made).toMatchObject([{ id: 'letter', how: 'The lights are in the blue box' }])
+  expect(one('.letter-envelope').textContent).toContain(t('tree.letter.sealed'))
+  view?.destroy()
+
+  // Next winter: it is read once, and stays to be read.
+  setSystemTime(new Date(2027, 11, 16, 12))
+  letter = 'The lights are in the blue box'
+  await open()
+  task(t('tree.mail')).click()
+  expect(one('.letter-open').textContent).toBe(letter)
+  expect(tree.done.map(d => d.id)).toEqual(['mail'])
+  letter = ''
+  setSystemTime(DEC)
+})
+
+test('the decorations of the holidays do their thing by Enter, and find each other', async () => {
+  setSystemTime(JAN)
+  const ids = ['mitten', 'mitten-2', 'nutcracker', 'walnut', 'radio', 'astronaut', 'icicle', 'hedgehog', 'button']
+  await open({ won: won(...ids, 'mustard', 'sledge'), hung: ids.map((id, i) => hangs(id, 0.2 + (i % 5) * 0.12, 0.6)) })
+  for (const id of ids) {
+    const el = one(`.tree-toy[data-toy="${id}"]`)
+    el.click()
+    expect([id, (one('.tree-story').textContent ?? '').length > t(`tree.toy.${id}`).length + 5]).toEqual([id, true])
+  }
+  expect(eggs().sort()).toEqual(['egg-contact', 'egg-mittens', 'egg-nut'])
+  setSystemTime(DEC)
 })

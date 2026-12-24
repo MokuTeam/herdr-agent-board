@@ -89,3 +89,20 @@ test('the file of the version before is read as it is, and what comes now is add
   ])
   expect(onDisk()['2026'].snowmen).toEqual(was.snowmen)
 })
+
+test('a letter is read in the next winter, by every answer of the board, and not in its own or a later one (#1495)', () => {
+  isolatedHome()
+  const NEXT = new Date(2027, 11, 16).getTime()
+  changeWinter({ op: 'tree-made', id: 'letter', how: 'The blue box' }, new Date(2027, 0, 14, 12).getTime())
+  expect(readWinter(DEC).letter).toBeUndefined()
+  expect([readWinter(NEXT).letter, readWinter(NEXT).winter.tree]).toEqual(['The blue box', undefined])
+  expect(changeWinter({ op: 'tree-done', id: 'mail', won: [] }, NEXT).letter).toBe('The blue box')
+  // It is not copied: it stays where it was written.
+  expect(JSON.stringify(onDisk()['2027'])).not.toContain('blue')
+  expect(readWinter(new Date(2028, 11, 16).getTime()).letter).toBeUndefined()
+  // Nothing there, or something else in its place: no letter, and no error.
+  for (const kept of [{}, { tree: 7 }, { tree: { made: 'x' } }, { tree: { made: [{ id: 'letter', how: 5 }] } }]) {
+    put(JSON.stringify({ 2026: kept }))
+    expect(readWinter(NEXT).letter).toBeUndefined()
+  }
+})
