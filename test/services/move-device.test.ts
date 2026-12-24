@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createOpenMoves } from '../../src/adapters/open-moves.ts'
+import { createOpenMoves, type OpenMove } from '../../src/adapters/open-moves.ts'
 import { type MovePack, rekeyMovedWatch } from '../../src/core/move-device.ts'
 import type { LinkStatus, NodesConfig } from '../../src/core/nodes.ts'
 import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
@@ -161,7 +161,7 @@ test('the node gone while a file goes: called off at the source, which wakes it 
   const [r] = await w.run()
   expect(r?.result).toBe('refused')
   expect(r?.why).toContain('socket closed')
-  expect(w.asked).toEqual(['pack', 'abort'])
+  expect(w.asked).toEqual(['pack', 'callOff'])
 })
 
 test('its start failed there: called off, nothing settled', async () => {
@@ -206,7 +206,7 @@ test('a node without these routes is said to need an update; the source called o
   const w = world(path => (path === '/api/node/move/in/check' ? new Response('', { status: 404 }) : ok({})))
   const [r] = await w.run()
   expect(r?.why).toBe('server-1 runs a board without device moves: update it first')
-  expect(w.asked).toEqual(['pack', 'abort'])
+  expect(w.asked).toEqual(['pack', 'callOff'])
 })
 
 test('a device whose update is on its way takes no move and gives none: refused before anything is asked (#1454)', async () => {
@@ -275,7 +275,7 @@ test('a node that stops answering a move does not hold it for good: each request
     expect([at, r?.result, held]).toEqual([at, result, 0])
     expect(r?.why ?? r?.notes?.join('\n')).toContain(says)
     // The commit may have come through: it is not called off before the node says so (#1529).
-    expect(w.asked.includes('abort')).toBe(result === 'refused' && at !== '/in/commit')
+    expect(w.asked.includes('callOff')).toBe(result === 'refused' && at !== '/in/commit')
   }
   // from the node to this board
   const here: MoveIn = {
@@ -372,7 +372,7 @@ test('while the node is away nothing is asked; it is as soon as it is back, and 
   expect([w.after().length > 1, held(), logs]).toEqual([true, true, []])
   answered = true
   await until(() => !held())
-  expect(logs).toEqual([`move: ${S} called off on server-1, which had not answered`])
+  expect(logs).toEqual([`move: ${S} stays on server-1: server-1 did not answer (socket closed)`])
 })
 
 test('an older node is called off by the session however long another move from it ran before; a few minutes of tries, then given up (#1482)', async () => {
@@ -397,15 +397,41 @@ test('an older node is called off by the session however long another move from 
   }
 })
 
-test('a call-off that is given up is said in the log (#1482)', async () => {
+test('a call-off is asked for until the node answers, however long it is away; after an hour it holds no update any more, and a restart of this board goes on with it (#1529)', async () => {
   const pace = process.env.BOARD_TEST_PACE
   process.env.BOARD_TEST_PACE = '0.0001' // an hour in 0.4 s
   try {
-    const logs: string[] = []
+    const kept = join(dir, 'lost-pack')
     const moves = new Set<readonly string[]>()
-    await lostPack(gone, gone, { moves, log: text => logs.push(text) })
+    const before: unknown[] = []
+    let deaf = true
+    const w = await lostPack(
+      () => {
+        before.push(...createOpenMoves(kept).all())
+        return gone()
+      },
+      () => (deaf ? gone() : ok({ ok: true, woken: true })),
+      { moves, open: createOpenMoves(kept) },
+    )
+    // On disk before the node is asked: this board may stop with the pack on its way.
+    expect(before).toMatchObject([{ state: 'off', source: 'server-1', session: S, pack: null }])
+    expect(moves.size).toBe(1)
     await until(() => moves.size === 0)
-    expect(logs).toEqual([`move: ${S} could not be called off on server-1: if it sleeps there, wake it by hand`])
+    const tries = w.after().length
+    await until(() => w.after().length > tries)
+    const open = createOpenMoves(kept)
+    expect(open.all().length).toBe(1)
+    deaf = false
+    await until(() => !createOpenMoves(kept).all().length)
+    // The board started again has only what is on disk.
+    const told: unknown[] = []
+    const again = world((path, init) => {
+      told.push([path, JSON.parse(String(init.body)).move])
+      return ok({ ok: true, woken: true })
+    })
+    resumeMoves({ ...again.options, open })
+    await until(() => !open.all().length)
+    expect(told).toEqual([['/api/node/move/out/abort', w.asked[0]?.move]])
   } finally {
     process.env.BOARD_TEST_PACE = pace
   }
@@ -441,6 +467,91 @@ test('a node on a board before #1482 knows no move by its id: called off by the 
   expect(new Set(held.after())).toEqual(new Set(['/abort']))
   moves.clear()
   await until(() => held.after().includes(`/${S}/abort`))
+})
+
+/** This board as the target, which says no once the session is packed. */
+const refusing = { check: async () => ({ ok: false, error: 'repo', why: 'no room' }) } as unknown as MoveIn
+const packed = (): Response => ok({ ok: true, pack: PACK, key: S, wasAwake: true })
+
+test('a move that fails after the pack is called off at its node until that one answers, by the id of the move (#1523)', async () => {
+  const w = await lostPack(
+    packed,
+    (_path, n) => (n === 1 ? gone() : n === 2 ? new Response('', { status: 503 }) : ok({ ok: true, woken: true })),
+    { in: refusing },
+  )
+  expect(w.r).toMatchObject({
+    result: 'refused',
+    why: 'no room: the move is called off on server-1 as soon as it can be reached',
+  })
+  await until(() => w.asked.length === 4, 3000)
+  await Bun.sleep(400) // two more waits, at this pace
+  expect(w.after()).toEqual(['/abort', '/abort', '/abort'])
+  expect(typeof w.asked[0]?.move).toBe('string')
+  expect(new Set(w.asked.map(a => a.move)).size).toBe(1)
+  // One that answers is asked once, whether the session slept before or not.
+  for (const woken of [true, false]) {
+    const once = await lostPack(packed, () => ok({ ok: true, woken }), { in: refusing })
+    expect(once.r).toMatchObject({ result: 'refused', why: 'no room' })
+    await Bun.sleep(400)
+    expect(once.after()).toEqual(['/abort'])
+  }
+  // Not over there yet (its wake failed): asked again, for an hour at most, as each try may open a tab there.
+  const failed = await lostPack(packed, (_path, n) => ok({ ok: n > 1, woken: n > 1 }), { in: refusing })
+  await until(() => failed.asked.length === 3, 3000)
+  const pace = process.env.BOARD_TEST_PACE
+  process.env.BOARD_TEST_PACE = '0.0001'
+  try {
+    const [logs, open] = [[] as string[], createOpenMoves()]
+    const never = await lostPack(packed, () => ok({ ok: false, woken: false }), {
+      in: refusing,
+      open,
+      log: text => logs.push(text),
+    })
+    await until(() => !open.all().length, 10_000)
+    expect(never.after().length).toBe(240)
+    expect(logs).toEqual([expect.stringContaining('could not be woken again there: if it sleeps, wake it by hand')])
+  } finally {
+    process.env.BOARD_TEST_PACE = pace
+  }
+})
+
+test('a failed move from a node before #1482 is called off by its session, until it answers (#1523)', async () => {
+  const w = await lostPack(
+    packed,
+    (path, n) =>
+      n < 3
+        ? gone()
+        : path === '/api/node/move/out/abort'
+          ? new Response('', { status: 404 })
+          : ok({ ok: true, woken: false }),
+    { in: refusing },
+  )
+  await until(() => w.asked.length === 5, 3000)
+  await Bun.sleep(400)
+  expect(w.after()).toEqual(['/abort', '/abort', '/abort', `/${S}/abort`])
+})
+
+test('a commit that never went (the link had no door) is called off; so is a move this board was still carrying when it stopped (#1523)', async () => {
+  const kept = join(dir, 'carried')
+  const during: unknown[] = []
+  const w = world(
+    doorWith(path => {
+      if (path.includes('/in/blob/')) during.push(...createOpenMoves(kept).all())
+      return path === '/api/node/move/in/commit' ? new Response('', { status: 503 }) : null
+    }),
+    { open: createOpenMoves(kept) },
+  )
+  expect((await w.run())[0]).toMatchObject({ result: 'refused', why: 'server-1 is not reachable now' })
+  expect([w.asked, createOpenMoves(kept).all()]).toEqual([['pack', 'callOff'], []])
+
+  expect(during).toMatchObject([{ state: 'off', source: 'local', target: 'server-1' }])
+  const open = createOpenMoves()
+  for (const rec of during) open.save(rec as OpenMove)
+  const now = world(doorWith())
+  resumeMoves({ ...now.options, open })
+  await until(() => now.asked.length > 0, 3000)
+  await Bun.sleep(400)
+  expect([now.asked, now.seen, open.all()]).toEqual([['callOff'], [], []])
 })
 
 const MOVE = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
@@ -552,7 +663,7 @@ test('a move whose silent side is no device here any more is dropped, its source
   }
   // The target runs it and the source is gone: nothing is left to finish.
   const open = createOpenMoves()
-  open.save({ v: 1, move: MOVE, source: 'server-9', target: 'local', pack: PACK, state: 'finish' })
+  open.save({ v: 1, move: MOVE, source: 'server-9', target: 'local', session: S, pack: PACK, state: 'finish' })
   resumeMoves({ ...world(doorWith()).options, open })
   await until(() => !open.all().length, 3000)
 })

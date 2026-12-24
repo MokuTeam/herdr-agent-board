@@ -313,11 +313,12 @@ export function packPathOk(kind: PackFileKind, path: string): boolean {
 }
 
 /**
- * When the card of a move's session says by itself that nothing is heard, as its master may be gone: past the
- * longest move there is (half an hour to pack, an hour to fetch the files, half an hour to commit). Said
- * earlier, its owner would wake it here while it is still on its way there.
+ * When the card of a move's session says by itself that nothing is heard, as its master may be gone for good:
+ * past the longest move there is (half an hour to pack, an hour to fetch the files, two more for a last big
+ * one on a slow line, half an hour to commit). Said earlier, its owner would wake it here while it is still
+ * on its way there.
  */
-const HELD_QUIET_MS = 150 * 60_000
+const HELD_QUIET_MS = 5 * 3600_000
 
 /**
  * A card whose session sleeps for a move to another device that may run it by now (#1529,

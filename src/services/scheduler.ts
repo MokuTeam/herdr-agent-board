@@ -674,8 +674,6 @@ export function startScheduler({
         // typed into its pane meanwhile. The entry waits, unclaimed, and goes to the session its card
         // follows once the move ends (the card's move takes its entries along).
         if (switchUnderWay(entry.key) || (item && item.key !== entry.key && switchUnderWay(item.key))) continue
-        // Nor one asleep for a move to another device, which may run it by now (#1529).
-        if (item?.sleeping && awayRefusal(item)) continue
         // One-time recovery (#869): an entry held as "gone" under a node session's bare key is
         // retargeted to its full `@<node>:<key>` once, when uniquely matched on the aggregate.
         if (!item && !other && via && retargetKey) {
@@ -699,8 +697,9 @@ export function startScheduler({
         // An entry that does not wake (`noWake`, a thread's event, services/work-threads.ts): a
         // sleeping session gets it once it is awake again, however long that takes. It waits
         // without taking the session's turn, so another entry of it (a reminder that wakes it)
-        // goes as it would.
-        if (entry.noWake === true && item?.sleeping) {
+        // goes as it would. So does any of a session asleep for a move to another device, which may run it
+        // by now (#1529).
+        if (item?.sleeping && (entry.noWake === true || awayRefusal(item))) {
           untilAwake(entry, now)
           continue
         }

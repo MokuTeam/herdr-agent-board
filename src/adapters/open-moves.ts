@@ -1,5 +1,5 @@
 // The moves between devices whose end is not known yet (#1529, services/nodes/move-device.ts): one
-// file per move in <state>/open-moves, written before the target is asked to start the session and
+// file per move in <state>/open-moves, written before the source is asked to pack the session and
 // removed once both boards have answered, so a master that restarts in between settles them all the
 // same. Each holds the session's pack, the texts of its reminders too: only its owner reads it.
 import { mkdirSync, readdirSync, rmSync } from 'node:fs'
@@ -13,13 +13,19 @@ export interface OpenMove {
   move: string
   source: string
   target: string
-  /** As the target was given it. */
-  pack: MovePack
+  session: string
+  /** As the target was given it; null until the source has answered with it, when the move can only be off. */
+  pack: MovePack | null
   /**
-   * asked: the target was told to start the session, and whether it did is not known. runs: it did.
-   * finish: all but the source's end is done. off: it did not, and the source may have its session back.
+   * off: it does not run on the target (not asked to yet, or `why`), and the source may have its session
+   * back. asked: the target was told to start it, and whether it did is not known. runs: it did.
+   * finish: all but the source's end is done.
    */
-  state: 'asked' | 'runs' | 'finish' | 'off'
+  state: 'off' | 'asked' | 'runs' | 'finish'
+  /** Why it is off, for the owner. */
+  why?: string
+  /** How often its source has answered that the session is not awake again. */
+  tries?: number
   /** Its start there, once known; `launch` '' when only the session was seen there. */
   there?: { cwd: string; launch: string }
   /** The source's card says that the target has not answered. */
@@ -49,8 +55,9 @@ const isOpenMove = (v: unknown): v is OpenMove =>
   ID.test(v.move) &&
   typeof v.source === 'string' &&
   typeof v.target === 'string' &&
+  typeof v.session === 'string' &&
   STATES.has(v.state) &&
-  !('field' in movePackOf(v.pack))
+  (v.pack === null ? v.state === 'off' : !('field' in movePackOf(v.pack)))
 
 /** Those of the folder `dir`, read once; without one, kept in memory only. */
 export function createOpenMoves(dir?: string): OpenMoves {

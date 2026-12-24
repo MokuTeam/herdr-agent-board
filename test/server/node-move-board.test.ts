@@ -296,20 +296,28 @@ test('board move --device takes a sleeping session in a clean pushed checkout to
     )
     resumable(pair.master.box, sub)
     // The answer to its pack is lost on the way: refused, and called off there, so it can be moved again (#1482).
-    let calledOff = false
-    node.proxy.intercept = async (_method, path, forward) => {
-      if (path !== '/api/node/move/out' && path !== '/api/node/move/out/abort') return null
-      const answer = await forward()
-      calledOff = path.endsWith('/abort')
-      return calledOff ? answer : new Response('', { status: 502 })
+    // So is a move whose file did not come, with a call-off that the node did not hear at first (#1523).
+    for (const cut of ['/api/node/move/out', `/api/node/move/out/${S}/file/`]) {
+      let calls = 0
+      let calledOff = false
+      node.proxy.intercept = async (_method, path, forward) => {
+        const off = path === '/api/node/move/out/abort'
+        if (!off && (cut.endsWith('/') ? !path.startsWith(cut) : path !== cut)) return null
+        if (off && ++calls === 1) return new Response('', { status: 502 })
+        const answer = await forward()
+        if (off) calledOff = true
+        return off ? answer : new Response('', { status: 502 })
+      }
+      const lost = await post(pair.master.url, { targets: [`@server-1:${S}`], device: 'local' })
+      expect((lost.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'refused' })
+      await waitFor(
+        async () => calledOff,
+        () => {},
+      )
+      node.proxy.intercept = null
+      // The master drops the move once it has read the answer.
+      await Bun.sleep(200)
     }
-    const lost = await post(pair.master.url, { targets: [`@server-1:${S}`], device: 'local' })
-    expect((lost.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'refused' })
-    await waitFor(
-      async () => calledOff,
-      () => {},
-    )
-    node.proxy.intercept = null
     const back = await post(pair.master.url, { targets: [`@server-1:${S}`], device: 'local' })
     expect(back.status).toBe(200)
     const r = (back.body.results as Record<string, unknown>[])[0]
@@ -323,6 +331,46 @@ test('board move --device takes a sleeping session in a clean pushed checkout to
     close()
   }
 }, 90_000)
+
+test('a master that stops while the files go frees its session once it is back: held till then, the next reminder wakes it (#1529)', async () => {
+  const { pair, masterWakes, close } = await pairWithSession({ masterCfg: { scheduleTickSec: 0.2 } })
+  let answer = (): void => {}
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    const answered = new Promise<void>(done => (answer = done))
+    let copying = false
+    node.proxy.intercept = async (_method, path) => {
+      if (!path.includes('/move/in/blob/')) return null
+      copying = true
+      await answered
+      return new Response('', { status: 502 })
+    }
+    const cut = post(pair.master.url, { targets: [S], device: 'server-1' }).catch(() => null)
+    await waitFor(
+      async () => copying,
+      () => {},
+    )
+    const reminder = JSON.parse(readFileSync(entryFile(pair.master.box, 'abc123'), 'utf8'))
+    writeFileSync(entryFile(pair.master.box, 'abc123'), JSON.stringify({ ...reminder, next: Date.now() - 1000 }))
+    await Bun.sleep(1000)
+    expect(masterWakes).toEqual([])
+    // It waits as for a session asleep, and says so.
+    expect(JSON.parse(readFileSync(entryFile(pair.master.box, 'abc123'), 'utf8'))).toMatchObject({ why: 'asleep' })
+    pair.master.proc.kill()
+    await Promise.all([pair.master.proc.exited, cut])
+    await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    await waitFor(
+      async () => masterWakes.length > 0,
+      () => {},
+    )
+    expect(cardOf(pair.master.box).leaving).toBeUndefined()
+  } finally {
+    answer()
+    await close()
+  }
+}, 60_000)
 
 test('a master that stops with the commit under way keeps its session asleep from the start: a reminder due after the restart does not wake it (#1529)', async () => {
   const { pair, cwd, masterWakes, close } = await pairWithSession({ masterCfg: { scheduleTickSec: 0.2 } })

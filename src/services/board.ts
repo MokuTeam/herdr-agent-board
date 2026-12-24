@@ -81,6 +81,7 @@ import { archivedFiles, getArchived, hides, isArchived, settleReturned } from '.
 import { expireCallWaitsOnCard } from './call-start.ts'
 import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
+import { letGo } from './switch-held.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
 const paneTime = (value: unknown): number | null => {
@@ -926,7 +927,7 @@ export async function collect(
     // Its owner woke it here: nothing holds it any more.
     if (held && !base.sleeping && Math.max(base.since ?? 0, itemActivity) > held.at) {
       try {
-        if (heldMove(readCard(base.key))?.at === held.at) writeCard(base.key, { leaving: '' })
+        if (heldMove(readCard(base.key))?.at === held.at) letGo(base.key)
       } catch {} // its record is locked: the next refresh clears it
     }
     const agyParent =
