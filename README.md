@@ -1458,6 +1458,13 @@ carried (its file is gone or has another size than agy recorded, say) does not s
 outcome names it, its step and why, and a note stands in its place in the conversation. When the move
 is undone, the next one reads it again.
 
+The target gets what the source's model was given, which is not always what the transcript shows. A
+command agy took to the background gives the notice its model got (the task's id, the path of its log
+and the log so far), not the output it ended with, which the outcome counts as
+`background_task_output`. An error agy showed its model is a note; one it told only you is counted as
+`error_message`. A PDF and the tool definitions a tool search loaded do not go along: a line stands in
+their place, with the PDF's title when Claude Code kept one, and the outcome counts them.
+
 The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
 comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
 full name its start asked for, else the model family of its last Claude Code turn, as the profile sets

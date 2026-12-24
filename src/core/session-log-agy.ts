@@ -9,7 +9,9 @@
 // compaction: its summary replaces every step before it). System messages reach the model as well,
 // wrapped as "<SYSTEM_MESSAGE>" text: the ones that carry work (a subagent's message, a background
 // task's notice) become notes, the harness's own (hook output, reminders, plan mode) are left out
-// and counted, as the target's harness gives its own. Error messages are left out and counted.
+// and counted, as the target's harness gives its own. An error message is a note when agy showed it its
+// model, else left out and counted; a call taken to the background gives the notice its model saw, and the
+// task's output, which it did not see there, is counted (#1174).
 import {
   type AgyCall,
   type AgyMedia,
@@ -334,6 +336,11 @@ export function importAgy(
           leave(left, 'tool_result_without_call')
           break
         }
+        if (c.notice !== undefined) {
+          if (c.output || c.error || c.media.length) leave(left, 'background_task_output')
+          events.push({ ...base, kind: 'tool_result', call: c.call.id, parts: [{ type: 'text', text: c.notice }] })
+          break
+        }
         const parts: Part[] = []
         // A failed call's error text is what the model was given when there is no output (all 43 such steps checked).
         const text = c.error && !c.output.includes(c.error) ? [c.output, c.error].filter(Boolean).join('\n') : c.output
@@ -352,7 +359,8 @@ export function importAgy(
         else skip()
         break
       case 'error':
-        leave(left, 'error_message')
+        if (done && c.shown) events.push({ ...base, kind: 'note', text: c.shown, source: 'error_message' })
+        else leave(left, 'error_message')
         break
       case 'unknown':
         leave(left, `unknown_step:${row.step_type}`)

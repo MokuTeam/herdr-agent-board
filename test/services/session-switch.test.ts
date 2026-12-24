@@ -55,7 +55,7 @@ import { t } from '../../src/core/lang.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { bytesField, type Field, messageField, messageOf, stringField, varintField } from '../../src/core/protobuf.ts'
 import { markKey, type SessionEvent } from '../../src/core/session-log.ts'
-import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
+import { agyViewSize, importAgy, renderAgy } from '../../src/core/session-log-agy.ts'
 import { importClaude } from '../../src/core/session-log-claude.ts'
 import { movesOnBoard } from '../../src/core/session-switch.ts'
 import { TURN_RESUME_KIND } from '../../src/core/turn-resume.ts'
@@ -754,6 +754,44 @@ describe('a move that goes through', () => {
     expect(written).not.toContain(Buffer.from(old.bytes).toString('base64'))
     expect(written).toContain('[Image not carried over: old.png, its file is gone]')
     expect(written).toContain('[Image not carried over: source.png, agy kept neither the image nor a file of it]')
+  })
+
+  test('a move names what its target gets another way: a background task of agy, a PDF and a loaded tool of Claude Code (#1174)', async () => {
+    const w = world('agy', AGY)
+    imagesSource(w, [{ fields: [] }])
+    const dbPath = join(w.agyRoot, 'conversations', `${AGY}.db`)
+    const step = decodeStep(readAgyStepRows(dbPath).at(-1) as AgyStepRow)
+    const task = [stringField(1, 't-1'), stringField(2, '/logs/t-1.log'), stringField(3, 'started')]
+    const { step_payload } = encodeStep({ ...step, payload: [...(step.payload ?? []), messageField(148, task)] })
+    const db = new Database(dbPath)
+    db.query('UPDATE steps SET step_payload = ? WHERE idx = ?').run(step_payload, step.idx)
+    db.close()
+    const back = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!back.ok) throw new Error(back.error)
+    expect(back.text).toContain('background_task_output 1')
+    expect(claudeText(w, back.session)).toContain('Tool is running as a background task with task id: t-1')
+    expect(claudeText(w, back.session)).not.toContain('picture 0')
+
+    const c = world('claude', SID)
+    const call = { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'plan.pdf' } }
+    const pdf = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } }
+    const content = [pdf, { type: 'tool_reference', tool_name: 'WebFetch' }]
+    claudeSource(c, [
+      ...CLAUDE_LINES,
+      rec('a3', 'a2', {
+        type: 'assistant',
+        message: { id: 'm3', type: 'message', role: 'assistant', model: 'claude-x', content: [call] },
+      }),
+      user('u3', 'a3', [{ type: 'tool_result', tool_use_id: 'toolu_1', content }]),
+    ])
+    const out = await switchSession(c.ports, { item: c.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain('tool_result:document 1, tool_result:tool_reference 1')
+    const steps = JSON.stringify(
+      importAgy(out.session, readAgyStepRows(join(c.agyRoot, 'conversations', `${out.session}.db`)), null).events,
+    )
+    expect(steps).toContain('[Document not carried over: application/pdf]')
+    expect(steps).toContain('[Tool definition not carried over: WebFetch]')
   })
 
   test('every image carried: nothing said of images; many lost: ten named and how many more', async () => {

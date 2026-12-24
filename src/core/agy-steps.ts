@@ -141,14 +141,18 @@ export interface AgyMediaFile {
   size: number | null
 }
 
-/** What a step says. Thinking and thought signatures are only counted. */
+/**
+ * What a step says. Thinking and thought signatures are only counted. `notice`: what the model was given
+ * in place of the output of a call that went to the background. `shown`: what it was given of an error,
+ * absent when agy told only the user.
+ */
 export type AgyContent =
   | { kind: 'user'; text: string; left: string[]; media: AgyMedia[] }
   | { kind: 'planner'; text: string; calls: AgyCall[]; thinking: boolean; signatures: number }
-  | { kind: 'tool'; call: AgyCall; output: string; media: AgyMedia[]; error: string }
+  | { kind: 'tool'; call: AgyCall; output: string; media: AgyMedia[]; error: string; notice?: string }
   | { kind: 'system'; text: string; source: string }
   | { kind: 'checkpoint'; text: string }
-  | { kind: 'error' }
+  | { kind: 'error'; shown?: string }
   | { kind: 'unknown' }
 
 /** A step read: when it was made (ms, null without a timestamp), what it says, and the fields the codec does not know. */
@@ -183,7 +187,7 @@ const BODY: Readonly<Record<number, readonly [number, Known]>> = {
     },
   ],
   [STEP.PLANNER_RESPONSE]: [20, { 1: 'b', 3: 'b', 6: 'b', 7: CALL, 8: 'b', 11: 'b', 12: 'v', 14: 'b', 15: 'b' }],
-  // 1.6.0 adds a varint (6) to the error. The diagnostic is still in 3.
+  // 1.6.0 adds a varint (6) to the error. The diagnostic is still in 3. 4 is 1 when the model was told (shownOf).
   [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v', 6: 'v' }],
   [STEP.CHECKPOINT]: [
     30,
@@ -314,6 +318,30 @@ export function readStep(step: AgyStep): AgyStepView {
   return { ...base, content: contentOf(step, body, meta, payload), unknown: fixed }
 }
 
+/**
+ * What agy gave its model of a call it took to the background, from 148 {1: the task's id, 2: the path of its
+ * log, 3: the log so far}; undefined for any other call. The step's output is how the task ended, which the
+ * model hears in a system message of its own, if at all. Checked against agy's own requests (#1174): 1178 of
+ * 1178 such results begin so. Most go on with agy's advice for that moment ("YOU MUST TAKE ONE OF THE
+ * FOLLOWING TWO ACTIONS"); the step does not say which, and it is agy's own, so it is left out.
+ */
+function noticeOf(payload: readonly Field[]): string | undefined {
+  const task = subOf(payload, 148) ?? []
+  const [id, path, log] = [stringOf(task, 1), stringOf(task, 2), stringOf(task, 3)]
+  if (!id || !path) return undefined
+  const lines = [`Tool is running as a background task with task id: ${id}`, `Task logs are available at: ${path}`]
+  return [...lines, ...(log ? ['Log output:', log] : [])].join('\n')
+}
+
+/**
+ * What agy gave its model of an error: its short text (24.3.2), when 24.4 says the model was told. In agy's
+ * own requests (#1174) the 16 errors with it are there, and none of the 46 without it.
+ */
+function shownOf(body: readonly Field[]): string | undefined {
+  const text = int64Of(body, 4) ? stringOf(subOf(body, 3) ?? [], 2) : ''
+  return text ? `Error: ${text}` : undefined
+}
+
 function contentOf(step: AgyStep, body: Field[], meta: Field[], payload: Field[]): AgyContent {
   switch (step.type) {
     case STEP.USER_INPUT: {
@@ -343,20 +371,24 @@ function contentOf(step: AgyStep, body: Field[], meta: Field[], payload: Field[]
     case STEP.GENERIC: {
       const result = messageOf(body, 2) ?? []
       const error = messageOf(payload, 31)
+      const notice = noticeOf(payload)
       return {
         kind: 'tool',
         call: callOf(messageOf(meta, 4) ?? []),
         output: stringOf(result, 1),
         media: fieldsOf(result, 4).map(mediaOf),
         error: error ? stringOf(error, 2) : '',
+        ...(notice !== undefined && { notice }),
       }
     }
     case STEP.SYSTEM_MESSAGE:
       return { kind: 'system', text: stringOf(body, 1), source: stringOf(body, 3) }
     case STEP.CHECKPOINT:
       return { kind: 'checkpoint', text: stringOf(body, 5) }
-    default:
-      return { kind: 'error' }
+    default: {
+      const shown = shownOf(body)
+      return { kind: 'error', ...(shown !== undefined && { shown }) }
+    }
   }
 }
 
