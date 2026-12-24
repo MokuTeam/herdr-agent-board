@@ -232,7 +232,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/schedule': [['POST', '/api/schedule', 'door']],
   'POST /api/sleep': [['POST', '/api/sleep', 'door']],
   'POST /api/move': [['POST', '/api/move', 'door']],
-  'GET /api/archive': [['GET', '/api/archive', 'refused']],
+  'GET /api/archive': [['GET', '/api/archive', 'door']],
   'POST /api/archive': [['POST', '/api/archive', 'door']],
   // The archive panel's parked entries (#295): not in 6.2.
   'POST /api/archive/held': [['POST', '/api/archive/held', 'refused']],
