@@ -317,13 +317,22 @@ export function writeWhole(file: string, bytes: Uint8Array | string, mode?: numb
   }
 }
 
+/**
+ * A blob no commit names yet is kept this long after it was sent: it may be of a sync under way for
+ * another profile, or of one cut short that goes on where it stopped (#585).
+ */
+export const BLOB_KEPT_MS = 24 * 60 * 60_000
+
 /** The blobs a node was sent, by their SHA-256, in `<state>/node/blobs/`. */
 export interface BlobStore {
+  /** Whether `sha` is here and whole: what a crash left of one is not it. */
   has(sha: string): boolean
+  /** The names of the blobs here, whole or not (has() tells). */
+  names(): string[]
   read(sha: string): Buffer
-  /** Stores `bytes` as `sha`; false when they are not that hash. One already there is not written again. */
+  /** Stores `bytes` as `sha`; false when they are not that hash. One here whole is not written again. */
   put(sha: string, bytes: Uint8Array): boolean
-  /** Removes every blob not in `keep`. */
+  /** Removes every blob not in `keep`, but those sent within BLOB_KEPT_MS. */
   prune(keep: ReadonlySet<string>): void
 }
 
@@ -334,24 +343,45 @@ export function createBlobStore(dir: string): BlobStore {
     if (!SHA256.test(sha)) throw new Error(`not a SHA-256: ${sha.slice(0, 80)}`)
     return join(dir, sha)
   }
+  // Read and found whole by this process: a file is hashed once, and only a crash cuts one short.
+  const whole = new Set<string>()
+  const has = (sha: string): boolean => {
+    if (!SHA256.test(sha)) return false
+    if (whole.has(sha)) return existsSync(path(sha))
+    if (fileSha(path(sha)) !== sha) return false
+    whole.add(sha)
+    return true
+  }
+  const files = (): string[] => {
+    try {
+      return readdirSync(dir)
+    } catch {
+      return []
+    }
+  }
+  const fresh = (file: string): boolean => {
+    try {
+      return Date.now() - statSync(file).mtimeMs < BLOB_KEPT_MS
+    } catch {
+      return false
+    }
+  }
   return {
-    has: sha => SHA256.test(sha) && existsSync(path(sha)),
+    has,
+    names: () => files().filter(name => SHA256.test(name)),
     read: sha => readFileSync(path(sha)),
     put(sha, bytes) {
       if (sha256(bytes) !== sha) return false
-      if (!existsSync(path(sha))) writeWhole(path(sha), bytes, 0o600)
+      if (!has(sha)) writeWhole(path(sha), bytes, 0o600)
       return true
     },
     prune(keep) {
-      let names: string[] = []
-      try {
-        names = readdirSync(dir)
-      } catch {
-        return
+      for (const name of files()) {
+        const file = join(dir, name)
+        // A temporary name is a write that stopped half way: puts are synchronous, so none is under way.
+        if (name.endsWith('.tmp') || (SHA256.test(name) && !keep.has(name) && !fresh(file)))
+          rmSync(file, { force: true })
       }
-      // A temporary name is a write that stopped half way: puts are synchronous, so none is under way.
-      for (const name of names)
-        if ((SHA256.test(name) && !keep.has(name)) || name.endsWith('.tmp')) rmSync(join(dir, name), { force: true })
     },
   }
 }

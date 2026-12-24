@@ -484,7 +484,11 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   an older running copy takes the call in its own profile, does not find the session there and
   starts nothing). The board refuses the call before anything starts when it does not know the
   session's profile folder, and when the call goes to the viewer's computer (below), whose
-  MokuPilot runs the fork over ssh in its login's profile.
+  MokuPilot runs the fork over ssh in its login's profile. A viewer on one of the board's nodes is
+  let through: the MokuPilot there reaches the session over the node's own link, in its profile. The
+  board knows such a viewer by the node's address, or, through your own domain, by the window: one
+  the node's own agent-board opened on that computer (its `web` action, a notification) marks its
+  sign-in as that node's. A page opened there by hand, or before, does not: close it and open it so.
   Where the call starts is Settings → MokuPilot… (shown while the board offers calls):
   - **Auto** (the default): looking at the board on its own computer, the call starts there;
     from any other computer (through `tailscale serve`, your own domain, the remote mode), on
@@ -671,6 +675,10 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
   Phones start with lighter effects. A slow computer can switch to light effects and will try
   again after five minutes. A manual quality choice applies to all seasons until you select
   **Use automatic quality**. The system setting for reduced motion stops the animation.
+- From 15 December to 14 January a New Year tree stands by the frog. Click it to open the big one:
+  small tasks give decorations, and you hang them where you like. One more task opens each day until
+  31 December, and none of them closes. The tree is the same on all your devices. **New Year tree**
+  in the same settings puts it away and keeps what hangs on it.
 - **Live weather** shows the local temperature and follows the sky by day and night.
   Clouds, fog and distant lightning follow the forecast. Wind tilts rain and snow
   and gets its own scene in clear weather from 25 km/h. Rain and drizzle show as snow when the
@@ -838,7 +846,8 @@ profile and no other (from a card in the wrong profile, you choose). `spawn-agen
 agent, starts the new session in the agent's own profile, hidden or not; `--profile <id>` names
 another, shown one. See [spawn-agent](#spawn-agent). A MokuPilot call starts in the session's
 profile too, whichever one a running MokuPilot is in; by link (MokuPilot on the viewer's computer)
-it goes only from a session in the board's own profile (see [Web board](#web-board)).
+it goes only from a session in the board's own profile, or to a node of the board (see
+[Web board](#web-board)).
 
 **Waking stays in the profile.** Every wake, whoever asks for it (the Wake button, Enter on the
 terminal board, a message, a reminder, a restart, another session's SendMessage, a Telegram
@@ -1071,13 +1080,17 @@ In a folder Claude has not seen, it first asks whether to trust it. The launch t
 card, under "Needs me", with the folder: "Trust and continue" reads the dialog off the screen,
 checks it is for that folder, moves the cursor to "Yes" as the screen shows it and confirms; the
 board then names the session and sends the first message, each only into an empty input box.
-"Close the tab" closes it instead. The same holds when a launcher gives up there (spawn-agent
-says "waits for a dialog (folder trust?)"): the session is in its tab, so the board takes it from
-there rather than retry. A dialog Claude asks next (a project's MCP servers) is answered in
-herdr; the card says it waits there. On a node a session no board started (`spawn-agent` run there,
-or `claude` by hand) that stops at that dialog has the same card, under the name `spawn-agent` was
-given, which the session keeps, and both buttons work from the master too. A confirmation the dialog
-does not take brings the buttons back after 10 seconds.
+"Close the tab" closes it instead. Codex's folder question is answered the same way, for a new session
+here or on a node: its card names the folder, or the repository the answer covers when the folder is
+inside one. The board reads the dialog again right before it presses Enter, and presses nothing when
+the words, the folder or the marked answer differ; a dialog that also creates a Windows sandbox is
+left to you. The same holds when a launcher gives up there (spawn-agent says "waits for a dialog
+(folder trust?)"): the session is in its tab, so the board takes it from there rather than retry. A
+dialog Claude asks next (a project's MCP servers) is answered in herdr; the card says it waits there.
+On a node a session no board started (`spawn-agent` run there, or `claude` by hand) that stops at
+that dialog has the same card, under the name `spawn-agent` was given, which the session keeps, and
+both buttons work from the master too. A confirmation the dialog does not take brings the buttons back
+after 10 seconds.
 
 How it starts, by `launch` in config.json:
 
@@ -1200,22 +1213,28 @@ The MCP spawn tool refuses `trust: true` for Codex, and the CLI refuses `--trust
 `--model` selects the model and
 `--effort <level>` passes `-c model_reasoning_effort=<level>` even on the default model.
 `--approval` (`on-request`, `never`) and `--sandbox` (`read-only`, `workspace-write`,
-`danger-full-access`) are `-a` and `-s`. Starts with `--trust`, `--effort`, `--approval` or
-`--sandbox` stay on this computer. With no overrides Codex runs on the user's `config.toml`.
+`danger-full-access`) are `-a` and `-s`. Starts with `--effort`, `--approval` or `--sandbox` stay
+on this computer, and so does one with `--trust` unless `--device` names a machine: `config.toml` is
+then left alone, and the board that runs the start answers Codex's folder question as for Claude.
+With no overrides Codex runs on the user's `config.toml`.
 `--dangerously-bypass-approvals-and-sandbox` is not offered. Codex is started with `--no-daemon`
 when it takes the option: without it the session runs in Codex's shared background server, in its
 env, and herdr never learns the session's id (no card, no hooks, no `board` for the agent). Every
 start and wake of Codex by the board, forks aside, also gets `-c check_for_update_on_startup=false`:
 with a newer version out Codex opens on "Update now / Skip", which would stop the session.
 `config.toml` keeps its own setting, and a Codex you start yourself still asks; its card then says so,
-and the board answers nothing there. When `codexHome` is set in config.json
+and the board answers nothing there. A fork still asks too (Codex starts it another way when it gets
+such a `-c`), and its launch card names the question while it waits. When `codexHome` is set in config.json
 (`install.ts --codex --codex-home`), the new tab gets `CODEX_HOME=<that folder>`, from the board's
 window too; `--pane` is then refused, as a pane keeps the env it has. Codex has no session id until
 its first prompt, so the card of a session started on a model (`modelWant`) is written once the
 brief went in; the output line ends with ` kind=codex`. Until then a `board send` to it is kept for
 that one Codex, by its process and terminal: if another one has the pane by the time the message goes,
-nothing is typed and the sender is told. Where herdr does not say which Codex runs there (herdr older
-than 0.9.5), `board send` refuses and says why.
+nothing is typed and the sender is told. Once the same Codex has its session id, the message goes on to
+that session. For a Codex on a node the master asks the node both; a node of an older version cannot
+say, so a message for one that got its id meanwhile ends as missed there, and the sender is told.
+Where herdr does not say which Codex runs there (herdr older than 0.9.5), `board send` refuses and
+says why.
 
 which is how the board knows who started whom. With `nodes` in config.json (a board with other
 devices to place sessions on) and the board answering on its port, a new session (no
@@ -1264,8 +1283,8 @@ external CLAUDE.md file imports?" when every file it lists is in the user's own 
 Any other dialog still stops the start. A placed start (#798) takes `--trust` along: the board
 that runs it, the master or a node, answers the folder-trust dialog for the start's own folder
 while `spawn-agent` waits for it, and any other dialog waits on its card, the error naming it when
-the card knows which it is; with `--agent` other than Claude, `--trust` keeps the
-start on this computer, as before. A brief that does not get through fails it too, saying
+the card knows which it is. With `--agent codex` that takes `--device`, else the start stays on this
+computer; with `--agent pi` it always does. A brief that does not get through fails it too, saying
 so: the session runs, send the brief by hand rather than start another. A `/rename` that does
 not take is only a warning, unless its line stays in Claude's input box: then the brief is not
 typed after it (the two would go as one, the name taking the brief) and the start fails as a brief
@@ -2119,6 +2138,13 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
 - A cron entry whose session stays gone for 3 runs in a row is dropped (logged as removed).
 - Delivery is at least once: a board that dies between typing the text and recording the run
   sends it again once its claim expires (5 minutes).
+- To Codex it is at most once: the board types it and looks for it in the conversation's rollout.
+  One not seen there within seconds (a session that has just been woken resumes first) shows as
+  "delivery not confirmed" in `board schedule` and is looked for on every tick, by its text and
+  the time it was typed, on a node by the node. Found, it is sent. Not found for 10 minutes, or
+  for `scheduleWaitMin` while the session is at work (it may still be in its queue), it ends: the
+  log says "Not confirmed" and the session that sent it is told once. It is never typed again. While its
+  node is offline it waits; a node of an older version cannot say, so there it ends after 10 minutes.
 - With no board running the scheduler, `board remind` says so; the entry goes out once one runs.
 - At most two sleeping sessions are woken at once. An entry cancelled while its session wakes
   up is not sent.

@@ -461,6 +461,12 @@ describe('nodePart', () => {
 })
 
 describe('sub-lanes (#1251)', () => {
+  test('#1407: the dialog a fork waits at comes along; a wrong shape is left out', () => {
+    const dialog = 'Codex update question (Esc skips it)'
+    const part = nodePart({ launches: [launch({ dialog }), launch({ id: 'l-2', dialog: 7 })] }, 'server-1')
+    expect(part?.launches.map(l => l.dialog)).toEqual([dialog, undefined])
+  })
+
   test("a node's items and launches keep their sub-lane on the master; one of no sub-lane id's shape is left out", () => {
     const part = nodePart(
       {

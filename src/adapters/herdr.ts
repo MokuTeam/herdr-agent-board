@@ -351,17 +351,24 @@ export async function withResumedSession(pane: HerdrPane, fresh = false): Promis
   return run ? { ...pane, codex_run: run } : pane
 }
 
-/** Which Codex is in a pane now, with a session or not (codexRunOf); null when none is, or herdr does not say. */
-export async function codexRunIn(pane: string): Promise<string | null> {
+/**
+ * Which Codex is in a pane now (codexRunOf), and its session, null before its first prompt; null when none is, or
+ * herdr does not say which.
+ */
+export async function codexIn(pane: string): Promise<{ run: string; session: string | null } | null> {
   try {
     const answer = await herdr(['pane', 'get', pane])
     const now = isRecord(answer) ? asPane(answer.pane) : null
     if (now?.agent !== CODEX_AGENT) return null
-    return codexRunOf(now.terminal_id, (await paneProcesses(pane, 5000))?.foreground ?? []) ?? null
+    // The processes last: another Codex started there since the session was read is another run.
+    const run = codexRunOf(now.terminal_id, (await paneProcesses(pane, 5000))?.foreground ?? [])
+    return run ? { run, session: now.agent_session?.value ?? null } : null
   } catch {
     return null
   }
 }
+
+export const codexRunIn = async (pane: string): Promise<string | null> => (await codexIn(pane))?.run ?? null
 
 /** Workspaces, tabs, panes and agents in one call. */
 export async function snapshot(): Promise<HerdrSnapshot> {

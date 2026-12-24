@@ -319,6 +319,7 @@ const LAUNCH: Record<string, Check> = {
   workspaceId: orNull(str(LEN.id)),
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
   trustTarget: shape({ scope: oneOf('folder', 'repository'), folder: nonEmpty(LEN.path) }, ['scope', 'folder']),
+  dialog: str(LEN.name),
   step: oneOf(
     'prepare',
     'queue',

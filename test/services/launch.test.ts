@@ -22,7 +22,7 @@ import type { Item } from '../../src/core/types.ts'
 import { checkRequest } from '../../src/services/launch/request.ts'
 import { spareWorktreeRootTab, worktreeSubdir } from '../../src/services/launch/run.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { agyTrustScreen, trustScreen } from '../support/trust-screen.ts'
+import { agyTrustScreen, codexTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
 // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
 useLanguage('en')
@@ -1305,6 +1305,150 @@ test('#798: without nodes a request that says trust is as before: the card asks,
   assert.deepEqual(promptsSent(box), [])
 }, 40_000)
 
+// Codex's folder question (#831): the same card, the same request, read by Codex's own words.
+const codexHeld = (dir: string, status: 'blocked' | 'idle', more: Parameters<typeof codexTrustScreen>[1] = {}) => ({
+  ...HERDR,
+  'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
+  'agent get': {
+    result: { agent: { agent: 'codex', agent_status: status, pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA' } },
+  },
+  'pane read': { text: codexTrustScreen(dir, more) },
+  'agent read': { text: codexTrustScreen(dir, more) },
+})
+const codexReady = (dir: string) => ({
+  ...codexHeld(dir, 'idle'),
+  'pane read': { text: '› ' },
+  'agent read': { text: '› ' },
+})
+const codexStart = (cwd: string, more: Record<string, unknown> = {}) => ({
+  name: 'Codex fresh',
+  cwd,
+  category: 'acme',
+  workspace: { id: 'wA' },
+  agent: 'codex',
+  message: 'Run checks.',
+  ...more,
+})
+
+test('#831: Codex asks to trust a new folder: the card asks it, and one Enter goes only on request; herdr may call it blocked or idle', async () => {
+  for (const status of ['blocked', 'idle'] as const)
+    for (const message of ['Run checks.', '']) {
+      const { box, post, board, launched, started } = await boardServer({}, codexOnPath)
+      const dir = join(box.dir, 'a fresh project')
+      mkdirSync(dir)
+      box.state(codexHeld(dir, status, { width: 30 }))
+      const id = await started(codexStart(dir, { message }))
+      const held = await launchState(board, id, l => l?.state === 'trust', `${status}: never asked to trust`)
+      assert.equal(held.agent, 'codex')
+      // A narrow pane breaks the line at the space, which the card then lacks, as Claude's does.
+      const target = (held as { trustTarget?: { folder: string; scope: string } }).trustTarget
+      assert.equal(target?.folder.replaceAll(' ', ''), dir.replaceAll(' ', ''))
+      assert.equal(target?.scope, 'folder')
+      await sleep(200)
+      assert.deepEqual(keysSent(box), []) // not a key before the user says so
+      assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 200)
+      assert.deepEqual(keysSent(box), ['wA:p9 enter'])
+      // The dialog is still drawn: nothing is typed into it.
+      await sleep(200)
+      assert.deepEqual(promptsSent(box), [])
+      box.state(codexReady(dir))
+      const l = await launched(id)
+      assert.equal(l.state, 'done', l.error)
+      assert.deepEqual(keysSent(box), ['wA:p9 enter'])
+      assert.deepEqual(promptsSent(box), message ? ['wA:p9 Run checks.'] : [])
+    }
+}, 60_000)
+
+test('#831: nothing goes to Codex when the dialog is not the one on the card any more', async () => {
+  const { box, post, board, started } = await boardServer({}, codexOnPath)
+  const dir = join(box.dir, 'unsure')
+  mkdirSync(dir)
+  const held = codexHeld(dir, 'blocked')
+  box.state(held)
+  const id = await started(codexStart(dir))
+  await launchState(board, id, l => l?.state === 'trust', 'never asked to trust')
+  for (const [what, text] of [
+    ['another folder', codexTrustScreen(join(box.dir, 'elsewhere'))],
+    ['the mark moved to Quit', codexTrustScreen(dir, { selected: 'no' })],
+    ['no mark', codexTrustScreen(dir, { selected: null })],
+    ['Claude asks', trustScreen(dir)],
+    ['a shell', '$ '],
+  ] as const) {
+    box.state({ ...held, 'pane read': { text } })
+    assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 409, what)
+  }
+  assert.deepEqual(keysSent(box), [])
+  assert.deepEqual(promptsSent(box), [])
+}, 30_000)
+
+test('#831: after the folder Codex asks about its hooks: the card says it waits in herdr, and no key goes there', async () => {
+  const { box, post, board, launched, started } = await boardServer({}, codexOnPath)
+  const dir = join(box.dir, 'with hooks')
+  mkdirSync(dir)
+  box.state(codexHeld(dir, 'idle'))
+  const id = await started(codexStart(dir))
+  await launchState(board, id, l => l?.state === 'trust', 'never asked to trust')
+  assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 200)
+  const text =
+    '  2 hooks need review before they can run\n\n› 1. Review hooks\n  2. Continue without trusting\n\n  Press enter to confirm'
+  box.state({ ...codexHeld(dir, 'idle'), 'pane read': { text }, 'agent read': { text } })
+  assert.equal((await launchState(board, id, l => l?.state === 'waiting', 'the hooks went unnoticed')).step, 'dialog')
+  assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 409)
+  assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], []])
+  box.state(codexReady(dir))
+  assert.equal((await launched(id)).state, 'done')
+  assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']])
+}, 30_000)
+
+test('#831: a Codex herdr calls idle before its question is drawn, or whose screen cannot be read, gets no first message yet', async () => {
+  for (const [what, read] of [
+    ['nothing drawn', { text: '' }],
+    ['a read that fails', { code: 'timeout', error: 'timeout: the pane did not answer' }],
+  ] as const) {
+    const { box, post, board, launched, started } = await boardServer({}, codexOnPath)
+    const dir = join(box.dir, 'slow to draw')
+    mkdirSync(dir)
+    const state = { ...codexHeld(dir, 'idle'), 'agent start': HERDR['agent start'] }
+    box.state({ ...state, 'pane read': read, 'agent read': read })
+    const id = await started(codexStart(dir))
+    await until(() => box.calls().filter(a => a[0] === 'agent' && a[1] === 'read').length >= 2)
+    assert.deepEqual(promptsSent(box), [], what)
+    box.state(state)
+    await launchState(board, id, l => l?.state === 'trust', `${what}: never asked to trust`)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [[], []], what)
+    assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 200)
+    box.state(codexReady(dir))
+    const l = await launched(id)
+    assert.equal(l.state, 'done', l.error)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']], what)
+  }
+}, 40_000)
+
+test('#831: a placed Codex start with --trust is answered by the board itself, as Claude’s; without nodes the word is not taken', async () => {
+  for (const nodes of [true, false]) {
+    const { box, board, launched, started } = await boardServer(nodes ? { nodes: {} } : {}, codexOnPath)
+    const dir = join(box.dir, 'a placed project')
+    mkdirSync(dir)
+    const shown = { text: codexTrustScreen(dir) }
+    box.state({
+      ...codexReady(dir),
+      'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
+      'pane read wA:p9': nodes ? { seq: [shown, shown, { text: '› ' }] } : shown,
+      ...(!nodes && { 'agent read': shown }),
+    })
+    const id = await started(codexStart(dir, { trust: true }))
+    if (nodes) {
+      const l = await launched(id)
+      assert.equal(l.state, 'done', l.error)
+      assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']])
+    } else {
+      await launchState(board, id, l => l?.state === 'trust', 'never asked to trust')
+      await sleep(200)
+      assert.deepEqual([keysSent(box), promptsSent(box)], [[], []])
+    }
+  }
+}, 40_000)
+
 test('#898: a placed agy start with --trust passes --trust to spawn-agent, and run.ts handles agyTrustScreen on herdrLauncher', async () => {
   // 1. spawnAgentLauncher passes --trust when l.trust is true and omits it when unset.
   const builtin = await boardServer({ nodes: {}, launch: { agy: ['agy', '--dangerously-skip-permissions'] } })
@@ -2361,6 +2505,7 @@ test('Codex on PATH (#426): offered with its models; a start goes through herdr�
   box.state({
     ...HERDR,
     'agent get': { result: { agent: { agent: 'codex', agent_session: { value: S }, agent_status: 'idle' } } },
+    'agent read': { text: '› ' },
   })
   const dir = join(box.dir, 'Codex – проект 100%')
   mkdirSync(dir)
@@ -2449,6 +2594,7 @@ test('Codex from the window with codexHome in config.json: the tab gets CODEX_HO
   box.state({
     ...HERDR,
     'agent get': { result: { agent: { agent: 'codex', agent_session: { value: S }, agent_status: 'idle' } } },
+    'agent read': { text: '› ' },
   })
   const dir = join(box.dir, 'Codex – проект')
   mkdirSync(dir)

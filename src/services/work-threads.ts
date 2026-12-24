@@ -61,7 +61,7 @@ import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { keyName, parseNodeKey } from '../core/node-key.ts'
 import { OWNER } from '../core/owner-watch.ts'
 import type { ThreadsPayload } from '../core/payload.ts'
-import { MAX_TEXT, type ScheduleEntry } from '../core/schedule-rules.ts'
+import { CODEX_DELIVERY_UNKNOWN, MAX_TEXT, type ScheduleEntry } from '../core/schedule-rules.ts'
 import { withoutStretch } from '../core/stuck.ts'
 import { agentBoardOf, isMirrored } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
@@ -1479,6 +1479,7 @@ function deliveryFailureText(target: { key: string; name: string }, why: string)
       ? `Delivery to ${who} (on ${at.device}) held until ${at.device} is back`
       : `Not delivered to ${who}: node offline`
   }
+  if (why === CODEX_DELIVERY_UNKNOWN) return `Delivery to ${who}${place} could not be confirmed`
   const reason =
     why === 'gone'
       ? 'session is gone'

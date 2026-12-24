@@ -33,6 +33,17 @@ describe('the static route by ETag', () => {
     expect((await get('/icon.svg', icon)).status).toBe(200)
   })
 
+  test('a picture of the page goes out as one, and as it is', async () => {
+    const web = mkdtempSync(join(tmpdir(), 'board-static-'))
+    writeFileSync(join(web, 'tree.webp'), 'RIFF')
+    const route = staticRoute(web, { js: () => '', map: () => '', early: () => '' })
+    const res = (await route.handle(
+      new Request('http://127.0.0.1/tree.webp', { headers: { 'accept-encoding': 'br' } }),
+      { path: '/tree.webp' } as RouteContext,
+    )) as Response
+    expect([res.headers.get('content-type'), res.headers.get('content-encoding')]).toEqual(['image/webp', null])
+  })
+
   test('If-None-Match: one of its tags, weakly compared, or *', () => {
     expect(matchesTag('"a"', '"a"')).toBe(true)
     expect(matchesTag('W/"a"', '"a"')).toBe(true)

@@ -15,6 +15,7 @@ import type { BoardDb } from '../adapters/db.ts'
 import { listEntries, updateEntry } from '../adapters/schedule-store.ts'
 import { entriesOf, heldInPane, markMissed, paneSessions, rekeySession } from '../adapters/work-thread-store.ts'
 import { keyName, paneOfKey, parseNodeKey } from '../core/node-key.ts'
+import { CODEX_DELIVERY_UNKNOWN, type ScheduleEntry } from '../core/schedule-rules.ts'
 import { pickedOn } from '../core/stuck.ts'
 import type { Item } from '../core/types.ts'
 import {
@@ -78,7 +79,10 @@ export function paneThreadTick(): (ctx: PaneThreadsCtx) => number {
         const since = empty.get(idOf(p))
         if (!here && (since === undefined || now - since < Math.min(EMPTY_MS, half))) continue
         const heads = heldInPane(db, p.key, p.terminal)
-        const line = heads.length ? listEntries().find(e => e.key === p.key && e.terminal === p.terminal) : undefined
+        // One typed into a Codex and not seen there yet was taken: the scheduler settles it (#1151).
+        const waits = (e: ScheduleEntry): boolean =>
+          e.key === p.key && e.terminal === p.terminal && e.why !== CODEX_DELIVERY_UNKNOWN
+        const line = heads.length ? listEntries().find(waits) : undefined
         if (!line || (here && now - (line.at ?? line.next) < Math.min(WAIT_MS, half))) continue
         for (const head of heads) nobodyCame(ctx, items, head, p.key)
       } catch (err) {

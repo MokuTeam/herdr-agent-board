@@ -353,6 +353,32 @@ describe('NodeMasterBanner before the payload (#797)', () => {
   })
 })
 
+test("the ticket this node's own board opened the page with goes along to the master (#755)", () => {
+  const ticket = `${'Ab_-'.repeat(10)}xyz`
+  const view = { nodeId: 'server-1', name: 'atlas', url: 'https://board.atlas.test/', online: true }
+  const urlOf = (search: string | undefined, hash = '') => {
+    const opened = { pathname: '/', hash, ...(search !== undefined && { search }) }
+    const r = nodeMasterAction(view, { currentOrigin: 'http://127.0.0.1:12422', opened })
+    return r?.kind === 'redirect' ? r.url : null
+  }
+  expect(urlOf(`?viewer=${ticket}`)).toBe(`https://board.atlas.test/#viewer=${ticket}`)
+  const both = urlOf(`?viewer=${ticket}`, '#session=a%20b') ?? ''
+  expect(both).toBe(`https://board.atlas.test/#session=%40server-1%3Aa%20b&viewer=${ticket}`)
+  // A master of any age still reads the deep link beside it.
+  expect(sessionInHash(new URL(both).hash)).toBe('@server-1:a b')
+  // Anything that is no ticket stays here, as every query did.
+  for (const search of [
+    undefined,
+    '',
+    '?local=0',
+    '?viewer=',
+    '?viewer=short',
+    `?viewer=${ticket}x`,
+    `?viewer=${'%26'.repeat(43)}`,
+  ])
+    expect(urlOf(search)).toBe('https://board.atlas.test/')
+})
+
 describe('the deep link goes along with the redirect (#837)', () => {
   const view = { nodeId: 'server-1', name: 'atlas', url: 'https://board.atlas.test/', online: true }
   const at = (hash: string, pathname = '/') => ({ pathname, hash })

@@ -1,0 +1,288 @@
+/* The window of the New Year tree (#1415): asked for by viewers/tree.ts when it is opened, not by the
+   page. The small tree on the floor is in snow.css. The scene is the same winter evening in both
+   themes, a picture in its frame: lights need the dark. */
+.tree-win { width: min(1080px, calc(100vw - 48px)); height: min(820px, calc(100vh - 48px)); }
+.tree-body { overflow: hidden; background: #16233f; }
+.tree-back svg { width: 18px; height: 18px; }
+.tree-wait { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; margin: 0; color: #dfe8ff; }
+.tree-wait p { margin: 0; }
+.tree-room { position: absolute; inset: 0; color: #eef3ff; --ink-2: rgba(226, 234, 255, 0.72); --pane: rgba(12, 20, 40, 0.56); }
+.tree-view { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr) 304px; }
+.tree-view[hidden], .tree-play[hidden] { display: none; }
+.tree-room h4 { margin: 0; font: 650 13px/1.3 var(--font-display); letter-spacing: 0; }
+
+/* ---------------------------------------------------------------- the evening */
+.tree-stage { position: relative; min-width: 0; overflow: hidden; }
+.tree-sky { position: absolute; inset: 0; }
+.tree-sky, .tree-play {
+  background:
+    radial-gradient(60% 22% at 24% 101%, #f4f8ff 0 60%, transparent 61%),
+    radial-gradient(75% 17% at 78% 101%, #dfe9fb 0 62%, transparent 63%),
+    radial-gradient(1.6px 1.6px at 12% 14%, #fff, transparent),
+    radial-gradient(1.2px 1.2px at 22% 32%, #dbe6ff, transparent),
+    radial-gradient(1.4px 1.4px at 71% 9%, #fff, transparent),
+    radial-gradient(1.8px 1.8px at 86% 22%, #fff6dd, transparent),
+    radial-gradient(1.2px 1.2px at 92% 41%, #dbe6ff, transparent),
+    radial-gradient(1.3px 1.3px at 6% 47%, #fff, transparent),
+    radial-gradient(1.1px 1.1px at 37% 7%, #fff, transparent),
+    linear-gradient(#14213f, #2b3f6c 58%, #58699a 86%, #8d8fb4);
+}
+/* What the lights do to the air around the tree. */
+.tree-sky::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(46% 52% at 50% 58%, rgba(255, 205, 130, 0.36), transparent);
+  opacity: 0;
+  transition: opacity 1.4s ease;
+}
+.lit .tree-sky::after { opacity: 1; }
+.tree-canvas, .tree-light { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.tree-light { opacity: 0; transition: opacity 0.9s ease; }
+.lit .tree-light { opacity: 1; animation: tree-breathe 4.6s ease-in-out infinite alternate; }
+.lit .tree-light:nth-of-type(3) { animation-duration: 6.2s; animation-delay: -2.1s; }
+.lit .tree-light:nth-of-type(4) { animation-duration: 7.4s; animation-delay: -4.4s; }
+@keyframes tree-breathe { from { opacity: 1; } to { opacity: 0.42; } }
+
+/* ---------------------------------------------------------------- what hangs */
+.tree-sprite { display: block; background: var(--tree-toys) 0 0 / 600% 500% no-repeat; }
+.tree-toys { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.tree-toy { position: absolute; top: 0; left: 0; padding: 0; border: 0; background: none; cursor: grab; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; will-change: transform; }
+.tree-toy .tree-sprite { width: 100%; height: 100%; filter: drop-shadow(0 3px 3px rgba(4, 12, 24, 0.42)); transition: transform 0.5s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.tree-toy.held { z-index: 3; cursor: grabbing; }
+.tree-toy.held .tree-sprite { filter: drop-shadow(0 12px 12px rgba(4, 12, 24, 0.4)); }
+.tree-toy:focus-visible, .tree-item:focus-visible, .tree-bulb:focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; border-radius: 12px; }
+.toy-429, .toy-label, .toy-screen { position: absolute; display: grid; place-items: center; font: 700 10px/1 ui-monospace, 'Cascadia Mono', Menlo, monospace; white-space: nowrap; pointer-events: none; }
+.tree-toy, .tree-item { container-type: size; }
+.toy-429 { inset: 32% 0 24% 0; color: #fff; font-size: 23cqh; text-shadow: 0 1px 3px rgba(8, 40, 90, 0.8); }
+.toy-label { left: 50%; top: 73%; color: #54422c; font-size: 10cqh; transform: translate(-50%, -50%) rotate(-90deg); }
+.toy-screen { left: 21%; right: 38%; top: 31%; bottom: 39%; color: var(--ink); font-size: 14cqh; text-shadow: 0 0 6px var(--ink); }
+
+/* ---------------------------------------------------------------- the frog, and what is told */
+.tree-room .snow-frog-machine { display: none; }
+.tree-frog { position: absolute; left: clamp(8px, 6%, 58px); bottom: 3%; width: 78px; pointer-events: none; }
+.tree-frog svg, .climb-frog svg, .tree-asker svg { display: block; width: 100%; height: auto; overflow: visible; stroke: none; }
+/* Her shadow is the machine's: smaller, and under her own feet. */
+.tree-room svg > ellipse:first-child { transform: translate(29.5px, 22.4px) scale(0.5, 0.42); }
+.tree-say {
+  position: absolute;
+  z-index: 3;
+  left: clamp(14px, 5%, 46px);
+  bottom: calc(3% + 128px);
+  max-width: min(236px, 40%);
+  margin: 0;
+  padding: 9px 13px;
+  border-radius: 15px 15px 15px 4px;
+  background: #f7faff;
+  color: #1c2742;
+  font-size: 13.5px;
+  line-height: 1.38;
+  box-shadow: 0 6px 20px rgba(6, 14, 34, 0.32);
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+  transform-origin: 30% 100%;
+  transition: opacity 0.22s ease, transform 0.32s cubic-bezier(0.2, 1.2, 0.4, 1);
+  pointer-events: none;
+}
+.tree-say[data-on] { opacity: 1; transform: none; }
+.tree-story {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  width: max-content;
+  max-width: min(252px, calc(100vw - 40px));
+  padding: 11px 13px 10px;
+  border-radius: 14px;
+  background: rgba(247, 250, 255, 0.97);
+  color: #1c2742;
+  box-shadow: 0 10px 34px rgba(4, 10, 28, 0.42);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.tree-story[hidden] { display: none; }
+.tree-story b { font: 650 14px/1.3 var(--font-display); }
+.tree-story p { margin: 3px 0 6px; }
+.tree-story small { display: block; color: rgba(28, 39, 66, 0.6); font-size: 11.5px; }
+.tree-off { margin: 7px 0 0 -8px; padding: 4px 8px; border: 0; border-radius: 8px; background: none; color: #1f6fd6; font-size: 12.5px; cursor: pointer; }
+.tree-off:hover { background: rgba(31, 111, 214, 0.1); }
+
+/* ---------------------------------------------------------------- the box and the backlog */
+.tree-side { position: relative; display: flex; flex-direction: column; gap: 16px; min-height: 0; padding: 16px 14px; overflow-y: auto; background: var(--pane); scrollbar-color: rgba(226, 234, 255, 0.24) transparent; }
+.tree-box { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 9px; }
+.tree-item { aspect-ratio: 1; padding: 7px; border: 0; border-radius: 13px; background: rgba(226, 234, 255, 0.1); cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; transition: background 0.15s ease, transform 0.2s ease; }
+.tree-item:hover { background: rgba(226, 234, 255, 0.2); }
+.tree-item:active { transform: scale(0.96); }
+.tree-item .tree-sprite { position: relative; height: 100%; aspect-ratio: 1; margin: auto; }
+.tree-item.out .tree-sprite { opacity: 0; }
+.tree-empty { grid-column: 1 / -1; margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.45; }
+.tree-list { display: grid; gap: 7px; margin-top: 9px; }
+.tree-task { position: relative; display: grid; gap: 2px; padding: 10px 12px; border: 0; border-radius: 13px; background: rgba(226, 234, 255, 0.13); color: inherit; text-align: left; cursor: pointer; transition: background 0.15s ease, transform 0.2s ease; }
+.tree-task:hover { background: rgba(226, 234, 255, 0.22); }
+.tree-task:active { transform: scale(0.98); }
+.tree-task:focus-visible, .tree-room .button:focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; }
+.tree-task b { font-weight: 600; font-size: 14px; }
+.tree-task small { color: var(--ink-2); font-size: 12.5px; line-height: 1.38; }
+.tree-task i { position: absolute; right: 12px; top: 11px; color: #8fe0ab; font-style: normal; font-size: 12px; }
+.tree-task[data-done] { background: rgba(226, 234, 255, 0.06); }
+.tree-task[data-done] small { display: none; }
+.tree-later { margin: 2px 2px 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.4; }
+
+/* ---------------------------------------------------------------- a task */
+.tree-play { position: absolute; inset: 0; overflow: auto; }
+.tree-play p { margin: 0; }
+.tree-room .button { padding: 8px 15px; border: 0; border-radius: 10px; background: rgba(226, 234, 255, 0.16); color: #f2f6ff; font-size: 14px; cursor: pointer; }
+.tree-room .button:hover { background: rgba(226, 234, 255, 0.26); }
+.tree-room .button:active { transform: scale(0.97); }
+.tree-room .button.primary { background: #f3b43f; color: #2a1c04; font-weight: 600; }
+.tree-room .button.primary:hover { background: #ffc353; }
+.tree-room .button:disabled { opacity: 0.55; }
+.tree-end { display: grid; justify-items: center; gap: 12px; text-align: center; animation: tree-in 0.34s cubic-bezier(0.2, 0.9, 0.3, 1); }
+.tree-play > .tree-end { align-content: center; min-height: 100%; padding: 24px; }
+.tree-merge .tree-end { width: max-content; max-width: calc(100% - 20px); margin: 0 auto 20px; padding: 20px 34px; border-radius: 22px; background: var(--pane); }
+.tree-room .tree-end h4 { max-width: 460px; font-size: 21px; line-height: 1.28; letter-spacing: -0.012em; text-wrap: balance; }
+.tree-end > p { max-width: 420px; color: var(--ink-2); font-size: 14.5px; line-height: 1.45; text-wrap: balance; }
+.tree-prizes { display: flex; gap: 14px; margin: 4px 0 -4px; }
+.tree-prizes .tree-sprite { width: 92px; height: 92px; animation: tree-prize 0.6s cubic-bezier(0.25, 1.5, 0.45, 1) backwards 0.16s; filter: drop-shadow(0 8px 14px rgba(4, 10, 28, 0.45)); }
+.tree-prizes .tree-sprite + .tree-sprite { animation-delay: 0.3s; }
+.tree-ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; margin-top: 4px; }
+@keyframes tree-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes tree-prize { from { opacity: 0; transform: translateY(-34px) rotate(-14deg) scale(0.7); } }
+.tree-answer { flex: 1; min-width: 0; padding: 10px 13px; border: 0; border-radius: 11px; outline: none; background: #f7faff; color: #1c2742; font-size: 16px; box-shadow: inset 0 0 0 1px rgba(28, 39, 66, 0.14); }
+.tree-answer:focus { box-shadow: 0 0 0 3px rgba(243, 180, 63, 0.7); }
+.tree-ask { display: flex; gap: 8px; }
+.tree-room .tree-ask .button { height: auto; }
+
+/* Riddles */
+.tree-riddle { display: grid; grid-template-columns: 138px minmax(0, 520px); align-content: center; align-items: end; justify-content: center; gap: 12px 26px; min-height: 100%; padding: 24px; }
+.tree-asker { width: 138px; }
+.tree-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 28px 28px 24px; border-radius: 22px 22px 22px 6px; background: var(--pane); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.tree-q { font: 600 21px/1.36 var(--font-display); letter-spacing: -0.01em; text-wrap: pretty; }
+.tree-reply { min-height: 1.4em; color: #ffd9a0; font-size: 14.5px; line-height: 1.45; }
+.tree-reply b { display: block; margin-top: 5px; color: #eef3ff; font-weight: 500; }
+.tree-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Thinking */
+.tree-think { display: grid; align-content: center; justify-items: center; gap: 22px; min-height: 100%; padding: 28px; text-align: center; }
+.tree-think .tree-q { max-width: 500px; }
+.tree-stopped { color: #ff9d8a; font: 500 15px/1.4 ui-monospace, 'Cascadia Mono', Menlo, monospace; }
+.tree-verb { display: grid; grid-template-columns: 34px auto; align-items: center; gap: 4px 10px; text-align: left; }
+.tree-verb b { min-width: 9em; font: 600 25px/1.3 var(--font-display); letter-spacing: -0.014em; }
+.tree-verb small { grid-column: 2; color: var(--ink-2); font: 13px/1.4 ui-monospace, 'Cascadia Mono', Menlo, monospace; font-variant-numeric: tabular-nums; }
+.tree-mark { color: #ffd27a; font-size: 24px; line-height: 1; text-align: center; }
+.tree-notes { display: grid; gap: 3px; padding: 12px 17px; border-radius: 16px; background: rgba(247, 250, 255, 0.96); color: #1c2742; font-size: 14px; text-align: left; box-shadow: 0 10px 30px rgba(4, 10, 28, 0.36); animation: tree-in 0.3s ease; }
+.tree-play > .tree-notes { position: absolute; right: 22px; top: 20px; }
+.tree-notes:empty { display: none; }
+.tree-notes small { min-height: 1.3em; color: rgba(28, 39, 66, 0.58); font-size: 12px; }
+
+/* Merge */
+.tree-merge { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); height: 100%; }
+.tree-merge-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 16px 22px 0; font-size: 14.5px; }
+.tree-left { color: #ff9d8a; font: 600 14px/1.4 ui-monospace, 'Cascadia Mono', Menlo, monospace; }
+.tree-left[data-none='1'] { color: #8fe0ab; }
+.tree-levels { display: flex; gap: 6px; margin-left: auto; }
+.tree-room .tree-levels .button { padding: 5px 11px; font-size: 12.5px; }
+.tree-room .tree-levels .button[aria-pressed='true'] { background: rgba(247, 250, 255, 0.9); color: #1c2742; }
+.tree-field { position: relative; margin: 10px 18px; touch-action: none; }
+.tree-field canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tree-bulb { position: absolute; left: -26px; top: -26px; width: 52px; height: 52px; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; }
+.tree-bulb .tree-sprite { width: 100%; height: 100%; filter: drop-shadow(0 3px 4px rgba(4, 10, 28, 0.5)); transition: transform 0.18s ease; }
+.tree-bulb::before { content: ''; position: absolute; inset: -46%; border-radius: 50%; background: radial-gradient(circle, var(--glow) 0 12%, color-mix(in srgb, var(--glow) 40%, transparent) 32%, transparent 66%); opacity: 0; transition: opacity 0.5s ease; }
+.tree-bulb.on::before { opacity: 0.95; }
+.tree-bulb.tight::before { --glow: #ff7d6e; opacity: 0.6; }
+.tree-bulb.held { z-index: 1; cursor: grabbing; }
+.tree-bulb.held .tree-sprite { transform: scale(1.16); }
+.tree-bulb small { position: absolute; left: 50%; top: 100%; color: var(--ink-2); font: 11px/1.3 ui-monospace, 'Cascadia Mono', Menlo, monospace; white-space: nowrap; transform: translateX(-50%); pointer-events: none; padding: 1px 5px; border-radius: 5px; background: rgba(20, 32, 66, 0.72); }
+.solved .tree-bulb small { opacity: 0; transition: opacity 0.4s ease; }
+.tree-merge-foot:not(:empty) { padding: 6px 20px 22px; }
+
+/* Permissions */
+.tree-permits { display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1fr); height: 100%; }
+.tree-climb { position: relative; overflow: hidden; --h: min(74vh, 640px); }
+.climb-tree, .climb-stick, .climb-ladder { position: absolute; pointer-events: none; }
+.climb-tree { right: 3%; bottom: 3.5%; height: 86%; transform-origin: 50% 100%; transition: transform 0.7s cubic-bezier(0.5, 0, 0.7, 0.2), opacity 0.3s ease 0.42s; }
+.climb-stick { right: 24%; bottom: 3.5%; height: 34%; opacity: 0; transform: translateY(-18px) scale(0.7); transform-origin: 50% 100%; transition: transform 0.2s ease, opacity 0.2s ease; }
+[data-summary] .climb-tree { opacity: 0; transform: scale(0.42, 0.04); }
+[data-summary] .climb-stick { opacity: 1; transform: none; transition: transform 0.5s cubic-bezier(0.25, 1.6, 0.45, 1) 0.66s, opacity 0.12s ease 0.62s; }
+.tree-climb:not([data-summary]) .climb-tree { transition: transform 0.6s cubic-bezier(0.25, 1.3, 0.5, 1), opacity 0.12s ease; }
+.climb-ladder { left: 6%; bottom: 2.4%; height: 58%; }
+.climb-frog { position: absolute; left: 5%; bottom: 3%; width: 74px; transition: left 0.62s cubic-bezier(0.4, 0, 0.3, 1), bottom 0.62s cubic-bezier(0.3, 1.4, 0.5, 1); }
+[data-rung='1'] .climb-frog { left: 6%; bottom: 14%; }
+[data-rung='2'] .climb-frog { left: 9%; bottom: 25%; }
+[data-rung='3'] .climb-frog { left: 12%; bottom: 37%; }
+[data-rung='4'] .climb-frog { left: 18%; bottom: 53%; }
+.climb-carrot { position: absolute; right: -8%; top: 26%; width: 42%; aspect-ratio: 1; transform: rotate(24deg); transition: opacity 0.2s ease; }
+.climb-hung { position: absolute; left: 52%; bottom: 52%; width: 12%; aspect-ratio: 1; opacity: 0; transform-origin: 50% 0; }
+[data-hung] .climb-carrot { opacity: 0; }
+[data-hung] .climb-hung { opacity: 1; animation: tree-swing 2.4s ease-out; filter: drop-shadow(0 4px 4px rgba(4, 12, 24, 0.4)); }
+@keyframes tree-swing { 0% { transform: rotate(38deg); } 18% { transform: rotate(-26deg); } 38% { transform: rotate(16deg); } 58% { transform: rotate(-9deg); } 78% { transform: rotate(4deg); } 100% { transform: none; } }
+.climb-term { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: 18px 18px 18px 0; padding: 16px; border-radius: 16px; background: #10151f; box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 18px 50px rgba(2, 6, 20, 0.5); color: #dfe5f1; font: 13.5px/1.5 ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace; }
+.climb-log { flex: 1; min-height: 0; overflow: hidden auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 9px; padding-bottom: 14px; }
+.climb-log > :first-child { margin-top: auto; }
+.climb-log p { display: grid; gap: 1px; animation: tree-in 0.24s ease; }
+.climb-log b { color: #f4f7fd; font-weight: 600; }
+.climb-log b::before { content: '● '; color: #7fd8a0; }
+.climb-log .climb-order { color: #9aa6bd; }
+.climb-log .climb-order + p { margin-bottom: 5px; }
+.climb-log span { padding-left: 2ch; color: #9aa6bd; }
+.climb-log span::before { content: '⎿ '; margin-left: -2ch; color: #66728a; }
+.climb-dialog { display: grid; gap: 7px; padding: 14px 15px 13px; border: 1px solid #7b8bd8; border-radius: 10px; animation: tree-in 0.2s ease; }
+.tree-room .climb-dialog h4 { color: #aab6ff; font: 600 13.5px/1.4 inherit; font-family: inherit; }
+.climb-dialog code { padding-left: 2ch; color: #f4f7fd; font: inherit; }
+.climb-dialog > p { padding-left: 2ch; color: #9aa6bd; }
+.climb-dialog > .climb-ask { padding: 5px 0 0; color: #dfe5f1; }
+.climb-dialog > .climb-waited { color: #e8b86a; }
+.climb-option { display: block; width: 100%; padding: 4px 6px 4px 3ch; border: 0; border-radius: 6px; background: none; color: #c4cde0; font: inherit; text-align: left; cursor: pointer; }
+.climb-option span { display: inline-block; width: 2ch; margin-left: -2ch; }
+.climb-option[data-at] { background: rgba(123, 139, 216, 0.2); color: #c9d2ff; }
+.climb-option:focus-visible { outline: none; }
+.climb-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; padding: 9px 4px 0; color: #66728a; font-size: 12px; }
+.climb-mode { padding: 2px 5px; border: 0; border-radius: 5px; background: none; color: #e8b86a; font: inherit; cursor: pointer; }
+.climb-mode kbd { margin-left: 7px; color: #66728a; font: inherit; }
+.climb-busy { display: flex; align-items: center; gap: 9px; padding: 4px; color: #e8b86a; }
+.climb-busy .tree-mark { font-size: 16px; animation: tree-turn 1.6s linear infinite; }
+@keyframes tree-turn { to { transform: rotate(1turn); } }
+.climb-term .tree-end { padding-top: 16px; border-top: 1px solid rgba(255, 255, 255, 0.12); font-family: var(--font); }
+.climb-rules { display: grid; gap: 3px; padding: 11px 16px; border-radius: 10px; background: rgba(255, 255, 255, 0.06); text-align: left; }
+.climb-rules small { color: #9aa6bd; font: 12.5px/1.5 var(--font); }
+.climb-rules code { color: #a5e3bb; font: 12.5px/1.5 ui-monospace, 'Cascadia Mono', Menlo, monospace; }
+.climb-rules code::before { content: '✓ '; }
+
+/* ---------------------------------------------------------------- a phone */
+@media (max-width: 760px) {
+  .tree-win { width: calc(100vw - 16px); height: calc(100dvh - 24px); }
+  .tree-win .ql-head { display: flex; gap: 10px; }
+  .tree-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .tree-side { gap: 11px; max-height: 40dvh; padding: 11px 12px; }
+  .tree-box { display: flex; gap: 7px; margin: 7px -12px 0; padding: 0 12px; overflow-x: auto; scrollbar-width: none; }
+  .tree-item { flex: 0 0 60px; touch-action: pan-x; }
+  .tree-frog { width: 48px; left: 8px; }
+  .tree-say { left: 10px; bottom: calc(3% + 82px); max-width: 48%; padding: 8px 11px; font-size: 13px; }
+  .tree-story { max-width: 226px; }
+  .tree-riddle { grid-template-columns: minmax(0, 1fr); align-content: end; gap: 0; padding: 14px; }
+  .tree-asker { width: 84px; order: 2; margin: 14px 0 0 14px; }
+  .tree-card { padding: 20px 18px 17px; border-radius: 20px 20px 20px 6px; }
+  .tree-q { font-size: 18px; }
+  .tree-permits { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 34%) minmax(0, 1fr); }
+  .climb-term { margin: 0 8px 8px; padding: 12px; font-size: 12.5px; }
+  .climb-tree { right: 22%; }
+  .climb-stick { right: 36%; }
+  .climb-ladder { left: 22%; }
+  .climb-foot > span { display: none; }
+  .climb-frog { width: 40px; left: 17%; }
+  [data-rung='1'] .climb-frog { left: 20%; }
+  [data-rung='2'] .climb-frog { left: 22%; }
+  [data-rung='3'] .climb-frog { left: 24%; }
+  [data-rung='4'] .climb-frog { left: 28%; }
+  .climb-option { padding-top: 7px; padding-bottom: 7px; }
+  .tree-merge-head { padding: 12px 14px 0; }
+  .tree-field { margin: 8px 6px; }
+  .tree-bulb small { font-size: 9.5px; }
+  .tree-prizes .tree-sprite { width: 74px; height: 74px; }
+  .tree-room .tree-end h4 { font-size: 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lit .tree-light, .climb-busy .tree-mark, .tree-end, .tree-prizes .tree-sprite, .tree-notes, .climb-log p, .climb-dialog, [data-hung] .climb-hung { animation: none; }
+  .climb-tree, .climb-stick, .climb-frog, .tree-say, .tree-toy .tree-sprite, .tree-climb:not([data-summary]) .climb-tree, [data-summary] .climb-stick { transition: opacity 0.2s ease; }
+}

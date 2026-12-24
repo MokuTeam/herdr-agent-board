@@ -27,6 +27,10 @@ export interface DoorRoute {
 }
 
 export const AGY_CONTINUATION_RECEIPT = '/api/node/agy-continuation-receipt'
+/** Whether a node's Codex session took a message its master could not confirm in time (#1151). Reads only. */
+export const CODEX_DELIVERY_RECEIPT = '/api/node/codex-delivery-receipt'
+/** Whether the Codex in a node's pane is still the one a message was written for, and its session (#1407). Reads only. */
+export const CODEX_NOW = '/api/node/codex-now'
 
 /** A session's key in the path as it came: one segment, percent-encoded. */
 const KEY = '[^/]+'
@@ -83,6 +87,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   // The node's facts (6.3) and a start from the master (6.4), on this door only.
   { method: 'GET', path: '/api/node/status', door: true },
   { method: 'POST', path: AGY_CONTINUATION_RECEIPT, door: true },
+  { method: 'POST', path: CODEX_DELIVERY_RECEIPT, door: true },
+  { method: 'POST', path: CODEX_NOW, door: true },
   { method: 'POST', path: WORKDESK_NODE_REMINDER, door: true },
   { method: 'GET', path: WORKDESK_NODE_SESSIONS, door: true },
   { method: 'POST', path: '/api/node/launch', door: true },

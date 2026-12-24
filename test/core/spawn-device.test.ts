@@ -39,7 +39,7 @@ describe('--device on the command line', () => {
       )
   })
 
-  test('--trust goes with a placed Claude or Antigravity start (#798, #898); with pi or codex it is refused', () => {
+  test('--trust goes with a placed Claude or Antigravity start (#798, #898), and a Codex one (#831); with pi it is refused', () => {
     expect(parsed('--device', 'server-2', '--trust').trust).toBe(true)
     expect(parsed('--device', 'server-2', '--trust', '--agent', 'agy')).toMatchObject({
       device: 'server-2',
@@ -49,9 +49,11 @@ describe('--device on the command line', () => {
     expect(() => parsed('--device', 'server-2', '--trust', '--agent', 'pi')).toThrow(
       /--device places a new session: give it no --trust/,
     )
-    expect(() => parsed('--device', 'server-2', '--trust', '--agent', 'codex')).toThrow(
-      /--device places a new session: give it no --trust/,
-    )
+    expect(parsed('--device', 'server-2', '--trust', '--agent', 'codex')).toMatchObject({
+      device: 'server-2',
+      agent: 'codex',
+      trust: true,
+    })
   })
 
   test('promptHint prefixes MSYS_NO_PATHCONV=1 only on Windows under Git Bash (MSYSTEM) (#898)', () => {

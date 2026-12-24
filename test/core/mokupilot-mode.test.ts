@@ -199,3 +199,9 @@ test('isRoutableNodeAddress and isRegisteredNodeViewer reject private LAN, link-
   expect(isRegisteredNodeViewer(proxied('fd7a:115c:a1e0::12'), ['fd7a:115c:a1e0::12'])).toBe(true)
   expect(isRegisteredNodeViewer(proxied('192.168.1.50'), ['192.168.1.50', '100.64.0.12'])).toBe(false)
 })
+
+test("behind NAT only the login's mark tells a node viewer, not the address it shares (#755)", () => {
+  const nat = proxied('203.0.113.9')
+  expect(isRegisteredNodeViewer(nat, ['100.64.0.12'])).toBe(false)
+  expect(isRegisteredNodeViewer({ ...nat, atNode: true }, [])).toBe(true)
+})

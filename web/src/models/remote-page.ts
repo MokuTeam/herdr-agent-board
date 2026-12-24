@@ -2,6 +2,8 @@
 // owner's own domain (src/core/tunnel.ts): the server marks that page (`data-remote` on <html>).
 // The page on 127.0.0.1 has no mark, and none of what reads it runs there.
 
+import { VIEWER_TICKET } from '../../../src/core/node-key.ts'
+
 /** Whether this page is the board in a phone's browser. */
 export const remotePage = (): boolean =>
   typeof document !== 'undefined' && document.documentElement.hasAttribute('data-remote')
@@ -50,6 +52,21 @@ export const standalone = (): boolean =>
 
 const LANG_KEY = 'agent-board:phone-language'
 const AUTH_KEY = 'agent-board:phone-auth'
+
+/**
+ * The ticket of a window a node's own board opened on that node (#755, models/node-master.ts), taken
+ * out of this page's address, the rest of its hash left; null for none.
+ */
+export function takeViewerTicket(): string | null {
+  if (typeof location === 'undefined') return null
+  const fields = new URLSearchParams(location.hash.slice(1))
+  const ticket = fields.get('viewer')
+  if (ticket === null) return null
+  fields.delete('viewer')
+  const rest = fields.toString()
+  history.replaceState(history.state, '', location.pathname + location.search + (rest && `#${rest}`))
+  return VIEWER_TICKET.test(ticket) ? ticket : null
+}
 
 /** The board's language as hello said it last: the screens before the board use it with no connection too. */
 export function keptLanguage(): string | null {

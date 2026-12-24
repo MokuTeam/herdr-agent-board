@@ -82,5 +82,8 @@ export function validMasterUrl(raw: unknown): string | null {
  */
 export const MASTER_SCOPE_PREFIX = '/api/master'
 
+/** A node viewer's ticket (#755, services/access.ts nodeTicket): 32 random bytes, base64url. */
+export const VIEWER_TICKET = /^[\w-]{43}$/
+
 /** The node's door, on 127.0.0.1, when `node.port` and a link's `port` do not say. */
 export const NODE_PORT = 12430

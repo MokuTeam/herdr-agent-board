@@ -19,7 +19,7 @@ import { MOVE_USAGE } from './move.ts'
 import { DEVICE_ID, LOCAL } from './node-key.ts'
 import { repoAddress, subdirTravels } from './portable.ts'
 import { SESSION_ID } from './resume.ts'
-import type { ScheduleEntry } from './schedule-rules.ts'
+import { CODEX_DELIVERY_UNKNOWN, type ScheduleEntry } from './schedule-rules.ts'
 import { withoutStretch } from './stuck.ts'
 import { SUB_ID } from './sub-lanes.ts'
 import type { WatchEntry } from './watches.ts'
@@ -422,13 +422,17 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
   }
 }
 
-/** The schedule entries that travel: reminders and repeating ones; a restart, a sleep, a call report, or master-db-bound entries stay behind. */
+/**
+ * The schedule entries that travel: reminders and repeating ones; a restart, a sleep, a call report, or master-db-bound
+ * entries stay behind, and one already typed into Codex (#1151), which would be typed again there.
+ */
 export function entriesToCarry(
   entries: readonly { id: string; key: string; text: string; next: number; kind?: string; [k: string]: unknown }[],
   key: string,
 ): PackEntry[] {
   return entries
     .filter(e => e.key === key && !e.kind && !e.receipt && e.decision === undefined && e.ownerPosts === undefined)
+    .filter(e => e.why !== CODEX_DELIVERY_UNKNOWN)
     .slice(0, MAX_PACK_ENTRIES)
     .map(e => ({
       id: e.id,
@@ -468,7 +472,8 @@ export function masterEntriesToRekey<T extends Pick<ScheduleEntry, 'id' | 'key' 
 
 /**
  * Re-key a master-held schedule entry for a moved session and drop stale device/delivery fields
- * (`pane`, `cwd`, `why`, `tried`, `waited`, `gone`, `pendingSince`, a stretch's, #1389).
+ * (`pane`, `cwd`, `why`, `tried`, `waited`, `gone`, `pendingSince`, a stretch's, #1389). One already typed into
+ * Codex (#1151) stays held as such: without its `why` it would be typed again.
  */
 export function rekeyMovedEntry(
   entry: ScheduleEntry,
@@ -477,18 +482,10 @@ export function rekeyMovedEntry(
   opts?: { name?: string },
 ): ScheduleEntry | undefined {
   if (!oldKey || !newKey || oldKey === newKey || entry.key !== oldKey) return undefined
-  const {
-    pane: _pane,
-    cwd: _cwd,
-    why: _why,
-    tried: _tried,
-    waited: _waited,
-    gone: _gone,
-    pendingSince: _pendingSince,
-    ...rest
-  } = entry
+  const { pane: _pane, cwd: _cwd, why, tried: _tried, waited: _waited, gone: _gone, pendingSince, ...rest } = entry
   const next: ScheduleEntry = {
     ...withoutStretch(rest),
+    ...(why === CODEX_DELIVERY_UNKNOWN && { why, pendingSince }),
     key: newKey,
     ...(opts?.name && { name: opts.name }),
   }

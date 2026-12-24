@@ -559,7 +559,7 @@ export function createBoardState({
       return hasCallParent ? besideParents(merged) : merged
     })()
     // The schedule without the scheduler's bookkeeping; the log is what was sent or missed lately.
-    const schedules = listEntries().map(({ claim, tried, waited, stuckFor, stuckTold, ...entry }) => entry)
+    const schedules = listEntries().map(({ claim, tried, waited, stuckFor, stuckTold, codexTyped, ...entry }) => entry)
     // Watches (#486): while config.json turns them on; off, the ones still set, marked as not checked (#596).
     schedules.push(...watchesFor())
     // The usage the pill shows: the board's own profile's (the default one's when its env points to

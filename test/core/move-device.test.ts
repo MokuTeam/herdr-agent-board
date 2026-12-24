@@ -217,6 +217,8 @@ test("only a session's reminders travel: a restart, a sleep, a call report, or m
     { id: 'r5', key: 'other', text: 'not mine', next: 9 },
     { id: 'r6', key: S, text: 'wait for it', next: 10, noWake: true, idle: true },
     { id: 'r7', key: S, text: 'choose option', next: 11, decision: 'd1' },
+    // Typed into Codex already (#1151), before the session moved to Claude Code: not typed again there.
+    { id: 'r9', key: S, text: 'typed', next: 13, why: 'delivery-unknown', pendingSince: 14 },
     {
       id: 'r8',
       key: S,
@@ -293,6 +295,15 @@ test('rekeyMovedEntry updates session keys, strips stale device fields, and pres
     movedFrom: { key: newKey, name: 'OldName' },
     cron: '0 * * * *',
     idle: true,
+  })
+
+  // Typed into Codex already (#1151): held as such, never due again.
+  const typed = { ...selfEntry, why: 'delivery-unknown', codexTyped: { digest: 'd', at: 20 } }
+  expect(rekeyMovedEntry(typed, oldKey, newKey)).toMatchObject({
+    key: newKey,
+    why: 'delivery-unknown',
+    pendingSince: 20,
+    codexTyped: { digest: 'd', at: 20 },
   })
 
   const synthEntry: ScheduleEntry = {

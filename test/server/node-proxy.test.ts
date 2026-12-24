@@ -12,7 +12,18 @@
 //   secret form's answer writes the node's sink and nothing of it is on the master.
 // - Without `nodes`: the route table is the board's own, and a prefixed key is what it was there.
 import { describe, expect, onTestFinished, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDeviceStore, createNodeStore } from '../../src/adapters/node-store.ts'
 import { LOGIN_COOKIE } from '../../src/core/access.ts'
@@ -141,6 +152,205 @@ describe('a node card through the master', () => {
     expect(attempts).toBe(1)
     expect(prompts(node.box)).toEqual([])
   }, 30_000)
+
+  test.each(['this version', 'an older one'] as const)(
+    'a delivery to a node Codex not seen in time is looked for by the node (%s, #1151)',
+    async version => {
+      const rollouts = join('sessions', '2026', '12', '20')
+      const codexHome = mkdtempSync(join(tmpdir(), 'node-codex-'))
+      onTestFinished(() => rmSync(codexHome, { recursive: true, force: true }))
+      const pane = (box: Sandbox): FakePane => ({ ...codexPane(box, 'p'), agent_session: { value: SID } })
+      const pair = await nodePair({
+        panes: (_id, box) => [pane(box)],
+        masterCfg: { scheduleTickSec: 0.2 },
+        masterEnv: { BOARD_CODEX_SETTLE_MS: version === 'this version' ? '20000' : '1500' },
+        nodeEnv: () => ({ CODEX_HOME: codexHome }),
+      })
+      const [node] = pair.nodes
+      if (!node) throw new Error('no node')
+      herdrOf(pair.master.box, [])
+      const key = `@server-1:${SID}`
+      await boardWhen(pair.master.url, board => keys(board).includes(key))
+      let typed = 0
+      let typedAt = 0
+      let asked = 0
+      node.proxy.intercept = async (method, path) => {
+        // The node's board did not see it in time, and says so.
+        if (method === 'POST' && path.endsWith('/message')) {
+          typed++
+          typedAt = Date.now()
+          return Response.json({ ok: false, deliveryUnknown: true, error: 'unconfirmed' }, { status: 409 })
+        }
+        if (!path.endsWith('/codex-delivery-receipt')) return null
+        asked++
+        if (version === 'an older one') return Response.json({ error: 'not found' }, { status: 404 })
+        // A slow way to the node: its "so long ago" is that much off when it gets there.
+        await new Promise(resolve => setTimeout(resolve, 700))
+        return null
+      }
+      const held = entry(pair.master.box, { id: 'd1d2d5', key, text: 'late', next: Date.now() - 1000 })
+      await until(() => asked >= 2)
+      expect(JSON.parse(readFileSync(held, 'utf8')).why).toBe('delivery-unknown')
+      if (version === 'this version') {
+        mkdirSync(join(codexHome, rollouts), { recursive: true })
+        const line = {
+          timestamp: new Date(typedAt + 100).toISOString(),
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '[board reminder] late' }] },
+        }
+        writeFileSync(
+          join(codexHome, rollouts, `rollout-2026-12-20T09-00-00-${SID}.jsonl`),
+          `${JSON.stringify({ type: 'session_meta', payload: { id: SID, cwd: node.box.dir } })}\n${JSON.stringify(line)}\n`,
+        )
+      }
+      await until(() => !existsSync(held))
+      const log = readFileSync(join(stateFolder(pair.master.box), 'schedule', 'log.jsonl'), 'utf8')
+      expect(
+        log
+          .trim()
+          .split('\n')
+          .map(l => JSON.parse(l).result),
+      ).toEqual([version === 'this version' ? 'sent' : 'delivery-unknown'])
+      expect(typed).toBe(1)
+      expect(prompts(node.box)).toEqual([])
+    },
+    40_000,
+  )
+
+  describe('a message for a Codex of a node that had no session id yet (#1407)', () => {
+    /** A node whose pane p holds Codex as process 11 of terminal term_1, with its session and rollout by now. */
+    async function named(masterEnv: Record<string, string> = {}) {
+      const codexHome = mkdtempSync(join(tmpdir(), 'node-codex-'))
+      onTestFinished(() => rmSync(codexHome, { recursive: true, force: true }))
+      const folder = join(codexHome, 'sessions', '2026', '12', '20')
+      const rollout = join(folder, `rollout-2026-12-20T09-00-00-${SID}.jsonl`)
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(rollout, `${JSON.stringify({ type: 'session_meta', payload: { id: SID, cwd: codexHome } })}\n`)
+      const pane = (box: Sandbox): FakePane =>
+        ({ ...codexPane(box, 'p'), terminal_id: 'term_1', agent_session: { value: SID } }) as FakePane
+      const pair = await nodePair({
+        panes: (_id, box) => [pane(box)],
+        masterCfg: { scheduleTickSec: 0.2 },
+        masterEnv,
+        nodeEnv: () => ({ CODEX_HOME: codexHome }),
+      })
+      const [node] = pair.nodes
+      if (!node) throw new Error('no node')
+      const p = pane(node.box)
+      node.box.state({
+        'api snapshot': { result: { snapshot: { panes: [p], tabs: [], workspaces: [] } } },
+        'pane get': { result: { pane: p } },
+        'pane process-info': {
+          result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex'] }] } },
+        },
+        'agent get': { result: { agent: p } },
+        'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
+        'agent prompt': { result: {} },
+      })
+      const box = pair.master.box
+      herdrOf(box, [])
+      await boardWhen(pair.master.url, board => keys(board).includes(`@server-1:${SID}`))
+      const from = { key: 'pane-m', name: 'atlas' }
+      const queue = (e: Record<string, unknown>): string =>
+        entry(box, {
+          id: 'e1e2e3',
+          key: K,
+          name: 'Fresh',
+          text: 'go on',
+          by: 'agent',
+          from,
+          next: Date.now() - 1000,
+          ...e,
+        })
+      const said = (text: string): void =>
+        appendFileSync(
+          rollout,
+          `${JSON.stringify({
+            timestamp: new Date().toISOString(),
+            type: 'response_item',
+            payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+          })}\n`,
+        )
+      const schedule = join(stateFolder(box), 'schedule')
+      const log = (): Record<string, unknown>[] =>
+        existsSync(join(schedule, 'log.jsonl'))
+          ? readFileSync(join(schedule, 'log.jsonl'), 'utf8')
+              .trim()
+              .split('\n')
+              .map(l => JSON.parse(l))
+          : []
+      /** The lines the board wrote to the sender. */
+      const told = (): string[] =>
+        readdirSync(schedule)
+          .filter(f => /^[\da-f]{6}\.json$/.test(f))
+          .map(f => JSON.parse(readFileSync(join(schedule, f), 'utf8')))
+          .filter(e => e.key === from.key)
+          .map(e => e.text)
+      return { node, queue, said, log, told }
+    }
+
+    test.each([
+      ['', {}],
+      [', held while the node was away', { why: 'node-offline', pendingSince: 1 }],
+    ])(
+      'goes on to the session that same Codex got since%s',
+      async (_name, state) => {
+        const { node, queue, said, log, told } = await named()
+        const file = queue({ codexRun: '7,11@term_1', ...state })
+        await until(() => prompts(node.box).length === 1, 15_000)
+        const text = String(prompts(node.box)[0]?.[3])
+        expect(prompts(node.box)[0]?.[2]).toBe('p')
+        expect(text).toContain('go on')
+        const followed = JSON.parse(readFileSync(file, 'utf8'))
+        expect(followed.key).toBe(`@server-1:${SID}`)
+        expect(followed).not.toHaveProperty('codexRun')
+        said(text)
+        await until(() => !existsSync(file), 15_000)
+        expect(log()).toMatchObject([{ id: 'e1e2e3', key: `@server-1:${SID}`, result: 'sent' }])
+        expect(prompts(node.box)).toHaveLength(1)
+        expect(told()).toEqual([])
+      },
+      40_000,
+    )
+
+    test('is not typed into another Codex that has the pane now, and its sender is told', async () => {
+      const { node, queue, log, told } = await named()
+      const file = queue({ codexRun: '7@term_1' })
+      await until(() => !existsSync(file), 15_000)
+      await until(() => told().length === 1)
+      expect(told()[0]).toStartWith('Your message to Fresh was not delivered')
+      expect(log()).toMatchObject([{ id: 'e1e2e3', result: 'missed', why: 'gone' }])
+      await Bun.sleep(600)
+      expect(prompts(node.box)).toEqual([])
+    }, 40_000)
+
+    test('waits as before when an older node does not say which Codex that is', async () => {
+      const { node, queue, log } = await named()
+      let asked = 0
+      node.proxy.intercept = async (_method, path) => {
+        if (path !== '/api/node/codex-now') return null
+        asked++
+        return Response.json({ error: 'not found' }, { status: 404 })
+      }
+      const file = queue({ codexRun: '11@term_1' })
+      await until(() => asked >= 2, 15_000)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ key: K, why: 'gone', codexRun: '11@term_1' })
+      expect(log()).toEqual([])
+      expect(prompts(node.box)).toEqual([])
+    }, 40_000)
+
+    test('typed as its first prompt and not seen in time, it is found in the session that prompt opened', async () => {
+      const { node, queue, said, log, told } = await named()
+      const text = '[board reminder from atlas] go on'
+      const codexTyped = { digest: createHash('sha256').update(text).digest('hex'), at: Date.now() - 5000 }
+      said(text)
+      const file = queue({ codexRun: '11@term_1', why: 'delivery-unknown', pendingSince: codexTyped.at, codexTyped })
+      await until(() => !existsSync(file), 15_000)
+      expect(log()).toMatchObject([{ id: 'e1e2e3', key: `@server-1:${SID}`, result: 'sent' }])
+      expect(prompts(node.box)).toEqual([])
+      expect(told()).toEqual([])
+    }, 40_000)
+  })
 
   test('actions, the sheet, files, uploads, schedule edits and reminders reach the node; desktop routes do not', async () => {
     const tunnelPort = await unusedPort()

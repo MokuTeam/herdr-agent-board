@@ -13,9 +13,10 @@ import { MAX_BLOB_BYTES } from '../../adapters/bundle-files.ts'
 import { isBranch, isSha } from '../../adapters/fn-git.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { isAgySession } from '../../core/agy.ts'
+import { isCodexSession, sameCodexRun } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import { RELAY_ANSWER_MAX, RELAY_CHUNK_MAX } from '../../core/master-relay.ts'
-import { AGY_CONTINUATION_RECEIPT } from '../../core/node-door.ts'
+import { AGY_CONTINUATION_RECEIPT, CODEX_DELIVERY_RECEIPT, CODEX_NOW } from '../../core/node-door.ts'
 import {
   MAX_BRIDGE_RESPONSE_BYTES,
   MAX_BRIDGE_STREAM_BATCH_BYTES,
@@ -26,6 +27,7 @@ import {
 } from '../../core/pilot-call.ts'
 import { WORKDESK_NODE_REMINDER } from '../../core/workdesk-node-reminder.ts'
 import { WORKDESK_NODE_SESSIONS } from '../../core/workdesk-topology.ts'
+import type { CodexTyped } from '../../services/codex-delivery.ts'
 import type { MoveIn } from '../../services/move-in.ts'
 import type { MoveOut } from '../../services/move-out.ts'
 import type { Answer, NodeBundle } from '../../services/node/bundle.ts'
@@ -45,8 +47,15 @@ import { captureWorkdeskNodeSessions } from '../../services/workdesk-node-roster
 import { json, type Route } from '../http.ts'
 import { doorMaster } from '../node-listener.ts'
 
+/** How much earlier than the master's `age` says a message counts as typed: the time its question may have taken. */
+const RECEIPT_MARGIN_MS = 2000
+
 export interface NodeDoorSources {
   agyInputAt?: (session: string, digest: string) => number | undefined
+  /** Whether a Codex session of this node took in what was typed then (#1151, services/codex-delivery.ts). */
+  codexTook?: (typed: CodexTyped) => boolean
+  /** The Codex in a pane of this node now (#1407, adapters/herdr.ts codexIn). */
+  codexIn?: (pane: string) => Promise<{ run: string; session: string | null } | null>
   /** `GET /api/node/status` (services/node/status.ts); null once `node` left config.json. */
   status(): Promise<unknown>
   workdeskReminder?(body: unknown): Promise<unknown>
@@ -218,6 +227,42 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
         )
           return json(400, { error: 'invalid Antigravity receipt query' })
         return json(200, { found: o.agyInputAt(session, digest) !== undefined })
+      },
+    },
+    {
+      method: 'POST',
+      path: CODEX_DELIVERY_RECEIPT,
+      async handle(_req, ctx) {
+        // `age`, `until`: how many ms ago the master sent it, and the same text once more. This node's own
+        // clock says when that was, as it wrote the rollout.
+        const { session, digest, age, until } = await ctx.body()
+        const ago = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+        if (
+          !o.codexTook ||
+          typeof session !== 'string' ||
+          !isCodexSession(session) ||
+          typeof digest !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(digest) ||
+          !ago(age) ||
+          (until !== undefined && !ago(until))
+        )
+          return json(400, { error: 'invalid Codex receipt query' })
+        const now = Date.now()
+        // The way here took time too, which `age` does not have.
+        const typed = { session, digest, at: now - age - RECEIPT_MARGIN_MS, ...(ago(until) && { until: now - until }) }
+        return json(200, { found: o.codexTook(typed) })
+      },
+    },
+    {
+      method: 'POST',
+      path: CODEX_NOW,
+      async handle(_req, ctx) {
+        const { pane, run } = await ctx.body()
+        if (!o.codexIn || typeof pane !== 'string' || !/^\w[\w:.-]{0,99}$/.test(pane) || typeof run !== 'string')
+          return json(400, { error: 'invalid Codex query' })
+        const now = await o.codexIn(pane)
+        if (now && !sameCodexRun(run, now.run)) return json(200, { other: true })
+        return json(200, { session: now?.session ?? null })
       },
     },
     {
