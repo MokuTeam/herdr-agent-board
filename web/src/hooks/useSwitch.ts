@@ -10,7 +10,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import type { MenuOrigin } from '../models/board-menus.ts'
 import { pressAway } from '../models/click-away.ts'
 import { reducedMotion } from '../models/spring.ts'
-import { type SwitchOutcome, switchOutcome, switchTargetOf } from '../models/switch.ts'
+import { type SwitchOutcome, switchOutcome, switchTargetOf, switchTargetsOf } from '../models/switch.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { armGiveUp, gaveUpMoves, markGaveUp, settleGaveUp } from '../state/switch-gave-up.ts'
 import { place } from './useHandoff.ts'
@@ -32,7 +32,10 @@ export interface SwitchView {
    * another device's card (#1171): the move runs there, and the payload's profiles are this computer's.
    */
   profiles: { id: string; title: string }[]
-  /** The session ran in Claude Code before: with no model named it goes back to the one it had there (#1178). */
+  /**
+   * The session ran in Claude Code before, and its board says that a move with no model named goes back
+   * to the one it had there (#1178).
+   */
   back?: boolean
 }
 
@@ -133,7 +136,10 @@ export function useSwitch(): Switcher {
         to,
         asleep: !!item.sleeping,
         profiles: shown.length >= 2 ? shown.map(({ id, title }) => ({ id, title })) : [],
-        back: to === 'claude' && !!item.chain?.some(l => l.provider === 'claude'),
+        back:
+          to === 'claude' &&
+          !!switchTargetsOf(item, now.data)?.back &&
+          !!item.chain?.some(l => l.provider === 'claude'),
       })
       setOutcome(null)
       setOpen(true)

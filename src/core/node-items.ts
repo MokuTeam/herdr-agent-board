@@ -682,7 +682,7 @@ export function nodePart(
   const lanes = list(LANE)(raw.ownLanes ?? raw.lanes ?? raw.categories, k) as DeviceLane[] | undefined
   const mokupilotStatus = mokupilotStatusOf(raw.mokupilotStatus)
   const to = isObject(raw.switchTo) ? raw.switchTo : {}
-  const switchTo = switchTargets(to.agy === true, to.claude === true)
+  const switchTo = switchTargets(to.agy === true, to.claude === true, to.back === true)
   return {
     items,
     launches,

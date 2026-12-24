@@ -2639,7 +2639,8 @@ async function resume(): Promise<void> {
   const o = parseResume(rest)
   const input = {
     ...o,
-    card: readCard(o.session),
+    // The first start of a session board switch wrote (#1178): its card comes once it runs.
+    card: readCard(o.session) ?? (await import('../adapters/switch-records.ts')).wantOfMove(o.session),
     // The list the wake process reads too (services/deps.ts profiles): the listed and found
     // folders, and the one this env points to.
     profiles: deps.profiles().list,

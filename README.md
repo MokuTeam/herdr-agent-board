@@ -1407,9 +1407,12 @@ The outcome always names the model the target starts on. `--model` picks it. Wit
 comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
 full name its start asked for, else the model family of its last Claude Code turn, as the profile sets
 it (`opus[1m]` stays) or, when the profile starts another family, by its alias (`haiku`), which
-names the current model of that family. A session with no such turn starts on the profile's default,
-and one that moves to agy on agy's default. A `[1m]` that is not the profile's own setting is not
-carried, and neither is the effort. The card keeps what was asked for (`modelWant`), and shows it, or
+names the current model of that family. A profile set to a `[1m]` model is left for a model without
+it only when the conversation surely fits (agy took no turn, or its new session file is 200 kB at
+most): an alias can name a model with a window of 200k tokens. Else the session starts on the
+profile's default, and the outcome names the model it did not go back to, for you to pick. A session
+with no turn in Claude Code starts on the profile's default, and one that moves to agy on agy's
+default. The effort is not carried. The card keeps what was asked for (`modelWant`), and shows it, or
 no model, until the target's first turn: the turns before it are the source's.
 
 It refuses, with nothing changed, when the session is mid-turn, in a dialog, has text in its input

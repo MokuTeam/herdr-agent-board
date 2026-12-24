@@ -205,7 +205,7 @@ function claudeFamily(name: string): string | null {
 }
 
 /** A full Claude name pinned by a launch or a switch, as opposed to a family alias. */
-const pinnedClaudeModel = (name: unknown): name is string =>
+export const pinnedClaudeModel = (name: unknown): name is string =>
   typeof name === 'string' && !modelProblem(name) && CLAUDE_ID.test(name) && !!claudeFamily(name)
 
 /** A model from a local file goes straight into argv, so [1m] never has to survive shell globbing. */
@@ -283,31 +283,35 @@ function withResumeModel(program: readonly string[], o: ResumeInput): readonly s
   return model === undefined ? program : [...kept, '--model', model]
 }
 
+/** A model name that asks for the 1M window by its `[1m]`. */
+const asks1M = (name: string | undefined): boolean => /\[1m\]$/i.test(name ?? '')
+
 /**
  * The model a session that moves back to Claude Code starts on when none is asked for (#1178), by the
  * rule a wake follows (resumeModel): the full name its card pins (`want`), else the family of `ran`,
  * the model of its last Claude Code turn, as the profile sets it or by its alias, which names the
- * family's current model. `model`: what its line names; none when the profile (`program`'s --model,
- * else `profileModel`) starts it there anyway, or nothing is known of it. `setting`: the profile's own.
+ * family's current model. `model`: what its line names. `pin`: `want` when a pane's shell could take
+ * it apart (`[1m]`): not on the line, `board resume` reads it from the move's record. Neither: the
+ * profile (`program`'s --model, else `profileModel`) starts it, with `setting` its own model.
+ * `last`: the model it does not go back to, for the owner to pick. A profile set to a `[1m]` model is
+ * not left for one without it unless the conversation `fits` any window: an alias can name a model
+ * with 200k tokens (`haiku` on Bedrock).
  */
 export function modelBack(o: {
   program: readonly string[]
   profileModel: unknown
   want: string | undefined
   ran: string | undefined
-}): { model?: string; setting?: string } {
+  fits: boolean
+}): { model?: string; pin?: string; setting?: string; last?: string } {
   const { setting } = splitModel(o.program, o.profileModel)
   const own = typeof setting === 'string' && !modelProblem(setting) ? setting : undefined
   const model = resumeModel({ card: o.want ? { modelWant: o.want } : null, runningModel: o.ran ?? null }, own)
-  if (model !== undefined && model !== own) {
-    if (plainModel(model)) return { model }
-    // shortcut: a pinned name a pane's shell could take apart ([1m]) is not typed, its family is, and
-    // the session's next wake takes the name from the card; have `board resume` read it from the move's
-    // record when the first start needs it too.
-    const family = claudeFamily(model)
-    if (family && family !== claudeFamily(own ?? '')) return { model: family }
-  }
-  return { ...(own !== undefined && { setting: own }) }
+  const stay = own !== undefined ? { setting: own } : {}
+  if (model === undefined || model === own) return stay
+  if (asks1M(own) && !asks1M(model) && !o.fits) return { ...stay, last: model }
+  if (plainModel(model)) return { model }
+  return model === o.want ? { pin: model } : { ...stay, last: model }
 }
 
 /** The profile a resume runs in, and the folder the card names: the card decides, else the profile named. */

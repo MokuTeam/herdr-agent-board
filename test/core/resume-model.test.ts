@@ -100,8 +100,8 @@ describe('the model Claude resumes on (#1353)', () => {
 })
 
 describe('the model a move back to Claude Code starts on (#1178)', () => {
-  const back = (ran: string | undefined, profileModel?: unknown, want?: string, args: string[] = []) =>
-    modelBack({ program: ['claude', ...args], profileModel, want, ran })
+  const back = (ran: string | undefined, profileModel?: unknown, want?: string, args: string[] = [], fits = true) =>
+    modelBack({ program: ['claude', ...args], profileModel, want, ran, fits })
 
   test('as a wake would: the profile’s setting for its own family, else the alias of the family that ran', () => {
     expect(back('claude-opus-5-5', 'opus[1m]')).toEqual({ setting: 'opus[1m]' })
@@ -120,19 +120,40 @@ describe('the model a move back to Claude Code starts on (#1178)', () => {
     }
   })
 
-  test('a full name its start asked for wins; what a line cannot carry goes as its family; an alias is no pin', () => {
+  test('a full name its start asked for wins, not on the line when a line cannot carry it; an alias is no pin', () => {
     expect(back('claude-haiku-5-5', 'opus', 'claude-opus-5-5')).toEqual({ model: 'claude-opus-5-5' })
     expect(back('claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5')).toEqual({ setting: 'claude-opus-5-5' })
-    expect(back('claude-opus-5-5', 'sonnet', 'claude-opus-5-5[1m]')).toEqual({ model: 'opus' })
-    expect(back('claude-opus-5-5', 'opus[1m]', 'claude-opus-5-5[1m]')).toEqual({ setting: 'opus[1m]' })
+    for (const own of ['sonnet', 'opus', 'opus[1m]', undefined])
+      for (const fits of [true, false])
+        expect(back('claude-opus-5-5', own, 'claude-opus-5-5[1m]', [], fits)).toEqual({ pin: 'claude-opus-5-5[1m]' })
     expect(back('claude-opus-5-5', 'opus', 'haiku')).toEqual({ setting: 'opus' })
   })
 
-  test('a model it names always goes on the line', () => {
+  test('a [1m] profile is not left for a model without it unless the conversation fits: its default, and the model to pick', () => {
+    const long = (ran: string, own?: string, want?: string, args?: string[]) => back(ran, own, want, args, false)
+    expect(long('claude-haiku-5-5', 'opus[1m]')).toEqual({ setting: 'opus[1m]', last: 'haiku' })
+    expect(long('claude-haiku-5-5', 'haiku', undefined, ['--model', 'opus[1m]'])).toEqual({
+      setting: 'opus[1m]',
+      last: 'haiku',
+    })
+    expect(long('claude-opus-5-5', 'opus[1m]', 'claude-haiku-4-5')).toEqual({
+      setting: 'opus[1m]',
+      last: 'claude-haiku-4-5',
+    })
+    // Its own family stays its own setting; a profile without [1m] has no larger window to lose.
+    expect(long('claude-opus-5-5', 'opus[1m]')).toEqual({ setting: 'opus[1m]' })
+    expect(long('claude-haiku-5-5', 'opus')).toEqual({ model: 'haiku' })
+    expect(long('claude-haiku-5-5')).toEqual({ model: 'haiku' })
+    // A [1m] of the log no line can carry and no card pins: not taken for the family without it.
+    expect(back('claude-sonnet-4-6[1m]', 'opus')).toEqual({ setting: 'opus', last: 'sonnet[1m]' })
+  })
+
+  test('a model for the line always goes on it, one kept off it never could', () => {
     for (const ran of ['claude-opus-5-5', 'claude-haiku-5-5', 'Sonnet 5 (1M context)'])
       for (const want of [undefined, 'claude-opus-5-5[1m]', 'us.anthropic.claude-haiku-5-5-v1:0']) {
-        const { model } = back(ran, 'fable', want)
-        expect(model && wakeLine(SID, 'work', model)).toBe(`board resume ${SID} --profile work --model ${model}`)
+        const { model, pin, last } = back(ran, 'fable', want)
+        const line = wakeLine(SID, 'work', model ?? pin ?? last)
+        expect(line).toBe(model ? `board resume ${SID} --profile work --model ${model}` : null)
       }
   })
 })

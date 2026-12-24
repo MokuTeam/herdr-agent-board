@@ -167,6 +167,12 @@ export function listMoveRecords(): MoveRecord[] {
   return moveRecordFiles().flatMap(f => (f.rec ? [f.rec] : []))
 }
 
+/** What the card of a move's target will keep as asked for, while the target's first start has no card to read it from. */
+export function wantOfMove(session: string): { modelWant: string } | null {
+  const want = listMoveRecords().find(r => r.target.session === session)?.target.want
+  return want ? { modelWant: want } : null
+}
+
 /** Starts the record of a move; false when the card has one already (another move, or one cut short). */
 export function createMoveRecord(r: MoveRecord): boolean {
   // Twice at most: the folder an empty drop removed between the two calls is made again.

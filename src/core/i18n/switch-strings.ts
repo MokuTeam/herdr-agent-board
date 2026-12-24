@@ -121,6 +121,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.webDown': 'the web board does not answer, and board switch goes through it (board doctor)',
     'switch.ok': 'ok · moved “{name}” to {target} in pane {pane} ({session})',
     'switch.startsOn': 'Model: {model}',
+    'switch.notBack':
+      'It last ran there on {last}, which may have no room for the whole conversation now. To pick it: /model {last} in the session, or --model {last} with the move',
     'switch.left': 'Not carried over as it was: {list}',
     'switch.undone': 'Also: {list}',
     'switch.undone.tabLeft': 'pane {pane}, opened for the move, was left open: it shows no shell prompt',
@@ -311,6 +313,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.webDown': 'веб-доска не отвечает, а board switch идёт через неё (board doctor)',
     'switch.ok': 'ok · «{name}» перенесена в {target} в панели {pane} ({session})',
     'switch.startsOn': 'Модель: {model}',
+    'switch.notBack':
+      'В прошлый раз там была {last}, но весь разговор в неё может уже не поместиться. Выбрать её: /model {last} в сессии или --model {last} при переносе',
     'switch.left': 'Перенесено не как было: {list}',
     'switch.undone': 'Ещё: {list}',
     'switch.undone.tabLeft': 'панель {pane}, открытая для переноса, оставлена: в ней нет приглашения оболочки',

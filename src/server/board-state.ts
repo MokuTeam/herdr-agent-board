@@ -584,7 +584,7 @@ export function createBoardState({
     const localAgyFork = list.some(isAgyItem) && canAgyFork(cfg)
     // board switch's targets here (#1119): agy where its usage reading above found it installed;
     // Claude Code looked for on PATH only where an agy card could move to it.
-    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath())
+    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath(), true)
     const devices = others
       ? others.devices.map(d => {
           if (d.id === LOCAL)

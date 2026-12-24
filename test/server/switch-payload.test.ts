@@ -233,8 +233,8 @@ test('an agy card: Claude Code is looked for, and switchTo says where it can go;
   const agyPane = { pane_id: '5', agent: 'agy', agent_session: { value: AGY }, agent_status: 'idle', cwd: box.dir }
   const { boards, looked } = await payloads(box, [...PANES(box.dir), agyPane])
   expect(boards.now.items).toHaveLength(5)
-  expect(boards.now.switchTo).toEqual({ claude: true })
-  expect(boards.agy.switchTo).toEqual({ agy: true, claude: true })
+  expect(boards.now.switchTo).toEqual({ claude: true, back: true })
+  expect(boards.agy.switchTo).toEqual({ agy: true, claude: true, back: true })
   expect(boards.noClaude).not.toHaveProperty('switchTo')
   expect(without(boards.now, 'switchTo')).toEqual(boards.noClaude)
   expect(looked.now).toBeGreaterThan(0)
