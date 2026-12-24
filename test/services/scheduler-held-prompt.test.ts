@@ -393,6 +393,31 @@ test('a message that does not say which Codex it is for waits, and is not typed 
   expect(typedInto(box, 'p1')).toEqual([])
 })
 
+test('a reminder for a Codex on its lock screen waits, and goes in once the session is free (#1622)', async () => {
+  const box = await sandbox()
+  const locked = {
+    text: [
+      '  🔒  This conversation is open in another app                                                         r to retry',
+      '      Close it there and press R to continue here.',
+      '   r retry   f fork   ←/esc command center   ^c/q exit   ^t transcript',
+    ].join('\n'),
+  }
+  const day = join(box.env.USERPROFILE as string, '.codex', 'sessions', '2026', '12', '20')
+  mkdirSync(day, { recursive: true })
+  const meta = { type: 'session_meta', payload: { id: NAMED, cwd: box.dir } }
+  writeFileSync(join(day, `rollout-2026-12-20T09-00-00-${NAMED}.jsonl`), `${JSON.stringify(meta)}\n`)
+  const keys = { 'pane send-keys p1': { result: {} } }
+  freshCodex(box, NAMED, 'idle', { ...keys, 'agent read p1': locked, 'pane read p1': locked })
+  put(box, message('b8b8b8', { key: NAMED, name: 'p1', text: 'fix the parser' }))
+  await scheduler(box, 700, { BOARD_TEST_PACE: '0.02' })
+  // Tried again and again, and each time only the key that looks again went in.
+  await until(() => typedInto(box, 'p1').length >= 2 && read(box, 'b8b8b8')?.why === 'dialog')
+  expect(new Set(typedInto(box, 'p1').map(a => a.join(' ')))).toEqual(new Set(['pane send-keys p1 r']))
+  freshCodex(box, NAMED, 'idle', keys)
+  await until(() => prompts(box, 'p1').length === 1)
+  expect(prompts(box, 'p1')[0]).toContain('fix the parser')
+})
+
 test('a message for a Codex named by its first prompt since goes to its session (#1342)', async () => {
   const box = await sandbox()
   freshCodex(box, NAMED)

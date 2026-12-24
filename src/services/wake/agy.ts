@@ -89,6 +89,8 @@ const CTRL_D_GAP_MS = 400
 const TYPE_AFTER_RENAME_MS = 500
 /** How often a waking pane is looked at. */
 const READY_POLL_MS = 1000
+/** How many looks, READY_POLL_MS apart, Codex has to leave its lock screen after `r`. */
+const LOCK_RETRY_LOOKS = 5
 /** How long putAgyToSleep waits for the prompt after dismissing the HaTS feedback survey. */
 const SURVEY_DISMISS_WAIT_MS = 3000
 const SURVEY_DISMISS_POLL_MS = 200
@@ -325,6 +327,31 @@ export async function waitAgyReady(
   return 'timeout'
 }
 
+/**
+ * A Codex pane left on "This conversation is open in another app" stays on it when the session is free again:
+ * only the key `r` looks again (#1622). Pressed once, and only on that very screen, read just before: `f` there
+ * makes a fork, so no text may go in. Null when the pane shows any other screen, else how the session came out.
+ */
+export async function retryCodexLock(
+  ops: Pick<CodexOps, 'herdr' | 'codex'>,
+  pane: string,
+  session: string,
+  t: Timing & { timeoutMs: number },
+): Promise<AgyWakeOutcome | null> {
+  const c = clock(t)
+  const locked = async (): Promise<boolean> => codexOpenElsewhere(await ops.herdr.screen(pane).catch(() => ''))
+  return withPane(pane, async () => {
+    if (!(await locked())) return null
+    await ops.herdr.sendKeys(pane, 'r')
+    let state: Awaited<ReturnType<typeof waitAgyReady>> = 'locked'
+    for (let i = 0; state === 'locked' && i < LOCK_RETRY_LOOKS; i++) {
+      await c.sleep(READY_POLL_MS)
+      if (!(await locked())) state = await waitAgyReady(ops, pane, session, t.timeoutMs, t)
+    }
+    return state === 'ready' ? { ok: true, pane } : { ok: false, why: state, error: ERRORS[state] }
+  })
+}
+
 /** A queued pane run can leave the resume line in the shell. Submit that exact line once. */
 async function runCodexWakeLine(
   io: WakeHerdr,
@@ -449,7 +476,8 @@ export async function wakeAgy(
     if (existing) {
       if (existing.locked) {
         c.log(`existing pane ${existing.pane.pane_id} for ${label} (${kind}) is locked: ${ERRORS.locked}`)
-        return { ok: false, why: 'locked', error: ERRORS.locked }
+        const again = await retryCodexLock(ops, existing.pane.pane_id, sleeper.session, o)
+        if (again) return again
       }
       const st = existing.pane.agent_status
       if (st === 'idle' || st === 'done' || st === 'working') {

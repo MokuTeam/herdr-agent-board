@@ -405,6 +405,75 @@ for (const [name, text] of [
   }
 }
 
+// #1622: Codex's "open in another app" screen takes single keys, f makes a fork: no message may go in there.
+const codexLocked = [
+  '› rename the invoices',
+  '',
+  '  🔒  This conversation is open in another app                                                             r to retry',
+  '      Close it there and press R to continue here.',
+  '',
+  '   r retry   f fork   ←/esc command center   ^c/q exit   ^t transcript',
+].join('\n')
+const codexUp = (agent_status: string) => ({
+  agent: 'codex',
+  pane_id: 'pane1',
+  agent_status,
+  terminal_id: 'term1',
+  agent_session: { value: codexId },
+})
+
+for (const status of ['idle', 'blocked'])
+  for (const [from, opts] of [
+    ['the page', { look: true }],
+    ['a thread or a decision', {}],
+    ['board send or a reminder', { draft: true }],
+  ] as const) {
+    test(`a Codex on its lock screen that herdr calls ${status} gets no message from ${from} while the session is held, only the key r (#1622)`, async () => {
+      const box = await sandbox()
+      box.state({
+        ...codexResumed(codexLocked),
+        'agent get': { result: { agent: codexUp(status) } },
+        'pane get': { result: { pane: codexUp(status) } },
+        'pane read': { text: codexLocked },
+        'pane send-keys': { result: {} },
+      })
+      const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: 'fix the parser', opts })
+        .exited
+      expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, busy: true, dialog: true })
+      expect(JSON.parse(out.stdout).error).toContain('this conversation is open in another app')
+      expect(typed(box)).toEqual([['pane', 'send-keys', 'pane1', 'r']])
+    }, 30_000)
+
+    test(`a message from ${from} goes in once r brought that Codex back, herdr called it ${status} (#1622)`, async () => {
+      const box = await sandbox()
+      box.state({
+        ...codexResumed(codexComposer()),
+        // An idle pane's screen is read for a dialog first; one herdr calls blocked is not.
+        'agent read': { seq: [...(status === 'idle' ? [{ text: codexLocked }] : []), { text: codexComposer() }] },
+        'agent get': { seq: [{ result: { agent: codexUp(status) } }, { result: { agent: codexUp('idle') } }] },
+        'pane get': { result: { pane: codexUp('idle') } },
+        'pane read': { seq: [{ text: codexLocked }, { text: codexComposer() }] },
+        'pane send-keys': { result: {} },
+      })
+      const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: 'fix the parser', opts })
+        .exited
+      expect(JSON.parse(out.stdout)).toEqual({ ok: true })
+      expect(typed(box)).toEqual([
+        ['pane', 'send-keys', 'pane1', 'r'],
+        ['agent', 'prompt', 'pane1', 'fix the parser'],
+      ])
+    }, 30_000)
+  }
+
+test('a check that types nothing presses no key on that screen either (#1622)', async () => {
+  const box = await sandbox()
+  box.state({ ...codexResumed(codexLocked), 'pane read': { text: codexLocked } })
+  const opts = { probe: true }
+  const out = await box.run('send', { item: codexItem, cfg: { language: 'en' }, text: 'hello', opts }).exited
+  expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, busy: true, dialog: true })
+  expect(typed(box)).toEqual([])
+})
+
 test('a Codex message from the page goes in after one screen read, over a draft too, as before (#1367)', async () => {
   for (const draft of ['', 'half a thought', '1. fix the parser']) {
     const box = await sandbox()

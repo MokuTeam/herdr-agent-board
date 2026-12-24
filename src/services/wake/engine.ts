@@ -99,7 +99,15 @@ import {
 } from '../../core/wake/sessions.ts'
 import type { TelegramStatus } from '../../core/wake/status.ts'
 import { awayRefusal } from '../switch-held.ts'
-import { type AgyOps, type AgyWakeOutcome, type CodexOps, defaultAgyOps, putAgyToSleep, wakeAgy } from './agy.ts'
+import {
+  type AgyOps,
+  type AgyWakeOutcome,
+  type CodexOps,
+  defaultAgyOps,
+  putAgyToSleep,
+  retryCodexLock,
+  wakeAgy,
+} from './agy.ts'
 import { defaultCodexOps } from './codex.ts'
 import { type Follow, followFiles } from './follow.ts'
 import {
@@ -1653,12 +1661,14 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   }
 
   async function codexUpAnswer(up: HerdrSnapshot['panes'][number]): Promise<TargetAnswer> {
-    const locked = codexOpenElsewhere(await deps.herdr.screen(up.pane_id).catch(() => ''))
     const name = up.terminal_title_stripped ?? ''
-    if (locked) {
-      const error = 'this conversation is open in another app'
-      const label = codexName(up.agent_session?.value ?? '', up)
-      deps.log(`existing pane ${up.pane_id} for ${label} (codex) is locked: ${error}`)
+    const id = up.agent_session?.value ?? ''
+    const timeoutMs = deps.settings().wakeTimeoutSec * 1000
+    const again = await retryCodexLock(codexIO(), up.pane_id, id, { ...timing, timeoutMs })
+    if (again && !again.ok) {
+      const { error } = again
+      const label = codexName(id, up)
+      if (again.why === 'locked') deps.log(`existing pane ${up.pane_id} for ${label} (codex) is locked: ${error}`)
       deps.log(`${label} (codex) did not wake: ${error}`)
       return { ok: false, error }
     }
