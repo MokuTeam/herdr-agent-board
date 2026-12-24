@@ -6,6 +6,7 @@
 //   `board schedule --session` in a terminal there lists another machine's session's;
 // - a start that waits for room, or failed, has its card there, Cancel takes it off the queue, and one that
 //   runs has one card on every page;
+// - what was cancelled on a node's page does not come back there before the next round of asking;
 // - a session of the node still gets none of it from the master.
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -38,6 +39,7 @@ interface Entry {
   key: string
   text: string
   device?: string
+  idle?: boolean
 }
 interface Board {
   stale: boolean
@@ -261,17 +263,18 @@ function login(box: Sandbox): void {
   writeFileSync(join(dir, '.credentials.json'), '{}')
 }
 
-test("a start asked for on a node's page has its card there while it waits, runs or failed, once on every page", async () => {
+/** A master and two nodes that take starts, server-1 full with its one session; node a's page asks every `slicesMs`. */
+async function startsPair(slicesMs: string, masterCfg: Record<string, unknown> = {}) {
   const room = { minFreeMemMb: 0, maxLoad: 100 }
   const pair = await nodePair({
     count: 2,
     env: {
       ...PAIR_ENV,
       PATH: [dirname(process.execPath), dirname(GIT)].join(delimiter),
-      BOARD_NODE_SLICES_MS: '200',
+      BOARD_NODE_SLICES_MS: slicesMs,
     },
     masterEnv: { BOARD_NODE_QUEUE_MS: '400' },
-    masterCfg: { categories: [{ id: 'atlas', title: 'Atlas', color: 'blue', paths: [] }] },
+    masterCfg: { categories: [{ id: 'atlas', title: 'Atlas', color: 'blue', paths: [] }], ...masterCfg },
     nodesCfg: { order: ['server-1', 'server-2', 'local'], whenFull: 'wait', lanes: ['atlas'] },
     masterPanes: box => [paneOf(HEAD, box)],
     panes: (id, box) => {
@@ -279,7 +282,6 @@ test("a start asked for on a node's page has its card there while it waits, runs
       return [paneOf(id === 'server-1' ? ANNA : BEN, box)]
     },
     masterSetup: login,
-    // server-1 is full with its one session; server-2 has room.
     deviceCfg: id => ({ maxSessions: id === 'server-1' ? 1 : 9, ...room }),
   })
   const [a, b] = pair.nodes as [PairNode, PairNode]
@@ -305,8 +307,13 @@ test("a start asked for on a node's page has its card there while it waits, runs
     expect(r).toMatchObject({ status: 200, body: { ok: true } })
     return String(r.body.id)
   }
-  const find = async (url: string, id: string): Promise<Start | undefined> =>
-    (await boardOf(url)).launches.find(l => l.id === id)
+  return { a, b, master, box, procs: [pair.master, a, b].map(p => p.proc), start }
+}
+const find = async (url: string, id: string): Promise<Start | undefined> =>
+  (await boardOf(url)).launches.find(l => l.id === id)
+
+test("a start asked for on a node's page has its card there while it waits, runs or failed, once on every page", async () => {
+  const { a, b, master, start } = await startsPair('200')
 
   // On this computer, which is full: it waits in the master's queue, and says so here.
   const waits = await start('waits for room', 'local', a.box.dir)
@@ -356,4 +363,50 @@ test("a start asked for on a node's page has its card there while it waits, runs
     const [here, ran] = await Promise.all([a.url, b.url].map(boardOf))
     return !ran?.launches.length && !here?.launches.some(l => l.id === other)
   })
+}, 90_000)
+
+test("what was cancelled on a node's page is gone with the answer, not back until the next round", async () => {
+  // The next round of asking is hours away: only what a change brings shows here.
+  const { a, b, master, box, procs, start } = await startsPair('100000000', { decisions: true, wakeUrl: '' })
+  remind(box, 'aaa111', HEAD, 'the head looks', 3_600_000)
+  remind(box, 'aaa222', HEAD, 'when free', 7_200_000)
+  remind(box, 'aaa333', HEAD, 'from its own page', 9_000_000)
+  remind(b.box, 'bbb111', BEN, 'ben calls, 100%', 5_400_000)
+  for (const proc of procs) proc.send('refresh')
+  const waits = await start('waits for room', 'local', a.box.dir)
+  await until('the master has them all', async () => {
+    const p = await boardOf(master)
+    return p.schedules.length === 4 && p.launches.some(l => l.id === waits && l.state === 'queued')
+  })
+  // A relayed write that changes nothing: this page asks the master once more.
+  expect((await post(`${a.url}/api/decisions`, { op: 'seen', upTo: 0 })).status).toBe(200)
+  await until('this page has them all', async () => {
+    const p = await boardOf(a.url)
+    return p.schedules.length === 4 && p.launches.some(l => l.id === waits && l.state === 'queued')
+  })
+  await Bun.sleep(300)
+
+  /** After the write is answered the page shows it within a moment, and goes on showing it. */
+  const holds = async (what: string, shown: (p: Board) => boolean): Promise<void> => {
+    await until(what, async () => shown(await boardOf(a.url)), 5000)
+    const end = Date.now() + 500
+    while (Date.now() < end) {
+      expect({ what, shown: shown(await boardOf(a.url)) }).toEqual({ what, shown: true })
+      await Bun.sleep(20)
+    }
+  }
+  const schedule = async (body: Record<string, unknown>): Promise<void> =>
+    expect(await post(`${a.url}/api/schedule`, body)).toMatchObject({ status: 200, body: { ok: true } })
+  await schedule({ op: 'cancel', id: '@laptop:aaa111' })
+  await holds("the master's entry is gone", p => !p.schedules.some(e => e.id === '@laptop:aaa111'))
+  await schedule({ op: 'mode', id: '@laptop:aaa222', idle: true })
+  await holds('it waits until the session is free', p => p.schedules.some(e => e.id === '@laptop:aaa222' && !!e.idle))
+  await schedule({ op: 'cancel', id: '@server-2:bbb111' })
+  await holds("the other node's entry is gone", p => !p.schedules.some(e => e.id === '@server-2:bbb111'))
+  expect((await post(`${a.url}/api/launch/${waits}/dismiss`, {})).status).toBe(200)
+  await holds('the start is off the queue', p => !p.launches.some(l => l.id === waits))
+
+  // Why: the master's payload has the entry no more by the time it answers.
+  expect((await post(`${master}/api/schedule`, { op: 'cancel', id: 'aaa333' })).status).toBe(200)
+  expect((await boardOf(master)).schedules.map(e => e.id)).not.toContain('aaa333')
 }, 90_000)

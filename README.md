@@ -6005,13 +6005,15 @@ Three more paths are the master's answers for a node only, never routes of its o
   the other machines' sessions (`items`, never the asking node's own): the node's
   cards and queue show a question the master holds as the master has it, while the node's card
   still carries it and the master still lists it, and "went by default" is the master's. Since #1574
-  also what the other machines have under way, each only while there is any: their questions
-  (`otherDecisions`), their starts (`launches`: waiting for room, starting, failed) and their schedule
-  entries (`schedules`), never the asking node's own. The node's page shows them beside its own, and
+  also what the other machines have under way: their questions (`otherDecisions`) and their starts
+  (`launches`: waiting for room, starting, failed), each only while there is any, and their schedule
+  entries (`schedules`, an empty list too, so `board schedule --session` on the node can tell nothing
+  scheduled from a master that gave none), never the asking node's own. The node's page shows them beside its own, and
   their buttons go up the relay; a start the master sent to this node shows as the node's own. A node or
   a master before #1574 goes as before. The node
   asks again at once when the questions its cards carry for the master change, and when an answer, a
-  start or an entry it passed up was taken. The node asks for
+  start or an entry it passed up was taken, then once more 3 seconds later: what changed on a third
+  machine the master has with that machine's next payload. The node asks for
   them every 15 seconds while the master's stream is up and its flags came, and when they change; it puts them in its own payload, so its page
   shows those panels with the master's data, and their calls go up the relay. While the master is
   away the node keeps the last ones, its calls answer 503 and the page's banner says the shared

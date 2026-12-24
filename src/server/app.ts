@@ -2065,7 +2065,11 @@ export async function startServer({
     ...housekeepingRoutes({ housekeeping, changed: () => board.publish() }),
     // A line from the page for this log (a phone's browser says what it could not do there).
     pageLogRoute(log),
-    scheduleRoute(refresh),
+    // The payload at once (#1574), as for a decision: a node's page asks for the entries as soon as this answers.
+    scheduleRoute(() => {
+      board.publish()
+      refresh()
+    }),
     // Several sessions put to sleep at once, for agents (services/sleep.ts).
     sleepRoute({ deps, items: board.items, refresh }),
     // Sessions to another Claude profile, from the card and lane menus (services/move.ts, #256), and
@@ -2747,10 +2751,10 @@ export async function startServer({
     })
     nodeSlices = upSlices
     masterRelay = upRelay
-    // An answer or a Hold the master took (#784), a start or an entry changed there (#1574): its parts
-    // again at once, so the page shows it.
+    // An answer or a Hold the master took (#784), a start or an entry changed there or on another node
+    // (#1574): its parts again at once, so the page shows it.
     masterRelayFirst = masterRelayRoute(upRelay, (method, rawPath, status) => {
-      if (method === 'POST' && status === 200 && relayedChange(rawPath)) upSlices.poke()
+      if (method === 'POST' && status === 200 && relayedChange(rawPath)) upSlices.follow()
       // The master waits for the passkey (#887): its window opens on this board's localhost, which
       // [::1] must reach here, as for a confirmation of this board's own; held [::1] is asked again.
       if (status === 428 && rawPath.startsWith(`${MASTER_SCOPE_PREFIX}/`)) {
@@ -3341,7 +3345,10 @@ export async function startServer({
         const mine = listEntries().filter(e => e.key === key)
         for (const e of mine) removeEntry(e.id)
         const n = mine.length + dropHeld(key).length + endWatches(key, []).length
-        if (n) refresh()
+        if (n) {
+          board.publish()
+          refresh()
+        }
         return n
       },
       htmlTickets,

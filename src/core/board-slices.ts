@@ -43,7 +43,8 @@ export type BoardSlices = Partial<
   otherDecisions?: DecisionsPayload
   /**
    * The other machines' starts (#1574, launchesForNode) and schedule entries (schedulesForNode), as the
-   * asking node names them; never the node's own. Only in the answer to a node, while there are any.
+   * asking node names them; never the node's own. Only in the answer to a node: the starts while there
+   * are any, the entries always, so `board schedule` there tells an empty schedule from none given.
    */
   launches?: LaunchView[]
   schedules?: ScheduleEntry[]
@@ -232,7 +233,7 @@ export function schedulesForNode(entries: readonly ScheduleEntry[], device: stri
   })
 }
 
-/** The master's answer to node `device`'s GET /api/board-slices with the other machines' starts and entries (#1574); neither while there is none. */
+/** The master's answer to node `device`'s GET /api/board-slices with the other machines' starts, while there are any, and schedule entries (#1574). */
 export function withNodeWork(
   slices: BoardSlices,
   work: Pick<BoardPayload, 'launches' | 'schedules'>,
@@ -240,8 +241,11 @@ export function withNodeWork(
   master: string,
 ): BoardSlices {
   const launches = launchesForNode(work.launches, device, master)
-  const schedules = schedulesForNode(work.schedules, device, master)
-  return { ...slices, ...(launches.length > 0 && { launches }), ...(schedules.length > 0 && { schedules }) }
+  return {
+    ...slices,
+    ...(launches.length > 0 && { launches }),
+    schedules: schedulesForNode(work.schedules, device, master),
+  }
 }
 
 /** The master's answer to a node's GET /api/board-slices with its lanes (#923); none while it has none. */

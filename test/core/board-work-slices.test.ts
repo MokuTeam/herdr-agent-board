@@ -155,8 +155,10 @@ test('they cross the link whole or not at all, beside the node’s own only on a
   expect(read).toEqual(slices)
   expect(nodeSlicesView(slices, view)).toEqual(slices as never)
   expect(nodeSlicesView(slices, { ...view, ownDevices: true })).toEqual({})
-  // An idle master's answer has neither field, and an older master's reads as it did.
-  expect(withNodeWork({}, { launches: [], schedules: [] }, 'mac', 'desk')).toEqual({})
+  // An idle master says its schedule is empty, and the node's page gets no field for it; an older master's reads as it did.
+  const idle = withNodeWork({}, { launches: [], schedules: [] }, 'mac', 'desk')
+  expect(idle).toEqual({ schedules: [] })
+  expect(boardSlicesOf({ ok: true, slices: idle })).toEqual({})
   expect(boardSlicesOf({ ok: true, slices: {} })).toEqual({})
   // An older node takes the fields it knows (slicesOf and its own): none of these.
   expect(slicesOf(slices as never)).toEqual({})

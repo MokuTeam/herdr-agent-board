@@ -17,6 +17,11 @@ export interface NodeMasterSlices {
   current(): BoardSlices | null
   /** Asks the master now (its flags changed). */
   poke(): void
+  /**
+   * Asks now, and once more a little later (#1574): what this board's page changed on a third machine the
+   * master has only with that machine's next payload.
+   */
+  follow(): void
   close(): void
 }
 
@@ -32,6 +37,8 @@ export interface NodeMasterSlicesDeps {
 
 // BOARD_NODE_SLICES_MS: tests only (a poke that must not wait for the next round).
 const EVERY_MS = 15_000
+/** How long after a change follow() asks again: a payload crosses a link in far less. */
+const FOLLOW_MS = 3000
 
 export function createNodeMasterSlices(deps: NodeMasterSlicesDeps): NodeMasterSlices {
   let last: BoardSlices | null = null
@@ -40,6 +47,7 @@ export function createNodeMasterSlices(deps: NodeMasterSlicesDeps): NodeMasterSl
   /** Poked while a question was out: its answer may be older than what poked, so ask again. */
   let again = false
   let closed = false
+  let later: ReturnType<typeof setTimeout> | undefined
 
   // Since #786 the master's devices come with them, which every master of a node has: asked once
   // its flags came, whatever features it has on.
@@ -95,9 +103,15 @@ export function createNodeMasterSlices(deps: NodeMasterSlicesDeps): NodeMasterSl
   return {
     current: () => last,
     poke: () => void ask(),
+    follow() {
+      void ask()
+      clearTimeout(later)
+      later = setTimeout(() => void ask(), FOLLOW_MS * pace())
+    },
     close() {
       closed = true
       clearInterval(timer)
+      clearTimeout(later)
     },
   }
 }

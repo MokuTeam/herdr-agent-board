@@ -242,7 +242,7 @@ import { translator } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { agyCommand, CLAUDE_AGENT, codexCommand } from '../core/launch/agents.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
-import { RELAY_ERRORS } from '../core/master-relay.ts'
+import { BOARD_SLICES_PATH, RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
 import { keyName } from '../core/node-key.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
@@ -2967,29 +2967,45 @@ async function otherMachineSession(word: string, self: string): Promise<{ key: s
 
 /**
  * otherMachineSession for `board schedule` (#1574): a session id this computer's files have entries of,
- * or that nothing can be said about now, stays this computer's, as before.
+ * or that nothing can be said about now, stays this computer's, as before, with a note why.
  */
 async function scheduledElsewhere(word: string, self: string): Promise<{ key: string } | null> {
   const id = word.trim()
   if (!UUID.test(id)) return otherMachineSession(word, self)
   if (listEntries().some(e => e.key === id) || listWatches().some(w => w.key === id)) return null
-  return otherMachineSession(word, self).catch(() => null)
+  return otherMachineSession(word, self).catch(err => {
+    console.error(`note: ${err instanceof Error ? err.message : String(err)}`)
+    return null
+  })
 }
 
 /**
- * `board schedule --session` on a node for a session of another machine (#1574): its entries as this
- * computer's page shows them, by the ids `board unschedule` takes here. The owner's, as the page is: a
- * session of this node reads its own entries only, as before (services/nodes/uplink.ts scheduleFrom).
+ * `board schedule --session` on a node for a session of another machine (#1574): its entries as the
+ * master gives them to this computer's page, by the ids `board unschedule` takes here. The owner's, as the
+ * page is: a session of this node reads its own entries only, as before (services/nodes/uplink.ts scheduleFrom).
  */
 async function foreignSchedule(word: string, key: string): Promise<void> {
   if (await ownSession().catch(() => null))
     throw new Error(
       `"${word}" is a session of another machine: its entries are the owner's to read, on the board's page or in a terminal outside a session`,
     )
-  const board = cfg.web === false ? null : await boardAnswer()
-  if (!board) throw new Error(NO_BOARD)
-  const all = Array.isArray(board.schedules) ? (board.schedules as ScheduleEntry[]) : []
-  const list = all.filter(e => isRecord(e) && e.key === key && typeof e.id === 'string' && typeof e.next === 'number')
+  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+  const r = await boardCall(cfg.port, BOARD_SLICES_PATH, { ms: 10_000 })
+  if (!r) throw new Error(NO_BOARD)
+  const all = r.status === 200 && isRecord(r.body.slices) ? r.body.slices.schedules : null
+  if (!Array.isArray(all)) {
+    // A master before #1574 answers without them.
+    const why =
+      r.status === 200
+        ? 'it runs an older version'
+        : r.body.error === RELAY_ERRORS.offline
+          ? 'it is not reachable from here now'
+          : (relayLine(r) ?? `HTTP ${r.status}`)
+    throw new Error(`the board's computer has not given its schedule: ${why}`)
+  }
+  const list = (all as ScheduleEntry[]).filter(
+    e => isRecord(e) && e.key === key && typeof e.id === 'string' && typeof e.next === 'number',
+  )
   if (!list.length) return console.log('nothing scheduled for this session')
   const now = Date.now()
   const { watchLine } = await import('./watch-cli.ts')

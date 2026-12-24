@@ -134,3 +134,33 @@ test('the master away or an older master: the last parts stay; no flags from the
   expect(h.changed()).toBe(2)
   h.slices.close()
 })
+
+test('#1574: a change on a third machine: asked at once, and once more when the master has heard of it', async () => {
+  process.env.BOARD_TEST_PACE = '0.02'
+  const h = harness()
+  try {
+    let n = 0
+    h.setAnswer(() => {
+      n++
+      return new Response(JSON.stringify({ ok: true, slices: { time: { seq: n, date: '2026-11-25', today: {} } } }))
+    })
+    h.slices.follow()
+    await settle()
+    expect(h.slices.current()?.time?.seq).toBe(1)
+    // A second change meanwhile: one more look after the last of them, not one for each.
+    h.slices.follow()
+    await settle()
+    expect(h.asked).toHaveLength(2)
+    await Bun.sleep(150)
+    expect(h.asked).toHaveLength(3)
+    expect(h.slices.current()?.time?.seq).toBe(3)
+    // Closed: the look still due is not made.
+    h.slices.follow()
+    h.slices.close()
+    await Bun.sleep(150)
+    expect(h.asked).toHaveLength(4)
+  } finally {
+    delete process.env.BOARD_TEST_PACE
+    h.slices.close()
+  }
+})

@@ -12,7 +12,7 @@ const MASTER_LINE = 'c9d80d · Thu 2026-11-26 13:30 (in 4 h) · once · on time 
 
 type Answer = Record<string, unknown> | null
 
-function standIn(answer: (body: Record<string, unknown>) => Answer) {
+function standIn(answer: (body: Record<string, unknown>) => Answer, slices?: () => Response) {
   const calls: Record<string, unknown>[] = []
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -20,6 +20,7 @@ function standIn(answer: (body: Record<string, unknown>) => Answer) {
     async fetch(req) {
       const path = new URL(req.url).pathname
       if (req.method === 'GET' && path === '/api/board') return Response.json({ items: [] })
+      if (req.method === 'GET' && path === '/api/board-slices' && slices) return slices()
       if (req.method === 'POST' && path === '/api/node/call') {
         const body = (await req.json()) as Record<string, unknown>
         calls.push(body)
@@ -42,7 +43,7 @@ function putLocal(box: Sandbox, id: string, text: string): void {
   )
 }
 
-async function cli(box: Sandbox, port: number, args: string[], node = true) {
+async function cli(box: Sandbox, port: number, args: string[], node = true, session = true) {
   const dir = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
   mkdirSync(dir, { recursive: true })
   writeFileSync(
@@ -56,7 +57,7 @@ async function cli(box: Sandbox, port: number, args: string[], node = true) {
   )
   const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), ...args], {
     cwd: root,
-    env: { ...box.env, CLAUDE_CODE_SESSION_ID: ME },
+    env: { ...box.env, ...(session && { CLAUDE_CODE_SESSION_ID: ME }) },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -168,6 +169,47 @@ test("board schedule --session on a node, in a session there: its own computer's
     away = true
     const gone = await cli(box, board.port, ['schedule', '--session', THERE])
     expect(gone.out, gone.err).toBe('nothing scheduled for this session')
+    // And says why it knows of no other machine's.
+    expect(gone.err).toContain('not reachable from here now')
+  } finally {
+    board.stop()
+  }
+})
+
+test("board schedule --session in a node's terminal: an empty schedule is not one the master did not give (#1574)", async () => {
+  const box = await sandbox()
+  box.state({ 'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } } })
+  const key = '@desk:3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6c'
+  const next = Date.now() + 3_600_000
+  const entry = { id: '@desk:aaa111', key, name: 'anna', text: 'звонок 100%', at: next, next, created: 1, by: 'agent' }
+  let answer = (): Response => Response.json({ ok: true, slices: { schedules: [entry] } })
+  const board = standIn(
+    () => null,
+    () => answer(),
+  )
+  const asked = () => cli(box, board.port, ['schedule', '--session', key], true, false)
+  try {
+    const listed = await asked()
+    expect({ code: listed.code, err: listed.err }).toEqual({ code: 0, err: '' })
+    expect(listed.out).toStartWith('@desk:aaa111 · ')
+    expect(listed.out).toContain('звонок 100%')
+    answer = () => Response.json({ ok: true, slices: { schedules: [{ ...entry, key: '@desk:pane-w1:p2' }] } })
+    expect(await asked()).toEqual({ code: 0, out: 'nothing scheduled for this session', err: '' })
+    answer = () => Response.json({ ok: true, slices: { schedules: [] } })
+    expect(await asked()).toEqual({ code: 0, out: 'nothing scheduled for this session', err: '' })
+    // A master before #1574 gives its other parts and no schedule; one that is away gives nothing.
+    for (const [res, why] of [
+      [() => Response.json({ ok: true, slices: { teamRev: 1 } }), 'it runs an older version'],
+      [
+        () => Response.json({ ok: false, error: 'node-master-offline' }, { status: 503 }),
+        'it is not reachable from here now',
+      ],
+    ] as const) {
+      answer = res
+      const none = await asked()
+      expect({ code: none.code, out: none.out }).toEqual({ code: 1, out: '' })
+      expect(none.err).toContain(`the board's computer has not given its schedule: ${why}`)
+    }
   } finally {
     board.stop()
   }
