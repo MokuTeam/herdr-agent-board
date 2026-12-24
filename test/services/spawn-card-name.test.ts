@@ -521,7 +521,7 @@ describe('spawn-agent card.name persistence (#1248)', () => {
           agent: 'claude',
           message: '',
           worktree: null,
-        }, [])
+        })
         l.sessionGiven = ${JSON.stringify(sid)}
         await runner.run(l)
       `

@@ -135,7 +135,7 @@ export interface LaunchPlacer {
 }
 
 export interface Launches {
-  /** `items`: the board now, for the lanes it has and the panes that are not this launch's. */
+  /** `items`: the board now, for the lanes it has. */
   start(body: unknown, items?: Item[], options?: StartOptions): Promise<StartResult>
   /**
    * After each refresh: links launches to the sessions they started and gives those their lane. `panes`:
@@ -423,7 +423,7 @@ export function createLaunches({
     // A resumed session keeps its conversation: no first message goes into it. A fork starts with
     // a copy of its source's in the source's folder: no worktree.
     const request = resume ? { ...r.launch, message: '' } : fork ? { ...r.launch, worktree: null } : r.launch
-    const l = newLaunch(request, items, resume, fork)
+    const l = newLaunch(request, resume, fork)
     if (by) l.by = by
     if (origin) l.originFacts = origin.facts
     if (trust && !resume && !fork) l.trust = true
@@ -458,8 +458,7 @@ export function createLaunches({
    * begins anew; keep the trail on the pane's card once that matters.
    */
   function linkCaller(l: Launch, shown?: string): void {
-    // In a pane that is only a guess may be the owner's session (#1561).
-    if (!l.spawned || l.guessed) return
+    if (!l.spawned) return
     linked.add(l)
     const session = shown ?? named.get(l) ?? (l.agent === CLAUDE_AGENT ? l.sessionId : null)
     if (session) named.set(l, session)
@@ -622,7 +621,7 @@ export function createLaunches({
         model: null,
       }
       const held = { state: 'trust', step: 'trust', pane, terminal: terminal || null, key: i.key, trustTarget } as const
-      asking.set(pane, { ...newLaunch(request, []), ...held })
+      asking.set(pane, { ...newLaunch(request), ...held })
     }
   }
 
@@ -736,30 +735,16 @@ export function createLaunches({
   function observe(items: Item[], panes?: ReadonlyMap<string, string | null>): void {
     if (panes) moveStartCards(items, panes)
     observeAsking(items)
-    const claimed = new Set<string>()
     // A pi session started with the board's id is keyed by its file, whose name holds that id.
     const started = (i: Item, id: string): boolean => i.session === id || (isPiItem(i) && piSessionId(i.session) === id)
     for (const l of launches.values()) {
       const id = l.sessionId
       // By its pane only what runs there: a sleeper's record may still name that pane (#1520).
-      let it =
+      const it =
         (id ? items.find(i => started(i, id)) : undefined) ??
         (l.pane ? items.find(i => i.pane === l.pane && !i.sleeping) : undefined)
-      // A launcher that says its pane only at the end: while it runs, a new agent pane in that
-      // folder and workspace is taken for it, and the pane it prints settles it. herdr's own path
-      // and launchers given {sessionId} need no guess: they are matched by the session id.
-      const guess = !it && !l.pane && !l.sessionId && l.step === 'command' && l.state === 'starting' && l.workspaceLabel
-      if (guess) {
-        it = items.find(
-          i =>
-            !l.knownPanes.has(i.pane) &&
-            i.workspace === l.workspaceLabel &&
-            sameDir(i.cwd, l.cwd) &&
-            !claimed.has(i.key) &&
-            ![...launches.values()].some(o => o !== l && o.key === i.key),
-        )
-        l.guessed = !!it
-      }
+      // A launcher that says its pane only at the end has none until then: a new session in that folder
+      // may be the owner's (#1580).
       if (!it) {
         // Its launcher failed and no agent is left in its pane: one there later is somebody else's.
         if (l.state === 'failed') left.add(l)
@@ -773,7 +758,6 @@ export function createLaunches({
           it.session?.toLowerCase() !== (l.sessionId || l.resume)?.toLowerCase())
       )
         continue
-      claimed.add(it.key)
       l.key = it.key
       l.pane ??= it.pane
       // Its card gets the lane under the key it has now. A Claude pane is keyed by its session id

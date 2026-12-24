@@ -64,7 +64,7 @@ import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import { subLanePatch } from '../../core/sub-lanes.ts'
-import type { Item, LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
+import type { LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
 import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
@@ -90,11 +90,7 @@ export interface Launch extends LaunchRequest {
   step: LaunchStep
   startedAt: number
   doneAt: number | null
-  /** The panes on the board when it started: one matched to it while its launcher runs is new. */
-  knownPanes: Set<string | null>
   pane: string | null
-  /** `pane` is only the board's guess (launches.ts observe): the launcher that runs has not said its own. */
-  guessed?: boolean
   /**
    * The terminal `pane` held when the board opened it, null when unknown (an older herdr, a pane a
    * launcher command or spawn-agent opened): herdr gives a pane's id out again after it starts over.
@@ -139,15 +135,10 @@ export interface Launch extends LaunchRequest {
 }
 
 /**
- * A new launch for a checked request; `items`: the board as it is now; `resume`: the session it
- * resumes; `fork`: the session whose conversation it starts with.
+ * A new launch for a checked request; `resume`: the session it resumes; `fork`: the session whose
+ * conversation it starts with.
  */
-export function newLaunch(
-  request: LaunchRequest,
-  items: Item[],
-  resume: string | null = null,
-  fork: string | null = null,
-): Launch {
+export function newLaunch(request: LaunchRequest, resume: string | null = null, fork: string | null = null): Launch {
   return {
     ...request,
     id: randomUUID().slice(0, 8),
@@ -157,7 +148,6 @@ export function newLaunch(
     step: 'prepare',
     startedAt: Date.now(),
     doneAt: null,
-    knownPanes: new Set(items.map(i => i.pane)),
     pane: null,
     terminal: null,
     key: null,
@@ -264,7 +254,6 @@ export function launchRunner({
     step: name => step(l, name),
     pane: (pane, terminal) => {
       l.pane = pane
-      l.guessed = false
       l.terminal = terminal ?? (pane === l.rootPane ? l.rootTerminal : null)
     },
     session: id => {
