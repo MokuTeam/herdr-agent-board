@@ -9,7 +9,7 @@ import { CODEX_AGENT, CONTINUATION_HEADER, codexUserEcho, isCodexSession } from 
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
-import { isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
+import { EVENT_FROM, isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
 import type { Deps } from './deps.ts'
 import { withThreadsDb } from './work-threads.ts'
 
@@ -125,12 +125,11 @@ export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationT
 export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'threads' && entry.threadsOnlyNews === true
 
 /**
- * A pending entry the session is not waiting on: news as above, and a sleep that is its own, which
- * `board sleep --self` queues before the turn's Stop runs, or that is a move (`moveTo`), which wakes
- * it again. One somebody else asked for holds a continuation (#1397).
+ * A pending entry the session is not waiting on: news as above, and the board's own request to put
+ * it to sleep, which `board sleep --self` queues before the turn's Stop runs. One somebody else asked
+ * for holds a continuation, which stays (#1397, services/actions.ts continuationHeld).
  */
-export const isNoWait = (entry: ScheduleEntry): boolean =>
-  isThreadNews(entry) || (entry.kind === 'sleep' && (entry.self === true || entry.moveTo !== undefined))
+export const isNoWait = (entry: ScheduleEntry): boolean => isThreadNews(entry) || entry.kind === 'sleep'
 
 /** What a thread's --continue holds for each agent: Codex's is the plain one. */
 const optInOf = (agent: ContinuationAgent) => (agent === CODEX_AGENT ? true : agent)
@@ -168,18 +167,6 @@ export function supersedeContinuations(db: BoardDb, sid: string, at: number, agy
   })
 }
 
-/**
- * Somebody else put the session to sleep (#1397): what `--continue` had ready for it does not wake it
- * again. The sleep stands whatever comes of this.
- */
-export function holdForSleep(key: string): void {
-  try {
-    withThreadsDb(false, db => {
-      if (db) supersedeContinuations(db, key, Date.now())
-    })
-  } catch {}
-}
-
 function nextDepth(
   db: Pick<BoardDb, 'db'>,
   thread: string,
@@ -198,14 +185,13 @@ function nextDepth(
       (run.phase !== 'started' && (run.device !== null || run.phase !== 'dispatching')))
   )
     return 0
-  if (
-    run &&
-    (rev <= run.rev || run.notice !== null || (!from && !['started', 'missed', 'cancelled'].includes(run.phase)))
-  )
-    return 0
-  // Claude Code starts turns by itself (a background task reporting back), which would count the
-  // chain from 1 again. Its count goes on until someone else writes in the thread.
-  if (agent === CLAUDE_AGENT && run?.agent === agent && keyOf(run) === sid)
+  // Claude Code starts turns by itself (a background task reporting back): the checkpoint of one takes the
+  // place of a continuation not typed yet (#1397).
+  const own = agent === CLAUDE_AGENT && run?.agent === agent && keyOf(run) === sid
+  const over = own ? run.phase !== 'dispatching' : ['started', 'missed', 'cancelled'].includes(run?.phase ?? '')
+  if (run && (rev <= run.rev || run.notice !== null || (!from && !over))) return 0
+  // Such turns would count the chain from 1 again. Its count goes on until someone else writes in the thread.
+  if (own)
     return entriesOf(db, thread, { since: run.rev }).some(e => e.type !== 'system' && !isSession(e.author, sid))
       ? 1
       : run.depth + 1
@@ -288,7 +274,12 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
     card?.wait ||
     card?.ask ||
     entries.some(
-      e => e.key === key && !isNoWait(e) && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
+      e =>
+        e.key === key &&
+        !isNoWait(e) &&
+        // The board's own line on another thread starts a turn that leaves a Claude Code session's as it is (#1397).
+        !(run.agent === CLAUDE_AGENT && e.from?.key === EVENT_FROM.key) &&
+        !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
     )
   )
     return null
@@ -610,11 +601,24 @@ export function settleContinuation(entry: ScheduleEntry, result: 'retry' | 'canc
 }
 
 /**
- * A Claude Code continuation that fresh input disarmed, its entry there until the scheduler looks again: the
- * turn that disarmed it, the end of a background task it was held for (#1397), does not wait for it.
+ * A Claude Code continuation nobody has typed (#1397): held, disarmed, or behind a later checkpoint's, its entry
+ * there until the scheduler looks again. The turn a background task starts meanwhile does not wait for it.
  */
-export const isDisarmed = (entry: ScheduleEntry): boolean =>
-  withRun(entry, (_db, run) => run.agent === CLAUDE_AGENT && run.phase === 'cancelled') === true
+export function isUnsent(entry: ScheduleEntry): boolean {
+  const ref = refOf(entry)
+  if (!ref) return false
+  return (
+    withThreadsDb(false, db => {
+      if (!db || db.newer) return false
+      const run = db.db.query('SELECT * FROM thread_continuations WHERE thread = ?').get(ref.thread) as Run | null
+      return (
+        run?.agent === CLAUDE_AGENT &&
+        keyOf(run) === entry.key &&
+        (run.rev !== ref.rev || ['pending', 'queued', 'cancelled'].includes(run.phase))
+      )
+    }) ?? false
+  )
+}
 
 /** Dispatching entries belong to receipt recovery and must never re-enter the send path. */
 export function retireContinuation(entry: ScheduleEntry): boolean {

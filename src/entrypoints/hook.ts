@@ -8,7 +8,8 @@
 //   Every event: the card says which Claude profile the session runs in (its CLAUDE_CONFIG_DIR,
 //   unset: ~/.claude), written only when that changed.
 //   UserPromptSubmit with source poll_event (Code Mode's background code reporting back, #424): not
-//   the user, so nothing of the above; only the profile, as on every event.
+//   the user, so nothing of the above; only the profile, as on every event, and the thread turn that
+//   one begins when it comes after a Stop (#1397).
 //   PreToolUse (AskUserQuestion only): the call's id and questions go on the card (card.asking),
 //   for when Claude Code holds them back from the transcript (core/held-question.ts); nothing
 //   else, and the call goes on as it would without the hook.
@@ -32,6 +33,7 @@ import { boardMcpRegistered } from '../adapters/mcp-register.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { readStdin } from '../adapters/stdin.ts'
+import { claudeTurnStopped } from '../core/board.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
 import { type DecisionAnswer, decisionAnswerFor, decisionsConfig, heldByMaster } from '../core/decisions.ts'
@@ -151,6 +153,15 @@ async function main(): Promise<void> {
   // (#424): nobody wrote, so the ask and the pin stay, and no brief or line goes in.
   if (event === 'UserPromptSubmit' && input.source === 'poll_event') {
     if (Object.keys(patch).length) writeCard(sid, patch)
+    // After a Stop it begins a turn, whose checkpoint a thread's --continue takes (#1397); within one, nothing.
+    if (!process.env.PI_CODING_AGENT && !input.agent_id && claudeTurnStopped(card)) {
+      const cfg = readConfigFile()
+      if (cfg && threadTurnsEnabled(cfg)) {
+        const key = nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid
+        const event = { event: true as const }
+        await threadTurn(cfg, key, 'start', pane, Date.now(), undefined, sid, undefined, event).catch(() => {})
+      }
+    }
     return
   }
   // The user wrote to the session: whatever it asked them is answered. A reminder from the board's

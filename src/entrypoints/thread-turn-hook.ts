@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
+import { readCard, writeCard } from '../adapters/cards.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { AGY_AGENT } from '../core/agy.ts'
-import { CONTINUATION_HEADER } from '../core/codex.ts'
+import { CLAUDE_EVENT_TURN, CONTINUATION_HEADER } from '../core/codex.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
-import { threadsConfig } from '../core/work-threads.ts'
-import { beginThreadTurn, hasThreadWait, stopThreadTurn } from '../services/thread-stop.ts'
+import { codeModeEvent, reminderNotice } from '../core/notices.ts'
+import { EVENT_FROM, threadsConfig } from '../core/work-threads.ts'
+import { beginThreadTurn, hasThreadWait, stopThreadTurn, type Unprompted } from '../services/thread-stop.ts'
 import { callBoard } from './node-call.ts'
 
 type Settings = { node?: unknown; threads?: unknown; port?: unknown }
@@ -13,6 +15,28 @@ type Settings = { node?: unknown; threads?: unknown; port?: unknown }
 export function threadTurnsEnabled(cfg: Settings | null): boolean {
   if (!cfg) return false
   return nodeConfig(cfg.node) ? !!nodeMasterFlags(cfg)?.on.includes('threads') : !!threadsConfig(cfg.threads)
+}
+
+/**
+ * Somebody else put the session to sleep (#1397): its card says so until a turn starts, and what `--continue` has
+ * ready does not wake it (services/actions.ts continuationHeld), here or on a node, whose master asks it. The sleep
+ * stands whatever comes of this.
+ */
+export function markPutToSleep(cfg: Settings, key: string): void {
+  try {
+    if (threadTurnsEnabled(cfg)) writeCard(key, { putToSleep: true })
+  } catch {}
+}
+
+/**
+ * A prompt nobody typed (#1397): a background task or a Monitor reporting back, Code Mode's delivery, or the board's
+ * own lines on threads. One that a line of the owner or another session came in with (#306) is theirs.
+ */
+function nobodyTyped(prompt: string): boolean {
+  const text = prompt.trim()
+  if (text.startsWith('<task-notification>') || codeModeEvent(text)) return true
+  const lines = text.split('\n').filter(l => /^\[board (?:reminder|schedule)\b/.test(l))
+  return reminderNotice(text) !== null && lines.every(l => reminderNotice(l)?.from === EVENT_FROM.name)
 }
 
 /** The hook supplies its own verified session key. The node checks native identity before forwarding the card key. */
@@ -25,9 +49,19 @@ export async function threadTurn(
   codex?: { prompt?: string },
   nativeSid = assignee,
   agy?: { digest: string } | true,
-  claude?: { prompt?: string },
+  /** `event`: Code Mode's background output began it, not a prompt. */
+  claude?: { prompt?: string; event?: true },
 ): Promise<boolean> {
   if (parseNodeKey(assignee) || !at) return false
+  if (phase === 'start' && readCard(assignee)?.putToSleep) writeCard(assignee, { putToSleep: '' })
+  const unprompted: Unprompted | undefined =
+    phase !== 'start' || !claude
+      ? undefined
+      : claude.event
+        ? 'event'
+        : nobodyTyped(claude.prompt ?? '')
+          ? 'notice'
+          : undefined
   if (nodeConfig(cfg.node)) {
     if (!pane) return false
     const prompt = phase === 'start' ? (codex ?? claude)?.prompt : undefined
@@ -42,23 +76,19 @@ export async function threadTurn(
         ? agy === true
           ? AGY_AGENT
           : `${AGY_AGENT}:${agy.digest}`
-        : claude && digest
-          ? `claude:${digest}`
-          : null
+        : unprompted === 'event'
+          ? CLAUDE_EVENT_TURN
+          : claude && digest
+            ? `claude:${digest}`
+            : null
+    // Of a start the same place says that nobody typed it: a master before #1397 does not read it there.
+    const flag = phase === 'stop' ? hasThreadWait(assignee) : !!unprompted
     await callBoard(
       cfg.port,
       2500,
     )({
       cmd: 'thread',
-      argv: [
-        'turn',
-        phase,
-        String(at),
-        phase === 'stop' && hasThreadWait(assignee) ? '1' : '0',
-        pane,
-        nativeSid,
-        ...(marker ? [marker] : []),
-      ],
+      argv: ['turn', phase, String(at), flag ? '1' : '0', pane, nativeSid, ...(marker ? [marker] : [])],
       session: assignee,
       lane: null,
       files: [],
@@ -67,7 +97,7 @@ export async function threadTurn(
   }
   if (phase === 'start') {
     const native = codex ?? claude
-    beginThreadTurn(assignee, at, native ? (native.prompt ?? '') : undefined)
+    beginThreadTurn(assignee, at, native ? (native.prompt ?? '') : undefined, undefined, unprompted)
     return false
   }
   return stopThreadTurn(assignee, at, claude ? CLAUDE_AGENT : !!codex)

@@ -177,11 +177,12 @@ describe('startScheduler', () => {
     },
   )
 
-  test.each(['its background task runs', 'it ended with a question'] as const)(
+  test.each(['its background task runs', 'it ended with a question', 'somebody else is to put it to sleep'] as const)(
     'a Claude Code continuation is held while %s, and goes once that is over (#1397)',
     async held => {
       const box = await sandbox()
       const sid = 'cccccccc-1111-4111-8111-111111111111'
+      const asleep = held === 'somebody else is to put it to sleep'
       const task = held === 'its background task runs'
       const agent = { agent: 'claude', agent_status: 'idle', agent_session: { value: sid } }
       herdrWith(box, 'idle', {
@@ -205,21 +206,25 @@ describe('startScheduler', () => {
         JSON.stringify({ type, timestamp: new Date().toISOString(), message: { role: type, content } })
       writeFileSync(
         join(project, `${sid}.jsonl`),
-        `${line('user', 'Send 100')}\n${line('assistant', [{ type: 'text', text: task ? 'The build runs.' : question }])}\n`,
+        `${line('user', 'Send 100')}\n${line('assistant', [{ type: 'text', text: held.includes('question') ? question : 'The build runs.' }])}\n`,
       )
       const phase = reservedContinuation(box, sid)
+      // The sleep itself is tried again later, as after a refusal of herdr-wake.
+      const lead = { by: 'agent', from: { key: 's-lead', name: 'Lead' }, at: Date.now(), next: Date.now() + HOUR }
+      if (asleep) put(box, { id: 'aaaaa1', key: sid, kind: 'sleep', idle: true, text: '', ...lead })
       const entry = (): Stored | undefined =>
         readdirSync(dirOf(box))
           .filter(f => /^[0-9a-f]{6}\.json$/.test(f))
           .map(f => read(box, f.slice(0, 6)))
           .find((e): e is Stored => e?.kind === 'thread-continuation')
       await scheduler(box, { threads: { cases: true } })
-      await until(() => entry()?.why === (task ? 'tasks' : 'question'))
+      await until(() => entry()?.why === (asleep ? 'sleep' : task ? 'tasks' : 'question'))
       await sleep(600)
       expect(prompts(box)).toHaveLength(0)
       expect(phase()).toBe('queued')
-      // The task ends without a turn of its own; the owner takes the question off on the card.
-      if (task) registry('idle')
+      // The sleep is taken back; the task ends without a turn of its own; the owner takes the question off on the card.
+      if (asleep) rmSync(join(dirOf(box), 'aaaaa1.json'))
+      else if (task) registry('idle')
       else {
         const cards = join(dirOf(box), '..', 'cards')
         mkdirSync(cards, { recursive: true })

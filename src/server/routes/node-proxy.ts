@@ -51,12 +51,12 @@ import {
 } from '../../core/node-proxy.ts'
 import { LOCAL, type NodesConfig, nodeKey, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
 import type { Config, Item } from '../../core/types.ts'
+import { isHold } from '../../services/actions.ts'
 import type { Link } from '../../services/nodes/link.ts'
 import type { NodeLinks } from '../../services/nodes/links.ts'
 import type { RemoteDelivery, RemoteDeviceState, RemoteSent } from '../../services/scheduler.ts'
 import { auditForwarded } from '../../services/secrets.ts'
 import { terminalOn } from '../../services/terminals.ts'
-import { holdForSleep } from '../../services/thread-continuation.ts'
 import { type Body, type Guard, json, type Route, type RouteContext } from '../http.ts'
 import { MAX_UPLOAD } from '../uploads.ts'
 import type { HtmlTicketStore } from './fs.ts'
@@ -400,10 +400,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
             body: JSON.stringify(await ctx.rawBody()),
           }
     // This board's file token is never sent on: the node has a token of its own.
-    const res = await forward(p.device, r.link, `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`, init, req)
-    // Its threads are here, so what `--continue` had ready is held here too (#1397).
-    if (p.area === 'session' && p.rest === '/sleep' && res.ok) holdForSleep(nodeKey(p.device, p.key))
-    return res
+    return forward(p.device, r.link, `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`, init, req)
   }
 
   /** The node's outcomes of a bulk request, or, when it gave none, one failure for each target it was sent. */
@@ -428,10 +425,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (!isRecord(answer)) code = `HTTP ${res.status}`
       else if (typeof answer.error === 'string') code = answer.error
     }
-    const outcomes = outcomesOf(path, answer, asked, code, o => rekeyOutcome(device, o, asked))
-    if (path === '/api/sleep' && body.explicit === true)
-      for (const o of outcomes[0] ?? []) if (typeof o.key === 'string' && o.result !== 'kept') holdForSleep(o.key)
-    return outcomes
+    return outcomesOf(path, answer, asked, code, o => rekeyOutcome(device, o, asked))
   }
 
   /** `answer`'s outcomes (results, or done and failed for the archive), each made by `rekey`; else a failure for each target. */
@@ -872,6 +866,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         // Its wake there ran and failed (#1389). An older node does not say so: any refusal is a wait then.
         ...(a.wakeFailed === true && { wakeFailed: true }),
         ...(a.replaced === true && { replaced: true }),
+        ...(o.continuationBudgetMs !== undefined && isHold(a.held) && { held: a.held }),
         // Being moved to the other agent there (#1117): it waits as for a session at work.
         ...(a.code === 'moving' && { busy: true, moving: true }),
       }

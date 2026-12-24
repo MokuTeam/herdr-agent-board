@@ -20,6 +20,7 @@ import { reportToDay, runningDay } from '../adapters/mokupilot-day.ts'
 import { pause } from '../adapters/pacing.ts'
 import { possibleProfilePanes, provenProfilePanes } from '../adapters/profile-panes.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
+import { listEntries } from '../adapters/schedule-store.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { peekAgySleepers, peekPiSleepers, peekWakeSessions, wakeCodexFile, wakeLog } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
@@ -53,13 +54,13 @@ import { wakeConfig } from '../core/wake/config.ts'
 import type { FreedPlace } from '../core/wake/freed.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
 import { canWake, plainProfile } from '../core/wake/rules.ts'
+import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
 import { herdrWakeAnswers, type SleepProvider } from '../integrations/herdr-wake.ts'
 import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
 import { cancelTeachDialog } from './teach-dialog.ts'
-import { holdForSleep } from './thread-continuation.ts'
 import { defaultAgyOps, wakeAgy } from './wake/agy.ts'
 import { defaultCodexOps } from './wake/codex.ts'
 import { followFiles } from './wake/follow.ts'
@@ -592,13 +593,26 @@ function claudeAtWork(deps: Deps, session: string | null | undefined, dir: strin
   return status === 'busy' ? 'busy' : status === 'shell' ? 'tasks' : null
 }
 
+/** Why a continuation is not typed now (continuationHeld): it waits for the end of that, but `asleep` ends it. */
+export type ContinuationHold = 'asleep' | 'sleep' | 'busy' | 'tasks' | 'question'
+
+const HOLDS: ReadonlySet<unknown> = new Set<ContinuationHold>(['asleep', 'sleep', 'tasks', 'question'])
+/** A node's word for one, but `busy`: that is a session at work, as an older node says of every one. */
+export const isHold = (v: unknown): v is ContinuationHold => HOLDS.has(v)
+
 /**
- * Why a Claude Code session whose turn is over does not get its thread's continuation yet (#1397), null
- * when it does: Claude's registry says it is at work, as readyToSleep asks (a background command that
+ * Why a session whose turn is over does not get its thread's continuation (#1397), null when it does.
+ * Somebody else put it to sleep (`asleep`: not at all) or asked for that (`sleep`: once it is taken back).
+ * For Claude Code also: its registry says it is at work, as readyToSleep asks (a background command that
  * ends starts a turn itself), or its last words are a question its card shows (core/board.ts
- * attentionOf), until it is answered or taken off the card. Every other agent: null.
+ * attentionOf), until it is answered or taken off the card.
  */
-export function continuationHeld(deps: Deps, item: Item): 'busy' | 'tasks' | 'question' | null {
+export function continuationHeld(deps: Deps, item: Item): ContinuationHold | null {
+  const card = readCard(item.key)
+  if (card?.putToSleep) return 'asleep'
+  // Its own, or a move (`moveTo`), which wakes it again: neither holds it.
+  if (listEntries().some(e => e.kind === 'sleep' && e.key === item.key && e.self !== true && e.moveTo === undefined))
+    return 'sleep'
   if (item.agent !== CLAUDE_AGENT) return null
   const dir = itemProfile(item, deps.profiles().list)?.dir ?? item.profileFolder
   const working = dir && !item.sleeping ? claudeAtWork(deps, item.session, dir) : null
@@ -606,7 +620,7 @@ export function continuationHeld(deps: Deps, item: Item): 'busy' | 'tasks' | 'qu
   // Not the item's own `attention`: herdr can still say it works (`promptFree`).
   const home = deps.homes.forDir(item.claudeRoot ?? deps.claude.root)
   const info = home.transcriptInfo(item.transcript ?? null)
-  return attentionOf('idle', readCard(item.key), info) === 'question' ? 'question' : null
+  return attentionOf('idle', card, info) === 'question' ? 'question' : null
 }
 
 /** Recheck the standard sleep gates after an explicit dialog cancellation. */
@@ -623,7 +637,7 @@ export async function readyForExplicitSleep(deps: Deps, item: Item): ReturnType<
 /** The card's Sleep: the owner's, so nothing a thread had ready for the session wakes it again (#1397). */
 export async function explicitSleepSession(deps: Deps, item: Item): Promise<ActionResult> {
   const slept = await sleepAsked(deps, item)
-  if (slept.ok) holdForSleep(item.key)
+  if (slept.ok) markPutToSleep(deps.cfg, item.key)
   return slept
 }
 

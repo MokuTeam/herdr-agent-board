@@ -67,6 +67,7 @@ export const NATIVE_FIELDS = [
   'midTurn',
   'lastPromptAt',
   'lastStopAt',
+  'putToSleep',
   'briefedAt',
   'briefV',
   'presenceSeen',

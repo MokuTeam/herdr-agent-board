@@ -8,6 +8,7 @@ import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries } from '../adapters/schedule-store.ts'
 import { entriesAfter, getThread, hasDoingThread, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
+import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { EVENT_FROM, isOpen, isSession } from '../core/work-threads.ts'
 import {
   type ContinuationAgent,
@@ -15,8 +16,8 @@ import {
   claimedAgyTurn,
   continuationForPrompt,
   isContinuationForTurn,
-  isDisarmed,
   isNoWait,
+  isUnsent,
   pairedContinuationStart,
   reserveContinuation,
   supersedeContinuations,
@@ -58,14 +59,33 @@ function openSent(db: BoardDb, sent: readonly string[]): string[] {
 }
 
 /**
- * Use the local entry sequence so a report in the same millisecond still counts. `nativePrompt`: a
- * local Codex or Claude Code turn's prompt, which is a continuation's own or fresh input.
+ * What began a Claude Code turn nobody typed (#1397): a `notice` (a background task, a Monitor, the board's lines
+ * on threads) or an `event`, Code Mode's background output.
  */
-export function beginThreadTurn(assignee: string, at = Date.now(), nativePrompt?: string, pairedMarker?: string): void {
+export type Unprompted = 'notice' | 'event'
+
+/**
+ * Use the local entry sequence so a report in the same millisecond still counts. `nativePrompt`: a
+ * local Codex or Claude Code turn's prompt, which is a continuation's own or fresh input. An `unprompted`
+ * turn is no fresh input: the continuation not typed yet stays.
+ */
+export function beginThreadTurn(
+  assignee: string,
+  at = Date.now(),
+  nativePrompt?: string,
+  pairedMarker?: string,
+  unprompted?: Unprompted,
+): void {
   withThreadsDb(false, db => {
     if (!db) return
     const receipt = pairedMarker === undefined ? undefined : pairedContinuationStart(db, assignee, pairedMarker)
     if (!hasDoingThread(db, assignee)) return
+    // Code Mode's output begins a turn for `--continue` only: to every other thread it is none, as before #1397.
+    if (
+      unprompted === 'event' &&
+      !listThreads(db, { status: 'doing', assignee }).some(head => head.continueLocal === CLAUDE_AGENT)
+    )
+      return
     mkdirSync(turnsDir(), { recursive: true })
     updateJson(
       turnFile(assignee),
@@ -75,7 +95,7 @@ export function beginThreadTurn(assignee: string, at = Date.now(), nativePrompt?
           receipt ??
           (pairedMarker?.startsWith('agy') ? claimedAgyTurn(db, assignee) : undefined) ??
           (nativePrompt === undefined ? undefined : continuationForPrompt(db, assignee, nativePrompt))
-        if ((nativePrompt !== undefined || pairedMarker !== undefined) && !continuation)
+        if (!unprompted && (nativePrompt !== undefined || pairedMarker !== undefined) && !continuation)
           supersedeContinuations(
             db,
             assignee,
@@ -94,19 +114,13 @@ export function beginThreadTurn(assignee: string, at = Date.now(), nativePrompt?
   })
 }
 
-/** `asleep`: a queued sleep is no wait, whoever asked for it; it holds a continuation only (#1397). */
-export function hasThreadWait(assignee: string, from?: ContinuationTurn, asleep = false): boolean {
+export function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
   const card = readCard(assignee)
   return !!(
     card?.wait ||
     card?.ask ||
     listEntries().some(
-      entry =>
-        entry.key === assignee &&
-        !isNoWait(entry) &&
-        !(asleep && entry.kind === 'sleep') &&
-        !isContinuationForTurn(entry, from) &&
-        !isDisarmed(entry),
+      entry => entry.key === assignee && !isNoWait(entry) && !isContinuationForTurn(entry, from) && !isUnsent(entry),
     )
   )
 }
@@ -150,7 +164,7 @@ export function stopThreadTurn(
               if (native && entry.set?.state) checkpoints.set(entry.thread, entry)
             }
           }
-          if (remoteWaiting || hasThreadWait(assignee, turn.continuation, true)) return false
+          if (remoteWaiting || hasThreadWait(assignee, turn.continuation)) return false
 
           const now = Date.now()
           for (const head of listThreads(db, { status: 'doing', assignee })) {

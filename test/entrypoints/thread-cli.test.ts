@@ -14,7 +14,7 @@ import { addEntry, askSleep, listEntries, removeEntry } from '../../src/adapters
 import { appendEntry, findThread, threadsRev } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { MAX_PER_SESSION, promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
-import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
+import { EVENT_FROM, NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import { parseArgs, type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import {
@@ -732,7 +732,6 @@ test.each([
   ['reminder', [], false],
   ['turn-resume reminder', [], false],
   ['queued sleep', [], true],
-  ['sleep by the creator', [], true],
   ['self assignment', [], false],
   ['active verify', [], false],
   ['held verify', [], false],
@@ -833,9 +832,7 @@ test.each([
         })
       : null
   // `board sleep --self` as the last step of a turn queues it before Stop runs.
-  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent', self: true })
-  if (scenario === 'sleep by the creator')
-    askSleep({ key: worker.key, name: worker.name, by: 'agent', from: { key: master.key, name: master.name } })
+  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent' })
   if (scenario === 'active verify' || scenario === 'held verify') {
     const db = openDb({ create: false })
     assert.ok(db)
@@ -947,10 +944,6 @@ test.each([
   ['ask', undefined],
   ['pending reminder', undefined],
   ['queued sleep', 'queued'],
-  ['queued move to a profile', 'queued'],
-  ['sleep by the creator', undefined],
-  ['sleep by the owner after its own', undefined],
-  ['sleep by the creator after the checkpoint', undefined],
   ['new native turn supersedes a pending checkpoint', undefined],
 ] as const)('local continuation · %s', async (scenario, expected) => {
   const { run } = setUp({ threads: { cases: true } })
@@ -982,18 +975,10 @@ test.each([
   if (scenario === 'wait') writeCard(worker.key, { wait: 'CI' })
   if (scenario === 'ask') writeCard(worker.key, { ask: 'Approve?' })
   if (scenario === 'pending reminder') addEntry({ key: worker.key, text: 'backup', next: Date.now() + 60_000 })
-  const asleep = { key: worker.key, name: worker.name, by: 'agent' }
-  if (scenario === 'queued sleep' || scenario === 'sleep by the owner after its own')
-    askSleep({ ...asleep, self: true })
-  // `board move --when-free` wakes it again itself.
-  if (scenario === 'queued move to a profile') askSleep({ ...asleep, moveTo: 'work' })
-  if (scenario === 'sleep by the owner after its own') expect(askSleep(asleep).again).toBe(true)
-  if (scenario === 'sleep by the creator') askSleep({ ...asleep, from: { key: master.key, name: master.name } })
+  if (scenario === 'queued sleep') askSleep({ key: worker.key, name: worker.name, by: 'agent' })
   const target = scenario === 'wrong assignee' ? master : worker
   stopThreadTurn(target.key, Date.now(), true)
   stopThreadTurn(target.key, Date.now(), true)
-  if (scenario === 'sleep by the creator after the checkpoint')
-    askSleep({ ...asleep, from: { key: master.key, name: master.name } })
   if (scenario === 'new native turn supersedes a pending checkpoint')
     beginThreadTurn(worker.key, Date.now() + 1, 'another native user input')
   const rollout = join(stateDir(), 'codex-rollout.jsonl')
@@ -1589,11 +1574,11 @@ async function claudeThread() {
   writeFileSync(join(configDir(), 'config.json'), JSON.stringify({ threads: { cases: true } }))
   const claude = { findSession: async () => worker, sessionAgent: async () => 'claude' }
   expect((await run(master, ['new', '--to', 'worker', '--continue', 'Send 100'], claude)).code).toBe(0)
-  const hook = async (event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan') => {
+  const hook = async (event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan', source?: string) => {
     const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/hook.ts')], {
       env: { ...process.env, HERDR_PANE_ID: 'w1:p2', PI_CODING_AGENT: '' },
       stdin: new TextEncoder().encode(
-        JSON.stringify({ hook_event_name: event, session_id: worker.key, cwd: dir, prompt }),
+        JSON.stringify({ hook_event_name: event, session_id: worker.key, cwd: dir, prompt, source }),
       ),
       stdout: 'ignore',
       stderr: 'inherit',
@@ -1667,21 +1652,96 @@ test('Claude Code continuation: one per checkpoint, its prompt is the receipt, t
   expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
 })
 
-test('Claude Code continuation: one held while a task ran does not hold the checkpoint of the turn its end starts (#1397)', async () => {
+const TASK_ENDED = '<task-notification>\n<status>completed</status>\n</task-notification>'
+const POLLED = '<event kind="repl-eval" at="2026-12-24T10:00:00.000Z" eval="1">\n<result>green</result>\n</event>'
+const NEWS = '[board reminder from threads] atlas-1 doing: Looked, go on. More: board thread changes'
+
+// The turns a session gets without anybody typing, while its continuation is held for a background task (#1397).
+test.each([
+  ['a background task ends', TASK_ENDED, undefined],
+  ['a Monitor reports', '<task-notification>\n<event>build green</event>\n</task-notification>', undefined],
+  ["Code Mode's output", POLLED, 'poll_event'],
+  ["Code Mode's output without its source", POLLED, undefined],
+  ['thread news', NEWS, undefined],
+] as const)(
+  'Claude Code continuation held: %s, exactly one goes out in the end (#1397)',
+  async (_what, prompt, source) => {
+    const { hook, checkpoint, row, queued, deliver } = await claudeThread()
+    await hook('UserPromptSubmit')
+    await checkpoint('9 checked, the build runs')
+    await hook('Stop')
+    const [held] = queued()
+    assert.ok(held)
+
+    // Its turn saves nothing new: the held one stays, and the creator hears of the turn as of any other.
+    await hook('UserPromptSubmit', prompt, source)
+    expect(row()?.phase).toBe('queued')
+    await hook('Stop')
+    expect(row()).toEqual({ phase: 'queued', depth: 1, agent: 'claude' })
+    expect(queued().map(e => e.id)).toEqual([held.id])
+    expect(listEntries().filter(e => e.key === master.key && e.by === 'thread-stop')).toHaveLength(1)
+
+    // The next one's checkpoint takes its place, whether or not the scheduler has looked in between.
+    await hook('UserPromptSubmit', prompt, source)
+    await checkpoint('the build is green')
+    await hook('Stop')
+    expect(row()).toEqual({ phase: 'pending', depth: 2, agent: 'claude' })
+    await hook('UserPromptSubmit', prompt, source)
+    await checkpoint('the build is green, 10 checked')
+    await hook('Stop')
+    expect(row()).toEqual({ phase: 'pending', depth: 3, agent: 'claude' })
+    expect(retireContinuation(held)).toBe(true)
+    await hook('UserPromptSubmit', deliver())
+    expect(row()).toEqual({ phase: 'started', depth: 3, agent: 'claude' })
+    expect(queued()).toHaveLength(0)
+  },
+)
+
+test.each([
+  ['the owner', 'stop for a moment'],
+  ['another session', '[board reminder from Lead; answer with board send "Lead" "<your answer>"] stop for a moment'],
+  ['another session, in one prompt with thread news', `${NEWS}\n[board reminder from Lead] stop for a moment`],
+  ['the owner, by a reminder', '[board reminder] stop for a moment'],
+] as const)('Claude Code continuation held: what %s sends disarms it (#1397)', async (_who, prompt) => {
   const { hook, checkpoint, row, queued } = await claudeThread()
   await hook('UserPromptSubmit')
   await checkpoint('9 checked, the build runs')
   await hook('Stop')
   const [held] = queued()
   assert.ok(held)
-  // The scheduler has not looked again since: the entry of the first one is still there.
-  await hook('UserPromptSubmit', '<task-notification>\n<status>completed</status>\n</task-notification>')
+  await hook('UserPromptSubmit', prompt)
   expect(row()?.phase).toBe('cancelled')
-  await checkpoint('the build is green')
   await hook('Stop')
-  expect(row()).toEqual({ phase: 'pending', depth: 2, agent: 'claude' })
   expect(retireContinuation(held)).toBe(true)
-  expect(queued()).toHaveLength(1)
+  expect(queued()).toHaveLength(0)
+})
+
+test('Claude Code continuation held: a line of the threads on its way leaves it, one of another session does not (#1397)', async () => {
+  const { hook, checkpoint, queued } = await claudeThread()
+  await hook('UserPromptSubmit')
+  await checkpoint('9 checked, the build runs')
+  await hook('Stop')
+  const [held] = queued()
+  assert.ok(held)
+  const line = { key: worker.key, next: Date.now(), idle: true }
+  addEntry({ ...line, text: 'atlas-2 done: Counted', by: 'threads', from: { ...EVENT_FROM } })
+  expect(continuationReady(held, listEntries())).toBe(true)
+  addEntry({ ...line, text: 'stop for a moment', from: { key: master.key, name: master.name } })
+  expect(continuationReady(held, listEntries())).toBe(false)
+})
+
+test("Code Mode's output within a turn keeps its checkpoint, and is no turn of a thread without --continue (#1397)", async () => {
+  const { run, hook, checkpoint, row } = await claudeThread()
+  await hook('UserPromptSubmit')
+  await checkpoint('9 checked')
+  await hook('UserPromptSubmit', POLLED, 'poll_event')
+  await hook('Stop')
+  expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
+
+  expect((await run(master, ['set', 'atlas-1', '--continue', 'off'])).code).toBe(0)
+  await hook('UserPromptSubmit', POLLED, 'poll_event')
+  await hook('Stop')
+  expect(listEntries().filter(e => e.by === 'thread-stop')).toHaveLength(0)
 })
 
 test('Claude Code continuation stops at 20 in a row, with one line in the thread', async () => {

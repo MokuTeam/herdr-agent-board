@@ -369,7 +369,7 @@ for (const draft of ['', 'unsent after Escape']) {
   })
 }
 
-test.each(['board sleep', 'the card', 'a sleep of its own'] as const)(
+test.each(['board sleep', 'board sleep --when-free', 'the card', 'a sleep of its own'] as const)(
   "%s and a thread's --continue that is ready: one asked for by somebody else is not woken again (#1397)",
   async how => {
     const box = await sandbox()
@@ -377,6 +377,12 @@ test.each(['board sleep', 'the card', 'a sleep of its own'] as const)(
     herdrWith(box, [one])
     const wake = await fakeWake(box, [one])
     const phase = reservedContinuation(box, one.session)
+    const own = how === 'a sleep of its own'
+    const cfg = { wakeUrl: wake.url, threads: { cases: true } }
+    const card = (): Record<string, unknown> => {
+      const path = join(dirOf(box), '..', 'cards', `${one.session}.json`)
+      return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}
+    }
     if (how === 'the card') {
       const port = await unusedPort()
       box.run('server', {
@@ -385,7 +391,7 @@ test.each(['board sleep', 'the card', 'a sleep of its own'] as const)(
         categories: [{ id: 'other', title: 'Other', color: 'gray' }],
         refreshSec: 3600,
         scheduleTickSec: 3600,
-        wakeUrl: wake.url,
+        ...cfg,
       })
       const url = `http://127.0.0.1:${port}`
       await until(async () => {
@@ -400,15 +406,25 @@ test.each(['board sleep', 'the card', 'a sleep of its own'] as const)(
         body: '{}',
       })
       assert.equal(r.status, 200, await r.text())
+    } else if (how === 'board sleep --when-free') {
+      // Its sleep and the continuation are due in the same look: the session sleeps first, or its entry holds it.
+      put(box, 'aaaaa1', one)
+      await scheduler(box, cfg)
+      await until(() => wake.targets().length === 1)
     } else {
-      config(box, { wakeUrl: wake.url })
-      const self = how === 'a sleep of its own'
+      config(box, cfg)
       const env = { CLAUDE_CODE_SESSION_ID: one.session, HERDR_PANE_ID: 'p1' }
-      const r = await agentCli(box, ['sleep', self ? '--self' : 'One'], self ? env : {})
+      const r = await agentCli(box, ['sleep', own ? '--self' : 'One'], own ? env : {})
       assert.match(r.out, /One \(p1\): asleep/)
     }
     assert.deepEqual(wake.targets(), ['p1'])
-    assert.equal(phase(), how === 'a sleep of its own' ? 'pending' : 'cancelled')
+    // Its own does not hold what is ready: the scheduler wakes it for that, as before.
+    if (own) return assert.deepEqual([phase(), card().putToSleep], ['pending', undefined])
+    // The next look at the schedule: it is not woken, and nothing is typed.
+    if (how !== 'board sleep --when-free') await scheduler(box, cfg)
+    await until(() => phase() === 'cancelled' && !stored(box).length)
+    assert.deepEqual(wake.calls(), ['/sleep'])
+    assert.deepEqual(prompts(box), [])
   },
 )
 

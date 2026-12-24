@@ -130,6 +130,8 @@ export interface Card {
   lastPromptAt?: number
   /** When Claude Code's Stop or StopFailure hook last fired for this session (#1183). */
   lastStopAt?: number
+  /** Somebody else put it to sleep, and no turn has started since (#1397, entrypoints/thread-turn-hook.ts). */
+  putToSleep?: true
   /** The native sessions it was the card of, oldest first, when it followed one to another id (#1118, core/card-chain.ts). */
   chain?: ChainLink[]
   /** Browser tab takeover and release entries (#1185, core/browser-view.ts). */

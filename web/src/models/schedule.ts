@@ -170,7 +170,7 @@ export function logRecords(log: unknown[]): LogRecord[] {
   )
 }
 
-const MISSED_WHY = ['busy', 'gone', 'draft', 'dialog', 'tasks', 'question', 'node-revoked', 'node-forgotten']
+const MISSED_WHY = ['busy', 'gone', 'draft', 'dialog', 'tasks', 'question', 'sleep', 'node-revoked', 'node-forgotten']
 
 /** Why a run did not go out: the scheduler's word for it in a line, or the reason as it came. */
 export const logWhy = (r: Pick<LogRecord, 'why'>, t: Translator): string =>

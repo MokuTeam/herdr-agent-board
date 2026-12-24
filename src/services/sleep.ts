@@ -11,9 +11,9 @@ import { isCodexItem } from '../core/codex.ts'
 import { isPiItem } from '../core/pi.ts'
 import type { SessionRef } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
+import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
 import { readyForExplicitSleep, readyToSleep, sleepSession, wakeSleepsAgy, wakeSleepsPi } from './actions.ts'
 import type { Deps } from './deps.ts'
-import { holdForSleep } from './thread-continuation.ts'
 
 /**
  * Why a session stays up (or, scheduled, what holds it now): busy, dialog, draft, tasks (what
@@ -115,7 +115,8 @@ export async function sleepMany(
         ...(moveTo && { moveTo }),
         ...(own && { self: true }),
       })
-      if (explicit && !own && outcome.result !== 'kept') holdForSleep(item.key)
+      if (explicit && !own && (outcome.result === 'asleep' || outcome.result === 'already'))
+        markPutToSleep(deps.cfg, item.key)
       done.set(item.key, outcome)
     }
   }

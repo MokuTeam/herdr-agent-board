@@ -114,7 +114,17 @@ import { nextRun, scheduleZone } from '../core/when.ts'
 import { span } from '../core/when-format.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
-import { type ActionResult, checkWake, continuationHeld, readyToSleep, send, sleepSession, wake } from './actions.ts'
+import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
+import {
+  type ActionResult,
+  type ContinuationHold,
+  checkWake,
+  continuationHeld,
+  readyToSleep,
+  send,
+  sleepSession,
+  wake,
+} from './actions.ts'
 import { closeDue, listArchive } from './archive.ts'
 import { collect } from './board.ts'
 import { type CodexTyped, codexTookIn, codexTyped } from './codex-delivery.ts'
@@ -221,6 +231,8 @@ export type RemoteSent =
       /** The node woke it for this and it did not come back, or a dialog is all there is of it (#1389). */
       wakeFailed?: true
       beforeSend?: true
+      /** Why the node holds a continuation (#1397, continuationHeld), busy too. An older node says only that. */
+      held?: ContinuationHold
       /** Another Codex is in the pane there of the one it was for (`codexRun`, #1342). */
       replaced?: true
       /** Being moved to the other agent there (#1117); busy too, so it waits as for a session at work. */
@@ -756,10 +768,6 @@ export function startScheduler({
       for (const due of [entry, ...more]) refuseQuota(due, now)
       return
     }
-    const cancelContinuation = () => {
-      settleContinuation(entry, 'cancelled')
-      removeEntry(entry.id, 'cancelled')
-    }
     if (
       continuation &&
       (!threadsConfig(cfg.threads) ||
@@ -769,9 +777,9 @@ export function startScheduler({
         (item?.sleeping && deps.codex.transcriptInfo(entry.key)?.lostAccess) ||
         !continuationReady(entry, listEntries()))
     )
-      return cancelContinuation()
+      return cancelContinuation(entry)
     const kept = continuation && item && continuationHeld(deps, item)
-    if (kept) return wait(entry, now, kept, false)
+    if (kept) return holdContinuation(entry, kept, now)
     if (entry.kind === 'restart') return restart(entry, item)
     if (entry.kind === 'sleep') return sleep(entry, item)
     const receipt = entry.receipt ? verifyReport(entry) : null // Before even waking a session.
@@ -880,7 +888,7 @@ export function startScheduler({
             // Woken just now: herdr may name it in its pane a few seconds later (#267).
             woken: !!item.sleeping,
           })
-          if (!permitted) return cancelContinuation()
+          if (!permitted) return cancelContinuation(entry)
           if (typed && (r.ok || r.unsent)) typedAgain(entry, typed)
           if (!r.ok) stuck = sendSays(r, item)
         } catch (err) {
@@ -1038,9 +1046,21 @@ export function startScheduler({
   const whyNot = (r: { draft?: boolean; dialog?: boolean; busy?: boolean; error: string }): string =>
     r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error
 
+  function cancelContinuation(entry: ScheduleEntry): void {
+    settleContinuation(entry, 'cancelled')
+    removeEntry(entry.id, 'cancelled')
+  }
+
+  /** Its session is not to be prompted now (#1397): tried again as long as any entry is, then its creator is told. */
+  function holdContinuation(entry: ScheduleEntry, held: ContinuationHold, now: number): void {
+    if (held === 'asleep') cancelContinuation(entry)
+    else wait(entry, now, held, false)
+  }
+
   function holdPairedContinuation(entry: ScheduleEntry, now: number): void {
-    const since = entry.pendingSince
-    if (typeof since !== 'number') updateEntry(entry.id, e => ({ ...e, pendingSince: now }))
+    // `why`: its session was what it waited for (holdContinuation), so the device's time begins now.
+    const since = entry.why === undefined ? entry.pendingSince : undefined
+    if (typeof since !== 'number') updateEntry(entry.id, e => ({ ...e, pendingSince: now, why: undefined }))
     else if (now - since >= CONTINUATION_TIMEOUT_MS && continuationReady(entry, listEntries()))
       settleContinuation(entry, 'missed')
   }
@@ -1061,8 +1081,9 @@ export function startScheduler({
     })
     // A pre-link refusal or explicit busy response proves the native input was never inserted.
     if (result.ok || result.deliveryUnknown) return
-    if (result.beforeSend || (agent !== AGY_AGENT && result.busy)) settleContinuation(entry, 'retry')
+    if (result.beforeSend || result.held || (agent !== AGY_AGENT && result.busy)) settleContinuation(entry, 'retry')
     if (result.beforeSend) holdPairedContinuation(entry, Date.now())
+    else if (result.held) holdContinuation(entry, result.held, Date.now())
     else if (result.busy && entry.pendingSince !== undefined)
       updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))
   }
@@ -1296,7 +1317,10 @@ export function startScheduler({
    */
   async function moved(entry: ScheduleEntry, item: Item, wasAwake: boolean): Promise<void> {
     const id = typeof entry.moveTo === 'string' ? entry.moveTo : ''
-    if (!id) return sent(entry)
+    if (!id) {
+      if (entry.self !== true) markPutToSleep(cfg, entry.key)
+      return sent(entry)
+    }
     const to = moveTarget(deps, id)
     const r =
       'error' in to
