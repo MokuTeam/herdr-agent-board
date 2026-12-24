@@ -120,7 +120,8 @@ export function linkSpawn(
  * What became of a start written by reserveSpawn: the session it is (`{}` when the start did not
  * say), or null when it did not start, which takes the entry out; 'failed' when a board has it and may
  * still finish it (SpawnEntry.failed). What the board that ran it said already (linkSpawn) stays: its
- * pane is the one here.
+ * pane is the one here. So does the whole entry once that board saw the session in its pane: its
+ * launcher failed, the session runs on (#1561).
  */
 export function settleSpawn(id: string, child: SpawnParty | null | 'failed', file = spawnLedgerFile()): void {
   updateJson(
@@ -133,6 +134,7 @@ export function settleSpawn(id: string, child: SpawnParty | null | 'failed', fil
           if (e.id !== id) return [e]
           if (child === null) return []
           const { failed: _, child: had, ...start } = e
+          if (child === 'failed' && had?.pane && had.session) return [e]
           return [child === 'failed' ? { ...start, failed: true } : { ...start, child: { ...child, ...had } }]
         }),
       }

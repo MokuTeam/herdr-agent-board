@@ -282,6 +282,24 @@ test('a start that waited is linked by the board that ran it, and spawn-agent’
   }
 })
 
+test('a start whose launcher failed once its session was up stays its caller’s, whichever is told first (#1561)', async () => {
+  for (const first of ['the board', 'spawn-agent']) {
+    const b = box({ nodes: { id: 'laptop' } } as Partial<Config>)
+    try {
+      const gate = await gateSpawn(opts(), b.deps())
+      const [asked] = readSpawns(b.file)
+      const child = { pane: 'wA:p9', session: 'ben-sid' }
+      const linked = () => linkSpawn(gate?.trail as never, 'Acme', child, NOW, b.file)
+      if (first === 'the board') linked()
+      gate?.settle(null)
+      if (first !== 'the board') linked()
+      expect(readSpawns(b.file)).toEqual([{ ...asked, child }] as never)
+    } finally {
+      b.done()
+    }
+  }
+})
+
 test('a start given up at a dialog and finished later is the one it was: one level below a parent that runs here (#829)', async () => {
   const b = box({ nodes: { id: 'laptop' }, spawnLimits: { perHour: 1 } } as Partial<Config>)
   try {

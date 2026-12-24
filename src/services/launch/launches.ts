@@ -450,13 +450,16 @@ export function createLaunches({
   const linked = new WeakSet<Launch>()
   /** Of those, the sessions the ledger has: the first in the pane, which may hold another later. */
   const named = new WeakMap<Launch, string>()
+  /** Failed ones whose pane herdr showed without an agent since. */
+  const left = new WeakSet<Launch>()
   /**
    * Another agent than Claude does not go by the id the board gave: it is the one herdr shows (observe).
    * shortcut: a board that restarts before Codex has its id does not know the start then, and its chain
    * begins anew; keep the trail on the pane's card once that matters.
    */
   function linkCaller(l: Launch, shown?: string): void {
-    if (!l.spawned) return
+    // In a pane that is only a guess may be the owner's session (#1561).
+    if (!l.spawned || l.guessed) return
     linked.add(l)
     const session = shown ?? named.get(l) ?? (l.agent === CLAUDE_AGENT ? l.sessionId : null)
     if (session) named.set(l, session)
@@ -745,8 +748,8 @@ export function createLaunches({
       // A launcher that says its pane only at the end: while it runs, a new agent pane in that
       // folder and workspace is taken for it, and the pane it prints settles it. herdr's own path
       // and launchers given {sessionId} need no guess: they are matched by the session id.
-      const silent = !l.sessionId && l.step === 'command' && l.state === 'starting'
-      if (silent && !it && !l.pane && l.workspaceLabel) {
+      const guess = !it && !l.pane && !l.sessionId && l.step === 'command' && l.state === 'starting' && l.workspaceLabel
+      if (guess) {
         it = items.find(
           i =>
             !l.knownPanes.has(i.pane) &&
@@ -755,8 +758,13 @@ export function createLaunches({
             !claimed.has(i.key) &&
             ![...launches.values()].some(o => o !== l && o.key === i.key),
         )
+        l.guessed = !!it
       }
-      if (!it) continue
+      if (!it) {
+        // Its launcher failed and no agent is left in its pane: one there later is somebody else's.
+        if (l.state === 'failed') left.add(l)
+        continue
+      }
       if (
         (l.codexFork || (l.agent === CODEX_AGENT && l.resume)) &&
         (it.agent !== 'codex' ||
@@ -773,9 +781,10 @@ export function createLaunches({
       // which had the pane has none of its own yet: that card is the sleeper's (#1506), unless it is the
       // sleeper that this start resumes (#1520).
       const sleepers = !!it.unnamed && it.session?.toLowerCase() !== id?.toLowerCase()
-      const its = !sleepers && l.state !== 'failed' && (l.agent === CLAUDE_AGENT || it.agent === l.agent)
-      // Not while its pane is a guess: the session there may be the owner's, and the first one stays (#1561).
-      if (its && it.session && !silent && !named.has(l)) linkCaller(l, it.session)
+      // A launcher of one's own may fail once its session is up, which runs on (#1561).
+      const runs = l.state !== 'failed' || (l.step === 'command' && !left.has(l))
+      const its = !sleepers && runs && (l.agent === CLAUDE_AGENT || it.agent === l.agent)
+      if (its && it.session && !named.has(l)) linkCaller(l, it.session)
       if (l.carded !== it.key && (it.session || it.agent !== 'claude') && !sleepers) {
         try {
           const before = l.carded

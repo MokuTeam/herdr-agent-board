@@ -92,7 +92,7 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
     },
     item: async (key: string) => (await payload()).items.find(i => i.key === key),
     /** Starts a session in the lane acme and waits until the start is done, `meanwhile` before that; no refresh after it. */
-    async start(more: Record<string, unknown>, meanwhile?: () => Promise<void>) {
+    async start(more: Record<string, unknown>, meanwhile?: () => Promise<void>, end: 'done' | 'failed' = 'done') {
       const res = await fetch(`${url}/api/launch`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-board': '1' },
@@ -101,7 +101,7 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
       expect([res.status, await res.json()]).toMatchObject([200, { ok: true }])
       await meanwhile?.()
       await until(async () => ['done', 'failed'].includes((await payload()).launches[0]?.state ?? ''), 20_000)
-      expect((await payload()).launches[0]).toMatchObject({ state: 'done', error: '' })
+      expect((await payload()).launches[0]).toMatchObject({ state: end, ...(end === 'done' && { error: '' }) })
     },
     /** Takes the start that is done off the board. */
     async dismiss() {
@@ -385,17 +385,9 @@ const childrenIn = (box: Sandbox) =>
   ])
 const trail = { id: 'e1', depth: 2, root: `@laptop:${PARENT}` }
 
-test("the limits' ledger never gets a session the owner starts by hand while a launcher that says its pane at the end runs (#1561)", async () => {
-  const box = await sandbox()
-  const go = join(box.dir, 'go')
-  const script = join(box.dir, 'launcher.ts')
-  writeFileSync(
-    script,
-    `while (!(await Bun.file(${JSON.stringify(go)}).exists())) await Bun.sleep(20)\nconsole.log('pane=wA:p9')\n`,
-  )
-  show(box)
-  const only = await board(box, { command: [process.execPath, script, '{name}'] })
-  const byHand = {
+describe("the limits' ledger while a launcher that says its pane only at the end runs, and after it (#1561)", () => {
+  /** A session the owner starts by hand in the same folder, which the board takes for the start's meanwhile. */
+  const byHand = (box: Sandbox) => ({
     pane_id: 'wA:p7',
     tab_id: 'wA:t7',
     workspace_id: 'wA',
@@ -404,23 +396,76 @@ test("the limits' ledger never gets a session the owner starts by hand while a l
     agent_session: { value: OTHER },
     agent_status: 'idle',
     cwd: box.dir,
-  }
-  const workspace = { id: 'wA', label: 'Alpha' }
-  await only.start({ message: '', byHand: false, spawned: trail, workspace }, async () => {
-    await until(async () => (await only.step()) === 'command')
-    show(box, null, [byHand])
-    // The first look takes its pane for the start's, the second finds it by that pane.
-    await only.refresh()
-    expect(await only.pane()).toBe('wA:p7')
-    await only.refresh()
-    expect(childrenIn(box)).toEqual([])
-    show(box, { agent: 'claude', session: SESSION }, [byHand])
-    writeFileSync(go, '')
   })
-  await only.refresh()
-  expect(childrenIn(box)).toEqual([[{ pane: 'wA:p9', session: SESSION }, 2]])
-  await only.stop()
-}, 40_000)
+  /** The start until its launcher has ended with `last`; herdr shows `started` in the start's own pane by then. */
+  async function run(last: string, end: 'done' | 'failed', started: Parameters<typeof show>[1]) {
+    const box = await sandbox()
+    const go = join(box.dir, 'go')
+    const script = join(box.dir, 'launcher.ts')
+    const wait = `while (!(await Bun.file(${JSON.stringify(go)}).exists())) await Bun.sleep(20)`
+    writeFileSync(script, `${wait}\n${last}\n`)
+    show(box)
+    const only = await board(box, { command: [process.execPath, script, '{name}'] })
+    const request = { message: '', byHand: false, spawned: trail, workspace: { id: 'wA', label: 'Alpha' } }
+    await only.start(
+      request,
+      async () => {
+        await until(async () => (await only.step()) === 'command')
+        show(box, null, [byHand(box)])
+        // The first look takes its pane for the start's, the second finds it by that pane.
+        await only.refresh()
+        expect(await only.pane()).toBe('wA:p7')
+        await only.refresh()
+        expect(childrenIn(box)).toEqual([])
+        show(box, started, [byHand(box)])
+        writeFileSync(go, '')
+      },
+      end,
+    )
+    await only.refresh()
+    return { box, only }
+  }
+  const its = [[{ pane: 'wA:p9', session: SESSION }, 2]]
+  const up = { agent: 'claude', session: SESSION }
+
+  for (const [how, last, end] of [
+    ['ends', "console.log('pane=wA:p9')", 'done'],
+    ['says its pane and fails', "console.log('pane=wA:p9')\nprocess.exit(1)", 'failed'],
+    ['names its pane in its error', "console.error('no answer in pane wA:p9')\nprocess.exit(1)", 'failed'],
+  ] as const)
+    test(`it ${how}: the session in that pane, never the owner's`, async () => {
+      const { box, only } = await run(last, end, up)
+      expect(childrenIn(box)).toEqual(its)
+      await only.stop()
+    }, 40_000)
+
+  test('it never says a pane, whether it ends or fails: the guess stays out', async () => {
+    for (const [last, end] of [
+      ['', 'done'],
+      ['process.exit(1)', 'failed'],
+    ] as const) {
+      const { box, only } = await run(last, end, up)
+      await only.refresh()
+      expect(childrenIn(box)).toEqual([])
+      await only.stop()
+    }
+  }, 60_000)
+
+  test('it fails before its session has an id: linked once it has, but not one that comes after the pane was empty', async () => {
+    const fails = "console.log('pane=wA:p9')\nprocess.exit(1)"
+    const late = await run(fails, 'failed', { agent: 'claude' })
+    expect(childrenIn(late.box)).toEqual([])
+    show(late.box, up)
+    await late.only.refresh()
+    expect(childrenIn(late.box)).toEqual(its)
+    await late.only.stop()
+    const empty = await run(fails, 'failed', { agent: null })
+    show(empty.box, { agent: 'claude', session: OTHER })
+    await empty.only.refresh()
+    expect(childrenIn(empty.box)).toEqual([])
+    await empty.only.stop()
+  }, 60_000)
+})
 
 test("the limits' ledger gets the id herdr shows for a Codex of another machine's session, and keeps it (#829)", async () => {
   for (const prompted of ['with the start', 'once the start is off the board']) {

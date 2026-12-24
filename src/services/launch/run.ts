@@ -93,6 +93,8 @@ export interface Launch extends LaunchRequest {
   /** The panes on the board when it started: one matched to it while its launcher runs is new. */
   knownPanes: Set<string | null>
   pane: string | null
+  /** `pane` is only the board's guess (launches.ts observe): the launcher that runs has not said its own. */
+  guessed?: boolean
   /**
    * The terminal `pane` held when the board opened it, null when unknown (an older herdr, a pane a
    * launcher command or spawn-agent opened): herdr gives a pane's id out again after it starts over.
@@ -262,6 +264,7 @@ export function launchRunner({
     step: name => step(l, name),
     pane: (pane, terminal) => {
       l.pane = pane
+      l.guessed = false
       l.terminal = terminal ?? (pane === l.rootPane ? l.rootTerminal : null)
     },
     session: id => {
