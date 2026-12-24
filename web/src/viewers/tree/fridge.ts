@@ -262,6 +262,8 @@ export function fridge(host: TaskHost): Task {
     observer = typeof ResizeObserver === 'function' ? new ResizeObserver(lay) : null
     observer?.observe(kitchen)
     lay()
+    const first = things.get(DISHES[0]?.id ?? '')
+    requestAnimationFrame(() => first?.isConnected && first.focus({ preventScroll: true }))
   }
 
   begin()

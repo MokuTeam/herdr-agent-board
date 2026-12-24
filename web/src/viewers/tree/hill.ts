@@ -212,6 +212,8 @@ export function hill(host: TaskHost): Task {
         const hint = rides >= HINTS && rides % 2 === 1 && (end === 'stream' || end === 'stuck')
         reply.textContent = t(hint ? `tree.h.hint.${end}` : `tree.h.${end}`)
         go.textContent = t('tree.h.again')
+        // A button that was off has lost the focus.
+        if (document.activeElement === document.body) go.focus({ preventScroll: true })
       }
       if (host.still()) {
         over()
