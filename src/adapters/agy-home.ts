@@ -118,8 +118,9 @@ function cardFactsOf(db: Database): CardFacts {
   }
 }
 
-// A database agy is writing is copied whole for each read (agy-db.ts), on the server's event loop. For a
-// card, which asks every 2 s, one bigger than this with its log is copied once in COPY_EVERY_MS.
+// shortcut: a database agy is writing is copied whole for each read (agy-db.ts), on the server's event loop.
+// For a card, which asks every 2 s, one bigger than BIG_DB with its log is copied once in COPY_EVERY_MS (47 MB:
+// 6 copies a minute, 35 ms each); copy off the loop when databases grow far past that.
 const BIG_DB = 4 << 20
 const COPY_EVERY_MS = 10_000
 
