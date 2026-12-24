@@ -61,6 +61,8 @@ export interface RelayEntry {
    * the payload's master-run parts and a sessionless terminal's command (#780).
    */
   relayOnly?: true
+  /** For this computer's own programs only: refused to a page (a browser's POST names its Origin). */
+  noPage?: true
   /**
    * Relayed only when the body says so (#786, relayBodyWants): `device`, a move to another device;
    * `foreign`, a bulk request that names another machine's session. Any other body stays here.
@@ -124,6 +126,7 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'payload', method: 'GET', path: /^\/api\/board-slices$/, relayOnly: true },
   { group: 'cli', method: 'POST', path: /^\/api\/node-cli$/, relayOnly: true },
   { group: 'reveal', method: 'POST', path: /^\/api\/node-reveal$/, relayOnly: true },
+  { group: 'viewer', method: 'POST', path: /^\/api\/node-viewer$/, relayOnly: true, noPage: true },
   // The NetSuite session store (#860, #897): the master holds it; a node checks its bridge's token first
   // (server/routes/ns-sessions.ts nsNodeRoute). Bodies are never logged, the path only.
   { group: 'ns-sessions', method: 'GET', path: /^\/api\/ns-sessions\/(?:entry|list)$/ },
@@ -246,6 +249,11 @@ export const NODE_CLI_PATH = '/api/node-cli'
  * `board thread open`'s thread, shown on the master's pages, where the node's page now is.
  */
 export const NODE_REVEAL_PATH = '/api/node-reveal'
+/**
+ * The ticket a node's board opens its window with (#755, services/web-open.ts): it shows the master
+ * that the browser is on that node, whatever address it comes from.
+ */
+export const NODE_VIEWER_PATH = '/api/node-viewer'
 
 /** What a node asks its master to show (#841): its own session by the key it knows, or a thread. */
 export type NodeReveal = { key: string } | { thread: string }

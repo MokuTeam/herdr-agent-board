@@ -7,6 +7,7 @@ import {
   masterScopeBody,
   masterScopePath,
   NODE_CLI_PATH,
+  NODE_VIEWER_PATH,
   OWNER_CLI_COMMANDS,
   OWNER_THREAD_SUBS,
   ownerCliCommand,
@@ -14,6 +15,7 @@ import {
   plainPath,
   RELAY_INLINE_BYTES,
   RELAY_OWNER_SETTINGS,
+  RELAY_TABLE,
   relayChunkOf,
   relayHeadOf,
   relayMatch,
@@ -110,6 +112,14 @@ describe('T4a groups (#780): time, calendar, journal, presence, their settings a
       expect(m?.kind === 'table' && m.entry.relayOnly).toBeUndefined()
       expect(relayTablePath(method, path)).toBe(true)
     }
+  })
+
+  test("a node viewer's ticket (#755) is relay-only, for no page and no session", () => {
+    const m = relayMatch('POST', NODE_VIEWER_PATH, none)
+    expect(m?.kind === 'table' && [m.entry.relayOnly, m.entry.noPage]).toEqual([true, true])
+    expect(relayMatch('GET', NODE_VIEWER_PATH, none)).toBeNull()
+    expect(relayOwnerSetting('POST', NODE_VIEWER_PATH, { kind: 'session', key: 'k' })).toBe(false)
+    expect(RELAY_TABLE.filter(e => e.noPage).map(e => e.group)).toEqual(['viewer'])
   })
 
   test('the two relay-only paths: the payload parts and a sessionless terminal', () => {

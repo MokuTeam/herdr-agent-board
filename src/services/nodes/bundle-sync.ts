@@ -5,11 +5,12 @@
 // has, send only the blobs it lacks, and commit. Made by server/app.ts only once `nodes` is on.
 //
 // The hash is computed when a sync is asked and every 5 minutes while a device is online, never on
-// a prompt (9.2). Each request of a sync is answered within 20 s and the whole sync within 15
-// minutes, whatever the node does: a profile's first bundle is hundreds of files, sent a few at a
-// time (#583). Nothing of a profile's settings goes out but what the classifiers let through: a
-// value that looks like a secret stays here, and the log and the record name files and verdicts,
-// never a value.
+// a prompt (9.2). Each request of a sync is answered within 20 s, a blob's within the time its size
+// takes on a slow uplink besides, and the whole sync within 15 minutes, whatever the node does: a
+// profile's first bundle is hundreds of files, sent a few at a time (#583). One cut short goes on where
+// it stopped: the node says which blobs it has (#585). Nothing of a profile's settings goes out but
+// what the classifiers let through: a value that looks like a secret stays here, and the log and the
+// record name files and verdicts, never a value.
 
 import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
@@ -49,8 +50,8 @@ export interface SyncReport {
   /**
    * Why not: `device` (no such device with a link), `profile` (no such profile here), `offline`,
    * `build` (the profile folder could not be read), `changed` (a file changed while it was sent),
-   * `node` (the node refused; `detail` is its code), `timeout` (a request not answered within 20 s,
-   * or the whole sync not done within 15 minutes), `own` (the device keeps its own profiles, #802:
+   * `node` (the node refused; `detail` is its code), `timeout` (a request not answered in its
+   * time, or the whole sync not done within 15 minutes), `own` (the device keeps its own profiles, #802:
    * nothing is sent to it).
    */
   why?: 'device' | 'profile' | 'offline' | 'build' | 'changed' | 'node' | 'timeout' | 'own'
@@ -139,8 +140,13 @@ export interface BundleSyncOptions {
   requestMs?: number
 }
 
-/** Each request of a sync is answered within this long (9.2). A deadline, never paced. */
+/** Each request of a sync is answered within this long (9.2), a blob's a little later. A deadline, never paced. */
 export const SYNC_MS = 20_000
+/**
+ * A blob's request has this much longer for each byte of it (#585): 16 KB/s, what one of SEND_AT_ONCE
+ * gets of an uplink of 0.8 Mbit/s. SYNC_TOTAL_MS bounds it all the same.
+ */
+export const BLOB_BYTES_PER_MS = 16
 /** A whole sync is done within this long: a first bundle over a slow link is minutes, not hours. */
 export const SYNC_TOTAL_MS = 15 * 60_000
 /** A secret file a hook's script reads, at most this big: it is a config, not a blob. */
@@ -296,17 +302,19 @@ export function createBundleSync(o: BundleSyncOptions): BundleSync {
     const link = o.links.link(deviceId)
     if (link?.state().state !== 'online') return not('offline')
     if (link.view().status?.ownProfiles) return not('own')
-    const left = (): AbortSignal => {
+    /** The time a request has; `bytes`: a blob's size. */
+    const left = (bytes: number): AbortSignal => {
       const ms = deadline - clock.now()
       if (ms <= 0) throw new Late()
-      return AbortSignal.timeout(Math.min(ms, requestMs))
+      return AbortSignal.timeout(Math.min(ms, requestMs + Math.ceil(bytes / BLOB_BYTES_PER_MS)))
     }
     const at = `/api/node/bundle/${encodeURIComponent(nodeProfile)}`
     const ask = async (
       path: string,
       init: RequestInit = {},
+      bytes = 0,
     ): Promise<{ status: number; body: Record<string, unknown> }> => {
-      const res = await link.fetch(path, { ...init, signal: left() })
+      const res = await link.fetch(path, { ...init, signal: left(bytes) })
       const body: unknown = await res.json().catch(err => {
         // Cut off after the headers: the deadline, not the node's answer.
         if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) throw err
@@ -408,6 +416,7 @@ export function createBundleSync(o: BundleSyncOptions): BundleSync {
       if (version) save(deviceId, profileId, { version, held: { env: given.given, files: given.files } })
       return given
     }
+    let sent = 0
     try {
       const status = link.view().status ?? (await link.status())
       const to = status?.platform
@@ -446,18 +455,19 @@ export function createBundleSync(o: BundleSyncOptions): BundleSync {
         })
       }
       const there = new Set(isRecord(have.body.files) ? Object.values(have.body.files) : [])
+      // What a sync cut short left there (#585); a node of an older board does not say.
+      if (Array.isArray(have.body.blobs)) for (const sha of have.body.blobs) there.add(sha)
       const bySha = new Map(files.map(f => [f.sha256, f]))
-      let sent = 0
       const sendOne = async (sha: string): Promise<SyncReport | null> => {
         const f = bySha.get(sha)
         if (!f) return { ...done, why: 'node', detail: 'missing-blob' }
         const bytes = readFileSync(f.source)
         if (sha256(bytes) !== sha) return { ...done, why: 'changed', detail: f.path }
-        const put = await ask(`${at}/blob/${sha}`, {
-          method: 'PUT',
-          headers: { 'content-type': 'application/octet-stream' },
-          body: bytes,
-        })
+        const put = await ask(
+          `${at}/blob/${sha}`,
+          { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: bytes },
+          bytes.length,
+        )
         if (put.status !== 200) return { ...done, why: 'node', detail: said(put.body.error ?? put.status) }
         sent++
         return null
@@ -509,7 +519,7 @@ export function createBundleSync(o: BundleSyncOptions): BundleSync {
       }
       const applied = Array.isArray(res.body.applied) ? res.body.applied.map(String) : []
       const kept = Array.isArray(res.body.kept)
-        ? res.body.kept.filter(isRecord).map(k => ({ path: said(k.path), why: said(k.why) }))
+        ? res.body.kept.filter(isRecord).map(k => ({ path: named(k.path), why: said(k.why) }))
         : []
       const backup = typeof res.body.backup === 'string' ? res.body.backup : null
       // What the node did with the identity (#609), a word of its own.
@@ -520,9 +530,9 @@ export function createBundleSync(o: BundleSyncOptions): BundleSync {
       return finish({ ...done, ok: true, sent, applied, kept, backup, ...identityDone })
     } catch (err) {
       if (err instanceof Late || (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')))
-        return finish(not('timeout'))
+        return finish({ ...not('timeout'), sent })
       o.log(`node bundle ${deviceId}/${profileId}: ${messageOf(err)}`)
-      return finish(not('node', 'error'))
+      return finish({ ...not('node', 'error'), sent })
     }
   }
 

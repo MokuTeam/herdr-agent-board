@@ -25,15 +25,19 @@ type Settings = Record<string, unknown>
 // entrypoints moved, `bun "…"`); now `"<bun>" "…agent-board…/src/entrypoints/hook.ts"`. The file
 // name comes right after a separator, so `…/prehook.mjs` is someone else's. The .mjs names are
 // common ones: a home folder named like the board (/home/agent-board, a node's) does not make every
-// hook.mjs under it ours (#1168).
-const OUR_HOOK =
-  /(?<![\\/](?:home|Users)[\\/][^\\/]*)agent-board.*[\\/]hook\.mjs|agent-board.*[\\/]entrypoints[\\/]hook\.ts/
-const OUR_STATUS_LINE =
-  /(?<![\\/](?:home|Users)[\\/][^\\/]*)agent-board.*[\\/]statusline\.mjs|agent-board.*[\\/]entrypoints[\\/]statusline\.ts/
-const OUR_TOAST = /agent-board.*[\\/]toast\.ps1/
+// hook.mjs under it ours (#1168), however Windows spells Users (#1416).
+/** `common` in a folder named like the board, a home folder's own name left out, or `own` under any. */
+const ours = (common: string, own: string): RegExp =>
+  new RegExp(
+    String.raw`(?<![\\/](?:home|[Uu]sers|USERS)[\\/][^\\/]*)agent-board.*[\\/]${common}|agent-board.*[\\/]${own}`,
+  )
+const OUR_HOOK = ours(String.raw`hook\.mjs`, String.raw`entrypoints[\\/]hook\.ts`)
+const OUR_STATUS_LINE = ours(String.raw`statusline\.mjs`, String.raw`entrypoints[\\/]statusline\.ts`)
+// toast.ps1 is as common a name (#1416).
+const OUR_TOAST = ours(String.raw`toast\.ps1`, String.raw`integrations[\\/]toast\.ps1`)
 // On macOS the hook is the Bun entrypoint (boardFiles gives it there only); elsewhere such a hook,
 // in a settings.json copied from a Mac, is left alone as before.
-const OUR_MAC_TOAST = /agent-board.*[\\/](toast\.ps1|entrypoints[\\/]toast\.ts)/
+const OUR_MAC_TOAST = new RegExp(String.raw`${OUR_TOAST.source}|agent-board.*[\\/]entrypoints[\\/]toast\.ts`)
 const MAC_TOAST_FILE = /[\\/]entrypoints[\\/]toast\.ts$/
 export const BOARD_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'] as const
 export const CLAUDE_BOARD_EVENTS = [...BOARD_EVENTS, 'StopFailure'] as const
