@@ -5,7 +5,7 @@
 //   payload aggregation, proxied session route, and rogue cert refusal ('cert') without token leak.
 // - Real unprivileged OpenSSH verification: real sshd + real ssh -R and ssh -L.
 // - Without relay/tls keys: no ssh spawned, no certificate files, same route table and /api/hello.
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
@@ -38,6 +38,7 @@ import {
   nodeRelayPidFile,
   relayKeyPath,
 } from '../../src/adapters/node-store.ts'
+import { endStraySsh, readPidRecord } from '../../src/adapters/ssh.ts'
 import { t as translate } from '../../src/core/lang.ts'
 import type { DeviceView } from '../../src/core/nodes.ts'
 import { relayMasterFenceSettings, relayMasterKeyLine, relayNodeFenceSettings } from '../../src/core/relay-texts.ts'
@@ -46,7 +47,7 @@ import { logged, serveBoard, unusedPort } from '../support/board-server.ts'
 import { sh } from '../support/fake-root.ts'
 import { fakeSshBin } from '../support/fake-ssh-bin.ts'
 import { PAIR_ENV, showPanes } from '../support/node-pair.ts'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { NODE_ONLY_ROUTES, routeTable, stateFolder } from '../support/tunnel-board.ts'
 
 setDefaultTimeout(60_000)
@@ -331,6 +332,21 @@ describe('stand-in relay pipe between two sandbox boards', () => {
 })
 
 describe.skipIf(!sh || !sshdBin)('real unprivileged OpenSSH relay pipe verification', () => {
+  /** The test's boards, each with the record of the real ssh its link keeps. */
+  const dialing: { proc: Child; pidFile: string }[] = []
+  // A board stopped by a signal leaves that ssh to the next board, which ends it by the record; here
+  // none comes, and the sandbox's no-orphans flag ends the ssh on Linux only (#1429). After each
+  // test, so a failed or timed out one ends them too, and before its sandboxes go with the records.
+  afterEach(async () => {
+    for (const { proc, pidFile } of dialing.splice(0)) {
+      proc.kill()
+      await proc.exited
+      const ssh = readPidRecord(pidFile)
+      // Asked again while it says no: the flag may be ending the ssh right as this looks at it.
+      if (ssh) await until(() => endStraySsh(ssh))
+    }
+  })
+
   test('real sshd + real ssh -R + real ssh -L + pinned TLS door end-to-end', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'board-relay-real-'))
     const procs: ChildProcess[] = []
@@ -444,6 +460,7 @@ describe.skipIf(!sh || !sshdBin)('real unprivileged OpenSSH relay pipe verificat
           BOARD_TEST_RELAY_SOCKETS_DIR: socketsDir,
         },
       )
+      dialing.push({ proc: nodeProc, pidFile: nodeRelayPidFile(nDir) })
       await until(() => logged(nodeProc, `node door: listening on 127.0.0.1:${nodeDoorPort} as nat-real (tls)`), 10_000)
       const sockPath = join(socketsDir, 'nat-real.sock')
       await until(() => existsSync(sockPath), 15_000)
@@ -458,7 +475,7 @@ describe.skipIf(!sh || !sshdBin)('real unprivileged OpenSSH relay pipe verificat
       copyFileSync(masterKey, relayKeyPath('master', mNodesDir))
       chmodSync(relayKeyPath('master', mNodesDir), 0o600)
 
-      const { url: masterUrl } = await serveBoard(
+      const { url: masterUrl, proc: masterProc } = await serveBoard(
         masterBox,
         {
           language: 'en',
@@ -475,6 +492,7 @@ describe.skipIf(!sh || !sshdBin)('real unprivileged OpenSSH relay pipe verificat
           BOARD_TEST_RELAY_SOCKETS_DIR: socketsDir,
         },
       )
+      dialing.push({ proc: masterProc, pidFile: store.pidFile('nat-real') })
 
       const online = await waitDevice(
         masterUrl,

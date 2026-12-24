@@ -9,6 +9,7 @@ import type { BoardCategory, BoardDevice, BoardPayload, BoardProfile } from '../
 import { VERIFY_CODE_CHECKLIST, type VerifySettingsView } from '../../src/core/work-threads.ts'
 import type { SettingsPanelProps } from '../../web/src/components/settings/SettingsPanel.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
@@ -207,6 +208,8 @@ describe('Verified done section in SettingsPanel (#680)', () => {
   })
 
   afterAll(() => {
+    // The springs' loop is shared with the files after this one (#1176).
+    stopAllSprings()
     for (const [k, d] of saved) {
       if (d) Object.defineProperty(g, k, d)
       else delete g[k]
