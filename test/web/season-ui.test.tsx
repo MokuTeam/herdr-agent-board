@@ -771,7 +771,7 @@ test('a snowman melts only while the page shows the winter he stands in (#1414)'
     await act(async () => {
       await new Promise(r => setTimeout(r, 5))
     })
-    expect(thaws(calls)).toEqual(told)
+    expect(thaws(calls)).toEqual([...told])
     await act(async () => root?.unmount())
     root = undefined
   }
