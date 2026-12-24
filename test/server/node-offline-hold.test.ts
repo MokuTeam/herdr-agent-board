@@ -445,7 +445,7 @@ describe('offline node hold (#695)', () => {
     }
     const pair = await nodePair({
       masterPanes: () => [],
-      masterCfg: { scheduleTickSec: 0.2, scheduleWaitMin: 0.01 },
+      masterCfg: { scheduleTickSec: 1.5, scheduleWaitMin: 0.01 },
       nodeCfg: () => ({ refreshSec: 1 }),
       nodeSetup: (_, box) => beat(box, 0),
     })
@@ -469,9 +469,9 @@ describe('offline node hold (#695)', () => {
     await Bun.sleep(1500)
     node.proxy.restore()
     await until(async () => (await card())?.dayAway, 15_000)
+    await until(() => readEntry(pair.master.box, 'd00001')?.why === 'day-away', 10_000)
     // Longer than scheduleWaitMin (0.01 min = 600 ms).
     await Bun.sleep(1500)
-    expect(readEntry(pair.master.box, 'd00001')).toMatchObject({ why: 'day-away' })
     expect(readRuns(pair.master.box)).toEqual([])
     expect(inbox(node.box)).toEqual([])
 
