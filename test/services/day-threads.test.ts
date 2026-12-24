@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type BoardDb, openDb } from '../../src/adapters/db.ts'
 import { dayPredecessors } from '../../src/adapters/mokupilot-day.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { listEntries, removeEntry, updateEntry } from '../../src/adapters/schedule-store.ts'
 import { appendEntry, entriesOf, getThread, mineIds, watchesOf } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { dayName } from '../../src/core/mokupilot-day.ts'
@@ -368,8 +368,11 @@ describe('a held done', () => {
     const head = leftToDay()
     const [asked = ''] = lines(one)
     expect(asked).toStartWith('atlas-1 waits on work-c0: no access to the orders. Yours to settle: ')
+    // The earlier conversation sat at a dialog (#1389): that is not the next one's.
+    updateEntry(pending(one)[0]?.id ?? '', e => ({ ...e, stuck: true, stuckSince: 1, stuckFor: 1, stuckWhy: 'dialog' }))
     goOn(two, [one])
     expect([lines(one), lines(two)]).toEqual([[], [asked]])
+    expect(pending(two)[0]).not.toHaveProperty('stuck')
     expect(pending(two)[0]?.noWake).toBeUndefined()
     expect(post(two, head, { status: 'done', summary: 'checked them' }).head).toMatchObject({
       status: 'done',

@@ -60,6 +60,7 @@ import { parseNodeKey } from '../core/node-key.ts'
 import { OWNER } from '../core/owner-watch.ts'
 import type { ThreadsPayload } from '../core/payload.ts'
 import { MAX_TEXT, type ScheduleEntry } from '../core/schedule-rules.ts'
+import { withoutStretch } from '../core/stuck.ts'
 import { agentBoardOf, isMirrored } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
 import { safeName } from '../core/upload-name.ts'
@@ -995,7 +996,12 @@ export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly s
         const { id, created, claim, key, name, by, ...line } = e
         // Added before it is taken back: a refused add leaves the old line where it was.
         if (!asks || !taken)
-          schedule.add({ ...line, key: toKey, ...((to.name || name) && { name: to.name || name }), by: CARRIED_BY })
+          schedule.add({
+            ...withoutStretch(line),
+            key: toKey,
+            ...((to.name || name) && { name: to.name || name }),
+            by: CARRIED_BY,
+          })
         schedule.takeBack(id)
       }
       if (ownerWatch) {
