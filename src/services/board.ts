@@ -1009,7 +1009,7 @@ export async function collect(
     const s = asleepByPane.get(p.pane_id)
     const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
     // MokuPilot's own console holds no dialog of Claude's: no look at it, here or by `observed` (#1364).
-    if (dayActive && !waking && !!day?.pane && p.pane_id === day.pane) {
+    if (dayActive && !waking && day?.pane && p.pane_id === day.pane) {
       startupResume.set(p.pane_id, null)
       continue
     }
