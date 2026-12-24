@@ -332,15 +332,15 @@ test('finish() has wake forget the session it keeps here (#681), and leaves the 
   })
 })
 
-test('a wake the board does itself, its move away done while it waits for its turn (#681): no tab opens for it', async () => {
+test('a wake the board does itself, its move away done while it waits for its turn (#681): nothing starts, in a new tab or in the pane it kept', async () => {
   const box = await sandbox()
   enterSandbox(box, boardOnPath(box))
   const dir = join(box.env.HOME as string, '.claude')
   const cwd = join(box.dir, 'Проект x 50%')
   mkdirSync(cwd, { recursive: true })
   const at = Date.now() - 60_000
+  const asleep = { session: S, name: 'Atlas', cwd, seen_at: at, slept_at: at, profileDir: dir }
   const freed = { pane: 'w1:p5', workspace: 'w1', workspaceLabel: 'Main', topic: '', at }
-  saveWakeSessions({ [S]: { session: S, name: 'Atlas', cwd, seen_at: at, slept_at: at, profileDir: dir, freed } })
   box.state({ 'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [{ workspace_id: 'w1' }] } } } })
   const own = { id: 'default', dir, title: 'Default', hidden: false }
   const deps = {
@@ -355,11 +355,15 @@ test('a wake the board does itself, its move away done while it waits for its tu
     },
     log: () => {},
   } as unknown as Deps
-  const item = { key: S, session: S, name: 'Atlas', agent: 'claude', cwd, pane: null, sleeping: true, fromFile: true }
-  expect(await wake(deps, { ...item, profile: 'default' } as unknown as Item)).toEqual({
-    ok: false,
-    error: t('err.noPane'),
-  })
+  const item = { key: S, session: S, name: 'Atlas', agent: 'claude', cwd, sleeping: true, fromFile: true }
+  for (const pane of [null, 'w1:p5']) {
+    rmSync(wakeForgetFile(), { force: true })
+    saveWakeSessions(pane ? { [pane]: asleep } : { [S]: { ...asleep, freed } })
+    expect(await wake(deps, { ...item, pane, profile: 'default' } as unknown as Item)).toEqual({
+      ok: false,
+      error: t('err.noPane'),
+    })
+  }
   expect(box.calls().filter(c => c[0] !== 'api')).toEqual([])
 })
 

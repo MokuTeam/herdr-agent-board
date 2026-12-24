@@ -300,7 +300,9 @@ const opening = new Map<string, Promise<ActionResult>>()
 
 /** wakeHere in the item's pane, or for one whose pane wake closed (`freed`) in a new tab. */
 function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
-  return inTurnHere(deps, item, () => wakeHereNow(deps, item, freed))
+  const listed = (): boolean => Object.values(peekWakeSessions()).some(e => e.session === item.session)
+  const before = listed()
+  return inTurnHere(deps, item, () => wakeHereNow(deps, item, freed, () => before && !listed()))
 }
 
 /**
@@ -324,7 +326,13 @@ async function inTurnHere(deps: Deps, item: Item, fn: () => Promise<ActionResult
   }
 }
 
-async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
+/** `moved`: whether it moved to another device while it waited for its turn (#681): no second one starts here then. */
+async function wakeHereNow(
+  deps: Deps,
+  item: Item,
+  freed: FreedPlace | null,
+  moved: () => boolean,
+): Promise<ActionResult> {
   const { profile } = wakeTarget(item, deps.profiles())
   const { wakeTimeoutSec, resumeLarge } = wakeConfig(deps.cfg.wake)
   const timeoutMs = wakeTimeoutSec * 1000
@@ -336,9 +344,7 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
       // Up already (woken by hand, or by wake meanwhile): there.
       const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === item.session)
       if (up) return { ok: true, pane: up.pane_id }
-      // Moved to another device while it waited for its turn (#681): no second one opens here.
-      if (!Object.values(peekWakeSessions()).some(e => e.session === item.session))
-        return { ok: false, error: t('err.noPane') }
+      if (moved()) return { ok: false, error: t('err.noPane') }
       pane = await openTab(
         defaultTabOps(path => existsSync(path)),
         {
@@ -355,7 +361,7 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
         `wake: ${item.name} wakes in a new tab, ${pane}: its pane ${freed.pane} was closed when it went to sleep`,
       )
       followed(deps, () => followFiles.paneOpened(item.session ?? '', pane))
-    }
+    } else if (moved()) return { ok: false, error: t('err.noPane') }
     const kept = peekWakeSessions()[pane]
     const exited = kept?.session === item.session && kept?.exited
     const target = { pane, session: item.session ?? '', profile, exited }
