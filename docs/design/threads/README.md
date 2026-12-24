@@ -297,11 +297,17 @@ into its archive phase.
 wakes it and says how to settle it. `verify.asked` in the head says the verdict waits on it, and keeps
 who said the done it was about. Its `done` accepts the work and is not held; its `doing` sends the work
 back: "atlas-13 sent back by lead: <its words>", to whoever said the done (as an answer, whether it
-holds the thread or not) and to the assignee. Until it or the owner has settled it, a status from any
-other session is refused, a `done` first of all: a worker faster than its creator would start one
+holds the thread or not) and to the assignee; its words go in whole, as an owner's note does, and a line
+that must cut them ends in "… In full: board thread show atlas-13 --full". A new assignee from it or
+from the owner (the panel too) settles the verdict as well: `doing`, and only the new one is told,
+"atlas-13 (handed to you) doing: verification failed twice: <the verifier's line>. Reasons: ..." (the
+worker before it hears nothing; a line of its fail it has not read yet says who has the thread). So does
+`--verify off`: `doing`, back with its worker. Until it or the owner has settled it, a status or an
+assignee from any other session is refused, a `done` first of all: a worker faster than its creator would start one
 verifier after the other over the open question. The worker's line for that second fail says so:
 "atlas-13 verification failed, waits on lead: ...". When the creator cannot decide it asks the owner
-(`board thread ask`), and the answer puts the thread back to `waiting` on it. The owner is asked in its place (status `owner`, as before #1189) when the owner made
+(`board thread ask`), and the answer puts the thread back to `waiting` on it; handed over or unverified
+meanwhile, the question stays open and the answer puts the thread back to `doing`. The owner is asked in its place (status `owner`, as before #1189) when the owner made
 the thread, when it is shared, when its creator said the held done itself, when the schedule takes no
 notice for it, and when it is not on the board under the key the thread names: archived, gone, or
 cleared (a conversation after `/clear` knows nothing of the work). The sweep looks after a verdict

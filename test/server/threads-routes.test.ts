@@ -7,7 +7,16 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir, uploadsDir } from '../../src/adapters/paths.ts'
-import type { Party, ThreadRow, ThreadView } from '../../src/core/work-threads.ts'
+import { listEntries } from '../../src/adapters/schedule-store.ts'
+import { threadByKey } from '../../src/adapters/work-thread-store.ts'
+import {
+  type Party,
+  type ThreadHead,
+  type ThreadRow,
+  type ThreadsConfig,
+  type ThreadView,
+  threadsConfig,
+} from '../../src/core/work-threads.ts'
 import { threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { dispatch, type Route } from '../../src/server/http.ts'
 import { revealRoute, revealState } from '../../src/server/routes/reveal.ts'
@@ -19,7 +28,7 @@ import {
   threadsRoutes,
 } from '../../src/server/routes/threads.ts'
 import { remoteRefusal } from '../../src/server/streams.ts'
-import { withThreadsDb } from '../../src/services/work-threads.ts'
+import { postEntry, withThreadsDb } from '../../src/services/work-threads.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
@@ -449,6 +458,42 @@ test('HTTP threads new/set follow assignee lane via app.sessionLane (#903)', asy
   const stayed = await call('POST', '/api/threads/personal-1', { op: 'set', assignee: worker })
   assert.equal(stayed.status, 200)
   assert.equal((stayed.body as { head: ThreadView['head'] }).head.lane, 'personal')
+})
+
+test('a verdict that waits on the thread’s creator, the thread handed to another session on the page: that one goes on (#1189)', async () => {
+  const threads = { agents: true, verify: { model: 'opus' } }
+  const { call, cli } = setUp(threads)
+  await cli(master, ['new', '--to', 'atlas-mapper', '--verify', 'Map the price columns'])
+  await cli(mapper, ['done', 'atlas-1', 'all rows mapped'])
+  withThreadsDb(false, db => {
+    assert.ok(db)
+    postEntry(
+      {
+        db,
+        cfg: threadsConfig(threads) as ThreadsConfig,
+        actor: { kind: 'session', key: 'v-1', name: 'verify-atlas-1' },
+        now: NOW,
+      },
+      threadByKey(db, 'atlas-1') as ThreadHead,
+      {
+        text: 'no access to the orders',
+        status: 'waiting',
+        waitingOn: 'master: no access',
+        set: { verdict: 'unsure' },
+      },
+    )
+  })
+  const before = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+  assert.deepEqual([before.head.status, before.head.verify?.asked], ['waiting', mapper])
+  const worker: Party = { kind: 'session', key: 'worker-1', name: 'Worker' }
+  const r = await call('POST', '/api/threads/atlas-1', { op: 'set', assignee: worker })
+  assert.equal(r.status, 200)
+  const { head } = r.body as { head: ThreadView['head'] }
+  assert.deepEqual([head.status, head.waitingOn, head.verify?.asked, head.assignee], ['doing', '', undefined, worker])
+  assert.match(
+    listEntries().find(e => e.key === 'worker-1')?.text ?? '',
+    /^atlas-1 \(handed to you\) doing: the verifier could not check: no access to the orders\. Reasons: /,
+  )
 })
 
 test('HTTP confirm and closing/moving post invoke settleThread; plain note and answer do not (#844)', async () => {

@@ -3216,10 +3216,14 @@ is asked, not you: the thread is `waiting`, with its name and the verifier's lin
 and it gets one line at once, which wakes it if it sleeps. It settles it one of two ways:
 `board thread done <key> "<summary>"` accepts the work (that done is not verified again, also in a
 lane that always verifies), `board thread post <key> --status doing "<what to fix>"` sends it back to
-whoever said it was done and to the thread's assignee, with those words in their line. Until then the
-worker's line says whom the thread waits on, and a `done` or another status from anyone but that session
-and you is refused, so no second verifier starts over the question. Only when it cannot decide does it
-ask you, with `board thread ask <key>`; your answer goes back to it. You are asked as before when you made the thread, when it is shared, when the
+whoever said it was done and to the thread's assignee, with those words in their line (longer than a
+line takes, it says where the rest is). Giving the thread to another session settles it as well, by that
+session or by you on the panel (`board thread set <key> --assignee <session>`): that one goes on with it
+and hears what the verifier found, the worker before it hears nothing; so does `--verify off`, which
+sends the work back unverified. Until then the worker's line says whom the thread waits on, and a
+`done`, another status or a new assignee from anyone but that session and you is refused, so no second
+verifier starts over the question. Only when it cannot decide does it ask you, with
+`board thread ask <key>`; your answer goes back to it. You are asked as before when you made the thread, when it is shared, when the
 session that made it is the worker itself, and when that session is not on the board (archived, gone,
 or a new conversation after `/clear`). The thread comes to you later when that session goes away after
 it was asked, or its device is offline, for three minutes; when its line could not be typed in for

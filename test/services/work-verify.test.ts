@@ -10,7 +10,7 @@ import { getArchived, updateArchived } from '../../src/adapters/archive-store.ts
 import { type BoardDb, openDb } from '../../src/adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { entriesOf, getThread, rekeySession, setScope, threadByKey } from '../../src/adapters/work-thread-store.ts'
-import { MAX_PER_SESSION, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
+import { MAX_PER_SESSION, MAX_TEXT, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
 import { NOTIFY_BY, type Party, type ThreadHead, threadsConfig } from '../../src/core/work-threads.ts'
 import { THREAD_USAGE, type ThreadCmdContext, threadCmd, VERIFY_USAGE } from '../../src/entrypoints/thread-cli.ts'
@@ -24,7 +24,7 @@ import {
 import type { LaunchState, StartOptions } from '../../src/services/launch/launches.ts'
 import { scheduleFollows } from '../../src/services/session-switch.ts'
 import { outgoing } from '../../src/services/work-share.ts'
-import { answerAsk } from '../../src/services/work-threads.ts'
+import { answerAsk, keepOpen } from '../../src/services/work-threads.ts'
 import { createVerifier, SWITCHED_OFF, type VerifyHost, verdictMissed } from '../../src/services/work-verify.ts'
 import { isolatedHome } from '../support/env.ts'
 
@@ -1201,6 +1201,162 @@ test.each([
   deliver(ben)
   await s.run(master, ['post', 'atlas-1', 'thanks'])
   expect(events(ben)).toEqual([])
+})
+
+const HANDED =
+  'atlas-1 (handed to you) doing: verification failed twice: row 4 still missing. Reasons: board thread show atlas-1. More: board thread changes'
+test.each([
+  ['the creator', master, 'an assignee', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
+  ['the creator', master, 'no assignee', ['new', '--verify', 'Map the price columns']],
+  ['the owner', owner, 'an assignee', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
+])(
+  'handed to another session by %s, on a thread with %s: that one alone goes on with it',
+  async (_who, by, _what, args) => {
+    const s = setUp()
+    await s.run(master, args)
+    await asks(s, 'second fail', onBoard(master))
+    deliver(ben)
+    expect((await s.run(by, ['set', 'atlas-1', '--assignee', 'cleo'])).out).toBe('ok · atlas-1 · doing · cleo')
+    expect(s.head('atlas-1')).toMatchObject({ status: 'doing', waitingOn: '', assignee: cleo })
+    expect(s.head('atlas-1').verify).not.toHaveProperty('asked')
+    expect(events(cleo).map(e => e.text)).toEqual([HANDED])
+    expect(events(ben)).toEqual([])
+    expect(notices(master)).toEqual([])
+    // Its done is verified as any, and what the creator writes from here is for it alone.
+    deliver(cleo)
+    expect((await s.run(cleo, ['done', 'atlas-1', 'row 4 too'])).out).toContain('done held')
+    await s.run(cleo, ['post', 'atlas-1', '--status', 'doing', 'not yet'])
+    await s.run(master, ['post', 'atlas-1', '--status', 'waiting', '--waiting', 'the May export'])
+    expect(events(cleo)[0]?.text).toStartWith('atlas-1 waiting: the May export')
+    expect(events(ben)).toEqual([])
+  },
+)
+
+test('handed over before the worker read of the fail: its line says another session has it', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'second fail', onBoard(master))
+  expect(events(ben)[0]?.text).toStartWith('atlas-1 verification failed, waits on master: ')
+  await s.run(master, ['set', 'atlas-1', '--assignee', 'cleo'])
+  expect(events(ben).map(e => e.text)).toEqual([
+    'atlas-1 (handed to someone else) verification failed: row 4 still missing. Reasons: board thread show atlas-1. More: board thread changes',
+  ])
+  expect(events(cleo).map(e => e.text)).toEqual([HANDED])
+})
+
+test('handed to the worker that said the done: it hears that, and no send-back', async () => {
+  const s = setUp()
+  await s.run(master, ['new', '--to', 'cleo', '--verify', 'Map the price columns'])
+  await asks(s, 'second fail', onBoard(master))
+  deliver(ben)
+  deliver(cleo)
+  await s.run(master, ['set', 'atlas-1', '--assignee', 'ben'])
+  expect(events(ben).map(e => e.text)).toEqual([HANDED])
+  expect(events(cleo)).toEqual([])
+})
+
+test('while the creator decides, no other session hands the thread over; the same or no assignee settles nothing', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'unsure', onBoard(master))
+  for (const [who, to] of [
+    [ben, 'cleo'],
+    [ben, 'none'],
+    [cleo, 'cleo'],
+  ] as const)
+    expect((await s.json(who, ['set', 'atlas-1', '--assignee', to])).error).toBe('asked')
+  // Its title is nobody's question.
+  expect((await s.run(ben, ['set', 'atlas-1', '--title', 'Map the prices'])).code).toBe(0)
+  for (const to of ['ben', 'none']) {
+    await s.run(master, ['set', 'atlas-1', '--assignee', to])
+    expect(s.head('atlas-1')).toMatchObject({ status: 'waiting', verify: { asked: ben } })
+  }
+  expect(notices(master)).toHaveLength(1)
+})
+
+test('handed over while the creator asks the owner: the question stays, the new one is not held up, the answer lets it go on', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'unsure', onBoard(master))
+  await s.run(master, ['ask', 'atlas-1', 'May it go without the orders?'])
+  await s.run(master, ['set', 'atlas-1', '--assignee', 'cleo'])
+  expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: 'May it go without the orders?' })
+  expect(events(cleo)[0]?.text).toBe(
+    'atlas-1 (handed to you) needs the owner: the verifier could not check: no access to the orders. Reasons: board thread show atlas-1. More: board thread changes',
+  )
+  expect((await s.run(cleo, ['done', 'atlas-1', 'found the orders'])).out).toContain('proposed done')
+  withDb(db => keepOpen(ownerCtx(db), getThread(db, s.head('atlas-1').id) as ThreadHead))
+  withDb(db => answerAsk(ownerCtx(db), getThread(db, s.head('atlas-1').id) as ThreadHead, 'yes'))
+  expect(s.head('atlas-1')).toMatchObject({ status: 'doing', waitingOn: '' })
+})
+
+test.each([
+  ['the creator', master, 'master'],
+  ['the owner', owner, 'the owner'],
+])('verification turned off by %s: the work is back with its worker, whose done closes it', async (_who, by, name) => {
+  const s = setUp()
+  await s.run(master, ['new', '--verify', 'Map the price columns'])
+  await asks(s, 'second fail', onBoard(master))
+  deliver(ben)
+  // The one it gates still may not.
+  expect((await s.json(ben, ['set', 'atlas-1', '--verify', 'off'])).error).toBe('owner_only')
+  expect((await s.run(by, ['set', 'atlas-1', '--verify', 'off'])).out).toBe('ok · atlas-1 · doing')
+  expect(s.head('atlas-1').verify).not.toHaveProperty('asked')
+  expect(notices(master)).toEqual([])
+  expect(events(ben).map(e => e.text)).toEqual([
+    `atlas-1 sent back by ${name}: it is not verified any more. More: board thread changes`,
+  ])
+  expect((await s.run(ben, ['done', 'atlas-1', 'all but row 4'])).out).toBe('ok · atlas-1 · done')
+})
+
+test('verification turned off while the creator asks the owner: the question stays, nothing is refused', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'unsure', onBoard(master))
+  await s.run(master, ['ask', 'atlas-1', 'May it go without the orders?'])
+  await s.run(master, ['set', 'atlas-1', '--verify', 'off'])
+  expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: 'May it go without the orders?' })
+  expect((await s.run(ben, ['done', 'atlas-1', 'found them'])).out).toContain('proposed done')
+})
+
+const KEEP = 'Do NOT delete the old rows until the May export is in'
+test.each([
+  ['the creator', master, 'master', 'the assignee', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
+  ['the creator', master, 'master', 'a worker that is not', ['new', '--verify', 'Map the price columns']],
+  ['the owner', owner, 'the owner', 'the assignee', ['new', '--to', 'ben', '--verify', 'Map the price columns']],
+  ['the owner', owner, 'the owner', 'a worker that is not', ['new', '--verify', 'Map the price columns']],
+])('the words of %s to %s go in whole, and where they cannot the line says so', async (...[, by, name, , args]) => {
+  const s = setUp()
+  await s.run(master, args)
+  await asks(s, 'second fail', onBoard(master))
+  deliver(ben)
+  const words = `fix row 4, ${'row by row, '.repeat(60)}${KEEP}`
+  await s.run(by, ['post', 'atlas-1', '--status', 'doing', words])
+  expect(events(ben).map(e => e.text)).toEqual([`atlas-1 sent back by ${name}: ${words}. More: board thread changes`])
+  deliver(ben)
+  // Longer than a line may be: cut where the reader sees it, with the command that shows the rest.
+  await asks(s, 'second fail', onBoard(master))
+  deliver(ben)
+  const more = `fix row 5, ${'row by row, '.repeat(200)}${KEEP}`
+  await s.run(by, ['post', 'atlas-1', '--status', 'doing', more])
+  const [line = ''] = events(ben).map(e => e.text)
+  expect(line.length).toBeLessThanOrEqual(MAX_TEXT)
+  expect(line.length).toBeGreaterThan(MAX_TEXT - 200)
+  expect(line).toStartWith(`atlas-1 sent back by ${name}: fix row 5, row by row, `)
+  expect(line).toEndWith('… In full: board thread show atlas-1 --full. More: board thread changes')
+  expect((await s.run(ben, ['show', 'atlas-1', '--full'])).out).toContain(KEEP)
+})
+
+test('a summary and a text of a send-back, and a note of the owner after it: the line has them all', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'second fail', onBoard(master))
+  deliver(ben)
+  await s.run(owner, ['post', 'atlas-1', '--status', 'doing', '--summary', 'one row left', 'fix row 4 on sheet 2'])
+  await s.run(owner, ['post', 'atlas-1', 'the May export is in the folder'])
+  expect(events(ben).map(e => e.text)).toEqual([
+    'atlas-1 sent back by the owner: one row left · fix row 4 on sheet 2 · the May export is in the folder. More: board thread changes',
+  ])
 })
 
 test('sent back by the owner from the page: the same line, in the name of the owner', async () => {
