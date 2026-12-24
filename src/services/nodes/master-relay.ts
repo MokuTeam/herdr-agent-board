@@ -62,6 +62,8 @@ export interface MasterRelayRunnerOptions {
   maxStreamsPerDevice?: number
   /** How many writes' answers are remembered per device. */
   ledgerMax?: number
+  /** How long a terminal's body may take to come from the node (tests set it). */
+  termBodyMs?: number
   /**
    * This board's feature flags for its nodes (#775, services/nodes/master-flags.ts): posted to a
    * node's door when its stream opens, and again when they change.
@@ -84,6 +86,8 @@ const DEFAULT_MAX_INFLIGHT = 32
 const DEFAULT_MAX_STREAMS = 16
 /** As the uplink's ledger (core/node-uplink.ts UPLINK_SEEN_MAX). */
 const DEFAULT_LEDGER_MAX = 500
+/** As the terminal itself takes a request for (services/terminals.ts LATE_MS): what comes later is not typed. */
+const TERM_BODY_MS = 4000
 
 /** A request the relay's rules took: the path it runs at, and what it is to a terminal. */
 interface Checked {
@@ -321,7 +325,11 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     ac: AbortController,
     linkSignal: AbortSignal,
   ): Promise<Recorded | null> {
+    const asked = Date.now()
     const body = await bodyOf(link, req, ac.signal)
+    // Its caller was there when the node gave it, and may have given up while it was held up on the way.
+    if (term === 'write' && Date.now() - asked > (o.termBodyMs ?? TERM_BODY_MS))
+      return failure(504, RELAY_ERRORS.timeout)
     const headers = new Headers()
     for (const name of RELAY_REQUEST_HEADERS) {
       const v = req.headers[name]

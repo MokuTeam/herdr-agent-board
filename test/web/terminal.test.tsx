@@ -373,6 +373,25 @@ describe('a session on another computer (#830)', () => {
     }, 30_000)
   }
 
+  for (const [lang, words] of [
+    ['en', 'it is not known whether the keys reached the terminal: look at its screen before you type again'],
+    ['ru', 'неизвестно, дошли ли клавиши до терминала: посмотрите на экран, прежде чем печатать снова'],
+  ] as const)
+    test(`keys whose answer was lost on the way are not called lost: ${lang}`, async () => {
+      const side = await newTerminal(scene({ items: [far], lang }))
+      try {
+        await side.open(KEY, 'agent')
+        await side.message(frame(['> ']))
+        side.server.replies['agent/input'] = refusal(502, { error: 'master-relay-unknown' })
+        await side.input('insertText', 'y')
+        await side.wait(500)
+        expect(side.toasts.join()).toContain(words)
+        expect(side.toasts.join()).not.toMatch(/did not reach|не дошли/)
+      } finally {
+        await side.dispose()
+      }
+    }, 30_000)
+
   test('a window closed before the reason came stays closed; a stream that only drops connects again by itself', async () => {
     const side = await newTerminal(scene({ items: [far] }))
     try {

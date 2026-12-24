@@ -205,6 +205,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     const end = (): void => ac.abort()
     req?.signal.addEventListener('abort', end, { once: true })
     limit?.addEventListener('abort', end, { once: true })
+    // Gone before it came this far: nothing is asked any more.
+    if (req?.signal.aborted || limit?.aborted) end()
     const offState = link.onState(s => {
       if (s.state !== 'online') end()
     })

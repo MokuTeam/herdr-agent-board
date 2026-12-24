@@ -5974,6 +5974,10 @@ retried with the same key runs once and gets the first answer again. Send your o
 safely after `master-relay-unknown`. A failure that may pass (5xx, 429) is not remembered, nor are a
 terminal's requests, and the same key on another request is 422 `master-relay-idempotency-mismatch`.
 
+What types into a terminal, opens or closes it waits on the node until the master asks for it. A
+page that gave up while the link to the master stood still has taken it back, so its keys do not go
+up late.
+
 The master relay assumes one master per node: a node paired with two online masters serves the
 one whose stream came last.
 

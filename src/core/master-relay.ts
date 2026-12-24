@@ -15,7 +15,8 @@
 //                   `event: close` { id }   the caller went away
 //   master -> node  POST /api/node/master-relay/res/<id>     { status, headers, body?, more? }
 //                   POST /api/node/master-relay/stream/<id>  { data?, done?, error? }   when `more`
-//                   GET  /api/node/master-relay/req/<id>/body                         a large body
+//                   GET  /api/node/master-relay/req/<id>/body                         a large body, or a
+//                   terminal's (#830): 404 once its caller gave up, so it is not typed late
 // Bodies and chunks are base64, so any bytes cross. Each side reads the other's messages field by
 // field.
 //

@@ -5,6 +5,7 @@
 // - Both terminals, the session's own and Console, open, take keys and close, on either machine.
 // - A page that closes leaves nothing reading there; so does a link that breaks, and the page is
 //   told which machine does not answer.
+// - What the page gave up on while the link stood still is not done later: keys typed again arrive once.
 // - Who it is not for: a page without the token or the header, another site, a session of the node, a
 //   caller through the node's tunnel or its Tailscale, a node whose owner is turned off or that is
 //   revoked, and nobody with the terminal off on the master or on the page's own machine.
@@ -14,6 +15,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { LOGIN_COOKIE } from '../../src/core/access.ts'
 import type { BoardPayload } from '../../src/core/payload.ts'
+import { dispatch } from '../../src/server/http.ts'
+import { createNodeProxy } from '../../src/server/routes/node-proxy.ts'
+import type { Link } from '../../src/services/nodes/link.ts'
 import { unusedPort } from '../support/board-server.ts'
 import { DEAD_MS, type FakePane, nodePair, type Pair, type PairNode } from '../support/node-pair.ts'
 import { type Sandbox, until } from '../support/sandbox.ts'
@@ -184,6 +188,118 @@ test("a node's page opens both terminals of a session on the other node and of o
   // Nothing of it was typed on the page's own machine.
   expect(typed(m.a.box)).toEqual([])
 }, 60_000)
+
+/** Node a's relay stream to the master, which the returned call stalls (nothing breaks) until the call it gives. */
+async function stalling(m: Mesh): Promise<() => () => void> {
+  let gate = Promise.resolve()
+  m.a.proxy.intercept = async (_method, path, forward) => {
+    if (path !== '/api/node/master-relay') return null
+    const res = await forward().catch(() => null)
+    if (!res) return new Response('', { status: 502 })
+    const held = new TransformStream<Uint8Array, Uint8Array>({
+      async transform(chunk, c) {
+        await gate
+        c.enqueue(chunk)
+      },
+    })
+    return new Response(res.body?.pipeThrough(held), { status: res.status, headers: res.headers })
+  }
+  // The master dials again, through that.
+  await m.a.proxy.cut('drop')
+  m.a.proxy.restore()
+  for (const key of [KEYS.node, KEYS.master])
+    await until(async () => {
+      const res = await fetch(m.term(key, `agent/stream?t=${m.token}`))
+      await res.body?.cancel()
+      return res.status === 200
+    }, 20_000)
+  return () => {
+    let goOn = (): void => {}
+    gate = new Promise(resolve => {
+      goOn = resolve
+    })
+    return goOn
+  }
+}
+
+test('what the page gave up on while the link stood still is not done later; typed again, keys arrive once', async () => {
+  const m = await mesh()
+  const stall = await stalling(m)
+  /** The page's request, given up on before the link goes on. */
+  const givenUp = (key: string, rest: string, body?: unknown): Promise<string> =>
+    fetch(m.term(key, rest), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(400),
+    }).then(
+      res => `answered ${res.status}`,
+      () => 'given up',
+    )
+  const did = (box: Sandbox, what: string): string[][] => box.calls().filter(c => c.join(' ').startsWith(what))
+  for (const [key, box, session] of [
+    [KEYS.node, m.b.box, CODEX],
+    [KEYS.master, m.pair.master.box, MASTER],
+  ] as const) {
+    const yes = { session, steps: [{ text: 'yes' }, { key: 'enter' }] }
+    let goOn = stall()
+    expect(await Promise.all([givenUp(key, 'agent/input', yes), givenUp(key, 'shell/open', {})])).toEqual([
+      'given up',
+      'given up',
+    ])
+    goOn()
+    expect((await post(m.term(key, 'agent/input'), yes)).status).toBe(200)
+    await Bun.sleep(700)
+    expect([key, ...typed(box)]).toEqual([key, ['send-text', 'w1:p1', 'yes'], ['send-keys', 'w1:p1', 'enter']])
+    expect(did(box, 'tab create')).toEqual([])
+
+    // Nor does a late close, sent with no body at all, end a shell that is in use.
+    expect((await post(m.term(key, 'shell/open'))).status).toBe(200)
+    goOn = stall()
+    expect(await givenUp(key, 'shell/close')).toBe('given up')
+    goOn()
+    expect((await post(m.term(key, 'shell/input'), { session, steps: [{ text: 'ls' }] })).status).toBe(200)
+    await Bun.sleep(700)
+    expect(did(box, 'pane close')).toEqual([])
+  }
+}, 90_000)
+
+test('the node proxy asks nothing more of a node for a page that is gone already', async () => {
+  const asked: boolean[] = []
+  const link = {
+    state: () => ({ state: 'online' }),
+    onState: () => () => {},
+    fetch: async (_path: string, init: RequestInit) => {
+      asked.push(init.signal?.aborted === true)
+      return Response.json({ ok: true })
+    },
+  } as unknown as Link
+  const proxy = createNodeProxy({
+    cfg: { nodes: { id: 'laptop', devices: { 'server-2': { link: { kind: 'direct', url: 'http://127.0.0.1:9' } } } } },
+    links: { link: () => link, onChange: () => () => {} },
+    find: () => undefined,
+    own: () => [],
+    remote: () => [],
+    local: [],
+  } as unknown as Parameters<typeof createNodeProxy>[0])
+  const path = `/api/term/${encodeURIComponent(KEYS.node)}/agent/input`
+  const ac = new AbortController()
+  for (const gone of [false, true]) {
+    if (gone) ac.abort()
+    const req = new Request(`http://127.0.0.1${path}`, {
+      method: 'POST',
+      headers: { 'x-board': '1' },
+      body: '{}',
+      signal: ac.signal,
+    })
+    await dispatch([proxy.route], req, new URL(req.url), decodeURIComponent(path), {
+      port: 80,
+      token: 't',
+      stale: () => false,
+    }).catch(() => null)
+  }
+  expect(asked).toEqual([false, true])
+})
 
 test('a closed page leaves nothing reading; a broken link ends the stream and says which machine is away', async () => {
   const m = await mesh({ env: { BOARD_RELAY_HEAD_MS: '700' } })

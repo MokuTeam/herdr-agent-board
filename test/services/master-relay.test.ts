@@ -9,7 +9,8 @@
 //   does not write; one the node does not have, and a caller through a remote listener, are refused.
 // - Another machine's session goes on to the master's node proxy; the master's own key loses its prefix.
 // - Another machine's terminal (#830) goes the same way for the owner only: the node's token stays on
-//   the node, its keys are not kept for a retry, and a stream gone quiet ends.
+//   the node, its keys are not kept for a retry, and a stream gone quiet ends. What its caller gave
+//   up on while the link stood still is not done later.
 // - What is not the relay's, and a board without `node`, go down the same routes as before.
 import { describe, expect, onTestFinished, test } from 'bun:test'
 import type { RelayWho } from '../../src/core/master-relay.ts'
@@ -192,16 +193,34 @@ function masterBoard() {
   }
 }
 
+/** How the link carries: `body` is waited for by a body the master fetches, `stream` by each event of the relay's stream. */
+interface Carry {
+  body?: Promise<void>
+  stream?: Promise<void>
+}
+
 /** A link to the node whose door is the relay's door side, in this process. */
-function linkTo(relay: MasterRelay): Link {
+function linkTo(relay: MasterRelay, carry: Carry = {}): Link {
   return {
     id: 'server-1',
     state: () => ({ state: 'online', since: 0, heardAt: 0 }),
     async fetch(path: string, init?: RequestInit) {
       const req = new Request(`http://door${path}`, init)
-      if (path === '/api/node/master-relay') return relay.stream(req)
+      if (path === '/api/node/master-relay') {
+        const held = new TransformStream<Uint8Array, Uint8Array>({
+          async transform(chunk, c) {
+            await carry.stream
+            c.enqueue(chunk)
+          },
+        })
+        return new Response(relay.stream(req).body?.pipeThrough(held))
+      }
       let m = /^\/api\/node\/master-relay\/req\/([^/]+)\/body$/.exec(path)
-      if (m) return relay.reqBody(m[1] ?? '')
+      if (m) {
+        const res = relay.reqBody(m[1] ?? '')
+        await carry.body
+        return res
+      }
       m = /^\/api\/node\/master-relay\/res\/([^/]+)$/.exec(path)
       if (m) {
         const a = relay.respond(m[1] ?? '', await req.json())
@@ -237,6 +256,8 @@ async function rig(
     headMs?: number
     moveHeadMs?: number
     termQuietMs?: number
+    termBodyMs?: number
+    carry?: Carry
     terminal?: boolean
     sessions?: string[]
     relayed?: (method: string, rawPath: string, status: number) => void
@@ -268,7 +289,7 @@ async function rig(
     })
   }
   if (o.master !== false) {
-    const link = linkTo(relay)
+    const link = linkTo(relay, o.carry)
     const listeners = new Set<(id: string) => void>()
     const runner = createMasterRelayRunner({
       links: {
@@ -284,6 +305,7 @@ async function rig(
       ownerAllowed: id => id === 'server-1' && o.owner !== false,
       sessionKnown: (id, key) => id === 'server-1' && items.some(i => i.key === key),
       replay: (req, x) => master.replay(req, x),
+      ...(o.termBodyMs && { termBodyMs: o.termBodyMs }),
     })
     onTestFinished(() => runner.close())
     runner.sync()
@@ -580,6 +602,42 @@ describe("other machines' terminals (#830)", () => {
     const deadline = Date.now() + 2000
     while (r.master.termReads() && Date.now() < deadline) await Bun.sleep(10)
     expect(r.master.termReads()).toBe(0)
+  })
+
+  test('what its caller gave up on while the stream stood still is not done later, with a body or without', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry })
+    const KEY = '/api/term/@ben:pane-p2'
+    const keys = { steps: [{ text: 'yes' }, { key: 'enter' }] }
+    let goOn = (): void => {}
+    carry.stream = new Promise(resolve => {
+      goOn = resolve
+    })
+    const ac = new AbortController()
+    const late = [
+      r.ask(`${KEY}/agent/input`, { ...post(keys), signal: ac.signal }),
+      r.ask(`${KEY}/shell/open`, { ...post({}), signal: ac.signal }),
+      r.ask(`${KEY}/shell/close`, { method: 'POST', headers: { 'x-board': '1' }, signal: ac.signal }),
+    ]
+    await Bun.sleep(50)
+    ac.abort()
+    await Promise.allSettled(late)
+    goOn()
+    expect((await r.ask(`${KEY}/agent/input`, post(keys))).status).toBe(200)
+    await Bun.sleep(100)
+    expect(r.master.seen.map(s => [s.path, s.body])).toEqual([[`${KEY}/agent/input`, JSON.stringify(keys)]])
+    // One with no body that is still waited for goes through.
+    expect((await r.ask(`${KEY}/shell/close`, { method: 'POST', headers: { 'x-board': '1' } })).status).toBe(200)
+  })
+
+  test('keys held up on their way from the node to the master are not typed late', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry, termBodyMs: 50 })
+    carry.body = Bun.sleep(150)
+    const late = await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [{ key: 'enter' }] }))
+    expect([late.status, ((await late.json()) as { error: string }).error]).toEqual([504, 'master-relay-timeout'])
+    expect(r.master.seen).toEqual([])
+    expect((await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [] }))).status).toBe(200)
   })
 
   test("many keys do not push another write's answer out of the ledger", async () => {

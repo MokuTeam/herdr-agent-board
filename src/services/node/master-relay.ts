@@ -97,7 +97,7 @@ export interface MasterRelayDeps {
 interface Waiting {
   resolve(res: Response): void
   timer: ReturnType<typeof setTimeout>
-  /** A large body, until the master fetched it. */
+  /** A body the master fetches: a large one, or a terminal's; gone with its caller. */
   body?: Uint8Array<ArrayBuffer>
   /** The caller went away. */
   signal: AbortSignal
@@ -387,7 +387,9 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         if (v !== null) headers[name] = v
       }
       const id = newId()
-      const large = bytes.byteLength > RELAY_INLINE_BYTES
+      // What opens, closes or types into a terminal (#830), an empty body too, is always asked for: with
+      // the stream held up, its caller may give up on it first, and late keys must not be typed.
+      const fetched = term === 'write' || bytes.byteLength > RELAY_INLINE_BYTES
       const sent: RelayRequest = {
         id,
         method: req.method as RelayRequest['method'],
@@ -395,8 +397,8 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         headers,
         who,
         ...(write && { idem: given ?? newId() }),
-        ...(write && bytes.byteLength > 0 && !large && { body: Buffer.from(bytes).toString('base64') }),
-        ...(large && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
+        ...(write && bytes.byteLength > 0 && !fetched && { body: Buffer.from(bytes).toString('base64') }),
+        ...(fetched && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
       }
       const entryHeadMs = match.kind === 'table' ? match.entry.headMs : undefined
       let waitMs =
@@ -433,7 +435,7 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
           onAbort,
           write,
           ...(term === 'stream' && { quietMs: deps.termQuietMs ?? TERM_QUIET_MS }),
-          ...(large && { body: bytes as Uint8Array<ArrayBuffer> }),
+          ...(fetched && { body: bytes as Uint8Array<ArrayBuffer> }),
         })
         req.signal.addEventListener('abort', onAbort, { once: true })
         if (!emit('req', sent)) {

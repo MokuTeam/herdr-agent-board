@@ -638,7 +638,7 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
       inputClient = ''
       inputSeq = 0
       if (r.timeout) s.slowNote = true
-      else deps.toast(tr('term.lost', { why: r.error ?? '' }), true)
+      else deps.toast(r.unknown ? tr('term.unknown') : tr('term.lost', { why: r.error ?? '' }), true)
       changed()
       return
     }

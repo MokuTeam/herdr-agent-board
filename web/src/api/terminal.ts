@@ -11,6 +11,8 @@ export interface TermReply {
   error?: string
   timeout?: boolean
   aborted?: boolean
+  /** The link went before the answer: it may have been done. */
+  unknown?: boolean
   ordered?: boolean
   [extra: string]: unknown
 }
@@ -129,6 +131,7 @@ export function terminalApi(t: () => Translator): TerminalApi {
               ...r,
               ok: false,
               error: refusedText(r, res.status, t()),
+              ...(r.error === 'master-relay-unknown' && { unknown: true }),
             }
       } catch (err) {
         if (callerAborted) return { ok: false, aborted: true }

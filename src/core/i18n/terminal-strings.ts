@@ -41,6 +41,8 @@ export const TERMINAL_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'term.retry': 'Connect again',
     'term.error': 'herdr does not answer: {why}',
     'term.lost': 'Keys did not reach the terminal: {why}',
+    'term.unknown':
+      'No answer came back, so it is not known whether the keys reached the terminal: look at its screen before you type again',
     'term.off': 'The terminal is off (terminal: false in config.json)',
     'term.err.cwd': 'The session’s folder is not there: {path}',
     'term.err.noShell': 'The board has no shell open for {name}',
@@ -101,6 +103,8 @@ export const TERMINAL_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'term.retry': 'Подключиться снова',
     'term.error': 'herdr не отвечает: {why}',
     'term.lost': 'Клавиши не дошли до терминала: {why}',
+    'term.unknown':
+      'Ответ не пришёл, и неизвестно, дошли ли клавиши до терминала: посмотрите на экран, прежде чем печатать снова',
     'term.off': 'Терминал выключен (terminal: false в config.json)',
     'term.err.cwd': 'Папки сессии нет: {path}',
     'term.err.noShell': 'Доска не открывала консоль для «{name}»',
