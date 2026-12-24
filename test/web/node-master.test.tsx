@@ -8,7 +8,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act, StrictMode } from 'react'
-import type { BoardPayload } from '../../src/core/payload.ts'
+import type { BoardDevice, BoardPayload } from '../../src/core/payload.ts'
 
 let createRoot: typeof import('react-dom/client').createRoot
 let NodeMasterBanner: typeof import('../../web/src/components/devices/NodeMasterBanner.tsx').NodeMasterBanner
@@ -198,8 +198,9 @@ describe('NodeMasterBanner DOM (#744)', () => {
       { lang: 'ru', navigate: url => went.push(url), store },
     )
     const banner = dom.window.document.getElementById('node-master-banner')
-    expect(banner?.textContent).toContain('Это нода server-1. Общая доска на мастере atlas')
-    expect(banner?.textContent).toContain('мастер недоступен, показаны только сессии этой машины')
+    expect(banner?.querySelector('span')?.textContent).toBe(
+      'atlas сейчас не на связи: сессии других машин появятся, когда связь вернётся',
+    )
     const link = banner?.querySelector('a')
     expect(link?.getAttribute('href')).toBe('https://board.atlas.test/')
     expect(link?.textContent).toBe('Открыть общую доску')
@@ -214,8 +215,7 @@ describe('NodeMasterBanner DOM (#744)', () => {
     )
     expect(went).toEqual([])
     const updated = dom.window.document.getElementById('node-master-banner')
-    expect(updated?.textContent).toContain('Это нода server-1. Общая доска на мастере atlas')
-    expect(updated?.textContent).not.toContain('мастер недоступен')
+    expect(updated?.querySelector('span')?.textContent).toBe('Это server-1. Общая доска на atlas')
     expect(updated?.querySelector('a')?.getAttribute('href')).toBe('https://board.atlas.test/')
   })
 
@@ -229,8 +229,44 @@ describe('NodeMasterBanner DOM (#744)', () => {
     )
     expect(went).toEqual([])
     const banner = dom.window.document.getElementById('node-master-banner')
-    expect(banner?.textContent).toBe('This is node server-1. The shared board is on master atlas')
+    expect(banner?.textContent).toBe('This is server-1. The shared board is on atlas')
     expect(banner?.querySelector('a')).toBeNull()
+  })
+
+  test('one line by the machines’ names, and as of when the others are shown while the main computer is away (#1578)', () => {
+    const at = new Date()
+    at.setHours(0, 5, 0, 0)
+    const row = (id: string, more: object) =>
+      ({ id, title: id, kind: 'ssh', link: null, status: null, payloadAt: null, ...more }) as unknown as BoardDevice
+    const data = (online: boolean, heardAt: number | null) =>
+      support.payload({
+        nodeMaster: { nodeId: 'server-1', name: 'atlas', url: null, online },
+        relayedDevices: { master: 'atlas' },
+        devices: [
+          row('atlas', { title: 'Эва дом 100%', link: { state: online ? 'online' : 'offline', since: 1, heardAt } }),
+          row('local', { title: 'Work laptop', kind: null, selfId: 'server-1' }),
+        ],
+      })
+    const words = (): string | null | undefined => dom.window.document.getElementById('node-master-banner')?.textContent
+    const store = memoryStore()
+    mountBanner(data(true, Date.now()), { lang: 'en', store })
+    expect(words()).toBe('This is Work laptop. The shared board is on Эва дом 100%')
+    const time = (lang: string) => at.toLocaleTimeString(lang, { hour: 'numeric', minute: '2-digit' })
+    mountBanner(data(false, at.getTime()), { lang: 'en', store })
+    expect(words()).toBe(
+      `Эва дом 100% is not reachable now: the other machines' sessions are as of ${time('en')}, changes to them have to wait`,
+    )
+    act(() => root?.unmount())
+    root = null
+    mountBanner(data(false, at.getTime()), { lang: 'ru', store })
+    expect(words()).toBe(
+      `Эва дом 100% сейчас не на связи: сессии других машин показаны на ${time('ru')}, изменения в них подождут`,
+    )
+    // Not heard since this board started: nothing of the others is shown, and the line does not say when.
+    act(() => root?.unmount())
+    root = null
+    mountBanner(data(false, null), { lang: 'en', store })
+    expect(words()).toBe("Эва дом 100% is not reachable now: the other machines' sessions will show once it is back")
   })
 
   test('?local=1 skips redirect and persists in sessionStorage for subsequent reloads in the tab', () => {

@@ -231,7 +231,10 @@ test('#628 board agents lists local and node sessions (including agy), marks sel
         { state: 'answered', code: 126, out: [], err: ['board agents is not taken from a node'] },
         'board agents is not taken from a node',
       ],
-      [{ state: 'unreachable' }, "the board's computer did not answer: showing this computer's sessions only"],
+      [
+        { state: 'unreachable' },
+        "note: the board's computer did not answer: the other machines' sessions are not in this list",
+      ],
     ] as const) {
       answer = fallback
       const localFallback = await runCli(box, ['agents', '--session', AGY])
@@ -242,6 +245,79 @@ test('#628 board agents lists local and node sessions (including agy), marks sel
         'Gemini-dev [509dfc37]  ·  agy  ·  working  ·  (this session)',
       ])
     }
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("#1578 board agents on a node whose master does not answer: the others' sessions as of when they were heard", async () => {
+  const box = await sandbox()
+  const MAIN = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
+  const FAR = '6f1d2c3b-4a59-4687-9b0c-1d2e3f4a5b6c'
+  const heardAt = new Date(2026, 11, 24, 14, 5).getTime()
+  const away = { state: 'offline', since: heardAt, heardAt }
+  const board = {
+    items: [
+      { key: ME, session: ME, agent: 'claude', name: 'Here', pane: 'w5:p2', status: 'idle' },
+      { key: `@atlas:${MAIN}`, session: MAIN, agent: 'agy', name: 'Main', pane: 'p1', status: 'idle', device: 'atlas' },
+      {
+        key: `@cleo:${FAR}`,
+        session: FAR,
+        agent: 'claude',
+        name: 'Third 100%',
+        pane: 'p2',
+        status: 'working',
+        device: 'cleo',
+      },
+    ],
+    devices: [
+      { id: 'atlas', link: away, status: null },
+      { id: 'local', link: null, status: { id: 'win-node' } },
+      { id: 'cleo', link: away, status: null },
+    ] as unknown[],
+    relayedDevices: { master: 'atlas' } as { master: string } | undefined,
+    nodeMaster: { nodeId: 'win-node', name: 'atlas', url: null, online: false },
+  }
+  let answer: object = { state: 'unreachable' }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/api/board') return Response.json(board)
+      if (path === '/api/node/call') return Response.json(answer)
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    config(box, { port: server.port, node: { id: 'win-node', port: 12430 } })
+    const r = await runCli(box, ['agents', '--session', ME])
+    expect(r.code, r.stderr).toBe(0)
+    expect(r.stderr.trim()).toBe(
+      "note: atlas did not answer: the other machines' sessions are as of Thu 2026-12-24 14:05, messages to them have to wait",
+    )
+    expect(r.stdout.trim().split('\n')).toEqual([
+      'Here [3e4f5a6b]  ·  claude  ·  win-node  ·  idle  ·  (this session)',
+      'Main [509dfc37]  ·  agy  ·  atlas  ·  idle  ·  not reachable now',
+      'Third 100% [6f1d2c3b]  ·  claude  ·  cleo  ·  working  ·  not reachable now',
+    ])
+
+    // The master is there and gives no list (an older one): it keeps what is sent to a machine that is away.
+    answer = { state: 'answered', code: 126, out: [], err: ['board agents is not taken from a node'] }
+    const refused = await runCli(box, ['agents', '--session', ME])
+    expect(refused.stderr.trim()).toBe(
+      "note: board agents is not taken from a node: the other machines' sessions are as of Thu 2026-12-24 14:05",
+    )
+    expect(refused.stdout).toContain('cleo  ·  working  ·  not reachable now: goes out once it is back')
+
+    answer = { state: 'unreachable' }
+    // A master before #904 gave no sessions, one that has not answered since the board started none yet.
+    board.items.splice(1)
+    board.devices = []
+    board.relayedDevices = undefined
+    const none = await runCli(box, ['agents', '--session', ME])
+    expect(none.stderr.trim()).toBe("note: atlas did not answer: the other machines' sessions are not in this list")
+    expect(none.stdout.trim()).toBe('Here [3e4f5a6b]  ·  claude  ·  idle  ·  (this session)')
   } finally {
     server.stop(true)
   }
@@ -358,7 +434,7 @@ test('#912 board agents without a session on a node goes via /api/node-cli, and 
     const offlineFallback = await runCli(box, ['agents'])
     expect(offlineFallback.code, offlineFallback.stderr).toBe(0)
     expect(offlineFallback.stderr).toContain(
-      "the board's computer did not answer: showing this computer's sessions only",
+      "the board's computer did not answer: the other machines' sessions are not in this list",
     )
     expect(offlineFallback.stdout.trim()).toBe('Pane Worker [509dfc37]  ·  claude  ·  working')
 

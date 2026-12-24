@@ -158,8 +158,12 @@ test('#628 other local agents and formatted agent lines (live first, self marked
   ).toEqual([
     'Agent-board Master [aaaaaaaa]  ·  claude  ·  laptop  ·  done',
     'Гемини dev 100% [bbbbbbbb]  ·  agy  ·  laptop  ·  working  ·  (this session)',
-    'Remote Agy [cccccccc]  ·  agy  ·  node server-1  ·  asleep  ·  node offline now: goes out once it is back',
+    'Remote Agy [cccccccc]  ·  agy  ·  server-1  ·  asleep  ·  not reachable now: goes out once it is back',
   ])
+  // On a node whose master does not answer a message is not kept (#1578): no word that it goes out.
+  expect(formatAgentLines(targets, { own: 'laptop', offline: new Set(['server-1']), unkept: true }).at(-1)).toBe(
+    'Remote Agy [cccccccc]  ·  agy  ·  server-1  ·  asleep  ·  not reachable now',
+  )
   expect(
     formatAgentLines(targets, {
       selfKey: B,

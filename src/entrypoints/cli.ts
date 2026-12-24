@@ -1164,7 +1164,8 @@ async function runAgents({
     const s = target ? await resolveSession() : await ownSession()
     selfKey = s?.key ?? ''
   } catch {}
-  let fallbackErr: string[] = []
+  // On a node whose master gave no list: what was said instead, '' when it did not answer.
+  let refused: string | null = null
   if (nodeConfig(config.node)) {
     const { callBoard, callBoardAsOwner } = await import('./node-call.ts')
     const argv = json ? ['--json'] : []
@@ -1172,9 +1173,7 @@ async function runAgents({
       ? await callBoard(config.port)({ cmd: 'agents', argv, session: selfKey, lane: null, files: [] })
       : await callBoardAsOwner(config.port)({ cmd: 'agents', argv })
     if (answer?.state === 'answered' && answer.code === 0) return { code: 0, out: answer.out, err: answer.err }
-    const reason =
-      answer?.state === 'answered' && answer.err.length ? answer.err.join('; ') : "the board's computer did not answer"
-    fallbackErr = [`note: ${reason}: showing this computer's sessions only`]
+    refused = answer?.state === 'answered' ? answer.err.join('; ') : ''
   }
   const body = config.web === false ? null : fresh ? await fetchBoard(config.port) : await boardAnswer()
   const items = body ? body.items : await collect(fresh ? defaultDeps(config) : deps)
@@ -1182,9 +1181,20 @@ async function runAgents({
   const own = body ? A.ownDeviceOf(body) : ''
   const targets = A.targetsOf(items, own)
   const offline = body ? A.offlineDevices(body) : new Set<string>()
-  if (json) return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline }))], err: fallbackErr }
-  const lines = A.formatAgentLines(targets, { selfKey, offline, own, now: Date.now() })
-  return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err: fallbackErr }
+  const away = refused === ''
+  const err: string[] = []
+  if (refused !== null) {
+    // This board's own list (#1578): the other machines' sessions in it are the ones its master last gave.
+    const { name, heardAt } = A.mainComputerOf(body)
+    const why = refused || `${name || "the board's computer"} did not answer`
+    const asOf = heardAt ? `are as of ${stamp(heardAt, zone)}` : 'are not in this list'
+    err.push(
+      `note: ${why}: the other machines' sessions ${asOf}${away && heardAt ? ', messages to them have to wait' : ''}`,
+    )
+  }
+  if (json) return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline }))], err }
+  const lines = A.formatAgentLines(targets, { selfKey, offline, own, now: Date.now(), unkept: away })
+  return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err }
 }
 
 /** `board agents [--json]` (#628): every reachable session on the board, with its ref and agent kind. */
