@@ -6,7 +6,7 @@ import { expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { fakePiOn } from '../support/fake-pi-program.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { inTerminal, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -57,7 +57,7 @@ async function resumePi(
   s: Set,
   env: Record<string, string> = {},
 ): Promise<{ code: number; out: string; pi: { args: string[]; configDir: string | null; cwd: string } | null }> {
-  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
+  const proc = Bun.spawn([process.execPath, ...inTerminal, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
     cwd: box.dir,
     env: { ...box.env, PATH: `${s.bin}${delimiter}${box.env.PATH}`, FAKE_PI_LOG: s.log, FAKE_PI_EXIT: '5', ...env },
     stdout: 'pipe',

@@ -126,7 +126,9 @@
 //                            default one (core/resume.ts); Claude takes this process's place
 //                            (Linux, macOS; on Windows it runs in the foreground as a child), the
 //                            exit code its own; in the session's project folder, found from its
-//                            transcript, when this folder is not it; with --model, on that model
+//                            transcript, when this folder is not it; with --model, on that model.
+//                            Without a terminal, or in a pane where another session still runs, it
+//                            starts nothing and names spawn-agent --resume (#1496)
 //   board resume --pi <pi session id>   resumes a pi session wake put to sleep (#178) here: pi
 //                            on its session file with the command line it had, without what would
 //                            start another conversation, and the Claude account folder it had
@@ -163,6 +165,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
+import tty from 'node:tty'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import {
   callEndIdentity,
@@ -188,7 +191,7 @@ import {
   setTunnelOn,
 } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
-import { asSnapshot, type HerdrPane, herdr, snapshot } from '../adapters/herdr.ts'
+import { agentGet, asSnapshot, type HerdrPane, herdr, paneProcesses, snapshot } from '../adapters/herdr.ts'
 import { isRecord, readJson } from '../adapters/json-store.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
 import { runningCodexDay } from '../adapters/mokupilot-day.ts'
@@ -2633,6 +2636,52 @@ async function handoff(): Promise<void> {
   )
 }
 
+/**
+ * Refuses a `board resume` that could only end at once, before anything starts (#1496). Run by an
+ * agent from its own shell tool there is no terminal, and the agent it starts ends right away; but
+ * its start hooks have run by then with the caller's HERDR_PANE_ID, and herdr gives it that pane. So
+ * does one in a pane where another session still runs. `instead`: what does work.
+ */
+async function resumableHere(session: string, instead: string): Promise<void> {
+  if (!tty.isatty(0) || !tty.isatty(1))
+    throw new Error(`board resume needs a terminal to run the session in, nothing was started. Use ${instead}`)
+  const other = await otherInPane(session)
+  if (other)
+    throw new Error(
+      `${other} still runs in this pane (${process.env.HERDR_PANE_ID}), nothing was started. Use ${instead}`,
+    )
+}
+
+const spawnInstead = (session: string, agent = ''): string =>
+  `spawn-agent ${agent}--resume ${session} --name "<name>" --cwd "<folder>"`
+/** pi and Codex: spawn-agent starts new sessions only. */
+const WAKE_INSTEAD = 'Wake on its card, or board send, which wakes it'
+
+/**
+ * The name of another session that still runs in this pane, null for none, outside herdr, or when
+ * herdr does not answer: a restored pane, or one whose agent has ended, resumes as before.
+ */
+async function otherInPane(session: string): Promise<string | null> {
+  const pane = process.env.HERDR_PANE_ID
+  if (!pane) return null
+  try {
+    const there = await agentGet(pane, 2000)
+    if (!there?.session || there.session.toLowerCase() === session.toLowerCase()) return null
+    // Claude's own registry says whether it runs: herdr can name one that has just ended.
+    if (there.kind === 'claude') {
+      const live = liveSessions().get(there.session)?.session
+      return live ? live.name || there.session.slice(0, 8) : null
+    }
+    // The others keep none: one runs while the pane has something else in front than this command.
+    const run = await paneProcesses(pane, 2000)
+    const mine = [process.pid, process.ppid]
+    const front = run?.foreground.filter(p => p.pid !== run.shell) ?? []
+    return front.length && !front.some(p => mine.includes(p.pid)) ? `a session of ${there.kind}` : null
+  } catch {
+    return null
+  }
+}
+
 async function runResume(
   file: string,
   argv: string[],
@@ -2653,11 +2702,13 @@ async function runResume(
  * takes this process's place on Linux and macOS (adapters/process.ts execHere, #1207), so no bun
  * stays resident under the session; on Windows it runs in the foreground as this process's child.
  * Either way the exit code is Claude's.
- * herdr types it into a restored pane, so it asks herdr nothing. Claude runs in the session's
- * project folder (resumeFolder), so a wake into a pane in another folder types no `cd`.
+ * herdr types it into a restored pane; the one thing it asks herdr is who runs in this pane now
+ * (resumableHere). Claude runs in the session's project folder (resumeFolder), so a wake into a pane
+ * in another folder types no `cd`.
  */
 async function resume(): Promise<void> {
   const o = parseResume(rest)
+  await resumableHere(o.session, spawnInstead(o.session))
   const input = {
     ...o,
     // The first start of a session board switch wrote (#1178): its card comes once it runs.
@@ -2700,10 +2751,11 @@ async function resume(): Promise<void> {
  * keeps it (its pi file, read only): pi with the command line it had, without what would start
  * another conversation (core/wake/pi.ts piResumeArgv), on its session file, with the Claude account
  * folder it slept with, in its folder. One wake does not know is found by its id among pi's
- * session files and resumed with `pi --session <file>`. Asks herdr nothing; exits with pi's code.
+ * session files and resumed with `pi --session <file>`. Exits with pi's code.
  */
 async function resumePi(): Promise<void> {
   const id = parsePiResume(rest).toLowerCase()
+  await resumableHere(id, WAKE_INSTEAD)
   const sleeper = Object.values(peekPiSleepers()).find(s => piSessionId(s.session).toLowerCase() === id)
   const file = sleeper?.session ?? findPiSession(id)
   if (!file) throw new Error(`no pi session ${id}: wake does not know it, and no pi session folder has its file`)
@@ -2723,10 +2775,11 @@ async function resumePi(): Promise<void> {
  * default `agy`), on the model named if one is (#1117), with `--conversation <id>` in the session's
  * folder: the sleeper's, else conversation_summaries.db's, else the one the conversation itself names
  * (a conversation `board switch` has just written has no summaries row until agy opens it, #1117).
- * Asks herdr nothing; exits with `agy`'s code.
+ * Exits with `agy`'s code.
  */
 async function resumeAgy(): Promise<void> {
   const { session: id, model } = parseAgyResumeArgs(rest)
+  await resumableHere(id, spawnInstead(id, '--agent agy '))
   const lower = id.toLowerCase()
   const sleeper = Object.values(peekAgySleepers()).find(s => s.session.toLowerCase() === lower)
   const session = sleeper?.session ?? id
@@ -2762,6 +2815,7 @@ async function resumeCodex(): Promise<void> {
   const args = rest.filter(word => word !== '--codex')
   const id = args[0]
   if (args.length !== 1 || !id || !isCodexSession(id)) throw new Error('usage: board resume --codex <conversation id>')
+  await resumableHere(id, WAKE_INSTEAD)
   const transcript = deps.codex.transcriptPath(id)
   if (!transcript) throw new Error(`no Codex conversation ${id}`)
   const sleeper = Object.values(peekAgySleepers(wakeCodexFile())).find(

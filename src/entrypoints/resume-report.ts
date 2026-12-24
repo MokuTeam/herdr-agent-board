@@ -9,9 +9,14 @@
 // asked for the pane's agent. Claude with this session: the report goes, with the time as --seq;
 // once herdr takes it, done. Claude with another session (a /clear since): no report, done.
 // No Claude or no session yet, or herdr answering with an error: the next try (REPORT_DELAYS_MS).
-// After the last, nothing: herdr resumes the session its own way, as before.
-import { agentGet, herdrText } from '../adapters/herdr.ts'
+// After the last, nothing: herdr resumes the session its own way, as before. A session that does not
+// run in a terminal, by its profile's registry, or that herdr names in another pane too, was resumed
+// from an agent's own shell (`claude --resume <id>`, with or without -p, #1496): herdr names it in the
+// agent's pane, whose own command stays.
+import { createClaudeHome, runsInTerminal } from '../adapters/claude-home.ts'
+import { agentGet, herdrText, snapshot } from '../adapters/herdr.ts'
 import { pause } from '../adapters/pacing.ts'
+import { inheritedProfileDir } from '../adapters/profiles.ts'
 import { REPORT_DELAYS_MS, RESUME_AGENT, reportArgs, SESSION_ID } from '../core/resume.ts'
 
 const [pane = '', session = '', ...command] = process.argv.slice(2)
@@ -29,7 +34,11 @@ async function main(): Promise<void> {
     }
     if (held && held !== session) return
     if (held !== session) continue
+    if (!runsInTerminal(createClaudeHome(inheritedProfileDir()).liveSessions().get(session))) continue
     try {
+      const { panes } = await snapshot()
+      if (panes.some(p => p.pane_id !== pane && p.agent === RESUME_AGENT && p.agent_session?.value === session))
+        continue
       await herdrText(reportArgs(pane, session, Date.now(), command), 10_000)
       return
     } catch {}

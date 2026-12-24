@@ -123,6 +123,22 @@ export function sessionReportArgs(pane: string, session: string, seq: number): s
   ]
 }
 
+/**
+ * The herdr command that gives `pane` back to the session that runs in it, after another one's start
+ * took it (#1496). herdr changes the session of a pane whose Claude goes on only for a start by
+ * `resume`, `clear` or `compact`, and only for a --seq newer than its own hook's, which counts
+ * nanoseconds in its sh and milliseconds in its PowerShell. The pane keeps its resume command.
+ */
+export function giveBackArgs(
+  pane: string,
+  session: string,
+  now: number = Date.now(),
+  platform: string = process.platform,
+): string[] {
+  const seq = platform === 'win32' ? now : now * 1_000_000
+  return [...sessionReportArgs(pane, session, seq), '--session-start-source', 'resume']
+}
+
 /** The herdr command that reports `command` as the pane's resume command for the session. */
 export function reportArgs(pane: string, session: string, seq: number, command: readonly string[]): string[] {
   return [...sessionReportArgs(pane, session, seq), '--', ...command]

@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { claudeProgram } from '../../src/core/launch/spawn-args.ts'
 import type { Profile } from '../../src/core/profiles.ts'
 import {
+  giveBackArgs,
   herdrWakeResumes,
   parseResume,
   projectFolderName,
@@ -127,6 +128,14 @@ test('the report: herdr’s own Claude source, a newer seq, the session, then th
     '--profile',
     'work',
   ])
+})
+
+test("#1496 a pane given back: a start by resume, in the unit herdr's own hook counts its seq in there", () => {
+  const at = 1_760_000_000_123
+  const more = ['--agent-session-id', SID, '--session-start-source', 'resume']
+  expect(giveBackArgs('w1:p2', SID, at, 'linux').slice(7)).toEqual(['--seq', '1760000000123000000', ...more])
+  expect(giveBackArgs('w1:p2', SID, at, 'darwin').slice(7)).toEqual(['--seq', '1760000000123000000', ...more])
+  expect(giveBackArgs('w1:p2', SID, at, 'win32').slice(7)).toEqual(['--seq', '1760000000123', ...more])
 })
 
 const wakeHook = (path: string) => ({

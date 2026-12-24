@@ -7,7 +7,7 @@ import { projectFolderName } from '../../src/core/resume.ts'
 import { profileEnv } from '../../src/services/launch/launcher.ts'
 import { serveBoard, sharedSandbox } from '../support/board-server.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { inTerminal, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -211,7 +211,7 @@ describe('CLAUDE_CODE_AUTO_COMPACT_WINDOW at launch and resume', () => {
       seedTranscript(box, cwd, SID)
       seedCard(box, SID, card)
       fakeClaudeOn(bin)
-      const proc = Bun.spawn([process.execPath, CLI, 'resume', SID], {
+      const proc = Bun.spawn([process.execPath, ...inTerminal, CLI, 'resume', SID], {
         cwd,
         env: {
           ...box.env,
