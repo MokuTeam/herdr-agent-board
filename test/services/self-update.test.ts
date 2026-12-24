@@ -454,7 +454,7 @@ test('from the last look on the board says that it restarts, and no more when it
     seen.length = 0
     const w = world(repo)
     const say = (what: string): void => void seen.push(`${what} ${u.restarts()}`)
-    const { git, inCall, restart } = w.deps
+    const { git, inCall, install, restart } = w.deps
     w.deps.inCall = () => {
       say('look')
       return inCall()
@@ -467,6 +467,10 @@ test('from the last look on the board says that it restarts, and no more when it
       say('restart')
       restart()
     }
+    w.deps.install = () => {
+      say('install')
+      return install()
+    }
     const u = createSelfUpdate(w.deps)
     await u.check()
     say('after')
@@ -475,6 +479,16 @@ test('from the last look on the board says that it restarts, and no more when it
   expect(await run({})).toEqual(['look false', 'look false', 'merge true', 'restart true', 'after true'])
   expect(await run({ mergeFails: 'fatal' })).toEqual(['look false', 'look false', 'merge true', 'after false'])
   expect(await run({ changed: ['README.md'] })).toEqual(['merge false', 'after false'])
+  // The merge failed: no restart comes, and what starts while the dependencies go back is not refused (#1479).
+  const locks = { changed: ['bun.lock'], locks: 'M\tbun.lock' }
+  expect(await run({ ...locks, mergeFails: 'fatal' })).toEqual([
+    'look false',
+    'install false',
+    'look false',
+    'merge true',
+    'install false',
+    'after false',
+  ])
 })
 
 test('asked again after the merge, the board still says that it restarts (#1468)', async () => {

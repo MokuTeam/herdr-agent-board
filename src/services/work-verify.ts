@@ -74,7 +74,8 @@ const ARCHIVE_RETRY_MS = 60_000
 const ARCHIVE_TRIES = 30
 /**
  * A verifier that has not shown up on the board this long after its start, and was not started by this
- * process, is lost; so is a creator a verdict was left to (#1189), this long off the board.
+ * process, is lost; so is a creator a verdict was left to (#1189), this long off the board. A board that has
+ * just started gives a node it has not heard from the same time (#1479).
  */
 const LOST_GRACE_MS = 3 * 60_000
 
@@ -91,6 +92,8 @@ const verifierParty = (key: string, thread: string): Extract<Party, { kind: 'ses
 export interface VerifyNodeInfo {
   configured: boolean
   online: boolean
+  /** Its link still connects, or has said nothing yet: whether the node is there is not known. */
+  connecting?: boolean
   status: NodeStatus | null
   profiles?: Readonly<Record<string, string>>
   paused?: boolean
@@ -149,6 +152,7 @@ export function createVerifier(host: VerifyHost): Verifier {
   const launchOf = new Map<string, string>()
   // Since when the creator a thread waits on (#1189) is not there, by thread id.
   const away = new Map<string, number>()
+  const since = now()
 
   const ctxOf = (db: BoardDb, cfg: ThreadsConfig, actor: Party): ThreadsCtx => ({
     db,
@@ -220,6 +224,16 @@ export function createVerifier(host: VerifyHost): Verifier {
     if (parseNodeKey(by.key)) return null
     const record = listArchive().find(r => r.key === by.key) ?? null
     return record ? { item: null, cwd: record.cwd, record } : null
+  }
+
+  /**
+   * Whether the worker is on a node that this board, just started, has not heard from yet (#1479). Looked at
+   * again at the next tick; past the grace startOne says what is wrong with the node.
+   */
+  function unheard(head: ThreadHead): boolean {
+    const by = head.proposed?.by
+    const device = by?.kind === 'session' && parseNodeKey(by.key)?.device
+    return !!device && now() - since < LOST_GRACE_MS && host.node?.(device)?.connecting === true
   }
 
   async function startOne(db: BoardDb, cfg: ThreadsConfig, held: ThreadHead, items: Item[]): Promise<void> {
@@ -550,6 +564,7 @@ export function createVerifier(host: VerifyHost): Verifier {
       const board = await items()
       for (const h of waiting) {
         if (count >= v.max) break
+        if (unheard(h)) continue
         await startOne(db, cfg, h, board)
         count++
       }

@@ -417,6 +417,8 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       })
       const merged = await d.git(['merge', '--ff-only', '--quiet', to])
       if (!merged.ok) {
+        // No restart comes: what starts while the dependencies go back is not refused.
+        restarts = false
         update(s => {
           delete s.pending
         })
@@ -430,6 +432,7 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       return { ...base, outcome: 'updated', commit: to, restarting: true }
     } catch (err) {
       // a step that threw (a state file that could not be written): the lock files go back
+      restarts = false
       if (!d.load().pending && d.load().installing) await putBack(locks, installed).catch(() => {})
       throw err
     }

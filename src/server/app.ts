@@ -3545,10 +3545,12 @@ export async function startServer({
       const n = nodesConfig(cfg.nodes)?.devices[device]
       if (!n?.link) return null
       const link = nodeLinks?.link(device)
+      const at = link?.state()
       const st = link?.view().status ?? null
       return {
         configured: true,
-        online: link?.state().state === 'online',
+        online: at?.state === 'online',
+        connecting: at?.state !== 'refused' && (at?.state === 'connecting' || !at?.heardAt || !st),
         status: st,
         profiles: n.profiles,
         paused: n.paused,
