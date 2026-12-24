@@ -315,6 +315,15 @@ test("a node's page while its master is away: no other machine is online, each a
   expect(devicesForNode(devices, 'ben', true)?.slice(2)).toEqual(devices.slice(2))
 })
 
+test("the master's row in a node's payload: heard when it last gave its list, its stream up or not (#1613)", () => {
+  const slices = slicesOf({ devices: [dev('local', { selfId: 'atlas' }), dev('ben')] } as never)
+  const rowOf = (online: boolean, heardAt: number | null) =>
+    nodeSlicesView(slices, { self: 'ben', ownTeam: false, ownDevices: false, online, heardAt }).devices?.[0]?.link
+  expect(rowOf(true, 60_123)).toEqual({ state: 'online', since: 60_123, heardAt: 60_123 })
+  expect(rowOf(false, 60_123)).toEqual({ state: 'offline', since: 60_123, heardAt: 60_123 })
+  expect(rowOf(true, null)?.heardAt).toBeGreaterThan(Date.now() - 5000)
+})
+
 test("the slices in a node's payload: Team's numbers unless it runs its own, devices unless it is a master too", () => {
   const slices = slicesOf({
     teamRev: 4,

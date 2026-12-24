@@ -323,6 +323,77 @@ test("#1578 board agents on a node whose master does not answer: the others' ses
   }
 })
 
+test('#1613 board agents on a node: no answer in time is no answer; a master that is a node too has its own nodes listed', async () => {
+  const box = await sandbox()
+  const FAR = '6f1d2c3b-4a59-4687-9b0c-1d2e3f4a5b6c'
+  const heardAt = new Date(2026, 11, 24, 14, 5).getTime()
+  const own = { key: ME, session: ME, agent: 'claude', name: 'Here', pane: 'w5:p2', status: 'idle' }
+  const far = { key: `@cleo:${FAR}`, session: FAR, agent: 'claude', name: 'Third 100%', pane: 'p2', device: 'cleo' }
+  const local = { id: 'local', link: null, status: { id: 'win-node' } }
+  let board: object = {
+    items: [own, { ...far, status: 'working' }],
+    devices: [
+      { id: 'atlas', link: { state: 'online', since: heardAt, heardAt }, status: null },
+      local,
+      { id: 'cleo', link: { state: 'offline', since: heardAt, heardAt }, status: null },
+    ],
+    relayedDevices: { master: 'atlas' },
+    nodeMaster: { nodeId: 'win-node', name: 'atlas', url: null, online: true },
+  }
+  let answer: { status: number; body: object } = { status: 504, body: {} }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/api/board') return Response.json(board)
+      if (path === '/api/node-cli') return Response.json(answer.body, { status: answer.status })
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    config(box, { port: server.port, node: { id: 'win-node', port: 12430 } })
+    for (const error of ['master-relay-unknown', 'master-relay-timeout']) {
+      answer = { status: 504, body: { ok: false, error, message: 'The link to the master went before its answer.' } }
+      const r = await runCli(box, ['agents'])
+      expect(r.code, r.stderr).toBe(0)
+      expect(r.stderr.trim()).toBe(
+        "note: atlas did not answer: the other machines' sessions are as of Thu 2026-12-24 14:05, messages to them have to wait",
+      )
+      expect(r.stdout.trim().split('\n')[1]).toBe(
+        'Third 100% [6f1d2c3b]  ·  claude  ·  cleo  ·  working  ·  not reachable now',
+      )
+    }
+    // Refused by the master, which is there: it keeps a message for a machine that is away.
+    answer = {
+      status: 403,
+      body: { ok: false, error: 'master-relay-owner', message: 'Requests from here are turned off.' },
+    }
+    const refused = await runCli(box, ['agents'])
+    expect(refused.stderr.trim()).toBe(
+      "note: Requests from here are turned off.: the other machines' sessions are as of Thu 2026-12-24 14:05",
+    )
+    expect(refused.stdout).toContain('cleo  ·  working  ·  not reachable now: goes out once it is back')
+
+    // A computer with nodes of its own that is a node of another board: what it lists is its own nodes'.
+    answer = { status: 503, body: { ok: false, error: 'node-master-offline' } }
+    board = {
+      items: [own, { ...far, status: 'working' }],
+      devices: [local, { id: 'cleo', link: { state: 'online', since: heardAt, heardAt }, status: null }],
+    }
+    const both = await runCli(box, ['agents'])
+    expect(both.stderr.trim()).toBe(
+      "note: the board's computer did not answer: this list has this computer and its own nodes only",
+    )
+    expect(both.stdout.trim().split('\n')).toEqual([
+      'Here [3e4f5a6b]  ·  claude  ·  win-node  ·  idle',
+      'Third 100% [6f1d2c3b]  ·  claude  ·  cleo  ·  working',
+    ])
+  } finally {
+    server.stop(true)
+  }
+})
+
 test('#628 board mcp --agents serves ListAgents and SendMessage over stdio JSON-RPC', async () => {
   const box = await sandbox()
   const board = standIn()

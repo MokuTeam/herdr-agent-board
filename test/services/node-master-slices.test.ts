@@ -60,6 +60,24 @@ test('asked when poked while the stream is up; the parts and one refresh', async
   h.slices.close()
 })
 
+test('#1613: when the master last gave them: each time it does, the same ones too, not when it does not answer', async () => {
+  const h = harness()
+  expect(h.slices.heardAt()).toBeNull()
+  const heard = async (): Promise<number> => {
+    h.slices.poke()
+    await settle()
+    return h.slices.heardAt() ?? 0
+  }
+  const first = await heard()
+  expect(first).toBeGreaterThan(Date.now() - 5000)
+  const second = await heard()
+  expect(second).toBeGreaterThan(first)
+  expect(h.changed()).toBe(1)
+  h.setAnswer(() => new Response(JSON.stringify({ ok: false, error: 'master-relay-timeout' }), { status: 504 }))
+  expect(await heard()).toBe(second)
+  h.slices.close()
+})
+
 test('nothing asked while the master holds no stream, nor before its flags came', async () => {
   const off = harness({ online: false })
   off.slices.poke()

@@ -1555,6 +1555,7 @@ export async function startServer({
             ownTeam: teamConfig(cfg.team) !== null,
             ownDevices: nodesConfig(cfg.nodes) !== null,
             online: masterRelay?.online() ?? false,
+            heardAt: nodeSlices?.heardAt() ?? null,
           })
         : null
       // Threads on at the master (#797): its page shows them, their routes go up the relay, also

@@ -1185,12 +1185,14 @@ async function runAgents({
   const err: string[] = []
   if (refused !== null) {
     // This board's own list (#1578): the other machines' sessions in it are the ones its master last gave.
-    const { name, heardAt } = A.mainComputerOf(body)
+    const { name, heardAt, ownNodes } = A.mainComputerOf(body)
     const why = refused || `${name || "the board's computer"} did not answer`
-    const asOf = heardAt ? `are as of ${stamp(heardAt, zone)}` : 'are not in this list'
-    err.push(
-      `note: ${why}: the other machines' sessions ${asOf}${away && heardAt ? ', messages to them have to wait' : ''}`,
-    )
+    const what = heardAt
+      ? `the other machines' sessions are as of ${stamp(heardAt, zone)}${away ? ', messages to them have to wait' : ''}`
+      : ownNodes
+        ? 'this list has this computer and its own nodes only'
+        : "the other machines' sessions are not in this list"
+    err.push(`note: ${why}: ${what}`)
   }
   if (json) return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline }))], err }
   const lines = A.formatAgentLines(targets, { selfKey, offline, own, now: Date.now(), unkept: away })

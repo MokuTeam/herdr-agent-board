@@ -593,14 +593,17 @@ export function ownDeviceOf(payload: unknown): string {
 /**
  * The computer with the shared board as a node's payload names it (#1578), '' when it names none, and
  * when the other machines' sessions in it were last heard; null while it has none of theirs.
+ * `ownNodes`: this computer is a node and has nodes itself, whose sessions the payload has (#1613).
  */
-export function mainComputerOf(payload: unknown): { name: string; heardAt: number | null } {
+export function mainComputerOf(payload: unknown): { name: string; heardAt: number | null; ownNodes: boolean } {
   const p = isRecord(payload) ? payload : {}
   const id = isRecord(p.relayedDevices) ? str(p.relayedDevices.master) : ''
-  const row = Array.isArray(p.devices) && id ? p.devices.find(d => isRecord(d) && d.id === id) : null
+  const devices = Array.isArray(p.devices) ? p.devices : []
+  const row = id ? devices.find(d => isRecord(d) && d.id === id) : null
   return {
     name: id || (isRecord(p.nodeMaster) ? str(p.nodeMaster.name) : ''),
     heardAt: isRecord(row) && isRecord(row.link) ? num(row.link.heardAt) || null : null,
+    ownNodes: !id && devices.some(d => isRecord(d) && d.id !== 'local'),
   }
 }
 
