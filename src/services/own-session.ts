@@ -9,7 +9,9 @@ import type { HerdrPane } from '../adapters/herdr.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
+import { keyName } from '../core/node-key.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
+import { paneTerminal } from '../core/work-threads.ts'
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -63,7 +65,7 @@ export interface CodexDayMatch {
   cwd: string
 }
 
-/** The session running this command, { key, name }, or null outside one. */
+/** The session running this command, { key, name } and its terminal when it goes by its pane, or null outside one. */
 export async function ownSessionOf(deps: {
   env: Env
   paneOf: (pane: string) => Promise<HerdrPane | undefined>
@@ -72,7 +74,7 @@ export async function ownSessionOf(deps: {
   nameOf: (key: string) => string | undefined
   /** Confirm a pane-less root Codex session (MokuPilot day), or null. */
   codexDayOf?: (id: string) => CodexDayMatch | null
-}): Promise<{ key: string; name: string } | null> {
+}): Promise<{ key: string; name: string; terminal?: string } | null> {
   const { env } = deps
   const own = env.CLAUDE_CODE_SESSION_ID
   if (isOwnerServiceKey(own)) {
@@ -109,6 +111,6 @@ export async function ownSessionOf(deps: {
   }
   const key = own || (p?.agent ? (p.agent_session?.value ?? `pane-${pane}`) : null)
   if (!key) return null
-  const name = (own && deps.nameOf(own)) || p?.terminal_title_stripped || key.slice(0, 8)
-  return { key, name }
+  const name = (own && deps.nameOf(own)) || p?.terminal_title_stripped || keyName(key)
+  return { key, name, ...paneTerminal(key, p?.terminal_id) }
 }

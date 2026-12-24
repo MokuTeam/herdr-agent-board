@@ -12,8 +12,9 @@
 
 import { switched, switchedOff, withField } from './feature-switch.ts'
 import { readModel } from './launch/model.ts'
-import { DEVICE_ID, LOCAL, parseNodeKey } from './node-key.ts'
+import { DEVICE_ID, keyName, LOCAL, paneOfKey, parseNodeKey } from './node-key.ts'
 import { MAX_TEXT } from './schedule-rules.ts'
+import type { Item } from './types.ts'
 import type { CaseSessionView } from './work-cases.ts'
 
 export const THREAD_STATUSES = ['next', 'doing', 'waiting', 'owner', 'done', 'dropped'] as const
@@ -25,11 +26,14 @@ export const isOpen = (s: ThreadStatus): boolean => s !== 'done' && s !== 'dropp
 /**
  * Who wrote or holds a thread: the person at this board, a session on it (its card key, a Claude
  * session id or `pane-<id>`, and the name it had then), or a teammate's board (phase 4). The board
- * sets it from the path a write came in on, never from what the write says.
+ * sets it from the path a write came in on, never from what the write says. A session with no id yet
+ * goes by its pane (#1446): `terminal` is the one the pane held then, so the thread follows to the
+ * session that starts in it and to no other (herdr gives a pane's id out again, never a terminal's);
+ * `missed`: none started, and whoever handed the thread over was told. Neither leaves this board.
  */
 export type Party =
   | { kind: 'owner' }
-  | { kind: 'session'; key: string; name: string }
+  | { kind: 'session'; key: string; name: string; terminal?: string; missed?: true }
   | { kind: 'peer'; peer: string; name: string; agent?: string }
 
 export type SessionParty = Extract<Party, { kind: 'session' }>
@@ -278,6 +282,8 @@ export interface Watch {
   wake: boolean
   /** The threads revision when it began: it hears only what was written after. */
   since: number
+  /** The terminal of a session that goes by its pane (#1446, Party). */
+  terminal?: string
 }
 
 export interface ThreadsConfig {
@@ -725,7 +731,54 @@ export const keyNumber = (key: string): number => {
 
 export const OWNER: Party = { kind: 'owner' }
 export const partyName = (p: Party | null | undefined): string =>
-  !p ? '' : p.kind === 'owner' ? 'owner' : p.kind === 'session' ? p.name || p.key.slice(0, 8) : p.name || p.peer
+  !p ? '' : p.kind === 'owner' ? 'owner' : p.kind === 'session' ? p.name || keyName(p.key) : p.name || p.peer
+/** The terminal of a session that goes by its pane; nothing for one with an id, or when nobody says it. */
+export const paneTerminal = (key: string, terminal: unknown): { terminal?: string } =>
+  paneOfKey(key) !== null && typeof terminal === 'string' && terminal ? { terminal } : {}
+/** A session of the board as a thread names it. */
+export const itemParty = (i: Pick<Item, 'key' | 'name' | 'autoName' | 'terminal'>): SessionParty => ({
+  kind: 'session',
+  key: i.key,
+  name: i.name || i.autoName || keyName(i.key),
+  ...paneTerminal(i.key, i.terminal),
+})
+/**
+ * The session in the pane a key (`pane-<id>`) names, with an id by now or not; `device`: whose pane it
+ * is when the key does not say. Not a device's with an id and no terminal: its older board does not say
+ * whether that id is the session's own (`unnamed`).
+ */
+export const itemInPane = <T extends Pick<Item, 'key' | 'pane' | 'sleeping' | 'terminal'>>(
+  items: readonly T[],
+  key: string,
+  device?: string,
+): T | undefined => {
+  const pane = paneOfKey(key)?.toLowerCase()
+  const on = parseNodeKey(key)?.device ?? device
+  return pane === undefined
+    ? undefined
+    : items.find(
+        i =>
+          !i.sleeping &&
+          i.pane?.toLowerCase() === pane &&
+          parseNodeKey(i.key)?.device === on &&
+          (on === undefined || !!i.terminal || paneOfKey(i.key) !== null),
+      )
+}
+/**
+ * Who a thread handed to `word` is for, that word having found `i`. A session that starts in the pane a
+ * sleeper had goes by the sleeper's id until herdr names it (`unnamed`, #1360), and may be another one:
+ * called by its pane, it is whoever is in that terminal (#1446).
+ */
+export const handedParty = (
+  i: Pick<Item, 'key' | 'name' | 'autoName' | 'pane' | 'terminal' | 'unnamed'>,
+  word: string,
+): SessionParty => {
+  const pane = paneOfKey(word) ?? parseNodeKey(word)?.key ?? word
+  if (!i.unnamed || !i.pane || i.pane.toLowerCase() !== pane.toLowerCase()) return itemParty(i)
+  const device = parseNodeKey(i.key)?.device
+  const key = `${device ? `@${device}:` : ''}pane-${i.pane}`
+  return { kind: 'session', key, name: keyName(key), ...paneTerminal(key, i.terminal) }
+}
 export const sameParty = (a: Party | null | undefined, b: Party | null | undefined): boolean => {
   if (!a || !b || a.kind !== b.kind) return false
   if (a.kind === 'owner') return true
@@ -1183,6 +1236,8 @@ export function notifyLine(
       `${head.key} waits on ${entry.set.waitingOn}. Yours to settle: accept the work with board thread done ${head.key} "<summary>", or send it back with board thread post ${head.key} --status doing "<what to fix>". Reasons: board thread show ${head.key}`,
       MAX_TEXT,
     )
+  // The board's own word on a thread (services/pane-threads.ts): nobody's to answer.
+  if (entry.type === 'system' && entry.n > 1) return cleanText(`${head.key}: ${entry.text}`, MAX_TEXT)
   const author = partyName(entry.author) || 'owner'
   const prefix = `${author} in ${head.key} #${entry.n}: `
   const since = Math.max(0, entry.n - 1)

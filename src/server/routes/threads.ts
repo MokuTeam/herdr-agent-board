@@ -35,6 +35,7 @@ import {
   watchesOf,
 } from '../../adapters/work-thread-store.ts'
 import { t } from '../../core/lang.ts'
+import { keyName } from '../../core/node-key.ts'
 import { OWNER as OWNER_WATCH } from '../../core/owner-watch.ts'
 import { type OwnerAction, unlocks } from '../../core/team-confirm.ts'
 import type { Config } from '../../core/types.ts'
@@ -48,6 +49,7 @@ import {
   OWNER,
   oneLine,
   type Party,
+  paneTerminal,
   sharedOf,
   sharingOf,
   THREAD_KEY,
@@ -153,6 +155,8 @@ export interface ThreadsApp {
   caseLive?(keys: readonly string[]): Map<string, SessionLive>
   /** A session's lane by its key (#903), for `new` (`to`) and `set` (`assignee`). */
   sessionLane?(key: string): string | null
+  /** The terminal of a session by its key (#1446), for one that goes by its pane. */
+  sessionTerminal?(key: string): string | undefined
   /** Resolves a session key to the full board key (`@<node>:<key>` for node sessions). */
   resolveSessionKey?(key: string): string
 }
@@ -385,7 +389,8 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
     }
     if (!isRecord(v) || typeof v.key !== 'string' || !v.key) throw new ThreadError('assignee', t('thread.err.bad'))
     const key = app.resolveSessionKey ? app.resolveSessionKey(v.key) : v.key
-    return { kind: 'session', key, name: typeof v.name === 'string' ? v.name.slice(0, 80) : key.slice(0, 8) }
+    const name = typeof v.name === 'string' ? v.name.slice(0, 80) : keyName(key)
+    return { kind: 'session', key, name, ...paneTerminal(key, app.sessionTerminal?.(key)) }
   }
 
   const gate = (req: Request, action: OwnerAction): Response | null => confirmGate(app.confirm, req, action)

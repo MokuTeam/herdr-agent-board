@@ -29,7 +29,7 @@ const files = keyFiles(archiveDir, isArchiveRecord, r => Number(r.archivedAt) ||
 const withHeld = (r: ArchiveRecord): ArchiveRecord => (Array.isArray(r.held) ? r : { ...r, held: [] })
 
 /** The file names of the records: cheap, for the board's refresh to tell which items to look up. */
-export const archivedFiles = (): Set<string> => new Set(files.names())
+export const archivedFiles = (): ReadonlySet<string> => files.names()
 
 /** Whether `listed` (archivedFiles) has a record for the key: only a file that can be its is read. */
 export const isArchived = (listed: ReadonlySet<string>, key: string): boolean => files.has(listed, key)
