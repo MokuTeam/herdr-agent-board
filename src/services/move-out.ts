@@ -9,10 +9,10 @@
 // The same code on a node (through its door, server/routes/node.ts) and on the master (in process).
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { join } from 'node:path'
 import { isProjectMaster, writeCard } from '../adapters/cards.ts'
 import { transcriptCwd } from '../adapters/claude-home.ts'
-import { checkoutFacts, checkoutIdentity, gitInfo } from '../adapters/git.ts'
+import { checkoutFacts, checkoutIdentity, checkoutSubdir, gitInfo } from '../adapters/git.ts'
 import { asPane, HerdrError, herdr, paneProcesses } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { findTranscript, trustsFolder } from '../adapters/move-files.ts'
@@ -111,7 +111,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
   async function folderOf(cwd: string) {
     const [facts, info, identity] = await Promise.all([git.checkout(cwd), git.info(cwd), git.identity(cwd)])
     const branch = info && info.branch !== 'HEAD' ? info.branch : ''
-    const rel = facts ? relativeSub(facts.root, cwd) : null
+    const rel = facts ? checkoutSubdir(facts.root, cwd) : null
     const list = facts ? await changes(facts.root) : null
     const folder = packFolder({
       checkout: facts && {
@@ -377,12 +377,4 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       return packing.has(key) || [...packs.values()].some(p => p.item.key === key)
     },
   }
-}
-
-/** The folder below a checkout's root with '/' between, '' for the root; null when it is not below (as the placer reads it). */
-function relativeSub(root: string, cwd: string): string | null {
-  const below = relative(root, cwd)
-  if (!below) return ''
-  if (below === '..' || below.startsWith(`..${sep}`) || isAbsolute(below)) return null
-  return below.split(sep).join('/')
 }

@@ -7,7 +7,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { serveBoard } from '../support/board-server.ts'
@@ -1078,6 +1078,17 @@ test('a --trust start held on its way to a node keeps trust across a master rest
   again.proc.kill()
   await again.proc.exited
 }, 90_000)
+
+test('a checkout reached through a symlink, as every folder under /var is on macOS, is placed as any other (#1124)', async () => {
+  const pair = await placing({ count: 1, nodes: { order: ['server-1', 'local'] } })
+  const node = pair.nodes[0] as Pair['nodes'][0]
+  const link = join(dirname(pair.checkout), 'linked')
+  symlinkSync(pair.checkout, link, 'junction') // a junction on win32, a plain link elsewhere
+  await startAt(pair.master.url, link, 'atlas linked')
+  await until(() => started(node.box).length + started(pair.master.box).length === 1, 20_000)
+  assert.deepEqual(started(pair.master.box), [])
+  await settled(pair.master.url)
+}, 60_000)
 
 test("#786: a start from a node's own page goes to the master's placer, which places it on another node", async () => {
   const pair = await placing({ nodes: { order: ['server-2', 'server-1', 'local'] } })

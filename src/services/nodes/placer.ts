@@ -34,8 +34,14 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { relative, sep } from 'node:path'
-import { branchPushed, checkoutFacts, checkoutIdentity, gitInfo, headCommit } from '../../adapters/git.ts'
+import {
+  branchPushed,
+  checkoutFacts,
+  checkoutIdentity,
+  checkoutSubdir,
+  gitInfo,
+  headCommit,
+} from '../../adapters/git.ts'
 import { createNodeQueue, type NodeQueue, type NodeSource, type QueueEntry } from '../../adapters/node-queue.ts'
 import { knobMs, pace } from '../../adapters/pacing.ts'
 import { ROOT } from '../../adapters/paths.ts'
@@ -183,14 +189,6 @@ interface Held {
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
-
-/** A folder below the checkout as a node names it: forward slashes, '' for the checkout itself. */
-function subdirOf(root: string, cwd: string): string | null {
-  const below = relative(root, cwd)
-  if (!below) return ''
-  if (below === '..' || below.startsWith(`..${sep}`)) return null
-  return below.split(sep).join('/')
-}
 
 export function createPlacer(o: PlacerOptions): Placer {
   const clock = o.clock ?? realClock
@@ -978,7 +976,7 @@ export function createPlacer(o: PlacerOptions): Placer {
     if (!laneLeaves(l.category, cfg.lanes)) return home({ ok: false, why: { kind: 'lane' } })
     const [facts, info] = await Promise.all([git.checkout(l.cwd), git.info(l.cwd)])
     const branch = info && info.branch !== 'HEAD' ? info.branch : ''
-    const subdir = facts ? subdirOf(facts.root, l.cwd) : null
+    const subdir = facts ? checkoutSubdir(facts.root, l.cwd) : null
     // A remote a node cannot clone (a folder of this computer) is no remote for this rule.
     const remote = facts?.remote?.address && subdir !== null ? facts.remote.url : null
     const worktree = l.worktree

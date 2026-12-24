@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { pinnedTls, probeDoorCert } from '../../adapters/door-cert.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { run as runProcess } from '../../adapters/process.ts'
-import { knownHostsFile, sshKeygenBin } from '../../adapters/ssh.ts'
+import { knownHostsFile, type SshChild, sshKeygenBin } from '../../adapters/ssh.ts'
 import type { ComputerFound } from '../../core/node-computer-setup.ts'
 import { NODE_API } from '../../core/node-door.ts'
 import { parseHelloJoin, verifyJoinProof } from '../../core/node-join.ts'
@@ -91,6 +91,8 @@ export interface RelayForwardPool {
   acquire(relay: RelayTarget, socket: string): Promise<OpenedRelayForward | null>
   drop(socket: string): Promise<void>
   closeAll(): Promise<void>
+  /** For an exit handler: every forward's ssh ended synchronously, one still connecting too. */
+  killNow(): void
 }
 
 /**
@@ -103,6 +105,8 @@ export function createRelayForwardPool(
 ): RelayForwardPool {
   const active = new Map<string, { targetKey: string; fwd: OpenedRelayForward }>()
   const pending = new Map<string, Promise<OpenedRelayForward | null>>()
+  /** The ssh of each forward still being opened. */
+  const opening = new Map<string, SshChild>()
 
   const keyOf = (r: RelayTarget): string => `${r.user}@${r.host}:${r.sshPort}`
 
@@ -125,7 +129,7 @@ export function createRelayForwardPool(
       await held.fwd.close().catch(() => {})
     }
     const p = (async () => {
-      const opened = await openFn({ relay, socket, timeoutMs })
+      const opened = await openFn({ relay, socket, timeoutMs, spawned: child => opening.set(socket, child) })
       if (!opened.ok) return null
       active.set(socket, { targetKey, fwd: opened.forward })
       return opened.forward
@@ -135,15 +139,22 @@ export function createRelayForwardPool(
       return await p
     } finally {
       if (pending.get(socket) === p) pending.delete(socket)
+      opening.delete(socket)
     }
   }
 
   async function closeAll(): Promise<void> {
+    for (const child of opening.values()) child.kill()
     const sockets = [...active.keys()]
     await Promise.all(sockets.map(s => drop(s)))
   }
 
-  return { acquire, drop, closeAll }
+  function killNow(): void {
+    for (const child of opening.values()) child.killNow()
+    for (const { fwd } of active.values()) fwd.killNow()
+  }
+
+  return { acquire, drop, closeAll, killNow }
 }
 
 export type ComputerFetch = (input: string, init?: BunFetchRequestInit) => Promise<Response>

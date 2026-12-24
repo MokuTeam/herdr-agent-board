@@ -502,6 +502,8 @@ describe.skipIf(!sh || !sshdBin)('real unprivileged OpenSSH relay pipe verificat
       )
       expect(online.kind).toBe('relay')
       expect(online.status?.id).toBe('nat-real')
+      // What afterEach ends each ssh by: without a record it would leave one running, and say nothing.
+      expect(dialing.map(d => readPidRecord(d.pidFile) !== null)).toEqual([true, true])
     } finally {
       for (const p of procs) {
         try {

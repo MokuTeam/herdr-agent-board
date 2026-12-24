@@ -2965,6 +2965,7 @@ export async function startServer({
   )
   let computerSetup: ComputerSetup | null = null
   const relayPool = createRelayForwardPool()
+  process.on('exit', relayPool.killNow)
   const pendingEnrolsFile = (): string => join(nodesDir(), 'relay', 'pending-enrols.json')
   const computerSetupInstance = (): ComputerSetup =>
     (computerSetup ??= createComputerSetup({
@@ -3778,6 +3779,7 @@ export async function startServer({
       nodeRevoker?.close()
       computerSetup?.close()
       await relayPool.closeAll()
+      process.off('exit', relayPool.killNow)
       bundleSync?.close()
       fnSyncRunner?.close()
       if (nodeLinks) {

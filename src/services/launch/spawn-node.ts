@@ -10,8 +10,7 @@
 // unless the device is this node itself. A start the master took and that did not finish is never
 // started here as well.
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { relative, sep } from 'node:path'
-import { checkoutFacts, checkoutIdentity, gitInfo } from '../../adapters/git.ts'
+import { checkoutFacts, checkoutIdentity, checkoutSubdir, gitInfo } from '../../adapters/git.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { type Env, inheritedProfileDir } from '../../adapters/profiles.ts'
 import type { SpawnOptions } from '../../core/launch/spawn-args.ts'
@@ -67,18 +66,15 @@ const isFolder = (path: string): boolean => {
 export async function folderFacts(cwd: string, brief: string): Promise<NodeFolderFacts> {
   const [facts, info, identity] = await Promise.all([checkoutFacts(cwd), gitInfo(cwd), checkoutIdentity(cwd)])
   let checkout: NodeFolderFacts['checkout'] = null
-  if (facts) {
-    const below = relative(facts.root, cwd)
-    const subdir = !below ? '' : below === '..' || below.startsWith(`..${sep}`) ? null : below.split(sep).join('/')
+  if (facts)
     checkout = {
       // A remote no other machine can clone (a folder of this computer) is none.
       url: facts.remote?.address ? facts.remote.url : null,
       clean: facts.clean,
       headPushed: facts.headPushed,
       branch: info && info.branch !== 'HEAD' ? info.branch : '',
-      subdir,
+      subdir: checkoutSubdir(facts.root, cwd),
     }
-  }
   const localPath = pathsIn(brief).find(p => !everyMachineHas(p) && existsSync(p)) ?? null
   return { checkout, identity, localPath }
 }
