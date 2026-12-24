@@ -455,6 +455,103 @@ test("a call's report, start and end with an id (#1537): they go on with the day
   expect(inbox(box)).toHaveLength(4)
 })
 
+test("a call's report sent again by the next conversation's id before it went on there (#1537): it arrives once, other content under the id too", async () => {
+  const box = await sandbox()
+  const cwd = join(box.dir, 'day')
+  put(join(home(box), '.claude', 'settings.json'), {})
+  put(join(configDir(box), 'config.json'), { language: 'en', port: 9, wakeUrl: null })
+  herdrPlain(box)
+  dayState(box, { cwd, name: 'work-a7', alive_at: 0 })
+  const at = new Date().toISOString()
+  // No board runs, so nothing goes on to the next conversation between the two.
+  const call = async (session: string, args: string[]): Promise<Record<string, unknown>> =>
+    JSON.parse(await cli(box, [args[0] as string, '--session', session, ...args.slice(1)]))
+  const send = async (session: string, other: string, more: string[]): Promise<Record<string, unknown>[]> => {
+    const report = async (id: string, text: string): Promise<Record<string, unknown>> => {
+      writeFileSync(join(box.dir, 'report.md'), text)
+      return await call(session, ['call-report', '--report-id', id, '--file', join(box.dir, 'report.md')])
+    }
+    return [
+      await report('rep-1', 'the results;'),
+      await call(session, ['call-start', '--call-id', 'call-1', '--title', 'Weekly', '--start', at, ...more]),
+      await call(session, ['call-end', '--call-id', 'call-1']),
+      await report('rep-2', other),
+    ]
+  }
+  await send(DAY, 'first text;', [])
+  rotated(box, cwd)
+  const again = await send(NEXT, 'second text;', ['--fork', OTHER])
+  expect(again.map(r => r.state)).toEqual(['queued', 'queued', 'queued', 'queued'])
+  expect(schedule(box)).toHaveLength(8)
+
+  await board(box, { scheduleTickSec: 1, refreshSec: 1 })
+  await until('the inbox', () => schedule(box).length === 0)
+  placesOf(box, [
+    'the results;',
+    '[mokupilot call start]',
+    OTHER,
+    '[mokupilot call end]',
+    'Call "Weekly" ended',
+    'first text;',
+    'second text;',
+  ])
+  expect(inbox(box)).toHaveLength(5)
+
+  // Both ids tell of the one that arrived; nothing is sent by asking or by sending it once more.
+  for (const [i, asked] of [
+    ['call-report', '--report-id', 'rep-1'],
+    ['call-start', '--call-id', 'call-1'],
+    ['call-end', '--call-id', 'call-1'],
+  ].entries()) {
+    const { updated: _u, ...sent } = { ...again[i], state: 'sent' } as Record<string, unknown>
+    expect(await call(NEXT, [...asked, '--status'])).toEqual(sent)
+    expect(await call(DAY, [...asked, '--status'])).toEqual({ ...sent, session: DAY, followedTo: NEXT })
+  }
+  for (const session of [DAY, NEXT])
+    expect((await send(session, session === DAY ? 'first text;' : 'second text;', [])).map(r => r.reused)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ])
+  expect(schedule(box)).toEqual([])
+})
+
+test("a call's end in a later conversation than its start (#1537): the same end by either id, with the call's title", async () => {
+  const box = await sandbox()
+  const cwd = join(box.dir, 'day')
+  herdrState(box)
+  registry(box, 'idle', '.claude', cwd)
+  dayState(box, { cwd, alive_at: nowSec() })
+  put(join(configDir(box), 'config.json'), { language: 'en', port: 9, wakeUrl: null })
+  const cfg = { language: 'en', wakeUrl: (await fakeWake({ sleeping: [] })).url, scheduleTickSec: 1, refreshSec: 1 }
+  const call = async (session: string, args: string[]): Promise<Record<string, unknown>> =>
+    JSON.parse(await cli(box, [args[0] as string, '--session', session, ...args.slice(1)]))
+  const first = await serveBoard(box, cfg)
+  for (const [id, title] of [
+    ['call-1', 'One'],
+    ['call-2', 'Two'],
+  ] as const)
+    await call(DAY, ['call-start', '--call-id', id, '--title', title, '--start', new Date().toISOString()])
+  await until('the starts', () => inbox(box).length === 2 && schedule(box).length === 0)
+  first.proc.kill()
+  await first.proc.exited
+
+  closed(box)
+  dayState(box, { cwd, alive_at: 0 })
+  for (const id of ['call-1', 'call-2']) await call(DAY, ['call-end', '--call-id', id])
+  rotated(box, cwd)
+  // One again before it went on, one after.
+  await call(NEXT, ['call-end', '--call-id', 'call-1'])
+  await serveBoard(box, cfg)
+  await until('the ends', () => schedule(box).length === 0)
+  placesOf(box, ['Call "One" ended', 'Call "Two" ended'])
+  for (const id of ['call-1', 'call-2'])
+    for (const session of [DAY, NEXT])
+      expect(await call(session, ['call-end', '--call-id', id])).toMatchObject({ state: 'sent', reused: true })
+  expect(inbox(box)).toHaveLength(4)
+})
+
 test('threads and a new conversation after the day was away (#1498): a pending line goes there once, one sent to the day alone too', async () => {
   const box = await sandbox()
   const cwd = join(box.dir, 'day')

@@ -1773,7 +1773,7 @@ export function startScheduler({
    * What waits for a conversation a MokuPilot day had before goes to the one it has now (#1498), as the
    * day's watches and threads do (services/day-watches.ts), with threads on or off. Each keeps its id, so
    * it goes once; a retry-safe report's receipt says where it went (#1537). What a session that is still on
-   * the board waits for stays its own. How many went.
+   * the board waits for stays its own. How many went, or ended as sent there already.
    */
   function followDay(all: readonly ScheduleEntry[]): number {
     for (const i of onBoard) if (i.day) days.add(i.key)
@@ -1784,12 +1784,19 @@ export function startScheduler({
     if (!left.length) return 0
     const now = Date.now()
     let moved = 0
+    let ended = 0
     let receipts = true
     /** A retry-safe report goes with its receipt or not at all (#1537); one failure is enough for a tick. */
     const receiptGoes = (e: ScheduleEntry, to: string): boolean => {
       if (!receipts || e.claim) return false
       try {
-        return followReport(e, to)
+        const how = followReport(e, to)
+        if (how === 'there') {
+          removeEntry(e.id)
+          logRun(record(e, now, 'cancelled', 'sent there already'))
+          ended++
+        }
+        return how === 'goes'
       } catch (err) {
         receipts = false
         log(`schedule ${e.id}: ${messageOf(err)}`)
@@ -1819,7 +1826,7 @@ export function startScheduler({
       if (moved > before)
         log(`schedule: ${moved - before} entries of the day's earlier conversations go to ${day.name || day.key}`)
     }
-    return moved
+    return moved + ended
   }
 
   /**
