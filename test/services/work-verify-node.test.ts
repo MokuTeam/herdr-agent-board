@@ -1358,6 +1358,83 @@ test('a board that has just started waits for a node it has not heard from yet; 
   assert.equal(gone.s.head('atlas-1').status, 'owner')
 })
 
+test('a done held through the quiet window waits for its node after it, takes no place, and goes to the owner twelve hours on (#1102)', async () => {
+  const worker = {
+    key: benNode.key,
+    session: BEN_UUID,
+    pane: 'wA:p2',
+    workspace: 'Atlas',
+    cwd: '/srv/atlas',
+    status: 'idle',
+    name: 'ben',
+    category: 'atlas',
+    agent: 'claude',
+    profile: 'default',
+    device: 'server-1',
+  } as Item
+  const cleo: Party = { kind: 'session', key: CLEO_UUID, name: 'cleo' }
+  const online: VerifyNodeInfo = { configured: true, online: true, connecting: false, status: nodeStatus() }
+  const off: VerifyNodeInfo = { ...online, online: false }
+  const [night, end] = [Date.parse('2026-11-12T23:05:00Z'), Date.parse('2026-11-13T08:00:00Z')]
+  const HOUR = 60 * 60_000
+  /** ben's done held at `at`, the board's window from 23:00 to 08:00, one verifier at a time. */
+  const held = async (at: number, info: VerifyNodeInfo) => {
+    const node = { info }
+    const s = setupHarness({
+      threads: { agents: true, verify: { model: 'opus', max: 1 } },
+      workerItem: worker,
+      nodeInfo: () => node.info,
+    })
+    s.host.cfg.quietWindow = { start: '23:00', end: '08:00', timeZone: 'UTC' }
+    s.at(at)
+    await s.run(master, ['new', '--to', 'ben', '--verify', 'Map the columns'])
+    await s.run(benNode, ['done', 'atlas-1', 'mapped'])
+    const sweepAt = async (t: number) => {
+      s.at(t)
+      // A board of its own each time: what it waits for is in the thread, not in the process.
+      await s.verifier().sweep(async () => s.items)
+      return s.head('atlas-1')
+    }
+    return { s, node, sweepAt }
+  }
+  const waits = { status: 'doing', proposed: { verify: true }, verify: { run: null } }
+  const gone = { status: 'owner', waitingOn: 'no verifier: server-1 is not reachable' }
+
+  // Off when the window ends: a later done on this computer has the only place, and ben's starts once the node is back.
+  const back = await held(night, off)
+  const { device: _node, ...here } = worker
+  back.s.items.push({ ...here, key: CLEO_UUID, session: CLEO_UUID, name: 'cleo', cwd: back.s.dir })
+  await back.s.run(master, ['new', '--to', 'cleo', '--verify', 'Draw the chart'])
+  await back.s.run(cleo, ['done', 'atlas-2', 'drawn'])
+  expect(await back.sweepAt(night)).toMatchObject(waits)
+  assert.equal(back.s.started.length, 0)
+  expect(await back.sweepAt(end)).toMatchObject(waits)
+  assert.deepEqual(
+    back.s.started.map(x => x.body.name),
+    ['verify-atlas-2'],
+  )
+  const run = back.s.head('atlas-2').verify?.run
+  const verifier: Party = { kind: 'session', key: run?.key ?? '', name: run?.name ?? '' }
+  assert.equal((await back.s.run(verifier, ['verdict', 'atlas-2', 'fail', 'no legend'])).code, 0)
+  expect(await back.sweepAt(end + 3 * HOUR)).toMatchObject(waits)
+  // Up again, but it has said nothing yet.
+  back.node.info = { ...online, status: null }
+  expect(await back.sweepAt(end + 3 * HOUR + 1)).toMatchObject(waits)
+  back.node.info = online
+  assert.match((await back.sweepAt(end + 3 * HOUR + 2)).verify?.run?.key ?? '', /^@server-1:/)
+
+  // Never back: twelve hours after the window the owner has it, not before.
+  const never = await held(night, off)
+  expect(await never.sweepAt(end + 12 * HOUR - 1)).toMatchObject(waits)
+  expect(await never.sweepAt(end + 12 * HOUR)).toMatchObject(gone)
+
+  // Held after the window, or a node that is only paused: at once, as without a window.
+  const later = await held(end + 1, off)
+  expect(await later.sweepAt(end + 2)).toMatchObject(gone)
+  const paused = await held(night, { ...off, paused: true })
+  expect(await paused.sweepAt(end)).toMatchObject({ status: 'owner', waitingOn: 'no verifier: server-1 is paused' })
+})
+
 test('master worker with nodes configured goes down the exact same local code as before', async () => {
   const dir = isolatedHome()
   const workDir = join(dir, 'local-work')

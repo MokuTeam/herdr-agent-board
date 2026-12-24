@@ -2214,7 +2214,9 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   board was off do. What you do by hand (the board, `board resume`, a Telegram message) is not held.
   No verifier starts in it either ("Verified done" under [Threads](#threads)): a held done keeps its
   place, and its time limit starts with its verifier. When the window ends the oldest go first,
-  `"max"` at once. A verifier that already runs goes on.
+  `"max"` at once. A verifier that already runs goes on. A done held through the window whose worker is
+  on a computer that is not reachable when it ends (a laptop closed for the night) waits for that
+  computer up to twelve hours more, taking no place meanwhile, and then comes to you.
 - At most 30 entries per session.
 - The terminal board shows `⏰` (`⏳` for one that waits until the session is free) and the soonest
   time by a card's age, the count in its header.
