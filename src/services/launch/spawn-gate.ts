@@ -138,16 +138,22 @@ export const askText = (v: Extract<SpawnVerdict, { ok: false }>, name: string): 
  */
 export async function gateSpawn(o: SpawnOptions, d: GateDeps): Promise<SpawnGate | null> {
   if (!gated(o)) return null
-  const caller = callerParty(d.env)
-  if (!caller) return null
+  const named = callerParty(d.env)
+  if (!named) return null
+  let caller = named
   const limits = spawnLimitsOf(d.cfg.spawnLimits)
   const now = d.now ?? Date.now()
+  const before = kept(readSpawns(d.file), now)
+  // pi says only its pane, which a start from another machine may have had before it (#829).
+  const unsure = !caller.session && before.some(e => e.depth !== undefined && e.child?.pane === caller.pane)
   let alive: Alive = () => true
   let asked = false
   /** herdr (and, for another device's sessions, the board) asked once. */
   const consult = async (): Promise<void> => {
     asked = true
     const panes = await (d.panes ?? herdrPanes)().catch(() => null)
+    const own = unsure ? panes?.find(p => p.pane_id === caller.pane) : undefined
+    if (own?.agent && own.agent_session?.value) caller = { ...caller, session: own.agent_session.value }
     const remote = readSpawns(d.file).some(e => e.by.pane?.startsWith('@') || e.child?.pane?.startsWith('@'))
     const items = remote ? await (d.items ?? boardItems(d.cfg))().catch(() => null) : null
     alive = aliveOf(panes, items)
@@ -155,10 +161,10 @@ export async function gateSpawn(o: SpawnOptions, d: GateDeps): Promise<SpawnGate
   // This computer's name among the board's machines, when it has others (#829).
   const { nodes, node } = d.cfg
   const self = nodes || node ? (nodesConfig(nodes, hostname())?.id ?? nodeConfig(node)?.id) : undefined
-  const before = kept(readSpawns(d.file), now)
   // With every session taken as running: a start that passes then passes whatever herdr says. The depth
   // another machine counts on from is the real one, so herdr is asked about a caller's own parents.
-  if (needsAlive(limits, before, caller, now) || (self && chainOf(before, caller, () => true).depth > 0))
+  // So it is about the session in a pane that a start from another machine had.
+  if (unsure || needsAlive(limits, before, caller, now) || (self && chainOf(before, caller, () => true).depth > 0))
     await consult()
   let root = caller
   /** The start checked and written under the ledger's lock; null when the ledger cannot be used. */
@@ -197,11 +203,14 @@ export async function gateSpawn(o: SpawnOptions, d: GateDeps): Promise<SpawnGate
   }
   if (id === null) return null
   const top = root.pane?.startsWith('@') ? root.pane : self && nodeKey(self, root.session ?? root.pane ?? '')
+  const trail = self && top ? { id, depth: verdict.depth, root: top } : undefined
   return {
-    ...(self && top && { trail: { id, depth: verdict.depth, root: top } }),
+    ...(trail && { trail }),
     settle(line, child) {
       try {
-        settleSpawn(id, line === null ? null : { ...childOfLine(line), ...child }, d.file)
+        // With a trail a board may have it, and finish it once the owner answered its dialog.
+        const gone = trail ? 'failed' : null
+        settleSpawn(id, line === null ? gone : { ...childOfLine(line), ...child }, d.file)
       } catch {}
     },
   }

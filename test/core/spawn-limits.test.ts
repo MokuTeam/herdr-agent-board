@@ -170,6 +170,33 @@ test('a chain that came from another machine goes on with its levels and its roo
   expect(spawnVerdict(limits({ perHour: 1 }), [came], atlas, NOW, all)).toEqual({ ok: true, depth: 1 })
 })
 
+test('a pane that a start from another machine had is not its session: only the session id is (#829)', () => {
+  const came = (child: SpawnEntry['child']): SpawnEntry => ({
+    ...entry({ pane: '@laptop:atlas-sid' }, 5000, child),
+    depth: 3,
+  })
+  const codex = { pane: 'w1:p5', session: 'codex-sid' }
+  // The owner runs a session of their own in that pane later, whether the first one's id is known or not.
+  const owners = { pane: 'w1:p5', session: 'owner-sid' }
+  for (const entries of [[came({ pane: 'w1:p5' })], [came(codex)]])
+    for (const caller of [owners, { pane: 'w1:p5' }]) {
+      expect(chainOf(entries, caller, all)).toEqual({ depth: 0, root: caller })
+      expect(spawnVerdict(limits({ depth: 3 }), entries, caller, NOW, all)).toEqual({ ok: true, depth: 1 })
+      // Nor is a session below it.
+      expect(depthOf([...entries, entry(caller, 1000, cleo)], cleo, all)).toBe(1)
+    }
+  expect(depthOf([came(codex)], { session: 'codex-sid' }, all)).toBe(3)
+  expect(depthOf([came(codex)], { session: 'codex-sid', pane: 'w1:p7' }, all)).toBe(3)
+  // A start made here goes by the pane as before: whether its parent runs is known.
+  expect(depthOf([entry(atlas, 5000, { pane: 'w1:p5' })], owners, all)).toBe(1)
+})
+
+test('a start given up that its board may still finish is not counted (#829)', () => {
+  const entries = Array.from({ length: 3 }, (): SpawnEntry => ({ ...entry(atlas, 1000), failed: true }))
+  expect(liveChildren(entries, atlas, NOW, all)).toBe(0)
+  expect(spawnVerdict(limits({ perHour: 1, children: 1 }), entries, atlas, NOW, all)).toEqual({ ok: true, depth: 1 })
+})
+
 test('what a start brings from another machine is read as sent; none or a wrong one is no trail', () => {
   const trail = { id: '0f8fad5b-d9cb-469f-a165-70867728950e', depth: 2, root: '@laptop:atlas-sid' }
   expect(spawnTrailOf({ ...trail, more: 1 })).toEqual(trail)

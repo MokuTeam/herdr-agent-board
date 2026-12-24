@@ -25,6 +25,7 @@ const isEntry = (v: unknown): v is SpawnEntry =>
   isParty(v.by) &&
   typeof v.name === 'string' &&
   (v.child === undefined || isParty(v.child)) &&
+  (v.failed === undefined || v.failed === true) &&
   (v.depth === undefined || (typeof v.depth === 'number' && Number.isInteger(v.depth) && v.depth > 0))
 
 /** The ledger as it is on disk; an entry that is not one is left out. */
@@ -100,7 +101,13 @@ export function linkSpawn(
     (cur: SpawnLedger | null): SpawnLedger => {
       const entries = kept(entriesOf(cur), now)
       if (entries.some(e => e.id === trail.id))
-        return { entries: entries.map(e => (e.id === trail.id ? { ...e, child: { ...e.child, ...child } } : e)) }
+        return {
+          entries: entries.map(e => {
+            if (e.id !== trail.id) return e
+            const { failed: _, ...start } = e
+            return { ...start, child: { ...e.child, ...child } }
+          }),
+        }
       const { id, depth, root } = trail
       // `by` has no session of its own: here it is nobody's caller, not even back on the root's machine.
       return { entries: [...entries, { id, at: now, by: { pane: root }, name: name.slice(0, 200), child, depth }] }
@@ -111,20 +118,23 @@ export function linkSpawn(
 
 /**
  * What became of a start written by reserveSpawn: the session it is (`{}` when the start did not
- * say), or null when it did not start, which takes the entry out. What the board that ran it said
- * already (linkSpawn) stays: its pane is the one here.
+ * say), or null when it did not start, which takes the entry out; 'failed' when a board has it and may
+ * still finish it (SpawnEntry.failed). What the board that ran it said already (linkSpawn) stays: its
+ * pane is the one here.
  */
-export function settleSpawn(id: string, child: SpawnParty | null, file = spawnLedgerFile()): void {
+export function settleSpawn(id: string, child: SpawnParty | null | 'failed', file = spawnLedgerFile()): void {
   updateJson(
     file,
     (cur: SpawnLedger | null): SpawnLedger | undefined => {
       const entries = entriesOf(cur)
       if (!entries.some(e => e.id === id)) return undefined
       return {
-        entries:
-          child === null
-            ? entries.filter(e => e.id !== id)
-            : entries.map(e => (e.id === id ? { ...e, child: { ...child, ...e.child } } : e)),
+        entries: entries.flatMap((e): SpawnEntry[] => {
+          if (e.id !== id) return [e]
+          if (child === null) return []
+          const { failed: _, child: had, ...start } = e
+          return [child === 'failed' ? { ...start, failed: true } : { ...start, child: { ...child, ...had } }]
+        }),
       }
     },
     isLedger,

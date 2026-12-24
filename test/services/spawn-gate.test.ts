@@ -259,9 +259,65 @@ test('a start that waited is linked by the board that ran it, and spawn-agent’
     gate?.settle('queued=abcd1234 name=Acme waiting=server-1:sessions')
     gate?.settle('pane=@server-1:wA:p9 name=Acme agent=@server-1:ben-sid device=server-1 session=ben-sid')
     expect(child()).toEqual([{ pane: 'wA:p9', session: 'ben-sid' }])
-    // Not started after all: out, as before.
+  } finally {
+    b.done()
+  }
+})
+
+test('a start given up at a dialog and finished later is the one it was: one level below a parent that runs here (#829)', async () => {
+  const b = box({ nodes: { id: 'laptop' }, spawnLimits: { perHour: 1 } } as Partial<Config>)
+  try {
+    const gate = await gateSpawn(opts(), b.deps())
+    const [asked] = readSpawns(b.file)
+    // The board said its id at once, spawn-agent then stopped at the folder-trust dialog.
+    linkSpawn(gate?.trail as never, 'Acme', { session: 'ben-sid' }, NOW, b.file)
     gate?.settle(null)
-    expect(child()).toEqual([])
+    expect(readSpawns(b.file)).toEqual([{ ...asked, failed: true }] as never)
+    // Not counted meanwhile: the next start is the first of the hour.
+    const next = await gateSpawn(opts(), b.deps())
+    settleSpawn(next?.trail?.id ?? '', null, b.file)
+    linkSpawn(gate?.trail as never, 'Acme', { pane: 'wA:p9', session: 'ben-sid' }, NOW, b.file)
+    expect(readSpawns(b.file)).toEqual([{ ...asked, child: { pane: 'wA:p9', session: 'ben-sid' } }] as never)
+    await expect(gateSpawn(opts(), b.deps())).rejects.toThrow('started 1 session in the last hour')
+    // Its parent gone, it is at the top of its chain.
+    const ben: GateDeps = { ...b.deps(NOW + 1000), env: { CLAUDE_CODE_SESSION_ID: 'ben-sid', HERDR_PANE_ID: 'wA:p9' } }
+    b.setPanes([{ pane_id: 'wA:p9', agent: 'claude' }])
+    expect((await gateSpawn(opts(), ben))?.trail).toMatchObject({ depth: 1, root: '@laptop:ben-sid' })
+  } finally {
+    b.done()
+  }
+})
+
+test("the owner's session in a pane that a start from another machine had is not held to its chain (#829)", async () => {
+  const at = { node: { id: 'server-1' }, spawnLimits: { depth: 3 } } as Partial<Config>
+  const trail = { id: '0f8fad5b-d9cb-469f-a165-70867728950e', depth: 3, root: '@laptop:lead-sid' }
+  const codex = { pane: 'w1:p1', session: 'codex-sid' }
+  const pi = { PI_CODING_AGENT: 'true', HERDR_PANE_ID: 'w1:p1' }
+  const shows = (value?: string): HerdrPane[] => [
+    { pane_id: 'w1:p1', agent: 'pi', ...(value && { agent_session: { value } }) },
+  ]
+  for (const child of [{ pane: 'w1:p1' }, codex])
+    for (const [env, panes] of [
+      [SESSION_ENV, shows(SID)],
+      [pi, shows('/home/a/.pi/two.jsonl')],
+      [pi, shows()],
+    ] as const) {
+      const b = box(at, env)
+      try {
+        linkSpawn(trail, 'Codex job', child, NOW, b.file)
+        b.setPanes(panes)
+        expect((await gateSpawn(opts(), b.deps()))?.trail).toMatchObject({ depth: 1 })
+        expect(b.asks).toEqual([])
+      } finally {
+        b.done()
+      }
+    }
+  // The session itself is, pi too, which says only its pane.
+  const b = box(at, pi)
+  try {
+    linkSpawn(trail, 'pi job', { pane: 'w1:p1', session: '/home/a/.pi/one.jsonl' }, NOW, b.file)
+    b.setPanes(shows('/home/a/.pi/one.jsonl'))
+    await expect(gateSpawn(opts(), b.deps())).rejects.toThrow('4 levels of agent starts deep, the limit is 3')
   } finally {
     b.done()
   }

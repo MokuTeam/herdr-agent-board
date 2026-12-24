@@ -289,12 +289,12 @@ export function createLaunches({
    * flight: `list` leaves them out.
    */
   const asking = new Map<string, Launch>()
-  /** Panes with the card of a start whose session has no id yet, a board's before this one too (#1506). */
-  const unnamed = new Set<string>()
+  /** Panes with the card of a start whose session has no id yet: its launch, null for a board's before this one (#1506). */
+  const unnamed = new Map<string, Launch | null>()
   try {
     for (const [key, card] of allCards()) {
       const pane = card.spawnTerminal ? paneOfKey(card.key ?? key) : null
-      if (pane) unnamed.add(pane)
+      if (pane) unnamed.set(pane, null)
     }
   } catch {} // A store that cannot be read: the board says so itself.
   /** Of those, the ones whose terminal herdr shows with no agent, and since when. */
@@ -448,11 +448,18 @@ export function createLaunches({
 
   /** The ledger says which session a session's start became (#829), as far as the board knows it. */
   const linked = new WeakSet<Launch>()
-  function linkCaller(l: Launch): void {
+  /** Of those, the sessions the ledger has: the first in the pane, which may hold another later. */
+  const named = new WeakMap<Launch, string>()
+  /**
+   * Another agent than Claude does not go by the id the board gave: it is the one herdr shows (observe).
+   * shortcut: a board that restarts before Codex has its id does not know the start then, and its chain
+   * begins anew; keep the trail on the pane's card once that matters.
+   */
+  function linkCaller(l: Launch, shown?: string): void {
     if (!l.spawned) return
     linked.add(l)
-    // Another agent than Claude does not go by the id the board gave: its pane names it.
-    const session = l.agent === CLAUDE_AGENT ? l.sessionId : null
+    const session = shown ?? named.get(l) ?? (l.agent === CLAUDE_AGENT ? l.sessionId : null)
+    if (session) named.set(l, session)
     if (!l.pane && !session) return
     try {
       linkSpawn(l.spawned, l.name, { ...(l.pane && { pane: l.pane }), ...(session && { session }) })
@@ -670,7 +677,7 @@ export function createLaunches({
       ...(own?.name && { name: own.name }),
       ...(own?.category && { category: own.category, subLane: own.subLane ?? '' }),
     })
-    if (terminal && l.pane) unnamed.add(l.pane)
+    if (terminal && l.pane) unnamed.set(l.pane, l)
     l.carded = key
   }
 
@@ -683,7 +690,7 @@ export function createLaunches({
    */
   function moveStartCards(items: Item[], panes: ReadonlyMap<string, string | null>): void {
     const asked = nodeConfig(deps.cfg.node) ? [...panes.keys(), ...asking.keys()] : []
-    for (const pane of new Set([...unnamed, ...asked])) {
+    for (const pane of new Set([...unnamed.keys(), ...asked])) {
       const key = `pane-${pane}`
       const card = readCard(key)
       if (!card?.spawnTerminal) {
@@ -716,6 +723,8 @@ export function createLaunches({
         if (it && fields.length) writeCard(it.key, Object.fromEntries(fields.map(k => [k, card[k]])))
         if (laneOnly(key, start)) removeCard(key)
         else writeCard(key, { spawnName: '', spawnTerminal: '', spawnAgent: '' })
+        const l = unnamed.get(pane)
+        if (l && it?.session && !named.has(l)) linkCaller(l, it.session)
         unnamed.delete(pane)
       } catch {} // A locked card: the next refresh tries again.
     }
@@ -764,6 +773,8 @@ export function createLaunches({
       // which had the pane has none of its own yet: that card is the sleeper's (#1506), unless it is the
       // sleeper that this start resumes (#1520).
       const sleepers = !!it.unnamed && it.session?.toLowerCase() !== id?.toLowerCase()
+      const its = !sleepers && l.state !== 'failed' && (l.agent === CLAUDE_AGENT || it.agent === l.agent)
+      if (its && it.session && !named.has(l)) linkCaller(l, it.session)
       if (l.carded !== it.key && (it.session || it.agent !== 'claude') && !sleepers) {
         try {
           const before = l.carded

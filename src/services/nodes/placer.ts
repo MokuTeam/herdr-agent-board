@@ -49,6 +49,7 @@ import { settleSpawn } from '../../adapters/spawn-ledger.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { checkBranch } from '../../core/launch/names.ts'
 import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { NODE_API } from '../../core/node-door.ts'
@@ -451,7 +452,8 @@ export function createPlacer(o: PlacerOptions): Placer {
    */
   function linkCaller(l: Launch): void {
     const device = l.place?.device
-    if (!l.spawned || l.state !== 'done' || !device || !l.sessionGiven) return
+    // Another agent than Claude does not go by the id given: spawn-agent's line says its own.
+    if (!l.spawned || l.state !== 'done' || !device || !l.sessionGiven || l.agent !== CLAUDE_AGENT) return
     try {
       settleSpawn(l.spawned.id, { pane: nodeKey(device, l.sessionGiven), session: l.sessionGiven })
     } catch (err) {

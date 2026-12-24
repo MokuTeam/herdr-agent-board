@@ -7,6 +7,7 @@ import { delimiter, join } from 'node:path'
 import { serveBoard } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 const PARENT = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const SESSION = '01a1e9a1-0037-7510-b480-5ee1c3f01e5a'
@@ -66,7 +67,7 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
   const payload = async () =>
     (await (await fetch(`${url}/api/board`)).json()) as {
       items: { key: string; name: string; category: string }[]
-      launches: { state: string; step: string; error: string; pane: string | null }[]
+      launches: { id: string; state: string; step: string; error: string; pane: string | null }[]
     }
   const refresh = async () => {
     const n = proc.messages.length
@@ -94,6 +95,13 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
       await meanwhile?.()
       await until(async () => ['done', 'failed'].includes((await payload()).launches[0]?.state ?? ''), 20_000)
       expect((await payload()).launches[0]).toMatchObject({ state: 'done', error: '' })
+    },
+    /** Takes the start that is done off the board. */
+    async dismiss() {
+      const id = (await payload()).launches[0]?.id
+      const res = await fetch(`${url}/api/launch/${id}/dismiss`, { method: 'POST', headers: { 'x-board': '1' } })
+      expect(res.status).toBe(200)
+      expect((await payload()).launches).toEqual([])
     },
     async stop() {
       proc.kill()
@@ -361,3 +369,31 @@ describe('a start whose session has no id yet (#1506)', () => {
     expect(card(box)).toBeNull()
   }, 40_000)
 })
+
+test("the limits' ledger gets the id herdr shows for a Codex of another machine's session, and keeps it (#829)", async () => {
+  const trail = { id: 'e1', depth: 2, root: `@laptop:${PARENT}` }
+  for (const prompted of ['with the start', 'once the start is off the board']) {
+    const box = await withCodex()
+    const children = () =>
+      ((readJson(join(stateFolder(box), 'spawns.json'))?.entries ?? []) as { child: unknown; depth: number }[]).map(
+        e => [e.child, e.depth],
+      )
+    show(box, { agent: 'codex' })
+    const only = await board(box)
+    await only.start({ agent: 'codex', message: '', byHand: false, spawned: trail })
+    expect(children()).toEqual([[{ pane: 'wA:p9' }, 2]])
+    await only.refresh()
+    if (prompted !== 'with the start') await only.dismiss()
+    show(box, { agent: 'codex', session: SESSION })
+    await only.refresh()
+    const its = [[{ pane: 'wA:p9', session: SESSION }, 2]]
+    expect(children()).toEqual(its)
+    // The owner starts one by hand in that pane later: another session.
+    for (const agent of ['codex', 'claude']) {
+      show(box, { agent, session: OTHER })
+      await only.refresh()
+      expect(children()).toEqual(its)
+    }
+    await only.stop()
+  }
+}, 60_000)

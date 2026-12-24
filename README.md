@@ -1291,8 +1291,11 @@ state folder, a week long, and asks herdr which of those sessions still run only
 running sessions or depth would otherwise refuse, or on a board with other computers when a session
 started the caller; a record it cannot write lets the start through.
 On a board with other computers (`nodes`, `node`) a start takes its depth and the session at the top
-of its chain along (#829): the computer that runs it counts the levels on from there, and a start that
-waited in the queue is written down for its caller once it runs. The other two numbers stay the
+of its chain along (#829): the computer that runs it counts the levels on from there, for that session
+only, by its id, never for another one in its pane later. A start that waited in the queue is written
+down for its caller once it runs, on the board that queued it, and of the ones that went to another
+computer only Claude, whose id is known here; any other counts as running for ten minutes. A start that
+stopped at a dialog counts once the dialog is answered. The other two numbers stay the
 caller's own computer's: a master does not count a node's starts as its own. From a board of an
 older version the chain begins anew, as before.
 The limits stop runaway starts; a process that drops its session's identity is taken as the owner.

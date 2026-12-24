@@ -94,6 +94,11 @@ export interface SpawnEntry {
   /** Set once the start went through; {} when it waits in the placer's queue or said nothing of itself. */
   child?: SpawnParty
   /**
+   * spawn-agent gave it up, but the board that has it may still finish it (#829: at a dialog the owner
+   * answers later): not counted unless that board says which session it is (linkSpawn).
+   */
+  failed?: true
+  /**
    * Only for a start that came from another machine (#829): its session is this many levels below
    * `by`, the session the owner started there. Absent: one level below `by`, which started it here.
    */
@@ -147,10 +152,17 @@ export type SpawnVerdict =
   | { ok: true; depth: number }
   | { ok: false; rule: SpawnRule; count: number; limit: number; line: string }
 
-/** The latest start whose session is this one. */
+/**
+ * The latest start whose session is this one. One from another machine only by its session id (#829):
+ * nobody here can say that its chain has ended, and herdr gives its pane to other sessions later, the
+ * owner's own too.
+ */
 function startOf(entries: readonly SpawnEntry[], p: SpawnParty): SpawnEntry | undefined {
   let found: SpawnEntry | undefined
-  for (const e of entries) if (e.child && sameParty(e.child, p) && (!found || e.at > found.at)) found = e
+  for (const e of entries) {
+    if (!e.child || (found && e.at <= found.at)) continue
+    if (e.depth === undefined ? sameParty(e.child, p) : !!p.session && e.child.session === p.session) found = e
+  }
   return found
 }
 
@@ -190,6 +202,7 @@ export const depthOf = (entries: readonly SpawnEntry[], caller: SpawnParty, aliv
 export function liveChildren(entries: readonly SpawnEntry[], caller: SpawnParty, now: number, alive: Alive): number {
   return entries.filter(
     e =>
+      !e.failed &&
       sameParty(e.by, caller) &&
       (now - e.at < FRESH_MS ||
         (e.child === undefined
@@ -228,7 +241,7 @@ export function spawnVerdict(
       0,
       `sessions on this computer may not start sessions (${settingsWord}): ask the owner to start it`,
     )
-  const hour = entries.filter(e => sameParty(e.by, caller) && now - e.at < HOUR_MS).length
+  const hour = entries.filter(e => !e.failed && sameParty(e.by, caller) && now - e.at < HOUR_MS).length
   if (limits.perHour > 0 && hour >= limits.perHour)
     return no(
       'perHour',
