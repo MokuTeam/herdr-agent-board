@@ -242,7 +242,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   let closed = false
 
   const online = (id: string): boolean => o.links.link(id)?.state().state === 'online'
-  const nodeAnswers = (id: string): boolean => o.links.link(id)?.view?.().status?.answers === true
+  const nodeAnswers = (id: string): boolean => o.links.link(id)?.view().status?.answers === true
 
   function changed(id: string): void {
     if (closed) return
