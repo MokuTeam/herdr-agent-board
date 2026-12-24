@@ -90,5 +90,8 @@ export function snowPace(now: number): number {
   return 1 - 0.8 * ease(s / 1.2) * (1 - ease((s - 11) / 4))
 }
 
-/** The frog is on the floor: she holds the box when there is something new. Without her it lies under the tree. */
+/**
+ * The frog is on the floor, or comes with the snow (components/SeasonLayer.tsx): she holds the box when
+ * there is something new. Without her it lies under the tree.
+ */
 export const frogHere = new Store(false)

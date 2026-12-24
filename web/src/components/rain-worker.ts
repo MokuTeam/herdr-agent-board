@@ -1,8 +1,8 @@
 // The page owns visibility, fade, wind and layout. Between changes the drops follow
 // the display here, even while the page is busy measuring or updating cards.
 import { SeasonClock } from '../models/season-clock.ts'
+import { MAX_DT } from '../models/season-pace.ts'
 import { type Edge, SeasonParticles } from '../models/season-particles.ts'
-import { MAX_DT } from '../models/snow.ts'
 import { seasonPainter } from './SeasonPainter.ts'
 
 export interface RainView {

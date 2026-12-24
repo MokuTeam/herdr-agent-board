@@ -177,6 +177,7 @@
   background-size: min(100%, 480px) 24px, 0 0, 0 0, 0 0;
   background-repeat: repeat-x;
   box-shadow: none;
+  animation: snow-comes 900ms ease;
 }
 
 /* One-line sleeping cards in idle keep text sharp with thinner perimeter rime. */
@@ -184,6 +185,17 @@
   --snow-frost: idle-compact;
   opacity: 0.72;
   background-size: 100% 11px, 100% 11px, 18% auto, 18% auto;
+}
+
+/* The snow comes to a board that is on show already (#1460): the frost on its cards, and who stands
+   on the floor, fade in once. */
+:root[data-snow-comes] .card::before,
+:root[data-snow-comes] .snowman {
+  animation: snow-comes 900ms ease;
+}
+
+@keyframes snow-comes {
+  from { opacity: 0; }
 }
 
 /* Melt animations run faster (~2.2s) than freeze animations (~5.5-8s) across card remounts. */
@@ -313,7 +325,7 @@
 /* Frog-on-snowblower control (#1088): sits outside aria-hidden .snow-layer at the floor's bottom corner. */
 .snow-frog-stage { position: relative; z-index: 16; height: 0; pointer-events: none; user-select: none; }
 .snow-frog-track { position: absolute; top: 0; left: 0; overflow: hidden; pointer-events: none; }
-.snow-frog { position: absolute; bottom: 0; left: 0; width: 68px; height: 48px; padding: 0; border: 0; border-radius: 12px; background: transparent; cursor: pointer; pointer-events: auto; transform-origin: center bottom; outline: none; opacity: 0.96; transition: opacity 150ms ease; }
+.snow-frog { position: absolute; bottom: 0; left: 0; width: 68px; height: 48px; padding: 0; border: 0; border-radius: 12px; background: transparent; cursor: pointer; pointer-events: auto; transform-origin: center bottom; outline: none; opacity: 0.96; transition: opacity 150ms ease; animation: snow-comes 600ms ease; }
 .snow-frog[data-clearing="1"] { will-change: transform; }
 .snow-frog:hover { opacity: 1; }
 .snow-frog:focus-visible { box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
@@ -396,7 +408,7 @@
 }
 .snow-frog-lids { display: none; }
 .snow-frog[data-mood="sulk"] .snow-frog-lids { display: inline; }
-/* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
+/* On a computer too slow for it the snow rests (models/season-pace.ts, tooSlow): no heaps and no frost
    either, so the board is drawn as it is without snow (#1065). */
 :root[data-snow-rest] .snow-heaps { opacity: 0; }
 :root[data-snow-rest] .snow-icicles { opacity: 0; }
@@ -407,7 +419,8 @@
 @media (prefers-reduced-motion: reduce) {
   .snow-heaps { transition: none; }
   .snow-icicles { transition: none; }
-  .snow-frog { transition: opacity 120ms ease; }
+  .snow-layer[data-frost]::before, .snowman { animation: none !important; }
+  .snow-frog { transition: opacity 120ms ease; animation: none; }
   .snow-frog:active { opacity: 0.78; }
   .snow-frog-snowman, .snow-frog-beanie, .snowman-lean { transition: none; }
   .snowman *, .snow-say, .tree-small.rise i, .tree-small.rise em { animation: none !important; }

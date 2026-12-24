@@ -18,7 +18,6 @@ import {
   clearDynamicIcicles,
   createIcicleWorld,
   FAST_GROWTH_SCALE,
-  ICICLES_KEY,
   iceReviewAges,
   iciclesHasDynamic,
   iciclesInFlight,
@@ -27,12 +26,12 @@ import {
   MARK_BOTTOM_RIGHT,
   MARK_SIDE_LEFT,
   MARK_SIDE_RIGHT,
-  resolveIciclesEnabled,
   stepIcicles,
   swipeIcicles,
   syncIcicles,
   tapSnapIcicle,
 } from '../models/icicles.ts'
+import { FADE_IN_SEC, FADE_OUT_SEC, smoothFade, stepFade, viewScale } from '../models/season-pace.ts'
 import {
   BRUSH_RADIUS_PX,
   brushSnow,
@@ -43,8 +42,6 @@ import {
   clearFloorRange,
   createSnowWorld,
   drainDirty,
-  FADE_IN_SEC,
-  FADE_OUT_SEC,
   FLAKE_VARIANTS,
   type Flake,
   type FlakeLayer,
@@ -58,31 +55,23 @@ import {
   iceLayerScale,
   MAX_COLS,
   markAllDirty,
-  PHONE_QUERY,
   paintTile,
   planClearPasses,
   puffSnow,
   resizeGrid,
-  resolveSnowEnabled,
-  resolveSnowLight,
   rollClearEasterEgg,
   SCALE,
-  SNOW_FULL_KEY,
-  SNOW_KEY,
   type SnowWorld,
   seedStaticSnow,
   setSnowWeather,
-  smoothFade,
   snowBandHeight,
   snowBandTop,
-  stepFade,
   stepFloorFade,
   stepSnow,
   syncCards,
   TILE,
   TILES_PER_FRAME,
   tileBudget,
-  viewScale,
 } from '../models/snow.ts'
 import {
   type Ball,
@@ -95,10 +84,10 @@ import {
 } from '../models/snowball.ts'
 import { figureOf, kept, LINES, lookOf, pickLook } from '../models/snowman.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
-import { storage } from '../state/storage.ts'
-import { Store, useStore } from '../state/store.ts'
+import { phoneNow, useIciclesEnabled, useReducedMotion, useSnowEnabled, useSnowQuality } from '../state/snow.ts'
 import { snowPace } from '../state/tree.ts'
 import { changeWinter, useWinter } from '../state/winter.ts'
+import { FROG_H, FROG_W } from './FrogFigure.tsx'
 import {
   createIceTinkle,
   createIcicleSpriteCache,
@@ -109,25 +98,16 @@ import {
   scrollStaticIcicles,
 } from './IcicleRenderer.ts'
 import { useBellsEnabled } from './SleighBells.tsx'
-import {
-  CHUTE_OFFSET_X,
-  CHUTE_OFFSET_Y,
-  FROG_H,
-  FROG_MARGIN,
-  FROG_W,
-  SNOWMAN_GAP,
-  SNOWMAN_W,
-  SnowFrog,
-} from './SnowFrog.tsx'
+import { CHUTE_OFFSET_X, CHUTE_OFFSET_Y, FROG_MARGIN, SNOWMAN_GAP, SNOWMAN_W, SnowFrog } from './SnowFrog.tsx'
 import { type HatState, SnowmanFigure } from './Snowman.tsx'
 import { type Placed, type SnowYard, snowYard } from './SnowYard.ts'
 import {
+  isDarkTheme,
   placeOf,
   seasonAnchor,
   seasonEngine,
   seasonSheet,
   seasonViewport,
-  slowFrames,
   touchScreen,
   type WinterContext,
   winterSurface,
@@ -149,122 +129,8 @@ const ICE_SPARE_PX = 64
 const SHRINK_AFTER_PX = 384
 /** A couple of grains settling need no full-size canvas commit for each two-pixel step. */
 const SETTLE_PAINT_MS = 160
-
-const snowRev = new Store(0)
-const iciclesRev = new Store(0)
-const snowFullRev = new Store(0)
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
-export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(prefersReducedMotion)
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mql = window.matchMedia('(prefers-reduced-motion: reduce)')
-    setReduced(mql.matches)
-    const onChange = () => setReduced(mql.matches)
-    mql.addEventListener?.('change', onChange)
-    return () => mql.removeEventListener?.('change', onChange)
-  }, [])
-  return reduced
-}
-
-/** Persist the Snow toggle for this browser and notify subscribers immediately. */
-export function setSnowEnabled(enabled: boolean): void {
-  storage.set(SNOW_KEY, enabled ? '1' : '0')
-  snowRev.set(snowRev.get() + 1)
-}
-
-/** Reactive snow preference: explicit localStorage choice, else winter default unless reduced motion. */
-export function useSnowEnabled(inSeason = false): boolean {
-  useStore(snowRev)
-  const reducedMotion = useReducedMotion()
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === SNOW_KEY) snowRev.set(snowRev.get() + 1)
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-  const raw = storage.read(SNOW_KEY)
-  if (inSeason && raw === null) return !reducedMotion
-  return resolveSnowEnabled(raw, { reducedMotion })
-}
-
-/** Persist the Icicles toggle for this browser and notify subscribers immediately. */
-export function setIciclesEnabled(enabled: boolean): void {
-  storage.set(ICICLES_KEY, enabled ? '1' : '0')
-  iciclesRev.set(iciclesRev.get() + 1)
-}
-
-/** Reactive icicles preference: on by default unless explicitly disabled ('0'). */
-export function useIciclesEnabled(): boolean {
-  useStore(iciclesRev)
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === ICICLES_KEY) iciclesRev.set(iciclesRev.get() + 1)
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-  return resolveIciclesEnabled(storage.read(ICICLES_KEY))
-}
-
-function phoneNow(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  return window.matchMedia(PHONE_QUERY).matches
-}
-
-/** Save an override for this browser. Null hands the choice back to the phone and frame checks. */
-export function setSnowFull(full: boolean | null): void {
-  slowFrames.set(false)
-  if (full === null) storage.remove(SNOW_FULL_KEY)
-  else storage.set(SNOW_FULL_KEY, full ? '1' : '0')
-  snowFullRev.set(snowFullRev.get() + 1)
-}
-
-/**
- * Reactive: whether the winter is the light one (#1206). The choice in localStorage, else light on a
- * phone and on a computer whose frames stayed slow under the full one.
- */
-export function useSnowQuality() {
-  useStore(snowFullRev)
-  const slow = useStore(slowFrames)
-  const [phone, setPhone] = useState(phoneNow)
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === SNOW_FULL_KEY) snowFullRev.set(snowFullRev.get() + 1)
-    }
-    window.addEventListener('storage', onStorage)
-    const mql = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE_QUERY) : null
-    const onChange = () => setPhone(mql?.matches ?? false)
-    onChange()
-    mql?.addEventListener?.('change', onChange)
-    return () => {
-      window.removeEventListener('storage', onStorage)
-      mql?.removeEventListener?.('change', onChange)
-    }
-  }, [])
-  const choice = storage.read(SNOW_FULL_KEY)
-  const auto = choice !== '0' && choice !== '1'
-  return { light: resolveSnowLight(choice, { phone, slow }), auto, phone, byPace: auto && slow && !phone }
-}
-
-export function isDarkTheme(): boolean {
-  if (typeof document === 'undefined') return false
-  const explicit = document.documentElement.dataset.theme
-  if (explicit === 'dark') return true
-  if (explicit === 'light') return false
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia('(prefers-color-scheme: dark)').matches
-    : false
-}
+/** Longer than the frost takes to come over the cards (styles/snow.css, snow-comes). */
+const COMES_MS = 1500
 
 export const FLAKE_ATLAS_SRC = 'snowflakes.png'
 export const FLAKE_CELL_HI = 40
@@ -819,10 +685,16 @@ export function SnowCanvas({
 
   useEffect(() => {
     if (typeof document === 'undefined') return
-    if (enabled) document.documentElement.dataset.snow = '1'
-    else delete document.documentElement.dataset.snow
+    if (!enabled) return
+    const root = document.documentElement
+    root.dataset.snow = '1'
+    // The cards were there before the snow (#1460): their frost comes over them, it does not pop up.
+    root.dataset.snowComes = '1'
+    const come = setTimeout(() => delete root.dataset.snowComes, COMES_MS)
     return () => {
-      delete document.documentElement.dataset.snow
+      clearTimeout(come)
+      delete root.dataset.snow
+      delete root.dataset.snowComes
     }
   }, [enabled])
 

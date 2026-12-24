@@ -15,10 +15,10 @@ import { useStore } from '../state/store.ts'
 import { closeTree, slowSnow, type TreeWindowState, treeGone, treeShine, treeTask, treeWindow } from '../state/tree.ts'
 import { changeWinter, peekWinter, readWinter, watchWinter } from '../state/winter.ts'
 import type { mount as treeMount } from '../viewers/tree.ts'
+import { FrogFigure } from './FrogFigure.tsx'
 import { FileIcon } from './files/FileChip.tsx'
 import { besideApp, loadViewer } from './files/viewers.ts'
 import { ringBells } from './SleighBells.tsx'
-import { FrogFigure } from './SnowFrog.tsx'
 import { picture } from './tree-paint.ts'
 
 type TreeView = ReturnType<typeof treeMount>

@@ -7,6 +7,9 @@
 // for app.js by exactly this address (core/pwa.ts scriptByBuild), and a part is served by its full
 // address or not at all (web-bundle.ts file).
 //
+// A part that only some pages have a use for (WHEN_ON) is one no page names ahead: a phone's page would
+// have its service worker keep it all year. There it is kept once it was asked for.
+//
 // The texts are a third of what the page used to load, so app.js carries one language, and of it the
 // texts its own code asks for and those the board names to it. The rest comes with the first part,
 // another language when it is picked.
@@ -33,7 +36,7 @@ export interface PageBuild {
   build: string
   /** The parts and the texts by address, the parts' source maps by name. */
   files: Map<string, string>
-  /** For each language: the line that gives app.js its texts and its parts' files, and the addresses the page loads later. */
+  /** For each language: the line that gives app.js its texts and its parts' files, and the addresses every page loads later. */
   langs: Partial<Record<Lang, { line: string; later: string[] }>>
 }
 
@@ -101,6 +104,17 @@ async function reactDom(root: string): Promise<{ path: string; js: string } | nu
   return { path, js: await js }
 }
 
+/**
+ * Goes into every address (`mark` in buildPage). A browser keeps a part for a year by its address alone
+ * (routes/static.ts), and a board that updates itself may build the new web/ by its old copy of this
+ * file before it starts again. Raise it with any change here that makes other files of the same sources:
+ * how a shared file is called, what a part imports, which texts come first.
+ */
+const RULE = 1
+
+/** The parts asked for only where a season is on (#1460, web/src/components/SeasonLayer.tsx). */
+const WHEN_ON = ['winter', 'seasons']
+
 /** part-settings.js?v=… is the part "settings". */
 const partName = (address: string): string => address.replace(/^part-|\.js\?.*$/g, '')
 
@@ -111,16 +125,18 @@ function filesOf(address: string, parts: readonly string[], files: ReadonlyMap<s
   return [...own]
 }
 
-/** The page's entry bundled in memory, its parts apart. Null when it did not build (logged). */
+/** The page's entry bundled in memory, its parts apart. Null when it did not build (logged). `rule`: for a test. */
 export async function buildPage(
   entry: string,
   root: string,
   modules: TextModules | undefined,
   log: (text: string) => void,
+  rule = RULE,
 ): Promise<PageBuild | null> {
   const texts = modules && (await readTexts(modules.all))
-  // In every address beside the code's own hash: a new text makes a new build too.
-  const mark = texts ? `-${createHash('sha1').update(JSON.stringify(texts)).digest('hex').slice(0, 8)}` : ''
+  // In every address beside the code's own hash: a new text makes a new build too, and so does a new rule.
+  const madeOf = createHash('sha1').update(JSON.stringify([rule, texts]))
+  const mark = `-${madeOf.digest('hex').slice(0, 8)}`
   const react = await reactDom(root)
   const result = await Bun.build({
     entrypoints: [entry],
@@ -160,26 +176,47 @@ export async function buildPage(
   }
   // By its path: an output's own `sourcemap` is another's when there are several.
   const mapOf = async (path: string) => (await result.outputs.find(o => o.path === `${path}.map`)?.text()) ?? ''
-  const js = await main.text()
+  const script = await main.text()
   const build = main.path.split('?v=')[1] ?? ''
-  const files = new Map<string, string>()
-  const parts: string[] = []
-  for (const o of result.outputs) {
-    if (o.kind !== 'chunk') continue
-    const address = o.path.replace(/^\.\//, '')
-    const name = address.replace(/\?.*$/, '')
-    // Two under one name would push each other out of a phone's cache (web/sw.js).
-    if (files.has(`${name}.map`)) log(`web bundle: two parts are called ${name}`)
-    parts.push(address)
-    files.set(address, (await o.text()) + mapLink(name))
-    files.set(`${name}.map`, await mapOf(o.path))
+  const chunks = new Map<string, string>()
+  for (const o of result.outputs) if (o.kind === 'chunk') chunks.set(o.path.replace(/^\.\//, ''), await o.text())
+  const made = [...chunks.keys()]
+  const scripts = [script, ...chunks.values()]
+  const asked = made.filter(address => scripts.some(code => code.includes(`import("./${address}")`)))
+  // Bun calls every file that parts share after the entry, main, and two under one name would push each
+  // other out of a phone's cache (web/sw.js): each gets a name of its own, by the parts that share it. As
+  // long as main, for a part is one line of code and its source map counts the columns.
+  const names = new Map(made.map(address => [address, address]))
+  for (const address of made) {
+    if (asked.includes(address)) continue
+    const users = asked.filter(part => filesOf(part, made, chunks).includes(address)).map(partName)
+    const mark = Bun.hash(users.sort().join()).toString(36).slice(-4)
+    names.set(address, `part-${mark}${address.slice(address.indexOf('.js?'))}`)
   }
+  // In app.js too: it has a list of what each part imports, to preload it.
+  const renamed = (code: string) => {
+    let text = code
+    for (const [from, to] of names) text = text.replaceAll(`"./${from}"`, `"./${to}"`)
+    return text
+  }
+  const js = renamed(script)
+  const files = new Map<string, string>()
+  for (const [was, code] of chunks) {
+    const address = names.get(was) ?? was
+    const name = address.replace(/\?.*$/, '')
+    if (files.has(`${name}.map`)) log(`web bundle: two parts are called ${name}`)
+    files.set(address, renamed(code) + mapLink(name))
+    files.set(`${name}.map`, await mapOf(`./${was}`))
+  }
+  const parts = [...names.values()]
   const langs: PageBuild['langs'] = {}
   if (texts) {
     const keys = [...new Set([...Object.keys(texts.en), ...Object.keys(texts.ru)])]
     const first = keysIn(js, keys)
     for (const k of keys) if (SENT.some(head => k.startsWith(head))) first.add(k)
-    const made = Object.fromEntries(parts.map(address => [partName(address), filesOf(address, parts, files)]))
+    const partsOf = Object.fromEntries(asked.map(address => [partName(address), filesOf(address, parts, files)]))
+    const always = Object.entries(partsOf).filter(([name]) => !WHEN_ON.includes(name))
+    const later = [...new Set(always.flatMap(([, own]) => own))]
     for (const lang of Object.keys(texts) as Lang[]) {
       const now = textsOf(texts, lang, [...first])
       const rest = textsOf(
@@ -192,8 +229,8 @@ export async function buildPage(
       files.set(file('rest'), JSON.stringify(rest))
       // A function, so that app.js finds it from its first line though it stands after the last one:
       // the source map keeps its lines.
-      const line = `\nfunction BOARD_PAGE(){return ${JSON.stringify({ lang, build, texts: now, parts: made })}}`
-      langs[lang] = { line, later: [...parts, file('rest')] }
+      const line = `\nfunction BOARD_PAGE(){return ${JSON.stringify({ lang, build, texts: now, parts: partsOf })}}`
+      langs[lang] = { line, later: [...later, file('rest')] }
     }
   }
   return { js, map: await mapOf(main.path), build, files, langs }

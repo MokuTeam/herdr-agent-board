@@ -1,8 +1,9 @@
 // The same clock, power budget and visibility/input lifecycle for every season. A renderer
 // returns false when even its last particles have settled. No React render per frame.
 import { SeasonClock } from '../models/season-clock.ts'
-import { IDLE_TIMEOUT_MS, MAX_DT, PHONE_QUERY, shouldAnimateSnow } from '../models/snow.ts'
-import { Store } from '../state/store.ts'
+import { IDLE_TIMEOUT_MS, MAX_DT, shouldAnimateSnow } from '../models/season-pace.ts'
+import { PHONE_QUERY } from '../models/winter-choice.ts'
+import { slowFrames } from '../state/snow.ts'
 import { seasonTier } from './season-tier.ts'
 
 // These dimensions are part of the renderer. If a phone misses snow.css, an in-flow
@@ -46,7 +47,16 @@ export function winterSurface(element: HTMLCanvasElement) {
   return { canvas: element, ctx: seasonContext(element), emptySize: 0 }
 }
 
-export const slowFrames = new Store(false)
+export function isDarkTheme(): boolean {
+  if (typeof document === 'undefined') return false
+  const explicit = document.documentElement.dataset.theme
+  if (explicit === 'dark') return true
+  if (explicit === 'light') return false
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)').matches
+    : false
+}
+
 const inputs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'touchmove', 'focus']
 
 /**

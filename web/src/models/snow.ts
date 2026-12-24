@@ -17,16 +17,11 @@
 //
 // The cost is bounded three ways: a cap on the grains (MAX_GRAINS), one tick a frame while many
 // are on the move (BUSY_GRAINS), and a share of tiles drawn a frame (TILES_PER_FRAME). No DOM here.
+import { MAX_DT, MAX_FLAKES, seededRand, targetFlakeCount, VIEW_DPR } from './season-pace.ts'
 
-export const SNOW_KEY = 'board.snow'
-export const IDLE_TIMEOUT_MS = 3 * 60 * 1000
-export const MAX_FLAKES = 72
 export const FLAKE_VARIANTS = 7
 export const LAND_DEPTH_MIN = 0.35
 export const BOTTOM_FADE_PX = 90
-export const FADE_IN_SEC = 0.85
-export const FADE_OUT_SEC = 0.75
-export const MAX_DT = 0.05
 
 /** One grain cell, CSS px. */
 export const CELL = 2
@@ -301,114 +296,13 @@ export interface SnowWorld {
   sprayLife: Float32Array
 }
 
-export interface SnowPauseState {
-  enabled: boolean
-  hidden: boolean
-  idleMs: number
-  idleLimitMs?: number | undefined
-  reducedMotion: boolean
-}
-
-/** True during winter months: December (11), January (0), February (1). */
-export function isWinterMonth(date: Date = new Date()): boolean {
-  const month = date.getMonth()
-  return month === 11 || month === 0 || month === 1
-}
-
-/**
- * Default snow state: on in winter months when reduced motion is off, off otherwise.
- * An explicit persisted choice ('1' or '0') always overrides the seasonal default.
- */
-export function resolveSnowEnabled(
-  raw: string | null,
-  opts?: { now?: Date | undefined; reducedMotion?: boolean | undefined },
-): boolean {
-  if (raw === '1') return true
-  if (raw === '0') return false
-  return isWinterMonth(opts?.now) && !(opts?.reducedMotion ?? false)
-}
-
-/**
- * The screen's frames further apart than SLOW_FRAME_MS on average (22 a second) for SLOW_AFTER
- * of them running: the computer cannot keep the snow falling beside the board (a
- * window drawn without a graphics card, say). The snow then rests where it lies for SLOW_REST_MS.
- */
-export const SLOW_FRAME_MS = 45
-export const SLOW_AFTER = 90
-export const SLOW_REST_MS = 5 * 60_000
-
-export interface SnowPace {
-  /** The running average of the gaps between frames, ms. */
-  avg: number
-  /** How many gaps it has seen since it began anew. */
-  n: number
-}
-
-/**
- * One more gap between two frames. True when the snow has been too slow for too long; the
- * count then begins anew. A gap of over a second is a tab put aside or a computer asleep, not a
- * frame rate, and one long gap counts as a tenth of a second at most.
- */
-export function tooSlow(pace: SnowPace, gapMs: number, frameMs = SLOW_FRAME_MS, after = SLOW_AFTER): boolean {
-  if (gapMs > 1000) return false
-  const gap = Math.min(gapMs, 100)
-  pace.avg = pace.n === 0 ? gap : pace.avg + (gap - pace.avg) * 0.05
-  if (++pace.n <= after || pace.avg <= frameMs) return false
-  pace.n = 0
-  return true
-}
-
-/**
- * The light winter (#1206): what a phone and a computer that cannot keep up get instead of the full
- * one. The ice stands as its age says, with no growth to watch, no drips, seams or frost bands
- * (models/icicles.ts `plain`), fewer flakes fall, and the canvases hold fewer pixels. Under
- * SNOW_FULL_KEY '1' asks for the full winter anyway and '0' for the light one anywhere.
- */
-export const SNOW_FULL_KEY = 'board.snowFull'
-/** A phone: a finger for a pointer and a small screen, whichever way it is held. A tablet lying on its side is no phone. */
-export const PHONE_QUERY = '(pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px)'
-/**
- * Frames further apart than LIGHT_FRAME_MS on average (25 a second) for LIGHT_AFTER of them running
- * (three seconds and more, tooSlow): the full winter is too much here, and the light one takes over
- * until the next trial five minutes later. It comes before the rest of SLOW_AFTER,
- * which the light winter may still need.
- */
-export const LIGHT_FRAME_MS = 40
-export const LIGHT_AFTER = 75
-/** The most flakes the light winter keeps in the air. */
-export const LIGHT_MAX_FLAKES = 32
-
-/** Whether the winter is the light one: the owner's choice, else on a phone and after frames that stayed slow. */
-export function resolveSnowLight(
-  raw: string | null,
-  opts?: { phone?: boolean | undefined; slow?: boolean | undefined },
-): boolean {
-  if (raw === '1') return false
-  if (raw === '0') return true
-  return (opts?.phone ?? false) || (opts?.slow ?? false)
-}
-
-/** The most canvas pixels to a CSS pixel: the flakes over the window (full, light), and the light winter's ice. */
-export const VIEW_DPR = 2
-export const VIEW_LIGHT_DPR = 1
+/** The most canvas pixels to a CSS pixel of the light winter's ice. */
 export const ICE_LIGHT_DPR = 1.5
 /** The most pixels the ice layer, which is as long as the page, may hold: full and light. */
 export const ICE_MAX_PIXELS = 2_200_000
 export const ICE_LIGHT_MAX_PIXELS = 1_200_000
 /** The scales the ice layer steps down by when it would hold more: in steps, as each one draws every sprite anew. */
 const ICE_SCALES: readonly number[] = [1.5, 1.25, 1, 0.75, 0.5, 0.35, 0.25]
-
-/** The scale the flakes' canvas over the window is drawn at on a screen of `deviceDpr`. */
-export function viewScale(deviceDpr: number, light: boolean, width = 0, height = 0): number {
-  // Soft sprites don't need a 30+ MB swap buffer on a large Retina display. Keep the detail on
-  // smaller screens, and bound the whole surface even at very high zoom levels.
-  const budget = light ? 1_800_000 : 3_200_000
-  return Math.min(
-    deviceDpr > 0 ? deviceDpr : 1,
-    light ? VIEW_LIGHT_DPR : VIEW_DPR,
-    Math.sqrt(budget / Math.max(1, width * height)),
-  )
-}
 
 /**
  * The scale the ice layer of `layerW` x `layerH` CSS px is drawn at, so that its canvas keeps within
@@ -428,47 +322,12 @@ export function iceLayerScale(layerW: number, layerH: number, deviceDpr: number,
   return Math.floor(Math.sqrt(most / area) * 1e6) / 1e6
 }
 
-/** Whether the rAF animation loop should stay active right now. */
-export function shouldAnimateSnow(state: SnowPauseState): boolean {
-  return state.enabled && !state.hidden && !state.reducedMotion && state.idleMs < (state.idleLimitMs ?? IDLE_TIMEOUT_MS)
-}
-
-/** Smoothly advances linear fade progress toward `target` (0..1). */
-export function stepFade(
-  current: number,
-  target: number,
-  dt: number,
-  fadeInSec: number = FADE_IN_SEC,
-  fadeOutSec: number = FADE_OUT_SEC,
-): number {
-  if (dt <= 0) return current
-  if (current < target) return Math.min(target, current + dt / Math.max(0.01, fadeInSec))
-  if (current > target) return Math.max(target, current - dt / Math.max(0.01, fadeOutSec))
-  return current
-}
-
-/** Smoothstep easing for fade-in and fade-out opacity. */
-export function smoothFade(t: number): number {
-  const c = Math.max(0, Math.min(1, t))
-  return c * c * (3 - 2 * c)
-}
-
 /** Previous board column when a card transitions into a new column, else undefined. */
 export function frostTransitionFrom(prevCol: CardCol | undefined, nextCol: CardCol): CardCol | undefined {
   return prevCol !== undefined && prevCol !== nextCol ? prevCol : undefined
 }
 
 // ------------------------------------------------------------------ flakes
-
-/** Area-scaled flake count (~40-70 on desktop screens, capped at MAX_FLAKES). */
-export function targetFlakeCount(
-  viewportWidth: number,
-  viewportHeight: number = 900,
-  cap: number = MAX_FLAKES,
-): number {
-  if (viewportWidth <= 0 || viewportHeight <= 0 || cap <= 0) return 0
-  return Math.min(cap, Math.max(16, Math.round((viewportWidth * viewportHeight) / 24_000)))
-}
 
 export function spawnFlake(
   width: number,
@@ -2548,14 +2407,6 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
 }
 
 // ------------------------------------------------------------------ reduced motion
-
-export function seededRand(seed: number): () => number {
-  let state = seed >>> 0 || 1
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0
-    return state / 0x100000000
-  }
-}
 
 /**
  * The still picture for reduced motion: a few flakes that stay where they are (the same ones

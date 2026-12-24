@@ -26,7 +26,6 @@ import {
   type SnowWorld,
 } from './snow.ts'
 
-export const ICICLES_KEY = 'board.icicles'
 // shortcut: a board of more cold cards than MAX_FRINGES leaves the last ones bare, and one with
 // more cards with room below than about MAX_ICICLES / 26 (a card days cold hangs up to MAX_SPECS)
 // gives the last ones in page order fewer icicles; raise both when boards of 100+ cards are common
@@ -168,11 +167,6 @@ const BAND_STAR_H = MAX_ROOM_PX + HIT_PAD_PX
 const BAND_FRINGE_H = Math.max(LIP_TOOTH_MAX_PX, SEAM_MAX_GAP_PX) + HIT_PAD_PX
 const SWIPE_BAND_X_PAD = Math.ceil(MAX_FULL_LEN * 0.65) + HIT_PAD_PX
 const FLIP_BREAK_T = 0.025
-
-/** Default icicles state: on unless explicitly disabled ('0'). */
-export function resolveIciclesEnabled(raw: string | null): boolean {
-  return raw !== '0'
-}
 
 /** True when the URL asks for fast icicle growth (?icicles=fast) for review: the cold counts 60 times over. */
 export function isFastIcicles(search: string): boolean {
