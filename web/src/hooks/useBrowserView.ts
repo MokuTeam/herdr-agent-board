@@ -269,6 +269,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     canvasH: 400,
     stream: null as BrowserStreamHandle | null,
     loadSeq: 0,
+    streamSeq: 0,
     frameSeq: 0,
     composing: false,
     keysDown: new Set<string>(),
@@ -295,6 +296,17 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!hiddenTimer) return
     clearTimeout(hiddenTimer)
     hiddenTimer = null
+  }
+
+  /** A held tab on a hidden page goes back after a while, whichever of the two came first (#1193). */
+  function startHiddenTimer(): void {
+    if (!pageHidden || !s.open || s.holder !== 'person' || hiddenTimer) return
+    hiddenTimer = setTimeout(() => {
+      hiddenTimer = null
+      if (!pageHidden || !s.open || s.holder !== 'person') return
+      void releaseTab(s.activeTab, s.key, 'hidden')
+      changed()
+    }, deps.hiddenReleaseMs ?? HIDDEN_RELEASE_MS)
   }
 
   const snap = (): BrowserViewSnapshot => {
@@ -403,10 +415,28 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     }
   }
 
-  function disconnect(): void {
+  /** Streams of tabs being released, by tab: each closes when its release is answered. */
+  const leaving = new Map<string, () => void>()
+  const tabKey = (tab: BrowserTab) => `${tab.profile}\0${tab.tab_id}`
+
+  /**
+   * Leaves the stream and forgets its input. With `released` (from releaseTab) the server still needs the stream
+   * for the mouse-ups and the release, so it closes only after them (#1193); its events count for nothing from now on.
+   */
+  function disconnect(released?: Promise<void>): void {
     clearHiddenTimer()
-    s.stream?.close()
+    const { stream, activeTab } = s
     s.stream = null
+    ++s.streamSeq
+    if (stream && released && activeTab) {
+      const at = tabKey(activeTab)
+      const end = () => {
+        stream.close()
+        if (leaving.get(at) === end) leaving.delete(at)
+      }
+      leaving.set(at, end)
+      void released.then(end)
+    } else stream?.close()
     s.abortQueue?.abort()
     s.abortQueue = null
     s.queueTail = Promise.resolve()
@@ -502,32 +532,40 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     return ups
   }
 
-  function releaseTab(tab: BrowserTab | null, key = s.key, keepalive = false): void {
-    if (!key || !tab || s.holder !== 'person') return
+  /**
+   * Gives a held tab back: a mouse-up for each button still down, then the release. Settles when all are answered;
+   * undefined when the tab was not held. One waits for the other, but not on `pagehide`: the page may be gone before
+   * the first answer, so there they all go out at once and the server puts them in order (#1193).
+   */
+  function releaseTab(tab: BrowserTab | null, key = s.key, away?: 'hidden' | 'pagehide'): Promise<void> | undefined {
+    if (!key || !tab || s.holder !== 'person') return undefined
     clearHiddenTimer()
-    const ups = buttonUps(tab)
+    const bodies: BrowserInputPayload[] = [
+      ...buttonUps(tab),
+      { profile: tab.profile, tab_id: tab.tab_id, type: 'release' },
+    ]
     s.holder = 'agent'
     s.pendingControl = false
     s.keysDown.clear()
     s.pendingMove = null
     s.pendingWheel = null
     const session = sessionOf(key)
-    const opts = keepalive ? { keepalive: true } : undefined
-    const releaseBody = { session, profile: tab.profile, tab_id: tab.tab_id, type: 'release' as const }
-    if (ups.length === 0) {
-      void api.sendInput(key, releaseBody, opts)
-      return
+    if (away === 'pagehide') {
+      const client = newOrderClient()
+      const sent = bodies.map((body, i) =>
+        api.sendInput(key, { session, ...body }, { keepalive: true, order: `${client}:${i + 1}` }),
+      )
+      return Promise.all(sent).then(() => {})
     }
-    void (async () => {
-      for (const up of ups) {
-        await api.sendInput(key, { session, ...up }, opts)
+    return (async () => {
+      for (const body of bodies) {
+        await api.sendInput(key, { session, ...body }, away && { keepalive: true })
       }
-      await api.sendInput(key, releaseBody, opts)
     })()
   }
 
   function handleStreamEvent(seq: number, ev: BrowserStreamEvent): void {
-    if (!s.open || s.loadSeq !== seq) return
+    if (!s.open || s.streamSeq !== seq) return
     if (ev.type === 'frame') {
       const nextW = ev.viewport_width ?? ev.width
       const nextH = ev.viewport_height ?? ev.height
@@ -581,6 +619,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       }
       changed()
       if (ev.holder === 'person') {
+        startHiddenTimer()
         queueMicrotask(() => refs.input.current?.focus({ preventScroll: true }))
       } else if (document.activeElement === refs.input.current) {
         refs.input.current?.blur()
@@ -622,7 +661,9 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       }
       return
     }
-    const seq = s.loadSeq
+    // The server takes input by tab: an old stream of this one, still waiting for its release, would get it.
+    leaving.get(tabKey(tab))?.()
+    const seq = s.streamSeq
     let openedOnce = false
     s.holder = 'agent'
     s.connState = 'connecting'
@@ -630,7 +671,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     changed()
     s.stream = api.openStream(key, { profile: tab.profile, tab_id: tab.tab_id, quality: 75 }, token, {
       onOpen() {
-        if (s.loadSeq !== seq) return
+        if (s.streamSeq !== seq) return
         if (openedOnce) {
           resetHeldState()
           changed()
@@ -638,7 +679,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
         openedOnce = true
       },
       onDrop() {
-        if (!s.open || s.loadSeq !== seq) return
+        if (!s.open || s.streamSeq !== seq) return
         resetHeldState()
         if (s.connState === 'live') s.connState = 'connecting'
         changed()
@@ -647,7 +688,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
         handleStreamEvent(seq, ev)
       },
       onEnd() {
-        if (!s.open || s.loadSeq !== seq) return
+        if (!s.open || s.streamSeq !== seq) return
         resetHeldState()
         if (s.connState !== 'error') {
           s.connState = 'closed'
@@ -710,7 +751,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
   function open(key: string, fromEl?: Element | null): void {
     if (!deps.browserViewOn() || !it(key)) return
     const switching = s.open && s.key !== key
-    if (switching) releaseTab(s.activeTab, s.key)
+    if (switching) disconnect(releaseTab(s.activeTab, s.key))
     origin = fromEl ?? (document.activeElement instanceof Element ? document.activeElement : null)
     s.key = key
     s.open = true
@@ -735,8 +776,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
 
   function close(): void {
     if (!s.open) return
-    releaseTab(s.activeTab, s.key)
-    disconnect()
+    disconnect(releaseTab(s.activeTab, s.key))
     s.open = false
     s.closing = true
     s.pendingControl = false
@@ -765,6 +805,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     s.pendingControl = false
     if (res.ok) {
       s.holder = res.holder ?? 'person'
+      startHiddenTimer()
       changed()
       refs.input.current?.focus({ preventScroll: true })
       return
@@ -804,7 +845,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!s.open) return
     const next = s.tabs.find(x => x.profile === profile && x.tab_id === tabId)
     if (!next || (next.profile === s.activeTab?.profile && next.tab_id === s.activeTab?.tab_id)) return
-    releaseTab(s.activeTab, s.key)
+    disconnect(releaseTab(s.activeTab, s.key))
     s.activeTab = next
     s.holder = 'agent'
     s.pendingControl = false
@@ -990,14 +1031,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     const onVisibility = () => {
       pageHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
       if (pageHidden) {
-        if (s.open && s.holder === 'person' && !hiddenTimer) {
-          hiddenTimer = setTimeout(() => {
-            hiddenTimer = null
-            if (!pageHidden || !s.open || s.holder !== 'person') return
-            releaseTab(s.activeTab, s.key, true)
-            changed()
-          }, deps.hiddenReleaseMs ?? HIDDEN_RELEASE_MS)
-        }
+        startHiddenTimer()
         return
       }
       clearHiddenTimer()
@@ -1007,7 +1041,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     const onPagehide = () => {
       clearHiddenTimer()
       if (s.open && s.holder === 'person') {
-        releaseTab(s.activeTab, s.key, true)
+        void releaseTab(s.activeTab, s.key, 'pagehide')
       }
     }
 
@@ -1061,8 +1095,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       if (!s.open) return
       const item = it()
       if (!item && s.connState !== 'gone') {
-        releaseTab(s.activeTab, s.key)
-        disconnect()
+        disconnect(releaseTab(s.activeTab, s.key))
         s.connState = 'gone'
       } else if (item && s.connState === 'gone') {
         void loadTabs()
@@ -1221,8 +1254,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     },
     stop() {
       motion.stop()
-      releaseTab(s.activeTab, s.key)
-      disconnect()
+      disconnect(releaseTab(s.activeTab, s.key))
     },
   }
 }
