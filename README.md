@@ -2513,7 +2513,8 @@ phone sees it read only):
   default. **The day's session** (#1447), offered where MokuPilot is on this computer or on a device, is
   whichever session runs MokuPilot's day when there is something to say: this computer's, else that of a
   device that is online, also a day that began yesterday. A line it has not got yet goes on to the day's
-  next conversation. While no day runs it is as with nobody picked, and the list says so.
+  next conversation, if that one starts within `scheduleWaitMin` (240 minutes). While no day runs it is
+  as with nobody picked, and the list says so.
 - **Telegram messages (tg-mcp)**: Auto or Off, Off by default. While wake runs it says what it
   found: "connected to <host>", "no tg-mcp set up", or the last poll's error.
 - **Install claude-tg**: the launcher below.
