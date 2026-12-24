@@ -15,6 +15,7 @@ import {
   tasksOpen,
 } from '../../web/src/models/tree.ts'
 import { say } from '../../web/src/viewers/tree/host.ts'
+import { parcelDate } from '../../web/src/viewers/tree/parcels.ts'
 import { mount, type TreeView } from '../../web/src/viewers/tree.ts'
 
 const dom = new JSDOM('<!doctype html><body><div id="room"></div></body>', {
@@ -45,6 +46,9 @@ let head: { title: string; back: () => void } | null
 let listeners: Set<() => void>
 let shone: string[]
 let closed: number
+let letter = ''
+/** What the board answers when it is asked again. */
+let refresh = () => {}
 
 beforeAll(() => {
   for (const name of NAMES) {
@@ -117,6 +121,8 @@ async function open(from: Partial<Tree> = {}): Promise<void> {
     still: () => true,
     weather: () => null,
     shine: at => void shone.push(at),
+    letter: () => letter,
+    refresh: () => refresh(),
     close: () => void closed++,
   })
   // Its style sheet has come.
@@ -239,8 +245,8 @@ test('the first look says what there is to do, what it is for, and that more com
   // Right under the heading: on a phone the end of the list is out of view.
   expect(one('.tree-backlog h4').nextElementSibling?.firstElementChild?.textContent).toBe(t('tree.more'))
   view?.destroy()
-  // Switched on in November there is nothing new for weeks, and in January there is no more to come.
-  for (const day of [new Date(2026, 10, 20), new Date(2027, 0, 5)]) {
+  // Switched on in November there is nothing new for weeks, and on 14 January there is no more to come.
+  for (const day of [new Date(2026, 10, 20), new Date(2027, 0, 14)]) {
     setSystemTime(day)
     await open()
     expect(all('.tree-later')).toEqual([])
@@ -254,7 +260,7 @@ test('all of today answered: it says when the next one comes, and after the last
   await open({ done: done.slice(0, 6) })
   expect(one('.tree-later').textContent).toBe(t('tree.tomorrow'))
   view?.destroy()
-  setSystemTime(new Date(2027, 0, 5))
+  setSystemTime(new Date(2027, 0, 14))
   const parcels = Array.from({ length: PARCELS }, (_, n) => ({ id: parcelId(n), at: 1 }))
   const all_ = [...done, ...QUESTS.map(q => ({ id: q.id, at: 1 }))]
   // A tree finished with the version before has the suitcase to go on with, and its star.
@@ -621,7 +627,13 @@ test('a hand: the paper holds while the twine is on, a short pull lets it back, 
   expect(twine.classList.contains('off')).toBe(false)
   pull(twine, 120)
   expect(twine.classList.contains('off')).toBe(true)
+  // Without motion it goes where it was let go of, and does not fall.
+  expect(twine.classList.contains('fades')).toBe(true)
+  const there = twine.style.transform
+  await later(80)
+  expect(twine.style.transform).toBe(there)
   for (const el of all('.rag')) if (!el.classList.contains('off')) pull(el, 90)
+  expect(all('.rag').filter(el => !el.classList.contains('fades'))).toEqual([])
   expect(tree.won).toMatchObject([{ id: 'cat', by: 'day-9' }])
   setSystemTime(DEC)
 })
@@ -692,4 +704,334 @@ test('a decoration of a newer version stays where it hangs, and hanging another 
   await until(() => tree.hung.length === 2)
   expect(tree.hung[0]).toEqual(hangs('train-from-2031', 0.4, 0.4))
   expect(ops.map(op => op.op)).toEqual(['tree-seen', 'tree-hang'])
+})
+
+const JAN = new Date(2027, 0, 14, 12)
+
+test('a snowflake is cut, unfolded and hung, three of them; the fourth asks before it takes a place', async () => {
+  setSystemTime(JAN)
+  await open()
+  const cutOne = async () => {
+    task(t('tree.quest.flake')).click()
+    const [snip, undo, unfold] = all('.flake-foot button') as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
+    expect([undo.disabled, unfold.disabled]).toEqual([true, true])
+    for (let i = 0; i < 4; i++) snip.click()
+    undo.click()
+    unfold.click()
+    await until(() => all('.tree-end').length)
+  }
+  for (const n of [1, 2, 3]) {
+    await cutOne()
+    expect(one('.tree-end .tree-sprite').classList.contains('drawn')).toBe(true)
+    expect([tree.made.length, tree.won.length]).toEqual([n, n])
+    head?.back()
+  }
+  expect(tree.made.map(m => m.id)).toEqual(tree.won.map(w => w.id))
+  const kept = structuredClone(tree.made)
+  await cutOne()
+  expect(tree.made).toEqual(kept)
+  one('.flake-swap button').click()
+  expect(tree.made).toHaveLength(3)
+  expect(tree.made.filter((m, i) => m.how !== kept[i]?.how)).toHaveLength(1)
+  head?.back()
+  expect(all('.tree-item .tree-sprite.drawn')).toHaveLength(3)
+  setSystemTime(DEC)
+})
+
+test('cut on two devices at once: the board gave this one another name, and both are in the box as they were cut', async () => {
+  setSystemTime(JAN)
+  await open()
+  task(t('tree.quest.flake')).click()
+  const [snip, , unfold] = all('.flake-foot button')
+  snip?.click()
+  unfold?.click()
+  await until(() => all('.tree-end').length)
+  expect(ops.find(op => op.op === 'tree-made')).toMatchObject({ id: 'flake', over: '' })
+  head?.back()
+  const mine = one('.tree-item[data-toy="flake"]')
+  // The board's answer: another one hangs under that name.
+  const [{ how = '' } = {}] = tree.made
+  const at = Date.now()
+  tree = {
+    ...tree,
+    made: [
+      { id: 'flake', how: 'theirs', at },
+      { id: 'flake-2', how, at },
+    ],
+  }
+  for (const told of [...listeners]) told()
+  expect(tree.won.map(w => w.id)).toEqual(['flake', 'flake-2'])
+  expect(all('.tree-item .drawn')).toHaveLength(2)
+  // Theirs has a picture of its own, not the one of mine.
+  expect(one('.tree-item[data-toy="flake"]')).not.toBe(mine)
+  setSystemTime(DEC)
+})
+
+test('one cut meanwhile on another device takes its thread: it is asked for again as the paper is folded', async () => {
+  setSystemTime(JAN)
+  await open()
+  refresh = () => {
+    refresh = () => {}
+    change({ op: 'tree-made', id: 'flake', how: 'theirs' })
+    change({ op: 'tree-done', id: 'flake', won: ['flake'] })
+  }
+  task(t('tree.quest.flake')).click()
+  const [snip, , unfold] = all('.flake-foot button')
+  snip?.click()
+  unfold?.click()
+  await until(() => all('.tree-end').length)
+  expect(tree.made.map(m => m.id)).toEqual(['flake', 'flake-2'])
+  expect(tree.made[0]?.how).toBe('theirs')
+  setSystemTime(DEC)
+})
+
+test('the fridge by Enter alone, taken out again and moved with the arrows; or some of it goes out in the cold', () =>
+  hurried(async () => {
+    setSystemTime(JAN)
+    await open()
+    task(t('tree.quest.fridge')).click()
+    const dish = (id: string) => {
+      const el = all('.fridge-dish').find(d => d.getAttribute('aria-label') === t(`tree.k.${id}`))
+      if (!el) throw new Error(`No ${id}`)
+      return (key: string) => el.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true }))
+    }
+    const said = () => one('.fridge-foot .tree-reply').textContent
+    dish('pot')('Enter')
+    dish('pot')('ArrowRight')
+    dish('pot')('ArrowUp')
+    expect(said()).toBe(t('tree.k.no'))
+    dish('pot')('Enter')
+    for (const id of ['pot', 'cake', 'herring', 'cheese', 'bottle', 'pickles', 'salad']) dish(id)('Enter')
+    expect(all('.fridge-dish.in')).toHaveLength(7)
+    dish('jelly')('Enter')
+    await until(() => all('.tree-end').length)
+    expect(tree.won).toMatchObject([{ id: 'mustard', by: 'fridge' }])
+    expect(one('.tree-end').textContent).toContain(t('tree.k.after'))
+
+    // Once more, the other way: no room, no room, and there is a balcony.
+    one('.tree-end button').click()
+    dish('pot')('Enter')
+    for (let i = 0; i < 6; i++) dish('pot')('ArrowUp')
+    one('.fridge-foot button').click()
+    await until(() => all('.tree-end').length)
+    expect(one('.tree-end').textContent).toContain(t('tree.k.after.balcony'))
+    expect(tree.won).toHaveLength(1)
+    setSystemTime(DEC)
+  }))
+
+test('the hill: into the stream first, then a heap is raised with the arrows and she gets her tea', () =>
+  hurried(async () => {
+    setSystemTime(JAN)
+    await open()
+    task(t('tree.quest.hill')).click()
+    const go = one('.hill-foot button')
+    go.click()
+    expect(one('.hill-foot .tree-reply').textContent).toBe(t('tree.h.stream'))
+    const heap = all('.hill-grip')[3]
+    const was = Number(heap?.getAttribute('aria-valuenow'))
+    for (let i = 0; i < 6; i++) heap?.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(Number(heap?.getAttribute('aria-valuenow'))).toBe(was + 12)
+    go.click()
+    await until(() => all('.tree-end').length)
+    expect(one('.tree-end').textContent).toContain(t('tree.h.won', { n: 2 }))
+    expect(tree.won).toMatchObject([{ id: 'sledge', by: 'hill' }])
+    setSystemTime(DEC)
+  }))
+
+test('the key: not there before its day; wound up it plays without a sound of the machine too, and is found', async () => {
+  // A clock of its own: a turn takes seconds.
+  const [now, frame] = [performance.now, globalThis.requestAnimationFrame]
+  let clock = 1000
+  try {
+    await open({ hung: ['duck', 'cat', 'bulb', 'candy', 'carrot'].map((id, i) => hangs(id, 0.3 + i * 0.1, 0.5)) })
+    expect(one('.tree-key').hidden).toBe(true)
+    view?.destroy()
+    setSystemTime(JAN)
+    performance.now = () => clock
+    globalThis.requestAnimationFrame = (fn: (at: number) => void) =>
+      setTimeout(() => {
+        clock += 90
+        fn(clock)
+      }, 0) as unknown as number
+    await open({ hung: ['duck', 'cat', 'bulb', 'candy', 'carrot'].map((id, i) => hangs(id, 0.3 + i * 0.1, 0.5)) })
+    expect([one('.tree-key').hidden, one('.tree-tune').hidden]).toEqual([false, true])
+    one('.tree-key').click()
+    expect(one('.tree-view').classList.contains('plays')).toBe(true)
+    const real = now.bind(performance)
+    for (const end = real() + 4000; one('.tree-view').classList.contains('plays') && real() < end; ) await later(5)
+    expect(one('.tree-say').textContent).toBe(t('tree.c.first'))
+    expect(tree.done.map(d => d.id)).toEqual(['chime', 'egg-chime'])
+    expect(one('.tree-tune').hidden).toBe(false)
+    // A task over the tree and it is quiet at once.
+    task(t('tree.quest.chime')).click()
+    expect(one('.tree-view').classList.contains('plays')).toBe(true)
+    task(t('tree.quest.hill')).click()
+    expect(one('.tree-view').classList.contains('plays')).toBe(false)
+  } finally {
+    performance.now = now
+    globalThis.requestAnimationFrame = frame
+    setSystemTime(DEC)
+  }
+})
+
+test('the tune ends with the tab out of view and does not go on by itself; what it took of the machine is given back', async () => {
+  const [now, frame, link] = [performance.now, globalThis.requestAnimationFrame, win.HTMLAnchorElement.prototype.click]
+  const [create, revoke] = [URL.createObjectURL, URL.revokeObjectURL]
+  const node = () => ({
+    gain: { value: 0 },
+    delayTime: { value: 0 },
+    buffer: null,
+    connect: (to: unknown) => to,
+    start: () => void started++,
+  })
+  let [clock, started, running] = [1000, 0, 0]
+  class Sound {
+    state = 'running'
+    currentTime = 0
+    createGain = node
+    createDelay = node
+    createDynamicsCompressor = node
+    createBufferSource = node
+    createBuffer = () => ({ copyToChannel() {} })
+    resume = async () => {}
+    constructor() {
+      running++
+    }
+    async close() {
+      running--
+    }
+  }
+  const hide = (hidden: boolean) => {
+    Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => hidden })
+    win.document.dispatchEvent(new win.Event('visibilitychange'))
+  }
+  // By the real clock: the one of the page runs ahead here.
+  const real = now.bind(performance)
+  const comes = async (what: () => unknown) => {
+    for (const end = real() + 4000; !what(); await later(5)) if (real() > end) throw new Error('Waited in vain')
+  }
+  const plays = () => one('.tree-view').classList.contains('plays')
+  try {
+    setSystemTime(JAN)
+    performance.now = () => clock
+    globalThis.requestAnimationFrame = (fn: (at: number) => void) =>
+      setTimeout(() => {
+        clock += 90
+        fn(clock)
+      }, 0) as unknown as number
+    Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: Sound })
+    await open({ hung: ['duck', 'cat', 'bulb', 'candy', 'carrot'].map((id, i) => hangs(id, 0.3 + i * 0.1, 0.5)) })
+    one('.tree-key').click()
+    await comes(() => started > 6)
+    expect([plays(), running]).toEqual([true, 1])
+    hide(true)
+    expect([plays(), running]).toEqual([false, 0])
+    // Back an hour later: not a note without a new press.
+    clock += 3_600_000
+    hide(false)
+    const heard = started
+    await later(120)
+    expect([plays(), running, started]).toEqual([false, 0, heard])
+    // Heard to its end it lets go of the machine too, and the file it saved is not kept in memory.
+    const kept = new Set<string>()
+    URL.createObjectURL = () => {
+      kept.add('tune')
+      return 'blob:tune'
+    }
+    URL.revokeObjectURL = () => void kept.delete('tune')
+    win.HTMLAnchorElement.prototype.click = () => {}
+    await hurried(async () => {
+      one('.tree-key').click()
+      await comes(() => !plays())
+      expect(running).toBe(1)
+      await comes(() => running === 0)
+      one('.tree-tune').click()
+      await comes(() => kept.size)
+      view?.destroy()
+      view = undefined
+      await comes(() => !kept.size)
+    })
+  } finally {
+    performance.now = now
+    globalThis.requestAnimationFrame = frame
+    win.HTMLAnchorElement.prototype.click = link
+    ;[URL.createObjectURL, URL.revokeObjectURL] = [create, revoke]
+    Reflect.deleteProperty(globalThis, 'AudioContext')
+    Reflect.deleteProperty(win.document, 'hidden')
+    setSystemTime(DEC)
+  }
+})
+
+test('the last three parcels: a wire, somebody who stays, and a letter that is there again in December', async () => {
+  setSystemTime(JAN)
+  await open()
+  const unwrap = (n: number) => {
+    task(t('tree.case')).click()
+    all('.case-parcel')
+      .find(p => p.title === parcelDate(n, 'en'))
+      ?.click()
+    for (let i = 0; i < 8; i++) one('.parcel-foot button').click()
+  }
+  unwrap(21)
+  expect(one('.post.wire').textContent).toContain(t('tree.post.6').split('\n')[1] ?? '?')
+  head?.back()
+  head?.back()
+  expect(all('.tree-cousin')).toEqual([])
+  unwrap(22)
+  head?.back()
+  head?.back()
+  one('.tree-cousin').click()
+  expect(one('.tree-say').textContent).toBe(t('tree.cousin.1'))
+  unwrap(23)
+  const sheet = () => one('.letter textarea') as unknown as HTMLTextAreaElement
+  sheet().value = 'The lights are in the blue box'
+  sheet().dispatchEvent(new win.Event('input'))
+  // Called away: what was written is still there.
+  press('Escape')
+  all('.case-pinned').at(-1)?.click()
+  expect(sheet().value).toBe('The lights are in the blue box')
+  one('.letter button').click()
+  expect(tree.made).toMatchObject([{ id: 'letter', how: 'The lights are in the blue box' }])
+  // Written anew it goes over what was read here, not over what another device sealed meanwhile.
+  one('.letter button').click()
+  expect(sheet().value).toBe('The lights are in the blue box')
+  tree = { ...tree, made: [{ id: 'letter', how: 'Buy new lights', at: 1 }] }
+  sheet().value = 'The lights are gone'
+  one('.letter button').click()
+  expect(tree.made.map(m => m.how)).toEqual(['Buy new lights', 'The lights are gone'])
+  expect(one('.letter-envelope').textContent).toContain(t('tree.letter.sealed'))
+  view?.destroy()
+
+  // Next winter: it is read once, and stays to be read.
+  setSystemTime(new Date(2027, 11, 16, 12))
+  letter = 'The lights are in the blue box'
+  await open()
+  task(t('tree.mail')).click()
+  expect(one('.letter-open').textContent).toBe(letter)
+  expect(tree.done.map(d => d.id)).toEqual(['mail'])
+  letter = ''
+  setSystemTime(DEC)
+})
+
+test('the decorations of the holidays do their thing by Enter, and find each other', async () => {
+  setSystemTime(JAN)
+  const ids = ['mitten', 'mitten-2', 'nutcracker', 'walnut', 'radio', 'astronaut', 'icicle', 'hedgehog', 'button']
+  await open({ won: won(...ids, 'mustard', 'sledge'), hung: ids.map((id, i) => hangs(id, 0.2 + (i % 5) * 0.12, 0.6)) })
+  for (const id of ids) {
+    const el = one(`.tree-toy[data-toy="${id}"]`)
+    el.click()
+    expect([id, (one('.tree-story').textContent ?? '').length > t(`tree.toy.${id}`).length + 5]).toEqual([id, true])
+  }
+  expect(eggs().sort()).toEqual(['egg-contact', 'egg-mittens', 'egg-nut'])
+  setSystemTime(DEC)
+})
+
+test('what goes on moving by itself stands still with reduced motion', async () => {
+  const css = await Bun.file(new URL('../../web/styles/tree.css', import.meta.url)).text()
+  const still = [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{\n([\s\S]*?)\n\}/g)]
+    .map(m => m[1])
+    .join('\n')
+  const moving = [...css.matchAll(/^([^@\n{]+) \{[^\n]*animation: [^;]*(?:infinite|linear \d)/gm)].map(m => m[1] ?? '')
+  expect(moving.length).toBeGreaterThan(5)
+  expect(moving.filter(selector => !still.includes(selector.trim()))).toEqual([])
 })

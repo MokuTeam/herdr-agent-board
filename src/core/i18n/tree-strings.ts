@@ -3,6 +3,7 @@
 // board's table; the few words of the page around it are in season-strings.ts. Both languages are
 // written on their own, not one from the other, as in winter-strings.ts.
 import type { Lang } from '../types.ts'
+import { JANUARY_STRINGS } from './january-strings.ts'
 import type { Entry } from './strings.ts'
 import { SUITCASE_STRINGS } from './suitcase-strings.ts'
 
@@ -12,7 +13,7 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.box.empty': 'Empty so far. The frog trades toys for finished tasks.',
     'tree.box.out': 'Everything is on the tree.',
     'tree.backlog': 'Backlog',
-    'tree.more': 'Something new every day until 31 December. No deadlines, we checked.',
+    'tree.more': 'Something new every day until 14 January. No deadlines, we checked.',
     'tree.tomorrow': 'The next one opens tomorrow. A sprint is a sprint.',
     'tree.all': 'The backlog is empty. Take a screenshot, nobody will believe you.',
     'tree.done': 'done',
@@ -452,6 +453,7 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.dry.away.say': 'Packed and labelled “production, do not turn over”. See you in December.',
 
     ...SUITCASE_STRINGS.en,
+    ...JANUARY_STRINGS.en,
 
     'tree.shot': 'Picture',
     'tree.shot.title': 'A picture of the tree',
@@ -468,7 +470,7 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.box.empty': 'Пока пусто. Лягушка меняет игрушки на сделанные задачи.',
     'tree.box.out': 'Всё на ёлке.',
     'tree.backlog': 'Бэклог',
-    'tree.more': 'До 31 декабря каждый день что-то новое. Дедлайнов нет, мы проверили.',
+    'tree.more': 'До 14 января каждый день что-то новое. Дедлайнов нет, мы проверили.',
     'tree.tomorrow': 'Следующее откроется завтра. Спринт есть спринт.',
     'tree.all': 'Бэклог пуст. Сделай скриншот, иначе не поверят.',
     'tree.done': 'готово',
@@ -906,6 +908,7 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.dry.away.say': 'Коробку подписала: «прод, не кантовать». До декабря.',
 
     ...SUITCASE_STRINGS.ru,
+    ...JANUARY_STRINGS.ru,
 
     'tree.shot': 'Снимок',
     'tree.shot.title': 'Снимок ёлки',

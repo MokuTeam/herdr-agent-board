@@ -2104,8 +2104,12 @@ export function SnowCanvas({
 
     frogActionsRef.current = {
       press(down) {
-        // One press is one hand: tapping her in several places is no stroke.
-        if (down) rub.n = 0
+        // One press is one hand: tapping her in several places is no stroke. And a finger's stroke sends no
+        // click, so the one that comes after it is a tap of its own.
+        if (down) {
+          rub.n = 0
+          petted = false
+        }
         if (disposed || reducedMotion) return
         frog.scaleTarget = down ? 0.92 : 1
         if (down) {

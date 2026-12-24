@@ -451,11 +451,22 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       await over([930, 910, 930, 950, 930, 910, 930, 950], 1)
       await settle()
       expect([eggs(kept), frog.dataset.mood]).toEqual([['egg-pet'], 'purr'])
-      // A finger's stroke ends as a click, and that is part of it.
+      // A mouse's stroke ends as a click, and that is part of it.
       await act(async () => void point('click', frog, 950, FLOOR))
       expect(frog.dataset.clearing).toBeUndefined()
+      // A finger's ends without one, and the first tap after it is a tap.
+      const press = (type: string, x: number) =>
+        act(
+          async () => void point(type, frog, x, FLOOR, { pointerType: 'touch', buttons: type === 'pointerup' ? 0 : 1 }),
+        )
+      await frames(400)
+      await press('pointerdown', 950)
+      for (const x of [930, 910, 930, 950, 930, 910, 930, 950]) await press('pointermove', x)
+      await press('pointerup', 950)
       await frames(400)
       expect(pending.size).toBe(0)
+      await press('pointerdown', 950)
+      await press('pointerup', 950)
       await act(async () => void point('click', frog, 950, FLOOR))
       expect(frog.dataset.clearing).toBe('1')
       await frames(400)

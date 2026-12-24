@@ -15,7 +15,7 @@ import { reducedMotion, Spring } from '../models/spring.ts'
 import { useSeasons } from '../state/SeasonProvider.tsx'
 import { useStore } from '../state/store.ts'
 import { closeTree, slowSnow, type TreeWindowState, treeGone, treeShine, treeTask, treeWindow } from '../state/tree.ts'
-import { changeWinter, peekWinter, readWinter, watchWinter } from '../state/winter.ts'
+import { changeWinter, lastLetter, peekWinter, readWinter, watchWinter } from '../state/winter.ts'
 import type { mount as treeMount } from '../viewers/tree.ts'
 import { FrogFigure } from './FrogFigure.tsx'
 import { FileIcon } from './files/FileChip.tsx'
@@ -105,6 +105,7 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
           tree: () => peekWinter().tree ?? emptyTree(),
           change: changeWinter,
           watch: watchWinter,
+          refresh: () => void readWinter(),
           frog: () => {
             const one = frog.current?.querySelector('svg')?.cloneNode(true) as SVGSVGElement | undefined
             // Off her machine (tree.css), dressed for the occasion, and as large as the picture allows.
@@ -122,6 +123,7 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
           },
           close: closeTree,
           still: () => reducedMotion.matches,
+          letter: () => lastLetter.get(),
           weather() {
             const { weather } = latest.current
             const wet = ['snow', 'rain', 'storm'].includes(weather?.sky ?? '')

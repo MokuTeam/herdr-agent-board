@@ -51,7 +51,8 @@ export type TreeOp =
   | { op: 'tree-done'; id: string; won: string[] }
   | { op: 'tree-hang'; id: string; x: number; y: number; from: TreeDevice }
   | { op: 'tree-off'; id: string }
-  | { op: 'tree-made'; id: string; how: string }
+  /** `over`: what the hand saw under that name and replaces, '' for nothing. Left out, whatever is there goes. */
+  | { op: 'tree-made'; id: string; how: string; over?: string }
   | { op: 'tree-seen'; n: number }
   | { op: 'tree-star' }
   | { op: 'tree-later'; to: Tree['later'] }
@@ -71,6 +72,10 @@ const laterOf = (v: unknown): Tree['later'] => (v === 'stay' || v === 'away' ? v
 const deviceOf = (v: unknown): TreeDevice => (v === 'phone' || v === 'tablet' ? v : 'desktop')
 
 export const emptyTree = (): Tree => ({ won: [], hung: [], done: [], made: [], seen: 0, star: 0, later: '' })
+
+const baseOf = (id: string): string => id.replace(/-\d+$/, '')
+/** What was made under `name`, the last one at the end: `letter`, `letter-2`. */
+export const madeAs = (tree: Tree, name: string): MadeThing[] => tree.made.filter(m => baseOf(m.id) === name)
 
 /** The entries of `raw` that can be read, the first of each name. */
 function entries<T extends { id: string }>(raw: unknown, read: (one: Record<string, unknown>, id: string) => T | null) {
@@ -110,7 +115,8 @@ export function treeOpOf(raw: Record<string, unknown>): TreeOp | null {
   const { id } = raw
   if (!isName(id)) return null
   if (raw.op === 'tree-off') return { op: 'tree-off', id }
-  if (raw.op === 'tree-made') return isHow(raw.how) ? { op: 'tree-made', id, how: raw.how } : null
+  if (raw.op === 'tree-made')
+    return isHow(raw.how) ? { op: 'tree-made', id, how: raw.how, ...(isHow(raw.over) && { over: raw.over }) } : null
   if (raw.op === 'tree-hang')
     return within(raw.x, 0, 1) && within(raw.y, 0, 1)
       ? { op: 'tree-hang', id, x: raw.x, y: raw.y, from: deviceOf(raw.from) }
@@ -132,6 +138,14 @@ export function applyTree(tree: Tree, op: TreeOp, now: number): Tree {
   }
   if (op.op === 'tree-made') {
     const before = tree.made.find(m => m.id === op.id)
+    if (before && before.how !== op.how && op.over !== undefined && op.over !== before.how) {
+      // Another device was here first with something this hand has not seen: both stay.
+      const name = baseOf(op.id)
+      if (madeAs(tree, name).some(m => m.how === op.how)) return tree
+      let n = 2
+      while (tree.made.some(m => m.id === `${name}-${n}`)) n++
+      return applyTree(tree, { op: 'tree-made', id: `${name}-${n}`, how: op.how }, now)
+    }
     if (before?.how === op.how || (!before && tree.made.length >= MAX_MADE)) return tree
     return { ...tree, made: [...tree.made.filter(m => m !== before), { id: op.id, how: op.how, at: now }] }
   }

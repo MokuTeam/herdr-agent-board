@@ -86,7 +86,11 @@ const SmallTree = memo(function SmallTree({ tree, news, dry, asks }: SmallTreePr
   }, [])
 
   // What it shows of the tree, and nothing else of it: progress in a quest paints nothing.
-  const look = JSON.stringify([tree.star > 0, dry, tree.hung.map(h => [h.id, h.x, h.y])])
+  const look = JSON.stringify([
+    tree.star > 0,
+    dry,
+    tree.hung.map(h => [h.id, h.x, h.y, tree.made.find(m => m.id === h.id)?.how]),
+  ])
   // biome-ignore lint/correctness/useExhaustiveDependencies: `look` is what of the tree is painted
   useEffect(() => {
     let gone = false

@@ -22,6 +22,8 @@ export interface PageHost {
   tree(): Tree
   change(op: TreeOp): void
   watch(listener: () => void): () => void
+  /** Asks the board what other devices did meanwhile; `watch` tells when it has answered. */
+  refresh(): void
   /** The frog, a new one each time. */
   frog(): SVGSVGElement | null
   /** A task is on, or no longer: the window's head says so and has the way back. */
@@ -32,6 +34,8 @@ export interface PageHost {
   close(): void
   /** Reduced motion. */
   still(): boolean
+  /** What the owner wrote last winter to be read in this one; '': nothing. */
+  letter(): string
   /** What it is like outside, where the board knows: °C, and whether something falls from the sky. */
   weather(): { t: number; wet: boolean } | null
 }

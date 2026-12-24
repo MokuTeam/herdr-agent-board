@@ -15,6 +15,8 @@ import {
   garlandLit,
   isDone,
   LAST_GREEN,
+  oldNewYear,
+  parcelId,
   STAR_ROOM,
   starReady,
   TOYS,
@@ -22,7 +24,8 @@ import {
   treeDay,
 } from '../../models/tree.ts'
 import { atRest, type Sag, type Swing, sagAt, stepSwing, swing } from '../../models/tree-swing.ts'
-import { button, make, toySprite } from './dom.ts'
+import { chime } from './chime.ts'
+import { button, madeHow, make, toySprite } from './dom.ts'
 import { dried, sweeping } from './dry.ts'
 import { finds } from './finds.ts'
 import { type TreeHost, timers } from './host.ts'
@@ -68,6 +71,8 @@ export interface Stage {
   say(text: string, ms?: number): void
   /** The star's row was pressed. */
   star(): void
+  /** And the key's. */
+  wind(): void
   /** The frog puts something down in her log. */
   writes(): void
 }
@@ -84,6 +89,8 @@ const machine = (): number =>
   [...`${navigator.userAgent}|${window.screen.width}`].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 9973, 7)
 
 const NEAR = 5
+/** The parcel she came in. */
+const COUSIN = parcelId(22)
 
 /** `log` opens what the frog has written down. */
 export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: () => void): Stage {
@@ -218,6 +225,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     }
     for (const toy of hung.values()) fit(toy)
     star.lay()
+    music.lay()
     paint()
     draw()
   }
@@ -419,6 +427,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
           shed(toy, 4)
           wake()
         },
+        poke: () => toy.character.poke(),
       }))
       .sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy))
   }
@@ -676,7 +685,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     for (const { id } of won) {
       const toy = hung.get(id)
       if (!TOYS[id] || host.tree().hung.some(o => o.id === id) || toy?.air?.to === 'tree') continue
-      const el = known.get(id) ?? inTheBox(id)
+      const kept = drawnAs.get(id) === madeHow(id) || toy ? known.get(id) : undefined
+      const el = kept ?? inTheBox(id)
       // Its place is kept while it is out in the hand (which holds on to this very element) or on its way back.
       el.classList.toggle('out', !!toy && (toy.air !== null || !hand?.fresh))
       items.push(el)
@@ -686,7 +696,10 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     if (!items.length) box.append(make('p', 'tree-empty', {}, {}, t(won.length ? 'tree.box.out' : 'tree.box.empty')))
   }
 
+  /** How each in the box was made when its picture was drawn: another device may have cut a new one. */
+  const drawnAs = new Map<string, string | undefined>()
   function inTheBox(id: string): HTMLElement {
+    drawnAs.set(id, madeHow(id))
     const name = t(`tree.toy.${id}`)
     const el = make(
       'button',
@@ -715,11 +728,16 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
 
   // ---------------------------------------------------------------- what is told
 
-  function say(text: string, ms = 5200): void {
+  function say(text: string, ms = 5200, hers = false): void {
     bubble.textContent = text
-    bubble.dataset.on = '1'
+    bubble.classList.toggle('hers', hers)
     const mine = {}
     speaking = mine
+    if (!text) {
+      delete bubble.dataset.on
+      return
+    }
+    bubble.dataset.on = '1'
     wait.after(ms, () => {
       if (speaking === mine) delete bubble.dataset.on
     })
@@ -838,6 +856,24 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     },
     say,
   })
+  const music = chime({
+    host,
+    view,
+    scene,
+    place: () => place,
+    ring(id, ms) {
+      const toy = hung.get(id)
+      if (!toy || toy.air) return
+      toy.el.animate?.([{ opacity: 0.95 }, { opacity: 0 }], {
+        duration: ms,
+        pseudoElement: '::after',
+        easing: 'ease-out',
+      })
+      if (!host.still()) toy.swing.speed += 26 * Math.sign(toy.x - 0.5 || 1)
+      wake()
+    },
+    say,
+  })
   const broom = sweeping(host, scene, frog, say)
   const eggs = finds({
     host,
@@ -863,6 +899,20 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
   // ---------------------------------------------------------------- the state
 
   let ready = starReady(host.tree())
+
+  /** She came by post and stays (parcels.ts). */
+  let cousin: HTMLButtonElement | null = null
+  let asked = 0
+  function settles(): void {
+    cousin = make(
+      'button',
+      'tree-frog tree-cousin',
+      { type: 'button', 'aria-label': t('tree.cousin') },
+      { click: () => say(t(`tree.cousin.${1 + (asked++ % 5)}`), 7000, true) },
+      host.frog(),
+    )
+    scene.append(cousin)
+  }
 
   /** What another device did, and what a task gave. */
   function sync(): void {
@@ -894,6 +944,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
       fit(balloon)
     }
     for (const toy of hung.values()) toy.character.changed?.()
+    if (!cousin && isDone(tree, COUSIN)) settles()
     const now = garlandLit(tree)
     if (now !== lit) {
       lit = now
@@ -930,6 +981,16 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
   function greet(): void {
     const { won, hung: up } = host.tree()
     const hour = new Date().getHours()
+    if (oldNewYear(new Date())) {
+      say(t('tree.say.old'), 9000)
+      snowing ??= host.still()
+        ? null
+        : snowfall(scene, () => {
+            snowing = null
+          })
+      host.found('oldyear')
+      return
+    }
     if (treeDay(Date.now()) > LAST_GREEN) broom.sweep()
     else if (!won.length) say(t('tree.say.bare'), 9000)
     else if (!up.length) say(t('tree.say.hint'), 9000)
@@ -944,6 +1005,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
   return {
     say,
     star: () => star.start(),
+    wind: () => music.wind(),
     writes() {
       frog.classList.remove('writes')
       void frog.offsetWidth
@@ -952,6 +1014,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     show(on) {
       shown = on
       eggs.show(on)
+      music.show(on)
       if (on) {
         measure()
         sync()
@@ -981,6 +1044,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
       star.destroy()
       broom.destroy()
       eggs.destroy()
+      music.destroy()
       snowing?.destroy()
       view.classList.remove('lit', 'star-lit', 'showing')
       for (const toy of hung.values()) {

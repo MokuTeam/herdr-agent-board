@@ -2,13 +2,22 @@
 // off with a pull, the paper in pieces, each torn by the hand that has it; or a click, or Enter. What was
 // in it stays to be looked at again, with the front page it came in.
 import { winterOf } from '../../../../src/core/winter.ts'
+import { MAX_HOW, type MadeThing, madeAs } from '../../../../src/core/winter-tree.ts'
 import { type PointerSample, velocityOf } from '../../models/spring.ts'
 import { isDone, PARCEL_DAY, parcelId, parcelsOpen } from '../../models/tree.ts'
 import { button, make, toySprite } from './dom.ts'
 import type { Say, Task, TaskHost } from './host.ts'
 import { rags } from './rags.ts'
 
-/** What is in each: a decoration, or a postcard by its number. */
+const COUSIN = 'cousin'
+const LETTER = 'letter'
+/** The postcard that is a telegram. */
+const WIRE = 6
+
+/**
+ * What is in each: a decoration, a postcard by its number, and at the end somebody and something else: the
+ * frog's cousin, and a sheet of paper.
+ */
 export const PACKED: readonly (string | number)[] = [
   'mandarin',
   'cat',
@@ -20,12 +29,26 @@ export const PACKED: readonly (string | number)[] = [
   'house',
   'walnut',
   'sparkler',
+  2,
+  'nutcracker',
+  'radio',
+  3,
+  'icicle',
+  'astronaut',
+  'mitten-2',
+  4,
+  'button',
+  'hedgehog',
+  5,
+  6,
+  COUSIN,
+  LETTER,
 ]
 
-/** What a parcel gives: a postcard hangs nowhere. */
+/** What a parcel gives: a postcard hangs nowhere, and neither do these two. */
 export const givenBy = (n: number): string[] => {
   const what = PACKED[n]
-  return typeof what === 'string' ? [what] : []
+  return typeof what === 'string' && what !== COUSIN && what !== LETTER ? [what] : []
 }
 
 /** The day a parcel is from, as it is said: "22 December". */
@@ -48,8 +71,19 @@ const lines = (text: string): (Node | string)[] =>
 function thing(host: TaskHost, n: number, small = false): HTMLElement {
   const { t } = host
   const what = PACKED[n]
+  if (what === COUSIN) return make('div', 'cousin', { 'aria-hidden': 'true' }, {}, host.frog())
+  if (what === LETTER) return small ? make('span', 'letter-small', { 'aria-hidden': 'true' }) : letter(host)
   if (typeof what === 'string') return toySprite(what)
   if (small) return make('span', 'post-small', { 'aria-hidden': 'true' })
+  if (what === WIRE)
+    return make(
+      'div',
+      'post wire',
+      {},
+      {},
+      make('b', '', {}, {}, t('tree.wire')),
+      make('p', '', {}, {}, ...lines(t(`tree.post.${what}`))),
+    )
   return make(
     'div',
     'post',
@@ -65,6 +99,69 @@ function thing(host: TaskHost, n: number, small = false): HTMLElement {
       make('p', '', {}, {}, ...lines(t('tree.post.to'))),
     ),
   )
+}
+
+/** A letter somebody was called away from, and the sealed one it was to replace. */
+let draft = ''
+let draftOf: MadeThing | undefined
+
+/** To oneself, a year from now: a sheet, a pencil, and an envelope that this board opens in December. */
+function letter(host: TaskHost): HTMLElement {
+  const { t } = host
+  const holder = make('div', 'letter')
+  const written = () => madeAs(host.tree(), LETTER).at(-1)
+  function sealed(): void {
+    const again = button(t('tree.letter.again'), 'button', () => write(written()))
+    holder.replaceChildren(
+      make('div', 'letter-envelope', { role: 'status' }, {}, make('b', '', {}, {}, t('tree.letter.sealed')), make('i')),
+      again,
+    )
+  }
+  function write(sealedOne?: MadeThing): void {
+    if (!draft) draftOf = sealedOne
+    const old = draftOf
+    const sheet = make('textarea', '', {
+      rows: '6',
+      maxlength: String(MAX_HOW),
+      'aria-label': t('tree.letter.write'),
+      placeholder: t('tree.letter.hint'),
+    })
+    sheet.value = draft || (old?.how ?? '')
+    sheet.addEventListener('input', () => {
+      draft = sheet.value
+    })
+    const seal = button(t('tree.letter.seal'), 'button primary', () => {
+      const how = sheet.value.trim()
+      if (!how) return sheet.focus()
+      host.change({ op: 'tree-made', id: old?.id ?? LETTER, how, over: old?.how ?? '' })
+      draft = ''
+      sealed()
+      holder.querySelector('button')?.focus({ preventScroll: true })
+    })
+    holder.replaceChildren(sheet, seal)
+  }
+  if (written()) sealed()
+  else write()
+  return holder
+}
+
+/** Last winter's letter, as it was sealed then. */
+export function mail(host: TaskHost): Task {
+  const { t, room } = host
+  const text = host.letter()
+  room.replaceChildren(
+    make(
+      'div',
+      'tree-mail',
+      {},
+      {},
+      make('p', 'tree-reply', {}, {}, t('tree.mail.do')),
+      make('div', 'letter-open', {}, {}, make('p', '', {}, {}, ...lines(text))),
+      button(t('tree.toTree'), 'button primary', host.leave),
+    ),
+  )
+  host.done()
+  return { destroy() {} }
 }
 
 /** The suitcase: what is still wrapped lies in it, what is not is pinned to its lid. */
@@ -95,7 +192,9 @@ export function suitcase(host: TaskHost, open: (n: number) => void): Task {
         style: `--turn: ${((n * 47) % 23) - 11}deg; --size: ${0.88 + ((n * 7) % 5) * 0.05}`,
       },
       { click: () => open(n), pointerenter: feel, focus: feel, pointerleave: rest, blur: rest },
-      inside ? make('span', 'parcel-tied', { 'aria-hidden': 'true' }) : thing(host, n, true),
+      inside
+        ? make('span', `parcel-tied${PACKED[n] === COUSIN ? ' alive' : ''}`, { 'aria-hidden': 'true' })
+        : thing(host, n, true),
     )
   }
   const later = all.length < PACKED.length ? 'tree.case.later' : 'tree.case.last'
@@ -145,6 +244,8 @@ interface Piece {
   /** Where the hand has it; null: on its own. */
   to: { x: number; y: number } | null
   off: boolean
+  /** With reduced motion it goes where it is. */
+  fades: boolean
 }
 
 /** One parcel: tied, wrapped, open. */
@@ -158,7 +259,7 @@ export function parcel(host: TaskHost, n: number, back: () => void): Task {
   let held: { id: number; piece: Piece; x: number; y: number; moved: boolean; trail: PointerSample[] } | null = null
 
   const inside = make('div', 'parcel-inside', {}, {}, thing(host, n))
-  const wrap = make('div', 'parcel', {}, {}, inside)
+  const wrap = make('div', `parcel${PACKED[n] === COUSIN ? ' alive' : ''}`, {}, {}, inside)
   const feel = make('p', 'parcel-feel', {}, {}, t(`${day}.feel`))
   const tear = button(t('tree.tear'), 'button', () => next())
   const foot = make('div', 'parcel-foot', {}, {}, make('p', 'tree-reply', {}, {}, t('tree.tear.do')), tear)
@@ -166,7 +267,7 @@ export function parcel(host: TaskHost, n: number, back: () => void): Task {
   room.replaceChildren(table)
 
   const piece = (el: HTMLElement): Piece => {
-    const made: Piece = { el, x: 0, y: 0, vx: 0, vy: 0, turn: 0, spin: 0, to: null, off: false }
+    const made: Piece = { el, x: 0, y: 0, vx: 0, vy: 0, turn: 0, spin: 0, to: null, off: false, fades: false }
     el.addEventListener('pointerdown', e => grab(e, made))
     return made
   }
@@ -190,7 +291,7 @@ export function parcel(host: TaskHost, n: number, back: () => void): Task {
     last = now
     let busy = false
     for (const p of twine ? [twine, ...paper] : paper) {
-      if (!p.el.isConnected) continue
+      if (!p.el.isConnected || p.fades) continue
       if (p.to) {
         // On the paper it gives way a little; off it, it is in the hand.
         const k = p.off ? 1 : STIFF
@@ -248,6 +349,7 @@ export function parcel(host: TaskHost, n: number, back: () => void): Task {
     p.to = null
     p.el.classList.remove('held')
     if (!moved) flick(p)
+    else if (p.off && host.still()) fade(p)
     else if (p.off) {
       const v = velocityOf([...trail, { x: e.clientX, y: e.clientY, t: performance.now() }])
       p.vx = v.x
@@ -268,13 +370,18 @@ export function parcel(host: TaskHost, n: number, back: () => void): Task {
     if (p === twine) wrap.classList.add('untied')
   }
 
+  function fade(p: Piece): void {
+    p.fades = true
+    p.el.classList.add('fades')
+    p.el.addEventListener('transitionend', () => p.el.remove(), { once: true })
+  }
+
   /** Off without a hand on it: up a little and away. */
   function flick(p: Piece): void {
     if (p.off) return
     rip(p)
     if (host.still()) {
-      p.el.classList.add('fades')
-      p.el.addEventListener('transitionend', () => p.el.remove(), { once: true })
+      fade(p)
       return
     }
     const side = Math.random() < 0.5 ? -1 : 1
@@ -301,15 +408,32 @@ export function parcel(host: TaskHost, n: number, back: () => void): Task {
     open = true
     const what = PACKED[n]
     const post = typeof what === 'number'
+    const stays = post || !givenBy(n).length
     const ways: HTMLElement[] = [button(t('tree.case.back'), 'button', back)]
     if (host.next) ways.push(button(t('tree.case.next'), 'button', host.next))
-    if (!post) ways.push(button(t('tree.toTree'), 'button primary', host.leave))
+    if (!post && what !== LETTER) ways.push(button(t('tree.toTree'), 'button primary', host.leave))
     ways.at(-1)?.classList.add('primary')
     table.classList.add('open')
-    feel.replaceWith(make('h4', 'parcel-name', {}, {}, t(post ? 'tree.post.name' : `tree.toy.${what}`)))
+    feel.replaceWith(
+      make(
+        'h4',
+        'parcel-name',
+        {},
+        {},
+        t(post ? (what === WIRE ? 'tree.wire.name' : 'tree.post.name') : `tree.toy.${what}`),
+      ),
+    )
     foot.replaceChildren(
-      ...(post || won.length
-        ? [make('p', 'tree-won', { role: 'status' }, {}, post ? t('tree.post.kept') : wonLine(t, won))]
+      ...(stays || won.length
+        ? [
+            make(
+              'p',
+              'tree-won',
+              { role: 'status' },
+              {},
+              post ? t('tree.post.kept') : stays ? t(`tree.${what}.kept`) : wonLine(t, won),
+            ),
+          ]
         : []),
       make('div', 'tree-ways', {}, {}, ...ways),
     )

@@ -25,12 +25,14 @@ const TOP = 84
 /** One step of `dt` seconds with the hook moving sideways at `vx` px/s; `weight` over 1 swings lazily. */
 export function stepSwing(s: Swing, dt: number, vx = 0, weight = 1): void {
   const goal = s.rest + Math.max(-MOST, Math.min(MOST, vx * LEAN))
+  // One that floats above its branch has been over it, and comes back the same way.
+  const top = Math.max(TOP, Math.abs(s.rest) + 40, Math.abs(s.angle))
   for (let left = dt; left > 0; left -= 1 / 240) {
     const h = Math.min(left, 1 / 240)
     s.speed += ((-PULL * (s.angle - goal)) / weight - DRAG * s.speed) * h
     s.angle += s.speed * h
-    if (Math.abs(s.angle) > TOP) {
-      s.angle = Math.sign(s.angle) * TOP
+    if (Math.abs(s.angle) > top) {
+      s.angle = Math.sign(s.angle) * top
       s.speed *= -0.25
     }
   }

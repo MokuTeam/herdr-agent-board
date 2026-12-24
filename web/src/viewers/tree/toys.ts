@@ -1,9 +1,12 @@
 // The decorations with a character (#1415): what each one looks like beyond its picture, what it does
 // by itself while the tree is on show, and what comes of poking it. The rest of them have a line to
 // say, or a few (tree.toy.<id>.poke.<n>), one after the other.
+
+import { flakePicture } from '../../components/flake-paint.ts'
 import { paintTree, sheets } from '../../components/tree-paint.ts'
+import { nameOf } from '../../models/flake.ts'
 import { CELLS, contextOf, MORE_CELLS, TOYS, TREE_ASPECT, treeDay } from '../../models/tree.ts'
-import { make, showCell } from './dom.ts'
+import { madeHow, make, showCell } from './dom.ts'
 import { type TreeHost, timers } from './host.ts'
 import { sparks } from './sparks.ts'
 
@@ -27,6 +30,7 @@ export interface Near {
   dx: number
   dy: number
   kick(speed: number): void
+  poke(): void
 }
 
 export interface Hold {
@@ -249,8 +253,8 @@ const SPECIAL: Record<string, Special> = {
     let asked = 0
     let snowing = false
     const paint = () => {
-      const { hung, star } = host.tree()
-      const next = JSON.stringify([hung.map(h => [h.id, h.x, h.y]), star > 0])
+      const { hung, star, made } = host.tree()
+      const next = JSON.stringify([hung.map(h => [h.id, h.x, h.y]), star > 0, made])
       if (next === looks) return
       looks = next
       void Promise.all([host.picture('tree-small.webp'), sheets(host.picture, hung, '-small')]).then(
@@ -261,7 +265,7 @@ const SPECIAL: Record<string, Special> = {
           inside.height = high + 16
           inside.width = Math.round(high * TREE_ASPECT)
           ctx.translate(0, 16)
-          paintTree(ctx, body, both, { hung, star }, inside.width, high)
+          paintTree(ctx, body, both, { hung, star, made }, inside.width, high)
         },
         () => {},
       )
@@ -343,9 +347,10 @@ const SPECIAL: Record<string, Special> = {
     }
   },
 
-  mitten({ host, tell, kick, near }, after) {
+  mitten({ host, tell, kick, near, rest }, after) {
     let n = 0
     return {
+      changed: () => holdHands('mitten-2', { host, near, rest }),
       poke() {
         for (const [i, by] of [210, -330, 330, -300].entries()) after(i * 190, () => kick(by))
         const cold = near().some(o => o.id === 'limit' && Math.hypot(o.dx, o.dy) < 0.22)
@@ -427,6 +432,154 @@ const SPECIAL: Record<string, Special> = {
     }
   },
 
+  // She has been in the sleeve all the time.
+  'mitten-2': ({ host, near, rest }) => ({
+    changed: () => holdHands('mitten', { host, near, rest }),
+  }),
+
+  nutcracker({ host, picture, tell, kick, near }, after) {
+    let n = 0
+    return {
+      poke() {
+        showCell(picture, MORE_CELLS.cracks)
+        kick(90)
+        after(260, () => showCell(picture, TOYS.nutcracker?.cell ?? 0))
+        const nut = near().find(o => o.id === 'walnut' && Math.hypot(o.dx, o.dy) < 0.24)
+        if (nut && n++ % 2 === 0) {
+          host.found('nut')
+          nut.kick(260)
+          return tell(host.t('tree.toy.nutcracker.nut'))
+        }
+        tell(host.t(`tree.toy.nutcracker.poke.${1 + (n++ % 3)}`))
+      },
+    }
+  },
+
+  // It finds another station each time, and one of them hangs on this very tree.
+  radio({ host, el, tell, near }, after) {
+    let n = 0
+    return {
+      poke() {
+        el.classList.add('on-air')
+        after(5200, () => el.classList.remove('on-air'))
+        const up = near().find(o => o.id === 'astronaut')
+        n++
+        if (up && n % 2) {
+          tell(host.t('tree.toy.radio.contact'))
+          after(1500, () => up.poke())
+          host.found('contact')
+          return
+        }
+        tell(host.t(`tree.toy.radio.poke.${1 + ((n - 1) % 4)}`))
+      },
+    }
+  },
+
+  // In a warm hand there is less of it, and on the tree it grows again.
+  icicle({ host, picture, tell }, after) {
+    let size = 1
+    let held = 0
+    let grows = false
+    const show = () => {
+      picture.style.scale = size.toFixed(3)
+    }
+    const grow = () => {
+      if (grows) return
+      grows = true
+      after(1500, () => {
+        grows = false
+        if (performance.now() - held < 1400) return grow()
+        size = Math.min(1, size + 0.03)
+        show()
+        if (size < 1) grow()
+      })
+    }
+    return {
+      story: () => host.t(size < 0.7 ? 'tree.toy.icicle.small' : 'tree.toy.icicle.story'),
+      dragged() {
+        const now = performance.now()
+        size = Math.max(0.42, size - Math.min(60, held ? now - held : 0) * 0.00007)
+        held = now
+        show()
+        grow()
+      },
+      poke() {
+        size = Math.max(0.42, size - 0.08)
+        held = performance.now()
+        show()
+        grow()
+        tell(
+          host.t(size <= 0.43 ? 'tree.toy.icicle.least' : `tree.toy.icicle.poke.${1 + Math.floor(Math.random() * 2)}`),
+        )
+      },
+    }
+  },
+
+  // For him up is where the feet are.
+  astronaut({ host, tell, rest }, after) {
+    let n = 0
+    let floats = false
+    return {
+      poke() {
+        tell(host.t(`tree.toy.astronaut.poke.${1 + (n++ % 3)}`))
+        if (floats) return
+        floats = true
+        rest(172)
+        after(7000, () => {
+          floats = false
+          rest(0)
+        })
+      },
+    }
+  },
+
+  // Whose it is, nobody has ever found out.
+  button({ host, tell, near }) {
+    let n = 0
+    return {
+      poke() {
+        const all = near()
+        const one = all[n++ % Math.max(1, Math.min(6, all.length))]
+        if (!one) return tell(host.t('tree.toy.button.alone'))
+        one.kick(60)
+        tell(host.t(`tree.toy.button.asks.${1 + (n % 3)}`, { who: host.t(`tree.toy.${one.id}`) }))
+      },
+    }
+  },
+
+  hedgehog({ host, picture, tell }, after) {
+    let n = 0
+    let ball = false
+    return {
+      poke() {
+        if (ball) return tell(host.t('tree.toy.hedgehog.ball'))
+        ball = true
+        showCell(picture, MORE_CELLS.curled)
+        tell(host.t(`tree.toy.hedgehog.poke.${1 + (n++ % 3)}`))
+        after(4600, () => {
+          ball = false
+          showCell(picture, TOYS.hedgehog?.cell ?? 0)
+        })
+      },
+    }
+  },
+
+  sledge: ({ host, tell, kick }) => {
+    let n = 0
+    return {
+      poke() {
+        kick(n % 2 ? -520 : 520)
+        tell(host.t(`tree.toy.sledge.poke.${1 + (n++ % 3)}`))
+      },
+    }
+  },
+
+  flake: paper,
+  'flake-2': paper,
+  'flake-3': paper,
+  'flake-4': paper,
+  'flake-5': paper,
+
   friday: ({ host, tell }) => ({
     poke() {
       const now = new Date()
@@ -434,6 +587,38 @@ const SPECIAL: Record<string, Special> = {
       tell(now.getDay() === 5 ? host.t('tree.toy.friday.today') : host.t('tree.toy.friday.poke.1', { weekday }))
     },
   }),
+}
+
+/** Cut once more, it is another one. It turns on its thread, first one way and then back. */
+function paper({ host, el, picture, tell }: Hold): Partial<Character> {
+  const id = el.dataset.toy ?? ''
+  let how = madeHow(id)
+  let n = 0
+  const line = () => host.t('tree.toy.flake.named', { name: host.t(`tree.f.name.${1 + nameOf(how ?? '')}`) })
+  return {
+    story: line,
+    changed() {
+      const now = madeHow(id)
+      if (now === how) return
+      how = now
+      picture.replaceChildren(flakePicture(how, 224))
+    },
+    poke() {
+      if (!host.still())
+        picture.firstElementChild?.animate?.(
+          [{ transform: 'rotateY(0)' }, { transform: `rotateY(${n % 2 ? -720 : 720}deg)` }],
+          { duration: 2600, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' },
+        )
+      tell(host.t(`tree.toy.flake.poke.${1 + (n++ % 3)}`))
+    },
+  }
+}
+
+/** Two that belong together, side by side: they lean to each other. */
+function holdHands(other: string, { host, near, rest }: Pick<Hold, 'host' | 'near' | 'rest'>): void {
+  const by = near().find(o => o.id === other && Math.hypot(o.dx, o.dy) < 0.2)
+  rest(by ? -Math.sign(by.dx || 1) * 15 : 0)
+  if (by) host.found('mittens')
 }
 
 export function character(id: string, hold: Hold): Character {

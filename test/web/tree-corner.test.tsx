@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { applyWinter, emptyWinter, type Winter, type WinterOp } from '../../src/core/winter.ts'
+import { loadViewer } from '../../web/src/components/files/viewers.ts'
 import { MIDNIGHT_KEY, toMidnight } from '../../web/src/components/midnight.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TreeCorner } from '../../web/src/components/TreeCorner.tsx'
@@ -382,4 +383,24 @@ test('the dusk of midnight is behind the cards in either theme, and what stands 
   const calm = midnight({ by: null, line: 'New year', still: true })
   expect([win.document.querySelectorAll('.midnight-dusk').length, root_.dataset.dusk]).toEqual([0, undefined])
   calm.destroy()
+})
+
+test('the small tree is painted anew when what hangs there was made anew, and not for a letter (#1495)', async () => {
+  status = 200
+  let painted = 0
+  await loadViewer('small-tree', async () => ({ paint: async () => void painted++ }))
+  await show(DEC, [
+    { op: 'tree-made', id: 'flake', how: 'first' },
+    { op: 'tree-hang', id: 'flake', x: 0.5, y: 0.5, from: 'desktop' },
+  ])
+  const after = async (op: WinterOp) => {
+    painted = 0
+    await act(async () => {
+      changeWinter(op)
+      await new Promise(r => setTimeout(r, 20))
+    })
+    return painted
+  }
+  expect(await after({ op: 'tree-made', id: 'flake', how: 'second', over: 'first' })).toBe(1)
+  expect(await after({ op: 'tree-made', id: 'letter', how: 'Hello', over: '' })).toBe(0)
 })
