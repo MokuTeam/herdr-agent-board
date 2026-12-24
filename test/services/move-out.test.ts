@@ -3,7 +3,7 @@
 // transcript's first lines (#621); the folder it runs in here, whose project folder holds the
 // transcript, is the one that travels.
 import { beforeEach, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createMoveRecord, dropMoveRecord, type MoveRecord } from '../../src/adapters/switch-records.ts'
 import {
@@ -121,6 +121,49 @@ test.each([
     expect(r2.ok && r2.pack.cwd).toBe(fresh)
   },
 )
+
+test('a session in a folder reached through a symlink packs with its place in the checkout, whose root git gives as the real path (#1124)', async () => {
+  const dir = join(home, '.claude')
+  const real = join(home, 'disk', 'atlas')
+  mkdirSync(join(real, 'web'), { recursive: true })
+  const link = join(home, 'atlas')
+  symlinkSync(real, link, 'junction') // a junction on win32, a plain link elsewhere
+  const cwd = join(link, 'web')
+  const project = join(dir, 'projects', projectFolderName(cwd))
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, `${S}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: S })}\n`)
+  const out = createMoveOut({
+    deps: { profiles: () => ({ list: [{ id: 'default', dir, title: 'Default', hidden: false }] }) } as unknown as Deps,
+    items: () =>
+      [
+        {
+          key: S,
+          session: S,
+          name: 'Atlas',
+          agent: 'claude',
+          cwd,
+          sleeping: true,
+          profile: 'default',
+          category: 'atlas',
+        },
+      ] as unknown as Item[],
+    log: () => {},
+    git: {
+      checkout: async () => ({
+        root: realpathSync(real),
+        remote: { name: 'origin', url: 'git@github.com:anna/atlas.git', address: 'github.com/anna/atlas' },
+        clean: true,
+        headPushed: true,
+      }),
+      info: async () => ({ root: realpathSync(real), branch: 'main' }),
+      identity: async () => null,
+      changes: async () => ({ head: 'c'.repeat(40), changes: { files: [], deleted: [], odd: [] } }),
+    },
+  })
+  const r = await out.pack(S, 'laptop')
+  if (!r.ok) throw new Error(r.why)
+  expect(r.pack.folder.subdir).toBe('web')
+})
 
 test('a session a move to the other agent holds (#1169): not packed for another device, a dry run either, its folder not looked at; packed once that move ended', async () => {
   const dir = join(home, '.claude')
