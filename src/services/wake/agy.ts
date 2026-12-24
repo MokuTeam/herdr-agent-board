@@ -61,6 +61,8 @@ export interface AgyOps extends ShellAgentOps {
 /** Codex readiness requires a session ID, reported by herdr or verified from foreground argv. */
 export interface CodexOps extends ShellAgentOps {
   codex: { line(session: string): string | null; draft(screen: string): string | null }
+  /** Last activity timestamp (ms) for the conversation, or null when unknown. */
+  lastActivity?(session: string): number | null
 }
 
 type SleeperOps = AgyOps | CodexOps

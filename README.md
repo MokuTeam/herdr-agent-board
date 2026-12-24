@@ -2649,7 +2649,7 @@ conversation from where its last round stopped, 64 MB a round at most: one longe
 wake, keeps its session up until it has been read through (a round for every 64 MB), and so does
 `--reap-dry`, which reads once, calling it a session with scheduled jobs.
 `bun src/entrypoints/wake.ts --reap-dry`, in the plugin's folder, prints the verdict for every
-Claude and Antigravity pane without putting anything to sleep; Codex panes are not in it.
+Claude, Antigravity and Codex pane without putting anything to sleep.
 
 **A session you `/exit` yourself**, or one that was killed, counts as asleep too while its pane
 stays open, reaper on or not: within 15 seconds its pane is marked `💤` and its card offers Wake,
