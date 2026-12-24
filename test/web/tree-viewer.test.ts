@@ -222,6 +222,23 @@ test('a riddle: wrong three times brings a hint and four to pick from, right bri
   expect(all('.tree-task b').map(b => b.textContent)).toContain(t('tree.riddle', { n: 2 }))
 })
 
+test('the first look says what there is to do, what it is for, and that more comes', async () => {
+  await open()
+  expect(one('.tree-side').textContent).toContain(t('tree.box.empty'))
+  expect(all('.tree-task').length).toBeGreaterThan(3)
+  // Right under the heading: on a phone the end of the list is out of view.
+  expect(one('.tree-backlog h4').nextElementSibling?.firstElementChild?.textContent).toBe(t('tree.more'))
+  view?.destroy()
+  // Switched on in November there is nothing new for weeks, and in January there is no more to come.
+  for (const day of [new Date(2026, 10, 20), new Date(2027, 0, 5)]) {
+    setSystemTime(day)
+    await open()
+    expect(all('.tree-later')).toEqual([])
+    view?.destroy()
+  }
+  setSystemTime(new Date(2026, 11, 20, 12))
+})
+
 test('all of today answered: it says when the next one comes, and after the last day nothing is promised', async () => {
   const done = RIDDLE_TOYS.map(toy => ({ id: riddleId(toy), at: 1 }))
   await open({ done: done.slice(0, 6) })

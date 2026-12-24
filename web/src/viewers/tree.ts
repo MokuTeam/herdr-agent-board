@@ -153,8 +153,10 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
     // What waits for somebody comes first, and the star before all once it is open.
     const order = (el: HTMLElement) => (el.dataset.done ? 2 : el.classList.contains('open') ? 0 : 1)
     rows.sort((a, b) => order(a) - order(b))
-    const more = questsOpen(now).length < QUESTS.length || riddlesOpen(now) < RIDDLE_TOYS.length
-    if (n < 0 && more) rows.push(line('tree.tomorrow'))
+    // Said from the first look on, and not of a tree switched on before its days.
+    const more = treeDay(now) > 0 && (questsOpen(now).length < QUESTS.length || riddlesOpen(now) < RIDDLE_TOYS.length)
+    if (more && n >= 0) rows.unshift(line('tree.more'))
+    else if (more) rows.push(line('tree.tomorrow'))
     else if (!more && rows.every(el => el.dataset.done)) rows.unshift(line('tree.all'))
     if (treeDay(now) > LAST_GREEN && !tree.later) rows.unshift(fate())
     // Rows that say the same stay, and the focus with them.

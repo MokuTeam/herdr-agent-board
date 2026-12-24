@@ -8,9 +8,10 @@ import type { Entry } from './strings.ts'
 export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
   en: {
     'tree.box': 'The box',
-    'tree.box.empty': 'Empty so far. The frog has the toys, and she drives a bargain.',
+    'tree.box.empty': 'Empty so far. The frog trades toys for finished tasks.',
     'tree.box.out': 'Everything is on the tree.',
     'tree.backlog': 'Backlog',
+    'tree.more': 'Something new every day until 31 December. No deadlines, we checked.',
     'tree.tomorrow': 'The next one opens tomorrow. A sprint is a sprint.',
     'tree.all': 'The backlog is empty. Take a screenshot, nobody will believe you.',
     'tree.done': 'done',
@@ -461,9 +462,10 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
   },
   ru: {
     'tree.box': 'Коробка',
-    'tree.box.empty': 'Пока пусто. Игрушки у лягушки, она торгуется.',
+    'tree.box.empty': 'Пока пусто. Лягушка меняет игрушки на сделанные задачи.',
     'tree.box.out': 'Всё на ёлке.',
     'tree.backlog': 'Бэклог',
+    'tree.more': 'До 31 декабря каждый день что-то новое. Дедлайнов нет, мы проверили.',
     'tree.tomorrow': 'Следующее откроется завтра. Спринт есть спринт.',
     'tree.all': 'Бэклог пуст. Сделай скриншот, иначе не поверят.',
     'tree.done': 'готово',
