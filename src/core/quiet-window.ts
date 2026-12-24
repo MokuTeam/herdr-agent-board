@@ -1,7 +1,8 @@
 // The quiet window (config.json `quietWindow`): a daily stretch of local time in which nothing
 // wakes a session by itself. The scheduler holds its due runs (reminders, restarts, sleeps)
-// until the window ends; they go then, as runs that came due while the board was off do. Waking
-// by hand (the board, `board resume`, a Telegram message) is not held.
+// until the window ends; they go then, as runs that came due while the board was off do. No
+// verifier is started for a held done meanwhile (services/work-verify.ts, #1102). Waking by hand
+// (the board, `board resume`, a Telegram message) is not held.
 //
 //   "quietWindow": { "start": "23:00", "end": "08:00", "timeZone": "Europe/Berlin" }
 //

@@ -2201,6 +2201,9 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   prompt a session by itself: reminders, scheduled runs, sleeps and restarts. Held runs do not
   count against `scheduleWaitMin`; they go when the window ends, as runs that came due while the
   board was off do. What you do by hand (the board, `board resume`, a Telegram message) is not held.
+  No verifier starts in it either ("Verified done" under [Threads](#threads)): a held done keeps its
+  place, and its time limit starts with its verifier. When the window ends the oldest go first,
+  `"max"` at once. A verifier that already runs goes on.
 - At most 30 entries per session.
 - The terminal board shows `⏰` (`⏳` for one that waits until the session is free) and the soonest
   time by a card's age, the count in its header.

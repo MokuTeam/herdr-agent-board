@@ -7,7 +7,8 @@
 // hands to due(): past the limit with no verdict, the thread goes to the owner; after the verdict (board thread verdict moves the entry to now) the verifier
 // is archived once it is free. Everything the thread says is an entry, so a board that restarts in
 // the middle finds it all again: a running verifier keeps its entry (the sweep puts back one that
-// went), a held done with none is started on the next tick.
+// went), a held done with none is started on the next tick. In the quiet window (#1102) none is
+// started: held dones keep their place until it ends, and a time limit starts with its verifier.
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
@@ -29,6 +30,7 @@ import { categoryInfo } from '../core/categories.ts'
 import { sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
 import { type NodeStatus, nodeKey, parseNodeKey } from '../core/nodes.ts'
 import { DEFAULT_PROFILE } from '../core/profiles.ts'
+import { inQuietWindow, quietWindowOf } from '../core/quiet-window.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Config, Item } from '../core/types.ts'
 import {
@@ -543,6 +545,10 @@ export function createVerifier(host: VerifyHost): Verifier {
       let count = running.length
       const waiting = heldThreads(db).filter(h => !h.verify?.run)
       if (!waiting.length || count >= v.max) return
+      // None in the quiet window (#1102): each is a new session. A window that cannot be read is none,
+      // as for the scheduler, which logs it.
+      const quiet = quietWindowOf(host.cfg.quietWindow)
+      if (quiet && 'window' in quiet && inQuietWindow(quiet.window, now())) return
       const board = await items()
       for (const h of waiting) {
         if (count >= v.max) break
