@@ -15,7 +15,7 @@ import { readTar } from '../../src/core/tar.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { nodeBoard, nodePair, PAIR_ENV } from '../support/node-pair.ts'
 import { gitDir, type PluginRepo, pluginRepo } from '../support/plugin-tar.ts'
-import { sandbox, until } from '../support/sandbox.ts'
+import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
 /** A scratch folder for the test, gone with it. */
@@ -39,6 +39,59 @@ function nodePlugin(repo: PluginRepo, root: string): void {
 // git on Windows may write the archive with CRLF line ends (core.autocrlf): the content is compared as lines.
 const text = (...p: string[]): string => readFileSync(join(...p), 'utf8').replaceAll('\r\n', '\n')
 const sha = (bytes: Uint8Array): string => new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
+
+/** The `board` command on a sandbox board: it finds the running one by the port in config.json on disk. */
+function cliOn(box: Sandbox, url: string, config: Record<string, unknown>) {
+  const onDisk = join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board', 'config.json')
+  mkdirSync(dirname(onDisk), { recursive: true })
+  writeFileSync(
+    onDisk,
+    JSON.stringify({
+      ...config,
+      port: Number(new URL(url).port),
+      categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+      wakeUrl: null,
+      refreshSec: 3600,
+    }),
+  )
+  return (args: string[]) => box.run('cli', { args, env: { CLAUDE_CODE_SESSION_ID: '' } }).exited
+}
+
+const CALL_DOOR = '/api/mokupilot/node-call'
+const postJson = async (url: string, headers: Record<string, string>, body: unknown): Promise<Record<string, string>> =>
+  (await (await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).json()) as never
+
+/** A call's agent: answers each line it reads, until the call ends. */
+function callAgent(dir: string): string {
+  const file = join(dir, 'claude.mjs')
+  const answer = `console.log(JSON.stringify({ type: 'result', result: 'heard ' + JSON.parse(line).message.content }))`
+  writeFileSync(file, `#!/usr/bin/env bun\nfor await (const line of console) ${answer}\n`, { mode: 0o755 })
+  return file
+}
+
+/** An idle session with its conversation on disk, as a call's fork needs it. */
+function talked(box: Sandbox, session: string) {
+  const folder = join(box.env.HOME ?? box.dir, '.claude', 'projects', projectFolderName(box.dir))
+  mkdirSync(folder, { recursive: true })
+  const line = { type: 'user', cwd: box.dir, sessionId: session, message: { role: 'user', content: 'hi' } }
+  writeFileSync(join(folder, `${session}.jsonl`), `${JSON.stringify(line)}\n`)
+  return [
+    { pane_id: 'p1', agent: 'claude', agent_session: { value: session }, agent_status: 'idle' as const, cwd: box.dir },
+  ]
+}
+
+/** A call opened at `url` to a session of `device`, its agent started: the grant, its headers and the run. */
+async function callTo(url: string, session: string, device: string) {
+  let call: Record<string, string> = {}
+  await until(async () => {
+    call = await postJson(`${url}${CALL_DOOR}/open`, { 'x-board': '1' }, { session, device })
+    return !!call.url
+  }, 10_000)
+  const auth = { authorization: `Bearer ${call.token}` }
+  const run = await postJson(`${call.url}/start`, auth, { fork: true })
+  expect(run).toMatchObject({ ok: true })
+  return { path: new URL(call.url ?? '').pathname, auth, run: run.id ?? '' }
+}
 
 describe('a node updates to its master’s commit', () => {
   test('shipped by itself, the node comes back on the new commit, and its panes were never closed', async () => {
@@ -126,65 +179,124 @@ describe('a node updates to its master’s commit', () => {
     expect(text(root, '.archive-commit')).toBe(`${repo.b}\n`)
   }, 90_000)
 
-  test("a MokuPilot call on the node holds its update over the master's own restart, and it goes once the call ends (#1454)", async () => {
+  for (const how of ['hung up', 'forced from the node'] as const)
+    test(`a MokuPilot call on the node holds its update over the master's own restart, asked too, until it is ${how} (#1454, #1024)`, async () => {
+      const dir = await scratch()
+      const repo = pluginRepo(join(dir, 'repo'))
+      const checkout = (commit: string) => Bun.spawnSync(['git', '-C', repo.dir, 'checkout', '-q', commit])
+      checkout(repo.a)
+      const root = join(dir, 'node', 'agent-board')
+      nodePlugin(repo, root)
+      const session = '11111111-2222-3333-4444-555555555555'
+      const pair = await nodePair({
+        env: { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux' },
+        masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
+        // paced as the rest: a minute without MokuPilot's stream
+        nodeEnv: () => ({ CLAUDE_BIN: callAgent(dir), BOARD_PILOT_CALL_IDLE_MS: '3000000' }),
+        panes: (_id, box) => talked(box, session),
+      })
+      const node = pair.nodes[0]
+      if (!node) throw new Error('no node')
+      await pair.waitDevice('server-1', d => d.sameCommit === true, 10_000)
+      const call = await callTo(pair.master.url, session, 'server-1')
+      const said = { line: JSON.stringify({ message: { content: 'and the tests?' } }) }
+      const door = `${call.path}/runs/${call.run}`
+      expect(await postJson(`${pair.master.url}${door}/stdin`, call.auth, said)).toMatchObject({ ok: true })
+      // the master updates itself: it is back on B, the node idle on A, its call still on
+      checkout(repo.b)
+      pair.master.proc.kill()
+      await pair.master.proc.exited
+      const back = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+      const row = async (): Promise<{ updateWaits?: unknown; status?: { calls?: number } } | undefined> =>
+        (
+          (await (await fetch(`${back.url}/api/nodes`)).json()) as { devices: { id: string; updateWaits?: unknown }[] }
+        ).devices.find(d => d.id === 'server-1')
+      await until(async () => (await row())?.updateWaits !== undefined, 10_000)
+      expect(await row()).toMatchObject({ updateWaits: { turns: 0, starts: 0, call: true }, status: { calls: 1 } })
+      // MokuPilot comes back to the same run: what the agent said while the master was away is there
+      const stream = await fetch(`${back.url}${door}/events`, { headers: call.auth })
+      expect(stream.status).toBe(200)
+      const reader = (stream.body as ReadableStream<Uint8Array>).getReader()
+      let heard = ''
+      while (!heard.includes('heard and the tests?')) {
+        const next = await reader.read()
+        if (next.done) throw new Error(`the stream ended: ${heard}`)
+        heard += new TextDecoder().decode(next.value)
+      }
+      await reader.cancel()
+      // asked on the master, and by the node's own board update: refused with the reason
+      const onMaster = cliOn(pair.master.box, back.url, pair.masterConfig)
+      const onNode = cliOn(node.box, node.url, {
+        language: 'en',
+        node: { id: node.id, port: node.doorPort, workRoot: node.box.dir },
+      })
+      const why =
+        'the restart would cut off a MokuPilot call; it updates by itself once the call ends, or now with --force'
+      for (const r of [await onMaster(['nodes', 'update', 'server-1']), await onNode(['update'])])
+        expect([r.code, r.stdout]).toEqual([1, `not updated · server-1: ${why}\n`])
+      await Bun.sleep(1000)
+      expect(node.proxy.requests.filter(r => r.includes('/api/node/update'))).toEqual([])
+      const logs = (): string[] => back.proc.messages.flatMap(m => (m as { log?: string }).log ?? [])
+      expect(logs().filter(l => l.includes('waits for a MokuPilot call'))).toHaveLength(1)
+      const to = repo.b.slice(0, 12)
+      for (const where of ['this computer', 'server-1'])
+        expect(logs()).toContain(
+          `nodes: not updating server-1 to ${to} yet (asked by the command line, ${where}): a MokuPilot call`,
+        )
+      if (how === 'hung up') await postJson(`${back.url}${call.path}/end`, call.auth, {})
+      else void onNode(['update', '--force'])
+      const ended = await Promise.race([node.proc.exited, Bun.sleep(30_000).then(() => null)])
+      expect(ended?.code).toBe(75)
+      expect(text(root, '.archive-commit')).toBe(`${repo.b}\n`)
+      const forced = how === 'hung up' ? '' : ', --force'
+      expect(logs()).toContain(`nodes: updating server-1 to ${to} (asked by the command line, server-1${forced})`)
+    }, 90_000)
+
+  test("the master's own update waits for a call whose agent it runs, not for one on a node (#1024)", async () => {
     const dir = await scratch()
     const repo = pluginRepo(join(dir, 'repo'))
-    const checkout = (commit: string) => Bun.spawnSync(['git', '-C', repo.dir, 'checkout', '-q', commit])
-    checkout(repo.a)
+    const git = (...args: string[]) =>
+      Bun.spawnSync(['git', ...args])
+        .stdout.toString()
+        .trim()
+    const mine = join(dir, 'master', 'agent-board')
+    git('clone', '-q', repo.dir, mine)
+    git('-C', mine, 'reset', '-q', '--hard', repo.a)
     const root = join(dir, 'node', 'agent-board')
     nodePlugin(repo, root)
-    // the call's agent: reads its lines until the call ends
-    const claude = join(dir, 'claude.mjs')
-    writeFileSync(claude, '#!/usr/bin/env bun\nfor await (const _ of process.stdin);\n', { mode: 0o755 })
-    const session = '11111111-2222-3333-4444-555555555555'
+    const [here, there] = ['11111111-2222-3333-4444-555555555555', '22222222-3333-4444-5555-666666666666']
     const pair = await nodePair({
-      env: { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux' },
-      masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
-      // paced as the rest: a minute without MokuPilot's stream, which this test does not open
-      nodeEnv: () => ({ CLAUDE_BIN: claude, BOARD_PILOT_CALL_IDLE_MS: '3000000' }),
-      panes: (_id, box) => {
-        const folder = join(box.env.HOME ?? box.dir, '.claude', 'projects', projectFolderName(box.dir))
-        mkdirSync(folder, { recursive: true })
-        const line = { type: 'user', cwd: box.dir, sessionId: session, message: { role: 'user', content: 'hi' } }
-        writeFileSync(join(folder, `${session}.jsonl`), `${JSON.stringify(line)}\n`)
-        return [
-          { pane_id: 'p1', agent: 'claude', agent_session: { value: session }, agent_status: 'idle', cwd: box.dir },
-        ]
+      env: {
+        BOARD_TEST_PLUGIN_ROOT: root,
+        BOARD_TEST_PLATFORM: 'linux',
+        CLAUDE_BIN: callAgent(dir),
+        BOARD_PILOT_CALL_IDLE_MS: '3000000',
       },
+      masterEnv: { BOARD_TEST_PLUGIN_ROOT: mine, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
+      masterPanes: box => talked(box, here),
+      panes: (_id, box) => talked(box, there),
     })
     const node = pair.nodes[0]
     if (!node) throw new Error('no node')
-    await pair.waitDevice('server-1', d => d.sameCommit === true, 10_000)
-    const post = async (url: string, headers: Record<string, string>, body: unknown): Promise<Record<string, string>> =>
-      (await (await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).json()) as never
-    const door = '/api/mokupilot/node-call'
-    let call: Record<string, string> = {}
-    await until(async () => {
-      call = await post(`${pair.master.url}${door}/open`, { 'x-board': '1' }, { session, device: 'server-1' })
-      return !!call.url
-    }, 10_000)
-    const auth = { authorization: `Bearer ${call.token}` }
-    expect(await post(`${call.url}/start`, auth, { fork: true })).toMatchObject({ ok: true })
-    // the master updates itself: it is back on B, the node idle on A, its call still on
-    checkout(repo.b)
-    pair.master.proc.kill()
-    await pair.master.proc.exited
-    const back = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
-    const row = async (): Promise<{ updateWaits?: unknown; status?: { calls?: number } } | undefined> =>
-      (
-        (await (await fetch(`${back.url}/api/nodes`)).json()) as { devices: { id: string; updateWaits?: unknown }[] }
-      ).devices.find(d => d.id === 'server-1')
-    await until(async () => (await row())?.updateWaits !== undefined, 10_000)
-    expect(await row()).toMatchObject({ updateWaits: { turns: 0, starts: 0, call: true }, status: { calls: 1 } })
-    await Bun.sleep(1000)
-    expect(node.proxy.requests.filter(r => r.includes('/api/node/update'))).toEqual([])
-    const said = back.proc.messages.filter(m => (m as { log?: string }).log?.includes('waits for a MokuPilot call'))
-    expect(said).toHaveLength(1)
-    // hung up
-    await post(`${back.url}${new URL(call.url ?? '').pathname}/end`, auth, {})
-    const ended = await Promise.race([node.proc.exited, Bun.sleep(30_000).then(() => null)])
-    expect(ended?.code).toBe(75)
-    expect(text(root, '.archive-commit')).toBe(`${repo.b}\n`)
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    // the node's MokuPilot calls a session of the master, the master's one a session of the node
+    const own = await callTo(node.url, here, 'laptop')
+    await callTo(pair.master.url, there, 'server-1')
+    const r = await cliOn(pair.master.box, pair.master.url, pair.masterConfig)(['update'])
+    expect([r.code, r.stdout]).toEqual([
+      1,
+      'not updated · Waiting for a MokuPilot call: the restart would cut it off. The update goes in once the call ends; board update --force does not wait.\n',
+    ])
+    expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.a)
+    await postJson(`${node.url}${own.path}/end`, own.auth, {})
+    const asked = await postJson(`${pair.master.url}/api/self-update`, { 'x-board': '1' }, { op: 'check', by: 'page' })
+    expect(asked.result).toMatchObject({ outcome: 'updated', restarting: true })
+    expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.b)
+    const logs = pair.master.proc.messages.flatMap(m => (m as { log?: string }).log ?? [])
+    expect(logs).toContain('self-update: skipped (call) (asked by the command line, this computer)')
+    expect(
+      logs.filter(l => l.startsWith('self-update: main ') && l.endsWith('(asked by the page, this computer)')),
+    ).toHaveLength(1)
   }, 90_000)
 
   test('asked by `board nodes update`: a node on this commit is current; one whose update fails says so on its row', async () => {
@@ -215,27 +327,7 @@ describe('a node updates to its master’s commit', () => {
       method === 'POST' && path === '/api/node/update'
         ? Response.json({ ok: false, error: 'install', detail: 'no network' }, { status: 500 })
         : null
-    // The CLI finds the running board by the port in config.json on disk: the master's config as it runs.
-    const onDisk = join(
-      pair.master.box.env.APPDATA as string,
-      'herdr',
-      'plugins',
-      'config',
-      'agent-board',
-      'config.json',
-    )
-    mkdirSync(dirname(onDisk), { recursive: true })
-    writeFileSync(
-      onDisk,
-      JSON.stringify({
-        ...pair.masterConfig,
-        port: Number(new URL(pair.master.url).port),
-        categories: [{ id: 'other', title: 'Other', color: 'gray' }],
-        wakeUrl: null,
-        refreshSec: 3600,
-      }),
-    )
-    const cli = (args: string[]) => pair.master.box.run('cli', { args, env: { CLAUDE_CODE_SESSION_ID: '' } }).exited
+    const cli = cliOn(pair.master.box, pair.master.url, pair.masterConfig)
     expect((await cli(['nodes'])).stdout).toContain('· another commit · its update waits for 1 session in a turn (')
     const r = await cli(['nodes', 'update', 'server-1'])
     expect(r.stdout).toBe(

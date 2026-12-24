@@ -93,7 +93,7 @@ export function UpdatesPanel({ open, onClose, back }: UpdatesPanelProps) {
         busy={busy}
         note={note}
         canEdit={canEdit}
-        onCheck={() => void send('check', { op: 'check' })}
+        onCheck={() => void send('check', { op: 'check', by: 'page' })}
         onSettings={s => void send('settings', { op: 'settings', ...s })}
       />
     </Panel>

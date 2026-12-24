@@ -49,6 +49,7 @@ export type SkipReason =
   | 'diverged'
   | 'lockfiles'
   | 'busy'
+  | 'call'
   | 'restart'
   | 'running'
 
@@ -67,6 +68,7 @@ export const SKIP_REASONS: readonly SkipReason[] = [
   'diverged',
   'lockfiles',
   'busy',
+  'call',
   'restart',
   'running',
 ]
@@ -103,9 +105,20 @@ export interface PendingUpdate {
   wake: boolean
 }
 
+/** An update a call holds (#1024), kept until a check gets past it: as it was asked for, and since when it waits. */
+export interface HeldUpdate {
+  since: number
+  byHand: boolean
+  /** Who asked, in the log's words. */
+  by?: string
+  /** The owner was told that it waits for long. */
+  told?: boolean
+}
+
 export interface UpdateState {
   /** The last check, whatever came of it. */
   last?: UpdateRecord
+  held?: HeldUpdate
   /** The last check that updated: what came in last time. */
   lastUpdate?: UpdateRecord
   pending?: PendingUpdate
@@ -125,6 +138,8 @@ export interface UpdateState {
 export const BACK_MS = 3 * 60_000
 /** A check that waited on a launch in flight is tried again this soon. */
 export const BUSY_RETRY_MS = 5 * 60_000
+/** A board that could update and did not for this long is said to the owner: this one, or a device (services/nodes/update.ts). */
+export const BEHIND_MS = 3 * 60 * 60_000
 const HOUR = 60 * 60_000
 
 /** The checkout as it is before the fetch. */
@@ -312,6 +327,13 @@ export function standing(cfg: AutoUpdateConfig, s: UpdateState, now: number): Up
       key: `failed.${last.reason ?? 'install'}`,
       values: { from: shortSha(last.from), to: shortSha(last.to), detail: last.detail ?? '' },
     }
+  if (last.outcome === 'skipped' && last.reason === 'call') {
+    // The schedule's own, turned off since: nothing waits any more.
+    if (!cfg.on && !last.byHand) return null
+    const waits = now - (s.held?.since ?? last.at)
+    if (waits < BEHIND_MS) return { level: 'ok', key: 'skipped.call', values: {} }
+    return { level: 'warn', key: 'waitsLong', values: { n: Math.floor(waits / HOUR) } }
+  }
   if (last.outcome === 'skipped')
     return {
       level: last.reason === 'node' || last.reason === 'busy' || last.reason === 'running' ? 'ok' : 'warn',
@@ -356,7 +378,9 @@ export function selfUpdateCheck(raw: unknown, s: UpdateState, now: number, t: Tr
               ? 'selfUpdate.doctor.fixBack'
               : st.key === 'failed.installer'
                 ? 'selfUpdate.doctor.fixInstaller'
-                : 'selfUpdate.doctor.fix',
+                : st.key === 'waitsLong'
+                  ? 'selfUpdate.doctor.fixCall'
+                  : 'selfUpdate.doctor.fix',
           ),
     code: '',
   }

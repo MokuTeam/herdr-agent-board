@@ -8,6 +8,7 @@ import { shownProfiles } from '../core/profiles.ts'
 import {
   FAIL_REASONS,
   firstLines,
+  type HeldUpdate,
   type PendingUpdate,
   SKIP_REASONS,
   shortSha,
@@ -77,11 +78,22 @@ function asPending(v: unknown): PendingUpdate | undefined {
   }
 }
 
+function asHeld(v: unknown): HeldUpdate | undefined {
+  if (!isRecord(v) || !num(v.since)) return undefined
+  return {
+    since: v.since,
+    byHand: v.byHand === true,
+    ...(str(v.by) && { by: v.by }),
+    ...(v.told === true && { told: true }),
+  }
+}
+
 /** The state file as it is; an unreadable one reads as empty. */
 export function readSelfUpdate(file = selfUpdateFile()): UpdateState {
   const raw = readJson(file, isRecord)
   if (!raw) return {}
   const last = asRecord(raw.last)
+  const held = asHeld(raw.held)
   const lastUpdate = asRecord(raw.lastUpdate)
   const pending = asPending(raw.pending)
   const failure = asRecord(raw.failure)
@@ -92,6 +104,7 @@ export function readSelfUpdate(file = selfUpdateFile()): UpdateState {
       : undefined
   return {
     ...(last && { last }),
+    ...(held && { held }),
     ...(lastUpdate && { lastUpdate }),
     ...(pending && { pending }),
     ...(failure && { failure }),

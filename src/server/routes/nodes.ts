@@ -31,6 +31,7 @@ import type { NodeSetup } from '../../services/nodes/setup.ts'
 import type { NodeUpdater } from '../../services/nodes/update.ts'
 import { auditForwarded } from '../../services/secrets.ts'
 import { json, type Route } from '../http.ts'
+import { askedBy } from './asked-by.ts'
 
 /**
  * `{ op: 'secret', id, sink, values, fingerprint }`: the values to the device's
@@ -352,7 +353,7 @@ export function nodesRoutes(
       method: 'POST',
       path: '/api/nodes',
       guard: ['board-header', 'origin'],
-      async handle(_req, ctx) {
+      async handle(req, ctx) {
         if (!links.on()) return off()
         const body = await ctx.body()
         // Settings, Devices (#510): each edit held to nodesConfig's rules, written by editNodes.
@@ -386,12 +387,14 @@ export function nodesRoutes(
           return json(200, await bundles.syncIfBehind(body.id, body.profile))
         }
         if (body.op === 'secret') return secretToDevice(links, body, body.id)
-        // `{ op: 'update', id }` (#590): this board's commit shipped to the device now.
+        // `{ op: 'update', id, force?, by? }` (#590, #1024): this board's commit shipped to the device now.
         if (body.op === 'update' && updater) {
+          if (body.force !== undefined && typeof body.force !== 'boolean') return json(400, { error: 'force' })
           if (!links.link(body.id)) return json(404, { error: 'device' })
-          const r = await updater.ship(body.id)
-          // Refused here (one under way, nothing to send, the device away or revoked): 409; the node's own failures: 502.
-          const here = ['busy', 'no-checkout', 'offline', 'revoked'].includes(r.error ?? '')
+          const r = await updater.ship(body.id, { force: body.force === true, by: askedBy(req, ctx, body.by) })
+          // Refused here (one under way, a call or a move, nothing to send, the device away or revoked): 409; the
+          // node's own failures: 502.
+          const here = ['busy', 'busy-call', 'busy-move', 'no-checkout', 'offline', 'revoked'].includes(r.error ?? '')
           return json(r.ok ? 200 : here ? 409 : 502, r)
         }
         // `{ op: 'revoke', id, sleep?, forget? }`: sleep unless false, forget only when true.

@@ -47,6 +47,7 @@ import {
   THRESHOLDS,
   type Threshold,
   thresholdTyped,
+  updateHeldText,
 } from '../../models/devices.ts'
 import type { HandoverView } from '../../models/master-handover.ts'
 import type { NodeSetupView } from '../../models/node-setup.ts'
@@ -171,12 +172,17 @@ export function DevicesPanel({
     },
   })
   // Update (#590): the row says how it goes from the payload; only a request the board would not
-  // take at all (no such device, an old board) is a toast.
+  // take at all (no such device, an old board), or not now (a call, a move: #1024), is a toast.
   const update = useCallback(
     (id: string) => {
       const { canEdit, t, toast } = latest.current
       if (!canEdit) return
-      api.post('/api/nodes', { op: 'update', id }).catch(err => {
+      api.post('/api/nodes', { op: 'update', id, by: 'page' }).catch(err => {
+        const later = err instanceof ApiError ? updateHeldText(err.reply.error, t) : null
+        if (later) {
+          toast(later)
+          return
+        }
         if (err instanceof ApiError && (err.status === 502 || err.status === 409)) return
         const refused = err instanceof ApiError ? refusedText(err.status, err.reply.error, t) : null
         toast(refused ?? errorText(err, t), true)

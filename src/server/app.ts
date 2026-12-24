@@ -668,6 +668,7 @@ export async function startServer({
       const n = launches.list().filter(l => l.state !== 'done' && l.state !== 'failed').length
       return n ? `${n} session start${n === 1 ? '' : 's'} in flight` : null
     },
+    inCall: () => !!nodePilotCall?.running().length,
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
@@ -688,6 +689,12 @@ export async function startServer({
     wakeBack: since => wakeBack(since),
     load: () => readSelfUpdate(),
     save: s => saveSelfUpdate(s),
+    tellBehind: ms => {
+      const n = Math.floor(ms / 3_600_000)
+      void notify(t('selfUpdate.behind.title'), t('selfUpdate.behind.body', { n })).catch(err =>
+        log(`self-update: telling the owner: ${messageOf(err)}`),
+      )
+    },
     log,
     now: Date.now,
     changed: () => board.publish(),
