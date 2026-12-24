@@ -2831,7 +2831,9 @@ async function resumeCodex(): Promise<void> {
   const command = codexCommand(cfg.launch?.codex)
   const [program = CODEX_AGENT, ...options] = command
   const argv = [...options, ...(await codexStartArgs(command)), 'resume', id.toLowerCase()]
-  const ran = await runResume(program, argv, { ...process.env, CODEX_HOME: codexHomeOf(transcript) }, cwd)
+  const home = codexHomeOf(transcript)
+  ;(await import('../adapters/codex-hooks.ts')).trustOwnCodexHooks(home, console.error)
+  const ran = await runResume(program, argv, { ...process.env, CODEX_HOME: home }, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }

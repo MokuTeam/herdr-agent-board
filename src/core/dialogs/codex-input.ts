@@ -77,6 +77,19 @@ export function codexUpdateDialog(screen: unknown): boolean {
   )
 }
 
+/**
+ * Whether a Codex pane stops at its startup question about new or changed hooks, "Hooks need review" over three
+ * options (codex-rs/tui/src/startup_hooks_review.rs, the same in 0.178 and 0.180), one of them highlighted.
+ */
+export function codexHooksMenu(screen: unknown): boolean {
+  const lines = stripAnsi(String(screen ?? '')).split(/\r?\n/)
+  const choice = lines.findLastIndex(l => CODEX_CHOICE.test(l))
+  return (
+    /^\s*›\s*\d\.\s+(?:Review hooks|Trust all and continue|Continue without trusting)\b/.test(lines[choice] ?? '') &&
+    lines.slice(0, choice).some(l => /^\s*Hooks need review\s*$/.test(l))
+  )
+}
+
 /** Whether a Codex pane is past its startup dialogs: it shows the composer, empty or with a draft. */
 export function codexComposerUp(ansiScreen: unknown): boolean {
   const lines = stripAnsi(String(ansiScreen ?? '')).split(/\r?\n/)
@@ -126,6 +139,7 @@ export function startupDialogTitle(
     return 'Claude startup dialog'
   }
   if (codexUpdateDialog(ansiScreen)) return CODEX_UPDATE_DIALOG
+  if (codexHooksMenu(ansiScreen)) return 'Codex hooks review'
   if (/retires on|Switch to |Select a model|Choose a model/i.test(plain)) return 'Codex model selection dialog'
   if (/trust this (?:folder|directory|workspace)|Yes, proceed/i.test(plain)) return 'Codex folder trust dialog'
   return 'Codex startup dialog'

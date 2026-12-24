@@ -9,6 +9,7 @@ import { profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import { wakeAgy } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
+import { hooksQuestion } from '../support/codex-hooks.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { enterSandbox, sandbox } from '../support/sandbox.ts'
@@ -603,4 +604,24 @@ test.each(['timeout', 'blocked'] as const)('#1296 logs Codex wake failure for %s
   const expected = why === 'blocked' ? 'it waits for an answer in its terminal' : 'it did not start in time'
   expect(await createWakeEngine(w.deps).wake(ID)).toEqual({ ok: false, error: expected })
   expect(w.log).toContain(`${label} (codex) did not wake: ${expected}`)
+})
+
+test('a Codex that wakes to the question about its hooks waits for the owner: no key goes there, whatever herdr calls it (#1565)', async () => {
+  for (const status of ['idle', 'blocked'] as const) {
+    const w = world()
+    const engine = createWakeEngine(w.deps)
+    expect(await engine.sleep(ID)).toMatchObject({ ok: true })
+    let asked = -1
+    w.io.on(
+      a => a[1] === 'run' && a[3] === LINE,
+      () => {
+        w.pane.agent_status = status
+        w.io.screens[PANE] = hooksQuestion(3)
+        asked = w.io.calls.length
+      },
+    )
+    expect(await engine.wake(ID)).toEqual({ ok: false, error: 'it waits for an answer in its terminal' })
+    expect(asked).toBeGreaterThan(0)
+    expect(w.io.calls.slice(asked).filter(a => /^send/.test(a[1] ?? ''))).toEqual([])
+  }
 })

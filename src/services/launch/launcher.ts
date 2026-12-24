@@ -30,7 +30,8 @@ import { join } from 'node:path'
 import { cleanupAgyClone, cloneAgyConversation } from '../../adapters/agy-fork.ts'
 import { defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { codexStartArgs, NO_UPDATE_CHECK } from '../../adapters/codex-flags.ts'
-import { codexHomeOf, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
+import { codexHomeOf, codexRoot, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
+import { trustOwnCodexHooks } from '../../adapters/codex-hooks.ts'
 import { herdr, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { launchDir, ROOT } from '../../adapters/paths.ts'
@@ -103,6 +104,8 @@ export interface LaunchContext {
   /** A new workspace's first pane and tab: herdr's launcher starts the agent there, not in a new tab. */
   readonly rootPane: string | null
   readonly rootTab: string | null
+  /** `rootPane` came with its workspace, in the env herdr gives it. */
+  readonly bareTab?: boolean
   /** As far as the board knows: it may match a pane to a launch whose launcher has not said one yet. */
   readonly sessionId: string | null
   /**
@@ -220,6 +223,10 @@ function codexEnv(l: CodexLaunch): Env | undefined {
   const home = dedicatedCodexHome()
   return home ? { CODEX_HOME: home } : undefined
 }
+
+/** The Codex home a launch runs in: the one openInProfile gives its tab, else Codex's own (`bareTab`: opened without it). */
+const codexHomeOfLaunch = (l: CodexLaunch & Pick<LaunchContext, 'nodeEnv'> & { bareTab?: boolean }): string =>
+  (l.bareTab ? undefined : (codexEnv(l)?.CODEX_HOME ?? l.nodeEnv?.CODEX_HOME)) || codexRoot()
 
 /**
  * Open a tab or a workspace for a launch, with its profile's env when it sets one. herdr that does
@@ -362,6 +369,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
         on.session(sessionId)
         args.push('--session-id', sessionId)
       }
+      if (kind === CODEX_AGENT) trustOwnCodexHooks(codexHomeOfLaunch({ ...l, codexFork }), console.error)
       const name = uniqueSlug(l.ticketNames ? ticketSlugName(l.name) : slugName(l.name), await takenNames())
       on.step('agent')
       const ms = Math.max(10, Number(spec.timeoutSec) || 120) * 1000

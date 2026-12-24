@@ -38,7 +38,7 @@
 //
 // Every install (but --no-mcp) also registers the board's MCP server (#814, adapters/mcp-register.ts)
 // in each shown profile's user scope and in Codex, agy and pi where they are the board's.
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { installSkill } from '../adapters/agents-skill.ts'
@@ -59,7 +59,14 @@ import {
 } from '../adapters/agy-hooks.ts'
 import { BOARD_RULES, defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
-import { codexHooksPlan, installCodexHooks, labelHerdrHookIn } from '../adapters/codex-hooks.ts'
+import {
+  codexHookFiles,
+  codexHooksPlan,
+  herdrCodexCommands,
+  installCodexHooks,
+  labelHerdrHookIn,
+  withCodexTrust,
+} from '../adapters/codex-hooks.ts'
 import {
   configFile,
   configUnreadableError,
@@ -74,16 +81,13 @@ import { installLaunchers } from '../adapters/launchers.ts'
 import { threadsOnHere } from '../adapters/master-flags-store.ts'
 import { boardMcpRegistered, editCodexConfig, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
 import { ROOT } from '../adapters/paths.ts'
-import { runTree } from '../adapters/process.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { gatherFacts, herdrConfigFile, readText } from '../adapters/setup-facts.ts'
-import { codexHookHashes } from '../core/codex-hooks.ts'
+import { codexHookHashes, type OwnCodexHooks, untrustedCodexHooks } from '../core/codex-hooks.ts'
 import { type InstallPaths, planSettings, planShims } from '../core/install-plan.ts'
 import { t } from '../core/lang.ts'
-import { codexCommand } from '../core/launch/agents.ts'
 import { BOARD_MCP, boardMcpOff, boardMcpUrl, codexSetting, planCodexToml } from '../core/mcp-register.ts'
 import { DEFAULT_PROFILE, shownProfiles } from '../core/profiles.ts'
-import { shQuote } from '../core/server-shell.ts'
 import { boardFiles, checkSetup, report, SKILL, TEAM_SKILL, THREADS_SKILL, tomlValue } from '../core/setup.ts'
 import type { LaunchSpec } from '../core/types.ts'
 import { wakeSwitch } from '../core/wake/config.ts'
@@ -297,51 +301,51 @@ if (args.includes('--codex')) {
           'Either way run each board command as a call of its own that starts with board: no cd, ; or script around it.',
         ].join('\n'),
       )
-    const home = realpathSync(dir)
-    let herdrCommand: string | null = null
+    let herdrCommands: string[] = []
     try {
       await codexIntegrationInstall(dir)
-      herdrCommand = `bash ${shQuote(join(home, 'herdr-agent-state.sh'))} session`
-      if (dedicated) labelHerdrHookIn(dir, t('setup.codexHook.herdr'), herdrCommand)
+      herdrCommands = herdrCodexCommands(dir, agyPlatform === 'win32')
+      if (dedicated) for (const command of herdrCommands) labelHerdrHookIn(dir, t('setup.codexHook.herdr'), command)
       console.log(`herdr's hook: codex integration in ${dir}`)
     } catch (err) {
       console.log(
         `herdr's Codex hook: not installed: ${messageOf(err).split(/\r?\n/)[0]}. Run herdr integration install codex.`,
       )
     }
-    // The fingerprint is internal to Codex. Check new versions against real hashes before adding them.
-    let hashes = new Map<string, string>()
+    // Whatever the version (#1565): a Codex that counts the hash another way asks once, and what it writes
+    // then stays while the hook does (untrustedCodexHooks).
+    let own: OwnCodexHooks | null = null
+    let earlier = new Map<string, string>()
     try {
-      const [exe, ...rest] = codexCommand(rawLaunch()?.codex)
-      const version = await runTree(String(exe), [...rest, '--version'], { timeout: 5000 })
-      if (version.code !== 0 || !/^codex-cli 0\.178\.\d+$/.test(version.stdout.trim())) {
-        console.log('Codex: version unknown or untested, review hooks in /hooks.')
-      } else {
-        // herdr can reorder the groups. Trust the final indices and labels, after both installers.
-        const settings = JSON.parse(readFileSync(plan.file, 'utf8').replace(/^\uFEFF/, ''))
-        const trust = codexHookHashes(settings, join(home, 'hooks.json'), script, herdrCommand)
-        hashes = trust.hashes
-        if (herdrCommand && !trust.herdrTrusted) console.log('Codex: herdr hook not trusted, review in /hooks')
-      }
+      // herdr can reorder the groups. Trust the final indices and labels, after both installers.
+      const hashesOf = (text: string | null): OwnCodexHooks =>
+        codexHookHashes(
+          JSON.parse(text?.replace(/^\uFEFF/, '').trim() || '{}'),
+          codexHookFiles(dir),
+          script,
+          herdrCommands,
+        )
+      own = hashesOf(readFileSync(plan.file, 'utf8'))
+      earlier = hashesOf(plan.before).hashes
+      if (herdrCommands.length && !own.herdrTrusted) console.log('Codex: herdr hook not trusted, review in /hooks')
     } catch (err) {
       console.log(`Codex: hook trust not recorded: ${messageOf(err).split(/\r?\n/)[0]}. Review hooks in /hooks.`)
     }
     try {
       const url = mcpOn() ? boardMcpUrl(loadConfig().port) : null
-      if (url || hashes.size) {
+      if (url || own?.hashes.size) {
         const tools = url ? (await import('./mcp-http.ts')).HTTP_TOOLS : []
         const config = join(dir, 'config.toml')
         const changed = editCodexConfig(config, before => {
           let text = url ? (planCodexToml(before, url) ?? before) : before
           for (const { name } of tools)
             text = codexSetting(text, ['mcp_servers', BOARD_MCP, 'tools', name], 'approval_mode', 'approve')
-          for (const [key, hash] of hashes) text = codexSetting(text, ['hooks', 'state', key], 'trusted_hash', hash)
-          return text
+          return own ? withCodexTrust(text, untrustedCodexHooks(own, text, earlier)) : text
         })
         if (changed) console.log(`Codex: updated ${config}`)
       }
     } catch (err) {
-      const failed = hashes.size ? 'hook trust not recorded' : 'board MCP tools not registered'
+      const failed = own?.hashes.size ? 'hook trust not recorded' : 'board MCP tools not registered'
       console.log(`Codex: ${failed}: ${messageOf(err).split(/\r?\n/)[0]}. Review hooks in /hooks.`)
     }
   } catch (err) {

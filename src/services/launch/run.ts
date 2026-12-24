@@ -120,6 +120,8 @@ export interface Launch extends LaunchRequest {
   /** The terminal of `rootPane` when herdr said, else null. */
   rootTerminal: string | null
   rootTab: string | null
+  /** `rootPane` came with its workspace, in the env herdr gives it. */
+  bareTab?: boolean
   /** A tab the worktree came with, left over once the profile's own tab was opened. */
   spareTab: string | null
   /** The pane `spareTab` came with and its terminal, as herdr said when it opened the tab. */
@@ -437,6 +439,7 @@ export function launchRunner({
     if (l.configDir === null && !vars && !hasCompact && !ws.alreadyOpen && !(l.agent === CODEX_AGENT && l.resume)) {
       l.rootPane = ws.pane
       l.rootTerminal = ws.terminal
+      l.bareTab = true
       if (ws.pane) notePane(l, ws.pane, ws.terminal)
       return
     }

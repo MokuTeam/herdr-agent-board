@@ -17,6 +17,7 @@ import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, codexOpenElsewhere, codexPromptAt } from '../../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../../core/dialogs/agy-dialogs.ts'
+import { codexHooksMenu } from '../../core/dialogs/codex-input.ts'
 import { stripAnsi } from '../../core/dialogs/input-box.ts'
 import { stillTyped } from '../../core/launch/spawn-args.ts'
 import {
@@ -307,6 +308,8 @@ export async function waitAgyReady(
     if (ops.codex) {
       const screen = await ops.herdr.screen(pane).catch(() => '')
       if (codexOpenElsewhere(screen)) return 'locked'
+      // The owner's to answer (#1565), also while herdr calls it idle.
+      if (codexHooksMenu(screen)) return 'blocked'
     }
     if (p.agent_status === 'idle' || p.agent_status === 'done') {
       if (!got) {

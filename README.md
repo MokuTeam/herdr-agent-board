@@ -312,10 +312,13 @@ at unknown paths are preserved because ownership cannot be proved; review those 
 when moving an installation. Unrelated hooks and shell wrappers are never replaced just because
 their text mentions the board's script.
 
-Enable hooks if disabled (`codex features enable hooks`). The installer checks the version of
-`launch.codex` (default `codex`). On Codex 0.178.x it records the board's hooks and herdr's session
-hook in `config.toml` under `hooks.state`. On other or unknown versions, review the installed hooks
-in `/hooks`. With board MCP enabled, the installer registers the server on all versions and sets
+Enable hooks if disabled (`codex features enable hooks`). Codex stops at "Hooks need review" for a new
+or changed hook. The installer records the board's hooks and herdr's session hook as trusted in
+`config.toml` under `hooks.state`, whatever the version of Codex: only the exact commands the two
+install, and a hash Codex wrote itself for a hook that has not changed stays. The board and
+`spawn-agent` write a missing one again before they start, resume or wake a Codex. When the question
+comes all the same (another hook, or a `config.toml` they cannot edit), it is yours: no key is
+pressed there. With board MCP enabled, the installer registers the server and sets
 `approval_mode = "approve"` for the board's tools, keeping explicit per-tool policies. Other
 hooks and servers keep their own review settings. A dedicated home's config link shares these
 entries with the global home.

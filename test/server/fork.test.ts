@@ -11,6 +11,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { unusedPort } from '../support/board-server.ts'
+import { hooksQuestion } from '../support/codex-hooks.ts'
 import { nodePair } from '../support/node-pair.ts'
 import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { codexTrustScreen } from '../support/trust-screen.ts'
@@ -331,6 +332,9 @@ test('#1407: a Codex fork that stops at a dialog names it on its card while it w
   // herdr can call it idle at the next dialog; another folder than the source's is only named.
   at('idle', codexTrustScreen(dir))
   await waits('Codex folder trust dialog')
+  // Hooks that are not the board's are the owner's to trust (#1565).
+  at('idle', hooksQuestion(2))
+  await waits('Codex hooks review')
   expect(calls(box).some(c => /^(pane send-keys|agent prompt)/.test(c))).toBe(false)
   at('idle', '› ', CODEX_FORK)
   expect(await settled(b, body.id)).toMatchObject({ state: 'done' })

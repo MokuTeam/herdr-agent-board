@@ -21,6 +21,7 @@ import { defaultProfileDir, mergeProfiles, profileSet } from '../../src/core/pro
 import type { Item } from '../../src/core/types.ts'
 import { checkRequest } from '../../src/services/launch/request.ts'
 import { spareWorktreeRootTab, worktreeSubdir } from '../../src/services/launch/run.ts'
+import { codexHome, hooksQuestion, LOCKED_CONFIG, trustIn } from '../support/codex-hooks.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { agyTrustScreen, codexTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
@@ -1405,6 +1406,36 @@ test('#831: after the folder Codex asks about its hooks: the card says it waits 
   assert.equal((await launched(id)).state, 'done')
   assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']])
 }, 30_000)
+
+test("#1565: a Codex start has the board's own hooks trusted before it; at a question about them all the same the card waits and no key goes", async () => {
+  let home = ''
+  const { box, board, launched, started } = await boardServer({}, b => {
+    const env = codexOnPath(b)
+    home = codexHome(env.CODEX_HOME, { foreign: ['Stop'], config: '' })
+    return env
+  })
+  const dir = join(box.dir, 'our hooks')
+  mkdirSync(dir)
+  box.state(codexReady(dir))
+  assert.equal((await launched(await started(codexStart(dir)))).state, 'done')
+  const trusted = Object.keys(trustIn(home))
+  assert.equal(trusted.length, 3)
+  assert.equal(
+    trusted.some(key => key.endsWith(':stop:0:0')),
+    false,
+  )
+  // A config.toml the board cannot edit: ours alone are asked about, and the owner answers.
+  codexHome(home, { config: LOCKED_CONFIG })
+  const question = { text: hooksQuestion(3) }
+  const before = promptsSent(box)
+  for (const status of ['blocked', 'idle'] as const) {
+    box.state({ ...codexHeld(dir, status), 'pane read': question, 'agent read': question })
+    const id = await started(codexStart(dir))
+    await launchState(board, id, l => l?.state === 'waiting', `${status}: never asked the owner`)
+    await sleep(200)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [[], before], status)
+  }
+}, 40_000)
 
 test('#831: a Codex herdr calls idle before its question is drawn, or whose screen cannot be read, gets no first message yet', async () => {
   for (const [what, read] of [
