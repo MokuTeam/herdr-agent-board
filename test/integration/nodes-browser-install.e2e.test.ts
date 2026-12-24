@@ -558,4 +558,6 @@ test.skipIf(process.platform === 'win32')(
     assert.equal(unnamed.calls, 0)
     assert.ok(unnamed.out.includes('no build-info.json'), unnamed.out)
   },
+  // Its waits run out on purpose, about 6 s in all.
+  30_000,
 )
