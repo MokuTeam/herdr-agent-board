@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { delimiter, join } from 'node:path'
 import { createClaudeHome } from '../../src/adapters/claude-home.ts'
 import { bareShell, memoryTable, nothingUnder, treeBytes } from '../../src/adapters/pane-facts.ts'
-import { projectFolderName, resumeCommand } from '../../src/core/resume.ts'
+import { projectFolderName, reportSeq, resumeCommand } from '../../src/core/resume.ts'
 import { agyWakeLine } from '../../src/core/wake/agy.ts'
 import { piWakeLine } from '../../src/core/wake/pi.ts'
 import { codexWakeLine } from '../../src/services/wake/codex.ts'
@@ -77,11 +77,31 @@ test('the reporter waits until herdr holds the session in the pane, then reports
     '--agent',
     'claude',
   ])
-  // Newer than herdr's own report, which its hook made at the start (ms).
+  // Newer than herdr's own report, which its hook made at the start, in the hook's unit (#1511).
   expect(sent[7]).toBe('--seq')
-  expect(Number(sent[8])).toBeGreaterThan(before)
-  expect(Number(sent[8])).toBeLessThanOrEqual(Date.now())
+  expect(Number(sent[8])).toBeGreaterThan(reportSeq(before))
+  expect(Number(sent[8])).toBeLessThanOrEqual(reportSeq())
   expect(sent.slice(9)).toEqual(['--agent-session-id', SID, '--', ...COMMAND])
+})
+
+test('#1511 a report is as of when herdr named the session: one that starts before it goes has the greater seq', async () => {
+  const box = await sandbox()
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
+  const gate = join(box.dir, 'answer')
+  box.state({
+    'agent get': claudeIn(SID),
+    'api snapshot': { ...panesWith({ 'w1:p1': SID }), waitFor: gate },
+    'pane report-agent-session': { result: null },
+  })
+  const before = Date.now()
+  const done = report(box)
+  await until(() => box.calls().some(c => c[1] === 'snapshot'), 8000)
+  const cleared = Date.now()
+  writeFileSync(gate, '')
+  await done
+  const seq = Number(box.calls().at(-1)?.[8])
+  expect(seq).toBeGreaterThan(reportSeq(before))
+  expect(seq).toBeLessThanOrEqual(reportSeq(cleared))
 })
 
 test('#1496 a session herdr names in a pane while it does not run gives the pane no resume command', async () => {

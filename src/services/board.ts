@@ -682,6 +682,7 @@ export async function collect(
   const isNode = nodeConfig(cfg.node) !== null
   // The model rule (#429): null while config.json has none, and then nothing below reads it.
   const models = modelsConfig(cfg.models)
+  const asked = Date.now()
   const [native, asleep] = await Promise.all([ask(), deps.wake.sleepers()])
   // The registries of every profile, hidden ones too (their running sessions keep their names and
   // titles), and of the folder the board's own env points to.
@@ -690,7 +691,7 @@ export async function collect(
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
-  const snap = deps.panes?.own(native, live) ?? native
+  const snap = deps.panes?.own(native, live, asked) ?? native
   const cards = readCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)

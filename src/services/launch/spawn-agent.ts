@@ -87,7 +87,7 @@ import {
   type SpawnEnv,
   spawnEnv,
 } from '../../core/profiles.ts'
-import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { scrub } from '../../core/secrets.ts'
 import { subId } from '../../core/sub-lanes.ts'
 import type { Card, Category } from '../../core/types.ts'
@@ -832,7 +832,7 @@ export async function spawnAgent(
       : undefined
   if (knownSession && SESSION_ID.test(knownSession) && !session) {
     try {
-      await herdrText(sessionReportArgs(pane, knownSession, Date.now()), 5000)
+      await herdrText(sessionReportArgs(pane, knownSession, reportSeq()), 5000)
       session = knownSession
     } catch {}
   }

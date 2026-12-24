@@ -17,6 +17,7 @@ import { workerRoster } from '../../src/adapters/workdesk-worker-store.ts'
 import { failureKind } from '../../src/core/launch/launcher-command.ts'
 import { CASES_HELP, drivePath, HELP, parseArgs, withConvertedPaths } from '../../src/core/launch/spawn-args.ts'
 import { profileReport, profileTag, sessionProfile } from '../../src/core/profiles.ts'
+import { reportSeq } from '../../src/core/resume.ts'
 import { spawnAgentLauncher } from '../../src/services/launch/launcher.ts'
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
 import { unusedPort } from '../support/board-server.ts'
@@ -2352,6 +2353,7 @@ test('spawn-agent reports a board-chosen Claude session id to herdr when pane ge
   })
   const dir = join(box.dir, 'Verify work')
   mkdirSync(dir)
+  const before = Date.now()
   const r = await runSpawn(box, ['--name', 'verify-180', '--cwd', dir, '--workspace', 'wA', '--session-id', SID])
   assert.equal(r.code, 0, r.stderr)
   const reported = box.calls().find(c => c[0] === 'pane' && c[1] === 'report-agent-session')
@@ -2366,7 +2368,8 @@ test('spawn-agent reports a board-chosen Claude session id to herdr when pane ge
     'claude',
   ])
   assert.equal(reported[7], '--seq')
-  assert.ok(Number(reported[8]) > 0)
+  // In the unit of herdr's own hook (#1511).
+  assert.ok(Number(reported[8]) > reportSeq(before))
   assert.deepEqual(reported.slice(9), ['--agent-session-id', SID])
 
   // When launch.claude already picks its own session (--continue), --session-id is not on argv and must not be reported.
