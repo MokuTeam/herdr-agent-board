@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Caller, HttpMcp } from '../../src/entrypoints/mcp-http.ts'
 import { dispatch, type GuardState } from '../../src/server/http.ts'
-import { callerOf, mcpRoutes } from '../../src/server/routes/mcp.ts'
+import { callerOf, type FindCaller, mcpRoutes, readCaller } from '../../src/server/routes/mcp.ts'
 
 const state: GuardState = { port: 12422, token: 't', stale: () => false }
 
@@ -99,5 +99,64 @@ describe('/mcp', () => {
       session: 'C:/Users/anna/.pi/sessions/one file.jsonl',
     })
     expect(of({})).toBeNull()
+  })
+})
+
+describe('the caller of a start, on a board that has not read herdr yet (#1552)', () => {
+  const anna = { pane: 'p1', cwd: '/work/anna', configDir: '/home/anna/.claude-work' }
+  /** A board that knows its sessions once `read`; `answers`: herdr answers it. */
+  function board(o: { read: boolean; answers?: boolean; stale?: boolean }) {
+    let { read, stale = !read } = o
+    let refreshes = 0
+    const find: FindCaller = ref => {
+      if (!read) return null
+      if (ref.pane === 'p1' || ref.session === 'anna-1') return anna
+      return ref.workspace === 'w12' ? { session: 'day-1', configDir: '/home/day/.claude' } : null
+    }
+    const refresh = async () => {
+      refreshes++
+      if (o.answers === undefined) return new Promise<void>(() => {})
+      if (o.answers) [read, stale] = [true, false]
+    }
+    return {
+      of: (caller: Caller) => readCaller(caller, { find, stale: () => stale, refresh, ms: 20 }),
+      asked: () => refreshes,
+    }
+  }
+
+  test('herdr is read first, and the caller is the session it shows: by pane, key or workspace', async () => {
+    for (const [caller, known] of [
+      [
+        { pane: 'p1', workspace: 'wA' },
+        { ...anna, workspace: 'wA' },
+      ],
+      [{ session: 'anna-1' }, { ...anna, session: 'anna-1' }],
+      [{ workspace: 'w12' }, { session: 'day-1', configDir: '/home/day/.claude', workspace: 'w12' }],
+      // Not on the board: as before, with what it says of itself.
+      [{ pane: 'p9' }, { pane: 'p9' }],
+    ] as const) {
+      const b = board({ read: false, answers: true })
+      expect(await b.of(caller)).toEqual(known)
+      expect(b.asked()).toBe(1)
+    }
+  })
+
+  test('read between the request and the start: known without another look', async () => {
+    const b = board({ read: true })
+    expect(await b.of({ pane: 'p1' })).toEqual(anna)
+    expect(b.asked()).toBe(0)
+  })
+
+  test('older data that has the session is enough; a session a read board does not have is not waited for', async () => {
+    const old = board({ read: true, stale: true })
+    expect(await old.of({ pane: 'p1' })).toEqual(anna)
+    const fresh = board({ read: true })
+    expect(await fresh.of({ pane: 'p9' })).toEqual({ pane: 'p9' })
+    expect([old.asked(), fresh.asked()]).toEqual([0, 0])
+  })
+
+  test('herdr that fails, or is not done in time: null', async () => {
+    expect(await board({ read: false, answers: false }).of({ pane: 'p1' })).toBeNull()
+    expect(await board({ read: false }).of({ pane: 'p1' })).toBeNull()
   })
 })

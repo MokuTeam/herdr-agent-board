@@ -2180,7 +2180,10 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   `{ ok, results }` through the board-wide `board move` path), each
   call the `board` command (or `spawn-agent`) run as its caller, so a node answers it exactly as the
   command does there. The caller is read on every call from `X-Board-Pane` (its herdr pane, taken as
-  the session herdr says runs there now) or `X-Board-Session`; with neither it is the owner. Only
+  the session herdr says runs there now) or `X-Board-Session`; with neither it is the owner. A
+  `spawn` that comes before the board has read herdr (right after it started) waits for that, up to
+  20 s, since the caller's profile comes from there; when herdr does not answer it is refused, unless
+  it names a `profile` (#1552). Only
   this computer's loopback clients reach it: not a remote listener, the master door or a relayed
   request. Stateless: each POST is one message, answered with JSON (202 for a notification).
 - `board send <name|key> "<text>"` (#619) sends a message to any session on the board, this
