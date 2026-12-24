@@ -1,14 +1,14 @@
 // Antigravity's conversation is SQLite in WAL mode. Even a readonly SQLite connection can create
 // sidecars. Use immutable reads unless there are WAL frames to include (#1130, #1152).
-import { Database, constants as sqlite } from 'bun:sqlite'
+import { Database } from 'bun:sqlite'
 import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { STEP } from '../core/agy-steps.ts'
 import { decodeFields, messageOf, numberOf, stringOf, tryDecodeFields } from '../core/protobuf.ts'
 import { dateIn, type SessionSpend, SpendAccumulator } from '../core/spend.ts'
+import { openImmutable } from './agy-db.ts'
 
 interface AgyRequest {
   at: number
@@ -48,12 +48,7 @@ async function stampOf(file: string) {
 }
 
 function readSnapshot(file: string, immutable: boolean): AgyRequest[] {
-  using db = immutable
-    ? new Database(
-        `${pathToFileURL(file).href}?mode=ro&immutable=1`,
-        sqlite.SQLITE_OPEN_READONLY | sqlite.SQLITE_OPEN_URI,
-      )
-    : new Database(file, { readonly: true })
+  using db = immutable ? openImmutable(file) : new Database(file, { readonly: true })
   const requests: AgyRequest[] = []
   // A native fork copies the parent's steps, including their counters.
   const parent = db

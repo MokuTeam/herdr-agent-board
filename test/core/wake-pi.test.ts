@@ -97,13 +97,12 @@ test('the provider: the latest model change, else the latest answer’s', () => 
 })
 
 test('the session’s name anywhere in its file: the latest session_info, none for none', () => {
-  const text = session(named, user, answer('stop')).join('\n')
-  expect(piSessionName(text)).toBe('drop-teaching-tips')
-  const renamed = `${text}\n${entry('session_info', { name: 'drop-tips' })}`
-  expect(piSessionName(renamed)).toBe('drop-tips')
-  expect(piSessionName(session(user, answer('stop')).join('\n'))).toBe('')
+  const lines = session(named, user, answer('stop'))
+  expect(piSessionName(lines)).toBe('drop-teaching-tips')
+  expect(piSessionName([...lines, entry('session_info', { name: 'drop-tips' })])).toBe('drop-tips')
+  expect(piSessionName(session(user, answer('stop')))).toBe('')
   // A message that quotes the words is no name.
-  expect(piSessionName('{"type":"message","message":{"content":"\\"type\\":\\"session_info\\""}}')).toBe('')
+  expect(piSessionName(['{"type":"message","message":{"content":"\\"type\\":\\"session_info\\""}}'])).toBe('')
 })
 
 test('the folder a session started in is in its header', () => {
