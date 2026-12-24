@@ -138,7 +138,7 @@ import {
 } from './thread-continuation.ts'
 import { currentWakeMode } from './wake/mode.ts'
 import { watchPass } from './watches.ts'
-import { recordOwnerPostFailure } from './work-threads.ts'
+import { lineMissed, recordOwnerPostFailure } from './work-threads.ts'
 import { type Verifier, verdictMissed } from './work-verify.ts'
 import { passScopedWorkdeskReminders } from './workdesk-node-reminders.ts'
 import {
@@ -1079,7 +1079,9 @@ export function startScheduler({
     remoteItem?: Item,
   ): Promise<boolean> {
     const now = Date.now()
-    if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt) {
+    // The pane its thread was handed to holds another session's terminal by now (#1446).
+    const other = entry.terminal && remoteItem?.terminal && remoteItem.terminal !== entry.terminal
+    if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt || other) {
       wait(entry, now, 'gone', true)
       return false
     }
@@ -1135,7 +1137,8 @@ export function startScheduler({
         follow(entry, named, { why: undefined, tried: undefined, claim: undefined, codexTyped: undefined })
       if (named !== undefined) return true
     }
-    if (r.gone && entry.why === NODE_OFFLINE_WHY) {
+    // One for a pane's terminal (#1446) waits on: a session may still start there, and else its giver is told.
+    if (r.gone && entry.why === NODE_OFFLINE_WHY && !entry.terminal) {
       if (entry.codexRun) lost(entry, now)
       else endRemote(entry, now, 'gone')
       return true
@@ -1466,6 +1469,7 @@ export function startScheduler({
       if (recordOwnerPostFailure(entry, why, now, log)) onChange()
     }
     if (drop && verdictMissed(entry, threadsConfig(cfg.threads), now, log)) onChange()
+    if (drop) lineMissed(entry, threadsConfig(cfg.threads), log)
   }
 
   /**

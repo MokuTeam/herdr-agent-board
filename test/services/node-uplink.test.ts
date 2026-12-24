@@ -302,6 +302,49 @@ describe("the master's side", () => {
     expect(posted[1]?.body).toEqual({ code: 0, out: ['ok · atlas-1 · 1 file'], err: [] })
     expect(store.seenCall('server-1', 'c-1')).toEqual({ code: 0, out: ['ok · atlas-1 · 1 file'], err: [] })
   })
+  test("a node's pane whose card is not here yet is looked for again; nothing else is (#1446)", async () => {
+    const dir = isolatedHome()
+    const posted: unknown[] = []
+    const link = standIn((path, init) => {
+      const call = { id: 'p-1', cmd: 'thread', argv: ['set', 'atlas-1'], session: 's-1', lane: null, files: [] }
+      if (path === '/api/node/uplink') return streamOf([call], init.signal)
+      posted.push(path)
+      return new Response('{}')
+    })
+    const starting = { key: '@server-1:pane-p2', name: 'mapper', pane: 'p2', terminal: 't-1' } as Item
+    let looks = 0
+    let after = Number.POSITIVE_INFINITY
+    const found: unknown[] = []
+    const seen: number[] = []
+    const runner = createUplinkRunner({
+      links: link.links,
+      find: () => undefined,
+      items: () => (looks++ >= after ? [starting] : []),
+      cfg: { threads: true, port: 1 } as never,
+      log: () => {},
+      store: createDeviceStore({ dir: join(dir, 'nodes') }),
+      run: async (_argv, ctx) => {
+        for (const [word, from] of [
+          ['pane-p2', 5],
+          ['pane-p2', Number.POSITIVE_INFINITY],
+          ['mapper', Number.POSITIVE_INFINITY],
+        ] as const) {
+          looks = 0
+          after = from
+          found.push(await ctx.findSession(word))
+          seen.push(looks)
+        }
+        return 0
+      },
+    })
+    link.changed('online')
+    await until(() => posted.length === 1, 5000)
+    await runner.close()
+    expect(found).toEqual([{ kind: 'session', key: '@server-1:pane-p2', name: 'mapper', terminal: 't-1' }, null, null])
+    expect(seen[1]).toBeGreaterThan(20)
+    // By a name: one look, which asks for the items twice (by the pane, by the names).
+    expect(seen[2]).toBe(2)
+  })
   test("case files (#488): with the master's cases on, a node session's command gets its sessions from the master's cards; off, nothing", async () => {
     const dir = isolatedHome()
     const report = Buffer.from('# r\n')

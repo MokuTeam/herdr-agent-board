@@ -46,6 +46,7 @@ const SAMPLES: Record<ColumnRekeyKind, (key: string) => string> = {
   'json-scope': key => JSON.stringify({ kind: 'local', request: { by: party(key) } }),
   'json-verify': key => JSON.stringify({ run: { key, at: 2 } }),
   'json-entry-set': key => JSON.stringify({ assignee: party(key), back: party(key), verifier: { key } }),
+  'json-by-key': key => JSON.stringify({ [key]: 7 }),
 }
 
 test('sessionKeyMap maps one key and leaves every other one, the empty key included', () => {

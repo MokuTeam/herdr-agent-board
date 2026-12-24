@@ -23,6 +23,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { type BoardDb, dbFile, openDb, type Tx } from '../adapters/db.ts'
+import { isRecord } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries, type NewEntry, updateEntry } from '../adapters/schedule-store.ts'
 import { readKey } from '../adapters/team-store.ts'
@@ -39,11 +40,13 @@ import {
   entriesAfter,
   entriesOf,
   followOpenThreads,
+  formerKeys,
   getThread,
   moveCursor,
   needsOwner,
   openThreadSessions,
   putWatch,
+  rewindCursor,
   setCursor,
   setNotified,
   ThreadError,
@@ -56,7 +59,7 @@ import { canSendNowAgent, resolveTarget, targetsOf } from '../core/agent-send.ts
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
-import { parseNodeKey } from '../core/node-key.ts'
+import { keyName, parseNodeKey } from '../core/node-key.ts'
 import { OWNER } from '../core/owner-watch.ts'
 import type { ThreadsPayload } from '../core/payload.ts'
 import { CODEX_DELIVERY_UNKNOWN, MAX_TEXT, type ScheduleEntry } from '../core/schedule-rules.ts'
@@ -92,6 +95,7 @@ import {
   OWNER as OWNER_PARTY,
   oneLine,
   type Party,
+  paneTerminal,
   partyName,
   type SessionParty,
   SUMMARY_MAX,
@@ -265,7 +269,9 @@ function parentFor(ctx: ThreadsCtx, parent: ThreadHead, child?: ThreadHead): voi
 }
 
 const sessionWatch = (p: Party, target: string, what: WatchWhat): Omit<Watch, 'since'> | null =>
-  p.kind === 'session' ? { session: p.key, name: p.name, target, what, idle: false, wake: false } : null
+  p.kind === 'session'
+    ? { session: p.key, name: p.name, target, what, idle: false, wake: false, ...paneTerminal(p.key, p.terminal) }
+    : null
 
 /** A session to notify directly on write (#1192), with optional pane/cwd for local /clear following and agent kind. */
 export interface NotifyTarget {
@@ -275,6 +281,8 @@ export interface NotifyTarget {
   cwd?: string
   /** The target's agent kind (`claude`, `agy`, `pi`, `codex`, ...); non-Claude harnesses get `idle: true`. */
   agent?: string | null
+  /** The terminal of one that goes by its pane (#1446). */
+  terminal?: string
 }
 
 /**
@@ -286,7 +294,9 @@ export function findNotifyTarget(items: readonly unknown[], word: string, own = 
   const hit = resolveTarget(targetsOf(items, own), word, own)
   if (hit && 'error' in hit) throw new ThreadError('ambiguous', hit.error)
   if (!hit) return null
+  const item = items.find(i => isRecord(i) && i.key === hit.target.key)
   return {
+    ...paneTerminal(hit.target.key, isRecord(item) && item.terminal),
     key: hit.target.key,
     name: hit.target.name,
     agent: hit.target.agent,
@@ -307,7 +317,7 @@ function resolveNotifyList(raw: readonly NotifyTarget[] | undefined, actor: Part
       throw new ThreadError('notify', 'cannot notify this session itself')
     if (seen.has(key)) continue
     seen.add(key)
-    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : key.slice(0, 8)
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : keyName(key)
     const pane = typeof item.pane === 'string' && item.pane ? item.pane : undefined
     const cwd = typeof item.cwd === 'string' && item.cwd ? item.cwd : undefined
     targets.push({
@@ -316,6 +326,7 @@ function resolveNotifyList(raw: readonly NotifyTarget[] | undefined, actor: Part
       ...(pane && { pane }),
       ...(cwd && { cwd }),
       ...(item.agent !== undefined && { agent: item.agent }),
+      ...paneTerminal(key, item.terminal),
     })
   }
   return targets
@@ -348,6 +359,7 @@ function notifySessions(
         ...(t.name && { name: t.name }),
         ...(t.pane && { pane: t.pane }),
         ...(t.cwd && { cwd: t.cwd }),
+        ...(t.terminal && { terminal: t.terminal }),
         text,
         at: ctx.now,
         next: ctx.now,
@@ -946,7 +958,15 @@ export function watch(ctx: ThreadsCtx, w: Omit<Watch, 'session' | 'name' | 'sinc
   return ctx.db.write(byOf(ctx.actor), tx =>
     putWatch(
       tx,
-      { session: session.key, name: session.name, target: w.target, what: w.what, idle: w.idle, wake: w.wake },
+      {
+        session: session.key,
+        name: session.name,
+        target: w.target,
+        what: w.what,
+        idle: w.idle,
+        wake: w.wake,
+        ...paneTerminal(session.key, session.terminal),
+      },
       ctx.now,
     ),
   )
@@ -1113,6 +1133,9 @@ export function isOwnerPostContent(e: Pick<ThreadEntry, 'author' | 'type' | 'tex
   return !!(e.text || e.files?.length || e.links?.length)
 }
 
+/** The terminal a session that goes by its pane was in (#1446). */
+const terminalOf = (p: Party | null | undefined): string | undefined => (p?.kind === 'session' ? p.terminal : undefined)
+
 interface Heard {
   items: DigestItem[]
   /** The watches that matched: they decide idle and wake. */
@@ -1156,7 +1179,11 @@ export function heardSince(
   const newsSeqs: number[] = []
   const backSeqs: number[] = []
   let onlyNews = true
-  const fresh = entriesAfter(db, since, until).filter(e => !isSession(e.author, session))
+  // An entry names the session by the key it had when it was written (#1418).
+  const former = formerKeys(db, session)
+  const isOwn = (p: Party | null | undefined, e: ThreadEntry): boolean =>
+    isSession(p, session) || (p?.kind === 'session' && e.seq <= (former.get(p.key) ?? 0))
+  const fresh = entriesAfter(db, since, until).filter(e => !isOwn(e.author, e))
   if (!fresh.length)
     return { items, matched: [], byThread, ownerPosts, news: newsSeqs, back: backSeqs, onlyNews: false }
   const isDirect = (e: ThreadEntry): boolean => isOwnerPostContent(e) && (all || !!directSeqs?.has(e.seq))
@@ -1199,15 +1226,17 @@ export function heardSince(
     const made = isSession(head.createdBy, session)
     const holds = !made && isSession(head.assignee, session)
     const notified = (e: ThreadEntry): boolean =>
-      !!e.notified?.some(p => p.key === session || (resolvedSession !== undefined && p.key === resolvedSession))
+      !!e.notified?.some(p => isOwn(p, e) || (resolvedSession !== undefined && p.key === resolvedSession))
     // The entries of one write share its time: a direct notice (#1192) of the first said them all.
     const noticed = new Set(list.filter(notified).map(e => e.at))
     for (const e of list) {
       if (!all && notified(e)) continue
       const st = states.get(e.id)
-      const given = !made && isSession(e.set?.assignee, session) && !isSession(st?.before?.assignee, session)
+      const had = st?.before?.assignee
+      const given =
+        !made && isOwn(e.set?.assignee, e) && !(isOwn(had, e) && terminalOf(had) === terminalOf(e.set?.assignee))
       // What came back to it and then went to another session is not its to fix any more (#1189).
-      if (cameBack && e.set?.assignee && !isSession(e.set.assignee, session)) handed = true
+      if (cameBack && e.set?.assignee && !isOwn(e.set.assignee, e)) handed = true
       // One a pending event tells stays in it, also when its creator has moved to another key since.
       const toHolder = holds && !noticed.has(e.at) && (!!news?.told.has(e.seq) || fromGiver(e, head))
       // The entry names the writer by the key it had then: one that moved since is known by its pending event (#1365).
@@ -1215,7 +1244,7 @@ export function heardSince(
       // another session has it from here.
       const settled = st?.after.verify?.asked ? undefined : st?.before?.verify?.asked
       const back = st?.after.status === 'doing' && !e.set?.assignee ? settled : undefined
-      const wrote = isSession(e.set?.back ?? st?.before?.proposed?.by ?? back, session) || !!news?.back.has(e.seq)
+      const wrote = isOwn(e.set?.back ?? st?.before?.proposed?.by ?? back, e) || !!news?.back.has(e.seq)
       // A failed verification (#492) is the held done's writer's to hear, as an answer is.
       const fails = e.set?.verdict === 'fail' && wrote
       // So is the owner keeping a held done open: it is back with its writer.
@@ -1350,8 +1379,22 @@ export function tellWatchers(
   return out
 }
 
+/**
+ * The scheduler gave up on a line for the session of a pane's terminal (#1446): what it said is untold
+ * again, so a session that starts there later hears it (services/pane-threads.ts).
+ */
+export function lineMissed(entry: ScheduleEntry, cfg: ThreadsConfig | null, log?: (line: string) => void): void {
+  const { key, terminal, threadsSince: since } = entry
+  if (!cfg || !terminal || typeof since !== 'number') return
+  try {
+    withThreadsDb(false, db => db?.write(byOf(OWNER_PARTY), tx => rewindCursor(tx, key, terminal, since)))
+  } catch (err) {
+    log?.(`threads: a missed line of ${key} is not kept: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 /** One session's event, under the database's write lock (`tx`); whether it was told anything new. */
-function tellOne(
+export function tellOne(
   ctx: ThreadsCtx,
   schedule: EventSchedule,
   session: string,
@@ -1417,11 +1460,13 @@ function tellOne(
     : replaced && pending
       ? pending.next
       : Math.max(ctx.now, cursor.at + ctx.cfg.gapSec * 1000)
+  const terminal = heard.matched.find(w => w.terminal)?.terminal
   const name =
     heard.matched.find(w => w.name)?.name || heard.ownerPosts.find(o => o.target.name)?.target.name || direct?.name
   schedule.add({
     key: targetKey,
     ...(name && { name }),
+    ...(terminal && { terminal }),
     text,
     at: next,
     next,
@@ -1442,7 +1487,7 @@ function tellOne(
 
 function deliveryFailureText(target: { key: string; name: string }, why: string): string {
   const at = parseNodeKey(target.key)
-  const who = target.name || (at ? at.key : target.key).slice(0, 8)
+  const who = target.name || keyName(target.key)
   const place = at ? ` (on ${at.device})` : ''
   if (why === 'node-offline') {
     return at

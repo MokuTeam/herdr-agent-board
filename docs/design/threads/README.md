@@ -366,8 +366,8 @@ One new migration (version 5, appended to `MIGRATIONS`) adds:
 | `threads` | the fields of 3.2, JSON for parties, scope and origin; `key` unique | One row per thread: the head. |
 | `thread_entries` | the fields of 3.3 (`set` in a column named `fields`); `seq`, the journal row it was written with; `closed` on the board's entry for a parent whose last sub-thread closed; index on `(thread, n)` and on `seq`; `out` for a shared entry's state: `queued`, `sent`, `held`, `refused` | The feed. |
 | `thread_seq` | `lane`, `n` | The per-lane counter for keys. |
-| `thread_watch` | `session`, `target`, `what`, `idle`, `wake`, `since` (the threads revision when it began), and the session's `name` for its schedule entry | Subscriptions (6.2). |
-| `thread_cursor` | `session`, `seq`, `at`, `asked`, `given` (a later step, #1314) | What a session has been told and has read (6.3). |
+| `thread_watch` | `session`, `target`, `what`, `idle`, `wake`, `since` (the threads revision when it began), and the session's `name` for its schedule entry, `terminal` (#1446: of one that goes by its pane) | Subscriptions (6.2). |
+| `thread_cursor` | `session`, `seq`, `at`, `asked`, `given` (a later step, #1314), `was` (#1418: the keys the session had before it moved, each with the last change written while it was its own) | What a session has been told and has read (6.3). |
 
 Every entry also writes a row in the existing `journal` table, as time and calendar do (store
 `threads`, op `new` or `post`, the head before and after). Watches and cursors are bookkeeping of who
@@ -510,7 +510,8 @@ command does not take is refused, so a mistyped one never becomes text; text tha
 goes after a lone `--`. `done` takes `post`'s `--file`, `--link`, `--reply` and `--private`, and its
 words are the summary unless `--summary` gives one. `changes` with more than 20 threads to list
 shows the newest 20 and marks nothing read; `--all` lists them all and marks them. `--to` and
-`--assignee` take a session on the board by its name, pane or key. `--session <id|name|pane>` writes
+`--assignee` take a session on the board by its name, pane or key, or a pane where one is about to
+start (`pane-<id>`, 6.2); a pane herdr does not have is refused. `--session <id|name|pane>` writes
 as that session (MokuPilot's day session, 5.4); outside a session the command writes as the owner.
 
 On a thread shared with a peer, `show` frames the peer's entries as quoted data under a header,
@@ -625,6 +626,21 @@ the threads are on the master. The conversations before are those of every earli
 as its agent, not of the latest one only, and one never marked as ended counts too (#1373): what a
 board that was off, or a day in the owner's own terminal (which takes nothing over), left behind
 moves with the next agent day.
+
+A session goes by its pane (`pane-<id>`) until herdr gives it an id, and `spawn-agent` prints the pane, so
+a thread may be handed to one (#1446). The head, a watch and a pending line then name the `terminal` the
+pane held too: herdr gives a pane's id out again, a terminal's never. Once a session with an id runs in
+that terminal, the web board moves all three to it, as it does for a session that changed its key
+(`rekeySession`); whoever is in another terminal of that pane gets nothing. A line still untaken with no
+agent in the terminal for 10 minutes, or with one that got no id in 30, is said once to whoever handed
+the thread over (the head's `assignee.missed`), to the owner when that one is not on the board. The thread
+stays with the pane, so a session that comes later still gets it: a line the scheduler gave up on meanwhile
+(`scheduleWaitMin`) sets the pane's cursor back to where that line began, so it is made again, and a line
+that moves starts its wait anew. The card of an agent in a pane that a sleeper had goes by the sleeper's
+id until herdr names it (`unnamed`, #1360); it may be another session, so a thread handed to that pane
+names the pane and its terminal, and nothing moves before the card has an id of its own. A pane whose
+terminal nobody says (a hand-over from before, a device whose board does not send it) stays a key like any
+other.
 
 ### 6.3 A cursor, so nothing is told twice and nothing is lost
 

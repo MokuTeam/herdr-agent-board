@@ -476,7 +476,6 @@ export function createBoardState({
         alive,
         since,
         paneStartedAt: _p,
-        unnamed: _u,
         trustAsk: _t,
         pipe,
         apiError,
