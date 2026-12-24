@@ -6,17 +6,44 @@ import type { HungToy, Tree } from '../../../src/core/winter-tree.ts'
 
 export const TREE_KEY = 'board.tree'
 
+const DAY = 86_400_000
+
+/** The day of the tree by the local date: 1 on 15 December, 31 on 14 January. */
+export function treeDay(now: number): number {
+  const day = new Date(now)
+  const today = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()
+  return Math.round((today - new Date(Number(winterOf(now)), 11, 15).getTime()) / DAY) + 1
+}
+
+/** Its last day in green, 14 January; the last day the frog waits to hear what to do with it, 31 January. */
+export const LAST_GREEN = 31
+const LAST_ASKED = 48
+
 /**
- * Whether the tree stands: from 15 December to 14 January by the local date, unless the switch in
- * Settings says otherwise. The switch counts for its own winter ("2026:0"): put away in one year,
- * the tree is back the next December.
+ * Whether the tree stands: from 15 December to 14 January, unless the switch in Settings says
+ * otherwise. The switch counts for its own winter ("2026:0"): put away in one year, the tree is back
+ * the next December. A tree that something hangs on stays when its time is over, dry, until the
+ * owner says what to do with it (`later`), or to the end of January; one that may stand a bit longer
+ * stands to the end of February.
  */
-export function treeStands(raw: string | null, now: number): boolean {
+export function treeStands(raw: string | null, now: number, tree?: Tree): boolean {
   const winter = winterOf(now)
   if (raw === `${winter}:1`) return true
   if (raw === `${winter}:0`) return false
-  const day = new Date(now)
-  return (day.getMonth() === 11 && day.getDate() >= 15) || (day.getMonth() === 0 && day.getDate() <= 14)
+  const day = treeDay(now)
+  if (day <= LAST_GREEN) return day >= 1
+  if (!tree?.hung.length || tree.later === 'away') return false
+  return tree.later === 'stay' ? new Date(now).getMonth() < 2 : day <= LAST_ASKED
+}
+
+/** Whether it takes the shared state to say so: only in the weeks after its time. */
+export const treeAsks = (raw: string | null, now: number): boolean =>
+  treeDay(now) > LAST_GREEN && new Date(now).getMonth() < 2 && raw !== `${winterOf(now)}:0`
+
+/** How dry it is, 0 to 1: it starts on 15 January and takes two weeks. */
+export const dryness = (now: number): number => {
+  const days = treeDay(now) - LAST_GREEN
+  return days <= 0 ? 0 : Math.min(1, 0.3 + (days / 14) * 0.7)
 }
 
 export interface Toy {
@@ -58,22 +85,31 @@ export const TOYS: Record<string, Toy> = {
   away: { cell: 16, hook: 0.499, size: 0.108 },
   carrot: { cell: 14, hook: 0.499, size: 0.102 },
   context: { cell: 7, hook: 0.5, size: 0.1 },
+  bulb: { cell: 17, hook: 0.5, size: 0.1 },
+  final: { cell: 29, hook: 0.5, size: 0.098 },
+  feature: { cell: 13, hook: 0.5, size: 0.108 },
+  cactus: { cell: 22, hook: 0.499, size: 0.1 },
 }
 
 /** Other pictures in the sheet. */
-export const CELLS = { flakyRed: 2, star: 26, box: 27, bulb: 28 } as const
+export const CELLS = { flakyRed: 2, bug: 12, bugHat: 13, star: 26, box: 27, bulb: 28 } as const
 
 export interface Quest {
   id: string
   /** What it puts into the box. */
   won: readonly string[]
+  /** The day of the tree it opens on (treeDay). */
+  day: number
 }
 
-/** Open from the first day. */
+/** Three are open from the first day, the others on 17, 20 and 23 December. */
 export const QUESTS: readonly Quest[] = [
-  { id: 'permits', won: ['carrot', 'context'] },
-  { id: 'merge', won: ['both'] },
-  { id: 'thinking', won: ['away'] },
+  { id: 'permits', won: ['carrot', 'context'], day: 1 },
+  { id: 'merge', won: ['both'], day: 1 },
+  { id: 'thinking', won: ['away'], day: 1 },
+  { id: 'bisect', won: ['bulb'], day: 3 },
+  { id: 'history', won: ['final'], day: 6 },
+  { id: 'hunt', won: ['feature'], day: 9 },
 ]
 
 /** The riddles' decorations in the order the riddles come (models/riddles.ts), one a day from 15 to 31 December. */
@@ -100,30 +136,38 @@ export const RIDDLE_TOYS = [
 /** A riddle's name among the tasks. */
 export const riddleId = (toy: string): string => `r-${toy}`
 
-const DAY = 86_400_000
-
 /** How many riddles are open: one more each day, and all of the missed ones for who comes late. */
-export function riddlesOpen(now: number): number {
-  const day = new Date(now)
-  const today = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()
-  const days = Math.round((today - new Date(Number(winterOf(now)), 11, 15).getTime()) / DAY) + 1
-  return Math.max(1, Math.min(RIDDLE_TOYS.length, days))
-}
+export const riddlesOpen = (now: number): number => Math.max(1, Math.min(RIDDLE_TOYS.length, treeDay(now)))
+
+/** The quests open by now; before the tree's first day (switched on early) those of that day. */
+export const questsOpen = (now: number): Quest[] => QUESTS.filter(q => q.day <= Math.max(1, treeDay(now)))
 
 export const isDone = (tree: Tree, id: string): boolean => tree.done.some(d => d.id === id)
 
 /** The tasks open today, in order: the quests, then the riddles. */
 export function tasksOpen(now: number): string[] {
-  return [...QUESTS.map(q => q.id), ...RIDDLE_TOYS.slice(0, riddlesOpen(now)).map(riddleId)]
+  return [...questsOpen(now).map(q => q.id), ...RIDDLE_TOYS.slice(0, riddlesOpen(now)).map(riddleId)]
 }
+
+/** How much there is to see by now: the open tasks, and the star once it is open. */
+export const openCount = (tree: Tree, now: number): number =>
+  tasksOpen(now).length + (tree.star || starReady(tree) ? 1 : 0)
 
 /** Something opened since the tree was last looked at. */
 export const hasNews = (tree: Tree, now: number): boolean =>
-  tasksOpen(now).length > tree.seen && tasksOpen(now).some(id => !isDone(tree, id))
+  openCount(tree, now) > tree.seen && (starReady(tree) || tasksOpen(now).some(id => !isDone(tree, id)))
 
 /** The garland is there once it is untangled, and lights only with its semicolon in place. */
 export const garlandHangs = (tree: Tree): boolean => isDone(tree, 'merge')
 export const garlandLit = (tree: Tree): boolean => garlandHangs(tree) && tree.hung.some(h => h.id === 'semicolon')
+
+/** The star is for a tree that shines and has this much on it: about half of all there is. */
+export const STAR_TOYS = 12
+export const starReady = (tree: Tree): boolean => !tree.star && garlandLit(tree) && tree.hung.length >= STAR_TOYS
+/** Its height, a share of the tree's, and how much of it goes over the tip. */
+export const STAR = { size: 0.15, over: 0.27 } as const
+/** The room it needs above the tree, a share of the tree's height. */
+export const STAR_ROOM = STAR.size * (1 - STAR.over)
 
 /** What was hung after the context balloon makes it grow; at this many it compacts itself. */
 export const CONTEXT_FULL = 7

@@ -1,16 +1,39 @@
 // What is in the window of the New Year tree (#1415): the big tree with its box, and the backlog of
 // tasks that put things into the box. A script of its own beside app.js (server/viewers.ts), asked for
 // when the window is opened for the first time, so the board pays nothing for it until then.
-import { isDone, QUESTS, RIDDLE_TOYS, riddleId, riddlesOpen, tasksOpen } from '../models/tree.ts'
+import {
+  isDone,
+  LAST_GREEN,
+  openCount,
+  QUESTS,
+  questsOpen,
+  RIDDLE_TOYS,
+  riddleId,
+  riddlesOpen,
+  STAR_TOYS,
+  starReady,
+  treeDay,
+} from '../models/tree.ts'
+import { lamps } from './tree/bisect.ts'
 import { button, make } from './tree/dom.ts'
+import { history } from './tree/history.ts'
 import type { Task, TaskHost, TreeHost } from './tree/host.ts'
+import { hunt } from './tree/hunt.ts'
 import { merge } from './tree/merge.ts'
 import { permits } from './tree/permits.ts'
 import { riddle } from './tree/riddle.ts'
+import { shot } from './tree/shot.ts'
 import { stage } from './tree/stage.ts'
 import { thinking } from './tree/thinking.ts'
 
-const PLAY: Record<string, (host: TaskHost) => Task> = { permits, merge, thinking }
+const PLAY: Record<string, (host: TaskHost) => Task> = {
+  permits,
+  merge,
+  thinking,
+  bisect: lamps,
+  history,
+  hunt,
+}
 
 export interface TreeView {
   /** A key before the page sees it; true when it was for the tree. */
@@ -40,7 +63,8 @@ export function mount(root: HTMLElement, host: TreeHost): TreeView {
     make('section', '', {}, {}, make('h4', '', {}, {}, t('tree.box')), box),
     make('section', 'tree-backlog', {}, {}, make('h4', '', {}, {}, t('tree.backlog')), list),
   )
-  const view = make('div', 'tree-view', {}, {}, side)
+  const picture = button(t('tree.shot'), 'button tree-snap', () => start('shot', t('tree.shot.title'), shot, []))
+  const view = make('div', 'tree-view', {}, {}, side, picture)
   const room = make('div', 'tree-play', { hidden: '' })
   root.style.setProperty('--tree-toys', `url("${host.asset('tree-toys.webp')}")`)
   root.append(view, room)
@@ -113,7 +137,8 @@ export function mount(root: HTMLElement, host: TreeHost): TreeView {
 
   function fill(): void {
     const tree = host.tree()
-    const rows = QUESTS.map(q => {
+    const now = Date.now()
+    const rows = questsOpen(now).map(q => {
       const title = t(`tree.quest.${q.id}`)
       return row(title, t(`tree.quest.${q.id}.note`), isDone(tree, q.id), () => {
         const play = PLAY[q.id]
@@ -123,23 +148,65 @@ export function mount(root: HTMLElement, host: TreeHost): TreeView {
     const n = nextRiddle()
     const line = (key: string) => make('p', 'tree-later', {}, {}, t(key))
     if (n >= 0) rows.push(row(t('tree.riddle', { n: n + 1 }), t('tree.riddle.note'), false, () => startRiddle(n)))
-    // What waits for somebody comes first.
-    rows.sort((a, b) => Number(!!a.dataset.done) - Number(!!b.dataset.done))
-    const all = QUESTS.every(q => isDone(tree, q.id)) && n < 0
-    if (n < 0 && riddlesOpen(Date.now()) < RIDDLE_TOYS.length) rows.push(line('tree.tomorrow'))
-    else if (all) rows.unshift(line('tree.all'))
+    rows.push(starRow())
+    // What waits for somebody comes first, and the star before all once it is open.
+    const order = (el: HTMLElement) => (el.dataset.done ? 2 : el.classList.contains('open') ? 0 : 1)
+    rows.sort((a, b) => order(a) - order(b))
+    const more = questsOpen(now).length < QUESTS.length || riddlesOpen(now) < RIDDLE_TOYS.length
+    if (n < 0 && more) rows.push(line('tree.tomorrow'))
+    else if (!more && rows.every(el => el.dataset.done)) rows.unshift(line('tree.all'))
+    if (treeDay(now) > LAST_GREEN && !tree.later) rows.unshift(fate())
     // Rows that say the same stay, and the focus with them.
     const same =
       rows.length === list.children.length && rows.every((r, i) => r.textContent === list.children[i]?.textContent)
     if (!same) list.replaceChildren(...rows)
   }
 
+  /** The star: what it waits for, then its deploy, and later its lights once more. */
+  function starRow(): HTMLElement {
+    const tree = host.tree()
+    const open = starReady(tree)
+    const note = tree.star
+      ? t('tree.star.again')
+      : open
+        ? t(new Date().getDay() === 5 ? 'tree.star.friday' : 'tree.star.ready')
+        : t('tree.star.wait', { need: STAR_TOYS, n: tree.hung.length })
+    const el = row(t('tree.star'), note, !!tree.star, () => {
+      if (tree.star || open) big?.star()
+      else big?.say(note)
+    })
+    el.classList.toggle('open', open)
+    el.classList.add('tree-star-row')
+    return el
+  }
+
+  /** The tree is past its time, and nobody has said yet what becomes of it. */
+  function fate(): HTMLElement {
+    const say = (to: 'stay' | 'away') => {
+      host.change({ op: 'tree-later', to })
+      if (to === 'stay') host.change({ op: 'tree-done', id: 'stay', won: ['cactus'] })
+      big?.say(t(`tree.dry.${to}.say`), 7000)
+      if (to === 'away') leaving = setTimeout(host.close, 3200)
+    }
+    return make(
+      'div',
+      'tree-fate',
+      {},
+      {},
+      make('b', '', {}, {}, t('tree.dry.title')),
+      make('small', '', {}, {}, t('tree.dry.note')),
+      button(t('tree.dry.stay'), 'button primary', () => say('stay')),
+      button(t('tree.dry.away'), 'button', () => say('away')),
+    )
+  }
+  let leaving: ReturnType<typeof setTimeout> | undefined
+
   const unwatch = host.watch(() => {
     if (!gone && !task) fill()
   })
   fill()
   // Seen: the frog puts her box away on every device.
-  host.change({ op: 'tree-seen', n: tasksOpen(Date.now()).length })
+  host.change({ op: 'tree-seen', n: openCount(host.tree(), Date.now()) })
 
   return {
     key(e) {
@@ -151,6 +218,7 @@ export function mount(root: HTMLElement, host: TreeHost): TreeView {
     },
     destroy() {
       gone = true
+      clearTimeout(leaving)
       unwatch()
       task?.destroy()
       big?.destroy()

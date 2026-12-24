@@ -5,16 +5,27 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { applyWinter, emptyWinter, type Winter, type WinterOp } from '../../src/core/winter.ts'
+import { MIDNIGHT_KEY, toMidnight } from '../../web/src/components/midnight.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TreeCorner } from '../../web/src/components/TreeCorner.tsx'
 import { TreeWindow } from '../../web/src/components/TreeWindow.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { SEASONS_KEY } from '../../web/src/models/seasons.ts'
 import { stopAllSprings } from '../../web/src/models/spring.ts'
-import { QUESTS } from '../../web/src/models/tree.ts'
+import { STAR_TOYS, TOYS, TREE_KEY, tasksOpen } from '../../web/src/models/tree.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { SeasonProvider } from '../../web/src/state/SeasonProvider.tsx'
-import { closeTree, treeBack, treeOpen, treeWindow } from '../../web/src/state/tree.ts'
+import {
+  closeTree,
+  openTree,
+  slowSnow,
+  snowPace,
+  treeBack,
+  treeGone,
+  treeOpen,
+  treeShine,
+  treeWindow,
+} from '../../web/src/state/tree.ts'
 import { changeWinter, resetWinter } from '../../web/src/state/winter.ts'
 import { board, payload } from './support/board.tsx'
 
@@ -89,10 +100,10 @@ afterAll(() => {
   win.close()
 })
 
-async function show(at = DEC): Promise<void> {
+async function show(at = DEC, from: WinterOp[] = []): Promise<void> {
   setSystemTime(at)
   resetWinter()
-  winter = emptyWinter()
+  winter = from.reduce((w, op) => applyWinter(w, op, 1), emptyWinter())
   sent = []
   frames = 0
   await draw(at)
@@ -165,7 +176,9 @@ test('lit, it still asks for no frame, and has no endless animation to keep the 
   const css = await Bun.file(new URL('../../web/styles/snow.css', import.meta.url)).text()
   const own = css.split('\n').filter(line => /^\s*(@keyframes tree|\.tree-|:root.*tree)/.test(line))
   expect(own.length).toBeGreaterThan(5)
-  expect(own.filter(line => /infinite|@keyframes/.test(line))).toEqual([])
+  expect(own.filter(line => /infinite/.test(line))).toEqual([])
+  // The only motion is the one after its star went up, once.
+  expect(own.filter(line => /animation:/.test(line) && !line.includes('.tree-small.rise'))).toEqual([])
 })
 
 test('the switch puts it away and back without touching what hangs on it', async () => {
@@ -193,7 +206,7 @@ test('the box is there until somebody has looked, on any device', async () => {
   await show()
   expect(win.document.documentElement.dataset.treeNews).toBe('1')
   // Looked at on another device; this page hears of it when somebody comes back to it.
-  winter = applyWinter(winter, { op: 'tree-seen', n: QUESTS.length + 6 }, 1)
+  winter = applyWinter(winter, { op: 'tree-seen', n: tasksOpen(DEC.getTime()).length }, 1)
   await act(async () => {
     resetWinter()
     win.dispatchEvent(new win.Event('focus'))
@@ -220,4 +233,118 @@ test("a click opens the window; Esc and the phone's Back close it", async () => 
     await act(async () => close())
     expect(treeOpen()).toBe(false)
   }
+})
+
+const hang = (id: string): WinterOp => ({ op: 'tree-hang', id, x: 0.5, y: 0.5, from: 'desktop' })
+const SHINES: WinterOp[] = [
+  { op: 'tree-done', id: 'merge', won: ['both'] },
+  hang('semicolon'),
+  ...Object.keys(TOYS)
+    .filter(id => id !== 'semicolon')
+    .slice(0, STAR_TOYS - 1)
+    .map(hang),
+]
+const wait = (ms: number) => act(async () => void (await new Promise(r => setTimeout(r, ms))))
+
+test('the star that went up in the window: the small tree is dark meanwhile and comes on once it is closed', async () => {
+  status = 200
+  await show(DEC, SHINES)
+  expect([page.querySelectorAll('.tree-small em').length, small()?.className]).toEqual([0, 'tree-small'])
+  await act(async () => {
+    openTree(small())
+    changeWinter({ op: 'tree-star' })
+    treeShine.set('dark')
+  })
+  expect([page.querySelectorAll('.tree-small em').length, small()?.className]).toEqual([1, 'tree-small dark'])
+  await act(async () => {
+    closeTree()
+    treeGone()
+  })
+  expect(small()?.className).toBe('tree-small rise')
+  await act(async () => treeShine.set(''))
+})
+
+test('the snow is slowed softly for a moment and then falls as it did', () => {
+  const now = performance.now()
+  expect(snowPace(now)).toBe(1)
+  slowSnow()
+  const at = (s: number) => snowPace(performance.now() + s * 1000)
+  expect(at(5)).toBeLessThan(0.3)
+  expect(at(5)).toBeGreaterThan(0.1)
+  // No jump on the way: a quarter of a second changes it by a little.
+  for (let s = 0; s < 16; s += 0.25) expect(Math.abs(at(s) - at(s + 0.25))).toBeLessThan(0.3)
+  expect([at(15.5), at(100)]).toEqual([1, 1])
+})
+
+test('past its time the frog asks about a tree with something on it, on every device, until somebody answered', async () => {
+  status = 200
+  const jan = new Date(2027, 0, 20, 12)
+  await show(jan)
+  expect(small()).toBeNull()
+  await act(async () => root?.unmount())
+  root = undefined
+  await show(jan, [hang('duck')])
+  expect(small()).not.toBeNull()
+  expect(win.document.documentElement.dataset.treeAsks).toBe('1')
+  await act(async () => changeWinter({ op: 'tree-later', to: 'stay' }))
+  expect([!!small(), win.document.documentElement.dataset.treeAsks]).toEqual([true, undefined])
+  await act(async () => changeWinter({ op: 'tree-later', to: 'away' }))
+  expect(small()).toBeNull()
+  // Put away for everybody; the switch of this browser can still have it back.
+  win.localStorage.setItem(TREE_KEY, '2026:1')
+  await act(async () => void win.dispatchEvent(new win.StorageEvent('storage', { key: TREE_KEY })))
+  expect(small()).not.toBeNull()
+})
+
+test("New Year's midnight is once in this browser, also for who looks a little later, and not in January's days", async () => {
+  expect(toMidnight(new Date(2026, 11, 31, 23, 59, 0).getTime())).toBe(60_000)
+  expect(toMidnight(new Date(2027, 0, 1, 0, 20).getTime())).toBe(0)
+  expect(toMidnight(new Date(2027, 0, 1, 9).getTime())).toBeGreaterThan(300 * 86_400_000)
+  status = 200
+  const seen = () => win.localStorage.getItem(MIDNIGHT_KEY)
+  await show(DEC)
+  expect(seen()).toBeNull()
+  await act(async () => root?.unmount())
+  root = undefined
+  await show(new Date(2027, 0, 1, 9))
+  expect(seen()).toBeNull()
+  await act(async () => root?.unmount())
+  root = undefined
+  await show(new Date(2027, 0, 1, 0, 20))
+  expect(seen()).toBe('2027')
+})
+
+test('it waits while somebody types, while the tab is out of view and while a window is open over the floor', async () => {
+  status = 200
+  const strikes = new Date(2027, 0, 1, 0, 0, 1)
+  const seen = () => win.localStorage.getItem(MIDNIGHT_KEY)
+  const over = async () => {
+    await act(async () => root?.unmount())
+    root = undefined
+    win.localStorage.clear()
+  }
+  await show(new Date(2026, 11, 31, 23, 59, 59, 900))
+  win.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'a' }))
+  setSystemTime(strikes)
+  await wait(200)
+  expect(seen()).toBeNull()
+  await over()
+
+  Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => true })
+  await show(strikes)
+  expect(seen()).toBeNull()
+  Reflect.deleteProperty(win.document, 'hidden')
+  await over()
+
+  const layer = win.document.createElement('div')
+  layer.innerHTML = '<section role="dialog" aria-modal="true"></section>'
+  win.document.body.append(layer)
+  await show(strikes)
+  expect(seen()).toBeNull()
+  await over()
+  // The board's windows are always in the page; a closed one is in a hidden layer.
+  layer.hidden = true
+  await show(strikes)
+  expect(seen()).toBe('2027')
+  layer.remove()
 })

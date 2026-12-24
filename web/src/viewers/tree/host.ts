@@ -17,6 +17,10 @@ export interface TreeHost {
   frog(): SVGSVGElement | null
   /** A task is on, or no longer: the window's head says so and has the way back. */
   task(now: { title: string; back: () => void } | null): void
+  /** The star has its moment: the tree goes dark, and then it is lit. The board takes part. */
+  shine(at: 'dark' | 'lit'): void
+  /** Folds the window away. */
+  close(): void
   /** Reduced motion. */
   still(): boolean
 }

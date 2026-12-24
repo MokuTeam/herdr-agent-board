@@ -96,6 +96,10 @@ export function playJingle(ctx: AudioContext, rand: () => number = Math.random, 
   return true
 }
 
+let ringNow: (() => void) | null = null
+/** One jingle for an occasion (#1415), when the bells are on, may sound and the tab is in view. */
+export const ringBells = (): void => ringNow?.()
+
 export function SleighBells() {
   const on = useBellsEnabled()
 
@@ -125,9 +129,11 @@ export function SleighBells() {
     for (const e of events) window.addEventListener(e, unlock, { passive: true })
     const ring = () => {
       timer = setTimeout(ring, nextWaitMs(Math.random()))
-      if (ctx?.state !== 'running' || document.visibilityState !== 'visible') return
       const raw = storage.read(BELLS_LAST_KEY)
-      if (!mayRing(raw === null ? null : Number(raw), Date.now())) return
+      if (mayRing(raw === null ? null : Number(raw), Date.now())) play()
+    }
+    const play = () => {
+      if (ctx?.state !== 'running' || document.visibilityState !== 'visible') return
       // Claimed before the sound, in this task: a second window's timer finds the key set.
       storage.set(BELLS_LAST_KEY, String(Date.now()))
       try {
@@ -135,8 +141,10 @@ export function SleighBells() {
       } catch {}
     }
     timer = setTimeout(ring, nextWaitMs(Math.random()))
+    ringNow = play
     // shortcut: the context stays running (silent) between rings; suspend it after each jingle if that ever costs someone battery.
     return () => {
+      ringNow = null
       clearTimeout(timer)
       stopListening()
       void ctx?.close().catch(() => {})

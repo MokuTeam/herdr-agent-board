@@ -118,6 +118,19 @@ const SPECIAL: Record<string, Special> = {
     story: () => host.t('tree.toy.cron.story', { utc: new Date().toISOString().slice(11, 16) }),
   }),
 
+  // Dead on the tree, and as good as new for whoever looks into it.
+  bulb: ({ host, picture, tell }, after) => ({
+    poke() {
+      showCell(picture, CELLS.bulb)
+      picture.classList.add('works')
+      tell(host.t('tree.toy.bulb.poke.1'))
+      after(2400, () => {
+        showCell(picture, TOYS.bulb?.cell ?? CELLS.bulb)
+        picture.classList.remove('works')
+      })
+    },
+  }),
+
   friday: ({ host, tell }) => ({
     poke() {
       const now = new Date()
