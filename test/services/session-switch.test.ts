@@ -40,11 +40,11 @@ import {
   wakeForgetFile,
   wakeSessionsFile,
 } from '../../src/adapters/wake-files.ts'
-import { decodeStep, encodeStep, STEP, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
+import { type AgyStepRow, decodeStep, encodeStep, STEP, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
 import { profileSet } from '../../src/core/profiles.ts'
-import { messageField, messageOf, stringField, varintField } from '../../src/core/protobuf.ts'
+import { bytesField, type Field, messageField, messageOf, stringField, varintField } from '../../src/core/protobuf.ts'
 import { markKey, type SessionEvent } from '../../src/core/session-log.ts'
 import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
 import { importClaude } from '../../src/core/session-log-claude.ts'
@@ -669,6 +669,140 @@ describe('a move that goes through', () => {
     const target = readFileSync(claudeSessionFile(w.claudeDir, PROJECT, out.session), 'utf8')
     expect(target).toContain('Continue the fixture')
     expect(target).not.toContain('Synthetic error')
+  })
+
+  /**
+   * An agy conversation of AGY whose tool looked at `images`, each the fields of its 140.2.4 after the type,
+   * with no bytes in the step, as agy 1.6.4 writes one; and the files of those that have one.
+   */
+  const imagesSource = (w: World, images: { fields: Field[]; file?: string; bytes?: Uint8Array }[]): void => {
+    const ids = { ...newAgyIds(), cascade: AGY }
+    const base = (ref: number) => ({
+      id: `agy:${AGY}:${ref}`,
+      at: new Date(Date.UTC(2026, 11, 4, 9, 1, ref)).toISOString(),
+      origin: { provider: 'agy', session: AGY, ref: String(ref) },
+    })
+    const render = renderAgy(
+      [
+        ...agyEvents(AGY),
+        {
+          ...base(2),
+          kind: 'assistant',
+          text: '',
+          calls: images.map((_, i) => ({ id: `call_${i}`, name: 'read_file', input: { n: i } })),
+        },
+        ...images.map((_, i) => ({
+          ...base(3 + i),
+          kind: 'tool_result' as const,
+          call: `call_${i}`,
+          parts: [{ type: 'text' as const, text: `picture ${i}` }],
+        })),
+      ],
+      { ...ids, blob: () => undefined },
+    )
+    images.forEach(({ fields }, i) => {
+      const step = decodeStep(render.rows[3 + i] as AgyStepRow)
+      const media = messageField(4, [stringField(1, 'image/png'), bytesField(2, new Uint8Array()), ...fields])
+      const result = [...(messageOf(messageOf(step.payload ?? [], 140) ?? [], 2) ?? []), media]
+      step.payload?.splice(-1, 1, messageField(140, [messageField(2, result)]))
+      render.rows[3 + i] = encodeStep(step)
+    })
+    const written = writeAgyConversation(w.agyRoot, ids, render, { cwd: PROJECT })
+    if (!written.ok) throw new Error(written.error)
+    for (const { file, bytes } of images)
+      if (file && bytes) {
+        mkdirSync(join(file, '..'), { recursive: true })
+        writeFileSync(file, bytes)
+      }
+  }
+  /** An image of its own size for agy's brain folder: its file, its bytes and the fields that name it. */
+  const keptImage = (w: World, name: string, width: number): { bytes: Uint8Array; file: string; fields: Field[] } => {
+    const bytes = pngHeader(width, 480)
+    const file = join(w.agyRoot, 'brain', AGY, '.tempmediaStorage', `media_${width}.png`)
+    const said = [varintField(2, bytes.length), varintField(3, width), varintField(4, 480)]
+    return {
+      bytes,
+      file,
+      fields: [stringField(5, file), stringField(9, name), varintField(16, 3), messageField(23, said)],
+    }
+  }
+  const claudeText = (w: World, session: string): string =>
+    readFileSync(claudeSessionFile(w.claudeDir, PROJECT, session), 'utf8')
+
+  test('agy to Claude, images kept in files: carried from there; one that is gone is named, with a note in its place (#1475)', async () => {
+    const w = world('agy', AGY)
+    const [plan, old] = [keptImage(w, 'план 50%.png', 640), keptImage(w, 'old.png', 641)]
+    imagesSource(w, [plan, { fields: old.fields }, { fields: [stringField(25, 'file:///work/source.png')] }])
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    const item = (name: string, step: number, why: string) =>
+      t('switch.imageLost', { name, step, why: t(`switch.image.${why}`) })
+    const list = [item('old.png', 4, 'gone'), item('source.png', 5, 'noFile')].join('; ')
+    expect(out.text.split('\n')).toContain(t('switch.imagesLost', { count: 2, list }))
+    expect(out.left).toEqual({})
+    const written = claudeText(w, out.session)
+    expect(written).toContain(Buffer.from(plan.bytes).toString('base64'))
+    expect(written).not.toContain(Buffer.from(old.bytes).toString('base64'))
+    expect(written).toContain('[Image not carried over: old.png, its file is gone]')
+    expect(written).toContain('[Image not carried over: source.png, agy kept neither the image nor a file of it]')
+  })
+
+  test('every image carried: nothing said of images; many lost: ten named and how many more', async () => {
+    const w = world('agy', AGY)
+    imagesSource(w, [keptImage(w, 'a.png', 640)])
+    const all = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!all.ok) throw new Error(all.error)
+    expect(all.text).not.toContain('a.png')
+
+    const many = world('agy', AGY)
+    imagesSource(
+      many,
+      Array.from({ length: 12 }, (_, i) => ({
+        fields: [stringField(5, join(many.agyRoot, 'brain', AGY, `lost-${i}.png`))],
+      })),
+    )
+    const out = await switchSession(many.ports, {
+      item: many.item(),
+      to: { agent: 'claude' },
+      trust: false,
+      caller: {},
+    })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain('lost-9.png')
+    expect(out.text).not.toContain('lost-10.png')
+    expect(out.text).toContain(t('switch.imagesMore', { n: 2 }))
+  })
+
+  test('a file a step names outside the brain folder is not read: its bytes are in neither the log nor the target', async () => {
+    const w = world('agy', AGY)
+    const secret = join(w.dir, 'photo.png')
+    writeFileSync(secret, pngHeader(1234, 777))
+    imagesSource(w, [{ fields: [stringField(5, secret)] }])
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain(t('switch.image.place'))
+    expect(claudeText(w, out.session)).not.toContain(Buffer.from(pngHeader(1234, 777)).toString('base64'))
+    const blobs = join(sessionLogDir(`agy-${AGY}`), 'blobs')
+    expect(existsSync(blobs) ? readdirSync(blobs) : []).toEqual([])
+  })
+
+  test('a move tried again after one that was undone still names the image, which it does not read again', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('agy', AGY)
+      imagesSource(w, [{ fields: keptImage(w, 'old.png', 641).fields }])
+      const go = () => switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+      w.starts = false
+      expect((await go()).ok).toBe(false)
+      w.starts = true
+      Object.assign(w.pane, { agent: 'agy', agent_status: 'idle', agent_session: { value: AGY } })
+      w.io.busy.add('w1:p1')
+      const out = await go()
+      if (!out.ok) throw new Error(out.error)
+      expect(out.text).toContain(t('switch.imageLost', { name: 'old.png', step: 3, why: t('switch.image.gone') }))
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
   })
 
   test('agy quota menu in the live pane explains how to retry the switch', async () => {

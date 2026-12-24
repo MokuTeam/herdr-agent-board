@@ -1451,6 +1451,12 @@ dialog for the session's own folder, and leaves one for another folder to you), 
 not travel as it was (an image Claude does not take, an agy step that had not settled) is listed in
 the outcome by kind and count.
 
+agy keeps the images its tools read or made in files of its own and only their paths in the
+conversation. A move reads them from there: plain files in agy's `brain` folder only, PNG, JPEG, GIF or
+WebP by their own bytes, up to 3.75 MB each and 12 MB together, the newest first. An image that cannot be
+carried (its file is gone or has another size than agy recorded, say) does not stop the move: the
+outcome names it, its step and why, and a note stands in its place in the conversation.
+
 The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
 comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
 full name its start asked for, else the model family of its last Claude Code turn, as the profile sets

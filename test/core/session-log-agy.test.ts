@@ -54,6 +54,12 @@ const ids = {
 }
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7])
 const PNG_BLOB = blobName(PNG)
+/** The note that stands where an image was that is not carried. */
+const lost = (name: string, why: string, words: string) => ({
+  type: 'text' as const,
+  text: `[Image not carried over: ${name}, ${words}]`,
+  lost: { name, why },
+})
 /** Two 32x32 one-colour PNGs. */
 const MAGENTA = new Uint8Array(
   Buffer.from(
@@ -638,7 +644,7 @@ describe('import what agy wrote', () => {
       'assistant',
       [{ type: 'text', text: 'And these two?' }, img(TEAL), img(MAGENTA)],
       [img(TEAL)],
-      [{ type: 'text', text: 'Broken.' }],
+      [{ type: 'text', text: 'Broken.' }, lost('image', 'noFile', 'agy kept neither the image nor a file of it')],
     ])
     expect(res.events.every(isSessionEvent)).toBe(true)
     expect(res.blobs).toEqual(
@@ -647,35 +653,63 @@ describe('import what agy wrote', () => {
         [blobName(TEAL), TEAL],
       ]),
     )
-    expect(res.left).toEqual({ media_without_mime: 1, media_without_bytes: 1 })
+    expect(res.left).toEqual({ media_without_mime: 1 })
     // Nothing in it is unknown to the gate any more.
     expect(unknownLeft(res.left)).toEqual([])
   })
 
-  test("a tool result's media without bytes is counted, not an image part of no bytes", () => {
+  /** A tool result with a text and `media`, each the fields of a 140.2.4. */
+  const shown = (idx: number, text: string, ...media: Field[][]) =>
+    agyRow(idx, STEP.GENERIC, 3, [msg(140, [msg(2, [str(1, text), ...media.map(m => msg(4, m))])])], [msg(4, agyCall)])
+
+  test('media without bytes and without a file: a note in its place, also when only its source is named (25)', () => {
+    const source = str(25, 'file:///work/a%20b/plan.png')
     const rows = [
-      agyRow(
-        0,
-        STEP.GENERIC,
-        3,
-        [
-          msg(140, [
-            msg(2, [
-              str(1, 'two pictures'),
-              msg(4, [str(1, 'image/png')]),
-              msg(4, [str(1, 'image/png'), bytesField(2, new Uint8Array())]),
-            ]),
-          ]),
-        ],
-        [msg(4, agyCall)],
-      ),
+      shown(0, 'two pictures', [str(1, 'image/png')], [str(1, 'image/png'), bytesField(2, new Uint8Array()), source]),
     ]
-    const res = importAgy(SRC, rows, null)
+    const asked: string[] = []
+    const res = importAgy(SRC, rows, null, file => {
+      asked.push(file.uri)
+      return 'gone'
+    })
+    const why = 'agy kept neither the image nor a file of it'
     expect(res.events).toMatchObject([
-      { kind: 'tool_result', call: 'call_42', parts: [{ type: 'text', text: 'two pictures' }] },
+      {
+        kind: 'tool_result',
+        call: 'call_42',
+        parts: [{ type: 'text', text: 'two pictures' }, lost('image', 'noFile', why), lost('plan.png', 'noFile', why)],
+      },
     ])
+    expect(res.events.every(isSessionEvent)).toBe(true)
+    // The source may have changed since, and lies anywhere: it is not read in the image's stead.
+    expect(asked).toEqual([])
     expect(res.blobs.size).toBe(0)
-    expect(res.left).toEqual({ media_without_bytes: 2 })
+    expect(res.left).toEqual({})
+  })
+
+  test('images kept in files are read, the newest first, each into its own place; one that cannot be is a note there (#1475)', () => {
+    const kept = (n: number, ...more: Field[]) => [str(1, 'image/jpeg'), str(5, `/r/brain/x/m_${n}`), ...more]
+    const rows = [
+      agyRow(0, STEP.USER_INPUT, 3, [msg(19, [str(2, 'Look.'), msg(9, kept(1)), msg(9, kept(2, str(9, 'old.png')))])]),
+      shown(1, 'three', kept(3), [str(1, 'image/png'), bytesField(2, PNG)], kept(4)),
+      agyRow(2, STEP.USER_INPUT, 3, [msg(19, [msg(9, kept(2, str(9, 'only.png')))])]),
+    ]
+    const asked: string[] = []
+    const res = importAgy(SRC, rows, null, ({ uri }) => {
+      asked.push(uri.slice(-1))
+      return uri.endsWith('2') ? 'gone' : { mime: 'image/png', bytes: uri.endsWith('3') ? TEAL : MAGENTA }
+    })
+    expect(asked).toEqual(['2', '4', '3', '2', '1'])
+    const img = (bytes: Uint8Array) => ({ type: 'image' as const, mime: 'image/png', blob: blobName(bytes) })
+    expect(res.events.map(e => ('parts' in e ? e.parts : e.kind))).toEqual([
+      // The type is the file's own, not the step's.
+      [{ type: 'text', text: 'Look.' }, img(MAGENTA), lost('old.png', 'gone', 'its file is gone')],
+      [{ type: 'text', text: 'three' }, img(TEAL), img(PNG), img(MAGENTA)],
+      [lost('only.png', 'gone', 'its file is gone')],
+    ])
+    expect([...res.blobs.keys()].sort()).toEqual([blobName(PNG), blobName(TEAL), blobName(MAGENTA)].sort())
+    expect(res.left).toEqual({})
+    expect(unknownLeft(res.left)).toEqual([])
   })
 
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {

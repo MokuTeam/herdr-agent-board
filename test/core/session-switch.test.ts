@@ -389,6 +389,7 @@ test('every key the checks and the decision give has its text in each language, 
         size: 1_500_000,
         limit: 1_400_000,
         count: 2,
+        n: 3,
         image: 'a'.repeat(64),
         minutes: 240,
       })

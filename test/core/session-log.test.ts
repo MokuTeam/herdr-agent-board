@@ -113,6 +113,8 @@ describe('lines', () => {
       { ...base, kind: 'thinking' },
       { ...base, parts: [{ type: 'text' }] },
       { ...base, parts: [{ type: 'image', mime: 'image/png', blob: 'abc' }] },
+      { ...base, parts: [{ type: 'text', text: 'x', lost: { name: 'a.png' } }] },
+      { ...base, parts: [{ type: 'text', text: 'x', lost: 'gone' }] },
       { ...base, parts: 'text' },
       { ...events[1], calls: [{ id: '', name: 'x', input: 1 }] },
       { ...events[1], calls: [{ id: 'a', name: 'x' }] },
