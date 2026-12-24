@@ -36,7 +36,6 @@ import {
   relayMatch,
   relayRequestOf,
 } from '../../core/master-relay.ts'
-import { TEAM_FILE_PATH, THREAD_FILE_PATH } from '../../core/upload-name.ts'
 import type { Link } from './link.ts'
 import type { NodeLinks } from './links.ts'
 
@@ -94,6 +93,8 @@ const TERM_BODY_MS = 4000
 interface Checked {
   path: string
   term?: RelayTerm
+  /** Its answer goes back as it comes (RelayEntry.stream): events, or a file's bytes. */
+  stream?: true
 }
 
 /** Why endDevice stopped a run: its node's page is told a stream ended, which no close of its own did. */
@@ -250,18 +251,23 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     if (!plainPath(raw)) return failure(400, RELAY_ERRORS.path)
     const match = relayMatch(req.method, raw, () => false)
     if (!match) return failure(404, RELAY_ERRORS.path)
-    const named =
-      match.kind === 'table' && match.entry.when === 'key' ? queryKey(req.path.slice(raw.length)) : undefined
+    const entry = match.kind === 'table' ? match.entry : undefined
+    const named = entry?.when === 'key' ? queryKey(req.path.slice(raw.length)) : undefined
     if (named === null) return failure(400, RELAY_ERRORS.path)
     if ((match.kind === 'keyed' ? match.device : named?.device) === device) return failure(400, RELAY_ERRORS.loop)
     if (req.who.kind === 'session') {
       if (match.kind === 'keyed' && match.term) return failure(403, RELAY_ERRORS.sessionTerm)
+      if (entry?.ownerOnly) return failure(403, RELAY_ERRORS.sessionFile)
       if (req.method !== 'GET') return failure(403, RELAY_ERRORS.sessionWrite)
       if (!o.sessionKnown(device, req.who.key)) return failure(403, RELAY_ERRORS.session)
     }
     const path = masterPath(req.path, o.selfId())
     if (!plainPath(rawPathOf(path))) return failure(400, RELAY_ERRORS.path)
-    return { path, ...(match.kind === 'keyed' && match.term && { term: match.term }) }
+    return {
+      path,
+      ...(match.kind === 'keyed' && match.term && { term: match.term }),
+      ...(entry?.stream && { stream: true }),
+    }
   }
 
   /**
@@ -325,7 +331,7 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     device: string,
     link: Link,
     req: RelayRequest,
-    { path, term }: Checked,
+    { path, term, stream }: Checked,
     ac: AbortController,
     linkSignal: AbortSignal,
   ): Promise<Recorded | null> {
@@ -349,9 +355,7 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     const res = await o.replay(request, { device, who: req.who, ...(term && { term }) })
     const head = answerHeadersOf(res)
     const type = (res.headers.get('content-type') ?? '').toLowerCase()
-    const raw = rawPathOf(path)
-    const file = req.method === 'GET' && res.ok && (TEAM_FILE_PATH.test(raw) || THREAD_FILE_PATH.test(raw))
-    if ((!file && !type.startsWith('text/event-stream')) || !res.body) {
+    if ((!(stream && res.ok) && !type.startsWith('text/event-stream')) || !res.body) {
       const bytes = await bytesUpTo(res, RELAY_ANSWER_MAX)
       if (!bytes) return failure(502, RELAY_ERRORS.tooBig)
       return {
@@ -380,8 +384,19 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
           }
         }
       }
-      if (!ac.signal.aborted || ac.signal.reason === ENDED)
-        await post(link, `/api/node/master-relay/stream/${req.id}`, { done: true }, linkSignal)
+      if (!ac.signal.aborted || ac.signal.reason === ENDED) {
+        // A file that ends here before its end is not a whole one.
+        const cut = ac.signal.aborted && !type.startsWith('text/event-stream')
+        const last = cut ? { error: ENDED } : { done: true }
+        await post(link, `/api/node/master-relay/stream/${req.id}`, last, linkSignal)
+      }
+    } catch (err) {
+      // What it reads from broke off (the link to the node that has the file, say): the caller's stream ends, told so.
+      if (!ac.signal.aborted) {
+        o.log(`node ${device}: master relay ${req.method} ${rawPathOf(req.path)}: ${messageOf(err)}`)
+        const error = messageOf(err).slice(0, 1024)
+        await post(link, `/api/node/master-relay/stream/${req.id}`, { error }, linkSignal)
+      }
     } finally {
       ac.signal.removeEventListener('abort', stop)
       await reader.cancel().catch(() => {})

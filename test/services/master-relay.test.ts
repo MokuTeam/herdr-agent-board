@@ -156,6 +156,25 @@ function masterBoard() {
         })
       },
     },
+    // A file as it is read from the disk; `cut` breaks off in the middle.
+    {
+      method: 'GET',
+      path: '/api/fs/download',
+      handle(_req, ctx) {
+        const cut = ctx.url.searchParams.get('path') === 'cut'
+        const body = new ReadableStream<Uint8Array>({
+          async start(c) {
+            c.enqueue(new TextEncoder().encode('first half, '))
+            await Bun.sleep(20)
+            if (cut) return c.error(new Error('gone'))
+            c.enqueue(new TextEncoder().encode('second half'))
+            c.close()
+          },
+        })
+        return new Response(body, { headers: { 'content-type': 'application/octet-stream' } })
+      },
+    },
+    { method: 'POST', path: '/api/fs/preview', handle: async (_req, ctx) => json(200, { got: await ctx.rawBody() }) },
     { method: 'POST', path: '/api/todos', handle: async (_req, ctx) => json(200, { got: await ctx.rawBody() }) },
     { method: 'POST', path: '/api/upload', handle: (_req, ctx) => json(200, { search: ctx.url.search }) },
     // The node proxy's place: another device's session.
@@ -575,6 +594,58 @@ describe("other machines' sessions", () => {
     const focus = await r.ask('/api/session/@ben:pane-p2/focus', post({}))
     expect(focus.status).toBe(403)
     expect(await focus.json()).toEqual({ error: 'desktop' })
+  })
+})
+
+describe("other machines' files (#1573)", () => {
+  const file = (path: string, key = '@ben:pane-p2'): string =>
+    `/api/fs/download?key=${encodeURIComponent(key)}&path=${path}&t=node-token`
+
+  test("a file comes as it is read, the node's token left there; one that breaks off never looks whole", async () => {
+    const r = await rig()
+    const whole = await r.ask(file('whole'))
+    expect([whole.status, await whole.text()]).toEqual([200, 'first half, second half'])
+    expect(r.master.seen.map(s => s.path)).toEqual([
+      `/api/fs/download?key=${encodeURIComponent('@ben:pane-p2')}&path=whole`,
+    ])
+    const cut = await r.ask(file('cut'))
+    expect(cut.status).toBe(200)
+    await expect(cut.text()).rejects.toThrow()
+    // The master's own session: by its path alone.
+    expect(await (await r.ask(file('whole', '@laptop:pane-1'))).text()).toBe('first half, second half')
+    expect(r.master.seen.at(-1)?.path).toBe('/api/fs/download?path=whole')
+  })
+
+  test("without the page's token, for a session, or through the remote listener: refused, the master never asked", async () => {
+    const r = await rig()
+    const errorOf = async (res: Response): Promise<unknown[]> => [
+      res.status,
+      ((await res.json()) as { error: string }).error,
+    ]
+    expect((await r.ask(file('whole').replace('node-token', 'other'))).status).toBe(403)
+    const session = { headers: { 'x-board-session': 'pane-p1' } }
+    expect(await errorOf(await r.ask(file('whole'), session))).toEqual([403, 'master-relay-session-file'])
+    const look = { key: '@ben:pane-p2', path: '/a' }
+    expect(await errorOf(await r.ask('/api/fs/preview', { ...post(look), remote: true }))).toEqual([
+      403,
+      'master-relay-remote',
+    ])
+    expect(r.master.seen).toHaveLength(0)
+  })
+
+  test("this node's own, a node of its own when it is a master too, and what names no session stay here", async () => {
+    const r = await rig()
+    for (const key of ['pane-p1', '@server-1:pane-p1']) {
+      expect((await r.ask(file('whole', key))).status).toBe(409)
+      expect((await r.ask('/api/fs/preview', post({ key, path: '/a' }))).status).toBe(409)
+    }
+    expect((await r.ask('/api/fs/download?path=whole&t=node-token')).status).toBe(409)
+    const both = await rig({ devices: ['cleo'] })
+    expect((await both.ask(file('whole', '@cleo:p1'))).status).toBe(409)
+    expect((await both.ask('/api/fs/preview', post({ key: '@cleo:p1', path: '/a' }))).status).toBe(409)
+    const up = await both.ask('/api/fs/preview', post({ key: '@ben:p1', path: '/a' }))
+    expect(await up.json()).toEqual({ got: { key: '@ben:p1', path: '/a' } })
+    expect([r.master.seen.length, both.master.seen.length]).toEqual([0, 1])
   })
 })
 

@@ -203,6 +203,7 @@ test("the buttons of another machine's start go up the relay; any other launch p
     '/api/launch',
     `/api/launch/${id}/dismiss`,
     '/api/todos',
+    '/api/secret/0123456789ab',
   ])
     expect(relayedChange(path)).toBe(true)
   for (const path of ['/api/threads', '/api/launches', '/api/session/x/message'])

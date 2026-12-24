@@ -57,8 +57,13 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
   test("what stays local is not the relay's: other settings, local sessions, other methods", () => {
     for (const [method, path] of [
       ['POST', '/api/settings'],
+      ['POST', '/api/fs/dirs/x'],
       ['POST', '/api/open-url'],
+      ['GET', '/api/fs/stat'],
       ['GET', '/api/upload'],
+      ['POST', '/api/secret/0123'],
+      ['POST', '/uploads/2026-01-01/a.png'],
+      ['GET', '/uploads/a.png'],
       ['POST', '/api/profiles'],
       ['GET', '/api/feature-settings'],
       ['GET', '/api/categories'],
@@ -212,8 +217,9 @@ describe('masterPath: a key of the master itself loses its prefix', () => {
 
   test("a key in the query (#1573): the master's own goes whole, another device's stays, other paths keep theirs", () => {
     const own = `key=${encodeURIComponent('@laptop:s 1%')}`
+    expect(masterPath(`/api/fs/raw?${own}&path=C%3A%5Ca+b.png`, 'laptop')).toBe('/api/fs/raw?path=C%3A%5Ca+b.png')
     expect(masterPath(`/api/upload?${own}`, 'laptop')).toBe('/api/upload')
-    expect(masterPath('/api/upload?key=@ben:p1', 'laptop')).toBe('/api/upload?key=@ben:p1')
+    expect(masterPath('/uploads/2026-01-01/a.png?key=@ben:p1', 'laptop')).toBe('/uploads/2026-01-01/a.png?key=@ben:p1')
     expect(masterPath(`/api/threads?${own}`, 'laptop')).toBe(`/api/threads?${own}`)
   })
 
@@ -233,7 +239,7 @@ describe('masterPath: a key of the master itself loses its prefix', () => {
       ['GET', '/api/session/%2e%2e/board'],
       ['GET', '/api/session/'],
       ['GET', '/api/sessions/pane-1'],
-      ['GET', '/uploads/2026-01-01/a.png'],
+      ['GET', '/uploads/../a.png'],
     ] as const)
       expect([path, relayRuns(method, path)]).toEqual([path, false])
   })
@@ -275,6 +281,16 @@ describe('the wire is read field by field', () => {
       kind: 'session',
       key: 'pane-p1',
     })
+  })
+
+  test('a file of the uploads folder is a path of the wire (#1573), nothing else outside /api/ is', () => {
+    const path = '/uploads/2026-01-01/%D1%84%D0%BE%D1%82%D0%BE.png?key=%40ben%3Ap1'
+    expect(relayRequestOf({ ...good, method: 'GET', path, headers: { Range: 'bytes=0-9' } })).toMatchObject({
+      path,
+      headers: { range: 'bytes=0-9' },
+    })
+    for (const other of ['/uploads/x', '/uploads/2026-01-01/a/b', '/app.js'])
+      expect(relayRequestOf({ ...good, path: other })).toBeNull()
   })
 
   test('junk is refused', () => {

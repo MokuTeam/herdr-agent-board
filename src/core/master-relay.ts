@@ -43,9 +43,11 @@ import { deviceKey, keyedPath, nodePath, nodeQuery, staysPath } from './node-pro
 import { keyForNode, nodeKey, parseNodeKey } from './nodes.ts'
 import { isOwnerServiceKey } from './owner-services.ts'
 import { hasUnprintable } from './team.ts'
-import { MAX_UPLOAD, TEAM_FILE_PATH, THREAD_FILE_PATH } from './upload-name.ts'
+import { MAX_UPLOAD, TEAM_FILE_PATH, THREAD_FILE_PATH, UPLOAD_FILE_PATH } from './upload-name.ts'
 
 const UPLOAD_PATHS: ReadonlySet<string> = new Set(['/api/team/upload', '/api/upload'])
+/** A file's bytes by its path, for the page that has the board's file token. */
+const FS_BYTES = /^\/api\/fs\/(?:raw|download)$/
 
 export type RelayMethod = 'GET' | 'POST'
 
@@ -73,6 +75,10 @@ export interface RelayEntry {
    * only when the query's `key` names another machine's session.
    */
   when?: 'device' | 'foreign' | 'key'
+  /** The owner's only, a GET too (#1573): never a node session's. */
+  ownerOnly?: true
+  /** It takes the file token of the board it is asked on (#1573): the node's stays there, the master puts its own. */
+  token?: true
   /** Longer head wait (ms) for entries whose master work takes minutes (device moves, #990). */
   headMs?: number
 }
@@ -129,9 +135,16 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'moves', method: 'POST', path: /^\/api\/archive$/, when: 'foreign' },
   { group: 'archive', method: 'GET', path: /^\/api\/archive$/ },
   { group: 'moves', method: 'POST', path: /^\/api\/schedule$/, when: 'foreign' },
-  // What another machine's session has beside its own path (#1573): its tasks, a file sent with a message.
+  // What another machine's session has beside its own path (#1573), the owner's only: its tasks, its
+  // files, a file sent with a message, its secret form (the node knows by its cards whose that is).
+  // `open` acts on a screen, so the master refuses it: this computer's own copy of the path is not opened.
   { group: 'card', method: 'POST', path: /^\/api\/todos$/, when: 'foreign' },
+  { group: 'card', method: 'POST', path: /^\/api\/fs\/(?:stat|preview|html|open)$/, when: 'foreign' },
+  { group: 'card', method: 'GET', path: FS_BYTES, when: 'key', ownerOnly: true, token: true, stream: true },
+  { group: 'card', method: 'GET', path: /^\/api\/fs\/html$/, when: 'key', ownerOnly: true, stream: true },
+  { group: 'card', method: 'GET', path: UPLOAD_FILE_PATH, when: 'key', ownerOnly: true, stream: true },
   { group: 'card', method: 'POST', path: /^\/api\/upload$/, when: 'key', headMs: RELAY_MOVE_HEAD_MS },
+  { group: 'secret', method: 'POST', path: /^\/api\/secret\/[0-9a-f]{12}$/ },
   { group: 'payload', method: 'GET', path: /^\/api\/board-slices$/, relayOnly: true },
   { group: 'cli', method: 'POST', path: /^\/api\/node-cli$/, relayOnly: true },
   { group: 'reveal', method: 'POST', path: /^\/api\/node-reveal$/, relayOnly: true },
@@ -216,14 +229,14 @@ export const TEAM_AGENTS_PATH = '/api/team/agents'
 
 /**
  * Whether a relayed write changes what the slices show at once (#784, #1574): a question, a start, a
- * schedule entry, a card's task (#1573), the mark of a Team master (#1579).
+ * schedule entry, a card's task or secret form (#1573), the mark of a Team master (#1579).
  */
 export const relayedChange = (rawPath: string): boolean =>
   rawPath === DECISIONS_PATH ||
   rawPath === '/api/schedule' ||
   rawPath === '/api/todos' ||
   rawPath === TEAM_AGENTS_PATH ||
-  /^\/api\/launch(?:\/|$)/.test(rawPath)
+  /^\/api\/(?:launch|secret)(?:\/|$)/.test(rawPath)
 
 /**
  * A key as the node's page names it, as the master names it (#781): the node's own session's bare
@@ -428,6 +441,10 @@ export function ownerCliOf(raw: unknown): OwnerCli | null {
   return { cmd, argv: argv as string[], ...(typeof lane === 'string' && { lane }) }
 }
 
+/** Whether a request takes the master's file token in place of the node's, which stayed there (#1573). */
+export const relayTokened = (method: string, rawPath: string): boolean =>
+  RELAY_TABLE.some(e => e.token === true && e.method === method && e.path.test(rawPath))
+
 /** Whether a path is one of the table's (#780). */
 export const relayTablePath = (method: string, rawPath: string): boolean =>
   RELAY_TABLE.some(e => e.method === method && e.path.test(rawPath))
@@ -487,6 +504,7 @@ export const RELAY_REQUEST_HEADERS: readonly string[] = [
   'content-type',
   'accept',
   'last-event-id',
+  'range',
   'x-board',
   'x-filename',
   'x-unpack',
@@ -501,6 +519,8 @@ export const RELAY_REQUEST_HEADERS: readonly string[] = [
 export const RELAY_ANSWER_HEADERS: readonly string[] = [
   'content-type',
   'content-disposition',
+  'content-range',
+  'accept-ranges',
   'content-security-policy',
   'cache-control',
   'x-content-type-options',
@@ -533,6 +553,7 @@ export const RELAY_ERRORS = {
   session: 'master-relay-session',
   sessionWrite: 'master-relay-session-write',
   sessionTerm: 'master-relay-session-terminal',
+  sessionFile: 'master-relay-session-file',
   remote: 'master-relay-remote',
   path: 'master-relay-path',
   loop: 'master-relay-loop',
@@ -553,6 +574,7 @@ export const RELAY_MESSAGES: Readonly<Record<string, string>> = {
   [RELAY_ERRORS.session]: 'The session named in X-Board-Session is not a session of this computer.',
   [RELAY_ERRORS.sessionWrite]: 'A session reads through the relay but does not write: use board thread in the session.',
   [RELAY_ERRORS.sessionTerm]: "Another machine's terminal opens from the board's page only, not for a session.",
+  [RELAY_ERRORS.sessionFile]: "Another machine's files open from the board's page only, not for a session.",
   [RELAY_ERRORS.remote]: "This is served by the master board: open it on this computer's own page or on the master.",
   [RELAY_ERRORS.path]: 'The master does not take this path from a node.',
   [RELAY_ERRORS.loop]: "A node's own session is not asked through its master.",
@@ -654,7 +676,7 @@ export function relayRequestOf(raw: unknown): RelayRequest | null {
   if (!isRelayId(id) || (method !== 'GET' && method !== 'POST')) return null
   if (
     typeof path !== 'string' ||
-    !path.startsWith('/api/') ||
+    !(path.startsWith('/api/') || UPLOAD_FILE_PATH.test(rawPathOf(path))) ||
     path.length > RELAY_PATH_MAX ||
     /[\s\0#]/.test(path) ||
     !plainPath(rawPathOf(path))
@@ -775,7 +797,7 @@ export const queryKey = (search: string): { device: string; key: string } | null
 /**
  * The path the master runs for a keyed request: a key of the master's own device loses its
  * prefix (the master knows its own sessions by their bare keys); any other stays for the node proxy.
- * One in the query (#1573) goes whole: the master's own upload route names no session.
+ * One in the query (#1573) goes whole: the master's routes read its own files by their paths alone.
  */
 export function masterPath(path: string, selfId: string): string {
   if (!selfId) return path
@@ -807,8 +829,9 @@ export const BULK_FIELD: Readonly<Record<string, 'targets' | 'keys'>> = {
   '/api/archive': 'keys',
 }
 
-/** The routes whose JSON body names its one session by `key` (#1573): its tasks. */
-export const relayCardBody = (path: string): boolean => path === '/api/todos'
+/** The routes whose JSON body names its one session by `key` (#1573): its tasks, and its files (RELAY_TABLE). */
+export const relayCardBody = (path: string): boolean =>
+  path === '/api/todos' || /^\/api\/fs\/(?:stat|preview|html|open)$/.test(path)
 
 /**
  * Whether a body-gated entry (RelayEntry.when) goes up for this body (#786): a move to a device

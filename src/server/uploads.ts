@@ -7,7 +7,7 @@ import { dirname, extname, join } from 'node:path'
 import { uploadsDir } from '../adapters/paths.ts'
 import { t } from '../core/lang.ts'
 import { readTar } from '../core/tar.ts'
-import { MAX_UPLOAD, safeName } from '../core/upload-name.ts'
+import { MAX_UPLOAD, safeName, UPLOAD_FILE_PATH } from '../core/upload-name.ts'
 import { json, type Route } from './http.ts'
 
 const IMAGE_TYPES: Record<string, string> = {
@@ -176,7 +176,7 @@ export function uploadRoutes(): Route[] {
     },
     {
       method: 'GET',
-      path: /^\/uploads\/(\d{4}-\d{2}-\d{2})\/([^/]+)$/,
+      path: UPLOAD_FILE_PATH,
       async handle(_req, { params: [day = '', name = ''] }) {
         // Raster images show inline; anything else only downloads, so no uploaded page can run here.
         if (safeName(name) !== name) return json(404, { error: 'not found' })
