@@ -8,7 +8,7 @@
 import { type SpawnOptions, spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { cwdOf } from '../adapters/claude-home.ts'
+import { transcriptCwd } from '../adapters/claude-home.ts'
 import { readMokupilotApp } from '../adapters/mokupilot-app.ts'
 import { isAlive } from '../adapters/process.ts'
 import { mokupilotCommand, mokupilotLocalCommand, readText } from '../adapters/setup-facts.ts'
@@ -199,7 +199,7 @@ export async function startCall(
     ? nodeCall.cwd
     : isClaude
       ? await (async () => {
-          const recorded = (item.transcript && (await cwdOf(item.transcript))) || item.cwd || ''
+          const recorded = await transcriptCwd(item.transcript, item.cwd)
           return recorded && isDir(recorded) ? recorded : ''
         })()
       : item.cwd && isDir(item.cwd)

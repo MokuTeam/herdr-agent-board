@@ -173,7 +173,7 @@ import {
   reportIdentity,
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
-import { createClaudeHome, cwdOf, transcriptCwd } from '../adapters/claude-home.ts'
+import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
 import { codexStartArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
@@ -2787,8 +2787,8 @@ async function tgKey(): Promise<void> {
  * Where `board resume` runs Claude (core/resume.ts resumeDir, spec call 29): null, this folder,
  * when the session's transcript is under the profile's projects/ for it (a pane herdr restored);
  * else the folder the transcript recorded, found in the profile `dir`'s projects/, when it still
- * is one. Found nowhere, not to be read, or a profile folder that would be another one there:
- * null, as before.
+ * is one (of a session moved here from another computer, its folder here, #689). Found nowhere, not
+ * to be read, or a profile folder that would be another one there: null, as before.
  */
 async function resumeFolder(session: string, dir: string, file: string | null): Promise<string | null> {
   try {
@@ -2799,7 +2799,7 @@ async function resumeFolder(session: string, dir: string, file: string | null): 
       const known = await transcriptCwd(file)
       return known && resolve(known, dir) === resolve(cwd, dir) ? known : null
     }
-    const recorded = file && !transcriptHere ? await cwdOf(file) : null
+    const recorded = file && !transcriptHere ? await transcriptCwd(file) : null
     const to = resumeDir({
       cwd,
       transcriptHere,

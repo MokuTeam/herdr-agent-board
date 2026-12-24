@@ -69,11 +69,17 @@ function moving(box: Sandbox, key: string, on: boolean, more: Partial<MoveRecord
   }
 }
 
-/** What went into a pane or closed one (a pane get only reads which terminal it shows). */
+/** What went into a pane or closed one (a pane get reads which terminal it shows, a pane read its screen). */
 const typing = (box: Sandbox): string[][] =>
   box
     .calls()
-    .filter(a => (a[0] === 'pane' && a[1] !== 'get') || a[1] === 'send-keys' || a[1] === 'prompt' || a[0] === 'tab')
+    .filter(
+      a =>
+        (a[0] === 'pane' && a[1] !== 'get' && a[1] !== 'read') ||
+        a[1] === 'send-keys' ||
+        a[1] === 'prompt' ||
+        a[0] === 'tab',
+    )
 
 describe("the page's actions on a session being moved", () => {
   let box: Sandbox
@@ -123,17 +129,20 @@ describe("the page's actions on a session being moved", () => {
       ['handoff', { to: 'agy' }],
       ['aside', { question: 'what now?' }],
     ]
-    for (const [action, body] of asks) {
-      const r = await post(action, body)
-      expect([action, r.status, r.body.ok, r.body.code]).toEqual([action, 409, false, 'moving'])
-      expect(r.body.error).toBe(t('switch.moving', { name }))
-      // board send --now reads why for the line that says it was queued instead (adapters/send-urgent.ts).
-      expect(r.body.why).toBe('session is being moved to the other agent')
+    try {
+      for (const [action, body] of asks) {
+        const r = await post(action, body)
+        expect([action, r.status, r.body.ok, r.body.code]).toEqual([action, 409, false, 'moving'])
+        expect(r.body.error).toBe(t('switch.moving', { name }))
+        // board send --now reads why for the line that says it was queued instead (adapters/send-urgent.ts).
+        expect(r.body.why).toBe('session is being moved to the other agent')
+      }
+      expect(typing(box)).toEqual([])
+      expect((await post('card', { note: 'still mine' })).body.ok).toBe(true)
+    } finally {
+      // The tests after this one make a move of their own (#1404).
+      moving(box, key, false)
     }
-    expect(typing(box)).toEqual([])
-    expect((await post('card', { note: 'still mine' })).body.ok).toBe(true)
-
-    moving(box, key, false)
     expect((await post('message', { text: 'hi', session: SID, requestId: 'r2' })).body.ok).toBe(true)
     expect(typing(box).some(a => a[1] === 'prompt' || a[1] === 'send-text')).toBe(true)
   }, 30_000)
