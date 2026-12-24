@@ -135,8 +135,8 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
       return !r || owns(r, key)
     },
 
-    /** Every record by the key it names. The map is the caller's own; the records are everyone's (folder-records.ts). */
-    all(): Map<string, Readonly<T>> {
+    /** Every record by the key it names. The map and each record are the caller's own; what is inside a record is not (folder-records.ts). */
+    all(): Map<string, T> {
       const of = records(dir())
       if (made?.of !== of) {
         const byKey = new Map<string, T>()
@@ -146,7 +146,9 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
         }
         made = { of, byKey }
       }
-      return new Map(made.byKey)
+      const out = new Map<string, T>()
+      for (const [key, r] of made.byKey) out.set(key, { ...r })
+      return out
     },
 
     /** json-store.ts updateJson on the key's record, in the file it is in, or in a new one. */

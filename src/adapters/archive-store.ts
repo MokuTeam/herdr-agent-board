@@ -41,7 +41,7 @@ export function getArchived(key: string): ArchiveRecord | null {
 }
 
 /** Every record, newest first. */
-export function listArchive(): Readonly<ArchiveRecord>[] {
+export function listArchive(): ArchiveRecord[] {
   return [...files.all().values()].map(withHeld).sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
 }
 

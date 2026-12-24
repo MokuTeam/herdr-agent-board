@@ -71,11 +71,12 @@ export type NewEntry = {
 const isEntryFile = (name: string): boolean => /^[0-9a-f]{6}\.json$/.test(name)
 const entryRecords = folderRecords(isEntryFile, isEntry)
 
-const soonestFirst = <T extends ScheduleEntry>(records: ReadonlyMap<string, T>): Readonly<T>[] =>
-  [...records.values()].sort((a, b) => a.next - b.next || (a.created ?? 0) - (b.created ?? 0))
+/** The list and each entry are the caller's own: the scheduler writes into one. What is inside an entry is not (folder-records.ts). */
+const soonestFirst = <T extends ScheduleEntry>(records: ReadonlyMap<string, T>): T[] =>
+  [...records.values()].map(e => ({ ...e })).sort((a, b) => a.next - b.next || (a.created ?? 0) - (b.created ?? 0))
 
-/** Every entry, soonest first. The list is the caller's own; the entries are everyone's (folder-records.ts). */
-export const listEntries = (): Readonly<ScheduleEntry>[] => soonestFirst(entryRecords(scheduleDir()))
+/** Every entry, soonest first. */
+export const listEntries = (): ScheduleEntry[] => soonestFirst(entryRecords(scheduleDir()))
 
 export function getEntry(id: unknown): ScheduleEntry | null {
   return ID.test(String(id)) ? readJson(fileOf(String(id)), isEntry) : null
@@ -306,8 +307,8 @@ const isWatchEntry = (v: unknown): v is WatchEntry => isEntry(v) && isWatch(v)
 
 const watchRecords = folderRecords(isEntryFile, isWatchEntry)
 
-/** Every watch, soonest check first; shared as listEntries' are. */
-export const listWatches = (): Readonly<WatchEntry>[] => soonestFirst(watchRecords(watchesDir()))
+/** Every watch, soonest check first. */
+export const listWatches = (): WatchEntry[] => soonestFirst(watchRecords(watchesDir()))
 
 export function getWatch(id: unknown): WatchEntry | null {
   return ID.test(String(id)) ? readJson(watchFile(String(id)), isWatchEntry) : null

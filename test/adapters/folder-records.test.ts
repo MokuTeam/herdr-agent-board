@@ -156,3 +156,18 @@ test('the map and the list are the caller’s own', () => {
   listEntries().pop()
   expect([allCards().size, listEntries().length]).toEqual([1, 1])
 })
+
+test('a record is the caller’s own too: what it writes into one, nobody else reads (#1450)', async () => {
+  isolatedHome()
+  writeCard('s1', { name: 'one' })
+  updateArchived('s2', () => record('s2'))
+  addEntry({ key: 's1', text: 'ping', next: 5 })
+  const probe = { cmd: 'false', everyMs: 600_000, timeoutMs: 20_000, silenceMs: 86_400_000 }
+  addWatch({ key: 's1', name: 'one', text: 'wait', next: 5, cwd: '/', probe })
+  const look = () => [allCards().get('s1'), listArchive()[0], listEntries()[0], listWatches()[0]]
+  await settle() // from here on nothing is read again
+  const before = structuredClone(look())
+  // As the scheduler does with a line that may say something else by now.
+  for (const r of look()) Object.assign(r as object, { name: 'written', extra: true })
+  expect(look()).toEqual(before)
+})
