@@ -42,7 +42,8 @@ export function revealState(now: () => number = Date.now): RevealState {
 
 /**
  * Sends a reveal up to the node's master (#841): its answer, or null when this board does not
- * (no node, its page stays here, the master not reachable).
+ * (no node with a master, a session's while the page stays here). A thread always goes to the
+ * master, which holds it (#1575): the relay's own refusal when it is not reachable.
  */
 export type RevealUp = (what: NodeReveal) => Promise<Response | null>
 
@@ -77,12 +78,12 @@ export function revealRoute(
 }
 
 /**
- * A thread to show on a node (#841): the threads are its master's, so the master's pages are told
- * and its answer comes back; on ok the node's pages open now are told too (a local tab, ?local=1).
- * The master's "no such thread" (400, 404) is the answer; no answer, a refusal of the relay's own
- * (`master-relay-*`, any status), or any other, goes to this board's own `thread` as before. A
- * master that does not know the path (404 `master-relay-path`) is older than this board (#846):
- * where the board's own threads do not have it either, the answer says that.
+ * A thread to show on a node (#841): the threads are its master's, so the master is asked and its
+ * answer comes back; on ok the node's pages open now are told (the board's own page where it stays
+ * here, #1575, or a local tab, ?local=1). The master's "no such thread" (400, 404) is the answer.
+ * Anything else goes to this board's own `thread` as before, and where that does not have it either
+ * the answer says what the master said, or why it was not asked: too old for the path (404
+ * `master-relay-path`, #846), its owner turned this computer's requests off, or not reachable.
  */
 export async function threadUp(
   word: unknown,
@@ -94,20 +95,24 @@ export async function threadUp(
     .trim()
     .toLowerCase()
   const res = key ? await up({ thread: key }).catch(() => null) : null
-  if (res && (res.status === 400 || res.status === 404)) {
-    const said: unknown = await res
-      .clone()
-      .json()
-      .catch(() => null)
-    const code = isRecord(said) && typeof said.error === 'string' ? said.error : ''
-    if (!code.startsWith('master-relay-')) return res
-    const own = thread(word)
-    const old = res.status === 404 && code === RELAY_ERRORS.path
-    return old && !own.ok ? json(501, { ok: false, error: t('node.err.masterOld') }) : own
+  if (!res) return thread(word)
+  if (res.ok) {
+    events.event('thread-open', { key })
+    return res
   }
-  if (!res?.ok) return thread(word)
-  events.event('thread-open', { key })
-  return res
+  const said: unknown = await res
+    .clone()
+    .json()
+    .catch(() => null)
+  const code = isRecord(said) && typeof said.error === 'string' ? said.error : ''
+  const relays = code === RELAY_ERRORS.offline || code.startsWith('master-relay-')
+  if (!relays && (res.status === 400 || res.status === 404)) return res
+  const own = thread(word)
+  if (own.ok) return own
+  if (!relays && code) return res
+  if (res.status === 404 && code === RELAY_ERRORS.path) return json(501, { ok: false, error: t('node.err.masterOld') })
+  if (code === RELAY_ERRORS.owner) return json(403, { ok: false, error: t('term.err.masterOff') })
+  return json(503, { ok: false, error: t('node.err.masterOffline') })
 }
 
 /** What the master does with a node's reveal (#841, server/app.ts replayRelayed). */

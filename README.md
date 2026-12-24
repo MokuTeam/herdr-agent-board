@@ -6005,9 +6005,13 @@ Three more paths are the master's answers for a node only, never routes of its o
   the board's window shows the master's page. The node sends `{ key }`, one of its own sessions by
   the key it knows it by, which the master shows as `@<node>:<key>` (a node cannot name another
   machine's session), or `{ thread }`. The master's pages open that session's sheet or that
-  thread, as for a reveal of its own; nothing else happens on the master. The owner's only. When
-  the master does not answer the thread within 2.5 seconds, or answers with anything but ok or
-  "no such thread", the node answers from its own threads as before.
+  thread, as for a reveal of its own; nothing else happens on the master. The owner's only.
+  Without the board's URL the node's page stays on the node (#1575): the node asks the master for
+  the thread (`GET /api/threads/<key>`) and opens it on its own page; the master's pages are not
+  told. When the master does not answer the thread within 2.5 seconds, or answers with anything but
+  ok or "no such thread", the node answers from its own threads as before, and where the thread is
+  not there either it says why the master did not show it. `board thread open` on a node ends with exit code 1 when nothing was
+  opened.
 
 Since #786 a terminal on a node also has `board nodes` (the master's devices; `update <id>` and
 `sync <id>` asked of the master), `board update` (the master ships its commit to this node; the
