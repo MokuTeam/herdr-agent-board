@@ -3,13 +3,14 @@
 // the open session's form; digits 1 to 9 pick on it (useBoardKeys). Answers go through
 // useSessionActions (POST /api/session/<key>/answer or /permit with X-Board; the browser's Origin
 // is what the server checks).
-import { useCallback, useState } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { Item } from '../../../src/core/types.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { digitFocus, type FormView, type QuestionDesk, questionDesk } from '../models/question-desk.ts'
 import type { DialogDetail } from '../models/questions.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { Store } from '../state/store.ts'
+import { useHoldReload } from './useHoldReload.ts'
 import { useLatest } from './useLatest.ts'
 import { useSessionActions } from './useSessionActions.ts'
 
@@ -49,6 +50,9 @@ export function useQuestions(): Questions {
       changed: () => version.set(version.get() + 1),
     }),
   )
+  // An own answer typed for a session not on show, or with the sheet closed, is only in the desk (#451).
+  const unsent = () => desk.unsent(board.data?.items ?? [])
+  useHoldReload(useSyncExternalStore(version.subscribe, unsent, unsent))
   const mount = useCallback((item: Item, detail: DialogDetail | null) => desk.mount(item, detail), [desk])
   const pickOption = useCallback((e: KeyboardEvent) => desk.key(e, digitFocus(document.activeElement)), [desk])
   return { desk, version, mount, pickOption }

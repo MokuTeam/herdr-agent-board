@@ -18,8 +18,11 @@ const typed = new Set<Field>()
 
 /** Nothing typed: a search, a switch, a file (its holder knows it). */
 const NOT_TYPED = /^(search|checkbox|radio|file|range|color)$/
-/** Kept without the page: the message box (models/drafts.ts), and what goes to a pane or a browser key by key. */
-const KEPT = '#message, [data-own-keys]'
+/**
+ * Kept without the page: the message box (models/drafts.ts), and what goes to a pane or a browser key
+ * by key. A field that holds the page itself, only until it is saved (SheetCard.tsx), says so.
+ */
+const KEPT = '#message, [data-own-keys], [data-own-hold]'
 /** A window or a panel that is closed; the ones that keep a draft while closed hold it themselves. */
 const CLOSED = '[hidden], [aria-hidden="true"]'
 

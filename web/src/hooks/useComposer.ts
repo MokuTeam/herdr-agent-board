@@ -120,7 +120,7 @@ export function useComposer(
     })
   })
 
-  useHoldReload(session.unsent())
+  useHoldReload(session.unsent(key => !!board.data?.items.some(i => i.key === key)))
 
   const { open, opened, compose } = board.ui
   // biome-ignore lint/correctness/useExhaustiveDependencies: an opening is when to take the session's draft, not something it reads

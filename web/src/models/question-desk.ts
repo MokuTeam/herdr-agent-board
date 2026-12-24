@@ -10,8 +10,10 @@ import {
   type DigitTarget,
   digitTarget,
   emptyPicks,
+  formKey,
   instant,
   payload,
+  pendingQuestions,
   remaining,
   typeOther,
 } from './question-model.ts'
@@ -115,6 +117,8 @@ export interface QuestionDesk {
   unpeek(): void
   /** Digits 1 to 9 while the focus is in the sheet; true when it took the key. */
   key(press: DigitPress, focus: DigitFocus): boolean
+  /** Whether a dialog one of `items` still waits on has an answer typed and not sent, on show or not. */
+  unsent(items: readonly Item[]): boolean
 }
 
 /** A click or a digit right after another dialog took the place of the one on show was meant for the one before. */
@@ -325,5 +329,18 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
       pick(i, target, true)
       return true
     },
+    // shortcut: pi's text input goes by its session, as only the sheet knows the dialog on its screen:
+    // one answered in the terminal counts until pi goes on, keep the fingerprint when that is long.
+    unsent: items =>
+      items.some(it => {
+        if (pendingQuestions(it)) {
+          const f = forms.get(formKey(it))
+          return !!f && f.status !== 'sent' && f.picks.some(p => p.other.trim())
+        }
+        return (
+          it.status === 'blocked' &&
+          [...forms].some(([key, f]) => key.startsWith(`${it.key}|`) && f.status !== 'sent' && f.text.trim())
+        )
+      }),
   }
 }

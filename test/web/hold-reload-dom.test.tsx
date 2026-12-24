@@ -8,7 +8,9 @@ import { act, type ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
 import { STRINGS } from '../../src/core/i18n/strings.ts'
 import type { ComposerControls } from '../../web/src/hooks/useComposer.ts'
+import type { Questions } from '../../web/src/hooks/useQuestions.ts'
 import type { ThreadFiles } from '../../web/src/hooks/useThreadFiles.ts'
+import type { AgentsView, TeamView, ThreadView } from '../../web/src/models/team.ts'
 import type { Board } from '../../web/src/state/BoardProvider.tsx'
 import { item, payload } from './support/board.tsx'
 
@@ -34,6 +36,10 @@ const NAMES = [
   'removeEventListener',
   'dispatchEvent',
   'EventSource',
+  'ResizeObserver',
+  'devicePixelRatio',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
   'fetch',
   'IS_REACT_ACT_ENVIRONMENT',
 ] as const
@@ -55,10 +61,45 @@ class FakeStream {
   close(): void {}
 }
 
-/** The version the board runs, what it answers to a message, and how often the page reloaded. */
+/** The version the board runs, its sessions, whether it takes a message, and how often the page reloaded. */
 let version = 'a'
+let items = [item({ key: 's1' })]
 let takes = true
 let reloads = 0
+
+/** The team: one member, and the channels as the board lists them. */
+const ME = 'M'.repeat(43)
+const ANA = 'A'.repeat(43)
+const VIEW: TeamView = {
+  state: 'online',
+  me: { peer: ME, fingerprint: 'aaaa', name: 'Me' },
+  hub: 'wss://hub.example.com',
+  roster: [{ peer: ANA, name: 'Ana', online: true, lastSeen: null, fingerprint: '1111', pin: 'trusted', drafts: 0 }],
+}
+const AGENTS: AgentsView = { off: false, listener: null, peers: {}, paused: {}, lanes: [] }
+const channel = (id: string, more: Partial<ThreadView> = {}): ThreadView => ({
+  key: `team/${id}`,
+  scope: 'team',
+  id,
+  title: id,
+  link: null,
+  handler: null,
+  muted: false,
+  by: ANA,
+  createdAt: 1,
+  lastAt: 1,
+  peerName: null,
+  members: [ANA, ME],
+  ...more,
+})
+let channels: ThreadView[] = []
+let teamRev = 1
+const TEAM: Record<string, () => unknown> = {
+  '/api/team': () => VIEW,
+  '/api/team/threads': () => ({ threads: channels }),
+  '/api/team/agents': () => AGENTS,
+  '/api/team/welcome': () => ({ pending: [] }),
+}
 
 let createRoot: typeof import('react-dom/client').createRoot
 let mods: {
@@ -67,7 +108,11 @@ let mods: {
   useBoardContext: typeof import('../../web/src/state/BoardProvider.tsx').useBoardContext
   useComposer: typeof import('../../web/src/hooks/useComposer.ts').useComposer
   useThreadFiles: typeof import('../../web/src/hooks/useThreadFiles.ts').useThreadFiles
+  useQuestions: typeof import('../../web/src/hooks/useQuestions.ts').useQuestions
   useThreadDrafts: typeof import('../../web/src/components/team/TeamPanel.tsx').useThreadDrafts
+  TeamPanel: typeof import('../../web/src/components/team/TeamPanel.tsx').TeamPanel
+  PanelProvider: typeof import('../../web/src/state/PanelProvider.tsx').PanelProvider
+  SheetCard: typeof import('../../web/src/components/sheet/SheetCard.tsx').SheetCard
   Dictation: typeof import('../../web/src/components/sheet/Dictation.tsx').Dictation
   UpdateWaits: () => ReactNode
 }
@@ -82,9 +127,28 @@ beforeAll(async () => {
   const w = dom.window as unknown as EventTarget
   for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent'] as const) set(k, w[k].bind(w))
   set('EventSource', FakeStream)
+  // What a panel looks at to come in.
+  set(
+    'ResizeObserver',
+    class {
+      observe(): void {}
+      disconnect(): void {}
+    },
+  )
+  set('devicePixelRatio', 1)
+  set('requestAnimationFrame', (run: (at: number) => void) => setTimeout(() => run(performance.now()), 0))
+  set('cancelAnimationFrame', clearTimeout)
   set('IS_REACT_ACT_ENVIRONMENT', true)
   set('fetch', async (url: string) => {
     if (url === '/api/board') return Response.json(boardNow())
+    if (Object.hasOwn(TEAM, url)) return Response.json(TEAM[url]?.())
+    if (url.endsWith('/leave')) {
+      channels = channels.filter(c => !url.includes(c.key))
+      return Response.json({ ok: true })
+    }
+    const one = channels.find(c => url === `/api/team/threads/${c.key}`)
+    if (one) return Response.json({ thread: one, lines: [] })
+    if (url.endsWith('/card')) return Response.json({ ok: true })
     if (url.includes('upload')) return Response.json({ ok: true, path: '/uploads/2026-12-24/plan.pdf' })
     if (url.endsWith('/message'))
       return Response.json(takes ? { ok: true } : { error: 'no' }, { status: takes ? 200 : 500 })
@@ -96,10 +160,13 @@ beforeAll(async () => {
   mods = {
     ...(await import('../../web/src/i18n/I18nProvider.tsx')),
     ...(await import('../../web/src/state/BoardProvider.tsx')),
+    ...(await import('../../web/src/state/PanelProvider.tsx')),
     ...(await import('../../web/src/hooks/useComposer.ts')),
+    ...(await import('../../web/src/hooks/useQuestions.ts')),
     ...(await import('../../web/src/hooks/useThreadFiles.ts')),
     ...(await import('../../web/src/components/team/TeamPanel.tsx')),
     ...(await import('../../web/src/components/sheet/Dictation.tsx')),
+    ...(await import('../../web/src/components/sheet/SheetCard.tsx')),
     ...(await import('../../web/src/components/UpdateWaits.tsx')),
   }
 })
@@ -113,7 +180,7 @@ afterAll(() => {
   }
 })
 
-const boardNow = () => payload({ version, items: [item({ key: 's1' })] })
+const boardNow = () => payload({ version, items, teamRev })
 const pause = (ms: number) => act(async () => void (await new Promise(r => setTimeout(r, ms))))
 const line = () => doc.getElementById('update-waits')
 const plan = () => new File(['plan'], 'plan.pdf', { type: 'application/pdf' })
@@ -124,6 +191,7 @@ let page: {
   composer: ComposerControls
   files: ThreadFiles
   drafts: ReturnType<typeof mods.useThreadDrafts>
+  questions: Questions
 }
 
 function Page({ children }: { children?: ReactNode }) {
@@ -132,6 +200,7 @@ function Page({ children }: { children?: ReactNode }) {
     composer: mods.useComposer(() => {}),
     files: mods.useThreadFiles(),
     drafts: mods.useThreadDrafts(),
+    questions: mods.useQuestions(),
   }
   return (
     <>
@@ -163,6 +232,16 @@ const waits = () => {
   expect([reloads, page.board.data?.version, page.board.connected]).toEqual([0, 'b', true])
   expect(line()?.querySelectorAll('button')).toHaveLength(1)
 }
+/** Typed into a field React draws: it sees a value set past its own setter. */
+const type = (field: Element | null, value: string) =>
+  act(async () => {
+    const kind = field?.tagName === 'INPUT' ? dom.window.HTMLInputElement : dom.window.HTMLTextAreaElement
+    Object.getOwnPropertyDescriptor(kind.prototype, 'value')?.set?.call(field, value)
+    field?.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+const press = (field: Element | null, key: string) =>
+  act(async () => void field?.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true })))
+const click = (selector: string) => act(async () => doc.querySelector<HTMLElement>(selector)?.click())
 const goes = async () => {
   for (let n = 0; n < 40 && !reloads; n++) await pause(50)
   expect(reloads).toBe(1)
@@ -170,6 +249,8 @@ const goes = async () => {
 
 beforeEach(async () => {
   version = 'a'
+  items = [item({ key: 's1' })]
+  channels = []
   takes = true
   reloads = 0
   localStorage.clear()
@@ -219,6 +300,86 @@ test('a message that failed holds the page with its file, and one that went lets
   await goes()
 })
 
+test('a message that failed in a session that left the board holds the page only for its file', async () => {
+  takes = false
+  await act(async () => page.composer.input('only words'))
+  await act(async () => page.composer.send())
+  await pause(20)
+  expect(page.composer.outbox.waiting('s1')[0]?.state).toBe('failed')
+  await update()
+  waits()
+  items = []
+  await comes()
+  await goes()
+  // Its text is still stored, as before the send.
+  expect(JSON.stringify({ ...localStorage })).toContain('only words')
+})
+
+test('the file of a message that failed still holds the page once its session left the board', async () => {
+  takes = false
+  await act(async () => page.composer.addFiles([plan()]))
+  await pause(20)
+  await act(async () => page.composer.send())
+  await pause(20)
+  items = []
+  await update()
+  await pause(1200)
+  waits()
+})
+
+test('an own answer holds the page while its session waits for it, also with another one on show', async () => {
+  const question = { question: 'Which one?', options: [{ label: 'A' }, { label: 'B' }] }
+  const asking = item({
+    key: 's1',
+    status: 'blocked',
+    tool: { id: 'toolu_1', name: 'AskUserQuestion', pending: true, questions: [question] },
+  } as Parameters<typeof item>[0])
+  items = [asking, item({ key: 's2' })]
+  await comes()
+  await act(async () => void page.questions.mount(asking, null))
+  await act(async () => page.questions.desk.type(0, 'neither, and here is why'))
+  await act(async () => page.board.dispatch({ type: 'open', key: 's2' }))
+  await act(async () => void page.questions.mount(item({ key: 's2' }), null))
+  await update()
+  waits()
+  await act(async () => page.board.dispatch({ type: 'open', key: null }))
+  await pause(1200)
+  waits()
+  // Answered in the terminal: nothing waits for it any more.
+  items = [item({ key: 's1' }), item({ key: 's2' })]
+  await comes()
+  await goes()
+})
+
+test("a card's line holds the page until it is saved or put back", async () => {
+  const card = (doing: string) => draw(<mods.SheetCard item={item({ key: 's1', doing })} open disabled={false} />)
+  const field = () => doc.getElementById('doing')
+  await card('old words')
+  await type(field(), 'new words')
+  await update()
+  waits()
+  await press(field(), 'Escape')
+  await goes()
+
+  await type(field(), 'new words')
+  await press(field(), 'Enter')
+  // Saved: the board's next look has it, and the field stays on show with it.
+  await card('new words')
+  await comes()
+  expect(reloads).toBe(2)
+})
+
+test('a limit the card words its own way is saved too', async () => {
+  const it = item({ key: 's1', agent: 'claude', compact: { own: '300k' } } as Parameters<typeof item>[0])
+  await draw(<mods.SheetCard item={it} open disabled={false} />)
+  const field = () => doc.getElementById('compactAt')
+  await type(field(), '300000')
+  await update()
+  waits()
+  await press(field(), 'Enter')
+  await goes()
+})
+
 test('a file or a text in a Team thread holds the page, also of a thread not on show', async () => {
   await act(async () => page.files.add('team/plans', [plan()]))
   await act(async () => page.drafts.setText('team/other', 'half a thought'))
@@ -229,6 +390,38 @@ test('a file or a text in a Team thread holds the page, also of a thread not on 
   waits()
   await act(async () => page.drafts.clear('team/other'))
   await goes()
+})
+
+test('what was written for a channel goes with it, left or archived', async () => {
+  const panel = (key: string) =>
+    draw(
+      <mods.PanelProvider viewport={() => ({ w: 1280, h: 900 })}>
+        <mods.TeamPanel open onClose={() => {}} focus={key} />
+      </mods.PanelProvider>,
+    )
+  const box = () => doc.querySelector('.team-thread textarea')
+  channels = [channel('plans'), channel('talk')]
+  await panel('team/plans')
+  await pause(20)
+  await type(box(), 'half a thought')
+  await update()
+  waits()
+  await click('[data-channel-leave]')
+  await click('[data-channel-confirm-go]')
+  await goes()
+
+  await panel('team/talk')
+  await pause(20)
+  await type(box(), 'another one')
+  await comes()
+  await pause(1200)
+  expect(reloads).toBe(1)
+  // Its creator deleted it: read only here from now on.
+  channels = [channel('talk', { archived: { at: 2, by: ANA } })]
+  teamRev++
+  await comes()
+  for (let n = 0; n < 40 && reloads < 2; n++) await pause(50)
+  expect(reloads).toBe(2)
 })
 
 test('a recording holds the page until it is over', async () => {
@@ -249,12 +442,7 @@ test('a recording holds the page until it is over', async () => {
 })
 
 test('a field typed into holds the page while it is on show; a search and what is kept do not', async () => {
-  const type = (id: string, value: string) =>
-    act(async () => {
-      const field = doc.getElementById(id) as HTMLInputElement
-      field.value = value
-      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-    })
+  const typeIn = (id: string, value: string) => type(doc.getElementById(id), value)
   const fields = (closed: boolean) => (
     <>
       <input id="find" type="search" />
@@ -266,7 +454,7 @@ test('a field typed into holds the page while it is on show; a search and what i
     </>
   )
   await draw(fields(false))
-  await type('brief', 'what the new session should do')
+  await typeIn('brief', 'what the new session should do')
   await update()
   waits()
   // Its window closed: the owner is done with it.
@@ -274,8 +462,8 @@ test('a field typed into holds the page while it is on show; a search and what i
   await goes()
 
   await draw(fields(false))
-  await type('brief', '')
-  for (const id of ['find', 'message', 'keys']) await type(id, 'x')
+  await typeIn('brief', '')
+  for (const id of ['find', 'message', 'keys']) await typeIn(id, 'x')
   await update()
   expect(reloads).toBe(2)
 })
@@ -294,6 +482,7 @@ test('a part of the page that is gone with the update: the note says what a relo
 test('Reload now does not wait', async () => {
   await act(async () => page.files.add('team/plans', [plan()]))
   await update()
+  waits()
   await act(async () => line()?.querySelector('button')?.click())
   expect(reloads).toBe(1)
 })

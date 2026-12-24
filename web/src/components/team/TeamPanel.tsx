@@ -17,6 +17,7 @@ import {
   type AgentsChange,
   type AgentsView,
   type DraftLine,
+  isArchivedChannel,
   mentionPeople,
   type PeerDirectory,
   type ServicesChange,
@@ -58,6 +59,16 @@ export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelPr
   useEffect(() => {
     if (open) setVisit(v => v + 1)
   }, [open])
+  // A channel deleted, left or archived takes no message any more: what was written for it goes with
+  // it, and no longer holds the page (#451).
+  const drop = (k: string) => {
+    drafts.clear(k)
+    files.clear(k)
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new list is when to look, and clears by key
+  useEffect(() => {
+    for (const thread of team.threads) if (isArchivedChannel(thread)) drop(thread.key)
+  }, [team.threads])
   const key = team.selected ?? ''
   const show = (k: string | null) => {
     setTopic(null)
@@ -172,8 +183,8 @@ export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelPr
         onWelcome={w => void team.welcome(w)}
         onNewChannel={newChannel}
         onAddMembers={(k, peers) => void team.addMembers(k, peers)}
-        onDeleteChannel={k => void team.deleteChannel(k)}
-        onLeaveChannel={k => void team.leaveChannel(k)}
+        onDeleteChannel={k => void team.deleteChannel(k).then(ok => ok && drop(k))}
+        onLeaveChannel={k => void team.leaveChannel(k).then(ok => ok && drop(k))}
         onRestoreChannel={k => void team.restoreChannel(k)}
       />
     </Panel>
