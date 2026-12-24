@@ -25,7 +25,7 @@ import type { RunningBgTask } from '../core/bg-task.ts'
 import { agyFooterTasks, agyQuotaReset } from '../core/dialogs/agy-dialogs.ts'
 import { type Helper, type HelperDetail, type Helpers, publicHelper } from '../core/helpers.ts'
 import { sameDir } from '../core/launch/names.ts'
-import type { ConversationTurn } from '../core/transcript.ts'
+import { type ConversationTurn, withoutPasteTags } from '../core/transcript.ts'
 import type { TranscriptInfo } from '../core/types.ts'
 import { type HistoryHit, type HistoryResult, readTail, type SessionThread } from './claude-home.ts'
 import { herdrText } from './herdr.ts'
@@ -71,6 +71,10 @@ interface SummaryRow {
   parent_conversation_id: string
   killed: number
 }
+
+/** A conversation's title, else its preview, without the tags of a paste a move carried from Claude Code (#1179). */
+const titleOf = (row: SummaryRow | undefined): string =>
+  withoutPasteTags(row?.title || '').trim() || withoutPasteTags(row?.preview || '').trim()
 
 const CARD_WINDOWS = [256 << 10, 2 << 20]
 const THREAD_WINDOWS = [2 << 20, 8 << 20]
@@ -375,12 +379,11 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
   }
 
   function sessionTitle(session: string | null): string {
-    const row = summaryOf(session)
-    return (row?.title || row?.preview || '').trim()
+    return titleOf(summaryOf(session))
   }
 
   function sessionNativeTitle(session: string | null): string {
-    return (summaryOf(session)?.title || '').trim()
+    return withoutPasteTags(summaryOf(session)?.title || '').trim()
   }
 
   function sessionCwd(session: string | null): string {
@@ -518,7 +521,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
         kind: 'agent',
         type: row.agent_name || 'subagent',
         name: row.agent_name || '',
-        description: (row.title || row.preview || '').trim(),
+        description: titleOf(row),
         color: '',
         model: tail?.model ?? '',
         background: true,
@@ -601,7 +604,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
           date: row.last_modified_time || null,
           source: 'agy',
           byteOffset: 0,
-          title: (row.title || row.preview || '').trim(),
+          title: titleOf(row),
         })
         if (results.length >= 40) break
       }

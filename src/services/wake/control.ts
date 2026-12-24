@@ -347,6 +347,7 @@ export function createWakeControl(o: WakeControlOptions): WakeControl {
         reaper: s.reaper,
         telegram: s.telegram,
         resumeLarge: s.resumeLarge,
+        ...(s.alertTo && { alertTo: s.alertTo }),
         found: target ? { host: target.host, ...(target.tokenSource && { tokenSource: target.tokenSource }) } : null,
         lastError: typeof answer?.lastError === 'string' ? answer.lastError : null,
         log: wakeLogFile(),

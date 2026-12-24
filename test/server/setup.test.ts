@@ -85,3 +85,26 @@ test('the setup check: a summary with the board, the whole list on request', asy
   // Nothing of the computer's own files reaches the page beyond the checks.
   assert.equal('settings' in r || 'facts' in r, false)
 }, 20_000)
+
+test('a master with nodes (#761): the answer names it, and MokuPilot goes by where the page is open', async () => {
+  const box = await sandbox()
+  box.state({ 'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } } })
+  const link = { kind: 'direct', url: 'http://127.0.0.1:1' }
+  const { url } = await serveBoard(box, { language: 'en', nodes: { id: 'laptop', devices: { 'server-1': { link } } } })
+  type Check = { id: string; title: string; code: string }
+  const ask = async (headers: Record<string, string> = {}) => {
+    const r = (await (await fetch(`${url}/api/setup`, { headers })).json()) as { checks: Check[]; machine?: string }
+    return { machine: r.machine, pilot: r.checks.find(c => c.id === 'mokupilot') }
+  }
+  const here = await ask()
+  assert.equal(here.machine, 'laptop')
+  assert.equal(here.pilot?.title, 'MokuPilot is not on this computer')
+  assert.match(here.pilot?.code ?? '', /"mokupilot"/)
+  // Through a proxy on this computer, for someone elsewhere.
+  const away = await ask({ 'x-forwarded-for': '203.0.113.9' })
+  assert.equal(away.machine, 'laptop')
+  assert.equal(away.pilot?.title, 'MokuPilot is needed on the computer you call from')
+  assert.equal(away.pilot?.code, '')
+  const board = (await boardOf(url)).setup as { machine?: string }
+  assert.equal(board.machine, 'laptop')
+}, 20_000)

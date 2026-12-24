@@ -4,7 +4,8 @@
 // profiles that lack wake's hooks with Install (or have the separate plugin's), the reaper (on or
 // off, the minutes idle, the names never put to sleep, each saved when its field is left) and
 // Telegram (Auto or Off, what it found, what its router does while wake runs; Install claude-tg
-// once it is Auto and found tg-mcp) and the answer to Claude's large-session resume question. While the separate herdr-wake plugin holds wake: Switch over…,
+// once it is Auto and found tg-mcp), the answer to Claude's large-session resume question and the
+// session told of the stuck ones (#1389). While the separate herdr-wake plugin holds wake: Switch over…,
 // asked once, then what it took over. What the takeover at wake's first start did (nobody asked:
 // the reaper and Telegram left off), until "Got it". Every change goes to the board at once
 // (hooks/useWake.ts) and comes back over the live stream. On a phone: the state line, read only.
@@ -14,6 +15,7 @@ import { useWake, type WakeActions } from '../../hooks/useWake.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { adminHere } from '../../models/remote-page.ts'
 import {
+  alertChoices,
   excludeEdited,
   hookNotes,
   isWakeView,
@@ -184,6 +186,7 @@ export function WakeBody(props: WakeBodyProps) {
       {settings && <Reaper settings={settings} disabled={off} act={act} />}
       {settings && <Telegram settings={settings} router={routerLine(view, t)} disabled={off} act={act} />}
       {settings && <LargeResume settings={settings} disabled={off} act={act} />}
+      {settings && <AlertTo settings={settings} disabled={off} act={act} />}
     </div>
   )
 }
@@ -368,6 +371,40 @@ function LargeResume({ settings, disabled, act }: SectionProps) {
             </button>
           ))}
         </span>
+      </div>
+    </div>
+  )
+}
+
+/** The session told when another one does not take what is due for it (#1389); nobody but its senders by default. */
+function AlertTo({ settings, disabled, act }: SectionProps) {
+  const t = useT()
+  const { data } = useBoardContext()
+  const { value, options } = alertChoices(data?.items ?? [], settings.alertTo, t)
+  return (
+    <div className="wake-section">
+      <div className="wake-row">
+        <div className="wake-label">
+          <strong>{t('wake.alertTo')}</strong>
+          <span className="sheet-meta">{t('wake.alertTo.hint')}</span>
+        </div>
+        <select
+          className="set-select wake-alert-to"
+          aria-label={t('wake.alertTo')}
+          value={value}
+          disabled={disabled}
+          onChange={e => {
+            const key = e.currentTarget.value
+            void act.alertTo(options.find(o => o.ref.key === key)?.ref ?? null)
+          }}
+        >
+          <option value="">{t('wake.alertTo.none')}</option>
+          {options.map(o => (
+            <option value={o.ref.key} key={o.ref.key}>
+              {o.label}
+            </option>
+          ))}
+        </select>
       </div>
     </div>
   )

@@ -578,6 +578,10 @@ const ENTRY: Record<string, Check> = {
   idle: bool,
   // Waiting behind unsent text in the session's input box for long (#1327): the master's card says so.
   held: bool,
+  // Not taken by its session for long (#1389): since when and why, as the card says it.
+  stuck: bool,
+  stuckSince: num,
+  stuckWhy: str(LEN.text),
   runs: num,
   missed: num,
   lastRun: num,
@@ -683,7 +687,7 @@ export function nodePart(
   const lanes = list(LANE)(raw.ownLanes ?? raw.lanes ?? raw.categories, k) as DeviceLane[] | undefined
   const mokupilotStatus = mokupilotStatusOf(raw.mokupilotStatus)
   const to = isObject(raw.switchTo) ? raw.switchTo : {}
-  const switchTo = switchTargets(to.agy === true, to.claude === true)
+  const switchTo = switchTargets(to.agy === true, to.claude === true, to.back === true)
   return {
     items,
     launches,

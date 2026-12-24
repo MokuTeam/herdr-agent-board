@@ -1683,7 +1683,10 @@ export async function startServer({
 
   // The order of main's `if` chain: the first route that answers wins.
   routes.push(
-    setupRoute(setup),
+    setupRoute(setup, {
+      nodePilot: () =>
+        !!nodeAggregate?.part()?.devices.some(d => d.id !== LOCAL && !d.revoked && d.mokupilotStatus?.installed),
+    }),
     // Which process this board is and where it is installed (#356), for the board command and
     // doctor on this computer: a server that does not answer it runs older code (core/board-port.ts).
     {
@@ -1898,6 +1901,7 @@ export async function startServer({
         ])
         return { branch: branch.ok ? branch.out.trim() : null, commit: commit.out.trim() }
       },
+      archive: () => archiveStamp(pluginRoot()),
       node: () => nodeConfig(cfg.node) !== null,
       masterId: () => nodesConfig(cfg.nodes, hostname())?.id,
       canRestart: typeof process.send === 'function',
@@ -1972,6 +1976,7 @@ export async function startServer({
         movesShown.begins()
         return recoverSwitch(key)
       },
+      leaving: key => moveHalves?.out.holds(key) ?? false,
       giveUp: key => inSwitchTurn(() => giveUpMove(recoverPorts(), key)),
       run: (argv, fromMaster) => {
         movesShown.begins()
@@ -1983,6 +1988,7 @@ export async function startServer({
       },
       changed: refresh,
       ended: switchEnds.note,
+      asked: switchEnds.drop,
     }),
     // Updated once `nodes` starts so MokuPilot link calls can recognize registered node viewers.
     ...sessionRoutes({

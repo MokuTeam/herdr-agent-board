@@ -188,6 +188,15 @@ test('a switch shows as sent until the board says the same', () => {
   expect(
     settledPending(view({ on: false, state: 'off' }), { ...later, reaper: { ...later.reaper, idleMinutes: 45 } }, sent),
   ).toEqual({})
+  // The session told of the stuck ones (#1389): null takes the board's away until it says the same.
+  const told = { ...SETTINGS, alertTo: { key: 's1', name: 'Atlas' } }
+  expect(withPending(view(), told, {}).settings?.alertTo).toEqual({ key: 's1', name: 'Atlas' })
+  expect(withPending(view(), told, { alertTo: null }).settings).toEqual(SETTINGS)
+  expect(withPending(view(), SETTINGS, { alertTo: told.alertTo }).settings).toEqual(told)
+  expect(settledPending(view(), told, { alertTo: null })).toEqual({ alertTo: null })
+  expect(settledPending(view(), SETTINGS, { alertTo: null })).toEqual({})
+  expect(settledPending(view(), told, { alertTo: told.alertTo })).toEqual({})
+  expect(settledPending(view(), null, { alertTo: null })).toEqual({ alertTo: null })
   // Not read yet: nothing settles.
   expect(settledPending(view(), null, { reaper: { exclude: ['a'] } })).toEqual({ reaper: { exclude: ['a'] } })
 })

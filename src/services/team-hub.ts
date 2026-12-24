@@ -29,6 +29,7 @@ import {
   changeDirectoryState,
   changePins,
   changeThreads,
+  channelDeleted,
   type Draft,
   type DraftFile,
   dropDraftFile,
@@ -118,6 +119,7 @@ import {
   REACTION_OPS,
   type ReactionOp,
   type RosterPeer,
+  readsUncapped,
   sealEnvelope,
   sign,
   TEAM_PROTOCOL,
@@ -1097,12 +1099,12 @@ export function createTeam({
   }
 
   /**
-   * One directory on its way to a peer at a time (#832): the next goes once the peer's board acked
-   * the last (or the hub refused it). One that expired unread goes again after a day per miss in a
-   * row, a week at most, so an older board, which drops it, gets at most that.
+   * One directory on its way to a peer at a time (#832), and none to a board too old to read it
+   * (#840): the next goes once the peer's board acked the last (or the hub refused it). One that
+   * expired unread goes again after a day per miss in a row, a week at most.
    */
   async function offerDirectory(peer: string, list: DirectoryEntry[]): Promise<boolean> {
-    if (!config() || !authed || !roster.some(p => p.peer === peer)) return false
+    if (!config() || !authed || !readsUncapped(roster.find(p => p.peer === peer))) return false
     if (readPins()[peer]?.status === 'changed') return false
     const mark = directoryMark(list)
     const have = readDirectoryState().sent[peer]
@@ -1243,7 +1245,8 @@ export function createTeam({
    * copies only from its members as kept, or its creator (whose post brings a new member's name
    * before that member can answer: the hub hands each board its copies in order). A new channel is
    * not taken while the team's threads are at their cap: channels are never dropped to make room,
-   * so a full scope cannot be used to forget one. An archived channel (#854) takes no new messages.
+   * so a full scope cannot be used to forget one. An archived channel (#854) takes no new messages,
+   * and one this board deleted (#856) is not started again by a member who missed the notice.
    */
   function channelFits(key: string, ref: ThreadRef | undefined, from: string, self: string): boolean {
     const all = readThreads()
@@ -1252,6 +1255,7 @@ export function createTeam({
     if (!members) return !have?.members
     if (!members.includes(self) || !members.includes(from)) return false
     if (have) return !!have.members && !have.archived && (have.members.includes(from) || have.by === from)
+    if (channelDeleted(key)) return false
     return Object.values(all).filter(t => t.scope === TEAM).length < MAX_THREADS_PER_SCOPE
   }
 
@@ -1788,11 +1792,15 @@ export function createTeam({
     })
   }
 
-  /** Removes a channel and all its local messages, reactions, drafts, agent switches and read mark (#854). */
-  function purgeChannel(key: string): void {
+  /**
+   * Removes a channel and all its local messages, reactions, drafts, agent switches and read mark
+   * (#854); `gone`: this board deleted it for everyone, and remembers that (#856).
+   */
+  function purgeChannel(key: string, gone = false): void {
     dropAttachmentGrants(key)
-    changeThreads(threads => {
+    changeThreads((threads, deleted) => {
       delete threads[key]
+      if (gone) deleted[key] = clock.now()
     })
     dropThreadInbox(key)
     dropThreadOutbox(key)
@@ -1803,6 +1811,20 @@ export function createTeam({
         delete s.peers[key]
       })
     dropRead(key)
+  }
+
+  /**
+   * Who of a channel's `others` its notice goes to (#854), and the names of those it does not: a
+   * member whose key changed, and one whose board is too old to read it (#856). A member the roster
+   * does not show (it has not come yet) gets it.
+   */
+  function noticeTargets(others: string[]): { targets: string[]; skipped: string[] } {
+    const pins = readPins()
+    const takes = (m: string): boolean => {
+      const p = roster.find(r => r.peer === m)
+      return pins[m]?.status !== 'changed' && (!p || readsUncapped(p))
+    }
+    return { targets: others.filter(takes), skipped: others.filter(m => !takes(m)).map(m => nameOf(m)) }
   }
 
   /** Builds and signs `body.channel` notices for `peers` (#854). */
@@ -2234,13 +2256,10 @@ export function createTeam({
       if (!rec?.members) return { ok: false, error: 'thread' }
       if (rec.by !== 'me') return { ok: false, error: 'not_creator' }
       const self = await ensureKey()
-      const pins = readPins()
-      const others = rec.members.filter(m => m !== self.pub && isPeerId(m))
-      const targets = others.filter(m => pins[m]?.status !== 'changed')
-      const skipped = others.filter(m => pins[m]?.status === 'changed').map(m => nameOf(m))
+      const { targets, skipped } = noticeTargets(rec.members.filter(m => m !== self.pub && isPeerId(m)))
       const built = await buildChannelNotices(rec.id, 'delete', targets)
       if (!built.ok) return built
-      purgeChannel(key)
+      purgeChannel(key, true)
       if (built.copies.length) {
         addChannelNotices(built.copies)
         if (authed) for (const c of built.copies) frame({ t: 'send', env: c.env })
@@ -2255,10 +2274,9 @@ export function createTeam({
       if (!rec?.members) return { ok: false, error: 'thread' }
       if (rec.by === 'me') return { ok: false, error: 'creator' }
       const self = await ensureKey()
-      const pins = readPins()
-      const others = rec.archived ? [] : rec.members.filter(m => m !== self.pub && isPeerId(m))
-      const targets = others.filter(m => pins[m]?.status !== 'changed')
-      const skipped = others.filter(m => pins[m]?.status === 'changed').map(m => nameOf(m))
+      const { targets, skipped } = noticeTargets(
+        rec.archived ? [] : rec.members.filter(m => m !== self.pub && isPeerId(m)),
+      )
       const built = await buildChannelNotices(rec.id, 'leave', targets)
       if (!built.ok) return built
       purgeChannel(key)

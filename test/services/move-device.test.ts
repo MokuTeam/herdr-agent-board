@@ -79,6 +79,7 @@ function world(door: Door) {
       asked.push('pack')
       return { ok: true, pack: PACK, key: S, wasAwake: true }
     },
+    holds: () => false,
     file: () => join(dir, 't.jsonl'),
     abort: async () => {
       asked.push('abort')
@@ -562,6 +563,7 @@ test('master to node move carries pack entries and re-keys non-pack master entri
   )
   const localOut: MoveOut = {
     pack: async () => ({ ok: true, pack: masterPack, key: S, wasAwake: false }),
+    holds: () => false,
     file: () => join(dir, 't.jsonl'),
     abort: async () => ({ ok: true, woken: false }),
     finish: async () => {

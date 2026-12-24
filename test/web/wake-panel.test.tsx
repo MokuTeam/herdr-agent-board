@@ -16,10 +16,10 @@ import { Toolbar } from '../../web/src/components/Toolbar.tsx'
 import { WakeNote } from '../../web/src/components/wake/WakeNote.tsx'
 import { WakeBody, WakePanel } from '../../web/src/components/wake/WakePanel.tsx'
 import { type WakeActions, wakeActions } from '../../web/src/hooks/useWake.ts'
-import { isWakeReply, isWakeView } from '../../web/src/models/wake.ts'
+import { alertChoices, isWakeReply, isWakeView } from '../../web/src/models/wake.ts'
 import type { Board } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
-import { board, payload, renderInBoard } from './support/board.tsx'
+import { board, item, payload, renderInBoard } from './support/board.tsx'
 import { type FakeElement, FakeWorld } from './support/fake-dom.ts'
 import { byId, canonical, type Element, find, findAll, hasClass, type Node } from './support/markup.ts'
 import { first } from './support/react-commit.ts'
@@ -85,6 +85,7 @@ function recorder(): { act: WakeActions; asked: unknown[][] } {
       reaper: rec('reaper'),
       telegram: rec('telegram'),
       resumeLarge: rec('resumeLarge'),
+      alertTo: rec('alertTo'),
       start: rec('start'),
       again: rec('again'),
       log: rec('log'),
@@ -408,6 +409,48 @@ test('the panel’s controls ask for what they say', async () => {
     ['resumeLarge', 'full'],
     ['install', 'work'],
   ])
+})
+
+describe('the session told of the stuck ones (#1389)', () => {
+  const items = [
+    item({ key: 's2', name: 'Ben' }),
+    item({ key: 's1', name: 'Atlas' }),
+    item({ key: '@server-1:0123456789', name: 'Ben' }),
+  ]
+  const picker = (settings: WakeSettingsView, act = recorder().act) =>
+    live(
+      <WakeBody view={RUNNING} settings={settings} log={null} phone={false} canEdit now={NOW} act={act} />,
+      board({ data: payload({ items }) }),
+    )
+
+  test('nobody by default; the board’s sessions by name, twins told apart', () => {
+    const { value, options } = alertChoices(items, undefined, translator('en'))
+    expect(value).toBe('')
+    expect(options.map(o => o.label)).toEqual(['Atlas', 'Ben [01234567]', 'Ben [s2]'])
+    const side = picker(SETTINGS)
+    const shown = side.el.querySelectorAll('.wake-alert-to option').map(o => o.textContent)
+    expect(shown).toEqual(['Nobody else', 'Atlas', 'Ben [01234567]', 'Ben [s2]'])
+  })
+
+  test('a pick sends its key and name; the first line sends nobody', async () => {
+    const { act, asked } = recorder()
+    const side = picker({ ...SETTINGS, alertTo: { key: 's2', name: 'Ben' } }, act)
+    const select = side.pick('.wake-alert-to')
+    select.value = '@server-1:0123456789'
+    await side.world.fire(select, 'change')
+    select.value = ''
+    await side.world.fire(select, 'change')
+    expect(asked).toEqual([
+      ['alertTo', { key: '@server-1:0123456789', name: 'Ben' }],
+      ['alertTo', null],
+    ])
+  })
+
+  test('a picked session that left the board stays shown, said so', () => {
+    const gone = { key: 'zz', name: 'Проект 50%' }
+    const { value, options } = alertChoices(items, gone, translator('en'))
+    expect([value, options[0]]).toEqual(['zz', { ref: gone, label: 'Проект 50% (not on the board)' }])
+  })
 })
 
 describe('what the actions send, and what comes of the answers', () => {

@@ -25,6 +25,13 @@ test('without a wake section: the defaults, and no Telegram even with tg-mcp in 
   expect(telegramTarget(c, TELEGRAM)).toBeNull()
 })
 
+test('alertTo: a session by key and name; anything else is nobody, and the field is not there (#1389)', () => {
+  expect(wakeConfig({ alertTo: { key: 's1', name: 'Atlas', more: 1 } }).alertTo).toEqual({ key: 's1', name: 'Atlas' })
+  for (const v of [undefined, null, 's1', {}, { key: '', name: 'Atlas' }, { key: 's1' }])
+    expect('alertTo' in wakeConfig({ alertTo: v })).toBe(false)
+  expect('alertTo' in wakeConfig(false)).toBe(false)
+})
+
 test('resumeLarge: summary, full or ask as written; anything else is summary (#1226)', () => {
   for (const v of ['summary', 'full', 'ask'] as const) expect(wakeConfig({ resumeLarge: v }).resumeLarge).toBe(v)
   for (const v of [undefined, 'Full', 'never', 3, true, null])
