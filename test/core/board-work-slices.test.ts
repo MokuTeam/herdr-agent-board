@@ -9,13 +9,15 @@ import {
   nodeSlicesView,
   schedulesForNode,
   slicesOf,
+  withNodeMasters,
   withNodeWork,
+  withTeamMasters,
 } from '../../src/core/board-slices.ts'
 import { relayedChange, relayMatch } from '../../src/core/master-relay.ts'
 import { nodePart } from '../../src/core/node-items.ts'
 import { keyForNode, nodeKey } from '../../src/core/nodes.ts'
 import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
-import type { LaunchView } from '../../src/core/types.ts'
+import type { Item, LaunchView } from '../../src/core/types.ts'
 
 const CLAUDE = '5d0c6a1e-1111-4222-8333-000000000001'
 const PANE = 'pane-w1:p2'
@@ -194,8 +196,46 @@ test("the buttons of another machine's start go up the relay; any other launch p
   // The master's own go by their id, as before.
   expect(relayMatch('POST', '/api/launch/ab12cd34/dismiss', none)).toMatchObject({ kind: 'table' })
   // A write that changes what the page shows asks the master for its parts again at once.
-  for (const path of ['/api/decisions', '/api/schedule', '/api/launch', `/api/launch/${id}/dismiss`, '/api/todos'])
+  for (const path of [
+    '/api/decisions',
+    '/api/schedule',
+    '/api/team/agents',
+    '/api/launch',
+    `/api/launch/${id}/dismiss`,
+    '/api/todos',
+  ])
     expect(relayedChange(path)).toBe(true)
   for (const path of ['/api/threads', '/api/launches', '/api/session/x/message'])
     expect(relayedChange(path)).toBe(false)
+})
+
+test("a node's own cards show the marks its master has of them in Team (#1579), and only theirs", () => {
+  const card = (key: string, over: Partial<Item> = {}): Item => ({ key, name: 'atlas', ...over }) as Item
+  const marked = { teamMaster: true } as const
+  const onMaster = [
+    card(CLAUDE, marked),
+    card(nodeKey('mac', PANE), marked),
+    card(nodeKey('mac', WINDOWS)),
+    card(nodeKey('win-laptop', CLAUDE), marked),
+  ]
+  const answer = { ok: true, slices: withNodeMasters({}, onMaster, 'mac') }
+  const { teamMasters } = nodeSlicesView(boardSlicesOf(answer) ?? {}, view)
+  expect(teamMasters).toEqual([PANE])
+  // Its own mark of a project's master is not Team's: the card shows Team's, as on the master's page.
+  const own = [
+    card(PANE),
+    card(WINDOWS, { ...marked, projectMaster: true }),
+    card('@tab:k1', { ...marked, device: 'tab' }),
+  ]
+  expect(withTeamMasters(own, teamMasters ?? [])).toEqual([
+    card(PANE, marked),
+    card(WINDOWS, { projectMaster: true }),
+    card('@tab:k1', { ...marked, device: 'tab' }),
+  ])
+  // None marked is an answer too: the last mark comes off.
+  expect(boardSlicesOf({ ok: true, slices: withNodeMasters({}, [], 'mac') })).toEqual({ teamMasters: [] })
+  // A node with a Team of its own keeps its own marks. An older master, or one with Team off, says nothing.
+  expect(nodeSlicesView({ teamMasters: [PANE] }, { ...view, ownTeam: true })).toEqual({})
+  for (const odd of [undefined, null, 'k1', [1], { 0: 'k1' }])
+    expect(boardSlicesOf({ ok: true, slices: { teamMasters: odd } })).toEqual({})
 })

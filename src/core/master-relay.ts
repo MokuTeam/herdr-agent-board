@@ -40,7 +40,7 @@
 // (MASTER_SCOPE): the owner's only, those paths only, the passkey's window on the node's own page.
 import { MASTER_SCOPE_PREFIX } from './node-key.ts'
 import { deviceKey, keyedPath, nodePath, nodeQuery, staysPath } from './node-proxy.ts'
-import { nodeKey, parseNodeKey } from './nodes.ts'
+import { keyForNode, nodeKey, parseNodeKey } from './nodes.ts'
 import { isOwnerServiceKey } from './owner-services.ts'
 import { hasUnprintable } from './team.ts'
 import { MAX_UPLOAD, TEAM_FILE_PATH, THREAD_FILE_PATH } from './upload-name.ts'
@@ -211,14 +211,18 @@ export function masterScopeBody(innerPath: string, body: string): boolean {
 /** The decisions' path (#781), whose session keys the master reads as the node's own (relayedDecisions). */
 export const DECISIONS_PATH = '/api/decisions'
 
+/** The owner's agent switches (#216), whose bodies and answers name sessions (#1579). */
+export const TEAM_AGENTS_PATH = '/api/team/agents'
+
 /**
  * Whether a relayed write changes what the slices show at once (#784, #1574): a question, a start, a
- * schedule entry, a card's task (#1573).
+ * schedule entry, a card's task (#1573), the mark of a Team master (#1579).
  */
 export const relayedChange = (rawPath: string): boolean =>
   rawPath === DECISIONS_PATH ||
   rawPath === '/api/schedule' ||
   rawPath === '/api/todos' ||
+  rawPath === TEAM_AGENTS_PATH ||
   /^\/api\/launch(?:\/|$)/.test(rawPath)
 
 /**
@@ -272,9 +276,14 @@ export const relayThreadsPath = (rawPath: string): boolean =>
  * (`to` of a new one, `assignee`) as the master names it. Every other field as it came.
  */
 export function masterThreadBody(body: unknown, device: string, selfId: string): unknown {
+  return namedForMaster(body, ['to', 'assignee'], device, selfId)
+}
+
+/** A body from node `device`'s page, the sessions (`{ key }`) in these `fields` as the master names them. */
+function namedForMaster(body: unknown, fields: readonly string[], device: string, selfId: string): unknown {
   if (!isObject(body)) return body
   const out = { ...body }
-  for (const field of ['to', 'assignee']) {
+  for (const field of fields) {
     const at = out[field]
     if (!isObject(at) || typeof at.key !== 'string' || isOwnerServiceKey(at.key)) continue
     out[field] = { ...at, key: relayedSessionKey(at.key, device, selfId) ?? at.key }
@@ -308,6 +317,34 @@ export function threadsAnswerForNode(raw: unknown, device: string, selfId: strin
   if (!isObject(out) || !isObject(out.case) || !Array.isArray(out.case.sessions)) return out
   const sessions = out.case.sessions.map(s => (isObject(s) ? { ...s, key: named(s.key) } : s))
   return { ...out, case: { ...out.case, sessions } }
+}
+
+/**
+ * A change of the agent switches from node `device`'s page as the master runs it (#1579): the session
+ * marked as a master, shared under a name or made the listener as the master names it. Every other field
+ * as it came.
+ */
+export function masterAgentsBody(body: unknown, device: string, selfId: string): unknown {
+  return namedForMaster(body, ['master', 'publishAlias', 'listener'], device, selfId)
+}
+
+/**
+ * The master's answer about the agent switches as node `device`'s page names its sessions (#1579): the
+ * listener and each session teammates can address, by the names its cards have (#904).
+ */
+export function agentsAnswerForNode(raw: unknown, device: string, selfId: string): unknown {
+  if (!isObject(raw)) return raw
+  const named = (at: unknown): unknown =>
+    isObject(at) && typeof at.key === 'string' && !isOwnerServiceKey(at.key)
+      ? { ...at, key: keyForNode(at.key, device, selfId) ?? at.key }
+      : at
+  return {
+    ...raw,
+    ...(isObject(raw.listener) && { listener: named(raw.listener) }),
+    ...(Array.isArray(raw.exposed) && {
+      exposed: raw.exposed.map(e => (isObject(e) ? { ...e, session: named(e.session) } : e)),
+    }),
+  }
 }
 
 /** The relay-only paths (RelayEntry.relayOnly), as the master answers them. */
