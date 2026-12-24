@@ -6059,13 +6059,21 @@ What goes up is a declared list, one feature group at a time:
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
 and the master hands it to its own node proxy. So does one for its terminal
 (`/api/term/@<device>:<key>/...`, #830): the screen's stream, and opening, closing and typing, for a
-session of another node or of the master's own. Everything else stays on the node as before. The
-master checks the list again itself and never takes another path from a node.
+session of another node or of the master's own; and one for the live view of its browser tabs
+(`/api/browser/@<device>:<key>/tabs`, `stream` and `input`, #1605). A click or a key that a link
+held up for over 4 seconds, or whose page gave up, is not done late, in a browser tab as in a
+terminal: the node says when it sent it, by its own clock, the master when it sent it on. In a tab
+what only lets go (a button or a key that comes up, the tab given back) is done all the same while its
+page waits. A page whose click came too late (`code: "late"`) keeps the tab, drops what was done on the
+picture that stood still, and lifts every button and key that is down there. Everything else stays on
+the node as before. The master checks the list again itself and never takes another path from a node.
 
 Three more paths are the master's answers for a node only, never routes of its own:
 
-- `GET /api/board-slices`: the master's `time`, `calendar`, `journal` and `presence` parts of its
-  payload, and since #786 Team's `teamRev` and `teamUnread` and its `devices`. Since #784 also its
+- `GET /api/board-slices` (`?page=1` while a page is open on the node, so the master and the other
+  nodes look for their sessions' browser tabs as for a page of the master's, #1605): the master's
+  `time`, `calendar`, `journal` and `presence` parts of its payload, and since #786 Team's
+  `teamRev` and `teamUnread` and its `devices`. Since #784 also its
   `decisions` cut to the asking node's sessions (their keys as the node names them), and since #904
   the other machines' sessions (`items`, never the asking node's own): the node's
   cards and queue show a question the master holds as the master has it, while the node's card
@@ -6126,7 +6134,7 @@ everything talks to everything. Who the request is only narrows that:
   with `board thread` and `board send`, which already go to the master as that session. A name
   that is no session of the node is refused there (`master-relay-session`). Another machine's
   terminal is not for a session at all, its screen included (`master-relay-session-terminal`), nor
-  are its files (`master-relay-session-file`).
+  are its browser tabs (`master-relay-session-browser`) or its files (`master-relay-session-file`).
 - **Never a Team peer**, and never a caller through the node's own remote listeners (its Tailscale
   or tunnel): 403 `master-relay-remote`.
 

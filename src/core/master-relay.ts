@@ -7,8 +7,8 @@
 // calendar, journal, presence, their settings and the categories; T4b, #786: Team, Devices and its
 // setup forms, starts, moves to a device, and bulk requests that name another machine's session). A node also passes up
 // a request that names another machine's session (`/api/session/@<device>:<key>/...`), its terminal
-// (`/api/term/@<device>:<key>/...`, #830) or a start there (`/api/launch/@<device>:<id>/...`, #1574),
-// which the master hands to its own node proxy.
+// (`/api/term/@<device>:<key>/...`, #830), the view of its browser tabs (`/api/browser/@<device>:<key>/...`,
+// #1605) or a start there (`/api/launch/@<device>:<id>/...`, #1574), which the master hands to its own node proxy.
 //
 // Only the master dials (the door), so a request rides a stream the master holds open on the node's
 // door, as the MokuPilot bridge does (#700):
@@ -17,7 +17,7 @@
 //   master -> node  POST /api/node/master-relay/res/<id>     { status, headers, body?, more? }
 //                   POST /api/node/master-relay/stream/<id>  { data?, done?, error? }   when `more`
 //                   GET  /api/node/master-relay/req/<id>/body                         a large body, or a
-//                   terminal's (#830): 404 once its caller gave up, so it is not typed late
+//                   terminal's (#830) or a browser view's: 404 once its caller gave up, so it is not typed late
 // Bodies and chunks are base64, so any bytes cross. Each side reads the other's messages field by
 // field.
 //
@@ -30,7 +30,7 @@
 // - a session: the caller named one of the node's own sessions (`X-Board-Session`), as the uplink's
 //   `board` calls do (#508). It reads (threads, any machine's session) but never writes: an HTTP
 //   write is recorded as the owner's, and a session writes with `board thread` and `board send`.
-//   Another machine's terminal is not for it at all, its screen too (#830).
+//   Another machine's terminal is not for it at all, its screen too (#830), nor is its browser (#1605).
 // - the owner: the node's own page or a sessionless terminal, held to what the owner may do from
 //   away (server/streams.ts remoteRefusal): nothing on the master's screen, and of the panels kept
 //   for the master's own computer (localOnly) only the settings of the features it runs for the
@@ -362,6 +362,8 @@ export function agentsAnswerForNode(raw: unknown, device: string, selfId: string
 
 /** The relay-only paths (RelayEntry.relayOnly), as the master answers them. */
 export const BOARD_SLICES_PATH = '/api/board-slices'
+/** Its query while a page is open on the node (#1605): the master looks for browser tabs then, as for a page of its own. */
+export const SLICES_PAGE = '?page=1'
 export const NODE_CLI_PATH = '/api/node-cli'
 /**
  * A reveal on a node whose page went to its master (#841): a notification's session or
@@ -466,14 +468,24 @@ export const RELAY_OWNER_SETTINGS: ReadonlySet<string> = new Set([
 export const relayOwnerSetting = (method: string, rawPath: string, who: RelayWho | undefined): boolean =>
   who?.kind === 'owner' && RELAY_OWNER_SETTINGS.has(rawPath) && relayTablePath(method, rawPath)
 
-/** What a request is to a terminal (#830): its screen as a stream, or one that opens, closes or types. */
-export type RelayTerm = 'stream' | 'write'
+/**
+ * What a request is to a terminal (#830) or the view of a browser tab (#1605): its screen as a stream, the
+ * list of the tabs, or one that acts there (opens, closes, types, clicks).
+ */
+export type RelayTerm = 'stream' | 'tabs' | 'write'
 
-/** What a request is to the relay: a path of the table, or another machine's session; `term`: its terminal. */
-export type RelayMatch = { kind: 'table'; entry: RelayEntry } | { kind: 'keyed'; device: string; term?: RelayTerm }
+/** What a request is to the relay: a path of the table, or another machine's session; `term`: its terminal, or its `browser`. */
+export type RelayMatch =
+  | { kind: 'table'; entry: RelayEntry }
+  | { kind: 'keyed'; device: string; term?: RelayTerm; browser?: true }
 
-/** What goes up of a terminal's requests, as a node's door takes them (core/node-door.ts): never `focus`. */
-function termRest(method: string, rest: string): RelayTerm | null {
+/** What goes up of a terminal's or a browser view's requests, as a node's door takes them (core/node-door.ts): never `focus`. */
+function termRest(area: string | undefined, method: string, rest: string): RelayTerm | null {
+  if (area === 'browser') {
+    if (method === 'GET') return rest === '/stream' ? 'stream' : rest === '/tabs' ? 'tabs' : null
+    return method === 'POST' && rest === '/input' ? 'write' : null
+  }
+  if (area !== 'term') return null
   if (method === 'GET') return /^\/(?:agent|shell)\/stream$/.test(rest) ? 'stream' : null
   return method === 'POST' && /^\/(?:agent|shell)\/(?:open|close|input)$/.test(rest) ? 'write' : null
 }
@@ -495,8 +507,8 @@ export function relayMatch(method: string, rawPath: string, skip: (device: strin
     return method === 'POST' && /^\/(?:dismiss|trust|close)$/.test(keyed.rest)
       ? { kind: 'keyed', device: keyed.device }
       : null
-  const term = keyed.area === 'term' ? termRest(method, keyed.rest) : null
-  return term && { kind: 'keyed', device: keyed.device, term }
+  const term = termRest(keyed.area, method, keyed.rest)
+  return term && { kind: 'keyed', device: keyed.device, term, ...(keyed.area === 'browser' && { browser: true }) }
 }
 
 /** The request headers that go up: what the master's routes read. Never a cookie, Origin or Authorization. */
@@ -513,6 +525,7 @@ export const RELAY_REQUEST_HEADERS: readonly string[] = [
   'x-ns-store-client',
   // The order of a terminal's keys sent ahead of each other's answers (#830), said back in the answer.
   'x-term-order',
+  'x-browser-order',
 ]
 
 /** The answer headers that come back. */
@@ -526,6 +539,7 @@ export const RELAY_ANSWER_HEADERS: readonly string[] = [
   'x-content-type-options',
   'retry-after',
   'x-term-order',
+  'x-browser-order',
 ]
 
 /** The header a caller names the session it is with. */
@@ -553,6 +567,7 @@ export const RELAY_ERRORS = {
   session: 'master-relay-session',
   sessionWrite: 'master-relay-session-write',
   sessionTerm: 'master-relay-session-terminal',
+  sessionBrowser: 'master-relay-session-browser',
   sessionFile: 'master-relay-session-file',
   remote: 'master-relay-remote',
   path: 'master-relay-path',
@@ -574,6 +589,7 @@ export const RELAY_MESSAGES: Readonly<Record<string, string>> = {
   [RELAY_ERRORS.session]: 'The session named in X-Board-Session is not a session of this computer.',
   [RELAY_ERRORS.sessionWrite]: 'A session reads through the relay but does not write: use board thread in the session.',
   [RELAY_ERRORS.sessionTerm]: "Another machine's terminal opens from the board's page only, not for a session.",
+  [RELAY_ERRORS.sessionBrowser]: "Another machine's browser opens from the board's page only, not for a session.",
   [RELAY_ERRORS.sessionFile]: "Another machine's files open from the board's page only, not for a session.",
   [RELAY_ERRORS.remote]: "This is served by the master board: open it on this computer's own page or on the master.",
   [RELAY_ERRORS.path]: 'The master does not take this path from a node.',
@@ -610,6 +626,8 @@ export interface RelayRequest {
   hasBody?: true
   /** A fetched body's SHA-256 (hex): what the master checks it by and keys a write with. */
   bodySha?: string
+  /** When the node sent it, by its own clock: told for a terminal's keys and a browser tab's input, never done late (#1605). */
+  at?: number
 }
 
 export interface RelayHead {
@@ -672,7 +690,7 @@ function whoOf(raw: unknown): RelayWho | null {
 /** A request as it came on the stream, or null. */
 export function relayRequestOf(raw: unknown): RelayRequest | null {
   if (!isObject(raw)) return null
-  const { id, method, path, headers, who, idem, body, hasBody, bodySha } = raw
+  const { id, method, path, headers, who, idem, body, hasBody, bodySha, at } = raw
   if (!isRelayId(id) || (method !== 'GET' && method !== 'POST')) return null
   if (
     typeof path !== 'string' ||
@@ -691,6 +709,7 @@ export function relayRequestOf(raw: unknown): RelayRequest | null {
   if (body !== undefined && hasBody) return null
   if (hasBody !== true ? bodySha !== undefined : typeof bodySha !== 'string' || !/^[0-9a-f]{64}$/.test(bodySha))
     return null
+  if (at !== undefined && !Number.isSafeInteger(at)) return null
   return {
     id,
     method,
@@ -700,6 +719,7 @@ export function relayRequestOf(raw: unknown): RelayRequest | null {
     ...(idem !== undefined && { idem }),
     ...(body !== undefined && { body }),
     ...(hasBody === true && { hasBody: true as const, bodySha: bodySha as string }),
+    ...(at !== undefined && { at: at as number }),
   }
 }
 
@@ -734,8 +754,8 @@ export function relayChunkOf(raw: unknown): RelayChunk | null {
   }
 }
 
-/** A session or its terminal, the master's own by the bare key masterPath leaves too. */
-const ONE_SESSION = /^\/api\/(session|term)\/([^/]+)(\/.*)?$/
+/** A session, its terminal or its browser, the master's own by the bare key masterPath leaves too. */
+const ONE_SESSION = /^\/api\/(session|term|browser)\/([^/]+)(\/.*)?$/
 
 /** A Windows file from its drive on, each name one that Windows keeps as it is: none of dots, none that ends in a dot or a space. */
 const WINDOWS_FILE = /^[A-Za-z]:(?:\\[^\\/:*?"<>|]*[^\\/:*?"<>|. ])+$/
@@ -811,12 +831,12 @@ export function masterPath(path: string, selfId: string): string {
 
 /**
  * Whether the master runs a relayed request at this path (no query), masterPath's: the last look before
- * its routes. `term`: what the relay matched it as; a terminal's path is for that alone.
+ * its routes. `term`: what the relay matched it as; a terminal's or a browser's path is for that alone.
  */
 export function relayRuns(method: string, rawPath: string, term?: RelayTerm): boolean {
   if (!plainPath(rawPath)) return false
   const one = ONE_SESSION.exec(rawPath)
-  if (term || one?.[1] === 'term') return one?.[1] === 'term' && termRest(method, one[3] ?? '') === term
+  if (term || (one && one[1] !== 'session')) return !!term && termRest(one?.[1], method, one?.[3] ?? '') === term
   return one !== null || relayMatch(method, rawPath, () => false) !== null
 }
 

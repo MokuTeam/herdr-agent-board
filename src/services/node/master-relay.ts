@@ -14,9 +14,11 @@
 //
 // Another machine's terminal (#830) goes up like its session, the owner's only. Its stream takes this
 // board's file token here, as its own terminals do (server/routes/terminal.ts); the token stays here.
-// So do that session's files, tasks and secret form (#1573), which name it beside their path.
+// So does the view of its browser tabs (#1605), and so do that session's files, tasks and secret form
+// (#1573), which name it beside their path.
 import { createHash, randomBytes } from 'node:crypto'
 import { knobMs } from '../../adapters/pacing.ts'
+import { browserViewOn } from '../../core/browser-view.ts'
 import { t } from '../../core/lang.ts'
 import {
   IDEMPOTENCY_HEADER,
@@ -123,8 +125,9 @@ const DEFAULT_HEAD_MS = SPEND_SHORT_MS.relay
 const DEFAULT_STREAM_QUEUE_BYTES = 1024 * 1024
 const PING_MS = 20_000
 /**
- * Three pings of a terminal's stream (services/terminals.ts, every 15 s) not come: the link to the
- * master went quiet without closing, and the page's screen would stand still with no word why.
+ * Three pings of a terminal's stream (services/terminals.ts, every 15 s), or two of a browser tab's
+ * (server/routes/browser.ts, every 20 s), not come: the link to the master went quiet without closing,
+ * and the page's screen would stand still with no word why.
  */
 const TERM_QUIET_MS = 45_000
 
@@ -340,8 +343,9 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
       const entry = match.kind === 'table' ? match.entry : undefined
       if (entry && deps.stays?.(entry, caller.rawPath, caller.search)) return undefined
       const term = match.kind === 'keyed' ? match.term : undefined
-      // The terminal turned off here: this board's own route says so.
-      if (term && !terminalOn(deps.cfg)) return undefined
+      const browser = match.kind === 'keyed' && !!match.browser
+      // The terminal, or the browser view, turned off here: this board's own route says so.
+      if (term && !(browser ? browserViewOn(deps.cfg) : terminalOn(deps.cfg))) return undefined
       // A body-gated entry (#786): its body decides, read from a copy so a body that stays here
       // reaches this board's own route whole.
       let gated: Uint8Array<ArrayBuffer> | null = null
@@ -380,15 +384,21 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
       }
       // A page here may be shown on another computer (a forwarded port): this one is not for it.
       if (entry?.noPage && req.headers.has('origin')) return refused(403, RELAY_ERRORS.remote)
-      const tokened = term === 'stream' || !!entry?.token
+      const tokened = term === 'stream' || term === 'tabs' || !!entry?.token
       if (tokened) {
-        const no = caller.refuse('fs-token')
+        const no = caller.refuse('fs-token') ?? (browser ? caller.refuse('origin') : null)
         if (no) return no
       }
       const who = whoOf(
         req,
         req.method,
-        term ? RELAY_ERRORS.sessionTerm : entry?.ownerOnly ? RELAY_ERRORS.sessionFile : undefined,
+        browser
+          ? RELAY_ERRORS.sessionBrowser
+          : term
+            ? RELAY_ERRORS.sessionTerm
+            : entry?.ownerOnly
+              ? RELAY_ERRORS.sessionFile
+              : undefined,
       )
       if (who instanceof Response) return who
       const search = term || tokened ? nodeQuery(new URLSearchParams(caller.search), ['t']) : caller.search
@@ -414,8 +424,8 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         if (v !== null) headers[name] = v
       }
       const id = newId()
-      // What opens, closes or types into a terminal (#830), an empty body too, is always asked for: with
-      // the stream held up, its caller may give up on it first, and late keys must not be typed.
+      // What opens, closes or types into a terminal (#830) or a browser tab, an empty body too, is always
+      // asked for: with the stream held up, its caller may give up on it first, and late keys must not be typed.
       const fetched = term === 'write' || bytes.byteLength > RELAY_INLINE_BYTES
       const sent: RelayRequest = {
         id,
@@ -426,6 +436,7 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         ...(write && { idem: given ?? newId() }),
         ...(write && bytes.byteLength > 0 && !fetched && { body: Buffer.from(bytes).toString('base64') }),
         ...(fetched && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
+        ...(term === 'write' && { at: Date.now() }),
       }
       const entryHeadMs = entry?.headMs
       let waitMs =

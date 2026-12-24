@@ -51,20 +51,20 @@ const HELD_MS = 500
 const GONE_MS = 300
 
 /** When the master sent it, by this computer's clock; null for this board's own page and an older master. */
-function sentAt(req: Request): number | null {
+export function sentAt(req: Request): number | null {
   const sent = req.headers.get(TERM_SENT_HEADER) ?? ''
   return /^\d{1,16}$/.test(sent) ? Math.min(Number(sent), Date.now()) : null
 }
 
-/** Whether a request held up on the link is too late to be done: its caller is gone, or may be. */
-async function tooLate(req: Request, sent: number): Promise<boolean> {
+/** Whether a request held up on the link is too late to be done: its caller is gone, or may be after `most` ms. */
+export async function tooLate(req: Request, sent: number, most = LATE_MS): Promise<boolean> {
   const held = Date.now() - sent
-  if (held > HELD_MS && held <= LATE_MS && !req.signal.aborted)
+  if (held > HELD_MS && held <= most && !req.signal.aborted)
     await new Promise<void>(resolve => {
       setTimeout(resolve, GONE_MS)
       req.signal.addEventListener('abort', () => resolve(), { once: true })
     })
-  return held > LATE_MS || (held > HELD_MS && req.signal.aborted)
+  return held > most || (held > HELD_MS && req.signal.aborted)
 }
 
 /** The screen, then line diffs, as Server-Sent Events; `watch` starts the reads and returns their stop. */

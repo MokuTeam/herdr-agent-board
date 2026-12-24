@@ -80,7 +80,10 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
       ['POST', '/api/term/@ben:k/agent/stream'],
       ['GET', '/api/term/@ben:k/shell/open'],
       ['GET', '/api/launch/@ben:l1'],
-      ['GET', '/api/browser/@ben:k/tabs'],
+      ['POST', '/api/browser/@ben:k/tabs'],
+      ['GET', '/api/browser/@ben:k/input'],
+      ['GET', '/api/browser/@ben:k/other'],
+      ['GET', '/api/browser/pane-p1/tabs'],
       ['PUT', '/api/threads'],
       ['ANY', '/api/threads'],
     ] as const) {
@@ -110,6 +113,22 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
         })
     }
     expect(relayMatch('GET', '/api/term/@ben:k/agent/stream', d => d === 'ben')).toBeNull()
+  })
+
+  test('so does the view of its browser tabs (#1605), told from its terminal', () => {
+    for (const [method, rest, term] of [
+      ['GET', 'tabs', 'tabs'],
+      ['GET', 'stream', 'stream'],
+      ['POST', 'input', 'write'],
+    ] as const) {
+      const path = `/api/browser/%40ben%3As%201/${rest}`
+      expect(relayMatch(method, path, none)).toEqual({ kind: 'keyed', device: 'ben', term, browser: true })
+      expect(relayMatch(method, path, d => d === 'ben')).toBeNull()
+      // On the master, its own session by the bare key too: for what it was matched as alone.
+      for (const p of [path, `/api/browser/s1/${rest}`])
+        expect([p, relayRuns(method, p, term), relayRuns(method, p)]).toEqual([p, true, false])
+      expect(relayRuns(method, path, term === 'write' ? 'stream' : 'write')).toBe(false)
+    }
   })
 })
 
@@ -366,7 +385,12 @@ describe('plainPath: the path checked is the path that runs', () => {
   test('the key of a pi session on Windows, its file, is plain in its one spelling (#1485)', () => {
     for (const key of [PI, `@ben:${PI}`, 'd:\\x.jsonl']) {
       const seg = encodeURIComponent(key)
-      for (const p of [`/api/session/${seg}`, `/api/session/${seg}/message`, `/api/term/${seg}/agent/stream`])
+      for (const p of [
+        `/api/session/${seg}`,
+        `/api/session/${seg}/message`,
+        `/api/term/${seg}/agent/stream`,
+        `/api/browser/${seg}/tabs`,
+      ])
         expect([p, plainPath(p)]).toEqual([p, true])
       expect(relayRuns('POST', `/api/term/${seg}/agent/input`, 'write')).toBe(true)
       expect(relayRuns('POST', `/api/term/${seg}/agent/input`)).toBe(false)
@@ -384,7 +408,6 @@ describe('plainPath: the path checked is the path that runs', () => {
         `/api/session/${seg}%5C..%5C..%5Cboard`,
         `/api/threads/${seg}`,
         `/api/launch/${seg}/trust`,
-        `/api/browser/${seg}/tabs`,
       ])
         expect([p, plainPath(p)]).toEqual([p, false])
     }

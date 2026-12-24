@@ -156,6 +156,7 @@ function masterBoard() {
         })
       },
     },
+    { method: 'POST', path: /^\/api\/browser\//, handle: () => json(200, { ok: true, n: ++writes }) },
     // A file as it is read from the disk; `cut` breaks off in the middle.
     {
       method: 'GET',
@@ -218,6 +219,10 @@ function masterBoard() {
 interface Carry {
   body?: Promise<void>
   stream?: Promise<void>
+  /** What the link says of the node's clock; its own, which is this one, when absent. */
+  clock?(): number | null
+  /** A node of a version before: its requests do not say when they were sent. */
+  old?: boolean
 }
 
 /** A link to the node whose door is the relay's door side, in this process. */
@@ -225,13 +230,22 @@ function linkTo(relay: MasterRelay, carry: Carry = {}): Link {
   return {
     id: 'server-1',
     state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+    nodeNow: () => (carry.clock ? carry.clock() : Date.now()),
     async fetch(path: string, init?: RequestInit) {
       const req = new Request(`http://door${path}`, init)
       if (path === '/api/node/master-relay') {
         const held = new TransformStream<Uint8Array, Uint8Array>({
           async transform(chunk, c) {
             await carry.stream
-            c.enqueue(chunk)
+            c.enqueue(
+              carry.old
+                ? Buffer.from(
+                    Buffer.from(chunk)
+                      .toString()
+                      .replace(/,"at":\d+/, ''),
+                  )
+                : chunk,
+            )
           },
         })
         return new Response(relay.stream(req).body?.pipeThrough(held))
@@ -753,6 +767,27 @@ describe("other machines' terminals (#830)", () => {
     expect((await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [] }))).status).toBe(200)
   })
 
+  test('nor when the request itself was held up, a click in a browser tab the same (#1605)', async () => {
+    const asks = [
+      ['/api/term/@ben:pane-p2/agent/input', { steps: [{ key: 'enter' }] }],
+      ['/api/browser/@ben:pane-p2/input', { type: 'mouse', event: 'down', x: 1, y: 2 }],
+    ] as const
+    for (const [how, carry, status] of [
+      ['held up', {}, 504],
+      // A clock nothing is known of says nothing, nor does a node of a version before.
+      ['no clock', { clock: () => null }, 200],
+      ['an older node', { old: true }, 200],
+    ] as [string, Carry, number][])
+      for (const [path, body] of asks) {
+        const r = await rig({ carry, termBodyMs: 50 })
+        carry.stream = Bun.sleep(150)
+        const res = await r.ask(path, post(body))
+        expect([how, path, res.status, r.master.seen.length]).toEqual([how, path, status, status === 200 ? 1 : 0])
+        // The link is well again.
+        expect((await r.ask(path, post(body))).status).toBe(200)
+      }
+  })
+
   test("many keys do not push another write's answer out of the ledger", async () => {
     const r = await rig()
     const write = () => r.ask('/api/threads/atlas-1', post({ op: 'post', text: 'x' }, { 'idempotency-key': 'k-kept' }))
@@ -781,6 +816,71 @@ describe("other machines' terminals (#830)", () => {
     const focus = await r.ask('/api/term/@ben:pane-p2/shell/focus', post({}))
     expect(focus.status).toBe(409)
     expect([...off.master.seen, ...r.master.seen]).toHaveLength(0)
+  })
+})
+
+describe("other machines' browser tabs (#1605)", () => {
+  const INPUT = '/api/browser/@ben:pane-p2/input'
+  const click = { type: 'mouse', event: 'down', x: 1, y: 2 }
+
+  test('a click its page gave up on, or that was held up on the way, is not done late', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry, termBodyMs: 50 })
+    let goOn = (): void => {}
+    carry.stream = new Promise(resolve => {
+      goOn = resolve
+    })
+    const ac = new AbortController()
+    const late = r.ask(INPUT, { ...post(click), signal: ac.signal })
+    await Bun.sleep(50)
+    ac.abort()
+    await Promise.allSettled([late])
+    goOn()
+    carry.body = Bun.sleep(150)
+    const held = await r.ask(INPUT, post(click))
+    expect([held.status, ((await held.json()) as { error: string }).error]).toEqual([504, 'master-relay-timeout'])
+    await Bun.sleep(100)
+    expect(r.master.seen).toEqual([])
+  })
+
+  test('what lets go is done, however late, while its page waits', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry, termBodyMs: 50 })
+    const up = { type: 'key', event: 'up', key: 'Shift' }
+    for (const body of [up, { ...click, event: 'up' }, { type: 'release' }]) {
+      carry.body = Bun.sleep(150)
+      expect([body, (await r.ask(INPUT, post(body))).status]).toEqual([body, 200])
+    }
+    expect(r.master.seen).toHaveLength(3)
+    // Only in a browser tab: a terminal has nothing that is held down.
+    carry.body = Bun.sleep(150)
+    expect((await r.ask('/api/term/@ben:pane-p2/agent/input', post(up))).status).toBe(504)
+    // Its page gives up while the body is on its way.
+    const ac = new AbortController()
+    carry.body = Bun.sleep(150)
+    const gone = r.ask(INPUT, { ...post(up), signal: ac.signal })
+    await Bun.sleep(50)
+    ac.abort()
+    await Promise.allSettled([gone])
+    await Bun.sleep(500)
+    expect(r.master.seen).toHaveLength(3)
+  })
+
+  test("the tabs and the picture are asked for without the node's token", async () => {
+    const r = await rig()
+    for (const path of ['tabs', 'stream'])
+      await r.ask(`/api/browser/@ben:pane-p2/${path}?profile=work&tab_id=11&t=node-token`).catch(() => {})
+    expect(r.master.seen.map(s => s.path)).toEqual([
+      '/api/browser/@ben:pane-p2/tabs?profile=work&tab_id=11',
+      '/api/browser/@ben:pane-p2/stream?profile=work&tab_id=11',
+    ])
+    expect(JSON.stringify(r.master.seen)).not.toContain('node-token')
+  })
+
+  test('nor is it kept: the same key twice is two clicks', async () => {
+    const r = await rig()
+    for (const n of [1, 2])
+      expect(await (await r.ask(INPUT, post(click, { 'idempotency-key': 'k-same' }))).json()).toEqual({ ok: true, n })
   })
 })
 

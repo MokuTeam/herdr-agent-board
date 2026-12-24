@@ -9,7 +9,7 @@
 import { knobMs, pace } from '../../adapters/pacing.ts'
 import { type BoardSlices, boardSlicesOf } from '../../core/board-slices.ts'
 import type { MasterFlags } from '../../core/master-flags.ts'
-import { BOARD_SLICES_PATH, RELAY_ERRORS } from '../../core/master-relay.ts'
+import { BOARD_SLICES_PATH, RELAY_ERRORS, SLICES_PAGE } from '../../core/master-relay.ts'
 import type { MasterRelay } from './master-relay.ts'
 
 export interface NodeMasterSlices {
@@ -31,6 +31,8 @@ export interface NodeMasterSlicesDeps {
   relay: Pick<MasterRelay, 'relay' | 'online'>
   /** The master's flags as the node keeps them (services/node/master-flags.ts). */
   flags(): MasterFlags | null
+  /** Whether a page of this board is open (#1605): the master is told with each question. */
+  pageOpen?(): boolean
   /** The parts changed: the payload goes out again. */
   changed(): void
   log(text: string): void
@@ -76,7 +78,7 @@ export function createNodeMasterSlices(deps: NodeMasterSlicesDeps): NodeMasterSl
     try {
       const res = await deps.relay.relay(new Request(`http://127.0.0.1${BOARD_SLICES_PATH}`), {
         rawPath: BOARD_SLICES_PATH,
-        search: '',
+        search: deps.pageOpen?.() ? SLICES_PAGE : '',
         remote: false,
         refuse: () => null,
       })

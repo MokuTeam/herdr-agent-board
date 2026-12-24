@@ -110,6 +110,8 @@ export interface Link {
   fetch(path: string, init?: RequestInit): Promise<Response>
   /** The node's status now, within 1.5 s; null when it could not be had. */
   status(): Promise<NodeStatus | null>
+  /** The node's clock now, or null while nothing says it. */
+  nodeNow(): number | null
   state(): LinkStatus
   /** The node's last payload, kept when it goes offline; null before the first. */
   payload(): BoardPayload | null
@@ -562,7 +564,6 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     clocks = agree.slice(-CLOCKS_KEPT)
   }
 
-  /** The node's clock now, or null while nothing says it. */
   function nodeNow(): number | null {
     if (!clocks.length) return null
     const best = clocks.reduce((a, b) => (b.most - b.least <= a.most - a.least ? b : a))
@@ -807,8 +808,9 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       const o = door
       if (!o || closed || status.state === 'refused') return offline()
       const headers = new Headers(init?.headers)
-      // A terminal's request that the link holds up is not done long after (#1500): the node is told when it left.
-      const sent = init?.method === 'POST' && path.startsWith('/api/term/') ? nodeNow() : null
+      // A terminal's request that the link holds up is not done long after (#1500), nor is a click in a browser
+      // tab (#1605): the node is told when it left.
+      const sent = init?.method === 'POST' && /^\/api\/(?:term|browser)\//.test(path) ? nodeNow() : null
       if (sent !== null) headers.set(TERM_SENT_HEADER, String(sent))
       try {
         return await call(o, path, { ...init, headers }, deps.token())
@@ -818,6 +820,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       }
     },
     status: askStatus,
+    nodeNow,
     state: () => ({ ...status }),
     payload: () => payload,
     view() {

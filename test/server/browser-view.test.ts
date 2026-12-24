@@ -524,6 +524,67 @@ describe('browser view server routes & poller', () => {
     expect(sessionDetail.browserLog).toEqual(saved.browserLog)
   }, 30_000)
 
+  test('a click the link from the master held up (#1605) is not done late; what lets go is while its page waits', async () => {
+    const bridge = await fakeMokutabBridge({ tabs: [tab()] })
+    onTestFinished(() => bridge.close())
+    const box = await sandbox()
+    const { url, payload, post } = await startBoard(box, bridge)
+    const sse = await openSse(`${url}/api/browser/s1/stream?profile=work&tab_id=11&t=${(await payload()).fsToken}`)
+    onTestFinished(() => sse.close())
+    await sse.nextEvent()
+    const at = { session: 's1', profile: 'work', tab_id: 11 }
+    const mouse = (event: string) => ({
+      ...at,
+      type: 'mouse',
+      event,
+      x: 5,
+      y: 6,
+      button: 'left',
+      click_count: 1,
+      modifiers: 0,
+    })
+    const sent = (ago: number | string) => ({
+      'x-board': '1',
+      'x-term-sent': typeof ago === 'number' ? String(Date.now() - ago) : ago,
+    })
+    const input = (body: object, headers: Record<string, string>) => post('/api/browser/s1/input', body, headers)
+    const done = () => bridge.inputs.map(i => i.msg.event ?? i.msg.type)
+
+    // Over 4 seconds on the way: neither control nor a click is taken.
+    const late = await input({ ...at, type: 'take' }, sent(5000))
+    expect([late.status, late.body.code, late.body.error]).toEqual([
+      409,
+      'late',
+      expect.stringContaining('nothing was done'),
+    ])
+    expect((await input({ ...at, type: 'take' }, sent(1000))).status).toBe(200)
+    expect((await input(mouse('down'), sent(5000))).status).toBe(409)
+    expect((await input(mouse('down'), sent(1000))).status).toBe(200)
+    // Its page still waits: the button comes up, however late. One whose page is gone does nothing.
+    const givenUp = (body: object, ago: number) =>
+      fetch(`${url}/api/browser/s1/input`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...sent(ago) },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(100),
+      }).then(
+        () => 'answered',
+        () => 'given up',
+      )
+    expect(await Promise.all([givenUp(mouse('up'), 6000), givenUp(mouse('down'), 1000)])).toEqual([
+      'given up',
+      'given up',
+    ])
+    await Bun.sleep(500)
+    expect(done()).toEqual(['take', 'down'])
+    expect((await input(mouse('up'), sent(6000))).status).toBe(200)
+    expect((await input({ ...at, type: 'release' }, sent(6000))).status).toBe(200)
+    expect(done()).toEqual(['take', 'down', 'up', 'release'])
+    // No time, or one that says nothing: as before.
+    expect((await input({ ...at, type: 'take' }, sent('soon'))).status).toBe(200)
+    expect((await input(mouse('down'), sent(-60_000))).status).toBe(200)
+  }, 30_000)
+
   test('backpressure defers bridge frame acks until SSE consumer pulls, and poll re-checks tab ownership', async () => {
     const bridge = await fakeMokutabBridge({ tabs: [tab()] })
     onTestFinished(() => bridge.close())
