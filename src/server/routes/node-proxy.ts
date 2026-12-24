@@ -57,6 +57,7 @@ import type { Link } from '../../services/nodes/link.ts'
 import type { NodeLinks } from '../../services/nodes/links.ts'
 import type { RemoteDelivery, RemoteDeviceState, RemoteSent } from '../../services/scheduler.ts'
 import { auditForwarded } from '../../services/secrets.ts'
+import { switchRunMs } from '../../services/session-switch.ts'
 import { terminalOn } from '../../services/terminals.ts'
 import { cancelForSleep } from '../../services/thread-continuation.ts'
 import { type Body, type Guard, json, type Route, type RouteContext } from '../http.ts'
@@ -202,7 +203,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
   /**
    * `path` asked of the device through `link`. The answer ends when the caller goes, when the link
    * stops being online, when the device leaves config.json (a terminal's stream too), and when
-   * `limit` aborts.
+   * `limit` aborts. With one, Bun's own limit is off: 5 minutes without a byte, less than some work takes.
    */
   async function forward(
     device: string,
@@ -235,7 +236,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       limit?.removeEventListener('abort', end)
     }
     try {
-      const res = await link.fetch(path, { ...init, signal: ac.signal })
+      const res = await link.fetch(path, {
+        ...init,
+        signal: ac.signal,
+        ...(limit && { timeout: false }),
+      } as RequestInit)
       // The link's own word that it has no door now (a pipe that failed while the stream had not
       // gone quiet yet) names the device, as every other offline answer here does.
       if (res.status === 503) {
@@ -350,9 +355,9 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       const name = app.find(oldMasterKey)?.name ?? ''
       // The link dropping once the move was asked is not "not reachable": the move may run on there
       // (deliveryUnknown, as the urgent send's, #1126). One down before it was sent still is.
-      const res = await forward(p.device, r.link, nodePath(p), jsonInit(sent), req, undefined, {
-        uncertainOnDrop: true,
-      })
+      // The node ends its move itself, so it is waited for a little longer than it lets one run (#1522).
+      const limit = AbortSignal.timeout(switchRunMs() * 1.05)
+      const res = await forward(p.device, r.link, nodePath(p), jsonInit(sent), req, limit, { uncertainOnDrop: true })
       const answer = await answerOf(res)
       if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.to === 'string') {
         const newMasterKey = nodeKey(p.device, answer.to)

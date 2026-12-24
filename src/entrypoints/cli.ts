@@ -4657,7 +4657,9 @@ async function nodesUpdate(webPort: number, id: string, force: boolean): Promise
       body: JSON.stringify({ op: 'update', id, by: 'cli', ...(force && { force }) }),
       // The board's own limits for the upload and the node's install, and a minute over.
       signal: AbortSignal.timeout(18 * 60_000),
-    })
+      // Bun's own limit, 5 minutes without a byte, would end it while the board still works (#1522).
+      timeout: false,
+    } as RequestInit)
   } catch (err) {
     if (!own || own.refusedConnection(err)) throw new Error(NO_BOARD)
     return nodeUpdateFound(id, await own.verifyUpdateOnNode({ port: webPort }))
