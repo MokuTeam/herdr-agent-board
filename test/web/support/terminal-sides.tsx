@@ -88,7 +88,7 @@ export class TermServer {
   async fetch(url: string, init?: { body?: unknown }): Promise<unknown> {
     const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null
     this.posts.push(`${url} ${JSON.stringify(body)}`)
-    const m = /^\/api\/term\/[^/]+\/(agent|shell)\/(\w+)$/.exec(url)
+    const m = /^\/api\/term\/[^/]+\/(agent|shell)\/(\w+)(?:\?|$)/.exec(url)
     let reply = this.replies[`${m?.[1]}/${m?.[2]}`] ?? { status: 200, body: { ok: true } }
     if (reply === 'hold') {
       await new Promise<void>(resolve => this.held.push(resolve))

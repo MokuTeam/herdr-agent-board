@@ -69,7 +69,12 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
       ['GET', '/api/board'],
       ['POST', '/api/reveal'],
       ['GET', '/api/session/pane-p1'],
-      ['GET', '/api/term/@ben:k/agent/stream'],
+      ['GET', '/api/term/pane-p1/agent/stream'],
+      ['POST', '/api/term/@ben:k/shell/focus'],
+      ['POST', '/api/term/@ben:k/agent/stream'],
+      ['GET', '/api/term/@ben:k/shell/open'],
+      ['GET', '/api/launch/@ben:l1'],
+      ['GET', '/api/browser/@ben:k/tabs'],
       ['PUT', '/api/threads'],
       ['ANY', '/api/threads'],
     ] as const) {
@@ -82,6 +87,23 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
     expect(relayMatch('GET', '/api/session/%40ben%3As%201', none)).toEqual({ kind: 'keyed', device: 'ben' })
     const skip = (d: string): boolean => d === 'server-1'
     expect(relayMatch('POST', '/api/session/@server-1:pane-p1/message', skip)).toBeNull()
+  })
+
+  test("another machine's terminal goes up (#830), its stream told from what opens, closes or types", () => {
+    for (const target of ['agent', 'shell']) {
+      expect(relayMatch('GET', `/api/term/%40ben%3As%201/${target}/stream`, none)).toEqual({
+        kind: 'keyed',
+        device: 'ben',
+        term: 'stream',
+      })
+      for (const op of ['open', 'close', 'input'])
+        expect(relayMatch('POST', `/api/term/@ben:k/${target}/${op}`, none)).toEqual({
+          kind: 'keyed',
+          device: 'ben',
+          term: 'write',
+        })
+    }
+    expect(relayMatch('GET', '/api/term/@ben:k/agent/stream', d => d === 'ben')).toBeNull()
   })
 })
 
@@ -205,6 +227,17 @@ describe('masterPath: a key of the master itself loses its prefix', () => {
       ['GET', '/uploads/2026-01-01/a.png'],
     ] as const)
       expect([path, relayRuns(method, path)]).toEqual([path, false])
+  })
+
+  test('relayRuns: a terminal (#830) is for what the relay matched as one, and that alone', () => {
+    for (const key of ['pane-1', '%40ben%3Apane-1']) {
+      const [stream, input] = [`/api/term/${key}/agent/stream`, `/api/term/${key}/shell/input`]
+      expect([relayRuns('GET', stream, 'stream'), relayRuns('POST', input, 'write')]).toEqual([true, true])
+      expect([relayRuns('GET', stream), relayRuns('POST', input)]).toEqual([false, false])
+      expect([relayRuns('GET', stream, 'write'), relayRuns('POST', input, 'stream')]).toEqual([false, false])
+      expect(relayRuns('POST', `/api/term/${key}/shell/focus`, 'write')).toBe(false)
+      expect(relayRuns('GET', `/api/session/${key}`, 'stream')).toBe(false)
+    }
   })
 })
 

@@ -8,6 +8,9 @@
 // - Who: the owner from any device unless the master's owner turned it off; a session of the node reads but
 //   does not write; one the node does not have, and a caller through a remote listener, are refused.
 // - Another machine's session goes on to the master's node proxy; the master's own key loses its prefix.
+// - Another machine's terminal (#830) goes the same way for the owner only: the node's token stays on
+//   the node, its keys are not kept for a retry, and a stream gone quiet ends. What its caller gave
+//   up on while the link stood still is not done later.
 // - What is not the relay's, and a board without `node`, go down the same routes as before.
 import { describe, expect, onTestFinished, test } from 'bun:test'
 import type { RelayWho } from '../../src/core/master-relay.ts'
@@ -54,6 +57,7 @@ function masterBoard() {
   let streamEnded = false
   let hang: Promise<void> | null = null
   let failNext = 0
+  let termReads = 0
   const routes: Route[] = [
     {
       method: 'GET',
@@ -127,6 +131,31 @@ function masterBoard() {
         return json(200, { ok: true, results: [{ target: String(body.targets?.[0] ?? ''), result: 'moved' }] })
       },
     },
+    // A terminal: its screen once and then nothing, not even a ping, until the reader goes.
+    {
+      method: 'GET',
+      path: /^\/api\/term\/[^/]+\/agent\/stream$/,
+      handle() {
+        termReads++
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start: c => c.enqueue(new TextEncoder().encode('data: {"t":"frame"}\n\n')),
+            cancel: () => void termReads--,
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
+      },
+    },
+    {
+      method: 'POST',
+      path: /^\/api\/term\//,
+      handle(req) {
+        writes++
+        return new Response('{"ok":true}', {
+          headers: { 'content-type': 'application/json', 'x-term-order': req.headers.get('x-term-order') ?? '' },
+        })
+      },
+    },
     // The node proxy's place: another device's session.
     {
       method: 'ANY',
@@ -138,6 +167,7 @@ function masterBoard() {
     seen,
     writes: () => writes,
     streamEnded: () => streamEnded,
+    termReads: () => termReads,
     setHang(p: Promise<void> | null) {
       hang = p
     },
@@ -163,16 +193,34 @@ function masterBoard() {
   }
 }
 
+/** How the link carries: `body` is waited for by a body the master fetches, `stream` by each event of the relay's stream. */
+interface Carry {
+  body?: Promise<void>
+  stream?: Promise<void>
+}
+
 /** A link to the node whose door is the relay's door side, in this process. */
-function linkTo(relay: MasterRelay): Link {
+function linkTo(relay: MasterRelay, carry: Carry = {}): Link {
   return {
     id: 'server-1',
     state: () => ({ state: 'online', since: 0, heardAt: 0 }),
     async fetch(path: string, init?: RequestInit) {
       const req = new Request(`http://door${path}`, init)
-      if (path === '/api/node/master-relay') return relay.stream(req)
+      if (path === '/api/node/master-relay') {
+        const held = new TransformStream<Uint8Array, Uint8Array>({
+          async transform(chunk, c) {
+            await carry.stream
+            c.enqueue(chunk)
+          },
+        })
+        return new Response(relay.stream(req).body?.pipeThrough(held))
+      }
       let m = /^\/api\/node\/master-relay\/req\/([^/]+)\/body$/.exec(path)
-      if (m) return relay.reqBody(m[1] ?? '')
+      if (m) {
+        const res = relay.reqBody(m[1] ?? '')
+        await carry.body
+        return res
+      }
       m = /^\/api\/node\/master-relay\/res\/([^/]+)$/.exec(path)
       if (m) {
         const a = relay.respond(m[1] ?? '', await req.json())
@@ -207,11 +255,18 @@ async function rig(
     node?: boolean
     headMs?: number
     moveHeadMs?: number
+    termQuietMs?: number
+    termBodyMs?: number
+    carry?: Carry
+    terminal?: boolean
     sessions?: string[]
     relayed?: (method: string, rawPath: string, status: number) => void
   } = {},
 ): Promise<Rig> {
-  const cfg = (o.node === false ? {} : { node: { id: 'server-1', port: NODE_PORT, workRoot: '/tmp' } }) as Config
+  const cfg = {
+    ...(o.node !== false && { node: { id: 'server-1', port: NODE_PORT, workRoot: '/tmp' } }),
+    ...(o.terminal !== undefined && { terminal: o.terminal }),
+  } as Config
   const items = (o.sessions ?? ['pane-p1']).map(nodeItem)
   const relay = createMasterRelay({
     cfg,
@@ -219,6 +274,7 @@ async function rig(
     log: () => {},
     ...(o.headMs && { headMs: o.headMs }),
     ...(o.moveHeadMs && { moveHeadMs: o.moveHeadMs }),
+    ...(o.termQuietMs && { termQuietMs: o.termQuietMs }),
   })
   onTestFinished(() => relay.close())
   const master = masterBoard()
@@ -233,7 +289,7 @@ async function rig(
     })
   }
   if (o.master !== false) {
-    const link = linkTo(relay)
+    const link = linkTo(relay, o.carry)
     const listeners = new Set<(id: string) => void>()
     const runner = createMasterRelayRunner({
       links: {
@@ -249,6 +305,7 @@ async function rig(
       ownerAllowed: id => id === 'server-1' && o.owner !== false,
       sessionKnown: (id, key) => id === 'server-1' && items.some(i => i.key === key),
       replay: (req, x) => master.replay(req, x),
+      ...(o.termBodyMs && { termBodyMs: o.termBodyMs }),
     })
     onTestFinished(() => runner.close())
     runner.sync()
@@ -508,6 +565,109 @@ describe("other machines' sessions", () => {
     const focus = await r.ask('/api/session/@ben:pane-p2/focus', post({}))
     expect(focus.status).toBe(403)
     expect(await focus.json()).toEqual({ error: 'desktop' })
+  })
+})
+
+describe("other machines' terminals (#830)", () => {
+  const STREAM = '/api/term/@ben:pane-p2/agent/stream'
+
+  test("the stream goes up without the node's token, only for one who has it; keys come back with their order", async () => {
+    const r = await rig()
+    expect((await r.ask(`${STREAM}?t=other`)).status).toBe(403)
+    expect((await r.ask(STREAM)).status).toBe(403)
+    expect(r.master.seen).toHaveLength(0)
+    const ac = new AbortController()
+    const res = await r.ask(`${STREAM}?t=node-token`, { signal: ac.signal })
+    expect([res.status, res.headers.get('content-type')]).toEqual([200, 'text/event-stream'])
+    expect(r.master.seen.map(s => [s.path, s.who.kind])).toEqual([[STREAM, 'owner']])
+    ac.abort()
+    const deadline = Date.now() + 2000
+    while (r.master.termReads() && Date.now() < deadline) await Bun.sleep(10)
+    expect(r.master.termReads()).toBe(0)
+
+    const typed = await r.ask('/api/term/@laptop:pane%2F1/shell/input?t=node-token&timing=1', {
+      ...post({ steps: [{ text: 'я' }] }, { 'x-term-order': 'c1:7' }),
+    })
+    expect([typed.status, typed.headers.get('x-term-order')]).toEqual([200, 'c1:7'])
+    expect(r.master.seen.at(-1)).toMatchObject({
+      path: '/api/term/pane%2F1/shell/input?timing=1',
+      body: '{"steps":[{"text":"я"}]}',
+    })
+  })
+
+  test('a stream that brings nothing for too long ends, there too', async () => {
+    const r = await rig({ termQuietMs: 200 })
+    const res = await r.ask(`${STREAM}?t=node-token`)
+    expect(await res.text()).toBe('data: {"t":"frame"}\n\n')
+    const deadline = Date.now() + 2000
+    while (r.master.termReads() && Date.now() < deadline) await Bun.sleep(10)
+    expect(r.master.termReads()).toBe(0)
+  })
+
+  test('what its caller gave up on while the stream stood still is not done later, with a body or without', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry })
+    const KEY = '/api/term/@ben:pane-p2'
+    const keys = { steps: [{ text: 'yes' }, { key: 'enter' }] }
+    let goOn = (): void => {}
+    carry.stream = new Promise(resolve => {
+      goOn = resolve
+    })
+    const ac = new AbortController()
+    const late = [
+      r.ask(`${KEY}/agent/input`, { ...post(keys), signal: ac.signal }),
+      r.ask(`${KEY}/shell/open`, { ...post({}), signal: ac.signal }),
+      r.ask(`${KEY}/shell/close`, { method: 'POST', headers: { 'x-board': '1' }, signal: ac.signal }),
+    ]
+    await Bun.sleep(50)
+    ac.abort()
+    await Promise.allSettled(late)
+    goOn()
+    expect((await r.ask(`${KEY}/agent/input`, post(keys))).status).toBe(200)
+    await Bun.sleep(100)
+    expect(r.master.seen.map(s => [s.path, s.body])).toEqual([[`${KEY}/agent/input`, JSON.stringify(keys)]])
+    // One with no body that is still waited for goes through.
+    expect((await r.ask(`${KEY}/shell/close`, { method: 'POST', headers: { 'x-board': '1' } })).status).toBe(200)
+  })
+
+  test('keys held up on their way from the node to the master are not typed late', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry, termBodyMs: 50 })
+    carry.body = Bun.sleep(150)
+    const late = await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [{ key: 'enter' }] }))
+    expect([late.status, ((await late.json()) as { error: string }).error]).toEqual([504, 'master-relay-timeout'])
+    expect(r.master.seen).toEqual([])
+    expect((await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [] }))).status).toBe(200)
+  })
+
+  test("many keys do not push another write's answer out of the ledger", async () => {
+    const r = await rig()
+    const write = () => r.ask('/api/threads/atlas-1', post({ op: 'post', text: 'x' }, { 'idempotency-key': 'k-kept' }))
+    const first = await (await write()).json()
+    for (let i = 0; i < 501; i++) await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [] }))
+    expect(await (await write()).json()).toEqual(first)
+    expect(r.master.writes()).toBe(502)
+  })
+
+  test('more windows than the master streams for one node are refused, not left waiting', async () => {
+    const r = await rig()
+    const ac = new AbortController()
+    onTestFinished(() => ac.abort())
+    for (let i = 0; i < 16; i++) expect((await r.ask(`${STREAM}?t=node-token`, { signal: ac.signal })).status).toBe(200)
+    expect((await r.ask(`${STREAM}?t=node-token`, { signal: ac.signal })).status).toBe(429)
+    // They hold no place among the plain requests.
+    expect((await r.ask('/api/threads')).status).toBe(200)
+  })
+
+  test("with the terminal off on the node, or this node's own session, its own route answers", async () => {
+    const off = await rig({ terminal: false })
+    expect((await off.ask(`${STREAM}?t=node-token`)).status).toBe(409)
+    const r = await rig()
+    const own = await r.ask('/api/term/@server-1:pane-p1/agent/input', post({ steps: [] }))
+    expect(await own.json()).toEqual({ local: true, path: '/api/term/@server-1:pane-p1/agent/input' })
+    const focus = await r.ask('/api/term/@ben:pane-p2/shell/focus', post({}))
+    expect(focus.status).toBe(409)
+    expect([...off.master.seen, ...r.master.seen]).toHaveLength(0)
   })
 })
 
