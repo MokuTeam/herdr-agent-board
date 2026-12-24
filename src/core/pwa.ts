@@ -77,17 +77,26 @@ const HEAD = [
 ]
 
 /**
- * The board's page as serve gives it to a phone: marked remote (`data-remote` on <html>, which
- * the page reads) and with what installs it. Its script is named by the page's `version`
- * (app.js?v=…): the service worker (web/sw.js) keeps each version apart, so a new page never runs
- * the script kept from before while the new one is slow to come, and the page can say which build
- * runs. The page on 127.0.0.1 stays as it is.
+ * The page with its script by its build (app.js?v=…), as the page's parts import it
+ * (server/page-parts.ts): under another address the browser would run it a second time.
  */
-export function pwaPage(html: string, version: string): string {
-  return html
-    .replace(/<html\b/, '<html data-remote')
-    .replace('</head>', `  ${HEAD.join('\n  ')}\n</head>`)
-    .replace('src="app.js"', `src="app.js?v=${encodeURIComponent(version)}"`)
+export const scriptByBuild = (html: string, build: string): string =>
+  html.replace('src="app.js"', `src="app.js?v=${encodeURIComponent(build)}"`)
+
+/**
+ * The board's page as serve gives it to a phone: marked remote (`data-remote` on <html>, which
+ * the page reads) and with what installs it. Its script is named by its `build`: the service worker
+ * (web/sw.js) keeps each build apart, so a new page never runs the script kept from before while the
+ * new one is slow to come, and the page can say which build runs. `later`: what the page loads later,
+ * named here for the service worker to keep, so that it opens without a connection too; a browser
+ * fetches it when it has nothing else to do.
+ */
+export function pwaPage(html: string, build: string, later: readonly string[] = []): string {
+  const head = [...HEAD, ...later.map(address => `<link rel="prefetch" href="${address}">`)]
+  return scriptByBuild(
+    html.replace(/<html\b/, '<html data-remote').replace('</head>', `  ${head.join('\n  ')}\n</head>`),
+    build,
+  )
 }
 
 /** Which way serve's port goes, from what `tailscale serve status` says of it. */

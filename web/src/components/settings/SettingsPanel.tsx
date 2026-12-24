@@ -214,7 +214,7 @@ export function SettingsPanel({
   onOpenDevices,
 }: SettingsPanelProps) {
   const t = useT()
-  const { choose } = useLanguage()
+  const { picked, choose } = useLanguage()
   const { data, ui, canEdit, dispatch, toast, now } = useBoardContext()
   const bellsOn = useBellsEnabled()
   const place = usePanelPlace()
@@ -290,7 +290,8 @@ export function SettingsPanel({
   // What the rows show: this board's payload, or the master's in The whole board.
   const view = wholeBoard ? master : data
   const languages = view?.languages ?? LANGUAGES
-  const langNow = wholeBoard ? (master?.lang ?? t.lang) : t.lang
+  // This page's own as it was picked, though its texts may still be on their way.
+  const langNow = wholeBoard ? (master?.lang ?? t.lang) : picked
   // A node's master-owned features (#775): shown as the master has them, and written there through
   // the relay (#780); Tasks stay read-only here.
   const masterOwned = wholeBoard ? null : (data?.masterFlags ?? null)
@@ -377,7 +378,7 @@ export function SettingsPanel({
       saveSettings({ language: lang }).catch(err => toast(errorText(err, t), true))
       return
     }
-    void chooseLanguage(lang, { t, canEdit, choose, save: saveSettings, toast })
+    void chooseLanguage(lang, { t, canEdit, picked, choose, save: saveSettings, toast })
   }
   const pickFold = (mode: FoldMode) => {
     void chooseFold(mode, { t, canEdit, save: saveSettings, toast })

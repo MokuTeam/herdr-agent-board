@@ -1,0 +1,11 @@
+// The side panels besides the session's, the threads and Settings: a part of the page (parts.ts).
+export { ArchivePanel } from '../components/archive/ArchivePanel.tsx'
+export { CalendarPanel } from '../components/calendar/CalendarPanel.tsx'
+export { CategoriesPanel } from '../components/categories/CategoriesPanel.tsx'
+export { DecisionsPanel } from '../components/decisions/DecisionsPanel.tsx'
+export { SchedulePanel } from '../components/schedule/SchedulePanel.tsx'
+export { SpendPanel } from '../components/spend/SpendPanel.tsx'
+export { ConfirmScreen } from '../components/team/ConfirmScreen.tsx'
+export { TeamPanel } from '../components/team/TeamPanel.tsx'
+export { TimePanel } from '../components/time/TimePanel.tsx'
+export { TodosPanel } from '../components/todos/TodosPanel.tsx'

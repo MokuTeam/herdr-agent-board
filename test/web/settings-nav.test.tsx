@@ -12,6 +12,9 @@ import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
 import { byId, findAll, hasClass, type Element as MarkupElement, type Node } from './support/markup.ts'
+import { partsHere } from './support/parts.ts'
+
+beforeAll(partsHere)
 
 const NOW = Date.now()
 const textOf = (n: Node): string => (n.kind === 'text' ? n.text : n.children.map(textOf).join(''))

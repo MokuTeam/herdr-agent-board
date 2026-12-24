@@ -117,6 +117,19 @@ test('no answer at all, or the board closed behind serve: the build kept before 
   expect(await worker(async () => new Response('', { status: 502 }), kept).get('app.js?v=new')).toBe('old script')
 })
 
+// A part of the page runs with the app.js it was built with and no other (#1451, server/page-parts.ts).
+test('a part of the page or its texts: only that very build stands in, and none of another', async () => {
+  const kept = { 'part-settings.js?v=old': 'old part', 'texts-rest-en.json?v=old': 'old texts', 'app.js?v=old': 'old' }
+  const offline = () => Promise.reject(new Error('offline'))
+  for (const name of ['part-settings.js', 'texts-rest-en.json']) {
+    expect(await worker(offline, kept).get(`${name}?v=old`)).toStartWith('old')
+    expect(await worker(offline, kept).get(`${name}?v=new`)).not.toContain('old')
+    // The board has another build by now, and says so itself.
+    const gone = worker(async () => new Response('{"error":"not found"}', { status: 404 }), kept)
+    expect(await gone.get(`${name}?v=new`)).toContain('not found')
+  }
+})
+
 test('the page itself: the network first, the kept one with no connection', async () => {
   const kept = { './': 'kept page' }
   expect(await worker(async () => new Response('new page'), kept).get('/', 'navigate')).toBe('new page')

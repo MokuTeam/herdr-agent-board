@@ -122,7 +122,7 @@ import { CODEX_AGENT } from '../core/codex.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { DICTATION_PATH } from '../core/dictation.ts'
 import { journalConfig } from '../core/journal.ts'
-import { t } from '../core/lang.ts'
+import { lang, t } from '../core/lang.ts'
 import { agyCommand } from '../core/launch/agents.ts'
 import {
   BOARD_SLICES_PATH,
@@ -177,7 +177,7 @@ import { pageWithLook } from '../core/omarchy-theme.ts'
 import type { BackupPayload, CalendarPayload, TimePayload } from '../core/payload.ts'
 import type { Observation } from '../core/presence.ts'
 import { shownProfiles } from '../core/profiles.ts'
-import { pwaPage } from '../core/pwa.ts'
+import { pwaPage, scriptByBuild } from '../core/pwa.ts'
 import { ownerTeam } from '../core/remote.ts'
 import { heldByDevice } from '../core/schedule-rules.ts'
 import type { SetupFacts } from '../core/setup.ts'
@@ -635,6 +635,11 @@ export async function startServer({
     early: join(WEB, 'src', 'theme.ts'),
     viewers: viewerEntries(WEB),
     copies: VIEWER_COPIES,
+    texts: {
+      all: join(ROOT, 'src', 'core', 'i18n', 'strings.ts'),
+      page: join(WEB, 'src', 'i18n', 'texts.ts'),
+      lang,
+    },
     log,
   })
   const viewerExtras = { dirs: viewerDirs(ROOT), policies: WORKER_POLICIES }
@@ -758,7 +763,10 @@ export async function startServer({
   const page = (html: string): string => pageWithLook(html, { look: cfg.look, omarchy: !!omarchy })
   // The page for a phone's browser through `tailscale serve`, while remote.pwa is on, and through
   // the owner's domain: marked remote, with what installs it.
-  const remotePage = staticRoute(WEB, bundle, html => pwaPage(page(html), bundle.version()), viewerExtras)
+  const remotePage = staticRoute(WEB, bundle, html => pwaPage(page(html), bundle.build(), bundle.later()), viewerExtras)
+  // The page on this computer, with its master on a node (core/node-master-page.ts).
+  const ownPage = (html: string): string =>
+    pageWithNodeMaster(scriptByBuild(page(html), bundle.build()), nodeMasterNow())
   // Headless master admin (#694): resolved lazily once board, localNodeRoutes and localSetupRoutes
   // are set up below (never called before start() wires routes and begins listening).
   const remoteAdminRoutes = (path: string): Route[] | null =>
@@ -2130,7 +2138,7 @@ export async function startServer({
     },
     // A pure node's page carries its master (#797): a tab in the background goes to it too. Any
     // other board's page goes out as it was.
-    staticRoute(WEB, bundle, html => pageWithNodeMaster(page(html), nodeMasterNow()), viewerExtras),
+    staticRoute(WEB, bundle, ownPage, viewerExtras),
   )
   // The board's own routes, as they are without `nodes`: the master door serves these (a node
   // passes nothing on to nodes of its own), and the node proxy hands them a bulk request's local part.
@@ -2151,7 +2159,7 @@ export async function startServer({
       WEB,
       bundle,
       html =>
-        pageWithNodeMaster(page(html), nodeMasterNow()).replace(
+        ownPage(html).replace(
           '</head>',
           '<meta name="board-local-dictation"><link rel="stylesheet" href="styles/dictation.css"></head>',
         ),

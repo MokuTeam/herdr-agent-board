@@ -23,7 +23,6 @@ import { LaunchDialog } from './components/launch/LaunchDialog.tsx'
 import { ContextMenu } from './components/menu/ContextMenu.tsx'
 import { NavRail, RAIL_STORAGE_KEY, type RailPlace } from './components/NavRail.tsx'
 import type { PanelBack } from './components/panel/Panel.tsx'
-import { usePhonesPanel } from './components/phones/PhonesPanel.tsx'
 import { SheetQuestion } from './components/questions/SheetQuestion.tsx'
 import { RenameField } from './components/RenameField.tsx'
 import { SeasonLayer } from './components/SeasonLayer.tsx'
@@ -53,6 +52,7 @@ import { laneContext, useNewSession } from './hooks/useNewSession.ts'
 import { useNextAttention } from './hooks/useNextAttention.ts'
 import { useOmarchyTheme } from './hooks/useOmarchyTheme.ts'
 import { usePanelLayout } from './hooks/usePanelLayout.ts'
+import { usePhonesPanel } from './hooks/usePhonesPanel.ts'
 import { useQuestions } from './hooks/useQuestions.ts'
 import { useQuickLook } from './hooks/useQuickLook.ts'
 import { useRenameInPlace } from './hooks/useRenameInPlace.ts'
@@ -78,6 +78,7 @@ import { offersTeam, teamBadge } from './models/team.ts'
 import { proposedCount } from './models/todos.ts'
 import { scheduleBadge } from './models/toolbar.ts'
 import { isWakeView, noteShown } from './models/wake.ts'
+import { warmParts } from './parts.ts'
 import { useBoardContext } from './state/BoardProvider.tsx'
 import { filesLayer, pictureLook, pictureOpen } from './state/picture-look.ts'
 import { storage } from './state/storage.ts'
@@ -104,6 +105,9 @@ export function App() {
   const limitsAnchor = useRef<HTMLButtonElement>(null)
   const { ui, dispatch, data, calOpen, teamOpen, now } = useBoardContext()
   const panels = usePanelLayout()
+  // The board is drawn: what is opened rarely comes once the page has nothing else to do (parts.ts).
+  const drawn = !!data
+  useEffect(() => (drawn ? warmParts(t.lang) : undefined), [drawn, t.lang])
   // Collapsible left rail (#651): persisted expanded/collapsed on desktop, drawer state on phone.
   const [railExpanded, setRailExpanded] = useState(() => storage.get(RAIL_STORAGE_KEY, '') === '1')
   const toggleRailExpanded = () => {
