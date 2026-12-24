@@ -139,6 +139,7 @@ import {
   masterScheduleBody,
   masterScopeBody,
   masterScopePath,
+  masterThreadBody,
   NODE_CLI_PATH,
   NODE_REVEAL_PATH,
   NODE_VIEWER_PATH,
@@ -153,6 +154,8 @@ import {
   relayOwnerSetting,
   relayOwnerTeam,
   relayRuns,
+  relayThreadsPath,
+  threadsAnswerForNode,
 } from '../core/master-relay.ts'
 import { messageGate } from '../core/message-gate.ts'
 import { isRoutableNodeAddress } from '../core/mokupilot-mode.ts'
@@ -2351,7 +2354,7 @@ export async function startServer({
     // A node's page answers its own sessions' questions here (#781): their keys as this board names them.
     if (raw === DECISIONS_PATH && from) {
       const body = req.method === 'POST' ? await req.json().catch(() => null) : undefined
-      const next = relayedDecisions(req.method, url, body, from.device)
+      const next = relayedDecisions(req.method, url, body, from.device, nodesConfig(cfg.nodes, hostname())?.id)
       if (!next) return json(400, { ok: false, error: 'key' })
       url = next.url
       req = new Request(url, {
@@ -2370,6 +2373,12 @@ export async function startServer({
     if (from && req.method === 'POST' && raw === '/api/schedule') {
       const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
       const body = masterScheduleBody(await req.json().catch(() => null), selfId)
+      req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
+    }
+    // A thread handed to a session from a node's page (#1569): that session as this board names it.
+    if (from && req.method === 'POST' && relayThreadsPath(raw)) {
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      const body = masterThreadBody(await req.json().catch(() => null), from.device, selfId)
       req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
     }
     // A node's New session options / dirs / launch (#948): `local` becomes `from.device`, this master's `selfId` becomes `local`.
@@ -2431,7 +2440,12 @@ export async function startServer({
     const table = masterRelayFirst ? routes.filter(r => r !== masterRelayFirst) : routes
     const device = from?.device ?? 'unknown'
     if (team) return replayAdmin(req, url, path, table, device, req.method !== 'GET' && !ownerTeam(raw))
-    return replayAdmin(req, url, path, table, device, setting && req.method !== 'GET')
+    const res = await replayAdmin(req, url, path, table, device, setting && req.method !== 'GET')
+    // Threads on a node's page (#1569): the sessions in them as its cards name them.
+    if (!from || !owner || !relayThreadsPath(raw)) return res
+    if (!(res.headers.get('content-type') ?? '').includes('application/json')) return res
+    const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+    return json(res.status, threadsAnswerForNode(await res.json().catch(() => null), device, selfId))
   }
 
   /**

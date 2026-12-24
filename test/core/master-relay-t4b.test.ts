@@ -7,6 +7,7 @@ import {
   masterBulkBody,
   masterNodesBody,
   masterScheduleBody,
+  masterThreadBody,
   nodeBulkBody,
   RELAY_MOVE_HEAD_MS,
   relayBodyWants,
@@ -14,6 +15,8 @@ import {
   relayMatch,
   relayOwnerTeam,
   relayTablePath,
+  relayThreadsPath,
+  threadsAnswerForNode,
 } from '../../src/core/master-relay.ts'
 import type { BoardDevice } from '../../src/core/payload.ts'
 
@@ -120,6 +123,52 @@ test('a node names its own sessions by prefixed key and its own device by id; th
   expect(masterScheduleBody({ op: 'cancel-all', key: '@ben:k1' }, 'atlas')).toEqual({
     op: 'cancel-all',
     key: '@ben:k1',
+  })
+})
+
+test("threads between a node's page and the master (#1569): each names the sessions its own way", () => {
+  expect(relayThreadsPath('/api/threads')).toBe(true)
+  expect(relayThreadsPath('/api/threads/atlas-12')).toBe(true)
+  for (const p of ['/api/threads/events', '/api/threads-settings', '/api/threads/atlas-12/x', '/api/time'])
+    expect(relayThreadsPath(p)).toBe(false)
+
+  const service = 'owner-service-0f3c2a1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b'
+  // [on ben's page, on the master atlas]
+  const names = [
+    ['k1', '@ben:k1'],
+    ['pane-w1:p2', '@ben:pane-w1:p2'],
+    ['@atlas:C:\\Users\\Анна Мария 100%', 'C:\\Users\\Анна Мария 100%'],
+    ['@cleo:k2', '@cleo:k2'],
+    [service, service],
+  ] as const
+  for (const [page, master] of names) {
+    expect(masterThreadBody({ op: 'new', title: 'k1', to: { key: page, name: 'N' } }, 'ben', 'atlas')).toEqual({
+      op: 'new',
+      title: 'k1',
+      to: { key: master, name: 'N' },
+    })
+    expect(masterThreadBody({ op: 'set', assignee: { key: page } }, 'ben', 'atlas')).toEqual({
+      op: 'set',
+      assignee: { key: master },
+    })
+    const party = (key: string) => ({ kind: 'session', key, name: 'N' })
+    const view = (key: string) => ({
+      ok: true,
+      rev: 3,
+      // A thread's own key is no session's.
+      head: { key: 'atlas-1', assignee: party(key), createdBy: { kind: 'owner' } },
+      entries: [{ id: 'e1', by: party(key), text: '@atlas:k1', set: { assignee: party(key) } }],
+      case: { sessions: [{ key, name: 'N', holds: true }] },
+    })
+    expect(threadsAnswerForNode(view(master), 'ben', 'atlas')).toEqual(view(page))
+  }
+  // Cleared, not a session, or not a body at all: as it came.
+  for (const body of [{ op: 'set', assignee: null }, { op: 'post', text: 'x' }, { to: 'k1' }, null, 'odd'])
+    expect(masterThreadBody(body, 'ben', 'atlas')).toEqual(body)
+  expect(threadsAnswerForNode({ ok: false, error: 'x' }, 'ben', 'atlas')).toEqual({ ok: false, error: 'x' })
+  // A master that knows no id of its own leaves its sessions' keys bare.
+  expect(threadsAnswerForNode({ by: { kind: 'session', key: 'k9' } }, 'ben', '')).toEqual({
+    by: { kind: 'session', key: 'k9' },
   })
 })
 
