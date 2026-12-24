@@ -22,6 +22,7 @@ import { stillTyped } from '../../core/launch/spawn-args.ts'
 import {
   type AgySleeper,
   type AgySnapshot,
+  agyReportArgs,
   agyResumeArgv,
   agySleeperPane,
   agySleepLabel,
@@ -491,24 +492,9 @@ export async function wakeAgy(
   return { ok: true, pane }
 }
 
-/** Report an `agy` conversation id to herdr with a nanosecond seq matching `herdr-agent-state.sh`. */
+/** Report an `agy` conversation id to herdr. */
 export async function reportAgySession(pane: string, session: string, transcriptPath?: string | null): Promise<void> {
-  const seq = String(Date.now() * 1_000_000)
-  const args = [
-    'pane',
-    'report-agent-session',
-    pane,
-    '--source',
-    'herdr:antigravity_cli',
-    '--agent',
-    AGY_AGENT,
-    '--seq',
-    seq,
-    '--agent-session-id',
-    session,
-    ...(transcriptPath ? ['--agent-session-path', transcriptPath] : []),
-  ]
-  await herdrText(args, 5000)
+  await herdrText(agyReportArgs(pane, session, transcriptPath), 5000)
 }
 
 /** AgyOps for real: herdr's CLI, `agy`'s home on disk, and new tabs. */

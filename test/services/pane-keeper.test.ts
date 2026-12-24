@@ -19,12 +19,14 @@ const snap = (...panes: HerdrPane[]): HerdrSnapshot => ({ workspaces: [], tabs: 
 
 const shownIn = (p: HerdrPane) => p.agent_session?.value ?? null
 
-/** A session in Claude's registry; `print`: `claude -p`. */
-const run = (session: string, print = false) => ({
+const PIDS: Record<string, number> = { [AGENT]: 1, [RESUMED]: 2 }
+
+/** A session in Claude's registry, each in a process of its own unless `pid` says; `print`: `claude -p`. */
+const run = (session: string, print = false, pid = PIDS[session] ?? 3) => ({
   sessionId: session,
   kind: 'interactive',
   entrypoint: print ? 'sdk-cli' : 'cli',
-  pid: 1,
+  pid,
 })
 
 const byId = (live: ReturnType<typeof run>[]) => new Map(live.map(session => [session.sessionId, { session }]))
@@ -45,8 +47,8 @@ function keeper() {
     told,
     asOf,
     /** Whose `id` still is when herdr names `session` there, right before something is typed. */
-    holder: (id: string, session: string, ...running: string[]) =>
-      keep.holder(id, session, () => byId(running.map(s => run(s)))),
+    holder: (id: string, session: string, ...running: (string | ReturnType<typeof run>)[]) =>
+      keep.holder(id, session, () => byId(running.map(s => (typeof s === 'string' ? run(s) : s)))),
     wait: (ms: number) => {
       at += ms
     },
@@ -146,6 +148,35 @@ test('/clear, a compaction and /resume in the pane: the same process runs the ne
   k.wait(60_000)
   expect(k.see([pane('p1', RESUMED)], RESUMED)).toEqual([RESUMED])
   expect(k.told).toEqual([])
+})
+
+test('/clear in the pane while the old session still runs in a process with no pane: the pane is the new one’s from then on', () => {
+  const CLEARED = '16fd2706-8baf-433b-82eb-8c7fada847da'
+  // A second terminal or an editor, and `claude -p --resume`: the registry names that process for the old one.
+  for (const print of [false, true]) {
+    const k = keeper()
+    k.see([pane('p1', AGENT)], AGENT)
+    const old = run(AGENT, print, 7)
+    expect(k.see([pane('p1', AGENT)], old)).toEqual([AGENT])
+    const cleared = run(CLEARED, false, PIDS[AGENT])
+    // Named by herdr a moment before the registry says so.
+    expect(k.see([pane('p1', CLEARED)], old)).toEqual([AGENT])
+    expect(k.see([pane('p1', CLEARED)], old, cleared)).toEqual([CLEARED])
+    // Then the new one's shell resumes another session.
+    const taken = pane('p1', RESUMED)
+    expect(k.see([taken], old, cleared, run(RESUMED, true))).toEqual([CLEARED])
+    expect(k.holder('p1', RESUMED, old, cleared, run(RESUMED, true))).toBe(CLEARED)
+    k.wait(5_000)
+    expect(k.see([taken], old, cleared)).toEqual([CLEARED])
+    expect(k.told).toEqual([['p1', CLEARED]])
+  }
+})
+
+test("a registry file left behind in another profile, with the pid the agent's process has now: the pane stays the agent's", () => {
+  const k = keeper()
+  const left = run('16fd2706-8baf-433b-82eb-8c7fada847da', false, PIDS[AGENT])
+  k.see([pane('p1', AGENT)], AGENT, left)
+  expect(k.see([pane('p1', RESUMED)], AGENT, left)).toEqual([AGENT])
 })
 
 test('a wake, a move or a switch into a pane whose session ended: the new one has it from its first moment', () => {

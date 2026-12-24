@@ -9,7 +9,7 @@
 // Pure: the wake process reads herdr, the processes and the files, and hands them in.
 import { AGY_AGENT, isAgySession } from '../agy.ts'
 import { sameDir } from '../launch/names.ts'
-import { MODEL_NEEDED, plainModel } from '../resume.ts'
+import { MODEL_NEEDED, plainModel, reportSeq } from '../resume.ts'
 import { asFreedPlace, type FreedPlace } from './freed.ts'
 
 /** An Antigravity CLI session put to sleep. */
@@ -197,6 +197,33 @@ export function agyResumeArgv(
     else return { error: `its command line has an option wake cannot read: ${arg}` }
   }
   return { argv: [...kept, ...(model === undefined ? [] : ['--model', model]), '--conversation', session] }
+}
+
+/**
+ * The herdr command that reports `agy`'s conversation id for `pane`, as herdr's own agy hook does, with
+ * its --seq in the unit that hook counts in there (#1525): with a greater one herdr drops the hook's next.
+ */
+export function agyReportArgs(
+  pane: string,
+  session: string,
+  transcriptPath?: string | null,
+  at?: number,
+  platform?: string,
+): string[] {
+  return [
+    'pane',
+    'report-agent-session',
+    pane,
+    '--source',
+    'herdr:antigravity_cli',
+    '--agent',
+    AGY_AGENT,
+    '--seq',
+    String(reportSeq(at, platform)),
+    '--agent-session-id',
+    session,
+    ...(transcriptPath ? ['--agent-session-path', transcriptPath] : []),
+  ]
 }
 
 /**

@@ -109,8 +109,8 @@ export function resumeCommand(f: ResumeFacts): string[] | null {
 /**
  * The --seq of a report made at `at` (ms). herdr takes a report for a pane only when its seq is greater
  * than the last one's from the same source, and says nothing when it is not, so the board counts as
- * herdr's own Claude hook does there: nanoseconds in its sh (Linux, macOS), milliseconds in its
- * PowerShell (#1511).
+ * herdr's own hooks (Claude's, agy's) do there: nanoseconds in their sh (Linux, macOS), milliseconds in
+ * their PowerShell (#1511).
  */
 export const reportSeq = (at: number = Date.now(), platform: string = process.platform): number =>
   platform === 'win32' ? at : at * 1_000_000
@@ -136,7 +136,8 @@ export function sessionReportArgs(pane: string, session: string, seq: number): s
  * The herdr command that gives `pane` back to the session that runs in it, after another one's start
  * took it (#1496). herdr changes the session of a pane whose Claude goes on only for a start by
  * `resume`, `clear` or `compact`. `at`: when herdr was asked who is there, so a session that started
- * in the pane since then keeps it (#1511). The pane keeps its resume command.
+ * in the pane since then keeps it (#1511). No command goes with it: herdr holds the pane's own beside
+ * the session and drops it when Claude ends there or another agent comes, not when the session changes.
  */
 export function giveBackArgs(pane: string, session: string, at: number, platform: string = process.platform): string[] {
   return [...sessionReportArgs(pane, session, reportSeq(at, platform)), '--session-start-source', 'resume']
