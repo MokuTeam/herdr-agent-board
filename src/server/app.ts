@@ -671,7 +671,8 @@ export async function startServer({
       const n = launches.list().filter(l => l.state !== 'done' && l.state !== 'failed').length
       return n ? `${n} session start${n === 1 ? '' : 's'} in flight` : null
     },
-    inCall: () => !!nodePilotCall?.running().length,
+    inCall: () => !!nodePilotCall?.running().length || nodePilotCalls?.starting() === true,
+    inMove: () => deviceMoves.size > 0,
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
@@ -1299,8 +1300,11 @@ export async function startServer({
   // A session moved to or from another device (#616): this board's two halves, made the first time a
   // move needs them (on a master's move, or a node's door); a board that never moves one runs none of it.
   let moveHalves: { out: MoveOut; in: MoveIn } | null = null
-  /** The moves between devices this board carries now (#1454): a node's update waits for them. */
+  /** The moves between devices this board carries now (#1454): a node's update waits for them, and this board's own (#1467). */
   const deviceMoves = new Set<readonly string[]>()
+  /** The board of this device (`local`: this one) restarts soon, at the end of an update: no move or call starts there (#1468). */
+  const deviceUpdating = (id: string): boolean =>
+    id === LOCAL ? selfUpdate.restarts() : (nodeUpdater?.updating(id) ?? false)
   const movers = (): { out: MoveOut; in: MoveIn } =>
     (moveHalves ??= {
       out: createMoveOut({ deps, items: board.items, log }),
@@ -1994,7 +1998,7 @@ export async function startServer({
                   rekeyWatch,
                 },
                 log,
-                updating: id => nodeUpdater?.updating(id) ?? false,
+                updating: deviceUpdating,
                 moves: deviceMoves,
                 startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
               },
@@ -3190,6 +3194,7 @@ export async function startServer({
       remoteItems: () => aggregate.part()?.items ?? [],
       masterId: () => nodesConfig(cfg.nodes, hostname())?.id ?? '',
       profiles: () => deps.profiles(),
+      updating: deviceUpdating,
     })
     nodePilotCalls = pilotCalls
     refreshLocalPilotCallRoutes()
