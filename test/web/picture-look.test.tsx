@@ -12,6 +12,7 @@ import { TeamFile } from '../../web/src/components/team/TeamFile.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { type SaveDeps, saveFile } from '../../web/src/models/file-save.ts'
 import { type DialogLayer, PAGE_LAYERS, type PageLayer, pageLayers, topLayer } from '../../web/src/models/lifecycle.ts'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import {
   closePicture,
@@ -312,6 +313,10 @@ describe('the picture look in the page', () => {
     define('innerHeight', 800)
   })
   afterAll(() => {
+    // The springs' loop is shared with the files after this one (#1176): a frame it still waits
+    // for, dropped here, would keep every later spring from starting. Here, so a failed test does it too.
+    stopAllSprings()
+    frames = []
     for (const [k, d] of saved) {
       if (d) Object.defineProperty(g, k, d)
       else delete g[k]
@@ -371,6 +376,5 @@ describe('the picture look in the page', () => {
     expect(pictureOpen()).toBe(true)
     await act(async () => root.unmount())
     expect(pictureLook.get()).toBeNull()
-    frames = []
   })
 })

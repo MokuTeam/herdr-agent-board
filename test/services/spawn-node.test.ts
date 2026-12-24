@@ -3,14 +3,15 @@
 // leaves it to this computer (said why) unless --device names another machine; a start the master
 // took is never started here as well.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs, type SpawnOptions } from '../../src/core/launch/spawn-args.ts'
 import { type SpawnCall, spawnCallArgv, spawnCallOf } from '../../src/core/launch/spawn-node.ts'
 import type { NodeConfig } from '../../src/core/nodes.ts'
 import type { NodeCall, NodeCallAnswer } from '../../src/entrypoints/node-call.ts'
-import { type AskMasterDeps, askMaster } from '../../src/services/launch/spawn-node.ts'
+import { type AskMasterDeps, askMaster, folderFacts } from '../../src/services/launch/spawn-node.ts'
 
 const CALLER = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 const SID = '5d0c6a1e-1111-4222-8333-444455556666'
@@ -239,6 +240,16 @@ describe('a node’s spawn-agent asks its master (#760)', () => {
       askMaster(opts(folder(), '--trust', '--device', 'server-2'), node, deps({ state: 'unreachable' }).d),
     ).rejects.toThrow("--device server-2: the board's computer is not reachable")
   })
+})
+
+test('the facts of a folder reached through a symlink have its place in the checkout (#1124)', async () => {
+  const real = folder()
+  execFileSync('git', ['init', '--quiet', real])
+  const link = join(folder(), 'atlas')
+  symlinkSync(real, link, 'junction') // a junction on win32, a plain link elsewhere
+  mkdirSync(join(link, 'web', 'src'), { recursive: true })
+  expect((await folderFacts(join(link, 'web', 'src'), '')).checkout?.subdir).toBe('web/src')
+  expect((await folderFacts(link, '')).checkout?.subdir).toBe('')
 })
 
 describe('the call a node sends its master, trust (#798)', () => {

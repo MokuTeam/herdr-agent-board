@@ -177,9 +177,13 @@ const BODY: Readonly<Record<number, readonly [number, Known]>> = {
     { 1: 'v', 5: 'b', 11: 'v', 12: 'v', 20: 'b', 21: 'b', 24: 'v', 26: 'b', 27: 'v', 28: 'b', 29: 'b', 30: 'b' },
   ],
   [STEP.SYSTEM_MESSAGE]: [114, { 1: 'b', 2: 'b', 3: 'b', 4: 'b' }],
+  // An image a tool read from a file (140.2.4) says which: display_name (9), the file's name, and source_uri
+  // (25), its file URL, as agy 1.6.4's own schema calls them. The image is in 2 and the path in the call's
+  // arguments, so a move loses nothing with them. Not known on purpose: uri (5) and media_resolution (16). agy
+  // writes them when 2 is empty and the image is only in the file 5 names, which the board does not read.
   [STEP.GENERIC]: [
     140,
-    { 1: { 1: 'b', 2: 'b' }, 2: { 1: 'b', 3: 'b', 4: { 1: 'b', 2: 'b', 23: 'b' }, 6: 'b', 7: 'b' } },
+    { 1: { 1: 'b', 2: 'b' }, 2: { 1: 'b', 3: 'b', 4: { 1: 'b', 2: 'b', 9: 'b', 23: 'b', 25: 'b' }, 6: 'b', 7: 'b' } },
   ],
 }
 /** Payload fields besides type, status, metadata and the body: an error (31), background task details (147, 148), a response's labels (158). */

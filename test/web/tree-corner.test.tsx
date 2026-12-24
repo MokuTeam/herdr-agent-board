@@ -92,6 +92,7 @@ afterEach(async () => {
   root = undefined
   stopAllSprings()
   treeWindow.set(null)
+  resetWinter()
   win.localStorage.clear()
   setSystemTime()
 })

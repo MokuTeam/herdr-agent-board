@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { BoardPayload } from '../../src/core/payload.ts'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload } from './support/board.tsx'
@@ -94,6 +95,8 @@ describe('SettingsPanel Board & Agents quiet window (#1096)', () => {
   })
 
   afterAll(() => {
+    // The springs' loop is shared with the files after this one (#1176).
+    stopAllSprings()
     for (const [k, d] of saved) {
       if (d) Object.defineProperty(g, k, d)
       else delete g[k]

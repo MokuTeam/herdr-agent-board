@@ -305,6 +305,33 @@ describe('readStep', () => {
     expect(view.content).toEqual({ kind: 'user', text: '', left: [], media: [{ mime: 'image/png', bytes: PNG }] })
   })
 
+  test('an image a tool read from a file names it (140.2.4.9, 25): known; one that is only in a file (5, 16) is not (#1339)', () => {
+    const viewed = (more: Field[], bytes: Uint8Array) =>
+      nativeRow(2, STEP.GENERIC, 3, nativeMeta(2, 2, [msg(4, call)]), [
+        msg(140, [
+          msg(2, [
+            str(1, 'Showing binary file of type image/png'),
+            msg(4, [
+              str(1, 'image/png'),
+              ...more,
+              msg(23, [num(2, PNG.length), num(3, 640), num(4, 480)]),
+              str(25, 'file:///work/a%20b/plan.png'),
+              bytesField(2, bytes),
+            ]),
+          ]),
+        ]),
+      ])
+    const inline = viewed([str(9, 'plan.png')], PNG)
+    expect(encodeStep(decodeStep(inline))).toEqual(inline)
+    const view = readStep(decodeStep(inline))
+    expect(view.unknown).toEqual([])
+    expect(view.content).toMatchObject({ kind: 'tool', media: [{ mime: 'image/png', bytes: PNG }] })
+
+    // agy 1.6.4: the image is not in the step, so a move would lose it and has to be refused.
+    const byPath = viewed([str(5, '/home/u/media/plan.png'), str(9, 'plan.png'), num(16, 3)], new Uint8Array())
+    expect(readStep(decodeStep(byPath)).unknown).toEqual(['132:140.2.4.5', '132:140.2.4.16'])
+  })
+
   test('fields outside the known map are named, the known ones are not', () => {
     expect(views.slice(0, 8).flatMap(v => v.unknown)).toEqual([])
     expect(views[8]?.unknown).toEqual(['15:200', '15:20.7.9', '15:20.99', '15:20.1/w0'])

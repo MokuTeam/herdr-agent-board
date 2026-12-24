@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { createDeviceStore } from '../../src/adapters/node-store.ts'
+import type { SshChild } from '../../src/adapters/ssh.ts'
 import { joinProof } from '../../src/core/node-join.ts'
 import type { Config } from '../../src/core/types.ts'
 import { createComputerSetup } from '../../src/services/nodes/computer-setup.ts'
@@ -20,6 +21,7 @@ import {
   readRelayHostKey,
   verifyComputerHello,
 } from '../../src/services/nodes/computer-setup-io.ts'
+import { openRelayForward } from '../../src/services/nodes/relay.ts'
 import { until } from '../support/sandbox.ts'
 
 function makeTestCert(dir: string): { certPem: string; fp: string } {
@@ -676,6 +678,66 @@ describe('createComputerSetup service (#513)', () => {
       expect(h.setup.view().error).toBeNull()
     } finally {
       h.cleanup()
+    }
+  })
+
+  test('the pool ends every ssh of its forwards at once for an exit handler, one still connecting too (#1429)', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ab-pool-key-'))
+    try {
+      const key = join(tmp, 'master-key')
+      writeFileSync(key, 'fake\n')
+      const children: { say: (line: string) => void; ended: string[] }[] = []
+      const spawn = (): SshChild => {
+        let say: (line: string) => void = () => {}
+        let exit: (r: { code: number | null; error: string | null }) => void = () => {}
+        const exited = new Promise<{ code: number | null; error: string | null }>(resolve => {
+          exit = resolve
+        })
+        const ended: string[] = []
+        const end = (how: string) => () => {
+          ended.push(how)
+          exit({ code: null, error: null })
+        }
+        children.push({ say: line => say(line), ended })
+        return {
+          pid: 0,
+          onLine: fn => {
+            say = fn
+          },
+          exited,
+          kill: end('kill'),
+          killNow: end('killNow'),
+        }
+      }
+      const pool = createRelayForwardPool(o =>
+        openRelayForward({
+          ...o,
+          key,
+          knownHosts: () => join(tmp, 'kh'),
+          bin: () => 'ssh',
+          spawn,
+          freePort: async () => 45123,
+        }),
+      )
+      const relay = { host: 'relay.example.com', sshPort: 22, user: 'agent-board-relay-m' }
+      const up = pool.acquire(relay, 'anna-1')
+      await until(() => children.length === 1)
+      children[0]?.say('debug1: Local forwarding listening on 127.0.0.1 port 45123.')
+      expect((await up)?.alive()).toBe(true)
+      const connecting = pool.acquire(relay, 'anna-2')
+      await until(() => children.length === 2)
+      pool.killNow()
+      expect(children.map(c => c.ended)).toEqual([['killNow'], ['killNow']])
+      expect(await connecting).toBeNull()
+
+      // Closed while one connects: that one is ended too, none is left for the next board.
+      const late = pool.acquire(relay, 'anna-3')
+      await until(() => children.length === 3)
+      await pool.closeAll()
+      expect(children[2]?.ended).toEqual(['kill'])
+      expect(await late).toBeNull()
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
     }
   })
 

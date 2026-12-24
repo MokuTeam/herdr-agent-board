@@ -241,6 +241,29 @@ describe('nodePart', () => {
     expect(it.todos).toEqual([{ id: 'x', text: 'ok', owner: 'user', by: 'user', at: 1 }])
   })
 
+  test('background tasks come along whole; a wrong shape is left out, the card stays (#717)', () => {
+    const shown = (bgTasks: unknown) => {
+      const it = nodePart({ items: [item({ bgTasks })] }, 'server-1')?.items[0]
+      expect(it?.name).toBe('atlas 12')
+      return it?.bgTasks
+    }
+    const one = { count: 1, since: 1_796_000_000_000, detail: 'Load test', stuckMin: 30 }
+    for (const same of [one, { ...one, since: null }, { ...one, stuck: true }, { ...one, count: 3, stuckMin: 0 }])
+      expect(shown(same)).toEqual(same)
+    expect(shown({ ...one, detail: 'x'.repeat(300) })?.detail).toHaveLength(160)
+    expect(shown({ ...one, stuck: 'yes', log: '/home/owner/task.log' })).toEqual(one)
+    const wrong: unknown[] = [
+      ...[0, -1, 1.5, '1', null].map(count => ({ ...one, count })),
+      ...[undefined, '2026-11-24', Number.NaN].map(since => ({ ...one, since })),
+      ...[undefined, null, 7].map(detail => ({ ...one, detail })),
+      ...[undefined, -1, '30'].map(stuckMin => ({ ...one, stuckMin })),
+      [one],
+      'one task',
+      null,
+    ]
+    for (const w of wrong) expect([w, shown(w)]).toEqual([w, undefined])
+  })
+
   test('strings are cut to the lengths the board carries', () => {
     const got = nodePart(
       {
