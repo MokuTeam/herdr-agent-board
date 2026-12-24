@@ -26,8 +26,8 @@ const GIVE_BACK_MS = 5_000
 const AGAIN_MS = 30_000
 
 export interface PaneKeeperOptions {
-  /** Tells herdr that `session` runs in `pane`. */
-  giveBack?: (pane: string, session: string) => Promise<unknown>
+  /** Tells herdr that `session` runs in `pane`, as it was `at`. */
+  giveBack?: (pane: string, session: string, at: number) => Promise<unknown>
   now?: () => number
   log?: (text: string) => void
 }
@@ -36,8 +36,8 @@ export interface PaneKeeperOptions {
 type Live = ReadonlyMap<string, { readonly session: LiveSession }>
 
 export interface PaneKeeper {
-  /** Herdr's snapshot with each pane's own session in it. */
-  own(snap: HerdrSnapshot, live: Live): HerdrSnapshot
+  /** Herdr's snapshot with each pane's own session in it; `asked`: when herdr was asked for it. */
+  own(snap: HerdrSnapshot, live: Live, asked?: number): HerdrSnapshot
   /** The session that still has `pane` while herdr names `session` there; null when herdr is right. */
   holder(pane: string, session: string, live: () => Live): string | null
 }
@@ -49,7 +49,7 @@ const claudeIn = (p: HerdrPane): string => (p.agent === 'claude' && p.agent_sess
  * not given back; ask herdr for the pane's processes when that happens.
  */
 export function createPaneKeeper({
-  giveBack = (pane, session) => herdrText(giveBackArgs(pane, session), 5_000),
+  giveBack = (pane, session, at) => herdrText(giveBackArgs(pane, session, at), 5_000),
   now = Date.now,
   log = () => {},
 }: PaneKeeperOptions = {}): PaneKeeper {
@@ -67,7 +67,7 @@ export function createPaneKeeper({
     runsInTerminal(live.get(session)?.session) && !elsewhere(session, pane)
 
   return {
-    own(snap, live) {
+    own(snap, live, asked = now()) {
       const terminals = new Map(snap.panes.map(p => [p.pane_id, p.terminal_id]))
       for (const [id, { terminal }] of kept) if (!terminals.has(id) || terminals.get(id) !== terminal) kept.delete(id)
       seen = new Map()
@@ -90,7 +90,7 @@ export function createPaneKeeper({
         if (at >= own.tellAt) {
           own.tellAt = at + AGAIN_MS
           log(`pane ${p.pane_id}: ${own.session} still runs there, not ${session}: herdr is told`)
-          giveBack(p.pane_id, own.session).catch((err: unknown) =>
+          giveBack(p.pane_id, own.session, asked).catch((err: unknown) =>
             log(`pane ${p.pane_id}: herdr did not take it: ${err instanceof Error ? err.message : String(err)}`),
           )
         }

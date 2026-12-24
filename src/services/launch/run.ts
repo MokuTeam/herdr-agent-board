@@ -60,7 +60,7 @@ import { forkCard } from '../../core/links.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
-import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import { subLanePatch } from '../../core/sub-lanes.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
@@ -681,7 +681,7 @@ export function launchRunner({
     if (kind !== CLAUDE_AGENT || !l.pane || !l.sessionId || !SESSION_ID.test(l.sessionId)) return
     const current = agent !== undefined ? agent : await agentNow(l).catch(() => null)
     if (current?.session) return
-    await herdrText(sessionReportArgs(l.pane, l.sessionId, Date.now()), 5000).catch(() => {})
+    await herdrText(sessionReportArgs(l.pane, l.sessionId, reportSeq()), 5000).catch(() => {})
   }
 
   /** Wait until the launch's agent waits for input; what herdr then says of it. */

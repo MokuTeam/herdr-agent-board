@@ -33,12 +33,17 @@ const byId = (live: ReturnType<typeof run>[]) => new Map(live.map(session => [se
 function keeper() {
   let at = 1_000_000
   const told: string[][] = []
+  const asOf: number[] = []
   const keep = createPaneKeeper({
-    giveBack: async (id, session) => void told.push([id, session]),
+    giveBack: async (id, session, asked) => {
+      told.push([id, session])
+      asOf.push(asked)
+    },
     now: () => at,
   })
   return {
     told,
+    asOf,
     /** Whose `id` still is when herdr names `session` there, right before something is typed. */
     holder: (id: string, session: string, ...running: string[]) =>
       keep.holder(id, session, () => byId(running.map(s => run(s)))),
@@ -47,7 +52,7 @@ function keeper() {
     },
     see: (panes: HerdrPane[], ...running: (string | ReturnType<typeof run>)[]) => {
       const live = running.map(s => (typeof s === 'string' ? run(s) : s))
-      const { panes: shown } = keep.own(snap(...panes), byId(live))
+      const { panes: shown } = keep.own(snap(...panes), byId(live), at - 40)
       return shown.map(shownIn)
     },
   }
@@ -66,6 +71,8 @@ test("an agent's own claude --resume: the pane stays the agent's, and herdr is t
   k.wait(1_000)
   expect(k.see([taken], AGENT)).toEqual([AGENT])
   expect(k.told).toEqual([['p1', AGENT]])
+  // As of when herdr was asked, not when it is told: a session that started in between keeps the pane.
+  expect(k.asOf).toEqual([1_005_000 - 40])
   // herdr did not take it: told again, not at every refresh.
   k.wait(2_000)
   expect(k.see([taken], AGENT)).toEqual([AGENT])
