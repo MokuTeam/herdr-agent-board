@@ -24,6 +24,25 @@ test('a snowman is kept by his winter; reading alone writes nothing', () => {
   expect(readWinter(new Date(2027, 11, 9).getTime()).winter.snowmen).toEqual([])
 })
 
+test("the tree is kept by its winter as well: next December starts bare, last year's box stays in the file", () => {
+  isolatedHome()
+  const NEXT = new Date(2027, 11, 20).getTime()
+  changeWinter({ op: 'tree-done', id: 'r-duck', won: ['duck'] }, DEC)
+  changeWinter({ op: 'tree-hang', id: 'duck', x: 0.4, y: 0.5, from: 'phone' }, DEC)
+  const { tree } = readWinter(new Date(2027, 0, 14).getTime()).winter
+  expect(tree).toMatchObject({ won: [{ id: 'duck', by: 'r-duck', at: DEC }], hung: [{ id: 'duck', from: 'phone' }] })
+  expect(readWinter(NEXT).winter.tree?.hung ?? []).toEqual([])
+  changeWinter({ op: 'tree-done', id: 'r-coffee', won: ['coffee'] }, NEXT)
+  expect(onDisk()['2026'].tree).toMatchObject({ hung: [{ id: 'duck', x: 0.4, y: 0.5, at: DEC }] })
+  expect(onDisk()['2027'].tree.won).toMatchObject([{ id: 'coffee' }])
+  // What a newer version keeps of the tree is not this one's to drop.
+  put(
+    JSON.stringify({ ...onDisk(), 2027: { ...onDisk()['2027'], tree: { ...onDisk()['2027'].tree, star: { at: 7 } } } }),
+  )
+  changeWinter({ op: 'tree-hang', id: 'coffee', x: 0.4, y: 0.5, from: 'desktop' }, NEXT)
+  expect(onDisk()['2027'].tree).toMatchObject({ star: { at: 7 }, hung: [{ id: 'coffee' }] })
+})
+
 test('other winters and fields this version does not know stay in the file', () => {
   isolatedHome()
   put(JSON.stringify({ 2025: { tree: ['old'] }, 2026: { built: 1, snowmen: [], tree: { star: true } }, note: 'x' }))

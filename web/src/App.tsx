@@ -33,6 +33,8 @@ import { SleighBells } from './components/SleighBells.tsx'
 import { SecretRequests, secretsOf } from './components/secrets/SecretForm.tsx'
 import { Toasts } from './components/Toasts.tsx'
 import { Toolbar } from './components/Toolbar.tsx'
+import { TreeCorner } from './components/TreeCorner.tsx'
+import { TreeWindow } from './components/TreeWindow.tsx'
 import { Terminal } from './components/terminal/Terminal.tsx'
 import { useArchive } from './hooks/useArchive.ts'
 import { useBoardKeys } from './hooks/useBoardKeys.ts'
@@ -80,6 +82,7 @@ import { useBoardContext } from './state/BoardProvider.tsx'
 import { filesLayer, pictureLook, pictureOpen } from './state/picture-look.ts'
 import { storage } from './state/storage.ts'
 import { useStore } from './state/store.ts'
+import { treeBack, treeOpen, treeWindow } from './state/tree.ts'
 
 type SettingsChild =
   | 'profiles'
@@ -285,6 +288,7 @@ export function App() {
   // A picture from a Team message full size over the panel, on the phone's page (#873).
   const picture = useStore(pictureLook)
   const pictureShown = !!picture && !picture.closing
+  const treeLook = useStore(treeWindow)
   const openUrl = useFileLinks(quickLook.look)
   // A shell in the session's folder, or the session's own terminal, live in a window.
   const terminal = useTerminal(href => void openUrl(href))
@@ -411,7 +415,7 @@ export function App() {
       helpers.isOpen() ||
       fork.isOpen() ||
       switcher.isOpen(),
-    quickLookOpen: () => quickLook.isOpen() || pictureOpen(),
+    quickLookOpen: () => quickLook.isOpen() || pictureOpen() || treeOpen(),
     panelOpen: () => !!panels.place.openPanel(),
     closePanel: () => {
       if (backToSettings()) return
@@ -428,7 +432,7 @@ export function App() {
   // Layers above the board, topmost first (models/lifecycle.ts PAGE_LAYERS): Back on a phone
   // closes them one at a time (the quick look and the helpers window a step at a time), and on
   // any viewport steps back from an inner Settings page to the Settings list (#679).
-  const dialogLayers = withLayerAfter(
+  const boardLayers = withLayerAfter(
     pageLayers({
       menu: { open: menus.open, close: () => menus.menu.close() },
       launch: { open: launch.shown, close: launch.close },
@@ -448,6 +452,7 @@ export function App() {
     'terminal',
     { open: browser.open, close: browser.close },
   )
+  const dialogLayers = withLayerAfter(boardLayers, 'files', { open: !!treeLook && !treeLook.closing, close: treeBack })
   useDialogHistory(dialogLayers, { always: settingsChild !== null, isAlways: () => settingsChildRef.current !== null })
   // A card kept in sight while the board makes room for a panel stays below the toolbar.
   useEffect(() => {
@@ -548,6 +553,7 @@ export function App() {
           railAlert={railAlert}
         />
         <AwayStrip journal={journal} />
+        <TreeCorner />
         <SeasonLayer />
         <SleighBells />
         <Board
@@ -758,6 +764,7 @@ export function App() {
       <QuickLook engine={quickLook.engine} />
       {/* Only the phone's page opens pictures in it (TeamFile): the board here keeps its links. */}
       {remotePage() && <PictureLook />}
+      <TreeWindow />
       <Terminal engine={terminal.engine} />
       <BrowserView engine={browser.engine} />
       <HelpersWindow engine={helpers.engine} upgrade={chips.upgrade} />

@@ -14,17 +14,22 @@ const PATH = '/api/winter'
 const AGAIN_MS = 2_000
 
 const winter = new Store<Winter>(emptyWinter())
+/** The board has told this page its winter: an owner's page, and a board that knows the path. */
+const known = new Store(false)
 let unsent: WinterOp[] = []
+let sending = Promise.resolve()
 let readAt = Number.NEGATIVE_INFINITY
 let asked = 0
 
 /** The board's word, with what it has not heard from here yet on top. */
 function take(reply: unknown): void {
   const got = winterFrom((reply as { winter?: unknown } | null)?.winter)
+  known.set(true)
   winter.set(unsent.reduce((w, op) => applyWinter(w, op, Date.now()), got))
 }
 
-async function send(op: WinterOp): Promise<void> {
+/** Whether the board has answered, with yes or no. */
+async function send(op: WinterOp): Promise<boolean> {
   const mine = ++asked
   try {
     const res = await postJson(PATH, op)
@@ -32,9 +37,22 @@ async function send(op: WinterOp): Promise<void> {
     // whose master is away is none.
     if (res.status < 500) unsent = unsent.filter(o => o !== op)
     if (res.ok && mine === asked) take(await res.json())
+    return res.status < 500
   } catch {
-    // No connection: it goes with the next read.
+    // No connection: it goes with the next op or the next read.
+    return false
   }
+}
+
+/**
+ * What the board has not heard yet, one op after the other: of two places for the same thing the
+ * later one must arrive last. After one that got no answer the rest waits too.
+ */
+function flush(): Promise<void> {
+  sending = sending.then(async () => {
+    for (const op of [...unsent]) if (!(await send(op))) return
+  })
+  return sending
 }
 
 export function changeWinter(op: WinterOp): void {
@@ -42,14 +60,14 @@ export function changeWinter(op: WinterOp): void {
   if (next === winter.get()) return
   winter.set(next)
   unsent.push(op)
-  void send(op)
+  void flush()
 }
 
 export async function readWinter(): Promise<void> {
   const now = performance.now()
   if (now - readAt < AGAIN_MS) return
   readAt = now
-  for (const op of [...unsent]) await send(op)
+  await flush()
   const mine = ++asked
   try {
     const res = await fetch(PATH, { cache: 'no-store' })
@@ -62,9 +80,16 @@ export async function readWinter(): Promise<void> {
 /** The winter as this page has it now. */
 export const peekWinter = (): Winter => winter.get()
 
+/** Whether the board shares its winter with this page. */
+export const useWinterKnown = (): boolean => useStore(known)
+
+export const watchWinter = winter.subscribe
+
 /** For the tests: as on a page just opened. */
 export function resetWinter(): void {
   unsent = []
+  sending = Promise.resolve()
+  known.set(false)
   readAt = Number.NEGATIVE_INFINITY
   winter.set(emptyWinter())
 }

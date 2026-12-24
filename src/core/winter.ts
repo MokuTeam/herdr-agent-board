@@ -1,9 +1,11 @@
 // What the winter of the board keeps between visits (#1414): the snowmen built from its floor snow.
 // One file for the whole mesh, by winter, so the next one starts clean and an old one can still be
-// read. No I/O: adapters/winter-store.ts has the file, the page and the route share the rest.
+// read. No I/O: adapters/winter-store.ts has the file, the page and the route share the rest. The New
+// Year tree of the same winter (#1415) is winter-tree.ts.
 //
 // Every change is an op that names what it touches by its id, never a whole state: two devices that
 // change different things at the same moment keep both. An op that came twice changes nothing.
+import { applyTree, emptyTree, type Tree, type TreeOp, treeFrom, treeOpOf } from './winter-tree.ts'
 
 /** A snowman as he was built. He looks the same on every device: the page draws him from this alone. */
 export interface Snowman {
@@ -28,9 +30,12 @@ export interface Winter {
   snowmen: Snowman[]
   /** The last word of the weather, which the next one melts from. */
   thaw?: { at: number; t: number }
+  /** Since the first thing that happened to it. */
+  tree?: Tree
 }
 
 export type WinterOp =
+  | TreeOp
   | { op: 'snowman'; id: string; x: number; r: [number, number, number]; look: string }
   | { op: 'snowman-off'; id: string }
   | { op: 'thaw'; t: number }
@@ -83,6 +88,7 @@ export function winterFrom(raw: unknown): Winter {
     built: Math.max(within(raw.built, 0, 1e6) ? Math.round(raw.built) : 0, ...snowmen.map(s => s.n)),
     snowmen: snowmen.slice(-MAX_SNOWMEN),
     ...(thaw && { thaw: raw.thaw as { at: number; t: number } }),
+    ...(isObject(raw.tree) && { tree: treeFrom(raw.tree) }),
   }
 }
 
@@ -90,6 +96,7 @@ export function winterFrom(raw: unknown): Winter {
 export function winterOpOf(raw: unknown): WinterOp | null {
   if (!isObject(raw)) return null
   if (raw.op === 'thaw') return within(raw.t, -90, 60) ? { op: 'thaw', t: raw.t } : null
+  if (typeof raw.op === 'string' && raw.op.startsWith('tree-')) return treeOpOf(raw)
   if (!isId(raw.id)) return null
   if (raw.op === 'snowman-off') return { op: 'snowman-off', id: raw.id }
   if (raw.op !== 'snowman' || !within(raw.x, 0, 1) || !isStack(raw.r) || !isLook(raw.look)) return null
@@ -123,6 +130,11 @@ export function applyWinter(winter: Winter, op: WinterOp, now: number): Winter {
   if (op.op === 'snowman-off') {
     const snowmen = winter.snowmen.filter(s => s.id !== op.id)
     return snowmen.length === winter.snowmen.length ? winter : { ...winter, snowmen }
+  }
+  if (op.op !== 'thaw') {
+    const before = winter.tree ?? emptyTree()
+    const tree = applyTree(before, op, now)
+    return tree === before ? winter : { ...winter, tree }
   }
   // Nobody to melt: the weather is not worth a write.
   if (!winter.snowmen.some(s => s.melt < 1)) return winter

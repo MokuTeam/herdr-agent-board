@@ -1,0 +1,121 @@
+// The New Year tree of the board (#1415): which decorations the owner has earned and how, and where
+// each one hangs. Part of a winter (core/winter.ts), changed the same way: an op names the one
+// decoration or task it touches, so two devices that are open at once lose nothing, and an op that
+// came twice changes nothing. What the names stand for is the page's (web/src/models/tree.ts):
+// one that this version does not know is kept as it is.
+
+export type TreeDevice = 'desktop' | 'phone' | 'tablet'
+
+/** A decoration in the box, earned by the task `by`. */
+export interface WonToy {
+  id: string
+  by: string
+  at: number
+}
+
+/** A decoration on the tree, by its hook: shares of the tree's picture. */
+export interface HungToy {
+  id: string
+  x: number
+  y: number
+  at: number
+  from: TreeDevice
+}
+
+export interface TreeTask {
+  id: string
+  at: number
+}
+
+export interface Tree {
+  won: WonToy[]
+  hung: HungToy[]
+  done: TreeTask[]
+  /** How many tasks were open when somebody last looked. */
+  seen: number
+}
+
+export type TreeOp =
+  | { op: 'tree-done'; id: string; won: string[] }
+  | { op: 'tree-hang'; id: string; x: number; y: number; from: TreeDevice }
+  | { op: 'tree-off'; id: string }
+  | { op: 'tree-seen'; n: number }
+
+/** More of either than any tree has: a file that grew past it is not read further. */
+const MAX_NAMES = 100
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isName = (v: unknown): v is string => typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(v)
+const within = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && v >= lo && v <= hi
+const timeOf = (v: unknown): number => (within(v, 0, Number.MAX_SAFE_INTEGER) ? v : 0)
+const deviceOf = (v: unknown): TreeDevice => (v === 'phone' || v === 'tablet' ? v : 'desktop')
+
+export const emptyTree = (): Tree => ({ won: [], hung: [], done: [], seen: 0 })
+
+/** The entries of `raw` that can be read, the first of each name. */
+function entries<T extends { id: string }>(raw: unknown, read: (one: Record<string, unknown>, id: string) => T | null) {
+  const found = new Map<string, T>()
+  for (const one of Array.isArray(raw) ? raw : []) {
+    if (!isObject(one) || !isName(one.id) || found.has(one.id) || found.size >= MAX_NAMES) continue
+    const entry = read(one, one.id)
+    if (entry) found.set(one.id, entry)
+  }
+  return [...found.values()]
+}
+
+/** A tree read entry by entry: what cannot be read is left out, the rest stays. */
+export function treeFrom(raw: unknown): Tree {
+  if (!isObject(raw)) return emptyTree()
+  return {
+    won: entries(raw.won, (o, id) => ({ id, by: isName(o.by) ? o.by : '', at: timeOf(o.at) })),
+    hung: entries(raw.hung, (o, id) =>
+      within(o.x, 0, 1) && within(o.y, 0, 1) ? { id, x: o.x, y: o.y, at: timeOf(o.at), from: deviceOf(o.from) } : null,
+    ),
+    done: entries(raw.done, (o, id) => ({ id, at: timeOf(o.at) })),
+    seen: within(raw.seen, 0, 1000) ? Math.round(raw.seen) : 0,
+  }
+}
+
+/** An op of the tree as it came, or null. */
+export function treeOpOf(raw: Record<string, unknown>): TreeOp | null {
+  if (raw.op === 'tree-seen') return within(raw.n, 0, 1000) ? { op: 'tree-seen', n: Math.round(raw.n) } : null
+  const { id } = raw
+  if (!isName(id)) return null
+  if (raw.op === 'tree-off') return { op: 'tree-off', id }
+  if (raw.op === 'tree-hang')
+    return within(raw.x, 0, 1) && within(raw.y, 0, 1)
+      ? { op: 'tree-hang', id, x: raw.x, y: raw.y, from: deviceOf(raw.from) }
+      : null
+  if (raw.op !== 'tree-done') return null
+  return Array.isArray(raw.won) && raw.won.length <= 8 && raw.won.every(isName)
+    ? { op: 'tree-done', id, won: [...raw.won] }
+    : null
+}
+
+/** The tree after an op; the very same object when it changes nothing. */
+export function applyTree(tree: Tree, op: TreeOp, now: number): Tree {
+  if (op.op === 'tree-seen') return op.n > tree.seen ? { ...tree, seen: op.n } : tree
+  if (op.op === 'tree-off') {
+    const hung = tree.hung.filter(h => h.id !== op.id)
+    return hung.length === tree.hung.length ? tree : { ...tree, hung }
+  }
+  if (op.op === 'tree-hang') {
+    // Not asked whether it was earned: the op that says so may be on its way from another device.
+    const before = tree.hung.find(h => h.id === op.id)
+    if (before && before.x === op.x && before.y === op.y) return tree
+    // Moved to another branch, it still hangs since the day it was hung.
+    const toy: HungToy = before
+      ? { ...before, x: op.x, y: op.y }
+      : { id: op.id, x: op.x, y: op.y, at: now, from: op.from }
+    if (!before && tree.hung.length >= MAX_NAMES) return tree
+    return { ...tree, hung: [...tree.hung.filter(h => h.id !== op.id), toy] }
+  }
+  const won = op.won.filter(id => !tree.won.some(w => w.id === id))
+  const first = !tree.done.some(d => d.id === op.id)
+  if ((!first && !won.length) || tree.done.length >= MAX_NAMES || tree.won.length >= MAX_NAMES) return tree
+  return {
+    ...tree,
+    done: first ? [...tree.done, { id: op.id, at: now }] : tree.done,
+    won: [...tree.won, ...won.map(id => ({ id, by: op.id, at: now }))],
+  }
+}

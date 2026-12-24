@@ -41,7 +41,9 @@ export function changeWinter(op: WinterOp, now = Date.now()): WinterView {
       const before = winterFrom(kept)
       winter = applyWinter(before, op, now)
       if (winter === before) return undefined
-      return { ...current, [year]: { ...(isRecord(kept) && kept), ...winter } }
+      const was = isRecord(kept) ? kept : {}
+      const tree = winter.tree && { tree: { ...(isRecord(was.tree) && was.tree), ...winter.tree } }
+      return { ...current, [year]: { ...was, ...winter, ...tree } }
     },
     isRecord,
   )
