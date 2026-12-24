@@ -25,7 +25,8 @@ own id), no Claude profile (--profile, --config-dir, --keep-env). --trust needs 
 and records the folder or its repository root in Codex's config.toml. --model is Codex's -m.
 --effort <level> sets model_reasoning_effort
 even with the default model. --approval and --sandbox are Codex's -a and -s. These last three options
-and --trust keep the start on this computer. Without overrides Codex runs on the user's
+keep the start on this computer; so does --trust, unless --device names a machine: the board that runs
+the start then answers Codex's folder question. Without overrides Codex runs on the user's
 config.toml. If config.json sets \`codexHome\`, the tab gets CODEX_HOME=<that folder>.
 
 --device <id|local> starts the session on that machine of the board's (#760): an id from the board's
@@ -339,8 +340,8 @@ export function parseArgs(argv: readonly string[], opts: { subLanes?: () => bool
       ...(sessionId !== undefined ? ['--session-id'] : []),
       ...(configDir !== undefined ? ['--config-dir'] : []),
       ...(keepEnv ? ['--keep-env'] : []),
-      // --trust goes with a placed Claude or Antigravity start (#798, #898); with another agent the start stays here.
-      ...(trust && (pi || codex) ? ['--trust'] : []),
+      // --trust goes with a placed Claude, Antigravity or Codex start (#798, #898, #831); with pi the start stays here.
+      ...(trust && pi ? ['--trust'] : []),
       ...(workdeskWorker ? ['--workdesk-worker'] : []),
       ...(thread ? ['--thread'] : []),
     ]

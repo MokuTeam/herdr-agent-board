@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { startupDialogTitle } from '../../src/core/dialogs/codex-input.ts'
 import {
   agyTrustDialog,
+  codexTrustDialog,
   importsDialog,
   keyTowardYes,
   ownImports,
@@ -15,6 +16,7 @@ import {
 import {
   agyTrustScreen,
   claudeTrustScreen,
+  codexTrustScreen,
   importsScreen,
   narrowWorktree,
   trustScreen,
@@ -199,4 +201,80 @@ test('Antigravity (agy) folder-trust dialog: > cursor, Yes preselected, footer +
   // Claude's parser stays unchanged: does not match agy's screen, still parses Claude's.
   assert.equal(trustDialog(agyTrustScreen(path)), null)
   assert.deepEqual(trustDialog(trustScreen(FOLDER)), { folder: FOLDER, options: ['no', 'yes'], selected: 'no' })
+})
+
+// ---------------------------------------------------------------- Codex (#831)
+const CODEX_FOLDER = '/srv/work/a-rather-long-folder-name-that-wraps/проект 100% app'
+
+test('Codex: its folder question names the folder, wrapped or not, and the marked answer (#831)', () => {
+  const options = ['yes', 'no']
+  for (const screen of [
+    codexTrustScreen(CODEX_FOLDER),
+    codexTrustScreen(CODEX_FOLDER, { ansi: false, back: true }),
+    codexTrustScreen(CODEX_FOLDER, { width: 34 }),
+    codexTrustScreen(CODEX_FOLDER).replaceAll('\r\n\r\n', '\r\n'),
+  ]) {
+    assert.ok(trustFor(screen, 'codex', CODEX_FOLDER), screen)
+    assert.equal(trustFor(screen, 'codex', '/srv/work/other'), null)
+    assert.equal(trustFor(screen, 'codex', `${CODEX_FOLDER}/src`), null)
+  }
+  assert.deepEqual(codexTrustDialog(codexTrustScreen('/srv/atlas')), {
+    folder: '/srv/atlas',
+    scope: 'folder',
+    options,
+    selected: 'yes',
+  })
+  assert.equal(codexTrustDialog(codexTrustScreen('/srv/atlas', { selected: 'no' }))?.selected, 'no')
+  assert.equal(codexTrustDialog(codexTrustScreen('/srv/atlas', { selected: null }))?.selected, null)
+  const windows = codexTrustScreen('C:\\Work\\Atlas app')
+  assert.equal(trustFor(windows, 'codex', 'c:/work/atlas app')?.folder, 'C:\\Work\\Atlas app')
+})
+
+test('Codex: inside a Git project the dialog says what the answer covers; the start still has to be in that folder (#831)', () => {
+  const root = '/srv/work/atlas'
+  // A linked worktree beside its main checkout reads the same way.
+  for (const folder of ['/srv/work/atlas/packages/web', '/srv/work/atlas-wt/fix-1'])
+    for (const width of [66, 36]) {
+      const screen = codexTrustScreen(folder, { root, width })
+      assert.deepEqual(trustFor(screen, 'codex', folder), {
+        folder: root,
+        scope: 'repository',
+        openedFrom: folder,
+        options: ['yes', 'no'],
+        selected: 'yes',
+      })
+      assert.equal(trustFor(screen, 'codex', root), null)
+    }
+})
+
+test('Codex: anything that differs is no folder question to answer (#831)', () => {
+  const screen = codexTrustScreen('/srv/atlas', { ansi: false })
+  const inside = codexTrustScreen('/srv/atlas/web', { root: '/srv/atlas', ansi: false })
+  const not: [string, string][] = [
+    ['another question', screen.replace('Codex can read', 'Codex can delete')],
+    ['a restricted folder', screen.replace('Trust and continue', 'Open restricted')],
+    ['another second answer', screen.replace('2. Quit', '2. Keep current directory')],
+    ['Enter creates a Windows sandbox too', screen.replace('enter continue', 'enter continue and create sandbox')],
+    [
+      'an error under the answers',
+      screen.replace('  enter continue', '  Failed to set trust for /srv/atlas\r\n\r\n  enter continue'),
+    ],
+    ['a cut folder', codexTrustScreen('/srv/…/atlas')],
+    ['a cut root', codexTrustScreen('/srv/atlas/web', { root: '/srv/…/atlas' })],
+    ['only the root fits', inside.replace('  /srv/atlas/web\r\n', '')],
+    ['no root under the note', inside.replace('  /srv/atlas\r\n', '')],
+    ['a relative folder', codexTrustScreen('atlas')],
+    ['the composer under it', `${screen}\r\n› Ask Codex to do anything`],
+    ['no footer yet', screen.slice(0, screen.indexOf('  enter continue'))],
+  ]
+  assert.ok(codexTrustDialog(screen) && codexTrustDialog(inside))
+  for (const [what, shown] of not) assert.equal(codexTrustDialog(shown), null, what)
+})
+
+test('each agent is read by its own words: Codex’s question is nobody else’s, and theirs are not Codex’s (#831)', () => {
+  const folder = '/srv/atlas'
+  for (const agent of ['claude', 'pi', 'agy']) assert.equal(trustFor(codexTrustScreen(folder), agent, folder), null)
+  for (const screen of [trustScreen(folder), claudeTrustScreen('folder', folder), agyTrustScreen(folder)])
+    assert.equal(trustFor(screen, 'codex', folder), null)
+  assert.equal(startupDialogTitle(codexTrustScreen(folder), 'codex'), 'Codex folder trust dialog')
 })

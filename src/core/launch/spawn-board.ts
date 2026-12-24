@@ -2,6 +2,7 @@
 // starts the board may place, the request spawn-agent posts for one, and what the board's payload
 // says became of it, as the line spawn-agent prints. services/launch/spawn-board.ts asks.
 import { AGY_AGENT, isAgySession } from '../agy.ts'
+import { CODEX_AGENT } from '../codex.ts'
 import { LOCAL, nodeKey, parseNodeKey } from '../nodes.ts'
 import { isPiItem, piSessionId } from '../pi.ts'
 import type { Item, LaunchView, Translator } from '../types.ts'
@@ -13,7 +14,8 @@ import type { SpawnOptions } from './spawn-args.ts'
  * a start in a pane, a Workdesk worker, nor a start that names its session id or its profile
  * folder (the board's own launcher calling, --session-id, --config-dir, --keep-env). --trust goes
  * with the start (#798, #898): the board that runs it answers the folder-trust dialog for its own
- * folder, as spawn-agent does, for Claude and Antigravity; with pi or Codex it stays here.
+ * folder, as spawn-agent does, for Claude and Antigravity. Codex goes only with --device (#831): without
+ * it the start stays here, where spawn-agent records the trust in config.toml; with pi it stays here.
  */
 export const placeable = (o: SpawnOptions): boolean =>
   o.resume === undefined &&
@@ -23,7 +25,7 @@ export const placeable = (o: SpawnOptions): boolean =>
   o.sessionId === undefined &&
   o.configDir === undefined &&
   !o.keepEnv &&
-  (!o.trust || o.agent === undefined || o.agent === AGY_AGENT)
+  (!o.trust || o.agent === undefined || o.agent === AGY_AGENT || (o.agent === CODEX_AGENT && o.device !== undefined))
 
 /** The session that runs spawn-agent, as the board shows it: by its session id, else by its herdr pane. */
 export function callerOf(items: readonly Item[], env: Record<string, string | undefined>): Item | undefined {
