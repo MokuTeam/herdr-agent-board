@@ -179,7 +179,10 @@ export interface WakeEngineDeps {
   processTable?: (() => Promise<readonly MemRow[] | null>) | null
 }
 
-export type TargetAnswer = { ok: true; pane: string; name: string; already?: true } | { ok: false; error: string }
+/** `busy`: it was not begun, for want of a turn to start (#1207) say, which is no word on the session (#1389). */
+export type TargetAnswer =
+  | { ok: true; pane: string; name: string; already?: true }
+  | { ok: false; error: string; busy?: true }
 
 /** POST /profile's answer: how many entries now name the new folder, or why none. */
 export type MoveAnswer = { ok: true; entries: number } | { ok: false; error: string }
@@ -652,7 +655,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     if (!turn.ok) deps.log(`${who} did not wake: ${turn.error}`)
     return { ...turn, waited }
   }
-  const refusedTarget = (error: string): TargetAnswer => ({ ok: false, error })
+  const refusedTarget = (error: string): TargetAnswer => ({ ok: false, error, busy: true })
   const refusedOutcome = (error: string): WakeOutcome => ({ ok: false, why: 'busy', error })
 
   /** Running sessions in every folder the board reads: its own and every listed profile's. */
@@ -1619,7 +1622,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     if (codexGoing.has(s.session)) {
       const error = `${s.name} is already changing state`
       deps.log(`${s.name} (codex) did not wake: ${error}`)
-      return { ok: false, error }
+      return refusedTarget(error)
     }
     codexGoing.add(s.session)
     try {
@@ -2289,7 +2292,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         )
         if (!outcome.ok) {
           if (!turnRefused) deps.log(`${s.name} did not wake: ${outcome.error}`)
-          return { ok: false, error: outcome.error }
+          return { ok: false, error: outcome.error, ...((turnRefused as boolean) && { busy: true as const }) }
         }
         if (upMeanwhile) return { ok: true, pane: upMeanwhile, name: s.name, already: true }
         const pane = outcome.pane ?? s.pane
