@@ -714,7 +714,7 @@ export async function collect(
       const st = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
       const footerCount =
         st !== 'blocked' && st !== 'working' && !runningSubagent && !info?.bgTasks?.length && deps.agyFooter
-          ? deps.agyFooter.peek(p.pane_id, p.terminal_id ?? '', now, onBgChange)
+          ? deps.agyFooter.peek(p.pane_id, p.terminal_id ?? '', now, onBgChange, info?.activity)
           : null
       agyMeta.set(p.pane_id, { session, info, runningSubagent, footerCount })
     }
