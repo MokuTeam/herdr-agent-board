@@ -704,8 +704,10 @@ export function createLaunches({
     const started = (i: Item, id: string): boolean => i.session === id || (isPiItem(i) && piSessionId(i.session) === id)
     for (const l of launches.values()) {
       const id = l.sessionId
+      // By its pane only what runs there: a sleeper's record may still name that pane (#1520).
       let it =
-        (id ? items.find(i => started(i, id)) : undefined) ?? (l.pane ? items.find(i => i.pane === l.pane) : undefined)
+        (id ? items.find(i => started(i, id)) : undefined) ??
+        (l.pane ? items.find(i => i.pane === l.pane && !i.sleeping) : undefined)
       // A launcher that says its pane only at the end: while it runs, a new agent pane in that
       // folder and workspace is taken for it, and the pane it prints settles it. herdr's own path
       // and launchers given {sessionId} need no guess: they are matched by the session id.
