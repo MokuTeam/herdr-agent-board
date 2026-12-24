@@ -15,7 +15,7 @@ import { agyConfigDir, repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { agyProcessIn } from '../adapters/agy-processes.ts'
 import { listArchive } from '../adapters/archive-store.ts'
-import { allCards, isProjectMaster, readCard } from '../adapters/cards.ts'
+import { isProjectMaster, readCard, shownCards } from '../adapters/cards.ts'
 import { clearMoves, finishClearMove } from '../adapters/claude-clear.ts'
 import {
   editNodes,
@@ -1498,14 +1498,14 @@ export async function startServer({
     // Decisions (#487): while config.json turns them on, the queue from the items and the cards; off, nothing is read.
     decisions: items => {
       const on = decisionsConfig(cfg.decisions)
-      return on ? decisionsPayload(items, allCards(), { now: Date.now(), defaults: on.defaults }) : null
+      return on ? decisionsPayload(items, shownCards(), { now: Date.now(), defaults: on.defaults }) : null
     },
     // A node's questions with options as its master holds them (#784): only on a node, once its
     // master gave them. A change of what its cards carry for the master asks the master again, so a
     // question just asked shows at once.
     masterDecisions: () => {
       if (!nodeSlices) return null
-      const cards = allCards()
+      const cards = shownCards()
       const held = masterHeldIds(cards)
       if (held !== heldForMaster) {
         heldForMaster = held
@@ -1521,7 +1521,7 @@ export async function startServer({
     // Nodes' cards (#781): a decision shows as this board holds it; the cards are read only for one that has any.
     nodeDecisions: items =>
       items.some(i => i.decision !== undefined)
-        ? nodeItemsDecisions(items, allCards(), decisionsConfig(cfg.decisions) !== null)
+        ? nodeItemsDecisions(items, shownCards(), decisionsConfig(cfg.decisions) !== null)
         : [...items],
   })
   board.publish()
@@ -1581,6 +1581,7 @@ export async function startServer({
           db,
           cfg: c,
           items,
+          cards: shownCards,
           ...(nodeAggregate && { nodes: { part: nodeAggregate.part, payload: id => nodeLinks?.link(id)?.payload() } }),
           now: Date.now(),
           log,

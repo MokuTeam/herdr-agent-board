@@ -4,7 +4,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { archivedFiles, listArchive, updateArchived } from '../../src/adapters/archive-store.ts'
-import { allCards, readCard, removeCard, writeCard } from '../../src/adapters/cards.ts'
+import { allCards, readCard, removeCard, shownCards, writeCard } from '../../src/adapters/cards.ts'
 import { folderTouched, folderUnwatched } from '../../src/adapters/folder-records.ts'
 import { archiveDir, cardsDir, scheduleDir } from '../../src/adapters/paths.ts'
 import {
@@ -195,16 +195,16 @@ test('the names of the archive are listed again after a second where the folder 
   expect(archivedFiles().has('s3.json')).toBe(true)
 })
 
-test('where the watcher names the files written, only those are looked at, and a write nobody named is found', async () => {
+test('for what is shown only the files the watcher named are looked at, and a write nobody named is found', async () => {
   isolatedHome()
   for (const key of ['s1', 's2', 's3', 's4']) writeCard(key, { name: 'one' })
   const card = (key: string) => join(cardsDir(), `${key}.json`)
-  const named = (key: string) => allCards().get(key)?.name
-  allCards()
+  const named = (key: string) => shownCards().get(key)?.name
+  shownCards()
   folderTouched(cardsDir(), 's1.json') // its first word: what was written before it, nobody named
-  allCards()
+  shownCards()
   await settle()
-  allCards()
+  shownCards()
   // A write as its watcher tells it: the lock, the file beside, the record. A file changed in place
   // and not named yet is read only where every file is looked at: that is how the test counts.
   elsewhere(card('s1'), { key: 's1', name: 'two' })
@@ -217,22 +217,64 @@ test('where the watcher names the files written, only those are looked at, and a
   rmSync(card('s2'))
   elsewhere(card('s5'), { key: 's5', name: 'new' })
   for (const name of ['s2.json', 's5.json']) folderTouched(cardsDir(), name)
-  expect([...allCards().keys()].sort()).toEqual(['s1', 's3', 's4', 's5'])
+  expect([...shownCards().keys()].sort()).toEqual(['s1', 's3', 's4', 's5'])
   // Named late: another's name came first.
   elsewhere(card('s3'), { key: 's3', name: 'two' })
   folderTouched(cardsDir(), 's1.json')
-  allCards()
+  shownCards()
   folderTouched(cardsDir(), 's3.json')
   expect(named('s3')).toBe('two')
   // Not named at all: the folder's time tells.
   await settle()
-  allCards()
+  shownCards()
   elsewhere(card('s4'), { key: 's4', name: 'two' })
   expect(named('s4')).toBe('two')
   // Nobody names files once the watcher ended.
   folderUnwatched(cardsDir())
-  allCards()
+  shownCards()
   elsewhere(card('s4'), { key: 's4', name: 'three' })
   writeCard('s1', { name: 'three' })
   expect([named('s1'), named('s4')]).toEqual(['three', 'three'])
+})
+
+test('what decides about a write sees another process’s write before the watcher named it (#1463)', async () => {
+  isolatedHome()
+  const at = Date.now() + 1e8
+  const probe = { cmd: 'false', everyMs: 600_000, timeoutMs: 20_000, silenceMs: 86_400_000 }
+  const own = (n: string) => {
+    writeCard(`own${n}`, { name: n })
+    updateArchived(`own${n}`, () => record(`own${n}`))
+    addEntry({ key: `own${n}`, text: 'later', next: at })
+    addWatch({ key: `own${n}`, name: n, text: 'wait', next: at, cwd: '/', probe })
+  }
+  const keys = () => [
+    [...allCards().keys()].sort(),
+    listArchive()
+      .map(r => r.key)
+      .sort(),
+    listEntries()
+      .map(e => e.key)
+      .sort(),
+    listWatches()
+      .map(w => w.key)
+      .sort(),
+  ]
+  own('1')
+  const [entry, watch] = [listEntries()[0], listWatches()[0]]
+  const dirs = [cardsDir(), archiveDir(), scheduleDir(), watchesDir()]
+  for (const dir of dirs) folderTouched(dir, 'x.json') // watched from here on
+  keys()
+  await settle()
+  keys()
+  // The board writes, another process right after it, and the board has not come back to its watcher:
+  // it is told of its own write alone.
+  own('2')
+  elsewhere(join(cardsDir(), 'other.json'), { key: 'other' })
+  elsewhere(join(archiveDir(), 'other.json'), record('other'))
+  elsewhere(join(scheduleDir(), 'abcdef.json'), { ...entry, id: 'abcdef', key: 'other' })
+  elsewhere(join(watchesDir(), 'abcdef.json'), { ...watch, id: 'abcdef', key: 'other' })
+  await settle()
+  shownCards() // a look for the page in between leaves nothing out of the next one
+  expect(keys()).toEqual(dirs.map(() => ['other', 'own1', 'own2']))
+  expect([...shownCards().keys()].sort()).toEqual(['other', 'own1', 'own2'])
 })

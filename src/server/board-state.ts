@@ -4,7 +4,7 @@ import { existsSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { readArchiveLog } from '../adapters/archive-store.ts'
-import { allCards } from '../adapters/cards.ts'
+import { shownCards } from '../adapters/cards.ts'
 import { readUsageFile } from '../adapters/claude-home.ts'
 import { createCodexLimits } from '../adapters/codex-limits.ts'
 import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
@@ -500,7 +500,7 @@ export function createBoardState({
     const fromMaster = masterDecisions?.() ?? null
     const list = fromMaster ? fromMaster.items(mine) : mine
     // The owner's Team directory marks node cards in the master's card store.
-    const teamCards = others && teamConfig(cfg.team) ? allCards() : null
+    const teamCards = others && teamConfig(cfg.team) ? shownCards() : null
     // Another device's cards carry their tasks only while this board's config turns them on, as its own.
     const theirs = nodeDecisions(
       others?.items.map(endInTime).map(({ todos: own, ...rest }) => {
@@ -869,6 +869,7 @@ export function createBoardState({
         },
         ...(moving && moving.length > 0 && { moves: moving }),
         ...(snapshot && { snapshot }),
+        cards: shownCards,
       })
       // How a move asked here ended (#1119): on its card for ten minutes.
       const ends = switchEnds?.()

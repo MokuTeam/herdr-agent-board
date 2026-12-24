@@ -6,7 +6,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { quotaOnPane } from '../adapters/agy-quota.ts'
-import { allCards, rewriteCard, writeCard } from '../adapters/cards.ts'
+import { allCards, readCard, rewriteCard, writeCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
 import { commandLineSession, herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
@@ -181,6 +181,8 @@ function pinOf(key: string, status: AgentStatus, card: Card): Pin | '' {
   if (!pin || !PINS.has(pin)) return ''
   const save = (patch: Partial<Card>): void => {
     try {
+      // One set since the cards were read stays.
+      if (readCard(key)?.pinAt !== card.pinAt) return
       writeCard(key, patch)
     } catch {}
   }
@@ -653,6 +655,8 @@ export interface CollectOptions {
   moves?: readonly MoveView[] | null
   /** How herdr is asked, for the web board (adapters/herdr-socket.ts createSnapshots); its CLI without. */
   snapshot?: typeof snapshot
+  /** How the cards are read, for the web board (adapters/cards.ts shownCards); every file looked at without. */
+  cards?: typeof allCards
 }
 
 /**
@@ -671,6 +675,7 @@ export async function collect(
     startupDialogs = false,
     moves,
     snapshot: ask = snapshot,
+    cards: readCards = allCards,
   }: CollectOptions = {},
 ): Promise<Item[]> {
   const { cfg } = deps
@@ -685,7 +690,7 @@ export async function collect(
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
-  const cards = allCards()
+  const cards = readCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)
   const now = Date.now()
@@ -894,9 +899,11 @@ export async function collect(
     const itemActivity = info.activity ?? base.activity ?? 0
     // Resumed locally since the move (#642): clear the stale mark so it stays a normal local card.
     if (!base.sleeping && moved && moved.at !== null && Math.max(base.since ?? 0, itemActivity) > moved.at) {
+      const { at } = moved
       moved = null
       try {
-        writeCard(base.key, { moved: '' })
+        // Moved again since the cards were read: that mark stays.
+        if (movedOf(readCard(base.key) ?? {})?.at === at) writeCard(base.key, { moved: '' })
       } catch {} // its record is locked: the next refresh clears it
     }
     const agyParent =

@@ -337,7 +337,8 @@ export function createHerdrSocket({
       if (ok) initial.req.sent = true
       else teardown('herdr socket write failed')
     })
-    sock.on('data', chunk => onChunk(chunk.toString('utf8')))
+    sock.setEncoding('utf8') // a letter can come in two chunks
+    sock.on('data', chunk => onChunk(String(chunk)))
     sock.on('end', () => teardown('herdr socket closed'))
     sock.on('close', () => teardown('herdr socket closed'))
     sock.on('error', err => teardown(err instanceof Error ? err.message : String(err)))

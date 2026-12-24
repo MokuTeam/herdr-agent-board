@@ -337,3 +337,48 @@ test('the refresh has its snapshot from the socket, and from the CLI at once whe
   await assert.rejects(ask, err => err instanceof HerdrError && err.code === 'timeout')
   assert.equal(spawned() - s, 0)
 })
+
+test('a letter split between two reads of an answer comes whole, on both ways to the socket (#1463)', async () => {
+  const label = 'Проект Тест 50% 日本 🌸'
+  const addr = tempSocketPath()
+  const conns = new Set<Socket>()
+  const srv = createServer(c => {
+    conns.add(c)
+    c.on('close', () => conns.delete(c))
+    c.on('error', () => {})
+    c.on('data', async d => {
+      const { id } = JSON.parse(d.toString('utf8')) as { id: string }
+      const bytes = Buffer.from(`${JSON.stringify({ id, result: { label } })}\n`)
+      // Inside the first letter, then inside the flower.
+      const cuts = [bytes.indexOf(Buffer.from('П')) + 1, bytes.indexOf(Buffer.from('🌸')) + 2]
+      for (const [from, to] of [[0, cuts[0]], [cuts[0], cuts[1]], [cuts[1]]]) {
+        c.write(bytes.subarray(from, to))
+        await Bun.sleep(30)
+      }
+    })
+  })
+  await new Promise<void>(r => srv.listen(addr, r))
+  after(
+    () =>
+      new Promise<void>(r => {
+        for (const c of [...conns]) c.destroy()
+        srv.close(() => r())
+      }),
+  )
+  const ask = async () => {
+    const sock = createHerdrSocket({ endpoint: addr })
+    try {
+      return await sock.call('session.snapshot', {})
+    } finally {
+      sock.close()
+    }
+  }
+  assert.deepEqual(await ask(), { label })
+  // As on Windows, where herdr's named pipe is read through node:net.
+  const { connect } = Bun
+  after(() => {
+    Bun.connect = connect
+  })
+  Bun.connect = undefined as unknown as typeof connect
+  assert.deepEqual(await ask(), { label })
+})

@@ -2,7 +2,8 @@
 // schedule and its watches (schedule-store.ts). The web board asks for all of them several times a
 // second, and most are files nobody has written to for days, so a file is read again only once it is
 // another one than at the last look, and a folder nothing was written to answers without a look at
-// its files (#1450). Where a watcher names the files that were written, only those are looked at (#1463).
+// its files (#1450). For what is only shown, a watcher that names the files that were written is taken
+// at its word, and those alone are looked at (#1463).
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, normalize, sep } from 'node:path'
 import type { Guard } from './json-store.ts'
@@ -38,6 +39,8 @@ const WATCHED_MS = 10_000
  * Only on Linux is a watcher taken at its word for which files were written: inotify names each one, in
  * order, within milliseconds, and the board refreshes for it as for any other change. Elsewhere, and
  * where the folder changed and no file was named, the look is at every file, as it is every WATCHED_MS.
+ * Until this process gets to that word, what another one just wrote is missing: enough for what is
+ * shown, which is made again on it, never for what decides about a write.
  * shortcut: what another computer writes to a network disk is named to nobody here, so beside a write
  * of this one it can show WATCHED_MS late, when computers are to share a state folder.
  */
@@ -97,7 +100,8 @@ export function folderNames(named: (name: string) => boolean): (dir: string) => 
 /**
  * A reader of a folder's records by file name: `named` says which files are records, `guard` what a
  * record is. The records, and the map while nothing changed, are the same objects at every call:
- * whoever gets one never changes it.
+ * whoever gets one never changes it. A call sees every write that ended before it, whoever made it;
+ * one with `shown` may miss another process's of the last moment (NAMES_FILES).
  */
 export function folderRecords<T>(named: (name: string) => boolean, guard: Guard<T>) {
   let folder = ''
@@ -105,8 +109,9 @@ export function folderRecords<T>(named: (name: string) => boolean, guard: Guard<
   let records: ReadonlyMap<string, T> = new Map()
   /** The last look: when, at which folder, and when that had changed. */
   let last: { at: number; changedMs: number; ino: number } | null = null
-  /** When every file was looked at last. */
+  /** When every file was looked at last, and whether only named ones have been since. */
   let wholeAt = 0
+  let partial = false
   let watched = false
   /** Whether anybody said something was written since the last look, and the records' files among it. */
   let told = false
@@ -146,7 +151,7 @@ export function folderRecords<T>(named: (name: string) => boolean, guard: Guard<
     return { at, mtimeMs, ctimeMs, size, ino, record }
   }
 
-  return (dir: string): ReadonlyMap<string, T> => {
+  return (dir: string, shown = false): ReadonlyMap<string, T> => {
     if (dir !== folder) {
       folder = dir
       files = new Map()
@@ -170,12 +175,14 @@ export function folderRecords<T>(named: (name: string) => boolean, guard: Guard<
       }
       const age = at - wholeAt
       const trusted = last && age >= 0 && age < (watched ? WATCHED_MS : FOLDER_MS) ? last : null
-      if (trusted && !told && trusted.changedMs === changedMs && settled(changedMs, trusted.at)) return records
-      const some = trusted && told && watched && NAMES_FILES
+      const current = trusted && !told && trusted.changedMs === changedMs && settled(changedMs, trusted.at)
+      if (current && (shown || !partial)) return records
+      const some = shown && !!trusted && told && watched && NAMES_FILES
       names = some ? [...written] : readdirSync(dir)
       // The files nobody wrote to stay as they were looked at.
       now = some ? new Map(files) : new Map()
       if (!some) wholeAt = at
+      partial = some
       told = false
       written.clear()
     } catch {

@@ -527,6 +527,9 @@ function settleLeftOvers(db: BoardDb, cards: ReadonlyMap<string, Card>, now: num
       }
       continue
     }
+    // Not on the word of cards that may miss the last write (adapters/cards.ts shownCards).
+    const saved = readCard(row.session)
+    if (saved?.ask && cardDecisionOf(saved.decision)?.id === row.id) continue
     try {
       closeDecision(db, row.id, { answer: null, answeredBy: 'withdrawn', via: 'cleared', at: now }, 'board')
       removeQuietly(fileSchedule, row.entry)
@@ -556,6 +559,7 @@ export function settleNodeDecisions(
     const askedAt = typeof card.askSince === 'number' ? card.askSince : 0
     const item = byKey.get(key)
     if (nodeDecisionState(item, cd.id, askedAt, now) !== 'gone' || answeringOf(card, now)) continue
+    if (answeringOf(readCard(key), now)) continue // since the cards were read
     const typed = decisionAnswerOf(item?.decisionAnswer)
     const owner = typed?.id === cd.id
     try {
@@ -702,6 +706,8 @@ export function settleStaleThreadDecisions(
   const settled = new Set<string>()
   for (const row of openNow(db)) {
     if (!row.thread || cardMoving(row.session) || !threadAskSettled(db, row, cards.get(row.session), now)) continue
+    // The card may have been written since the cards were read: an answer on its way, another ask.
+    if (!threadAskSettled(db, row, readCard(row.session) ?? undefined, now)) continue
     try {
       closeCardDecision(
         db,
