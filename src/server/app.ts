@@ -27,6 +27,7 @@ import {
 } from '../adapters/config-file.ts'
 import { dbFile } from '../adapters/db.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
+import { folderTouched } from '../adapters/folder-records.ts'
 import { archiveCommit, archiveStamp, headCommit } from '../adapters/git.ts'
 import { gitTools, masterGit } from '../adapters/git-access.ts'
 import {
@@ -444,6 +445,7 @@ function watchFolder(dir: string, ms: number, onChange: () => void, log: Deps['l
   try {
     mkdirSync(dir, { recursive: true })
     watcher = watch(dir, { recursive }, () => {
+      folderTouched(dir)
       clearTimeout(timer)
       timer = setTimeout(onChange, ms)
     })
