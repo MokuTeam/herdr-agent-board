@@ -164,12 +164,37 @@ test('children: one on another device whose line named no session counts while i
       items: async () => items as unknown as Item[],
     })
     const there = { key: '@laptop:agy-1', session: '@laptop:agy-1', device: 'laptop', pane: 'w2:p4', agent: 'agy' }
-    await expect(gateSpawn(opts(), later([there]))).rejects.toThrow('1 session this session started still runs')
+    // Codex has no id before its first prompt: its card goes by its pane (#1567).
+    const codex = { ...there, key: '@laptop:pane-w2:p4', session: null, agent: 'codex' }
+    for (const its of [there, codex])
+      await expect(gateSpawn(opts(), later([its]))).rejects.toThrow('1 session this session started still runs')
     // The same pane id on another device, or asleep: not that session.
     for (const gone of [[], [{ ...there, device: 'server-1' }], [{ ...there, sleeping: true }]])
       expect((await gateSpawn(opts(), later(gone)))?.settle(null)).toBeUndefined()
   } finally {
     b.done()
+  }
+})
+
+test('children: a Codex on another device counts by the id it gave itself, in whichever pane; by any other id it does not (#1567)', async () => {
+  const its = { key: '@laptop:cx-1', session: '@laptop:cx-1', device: 'laptop', pane: 'w2:p7', agent: 'codex' }
+  for (const [sid, counted] of [
+    ['cx-1', true],
+    ['given-by-the-board', false],
+  ] as const) {
+    const b = box({ spawnLimits: { children: 1 } })
+    try {
+      const line = `pane=@laptop:w2:p4 name=Acme agent=@laptop:${sid} device=laptop session=${sid}`
+      ;(await gateSpawn(opts(), b.deps()))?.settle(line)
+      const next = gateSpawn(opts(), {
+        ...b.deps(NOW + 30 * 60_000),
+        items: async () => [its] as unknown as Item[],
+      })
+      if (counted) await expect(next).rejects.toThrow('1 session this session started still runs')
+      else expect(await next).not.toBeNull()
+    } finally {
+      b.done()
+    }
   }
 })
 

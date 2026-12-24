@@ -16,11 +16,10 @@
 import { hostname } from 'node:os'
 import { isRecord } from '../../adapters/json-store.ts'
 import { pause } from '../../adapters/pacing.ts'
-import { AGY_AGENT } from '../../core/agy.ts'
 import { laneFor, resolveSpawnLane, resolveSpawnSub } from '../../core/categories.ts'
 import { parentProfile } from '../../core/item-profile.ts'
 import { t } from '../../core/lang.ts'
-import { agyIdOf, type Followed, ID_LOOKS, nodeLine, outcomeOf } from '../../core/launch/spawn-board.ts'
+import { type Followed, idLooks, makesOwnId, nodeLine, outcomeOf, ownIdOf } from '../../core/launch/spawn-board.ts'
 import { SPAWN_FOLLOW_MAX_SEC, SPAWN_NOT_STARTED, spawnCallOf } from '../../core/launch/spawn-node.ts'
 import type { UplinkCall, UplinkResult } from '../../core/node-uplink.ts'
 import { LOCAL, nodesConfig } from '../../core/nodes.ts'
@@ -215,7 +214,7 @@ export async function spawnFrom(
         return notStarted(r.error)
       }
       if (r.kind === 'here') {
-        const sid = r.agent === AGY_AGENT ? await agyId(r.pane, deadline, d) : (f.session ?? '')
+        const sid = makesOwnId(r.agent) ? await ownId(r, idLooks(r.agent, req.message), deadline, d) : (f.session ?? '')
         return {
           code: 0,
           out: [
@@ -243,12 +242,17 @@ export async function spawnFrom(
   )
 }
 
-/** The id an Antigravity started on this computer gave itself (#1560), waited for as on a node; null when none came. */
-async function agyId(pane: string, deadline: number, d: SpawnFromDeps): Promise<string | null> {
+/** The id a session started on this computer gave itself (#1560), waited for as on a node; null when none came. */
+async function ownId(
+  l: { agent: string; pane: string },
+  most: number,
+  deadline: number,
+  d: SpawnFromDeps,
+): Promise<string | null> {
   for (let looks = 1; ; looks++) {
     const items = (await d.payload())?.items
-    const id = agyIdOf(Array.isArray(items) ? (items as Item[]) : [], null, pane)
-    if (id || looks >= ID_LOOKS || Date.now() >= deadline) return id
+    const id = ownIdOf(Array.isArray(items) ? (items as Item[]) : [], null, l)
+    if (id || looks >= most || Date.now() >= deadline) return id
     await pause(1000)
   }
 }
