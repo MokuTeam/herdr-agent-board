@@ -91,6 +91,7 @@ function world(repo: Partial<Repo> = {}, over: Partial<SelfUpdateDeps> = {}) {
     canRestart: true,
     busy: () => null,
     inCall: () => false,
+    inMove: () => false,
     install: async () => {
       events.push('install')
       return { ok: true, detail: '' }
@@ -419,6 +420,79 @@ test('an asked update a call held is not lost to a failed fetch, a start in flig
   expect(await v.check(ask)).toMatchObject({ reason: 'fetch' })
   plain.tick(HOUR)
   expect(await v.tick()).toBeNull()
+})
+
+test("a session's move between devices holds it as a call does, one that began during bun install too (#1467)", async () => {
+  const at = { move: true, call: false }
+  const over = { inMove: () => at.move, inCall: () => at.call, config: () => undefined }
+  const w = world({}, over)
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check({ byHand: true })).toMatchObject({ outcome: 'skipped', reason: 'move' })
+  expect(standing(autoUpdateConfig(undefined), w.state(), w.deps.now())).toMatchObject({ key: 'skipped.move' })
+  // a call begins before the move ends: one wait
+  at.call = true
+  w.tick(MIN)
+  expect(await u.tick()).toBeNull()
+  at.move = false
+  w.tick(MIN)
+  expect(await u.tick()).toBeNull()
+  at.call = false
+  expect(await u.tick()).toMatchObject({ outcome: 'updated', byHand: true, restarting: true })
+  expect(w.events).toEqual(['fetch', 'fetch', 'pending', 'merge', 'restart'])
+  at.move = true
+  const forced = world({}, over)
+  expect(await createSelfUpdate(forced.deps).check({ byHand: true, force: true })).toMatchObject({ outcome: 'updated' })
+  let looks = 0
+  const late = world({ changed: ['bun.lock'], locks: 'M\tbun.lock' }, { inMove: () => ++looks > 1 })
+  expect(await createSelfUpdate(late.deps).check()).toMatchObject({ outcome: 'skipped', reason: 'move' })
+  expect(late.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
+})
+
+test('from the last look on the board says that it restarts, and no more when it does not (#1468)', async () => {
+  const seen: string[] = []
+  const run = async (repo: Partial<Repo>) => {
+    seen.length = 0
+    const w = world(repo)
+    const say = (what: string): void => void seen.push(`${what} ${u.restarts()}`)
+    const { git, inCall, restart } = w.deps
+    w.deps.inCall = () => {
+      say('look')
+      return inCall()
+    }
+    w.deps.git = args => {
+      if (args[0] === 'merge') say('merge')
+      return git(args)
+    }
+    w.deps.restart = () => {
+      say('restart')
+      restart()
+    }
+    const u = createSelfUpdate(w.deps)
+    await u.check()
+    say('after')
+    return [...seen]
+  }
+  expect(await run({})).toEqual(['look false', 'look false', 'merge true', 'restart true', 'after true'])
+  expect(await run({ mergeFails: 'fatal' })).toEqual(['look false', 'look false', 'merge true', 'after false'])
+  expect(await run({ changed: ['README.md'] })).toEqual(['merge false', 'after false'])
+})
+
+test('asked again after the merge, the board still says that it restarts (#1468)', async () => {
+  const w = world()
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check()).toMatchObject({ outcome: 'updated', restarting: true })
+  const before = w.state()
+  expect(await u.check({ byHand: true })).toMatchObject({ outcome: 'skipped', reason: 'running' })
+  expect(await u.tick()).toBeNull()
+  expect(u.restarts()).toBe(true)
+  expect(w.state()).toEqual(before)
+})
+
+test('a call that began while the update was made ready, with nothing to install: not merged (#1468)', async () => {
+  let looks = 0
+  const w = world({}, { inCall: () => ++looks > 1 })
+  expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'skipped', reason: 'call' })
+  expect(w.events).toEqual(['fetch'])
 })
 
 test('calls one after another hold it: after three hours Settings warns and the owner is told once (#1024)', async () => {

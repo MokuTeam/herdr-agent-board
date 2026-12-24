@@ -90,8 +90,9 @@
 //   board update [--force]   the board's update of itself from git (#617) now, through the running
 //                            web board, whether or not Settings → Updates… turns it on: says what it
 //                            did or why it skipped, and after an update waits for the board to come
-//                            back on the new commit; a MokuPilot call the restart would cut holds it
-//                            until it ends, --force does not wait (#1024)
+//                            back on the new commit; a MokuPilot call or a session's move to another
+//                            device the restart would cut holds it until it ends, --force does not
+//                            wait (#1024, #1467)
 //   board presence [here|away|call]   whether the user is at the computer, away or on a call
 //                            (core/presence.ts), the line every session's context has; with a
 //                            state, the user's switch
@@ -6195,7 +6196,7 @@ async function selfUpdateNow(force: boolean): Promise<void> {
   }
   if (r.restarting !== true) {
     const bad = r.outcome === 'failed' || (r.outcome === 'skipped' && r.reason !== 'node')
-    const how = r.outcome === 'failed' ? 'failed' : r.reason === 'call' ? 'not updated' : 'ok'
+    const how = r.outcome === 'failed' ? 'failed' : r.reason === 'call' || r.reason === 'move' ? 'not updated' : 'ok'
     console.log(`${how} · ${says(body.view)}`)
     if (r.outcome === 'updated') came(r)
     if (bad) process.exitCode = 1

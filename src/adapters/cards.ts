@@ -119,3 +119,12 @@ export function removeCard(key: string): void {
 export function allCards(): Map<string, Card> {
   return files.all()
 }
+
+/**
+ * The same for the web board's refresh, which after a write looks only at the files its watcher named
+ * (folder-records.ts): another process's write of the last moment can be missing until the refresh
+ * that write brings. What is written because of a card goes by allCards, or by readCard again.
+ */
+export function shownCards(): Map<string, Card> {
+  return files.all(true)
+}

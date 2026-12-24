@@ -58,6 +58,7 @@ function deps(root: string, events: string[], over: Partial<SelfUpdateDeps> = {}
     canRestart: true,
     busy: () => null,
     inCall: () => false,
+    inMove: () => false,
     tellBehind: () => {},
     install: async () => {
       events.push(`install ${readFileSync(join(root, 'bun.lock'), 'utf8').trim()}`)
@@ -144,8 +145,8 @@ test('archive install master adopts at .archive-commit, updates to origin/main, 
     const commitB = await sh(up, 'rev-parse', 'HEAD')
 
     const events: string[] = []
-    const updater = createSelfUpdate(archiveDeps(root, up, events))
-    const r = await updater.check({ byHand: true })
+    const board = archiveDeps(root, up, events)
+    const r = await createSelfUpdate(board).check({ byHand: true })
     expect(r).toMatchObject({
       outcome: 'updated',
       from: commitA,
@@ -160,8 +161,10 @@ test('archive install master adopts at .archive-commit, updates to origin/main, 
     expect(await sh(root, 'symbolic-ref', '--quiet', '--short', 'HEAD')).toBe('main')
     expect(await sh(root, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')).toBe('origin/main')
     expect(await sh(root, 'status', '--porcelain', '--untracked-files=no')).toBe('')
-    expect(await updater.resume()).toMatchObject({ outcome: 'updated', from: commitA, to: commitB, commit: commitB })
-    expect(await updater.check()).toMatchObject({ outcome: 'current', commit: commitB })
+    // the board that comes back
+    const back = createSelfUpdate(board)
+    expect(await back.resume()).toMatchObject({ outcome: 'updated', from: commitA, to: commitB, commit: commitB })
+    expect(await back.check()).toMatchObject({ outcome: 'current', commit: commitB })
   } finally {
     rmSync(base, { recursive: true, force: true })
   }

@@ -38,6 +38,8 @@ export const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024
 export const MAX_CALL_FILE_BYTES = 20 * 1024 * 1024
 /** Maximum total payload size for a call files upload request (base64 overhead included). */
 export const MAX_CALL_FILES_REQUEST_BYTES = 45 * 1024 * 1024
+/** A run's start is answered within this long, by a node to its master and by the master across the pilot bridge. */
+export const START_ANSWER_MS = 120_000
 /** Inline JSON body limit for node-to-master pilot-bridge SSE requests; larger bodies fetch out-of-band (#700). */
 export const PILOT_BRIDGE_INLINE_BYTES = 64 * 1024
 /** Maximum JSON response body returned across the node-to-master pilot bridge (#700). */

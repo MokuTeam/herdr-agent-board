@@ -13,7 +13,7 @@
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { allCards } from '../adapters/cards.ts'
-import type { BoardDb } from '../adapters/db.ts'
+import { type BoardDb, sinceWritten } from '../adapters/db.ts'
 import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { entriesOf, listThreads, watchesOf, watchesOn } from '../adapters/work-thread-store.ts'
@@ -116,7 +116,7 @@ function putBy(head: ThreadHead, entries: readonly ThreadEntry[]): { ask: string
 /** Tells every `owner` watcher what changed since it was last told; the sessions given a line. */
 export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
   const file = ctx.file ?? ownerWatchFile()
-  const owners = watchesOn(ctx.db, OWNER)
+  const owners = sinceWritten(ctx.db, 'watches on the owner', () => watchesOn(ctx.db, OWNER))
   if (!owners.length && memory?.file === file && !Object.keys(memory.state).length) return []
   const before = load(file)
   const schedule = ctx.schedule ?? fileSchedule
@@ -141,7 +141,11 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
     }
   }
   if (owners.length && ctx.items) {
-    const heads = listThreads(ctx.db, { status: 'owner' })
+    const threads = sinceWritten(ctx.db, 'threads on the owner', () =>
+      threadsWaiting(
+        listThreads(ctx.db, { status: 'owner' }).map(head => ({ head, ...putBy(head, entriesOf(ctx.db, head.id)) })),
+      ),
+    )
     const part = ctx.nodes?.part()
     const fresh = new Map<string, boolean>()
     for (const d of part?.devices ?? []) {
@@ -150,16 +154,13 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
     const remote = part?.items.filter(i => i.device && fresh.get(i.device)) ?? []
     // shortcut: until the node sends nodeAsk, only working is covered. A decision or question can hide an ask too.
     const hidden = new Set(remote.filter(i => i.status === 'working' && i.nodeAsk === undefined).map(i => i.key))
-    const waiting = [
-      ...cardsWaiting(ctx.items, (ctx.cards ?? allCards)()),
-      ...cardsWaiting(remote, 'node'),
-      ...threadsWaiting(heads.map(head => ({ head, ...putBy(head, entriesOf(ctx.db, head.id)) }))),
-    ]
+    const waiting = [...cardsWaiting(ctx.items, (ctx.cards ?? allCards)()), ...cardsWaiting(remote, 'node'), ...threads]
     for (const w of owners) {
       if (cardMoving(w.session)) continue
       const had = before[w.session]
       try {
-        const now = toldOf(waitingFor(waiting, w.session, watchesOf(ctx.db, w.session)))
+        const watches = sinceWritten(ctx.db, `watches of ${w.session}`, () => watchesOf(ctx.db, w.session))
+        const now = toldOf(waitingFor(waiting, w.session, watches))
         if (!had) {
           state[w.session] = { told: now, at: 0 }
           continue

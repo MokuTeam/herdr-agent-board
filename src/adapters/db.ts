@@ -366,6 +366,29 @@ function handle(db: Database, path: string, opened: boolean, known: number): Boa
   }
 }
 
+const answers = new WeakMap<Database, { stamp: string; byName: Map<string, unknown> }>()
+
+/**
+ * What `read` said last under `name`, for as long as nothing was written to the database: for the web
+ * board, whose every refresh asks the same of a file that mostly nobody writes to (#1463).
+ * data_version moves with each commit of another connection, total_changes() with each row this one
+ * writes. Inside a transaction it is always read: what is seen there may be rolled back, which moves
+ * neither. `name` holds all `read` depends on besides the rows; nobody writes into the answer.
+ */
+export function sinceWritten<T>({ db }: Pick<BoardDb, 'db'>, name: string, read: () => T): T {
+  if (db.inTransaction) return read()
+  const own = db.query('SELECT total_changes() AS n').get() as { n: number }
+  const others = db.query('PRAGMA data_version').get() as { data_version: number }
+  const stamp = `${own.n} ${others.data_version}`
+  let had = answers.get(db)
+  if (had?.stamp !== stamp) {
+    had = { stamp, byName: new Map() }
+    answers.set(db, had)
+  }
+  if (!had.byName.has(name)) had.byName.set(name, read())
+  return had.byName.get(name) as T
+}
+
 /** Whether a copy (a snapshot, a restore's file) is whole: PRAGMA integrity_check, the indexes' contents too. */
 export function integrityOf(path: string): { ok: true; version: number } | { ok: false; detail: string } {
   let db: Database | null = null

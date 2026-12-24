@@ -564,6 +564,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.err.placeholder': 'mokupilot.command: {name} is not a value the board knows ({session} and {cwd} are)',
     'mokupilot.err.mode': 'Unknown MokuPilot mode: {mode} (auto, local or link)',
     'mokupilot.err.nodeOffline': 'Node {device} is offline: cannot start a MokuPilot call with its session',
+    'mokupilot.err.updating': '{device} is being updated, and a call would be cut off: try again in a minute',
     'mokupilot.err.nodeApi': 'Node {device} runs an incompatible board version for a MokuPilot call',
     'mokupilot.err.nodeOld': 'Node {device} does not support MokuPilot calls yet: update the board on that node',
     'mokupilot.err.nodeLink': 'MokuPilot calls for a node session start from the master computer where MokuPilot runs',
@@ -1447,6 +1448,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.err.placeholder': 'mokupilot.command: {name} доска не знает (знает {session} и {cwd})',
     'mokupilot.err.mode': 'Неизвестный режим MokuPilot: {mode} (auto, local или link)',
     'mokupilot.err.nodeOffline': 'Нода {device} не в сети: нельзя начать звонок MokuPilot с её сессией',
+    'mokupilot.err.updating': '{device} обновляется, и звонок бы оборвался: попробуйте через минуту',
     'mokupilot.err.nodeApi': 'Нода {device} на несовместимой версии доски для звонка MokuPilot',
     'mokupilot.err.nodeOld': 'Нода {device} ещё не поддерживает звонки MokuPilot: обнови доску на этой ноде',
     'mokupilot.err.nodeLink':

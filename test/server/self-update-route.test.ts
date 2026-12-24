@@ -66,6 +66,7 @@ function app(state: UpdateState = {}, over: Partial<SelfUpdateApp> = {}) {
     resume: async () => null,
     tick: async () => null,
     running: () => false,
+    restarts: () => false,
   }
   const routes = selfUpdateRoutes({
     updater,

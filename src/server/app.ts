@@ -15,7 +15,7 @@ import { agyConfigDir, repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { agyProcessIn } from '../adapters/agy-processes.ts'
 import { listArchive } from '../adapters/archive-store.ts'
-import { allCards, isProjectMaster, readCard } from '../adapters/cards.ts'
+import { isProjectMaster, readCard, shownCards } from '../adapters/cards.ts'
 import { clearMoves, finishClearMove } from '../adapters/claude-clear.ts'
 import {
   editNodes,
@@ -27,7 +27,7 @@ import {
 } from '../adapters/config-file.ts'
 import { dbFile } from '../adapters/db.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
-import { folderTouched } from '../adapters/folder-records.ts'
+import { folderTouched, folderUnwatched } from '../adapters/folder-records.ts'
 import { archiveCommit, archiveStamp, headCommit } from '../adapters/git.ts'
 import { gitTools, masterGit } from '../adapters/git-access.ts'
 import {
@@ -39,6 +39,7 @@ import {
   writeHandoverState,
 } from '../adapters/handover-store.ts'
 import { codexIn, notify, snapshot, workspaceList } from '../adapters/herdr.ts'
+import { createHerdrSocket, createSnapshots } from '../adapters/herdr-socket.ts'
 import { hasDesktop, observe as observeComputer } from '../adapters/idle.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { knownFolders } from '../adapters/known-folders.ts'
@@ -444,20 +445,22 @@ function watchFolder(dir: string, ms: number, onChange: () => void, log: Deps['l
   let watcher: FSWatcher | undefined
   try {
     mkdirSync(dir, { recursive: true })
-    watcher = watch(dir, { recursive }, () => {
-      folderTouched(dir)
+    watcher = watch(dir, { recursive }, (_event, name) => {
+      folderTouched(dir, name)
       clearTimeout(timer)
       timer = setTimeout(onChange, ms)
     })
     watcher.on('error', err => {
       log(`watch ${dir}: ${err.message}`)
       watcher?.close()
+      folderUnwatched(dir)
     })
   } catch {}
   return {
     close() {
       clearTimeout(timer)
       watcher?.close()
+      folderUnwatched(dir)
     },
   }
 }
@@ -668,7 +671,8 @@ export async function startServer({
       const n = launches.list().filter(l => l.state !== 'done' && l.state !== 'failed').length
       return n ? `${n} session start${n === 1 ? '' : 's'} in flight` : null
     },
-    inCall: () => !!nodePilotCall?.running().length,
+    inCall: () => !!nodePilotCall?.running().length || nodePilotCalls?.starting() === true,
+    inMove: () => deviceMoves.size > 0,
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
@@ -1296,8 +1300,11 @@ export async function startServer({
   // A session moved to or from another device (#616): this board's two halves, made the first time a
   // move needs them (on a master's move, or a node's door); a board that never moves one runs none of it.
   let moveHalves: { out: MoveOut; in: MoveIn } | null = null
-  /** The moves between devices this board carries now (#1454): a node's update waits for them. */
+  /** The moves between devices this board carries now (#1454): a node's update waits for them, and this board's own (#1467). */
   const deviceMoves = new Set<readonly string[]>()
+  /** The board of this device (`local`: this one) restarts soon, at the end of an update: no move or call starts there (#1468). */
+  const deviceUpdating = (id: string): boolean =>
+    id === LOCAL ? selfUpdate.restarts() : (nodeUpdater?.updating(id) ?? false)
   const movers = (): { out: MoveOut; in: MoveIn } =>
     (moveHalves ??= {
       out: createMoveOut({ deps, items: board.items, log }),
@@ -1405,10 +1412,12 @@ export async function startServer({
   const movesShown = createMovesShown(2 * switchLookMs, undefined, undefined, log)
   // How the moves asked through this board ended (#1119): on their cards for ten minutes.
   const switchEnds = createSwitchEnds(SWITCH_END_MS)
+  const herdrSocket = createHerdrSocket()
   const board = createBoardState({
     deps,
     launches,
     terminals,
+    snapshot: createSnapshots(herdrSocket),
     browserView: {
       summaryFor: k => browserView?.summaryFor(k),
       stopAll: () => browserView?.stopAll(),
@@ -1493,14 +1502,14 @@ export async function startServer({
     // Decisions (#487): while config.json turns them on, the queue from the items and the cards; off, nothing is read.
     decisions: items => {
       const on = decisionsConfig(cfg.decisions)
-      return on ? decisionsPayload(items, allCards(), { now: Date.now(), defaults: on.defaults }) : null
+      return on ? decisionsPayload(items, shownCards(), { now: Date.now(), defaults: on.defaults }) : null
     },
     // A node's questions with options as its master holds them (#784): only on a node, once its
     // master gave them. A change of what its cards carry for the master asks the master again, so a
     // question just asked shows at once.
     masterDecisions: () => {
       if (!nodeSlices) return null
-      const cards = allCards()
+      const cards = shownCards()
       const held = masterHeldIds(cards)
       if (held !== heldForMaster) {
         heldForMaster = held
@@ -1516,7 +1525,7 @@ export async function startServer({
     // Nodes' cards (#781): a decision shows as this board holds it; the cards are read only for one that has any.
     nodeDecisions: items =>
       items.some(i => i.decision !== undefined)
-        ? nodeItemsDecisions(items, allCards(), decisionsConfig(cfg.decisions) !== null)
+        ? nodeItemsDecisions(items, shownCards(), decisionsConfig(cfg.decisions) !== null)
         : [...items],
   })
   board.publish()
@@ -1576,6 +1585,7 @@ export async function startServer({
           db,
           cfg: c,
           items,
+          cards: shownCards,
           ...(nodeAggregate && { nodes: { part: nodeAggregate.part, payload: id => nodeLinks?.link(id)?.payload() } }),
           now: Date.now(),
           log,
@@ -1988,7 +1998,7 @@ export async function startServer({
                   rekeyWatch,
                 },
                 log,
-                updating: id => nodeUpdater?.updating(id) ?? false,
+                updating: deviceUpdating,
                 moves: deviceMoves,
                 startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
               },
@@ -3184,6 +3194,7 @@ export async function startServer({
       remoteItems: () => aggregate.part()?.items ?? [],
       masterId: () => nodesConfig(cfg.nodes, hostname())?.id ?? '',
       profiles: () => deps.profiles(),
+      updating: deviceUpdating,
     })
     nodePilotCalls = pilotCalls
     refreshLocalPilotCallRoutes()
@@ -3740,6 +3751,7 @@ export async function startServer({
       reminders.stop()
       team.stop()
       terminals.stopAll()
+      herdrSocket.close()
       browserView.stopAll()
       setup.stop()
       accessOut.cancel()
