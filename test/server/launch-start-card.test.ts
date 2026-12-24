@@ -53,6 +53,8 @@ function show(box: Sandbox, started?: { agent: string | null; session?: string; 
     'agent get': { result: { agent: { agent: started?.agent, agent_status: 'idle' } } },
     'agent read': { text: '› ' },
     'agent prompt': { result: null },
+    'agent rename': { result: null },
+    'pane run': { result: null },
     'pane get wA:p9': { result: { pane } },
   })
 }
@@ -64,7 +66,7 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
   const payload = async () =>
     (await (await fetch(`${url}/api/board`)).json()) as {
       items: { key: string; name: string; category: string }[]
-      launches: { state: string; step: string; error: string }[]
+      launches: { state: string; step: string; error: string; pane: string | null }[]
     }
   const refresh = async () => {
     const n = proc.messages.length
@@ -75,6 +77,11 @@ async function board(box: Sandbox, launch: Record<string, unknown> = {}, more: R
   return {
     refresh,
     step: async () => (await payload()).launches[0]?.step,
+    /** Refreshes once the start under way has its pane. */
+    async refreshOnPane() {
+      await until(async () => !!(await payload()).launches[0]?.pane)
+      await refresh()
+    },
     item: async (key: string) => (await payload()).items.find(i => i.key === key),
     /** Starts a session in the lane acme and waits until the start is done, `meanwhile` before that; no refresh after it. */
     async start(more: Record<string, unknown>, meanwhile?: () => Promise<void>) {
@@ -108,6 +115,16 @@ async function withCodex(): Promise<Sandbox> {
   chmodSync(file, 0o755)
   box.env.PATH = `${bin}${delimiter}${box.env.PATH}`
   return box
+}
+
+/** A session asleep whose record names the pane wA:p9, with a name of the owner's on its card. */
+async function asleep(box: Sandbox, agent: string) {
+  const slept = { session: OTHER, pane: 'wA:p9', agent, name: 'Asleep', workspace: 'Alpha', cwd: box.dir }
+  const wake = await fakeWake({ sleeping: [{ ...slept, slept_at: new Date().toISOString() }] })
+  const its = { key: OTHER, updatedAt: 1, category: 'other', name: 'Night shift', doing: 'Asleep since noon' }
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(join(box.cards, `${OTHER}.json`), JSON.stringify(its))
+  return { its, wake }
 }
 
 describe('a start whose session has no id yet (#1506)', () => {
@@ -234,11 +251,7 @@ describe('a start whose session has no id yet (#1506)', () => {
 
   test('a pane that a sleeper had: its card stays as it was, the start’s waits for the id of its own session', async () => {
     const box = await withCodex()
-    const slept = { session: OTHER, pane: 'wA:p9', agent: 'codex', name: 'Asleep', workspace: 'Alpha', cwd: box.dir }
-    const wake = await fakeWake({ sleeping: [{ ...slept, slept_at: new Date().toISOString() }] })
-    mkdirSync(box.cards, { recursive: true })
-    const its = { key: OTHER, updatedAt: 1, category: 'other', doing: 'Asleep since noon' }
-    writeFileSync(join(box.cards, `${OTHER}.json`), JSON.stringify(its))
+    const { its, wake } = await asleep(box, 'codex')
     show(box, { agent: 'codex' })
     const first = await board(box, {}, { wakeUrl: wake.url })
     await first.start({ agent: 'codex', message: '', parent: PARENT })
@@ -254,6 +267,77 @@ describe('a start whose session has no id yet (#1506)', () => {
     expect(card(box, `${OTHER}.json`)).toEqual(its)
     expect(paneCards(box)).toEqual([])
   }, 40_000)
+
+  test('the same before herdr sees an agent there, while the sleeper still has the pane: the new session gets it all, over a restart too (#1520)', async () => {
+    const box = await withCodex()
+    const { its, wake } = await asleep(box, 'codex')
+    show(box, { agent: null })
+    const first = await board(box, {}, { wakeUrl: wake.url })
+    await first.start({ agent: 'codex', message: '', parent: PARENT }, async () => {
+      await first.refreshOnPane()
+      expect(await first.item(OTHER)).toMatchObject({ pane: 'wA:p9', sleeping: true })
+      expect(card(box, `${OTHER}.json`)).toEqual(its)
+      show(box, { agent: 'codex' })
+    })
+    await first.stop()
+    show(box, { agent: 'codex', session: SESSION })
+    const next = await board(box, {}, { wakeUrl: wake.url })
+    expect(await next.item(SESSION)).toMatchObject({ category: 'acme' })
+    expect(card(box)).toMatchObject({ category: 'acme', spawnName: 'Codex job', parent: PARENT })
+    expect(card(box)?.name).toBeUndefined()
+    expect(card(box, `${OTHER}.json`)).toEqual(its)
+    expect(paneCards(box)).toEqual([])
+  }, 40_000)
+
+  for (const way of ['spawn-agent', 'launch.agent', 'launch.command with {sessionId}'])
+    test(`the same for a Claude, whose id the start knows, by ${way} (#1520)`, async () => {
+      const box = await sandbox()
+      const given = join(box.dir, 'given')
+      const script = join(box.dir, 'launcher.ts')
+      writeFileSync(
+        script,
+        `await Bun.write(${JSON.stringify(given)}, process.argv.at(-1) ?? '')\nconsole.log('pane=wA:p9')\n`,
+      )
+      const { its, wake } = await asleep(box, 'claude')
+      const launch = {
+        'spawn-agent': {},
+        'launch.agent': { agent: 'claude' },
+        'launch.command with {sessionId}': { command: [process.execPath, script, '{name}', '{model}', '{sessionId}'] },
+      }[way]
+      // spawn-agent says its pane only once the agent is up.
+      const late = way === 'spawn-agent'
+      show(box, { agent: late ? 'claude' : null })
+      const only = await board(box, launch, { wakeUrl: wake.url })
+      // herdr sees no agent there: the sleeper has the pane.
+      const shell = async () => {
+        await only.refreshOnPane()
+        expect(await only.item(OTHER)).toMatchObject({ pane: 'wA:p9', sleeping: true })
+        expect(card(box, `${OTHER}.json`)).toEqual(its)
+      }
+      await only.start({ message: '', parent: PARENT, model: 'opus' }, async () => {
+        if (!late) await shell()
+        show(box, { agent: 'claude' })
+      })
+      // One with no id yet: it goes by the sleeper's.
+      await only.refresh()
+      expect(await only.item(OTHER)).toMatchObject({ pane: 'wA:p9', unnamed: true })
+      expect(card(box, `${OTHER}.json`)).toEqual(its)
+      show(box, { agent: null })
+      await shell()
+      const asked = box.calls().map(c => c.join(' '))
+      const id = existsSync(given)
+        ? readFileSync(given, 'utf8')
+        : (/--session-id (\S+)/.exec(asked.join('\n'))?.[1] ?? '')
+      expect(id).toMatch(/^[\da-f-]{36}$/)
+      show(box, { agent: 'claude', session: id })
+      await only.refresh()
+      const said = { category: 'acme', spawnName: 'Codex job', parent: PARENT, modelWant: 'opus' }
+      expect(card(box, `${id}.json`)).toMatchObject(said)
+      expect(card(box, `${id}.json`)?.name).toBeUndefined()
+      expect(await only.item(id)).toMatchObject({ category: 'acme' })
+      expect(card(box, `${OTHER}.json`)).toEqual(its)
+      expect(paneCards(box)).toEqual([])
+    }, 40_000)
 
   test('herdr shows its terminal with no agent for a moment: the card stays, and goes once none came back', async () => {
     const box = await withCodex()

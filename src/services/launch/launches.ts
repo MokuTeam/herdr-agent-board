@@ -704,8 +704,10 @@ export function createLaunches({
     const started = (i: Item, id: string): boolean => i.session === id || (isPiItem(i) && piSessionId(i.session) === id)
     for (const l of launches.values()) {
       const id = l.sessionId
+      // By its pane only what runs there: a sleeper's record may still name that pane (#1520).
       let it =
-        (id ? items.find(i => started(i, id)) : undefined) ?? (l.pane ? items.find(i => i.pane === l.pane) : undefined)
+        (id ? items.find(i => started(i, id)) : undefined) ??
+        (l.pane ? items.find(i => i.pane === l.pane && !i.sleeping) : undefined)
       // A launcher that says its pane only at the end: while it runs, a new agent pane in that
       // folder and workspace is taken for it, and the pane it prints settles it. herdr's own path
       // and launchers given {sessionId} need no guess: they are matched by the session id.
@@ -734,8 +736,9 @@ export function createLaunches({
       l.pane ??= it.pane
       // Its card gets the lane under the key it has now. A Claude pane is keyed by its session id
       // in a moment, so only other agents get a card by their pane. One that goes by the id of a sleeper
-      // which had the pane has none of its own yet: that card is the sleeper's (#1506).
-      const sleepers = !l.sessionId && !!it.unnamed
+      // which had the pane has none of its own yet: that card is the sleeper's (#1506), unless it is the
+      // sleeper that this start resumes (#1520).
+      const sleepers = !!it.unnamed && it.session?.toLowerCase() !== id?.toLowerCase()
       if (l.carded !== it.key && (it.session || it.agent !== 'claude') && !sleepers) {
         try {
           const before = l.carded
