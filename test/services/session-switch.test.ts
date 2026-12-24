@@ -7,7 +7,16 @@ import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { newAgyIds, readAgyStepRows, writeAgyConversation } from '../../src/adapters/agy-conversation.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
@@ -786,20 +795,81 @@ describe('a move that goes through', () => {
     expect(existsSync(blobs) ? readdirSync(blobs) : []).toEqual([])
   })
 
-  test('a move tried again after one that was undone still names the image, which it does not read again', async () => {
+  test('a move after one that was undone reads the lost images again: one readable now is carried, one still gone is named, no step is in the log twice (#1491)', async () => {
     process.env.BOARD_SWITCH_READY_MS = '300'
     try {
       const w = world('agy', AGY)
-      imagesSource(w, [{ fields: keptImage(w, 'old.png', 641).fields }])
+      const [kept, locked] = [keptImage(w, 'kept.png', 640), keptImage(w, 'locked.png', 641)]
+      const [away, old] = [keptImage(w, 'away.png', 642), keptImage(w, 'old.png', 643)]
+      imagesSource(w, [kept, locked, { fields: away.fields }, { fields: old.fields }])
+      // Windows and root read it all the same: carried by the first move there, and in the target either way.
+      chmodSync(locked.file, 0)
       const go = () => switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
       w.starts = false
       expect((await go()).ok).toBe(false)
+      const log = `agy-${AGY}`
+      const readTo = markKey('agy', AGY)
+      const [first, mark] = [readSessionLog(log), readSessionHead(log)?.marks[readTo]]
+
+      chmodSync(locked.file, 0o600)
+      writeFileSync(away.file, away.bytes)
+      // In the log since the first move: its file is not needed again.
+      rmSync(kept.file)
       w.starts = true
       Object.assign(w.pane, { agent: 'agy', agent_status: 'idle', agent_session: { value: AGY } })
       w.io.busy.add('w1:p1')
       const out = await go()
       if (!out.ok) throw new Error(out.error)
-      expect(out.text).toContain(t('switch.imageLost', { name: 'old.png', step: 3, why: t('switch.image.gone') }))
+      const list = t('switch.imageLost', { name: 'old.png', step: 6, why: t('switch.image.gone') })
+      expect(out.text.split('\n')).toContain(t('switch.imagesLost', { count: 1, list }))
+      const written = claudeText(w, out.session)
+      for (const { bytes } of [kept, locked, away]) expect(written).toContain(Buffer.from(bytes).toString('base64'))
+      expect(written.split('[Image not carried over: ')).toHaveLength(2)
+      const second = readSessionLog(log)
+      expect(second.bad).toBe(0)
+      expect(second.events.map(e => e.id)).toEqual(first.events.map(e => e.id))
+      expect(readSessionHead(log)?.marks[readTo]).toBe(mark as string)
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('a move kept as it is names the lost images too: the target slow, the commit refused, a throw once its line was typed (#1491)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const kept = async (setUp: (w: World) => void) => {
+        const w = world('agy', AGY)
+        imagesSource(w, [{ fields: keptImage(w, 'old.png', 641).fields }])
+        setUp(w)
+        return switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+      }
+      const list = t('switch.imageLost', { name: 'old.png', step: 3, why: t('switch.image.gone') })
+      const answer = (error: string) => ({
+        ok: false as const,
+        kept: true as const,
+        error: `${error}\n${t('switch.imagesLost', { count: 1, list })}`,
+      })
+      const params = { name: NAME, target: 'Claude Code (default)', pane: 'w1:p1', why: 'x' }
+      const slow = await kept(w => {
+        w.starts = false
+        w.io.on(
+          a => a[0] === 'pane' && a[1] === 'run',
+          () => {
+            w.io.busy.add('w1:p1')
+          },
+        )
+      })
+      expect(slow).toEqual(answer(t('switch.err.slowKept', params)))
+      const refused = await kept(w => {
+        w.ports.commit = async () => ({ ok: false, error: 'x' })
+      })
+      expect(refused).toEqual(answer(t('switch.err.commit', params)))
+      const thrown = await kept(w => {
+        w.io.run = async () => {
+          throw new Error('herdr is away')
+        }
+      })
+      expect(thrown).toEqual(answer('herdr is away'))
     } finally {
       delete process.env.BOARD_SWITCH_READY_MS
     }
