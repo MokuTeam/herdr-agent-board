@@ -6,14 +6,22 @@ import { beforeEach, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createMoveRecord, dropMoveRecord, type MoveRecord } from '../../src/adapters/switch-records.ts'
-import { peekWakeForget, saveWakeSessions, wakeForgetFile, wakeSessionsFile } from '../../src/adapters/wake-files.ts'
+import {
+  askWakeToForget,
+  peekWakeForget,
+  saveWakeSessions,
+  wakeForgetFile,
+  wakeSessionsFile,
+} from '../../src/adapters/wake-files.ts'
 import { t } from '../../src/core/lang.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import type { Item } from '../../src/core/types.ts'
+import { wake } from '../../src/services/actions.ts'
 import type { Deps } from '../../src/services/deps.ts'
 import { createMoveOut } from '../../src/services/move-out.ts'
 import { isolatedHome } from '../support/env.ts'
 import { enterSandbox, root, sandbox } from '../support/sandbox.ts'
+import { boardOnPath } from '../support/sleeper-fixtures.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 let home = ''
@@ -322,6 +330,37 @@ test('finish() has wake forget the session it keeps here (#681), and leaves the 
     ok: true,
     notes: [expect.stringMatching(/^wake still keeps it here, do not wake it \(.+\)$/)],
   })
+})
+
+test('a wake the board does itself, its move away done while it waits for its turn (#681): no tab opens for it', async () => {
+  const box = await sandbox()
+  enterSandbox(box, boardOnPath(box))
+  const dir = join(box.env.HOME as string, '.claude')
+  const cwd = join(box.dir, 'Проект x 50%')
+  mkdirSync(cwd, { recursive: true })
+  const at = Date.now() - 60_000
+  const freed = { pane: 'w1:p5', workspace: 'w1', workspaceLabel: 'Main', topic: '', at }
+  saveWakeSessions({ [S]: { session: S, name: 'Atlas', cwd, seen_at: at, slept_at: at, profileDir: dir, freed } })
+  box.state({ 'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [{ workspace_id: 'w1' }] } } } })
+  const own = { id: 'default', dir, title: 'Default', hidden: false }
+  const deps = {
+    cfg: { wake: { enabled: false } },
+    profiles: () => ({ list: [own], inherited: own }),
+    homes: { forDir: () => ({ transcriptPath: () => join(dir, `${S}.jsonl`) }) },
+    startGate: {
+      take: async () => {
+        askWakeToForget(S, Date.now())
+        return { ok: true, release: () => {} }
+      },
+    },
+    log: () => {},
+  } as unknown as Deps
+  const item = { key: S, session: S, name: 'Atlas', agent: 'claude', cwd, pane: null, sleeping: true, fromFile: true }
+  expect(await wake(deps, { ...item, profile: 'default' } as unknown as Item)).toEqual({
+    ok: false,
+    error: t('err.noPane'),
+  })
+  expect(box.calls().filter(c => c[0] !== 'api')).toEqual([])
 })
 
 async function runFinishInSandbox(

@@ -926,7 +926,8 @@ names it) under the project folder of the new path, the source profile's trust i
 them, and the session is resumed there with its name and lane, as Return from the archive resumes
 one. Its reminders go with it; the threads here follow its new key. Once its start there is on its
 way, the old card is marked moved and leaves the board, wake there forgets it (at once, or when it
-starts next, by `<state>/wake-forget.json`), and its pane closes. Anything that fails
+starts next, by `<state>/wake-forget.json`; until then the board there does not wake it from wake's
+file either), and its pane closes. Anything that fails
 before that leaves the session where it was (woken again when it was awake). Per-project memory is
 not carried: it is keyed by the folder's path. The master carries the files between the two boards
 (up to 120 MB a file), so a move between two nodes works the same.

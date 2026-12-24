@@ -336,6 +336,9 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
       // Up already (woken by hand, or by wake meanwhile): there.
       const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === item.session)
       if (up) return { ok: true, pane: up.pane_id }
+      // Moved to another device while it waited for its turn (#681): no second one opens here.
+      if (!Object.values(peekWakeSessions()).some(e => e.session === item.session))
+        return { ok: false, error: t('err.noPane') }
       pane = await openTab(
         defaultTabOps(path => existsSync(path)),
         {
