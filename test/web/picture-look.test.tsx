@@ -313,6 +313,10 @@ describe('the picture look in the page', () => {
     define('innerHeight', 800)
   })
   afterAll(() => {
+    // The springs' loop is shared with the files after this one (#1176): a frame it still waits
+    // for, dropped here, would keep every later spring from starting. Here, so a failed test does it too.
+    stopAllSprings()
+    frames = []
     for (const [k, d] of saved) {
       if (d) Object.defineProperty(g, k, d)
       else delete g[k]
@@ -372,9 +376,5 @@ describe('the picture look in the page', () => {
     expect(pictureOpen()).toBe(true)
     await act(async () => root.unmount())
     expect(pictureLook.get()).toBeNull()
-    // The springs' loop is shared with the files after this one (#1176): a frame
-    // it still waits for, dropped here, would keep every later spring from starting.
-    stopAllSprings()
-    frames = []
   })
 })
