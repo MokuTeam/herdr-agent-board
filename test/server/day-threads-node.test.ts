@@ -8,8 +8,8 @@ import { openDb } from '../../src/adapters/db.ts'
 import { createThread, getThread } from '../../src/adapters/work-thread-store.ts'
 import { dayName } from '../../src/core/mokupilot-day.ts'
 import type { Item } from '../../src/core/types.ts'
-import { nodePair, type PairNode } from '../support/node-pair.ts'
-import { type Sandbox, until } from '../support/sandbox.ts'
+import { nodePair, type Pair, type PairNode } from '../support/node-pair.ts'
+import { type ChildResult, type Sandbox, until } from '../support/sandbox.ts'
 
 const id = (n: string): string => `01a279f4-3909-7e70-bc61-aea44d7687${n}`
 const DAYS = ['a1', 'a2', 'a3'].map(id)
@@ -21,6 +21,16 @@ function putDay(box: Sandbox, ago: number, state: string): void {
   const folder = join(box.env.HOME as string, '.meeting-copilot', 'day', dayName(at))
   mkdirSync(folder, { recursive: true })
   writeFileSync(join(folder, 'state.json'), state)
+}
+
+/** The master's config where its commands read it; returns a run of one of them. */
+function masterCli(pair: Pair): (args: string[]) => Promise<ChildResult> {
+  const { box, url } = pair.master
+  const dir = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
+  mkdirSync(dir, { recursive: true })
+  const cfg = { language: 'en', port: Number(new URL(url).port), wakeUrl: null, nodes: pair.masterConfig.nodes }
+  writeFileSync(join(dir, 'config.json'), JSON.stringify(cfg))
+  return args => box.run('cli', { args }).exited
 }
 
 /** The day's `n`th conversation running, as MokuPilot writes it. */
@@ -95,13 +105,10 @@ test("a call's report with an id for a node's day that is away (#1537): it goes 
   await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
   const { box, url } = pair.master
   const at = (n: number): string => `@${node.id}:${DAYS[n]}`
-  const cfgDir = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
-  mkdirSync(cfgDir, { recursive: true })
-  const cfg = { language: 'en', port: Number(new URL(url).port), wakeUrl: null, nodes: pair.masterConfig.nodes }
-  writeFileSync(join(cfgDir, 'config.json'), JSON.stringify(cfg))
+  const cli = masterCli(pair)
   const file = join(box.dir, 'report.md')
   writeFileSync(file, 'the results;')
-  const call = (args: string[]) => box.run('cli', { args: ['call-report', '--report-id', 'rep-1', ...args] }).exited
+  const call = (args: string[]) => cli(['call-report', '--report-id', 'rep-1', ...args])
   const items = async (): Promise<Item[]> =>
     ((await (await fetch(`${url}/api/board`)).json()) as { items?: Item[] }).items ?? []
   await until(async () => (await items()).some(i => i.key === at(0) && i.dayAway), 20_000)
@@ -129,6 +136,52 @@ test("a call's report with an id for a node's day that is away (#1537): it goes 
     body: JSON.stringify({ status: true, reportId: 'rep-1' }),
   })
   expect(await old.json()).toMatchObject({ ok: true, receipt: { state: 'sent', followedTo: DAYS[1] } })
+}, 90_000)
+
+test("receipts of a node's session that moved to another agent (#1537 leaves them): the master finds them by its earlier id too", async () => {
+  const [before, now] = [id('d1'), id('d2')]
+  const pair = await nodePair({
+    masterCfg: { refreshSec: 1 },
+    masterPanes: () => [],
+    panes: (_id, box) => [
+      { pane_id: 'p1', agent: 'claude', agent_session: { value: now }, agent_status: 'working', cwd: box.dir },
+    ],
+    nodeCfg: () => ({ refreshSec: 1 }),
+    nodeSetup: (_id, box) => {
+      mkdirSync(box.cards, { recursive: true })
+      const chain = [
+        { provider: 'agy', session: before, to: 1 },
+        { provider: 'claude', session: now, from: 1 },
+      ]
+      writeFileSync(join(box.cards, `${now}.json`), JSON.stringify({ key: now, name: 'Invoices', chain }))
+    },
+  })
+  const node = pair.nodes[0] as PairNode
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  const { box, url } = pair.master
+  await until(async () => {
+    const b = (await (await fetch(`${url}/api/board`)).json()) as { items?: Item[] }
+    return b.items?.some(i => i.key === `@${node.id}:${now}` && i.chain)
+  }, 20_000)
+  const cli = masterCli(pair)
+  const file = join(box.dir, 'report.md')
+  writeFileSync(file, 'the results;')
+  const start = ['--start', new Date().toISOString()]
+  for (const [cmd, by, more] of [
+    ['call-report', ['--report-id', 'rep-1'], ['--file', file]],
+    ['call-start', ['--call-id', 'call-1'], start],
+    ['call-end', ['--call-id', 'call-1'], []],
+  ] as [string, string[], string[]][]) {
+    const sent = await cli([cmd, '--session', before, ...by, ...more])
+    expect(sent.code, sent.stderr).toBe(0)
+    const { updated: _u, ...receipt } = JSON.parse(sent.stdout) as Record<string, unknown>
+    expect(receipt).toMatchObject({ session: now, state: 'queued' })
+    for (const session of [before, now]) {
+      const asked = await cli([cmd, '--session', session, ...by, '--status'])
+      expect(asked.code, `${cmd} by ${session}: ${asked.stderr}`).toBe(0)
+      expect(JSON.parse(asked.stdout)).toEqual(receipt)
+    }
+  }
 }, 90_000)
 
 test('a node names every earlier agent day, and reads their folders once for each conversation', async () => {

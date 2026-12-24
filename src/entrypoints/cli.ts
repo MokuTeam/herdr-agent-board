@@ -5796,7 +5796,8 @@ function flagValue(flag: string): string | null {
   return value
 }
 
-type RemoteCallTarget = { key: string; device: string; name: string }
+/** `asked`: the conversation `--status` asks the node about, when it is not the card's own but one a day had before. */
+type RemoteCallTarget = { key: string; device: string; name: string; asked?: string }
 
 /** The node's MokuPilot day that went on from the conversation `word` (#1537): its node has that one's receipts. */
 async function dayAfter(word: string): Promise<RemoteCallTarget | null> {
@@ -5804,8 +5805,10 @@ async function dayAfter(word: string): Promise<RemoteCallTarget | null> {
   for (const i of Array.isArray(body?.items) ? body.items : []) {
     if (!isRecord(i) || typeof i.key !== 'string' || !Array.isArray(i.dayFrom)) continue
     const at = parseNodeKey(i.key)
-    if (at && i.dayFrom.some(k => typeof k === 'string' && (k === word || parseNodeKey(k)?.key === word)))
-      return { key: i.key, device: at.device, name: typeof i.name === 'string' ? i.name : i.key }
+    if (at && i.dayFrom.some(k => typeof k === 'string' && (k === word || parseNodeKey(k)?.key === word))) {
+      const name = typeof i.name === 'string' ? i.name : i.key
+      return { key: i.key, device: at.device, name, asked: parseNodeKey(word)?.key ?? word }
+    }
   }
   return null
 }
@@ -5947,7 +5950,7 @@ async function callStart(): Promise<void> {
     callStartIdentity(session, callId)
     const remote = await resolveRemoteCallTarget(target, () => !getReceipt(session, callId, 'start'))
     if (remote) {
-      const ask = { status: true, callId, session }
+      const ask = { status: true, callId, ...(remote.asked && { session: remote.asked }) }
       const r = await postRemoteSession(remote.key, 'callstart', ask, remote.device, remote.name)
       if (!isRecord(r.receipt)) throw new Error('no receipt for this session and call-id')
       return printCallStartReceipt(r.receipt as Parameters<typeof printCallStartReceipt>[0])
@@ -6025,7 +6028,7 @@ async function callEnd(): Promise<void> {
         const r = await postRemoteSession(
           remote.key,
           'callend',
-          { status: true, callId: parsed.callId, session: explicitSession },
+          { status: true, callId: parsed.callId, ...(remote.asked && { session: remote.asked }) },
           remote.device,
           remote.name,
         )
@@ -6152,7 +6155,7 @@ async function callReport(): Promise<void> {
       const r = await postRemoteSession(
         remote.key,
         'callreport',
-        { status: true, reportId, session },
+        { status: true, reportId, ...(remote.asked && { session: remote.asked }) },
         remote.device,
         remote.name,
       )
