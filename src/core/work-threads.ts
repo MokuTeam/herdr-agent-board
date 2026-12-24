@@ -1086,7 +1086,7 @@ function clause(d: DigestItem, detailMax: number): { text: string; detail: strin
   // What it is about, for who may see it for the first time; a shared thread's title may be a peer's words.
   const about = d.handed && !sharingOf(h) ? h.title : ''
   if (d.sentBack && h.status === 'doing')
-    return { text: `${key} sent back by ${d.sentBack.by}`, detail: detail(d.sentBack.text || h.summary) }
+    return { text: `${key} sent back by ${d.sentBack.by}`, detail: detail(d.ownerNote || d.sentBack.text || h.summary) }
   if (d.status) {
     if (h.proposed && h.status === 'owner') return { text: `${key} proposed done`, detail: detail(h.proposed.why) }
     if (h.status === 'done' && d.verified) return { text: `${h.key} done (verified)`, detail: detail(h.summary) }

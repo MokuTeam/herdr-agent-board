@@ -1212,6 +1212,15 @@ test('sent back by the owner from the page: the same line, in the name of the ow
   expect(notices(master)).toEqual([])
 })
 
+test('sent back by the owner to the assignee: the note in full, as any of the owner', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await asks(s, 'unsure', onBoard(master))
+  const note = `use the export of May, ${'row by row, '.repeat(40)}then say done`
+  await s.run(owner, ['post', 'atlas-1', '--status', 'doing', note])
+  expect(events(ben).map(e => e.text)).toEqual([`atlas-1 sent back by the owner: ${note}. More: board thread changes`])
+})
+
 test('a worker that moved to another device while the creator decides: it hears the send-back, also in a line made again', async () => {
   const s = setUp()
   await s.run(master, ['new', '--verify', 'Map the price columns'])
