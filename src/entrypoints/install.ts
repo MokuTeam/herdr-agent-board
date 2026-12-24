@@ -20,7 +20,8 @@
 //                                               (the "notifications" action: Windows' PowerShell
 //                                               script, macOS' toast.ts)
 //   bun src/entrypoints/install.ts --no-toast   and without them
-//   bun src/entrypoints/install.ts --codex      Codex's hooks and the commands, leaving Claude alone
+//   bun src/entrypoints/install.ts --codex      Codex's hooks and the commands, leaving Claude alone; no
+//                                               rule for Codex's sandbox, only how to add one (#893)
 //   bun src/entrypoints/install.ts --agy        Antigravity CLI's hooks, MCP, status line, skills and commands, leaving Claude alone
 //   bun src/entrypoints/install.ts --codex --codex-home [dir] [--codex-master]
 //                                               the same in a CODEX_HOME of its own for the sessions
@@ -56,7 +57,7 @@ import {
   installAgySettings,
   repairAgyStatusLine,
 } from '../adapters/agy-hooks.ts'
-import { defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
+import { BOARD_RULES, defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import { codexHooksPlan, installCodexHooks, labelHerdrHookIn } from '../adapters/codex-hooks.ts'
 import {
@@ -281,6 +282,17 @@ if (args.includes('--codex')) {
     console.log('Codex: enable hooks if disabled (codex features enable hooks).')
     if (dedicated)
       console.log(`Codex: the board's New session window and spawn-agent start Codex with CODEX_HOME=${dedicated}.`)
+    // Said, not done: Codex Desktop reads this folder too, and a rule would let the commands out there as well (#893).
+    else
+      console.log(
+        [
+          "Codex's sandbox: board and spawn-agent fail inside it, and this install adds no rule that lets them out.",
+          'For sandboxed sessions run the install with --codex --codex-home (a Codex home of its own that has the rules),',
+          `or add these lines to ${join(dir, 'rules', 'default.rules')} and restart Codex (Codex Desktop, if it uses this folder, gets them too):`,
+          BOARD_RULES,
+          'Either way run each board command as a call of its own that starts with board: no cd, ; or script around it.',
+        ].join('\n'),
+      )
     const home = realpathSync(dir)
     let herdrCommand: string | null = null
     try {

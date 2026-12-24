@@ -287,6 +287,25 @@ are treated as new configurations; malformed JSON stops the install before anyth
 without `--codex` leaves Codex alone; an update runs `--codex` again for each Codex home that has the
 board's hooks (the dedicated one, and `CODEX_HOME` or `~/.codex`), a master's rules kept.
 
+Codex's sandbox keeps `board` and `spawn-agent` from herdr and the board's state: inside it they fail
+with `PermissionDenied` or `EPERM`. A plain `--codex` adds no rule that lets them out, because Codex
+Desktop reads `~/.codex` too and would get it as well; the install only says so. For sandboxed sessions
+there are two ways:
+
+- `bun src/entrypoints/install.ts --codex --codex-home [dir]` makes a Codex home of its own (default
+  `~/.config/herdr/codex`) for the sessions the board and `spawn-agent` start. It is linked to
+  `~/.codex` for auth and config, and its `rules/agent-board.rules` lets the two commands out.
+- Or add the rules yourself to `~/.codex/rules/default.rules` and restart Codex. They then hold for
+  every Codex that uses this folder:
+
+  ```
+  prefix_rule(pattern=["board"], decision="allow")
+  prefix_rule(pattern=["spawn-agent"], decision="allow")
+  ```
+
+Either way a rule matches only a command that starts with `board` or `spawn-agent`, so each has to be a
+shell call of its own: no `cd`, `;` or script around it.
+
 New hook commands carry `--herdr-agent-board-hook`, so reinstalling after moving the checkout
 replaces the board's previous hooks even when the folder has another name. Older unmarked hooks
 at unknown paths are preserved because ownership cannot be proved; review those old commands

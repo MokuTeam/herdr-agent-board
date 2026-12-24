@@ -19,9 +19,11 @@ const FOLDERS = ['skills', 'rules'] as const
 // `board` and `spawn-agent` fail there with EPERM. A rule that allows them runs them outside the
 // sandbox without a prompt; it is a file of its own, so the user's default.rules is not touched.
 export const RULES_FILE = 'agent-board.rules'
+/** The two rules; a plain --codex writes neither and shows them to the owner instead (#893). */
+export const BOARD_RULES = `prefix_rule(pattern=["board"], decision="allow")
+prefix_rule(pattern=["spawn-agent"], decision="allow")`
 const RULES = `# agent-board: board and spawn-agent need herdr's socket and the board's state, outside the sandbox.
-prefix_rule(pattern=["board"], decision="allow")
-prefix_rule(pattern=["spawn-agent"], decision="allow")
+${BOARD_RULES}
 `
 // Only for a master (install.ts --codex-master): it messages and reads the sessions it coordinates.
 // Nothing else of herdr: send-keys, pane and tab commands stay behind Codex's own approval.

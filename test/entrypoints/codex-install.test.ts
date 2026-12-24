@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
+import { BOARD_RULES } from '../../src/adapters/codex-dedicated.ts'
 import { codexHookHashes, planCodexHooks } from '../../src/core/codex-hooks.ts'
 import { HTTP_TOOLS } from '../../src/entrypoints/mcp-http.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
@@ -330,6 +331,30 @@ test('--codex-home without a folder takes ~/.config/herdr/codex; a plain --codex
   expect(plain.stdout).not.toContain('Codex home:')
   // A plain --codex writes its hooks unnamed, as before: a name would change their trusted hash.
   expect(readFileSync(join(home, '.codex/hooks.json'), 'utf8')).not.toContain('statusMessage')
+})
+
+test('a plain --codex says what a sandboxed Codex needs for board and writes no rule itself (#893)', async () => {
+  const box = await sandbox()
+  const dir = join(box.dir, 'Codex дом 100%')
+  mkdirSync(join(dir, 'rules'), { recursive: true })
+  const mine = join(dir, 'rules/default.rules')
+  writeFileSync(mine, 'prefix_rule(pattern=["ls"], decision="allow")\n')
+  const plain = await install(box, ['--codex'], { CODEX_HOME: dir })
+  expect(plain.code).toBe(0)
+  expect(plain.stdout).toContain('run the install with --codex --codex-home')
+  expect(plain.stdout).toContain(`add these lines to ${mine} and restart Codex`)
+  expect(plain.stdout).toContain(`\n${BOARD_RULES}\n`)
+  expect(plain.stdout).toContain('run each board command as a call of its own')
+  expect(readdirSync(join(dir, 'rules'))).toEqual(['default.rules'])
+  expect(readFileSync(mine, 'utf8')).toBe('prefix_rule(pattern=["ls"], decision="allow")\n')
+  // The dedicated home has these same rules, so its install has nothing to say about them.
+  const own = join(box.dir, 'own')
+  const dedicated = await install(box, ['--codex', '--codex-home', own])
+  expect(dedicated.stdout).not.toContain('prefix_rule')
+  expect(readFileSync(join(own, 'rules/agent-board.rules'), 'utf8')).toContain(`\n${BOARD_RULES}\n`)
+  // The README gives the same lines.
+  const readme = readFileSync(join(root, 'README.md'), 'utf8').replaceAll('\r', '')
+  expect(readme).toContain(BOARD_RULES.replace(/^/gm, '  '))
 })
 
 test('--codex-master adds the herdr agent rule to the dedicated home; without it, and with a plain --codex, there is none', async () => {
