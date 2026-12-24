@@ -3,8 +3,9 @@
 // does (services/move.ts: one at work is refused with the reason, never waited for), and packs it:
 // its files with their hashes, its name, lane, profile and schedule entries. The master carries the
 // pack to the target; once the target's start is on its way it finishes here: the card is marked
-// moved, which hides it while it sleeps (services/board.ts), the entries that went are removed and
-// its pane closes. A move that fails after the sleep is called off: one that was awake is woken again.
+// moved, which hides it while it sleeps (services/board.ts), wake is told to forget it, the entries
+// that went are removed and its pane closes. A move that fails after the sleep is called off: one that
+// was awake is woken again.
 // The same code on a node (through its door, server/routes/node.ts) and on the master (in process).
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -18,6 +19,7 @@ import { findTranscript, trustsFolder } from '../adapters/move-files.ts'
 import { checkoutChangeList, fileHash, type ListedFile, listSessionFiles } from '../adapters/move-pack.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../adapters/pane-facts.ts'
 import { listEntries, removeEntry } from '../adapters/schedule-store.ts'
+import { askWakeToForget, wakeSessionsFile } from '../adapters/wake-files.ts'
 import { isSidebarPane } from '../core/board-pane.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { claudeStateFile } from '../core/move.ts'
@@ -45,7 +47,7 @@ export interface MoveOut {
   file(session: string, n: number): string | null
   /** The move called off: the session woken again when it was awake before. */
   abort(session: string): Promise<{ ok: true; woken: boolean }>
-  /** The move done: marked moved, its entries that went removed, its pane closed. */
+  /** The move done: marked moved, forgotten by wake, its entries that went removed, its pane closed. */
   finish(session: string, to: string): Promise<{ ok: true; notes: string[] } | { ok: false; why: string }>
 }
 
@@ -291,6 +293,15 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
       const changed = Object.keys(p.changes).length
       writeCard(p.item.key, { moved: { to, cwd: p.cwd, at: Date.now(), ...(changed && { changes: p.changes }) } })
       if (changed) notes.push(`its ${changed} uncommitted change(s) went with it and stay here too`)
+      // Else wake would still list it asleep and wake it here beside the moved one (#681). Moved back
+      // and asleep again, it is a later sleep than the one written down, which wake keeps.
+      if (existsSync(wakeSessionsFile())) {
+        try {
+          askWakeToForget(session, Date.now())
+        } catch (err) {
+          notes.push(`wake still keeps it here, do not wake it (${messageOf(err)})`)
+        }
+      }
       for (const id of p.entries) removeEntry(id, 'cancelled')
       // Its pane, when wake left it as a shell: nobody is in it now, and only when it is still the same pane.
       const pane = p.pane

@@ -59,6 +59,8 @@ export function changeWinter(op: WinterOp): void {
   const next = applyWinter(winter.get(), op, Date.now())
   if (next === winter.get()) return
   winter.set(next)
+  // One taken away before the board has heard of him must not be built there after all.
+  if (op.op === 'snowman-off') unsent = unsent.filter(o => o.op !== 'snowman' || o.id !== op.id)
   unsent.push(op)
   void flush()
 }

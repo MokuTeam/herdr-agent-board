@@ -29,6 +29,15 @@ const MASTER_RULES = `# agent-board --codex-master: a master messages and reads 
 prefix_rule(pattern=["herdr", "agent", ["prompt", "read", "list", "get"]], decision="allow")
 `
 
+/** Whether `dir` was made for a master (install.ts --codex-master): its rules say so. */
+export function madeForMaster(dir: string): boolean {
+  try {
+    return readFileSync(join(dir, 'rules', RULES_FILE), 'utf8').includes('--codex-master')
+  } catch {
+    return false
+  }
+}
+
 const present = (path: string): boolean => {
   try {
     lstatSync(path)

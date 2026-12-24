@@ -752,7 +752,8 @@ test('#1207: a wake takes its turn at the start gate; refused there, nothing is 
   }
   const engine = createWakeEngine({ ...w.deps, startGate })
 
-  expect(await engine.wake('Billing')).toEqual({ ok: false, error: why })
+  // `busy` (#1389): no word on the session, so a reminder that waits for it is not called stuck at once.
+  expect(await engine.wake('Billing')).toEqual({ ok: false, error: why, busy: true })
   // The Telegram router takes the turn itself, before the pane's lock (telegram.ts deliverTarget).
   expect(await engine.wakeTurn?.('w1:p1')).toMatchObject({ ok: false, error: why })
   expect(typed(w.io)).toEqual([])

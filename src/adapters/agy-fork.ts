@@ -13,6 +13,7 @@ import { agyVersionSupportsFork, encodeParentReference, parseAgyVersion, sqlStri
 import { agyCommand } from '../core/launch/agents.ts'
 import { choosesSession } from '../core/launch/spawn-args.ts'
 import type { LaunchSpec } from '../core/types.ts'
+import { readAgyDb } from './agy-db.ts'
 import { defaultAgyRoot } from './agy-home.ts'
 import { findCommand } from './setup-facts.ts'
 
@@ -163,7 +164,7 @@ function cleanupFiles(paths: readonly string[]): void {
 
 /**
  * Clone an existing `agy` conversation SQLite DB on disk to a new UUID, matching `agy /fork`:
- * - `VACUUM INTO` from a read-only connection (WAL-safe, never writes to or locks the source DB)
+ * - `VACUUM INTO` from a read through agy-db.ts (WAL-safe, never writes to or locks the source DB)
  * - New `trajectory_id` and `cascade_id` in `trajectory_meta`
  * - `ParentReference` row appended to `parent_references` pointing at the source conversation
  * - Empty `brain/<newId>/.user_uploaded` and `brain/<newId>/scratch` directories
@@ -193,29 +194,27 @@ export function cloneAgyConversation(
   const tmpDb = join(convDir, `.fork-${newId}-${process.pid}.db.tmp`)
   cleanupFiles([tmpDb, `${tmpDb}-wal`, `${tmpDb}-shm`])
 
-  let src: Database | null = null
   let dst: Database | null = null
   try {
     mkdirSync(convDir, { recursive: true })
-    src = new Database(srcDb, { readonly: true })
-    const tables = src
-      .query(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('trajectory_meta', 'steps', 'parent_references')`,
-      )
-      .all() as { name: string }[]
-    if (tables.length < 3) {
-      return { ok: false, code: 'incompatible', error: 'source conversation database is missing required tables' }
-    }
-    const meta = src.query('SELECT trajectory_id, cascade_id FROM trajectory_meta LIMIT 1').get() as {
-      trajectory_id?: unknown
-      cascade_id?: unknown
-    } | null
-    if (!meta || typeof meta.trajectory_id !== 'string' || !meta.trajectory_id) {
-      return { ok: false, code: 'incompatible', error: 'source conversation database has no trajectory_meta row' }
-    }
-    src.exec(`VACUUM INTO ${sqlStringLiteral(tmpDb)}`)
-    src.close(false)
-    src = null
+    const meta = readAgyDb(srcDb, src => {
+      const tables = src
+        .query(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('trajectory_meta', 'steps', 'parent_references')`,
+        )
+        .all() as { name: string }[]
+      if (tables.length < 3) return 'source conversation database is missing required tables'
+      const row = src.query('SELECT trajectory_id, cascade_id FROM trajectory_meta LIMIT 1').get() as {
+        trajectory_id?: unknown
+        cascade_id?: unknown
+      } | null
+      if (!row || typeof row.trajectory_id !== 'string' || !row.trajectory_id)
+        return 'source conversation database has no trajectory_meta row'
+      cleanupFiles([tmpDb]) // of a try before this one: VACUUM INTO takes no file that is there
+      src.exec(`VACUUM INTO ${sqlStringLiteral(tmpDb)}`)
+      return { trajectory: row.trajectory_id, cascade: row.cascade_id }
+    })
+    if (typeof meta === 'string') return { ok: false, code: 'incompatible', error: meta }
 
     dst = new Database(tmpDb)
     const stepRow = dst.query('SELECT COUNT(*) AS n FROM steps').get() as { n: number } | null
@@ -227,8 +226,8 @@ export function cloneAgyConversation(
     } | null
     const nextIdx = typeof idxRow?.n === 'number' ? idxRow.n : 0
     const refBlob = encodeParentReference({
-      sourceTrajectoryId: meta.trajectory_id,
-      sourceCascadeId: typeof meta.cascade_id === 'string' && meta.cascade_id ? meta.cascade_id : srcSessionId,
+      sourceTrajectoryId: meta.trajectory,
+      sourceCascadeId: typeof meta.cascade === 'string' && meta.cascade ? meta.cascade : srcSessionId,
       stepCount,
     })
     dst.query('INSERT INTO parent_references (idx, data) VALUES (?, ?)').run(nextIdx, refBlob)
@@ -248,9 +247,6 @@ export function cloneAgyConversation(
     cleanupFiles([tmpDb, `${tmpDb}-wal`, `${tmpDb}-shm`])
     return { ok: false, code: 'io', error: messageOf(err) }
   } finally {
-    try {
-      src?.close(false)
-    } catch {}
     try {
       dst?.close(false)
     } catch {}

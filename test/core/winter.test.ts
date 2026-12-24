@@ -80,6 +80,26 @@ describe('the thaw', () => {
     expect(melted(morning)).toBeCloseTo(meltPerHour(5), 5)
   })
 
+  test('the warm spell that took the last one is not charged to one built in the frost days later', () => {
+    const gone = weather(all([built('left')]), 8, 4)
+    expect(melted(gone)).toBe(1)
+    const later = 5 * 24 * HOUR
+    for (const t of [-10, 8]) {
+      const w = applyWinter(all([built('fresh')], gone, later), { op: 'thaw', t }, later + 500)
+      expect(w.snowmen.find(s => s.id === 'fresh')?.melt).toBe(0)
+      // From here on he pays like anybody.
+      const next = applyWinter(w, { op: 'thaw', t }, later + HOUR / 2)
+      expect((next.snowmen.find(s => s.id === 'fresh')?.melt ?? 0) > 0).toBe(t > 0)
+    }
+  })
+
+  test('one built between two words of the weather melts from when he stood, the older one from the first', () => {
+    const w = applyWinter(all([built('left')]), { op: 'thaw', t: 5 }, 0)
+    const two = applyWinter(all([built('fresh')], w, HOUR / 2), { op: 'thaw', t: 5 }, HOUR)
+    expect(two.snowmen[0]?.melt).toBeCloseTo(meltPerHour(5), 5)
+    expect(two.snowmen[1]?.melt).toBeCloseTo(meltPerHour(5) / 2, 5)
+  })
+
   test('with nobody to melt the weather is not kept at all', () => {
     const none = emptyWinter()
     expect(applyWinter(none, { op: 'thaw', t: 9 }, 5)).toBe(none)

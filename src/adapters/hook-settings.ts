@@ -17,9 +17,10 @@ import {
   wakeHooksState,
   withWakeHooks,
 } from '../core/install-plan.ts'
-import { type HerdrHookFacts, herdrHookScript } from '../core/setup.ts'
+import { boardFiles, type HerdrHookFacts, herdrHookScript } from '../core/setup.ts'
 import { withoutOldHooks } from '../core/wake/takeover.ts'
 import { isRecord, replaceFile } from './json-store.ts'
+import { ROOT } from './paths.ts'
 
 /** settings.json as read: its text (null when there is none), parsed (null when none or broken), and what is wrong with it. */
 export interface SettingsRead {
@@ -183,6 +184,13 @@ export function wakeHooksIn(dir: string, wakeHook: string): WakeHooksState {
   const state = wakeHooksState(readSettings(dir).settings, wakeHook)
   wakeSeen.set(file, { mtimeMs, wakeHook, state })
   return state
+}
+
+/** Whether <dir>/settings.json has a hook of the board's, this copy's or another's: the board is installed for Claude there (#711). */
+export function hasBoardHooks(dir: string): boolean {
+  const { settings } = readSettings(dir)
+  const ours = ourCommands(boardFiles(ROOT))
+  return CLAUDE_BOARD_EVENTS.some(event => commandsOf(settings, event).some(c => ours.hook(c.command)))
 }
 
 // The last answer per settings.json: read again only when its modification time (or this copy) changed.

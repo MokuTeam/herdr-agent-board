@@ -58,6 +58,19 @@ test('built while the board was away: it stays on the page and goes with the nex
   expect(posts).toBe(sent)
 })
 
+test('one taken apart before the board has heard of him is not built there after all', async () => {
+  down = true
+  changeWinter(man('here'))
+  changeWinter(man('stays'))
+  await settle()
+  down = false
+  changeWinter({ op: 'snowman-off', id: 'here' })
+  await settle()
+  await readWinter()
+  expect(ids(board)).toEqual(['stays'])
+  expect(ids(peekWinter())).toEqual(['stays'])
+})
+
 test('a node whose master is away sends it again, a device that may not change it does not', async () => {
   status = 502
   changeWinter(man('here'))

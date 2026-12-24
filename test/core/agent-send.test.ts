@@ -374,6 +374,23 @@ test('#693 targetsOf includePaneless keeps paneless non-sleeping cards while def
   })
 })
 
+test('#800 a node’s session is named with its device on every device, its own too; the board’s own only elsewhere', () => {
+  const targets = targetsOf([
+    card(A, 'Here', { pane: 'w1:p1' }),
+    card(`@server-2:${B}`, 'There', { device: 'server-2', pane: 'w2:p1' }),
+  ])
+  const deviceSaid = (to: string, device: string | null) => {
+    const from = { key: device ? `@${device}:${C}` : C, name: 'Sender', device }
+    const plan = planSend({ targets, to, message: 'x', from, own: 'laptop', now: 1000 })
+    if ('error' in plan) throw new Error(plan.error)
+    return plan.entry.fromDevice
+  }
+  expect(deviceSaid('There', 'server-2')).toBe('server-2')
+  expect(deviceSaid('Here', 'server-2')).toBe('server-2')
+  expect(deviceSaid('There', null)).toBe('laptop')
+  expect(deviceSaid('Here', null)).toBeUndefined()
+})
+
 test('#912 planSend strips own device prefix (@<own>:<key>) for master-side sessions shown on node pages', () => {
   const targets = targetsOf([
     card(A, 'Master Worker', { pane: 'w1:p1' }),

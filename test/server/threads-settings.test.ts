@@ -13,7 +13,7 @@ import { THREADS_SKILL } from '../../src/core/setup.ts'
 import { dispatch } from '../../src/server/http.ts'
 import { revStream, type ThreadsApp, threadsRoutes } from '../../src/server/routes/threads.ts'
 import { remoteRefusal } from '../../src/server/streams.ts'
-import { installThreadsSkill } from '../../src/services/profiles.ts'
+import { installThreadsSkill, nodeThreadsSkill } from '../../src/services/profiles.ts'
 import { threadsPayload } from '../../src/services/work-threads.ts'
 import { threadsNow } from '../../web/src/models/settings-menu.ts'
 import { serveBoard } from '../support/board-server.ts'
@@ -281,3 +281,31 @@ test('a running board: on from Settings, the payload carries the line and the pr
     wake.down()
   }
 }, 30_000)
+
+test("the threads skill goes into agy's config folder too where the board's hooks are, and out of both again (#711)", () => {
+  const home = isolatedHome()
+  const claude = join(home, 'claude')
+  const hidden = join(home, 'hidden')
+  const agy = join(home, 'agy')
+  const skill = (dir: string): string => join(dir, 'skills', THREADS_SKILL, 'SKILL.md')
+  for (const dir of [claude, hidden, agy]) mkdirSync(dir, { recursive: true })
+  const profiles = [
+    { id: 'default', dir: claude, hidden: false },
+    { id: 'gamedev', dir: hidden, hidden: true },
+  ] as Profile[]
+  writeFileSync(join(agy, 'hooks.json'), JSON.stringify({ herdr: {} }))
+  installThreadsSkill(profiles, agy)
+  expect([claude, hidden, agy].map(dir => existsSync(skill(dir)))).toEqual([true, false, false])
+  writeFileSync(join(agy, 'hooks.json'), JSON.stringify({ herdr: {}, 'agent-board': {} }))
+  installThreadsSkill(profiles, agy)
+  expect(readFileSync(skill(agy), 'utf8')).toBe(SKILL_TEXT)
+  nodeThreadsSkill(false, profiles, agy)
+  expect([claude, agy].map(dir => existsSync(skill(dir)))).toEqual([false, false])
+  // A master's threads on a node: only where the board is installed, so not for a Claude without its hooks.
+  nodeThreadsSkill(true, profiles, agy)
+  expect([claude, agy].map(dir => existsSync(skill(dir)))).toEqual([false, true])
+  const hook = { type: 'command', command: '"bun" "/x/agent-board/src/entrypoints/hook.ts"' }
+  writeFileSync(join(claude, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [hook] }] } }))
+  nodeThreadsSkill(true, profiles, agy)
+  expect([claude, hidden].map(dir => existsSync(skill(dir)))).toEqual([true, false])
+})

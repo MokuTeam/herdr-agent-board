@@ -1,6 +1,7 @@
 // "Add a computer" (#513, docs/design/nodes 11.2, 20.2): the one-line POSIX sh installer for a
 // computer behind NAT (Linux and macOS, current user, no root, no master token). Pure, with no
 // node: import: gzip packing is the caller's.
+import { GIT_PLACE } from './git-access.ts'
 import { BOARD_PORTS } from './node-computer-setup.ts'
 import {
   BUN_INSTALLER,
@@ -193,6 +194,8 @@ export function nodeOneshotScript(input: NodeOneshotInput): string {
     'set -eu',
     'umask 077',
     'LC_ALL=C; export LC_ALL',
+    '# Set in the shell this is pasted into, they would win over git -C (#1421).',
+    `unset ${GIT_PLACE.join(' ')}`,
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's own ${...}
     'HOME=${HOME:?HOME must be set}',
     'PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH',

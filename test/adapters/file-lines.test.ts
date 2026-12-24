@@ -76,6 +76,22 @@ test('the lines are the text as it was written', () => {
   expect([...fileLines(fileOf(lines.join('\n')))]).toEqual(lines)
 })
 
+test('only the lines with a text in them, whatever the chunk', () => {
+  for (const [name, content] of CASES) {
+    const path = fileOf(content)
+    for (const having of ['a', 'c', '€', 'none'])
+      expect({ name, having, lines: [...fileLines(path, { having })] }).toEqual({
+        name,
+        having,
+        lines: [...before(path)].filter(l => l.includes(having)),
+      })
+  }
+  // The text itself over the edge of a chunk; the byte order mark is the first line's, kept or not.
+  const path = fileOf('\uFEFFone\n\uFEFFtwo wanted\nthree\nwanted')
+  for (const chunk of [1, 3, 5, 64])
+    expect([...fileLines(path, { chunk, having: 'wanted' })]).toEqual(['\uFEFFtwo wanted', 'wanted'])
+})
+
 test('a collection only when asked, at the end of a line once the interval was read, never inside a line', () => {
   // 4 bytes read at a time, a collection every 8: the third line is 31 bytes long, four intervals.
   const lines = ['aaa', 'bbb', 'c'.repeat(30), 'dd', 'ee']

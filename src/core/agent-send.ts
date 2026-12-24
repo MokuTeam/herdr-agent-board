@@ -551,7 +551,9 @@ export function planSend(
   if (blocked) return { error: blocked }
   const m = messageText(a.message)
   if ('error' in m) return { error: `not sent: ${m.error}` }
-  const fromDevice = target.device !== a.from.device ? (a.from.device ?? a.own) : ''
+  // A node's session is named with its device wherever the message goes, its own device too (#800); one
+  // of the board's own computer only on another device.
+  const fromDevice = a.from.device ?? (target.device === null ? '' : a.own)
   const entry = messageEntry(target, m.text, { key: a.from.key, name: a.from.name, device: fromDevice }, a.now)
   return {
     target,
