@@ -653,6 +653,24 @@ describe('the link on a node board, more', () => {
     await expect(link.fetch('@evil.example/api/board')).rejects.toThrow("a path from the door's root")
   }, 30_000)
 
+  test('a path that a URL makes another one of is refused, and the door is not asked', async () => {
+    const node = await nodeBoard('server-1')
+    const link = linkTo(device('server-1', direct(node)), { token: () => node.token })
+    await until(
+      () => link.state().state,
+      s => s === 'online',
+      10_000,
+    )
+    const board = (): number => node.proxy.requests.filter(r => r === 'GET /api/board').length
+    for (const path of ['/api/session/../board', '/api/session/%2e%2e/board?tail=1', '/api/x/..\\board']) {
+      const res = await link.fetch(path)
+      expect([path, res.status, await res.json()]).toEqual([path, 400, { error: 'path' }])
+    }
+    expect(board()).toBe(0)
+    expect((await link.fetch('/api/board?x=../y')).status).toBe(200)
+    expect(board()).toBe(1)
+  }, 30_000)
+
   test('reconnect: a new stream after the old one ended, never two; the token in no log line or detail', async () => {
     const node = await nodeBoard('server-1')
     const logs: string[] = []
