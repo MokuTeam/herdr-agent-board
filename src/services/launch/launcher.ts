@@ -26,7 +26,7 @@
 // before anything runs (launches.ts), and the new-session window offers no model field for it.
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { cleanupAgyClone, cloneAgyConversation } from '../../adapters/agy-fork.ts'
 import { defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { codexStartArgs, NO_UPDATE_CHECK } from '../../adapters/codex-flags.ts'
@@ -209,8 +209,9 @@ export function withoutValues(err: unknown, vars: Readonly<Record<string, string
 /**
  * What a new Codex session's tab gets: CODEX_HOME of the dedicated home config.json names
  * (`codexHome`, install.ts --codex-home), when there is one. A resumed session gets the home its
- * rollout is in. So does a fork beside a node's variables (`codex fork` looks the session up there,
- * #1591); without them its tab keeps the env herdr gives it. Any other agent is not asked.
+ * rollout is in, and so does a fork (`codex fork` looks the session up there): only one from the
+ * usual home, with no node's variables beside it (#1591), keeps the env herdr gives its tab. Any
+ * other agent is not asked.
  */
 type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null; fork?: string | null } & Partial<
   Pick<LaunchContext, 'nodeEnv'>
@@ -218,7 +219,6 @@ type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null
 
 export function codexEnv(l: CodexLaunch): Env | undefined {
   if (l.agent !== CODEX_AGENT) return undefined
-  if (l.codexFork && !(l.nodeEnv && Object.keys(l.nodeEnv).length)) return undefined
   const source = l.codexFork ? l.fork : l.resume
   if (source) {
     const rollout = createCodexHome().transcriptPath(source)
@@ -227,7 +227,9 @@ export function codexEnv(l: CodexLaunch): Env | undefined {
         l.codexFork ? t('fork.err.noTranscript', { session: source }) : t('archive.err.noTranscript', { name: source }),
         'launcher',
       )
-    return { CODEX_HOME: codexHomeOf(rollout) }
+    const home = codexHomeOf(rollout)
+    const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
+    return l.codexFork && !vars && home === resolve(codexRoot()) ? undefined : { CODEX_HOME: home }
   }
   const home = dedicatedCodexHome()
   return home ? { CODEX_HOME: home } : undefined

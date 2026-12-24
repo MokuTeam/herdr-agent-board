@@ -583,8 +583,6 @@ test('a Codex start from the board’s window opens its tab with CODEX_HOME when
   expect(await envOf({ configDir: '/c/Рабочий профиль', agent: 'claude' })).toEqual({
     CLAUDE_CONFIG_DIR: '/c/Рабочий профиль',
   })
-  // A fork is looked up where it was made: it keeps the env it had.
-  expect(await envOf({ configDir: null, agent: 'codex', codexFork: true })).toBeUndefined()
   withConfig({})
   expect(await envOf({ configDir: null, agent: 'codex' })).toBeUndefined()
 })

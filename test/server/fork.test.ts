@@ -11,7 +11,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { unusedPort } from '../support/board-server.ts'
-import { hooksQuestion } from '../support/codex-hooks.ts'
+import { codexHome, hooksQuestion, trustIn } from '../support/codex-hooks.ts'
 import { nodePair } from '../support/node-pair.ts'
 import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { codexTrustScreen } from '../support/trust-screen.ts'
@@ -231,8 +231,17 @@ test('Codex Fork uses its own launcher and new identity, keeps the source and ac
   expect(readFileSync(join(box.cards, `${S}.json`), 'utf8')).toBe(before)
 }, 30_000)
 
-test('#1591: a Codex fork gets the variables of the node’s env file and the home of the session it forks, not the file’s', async () => {
-  for (const dedicated of [false, true]) {
+// Codex looks the session it forks up in CODEX_HOME. A fork from the usual home with no env file: the test above.
+for (const [what, dedicated, envFile] of [
+  [
+    '#1591: a Codex fork gets the variables of the node’s env file and the home of its session, not the file’s',
+    false,
+    true,
+  ],
+  ['#1591: so does a Codex fork from codexHome', true, true],
+  ['#1598: a Codex fork from codexHome gets that home without an env file too', true, false],
+] as const)
+  test(what, async () => {
     const box = await sandbox()
     const dir = codexProject(box)
     // This Codex takes --no-daemon: without it the fork would run in the shared server, with the server's env.
@@ -248,9 +257,12 @@ test('#1591: a Codex fork gets the variables of the node’s env file and the ho
       mkdirSync(dirname(configFile(box)), { recursive: true })
       writeFileSync(configFile(box), JSON.stringify({ codexHome: home }))
     }
-    const env = join(stateFolder(box), 'node', 'env')
-    mkdirSync(env, { recursive: true })
-    writeFileSync(join(env, 'default.env'), "CODEX_HOME=/elsewhere\nMCP_DOCS_AUTHORIZATION='Bearer c4n4ry x'\n")
+    codexHome(home)
+    if (envFile) {
+      const env = join(stateFolder(box), 'node', 'env')
+      mkdirSync(env, { recursive: true })
+      writeFileSync(join(env, 'default.env'), "CODEX_HOME=/elsewhere\nMCP_DOCS_AUTHORIZATION='Bearer c4n4ry x'\n")
+    }
     const b = await board(box)
     const r = await b.post(`/api/session/${S}/fork`, { name: 'Fork', message: '' })
     expect(r.status).toBe(200)
@@ -258,13 +270,14 @@ test('#1591: a Codex fork gets the variables of the node’s env file and the ho
     const tab = box.calls().find(c => c[0] === 'tab' && c[1] === 'create') ?? []
     expect(tab.filter((_, i) => tab[i - 1] === '--env').sort()).toEqual([
       `CODEX_HOME=${home}`,
-      'MCP_DOCS_AUTHORIZATION=Bearer c4n4ry x',
+      ...(envFile ? ['MCP_DOCS_AUTHORIZATION=Bearer c4n4ry x'] : []),
     ])
     const start = box.calls().find(c => c[0] === 'agent' && c[1] === 'start')
     const options = ['--no-daemon', '-c', 'check_for_update_on_startup=false']
     expect(start?.slice(-6)).toEqual(['--', ...options, 'fork', S])
-  }
-}, 60_000)
+    // The board's own hooks are trusted in the home the fork runs in.
+    expect(Object.keys(trustIn(home))).toHaveLength(3)
+  }, 30_000)
 
 test('a Codex fork without a first message runs no turn and waits for a delayed session identity', async () => {
   const box = await sandbox()
