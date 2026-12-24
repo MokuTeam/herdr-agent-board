@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { mokupilotLocalStatus, readMokupilotApp } from '../../src/adapters/mokupilot-app.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import { profileSet, sessionProfile } from '../../src/core/profiles.ts'
+import { projectFolderName } from '../../src/core/resume.ts'
 import type { Config } from '../../src/core/types.ts'
 import {
   type CallChild,
@@ -823,6 +824,34 @@ test('a call from an Antigravity CLI session targets harness=agy locally, by lin
     })
     assert.deepEqual(runs.at(-1)?.args, ['call', '--harness', 'agy', '--session', ID, '--cwd', '/srv/remote'])
     assert.equal(runs.at(-1)?.opts.env?.MOKUPILOT_NODE_CALL_HARNESS, 'agy')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a call from a session moved here from another computer starts in its folder here (#689)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-mokupilot-moved-'))
+  try {
+    const here = join(dir, 'проект 100%')
+    // The other computer's folder is there on this one too: the case that started in the wrong one.
+    const same = join(dir, 'atlas')
+    const under = join(dir, 'projects', projectFolderName(here))
+    for (const d of [here, same, under]) mkdirSync(d, { recursive: true })
+    const transcript = join(under, `${ID}.jsonl`)
+    const cfg = { mokupilot: { command: [process.execPath], mode: 'link' as const } }
+    const folderOf = async (cwd: string, ...recorded: string[]) => {
+      writeFileSync(transcript, recorded.map(c => `${JSON.stringify({ type: 'user', cwd: c })}\n`).join(''))
+      const r = await startCall(cfg, { agent: 'claude', session: ID, cwd, transcript }, { platform: 'linux', env: {} })
+      assert.ok(r.ok && r.state === 'link')
+      return new URL(r.url).searchParams.get('cwd')
+    }
+    for (const source of [same, 'C:\\Work\\atlas']) {
+      // With a turn here, and just moved: then the card's own folder says it.
+      assert.equal(await folderOf('', source, here), here)
+      assert.equal(await folderOf(here, source), here)
+    }
+    // One that never moved, now below its folder: the one it began in, as before.
+    assert.equal(await folderOf(same, here, same), here)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

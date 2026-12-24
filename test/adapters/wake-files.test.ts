@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  askWakeToForget,
   peekWakeSessions,
   readAgySleepers,
   readPiSleepers,
@@ -76,6 +77,26 @@ test('the session file is written atomically and read back with unknown fields',
   // The file replaced is its good copy (#1234); no temporary file is left.
   expect(readdirSync(join(dir, 'state')).sort()).toEqual(['wake-sessions.json', 'wake-sessions.json.good'])
   expect(readWakeSessions(`${file}.good`)).toEqual(SESSIONS)
+})
+
+test("the board's read leaves out a session wake has still to forget (#681), but for one asleep again since; wake's own read has them all", () => {
+  const file = join(folder(), 'wake-sessions.json')
+  const at = 1_000
+  const other = '6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d'
+  const freed = { pane: 'w1:p7', workspace: 'w1', topic: '', at }
+  const kept: WakeSessions = {
+    'w1:p1': { session: SID, name: 'Billing', seen_at: at, slept_at: at },
+    'w1:p2': { session: SID, name: 'Billing', seen_at: at },
+    [SID]: { session: SID, name: 'Billing', seen_at: at, slept_at: at, freed },
+    'w1:p3': { session: other, name: 'Ledger', seen_at: at, slept_at: at },
+  }
+  saveWakeSessions(kept, file)
+  const forget = join(file, '..', 'wake-forget.json')
+  askWakeToForget(SID.toUpperCase(), at, forget)
+  expect(Object.keys(peekWakeSessions(file))).toEqual(['w1:p3'])
+  expect(readWakeSessions(file)).toEqual(kept)
+  askWakeToForget(SID, at - 1, forget)
+  expect(peekWakeSessions(file)).toEqual(kept)
 })
 
 test('a session file of zeros: wake starts from the copy, the file set aside, one line, the status naming it', () => {

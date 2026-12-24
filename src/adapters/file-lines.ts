@@ -34,6 +34,8 @@ export interface FileLinesOptions {
   every?: number
   /** The bytes read at a time. */
   chunk?: number
+  /** Only the lines with this text in them, looked for in their bytes: the others are never made a string (#1217). */
+  having?: string
 }
 
 /**
@@ -45,7 +47,7 @@ export interface FileLinesOptions {
  */
 export function* fileLines(
   path: string,
-  { collect, every = COLLECT_EVERY, chunk = CHUNK }: FileLinesOptions = {},
+  { collect, every = COLLECT_EVERY, chunk = CHUNK, having }: FileLinesOptions = {},
 ): Generator<string> {
   const fd = openSync(path, 'r')
   const buf = Buffer.allocUnsafe(chunk)
@@ -71,9 +73,10 @@ export function* fileLines(
       for (let nl = bytes.indexOf(10); nl !== -1; nl = bytes.indexOf(10, from)) {
         const end = bytes.subarray(from, nl)
         from = nl + 1
-        const line = begun.length ? text(Buffer.concat([...begun, end])) : text(end)
+        const line = begun.length ? Buffer.concat([...begun, end]) : end
         begun = []
-        yield line
+        if (!having || line.includes(having)) yield text(line)
+        else first = false
         if (collect && read >= every) {
           read = 0
           collect()
@@ -82,7 +85,8 @@ export function* fileLines(
       // Copied: the buffer is read into again.
       if (from < got) begun.push(Buffer.from(bytes.subarray(from)))
     }
-    if (begun.length) yield text(Buffer.concat(begun))
+    const last = Buffer.concat(begun)
+    if (last.length && (!having || last.includes(having))) yield text(last)
   } finally {
     closeSync(fd)
   }

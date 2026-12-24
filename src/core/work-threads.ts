@@ -194,8 +194,9 @@ export interface VerifyRun {
 
 /**
  * How a verification ended (#492): `pass` (done), `fail` (back to the worker; the second in a row
- * goes to the owner), `unsure` (the verifier could not check something: the owner), `timeout` (no
- * verdict in time) and `error` (no verifier could be started): the owner.
+ * goes to the session that made the thread, #1189, else to the owner), `unsure` (the verifier could
+ * not check something: the same two), `timeout` (no verdict in time) and `error` (no verifier could
+ * be started): the owner.
  */
 export const VERDICTS = ['pass', 'fail', 'unsure', 'timeout', 'error'] as const
 export type Verdict = (typeof VERDICTS)[number]
@@ -204,7 +205,9 @@ export const isVerdict = (v: unknown): v is Verdict => VERDICTS.includes(v as Ve
 /**
  * A thread's verification (#492), folded from its entries: whether it asks for it (`lane`: turned
  * on by `verify.lanes` when it was made, which only the owner turns off), its acceptance lines, the
- * verifier running now, the fails in a row, and how the last one ended.
+ * verifier running now, the fails in a row, and how the last one ended. `asked`: its verdict waits
+ * on the session that made the thread (#1189), until that one or the owner settles it: who said the
+ * done it was about, whom a send-back is for.
  */
 export interface VerifyHead {
   on: boolean
@@ -213,6 +216,7 @@ export interface VerifyHead {
   run: VerifyRun | null
   fails: number
   last: Verdict | null
+  asked?: Party
 }
 
 /** A thread's head: what applying every entry's `set` in order gives, kept in its row. */
@@ -812,9 +816,11 @@ export function laneIsDefault(entries: readonly ThreadEntry[]): boolean {
 /**
  * The verification after an entry (#492), or undefined for a thread that never had one: on or off,
  * an acceptance line, a verifier started, a verdict (the run ends; a fail that leaves the thread
- * with its worker counts, anything that reaches the owner or passes starts the count again). A held
- * done that went without a verdict (the owner confirmed it or kept it open, the worker went on)
- * ends the run too: its verifier's word no longer counts.
+ * with its worker counts, anything that reaches the thread's creator or the owner or passes starts
+ * the count again). A held done that went without a verdict (the owner confirmed it or kept it open,
+ * the worker went on) ends the run too: its verifier's word no longer counts. A verdict that leaves
+ * the thread `waiting` waits on its creator (#1189), also while that one asks the owner about it, until
+ * the work goes on, another session gets it or verification is turned off.
  */
 function foldVerify(head: ThreadHead, next: ThreadHead, s: EntrySet): VerifyHead | undefined {
   const touched =
@@ -834,8 +840,13 @@ function foldVerify(head: ThreadHead, next: ThreadHead, s: EntrySet): VerifyHead
   if (s.verdict !== undefined) {
     v.run = null
     v.last = s.verdict
-    v.fails = s.verdict === 'fail' && next.status !== 'owner' ? v.fails + 1 : 0
+    v.fails = s.verdict === 'fail' && next.status === 'doing' ? v.fails + 1 : 0
+    const by = s.back ?? head.proposed?.by
+    if (next.status === 'waiting' && by) v.asked = by
+    else delete v.asked
   } else if (head.proposed?.verify && !next.proposed?.verify && s.verifier === undefined) v.run = null
+  const handedOn = !!s.assignee && !sameParty(s.assignee, head.assignee)
+  if ((next.status !== 'waiting' && next.status !== 'owner') || handedOn || s.verify === false) delete v.asked
   return v
 }
 /** What a parent's system entry says when its last open sub-thread closed. */
@@ -1062,6 +1073,10 @@ export interface DigestItem {
   verified?: boolean
   /** The owner kept the held done of the session that hears it open (#492): it is back with it. */
   kept?: boolean
+  /** The work a verdict was left to the thread's creator for came back (#1189): who sent it, and the words. */
+  sentBack?: { by: string; text: string }
+  /** The thread was handed to the session that hears it over such a verdict (#1189): what the verifier found. */
+  verdict?: string
   /** An owner post on the thread (#693): the owner's note, shown when no status summary says it. */
   ownerNote?: string
   /** Among the entries heard the thread was handed to the session that hears it (#1314): who holds it now. */
@@ -1074,6 +1089,22 @@ function clause(d: DigestItem, detailMax: number): { text: string; detail: strin
   const key = d.handed ? `${h.key} (handed to ${d.handed})` : h.key
   // What it is about, for who may see it for the first time; a shared thread's title may be a peer's words.
   const about = d.handed && !sharingOf(h) ? h.title : ''
+  // Words to work by: what does not fit in is not left out in silence.
+  const whole = (...parts: (string | undefined)[]): string => {
+    const all = parts.filter(Boolean).join(' · ')
+    const cut = detail(all)
+    return cut && cut !== all ? `${cut} In full: board thread show ${h.key} --full` : cut
+  }
+  if (d.sentBack && h.status === 'doing')
+    return {
+      text: `${key} sent back by ${d.sentBack.by}`,
+      detail: whole(d.sentBack.text, d.ownerNote) || detail(h.summary),
+    }
+  if (d.verdict)
+    return {
+      text: `${key} ${STATUS_WORD[h.status]}`,
+      detail: whole(`${d.verdict}. Reasons: board thread show ${h.key}`, d.ownerNote),
+    }
   if (d.status) {
     if (h.proposed && h.status === 'owner') return { text: `${key} proposed done`, detail: detail(h.proposed.why) }
     if (h.status === 'done' && d.verified) return { text: `${h.key} done (verified)`, detail: detail(h.summary) }
@@ -1083,8 +1114,17 @@ function clause(d: DigestItem, detailMax: number): { text: string; detail: strin
     const said = d.ownerNote || (h.status === 'waiting' || h.status === 'owner' ? h.waitingOn : h.summary) || about
     return { text: `${key} ${word}`, detail: detail(said) }
   }
-  if (d.failed !== undefined)
-    return { text: `${h.key} verification failed`, detail: detail(`${d.failed}. Reasons: board thread show ${h.key}`) }
+  // Closed meanwhile (its creator accepted the work, #1189): nothing is left to fix.
+  if (d.failed !== undefined && !isOpen(h.status))
+    return { text: `${key} ${STATUS_WORD[h.status]}`, detail: detail(h.summary) }
+  if (d.failed !== undefined) {
+    // Left to the thread's creator (#1189): the worker waits for its word instead of doing it again.
+    const waits = h.verify?.asked ? `, waits on ${partyName(h.createdBy)}` : ''
+    return {
+      text: `${key} verification failed${waits}`,
+      detail: detail(`${d.failed}. Reasons: board thread show ${h.key}`),
+    }
+  }
   if (d.kept) return { text: `${h.key} kept open by the owner: your done is back with you`, detail: '' }
   if (d.ask !== undefined) return { text: `${key} asks the owner`, detail: detail(d.ask) }
   if (d.ownerNote !== undefined) return { text: `${key} (owner)`, detail: detail(d.ownerNote) }
@@ -1095,7 +1135,7 @@ function clause(d: DigestItem, detailMax: number): { text: string; detail: strin
 /**
  * The event's line (6.5): at most EVENT_SPELLED threads spelled out (status changes first, in the
  * order they came), then "and N more", then where to read more; EVENT_MAX characters at most (or
- * MAX_TEXT when an owner post note is included, #693), the details cut evenly to fit. A peer's
+ * MAX_TEXT with an owner post note, #693, or words to work by, #1189), the details cut evenly to fit. A peer's
  * words never go in: only a local entry's summary or owner post does.
  */
 export function digestLine(items: readonly DigestItem[]): string {
@@ -1107,10 +1147,10 @@ export function digestLine(items: readonly DigestItem[]): string {
   const shown = ordered.slice(0, EVENT_SPELLED)
   const more = ordered.length - shown.length
   const tail = `${more > 0 ? ` · and ${more} more` : ''}. More: board thread changes`
-  const hasOwnerNote = items.some(d => d.ownerNote !== undefined)
-  const lineMax = hasOwnerNote ? MAX_TEXT : EVENT_MAX
-  const startDetail = hasOwnerNote ? MAX_TEXT : SUMMARY_MAX
-  const step = hasOwnerNote ? 64 : 4
+  const long = items.some(d => d.ownerNote !== undefined || !!d.sentBack || !!d.verdict)
+  const lineMax = long ? MAX_TEXT : EVENT_MAX
+  const startDetail = long ? MAX_TEXT : SUMMARY_MAX
+  const step = long ? 64 : 4
   const build = (max: number): string =>
     shown
       .map(d => {
@@ -1131,12 +1171,18 @@ export const NOTIFY_BY = 'threads-notify'
 /**
  * The immediate notification line for a `--notify` entry (#1192):
  * `<author> in <key> #<n>: <body> (reply: board thread post <key> ...; full: board thread show <key> --since <n-1>)`
- * Bounded to `MAX_TEXT` with control characters stripped.
+ * Bounded to `MAX_TEXT` with control characters stripped. A verdict left to the thread's creator
+ * (#1189) says how to settle it instead.
  */
 export function notifyLine(
   head: Pick<ThreadHead, 'key' | 'title' | 'status'>,
   entry: Pick<ThreadEntry, 'n' | 'author' | 'type' | 'text' | 'set' | 'files' | 'links'>,
 ): string {
+  if (entry.set?.verdict && entry.set.status === 'waiting')
+    return cleanText(
+      `${head.key} waits on ${entry.set.waitingOn}. Yours to settle: accept the work with board thread done ${head.key} "<summary>", or send it back with board thread post ${head.key} --status doing "<what to fix>". Reasons: board thread show ${head.key}`,
+      MAX_TEXT,
+    )
   const author = partyName(entry.author) || 'owner'
   const prefix = `${author} in ${head.key} #${entry.n}: `
   const since = Math.max(0, entry.n - 1)

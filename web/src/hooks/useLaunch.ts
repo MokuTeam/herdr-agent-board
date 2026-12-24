@@ -34,6 +34,14 @@ const asShown = (l: LaunchView) => JSON.stringify(l)
 export const isPressed = (pressed: Pressed, what: string, l: LaunchView): boolean =>
   pressed.get(pressedKey(what, l.id)) === asShown(l)
 
+/** The presses of launches still as they were: one that comes back to the same dialog (#805) can be pressed again. */
+export function stillPressed(pressed: Pressed, launches: readonly LaunchView[]): Pressed {
+  const held = [...pressed].filter(([key, shown]) =>
+    launches.some(l => key.endsWith(`:${l.id}`) && asShown(l) === shown),
+  )
+  return held.length === pressed.size ? pressed : new Map(held)
+}
+
 export interface CardDeps {
   t(): Translator
   canMutate(): boolean
@@ -291,6 +299,7 @@ export function useLaunch({ onResume, onFork }: LaunchOptions = {}): Launch {
   const shown = useStore(dialog.openNow)
   const launcher = useStore(dialog.launcher)
   const { data, ui, now } = board
+  useEffect(() => setPressed(was => stillPressed(was, data?.launches ?? [])), [data])
   const pending = useMemo(() => launchesOnTheirWay(data, ui.launched, now), [data, ui.launched, now])
   const latestPending = useLatest(pending)
 

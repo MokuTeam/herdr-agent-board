@@ -21,12 +21,13 @@
 // forgotten. A sleeper kept in its pane is looked at again at every look after that (#243,
 // `giveBack`): given back once what kept it has gone, or once herdr has restored its pane after
 // starting over.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { archivedFiles, getArchived, isArchived } from '../../adapters/archive-store.ts'
 import { isProjectMaster, readCard } from '../../adapters/cards.ts'
 import type { LiveSession } from '../../adapters/claude-home.ts'
+import { fileLines } from '../../adapters/file-lines.ts'
 import type { HerdrSnapshot } from '../../adapters/herdr.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../../adapters/pane-facts.ts'
 import type { LiveHit, ProfileHomes } from '../../adapters/profile-homes.ts'
@@ -435,7 +436,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   const tabOps: TabOps = deps.tabs ?? piOps
   const follow: Follow = deps.follow ?? followFiles
   const forgetFile = join(dirname(deps.sessionsFile), 'wake-forget.json')
-  forgetGivenUp()
+  forgetMoved()
   /** Sessions asleep in a pane kept before #204 are given it back once (tidy), then this file says so. */
   const tidyFile = deps.tidyFile ?? join(dirname(deps.sessionsFile), 'wake-tidy.json')
   const processTable = deps.processTable === undefined ? (platform === 'win32' ? memoryTable : null) : deps.processTable
@@ -540,12 +541,13 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   }
 
   /**
-   * The old sessions of moved sleepers the board wrote down for wake to forget (#1172, its move given
-   * up while wake did not answer or refused): dropped wherever wake keeps them, but for one its owner
-   * resumed since, with the holds the move left. Taken off the file only once wake's own files are
-   * saved without them, else tried again at the next look. No file: one look for it, nothing more.
+   * The moved sessions the board wrote down for wake to forget (a move to another agent given up while
+   * wake did not answer or refused, #1172; a move to another device, #681): dropped wherever wake keeps
+   * them, but for one resumed here since, with the holds the move left. Taken off the file only once
+   * wake's own files are saved without them, else tried again at the next look. No file: one look for
+   * it, nothing more.
    */
-  function forgetGivenUp(): void {
+  function forgetMoved(): void {
     const asked = peekWakeForget(forgetFile)
     if (!asked.size) return
     sessions = Object.fromEntries(
@@ -561,7 +563,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     if (!save() || (existsSync(agyFile) && !saveAgys())) return
     try {
       wakeForgot(asked, forgetFile)
-      deps.log(`forgot ${[...asked.keys()].join(', ')}: moved to another agent, the wait for wake given up`)
+      deps.log(`forgot ${[...asked.keys()].join(', ')}: moved to another agent or device`)
     } catch (err) {
       deps.log(`could not save ${forgetFile}: ${messageOf(err)}`)
     }
@@ -675,7 +677,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
   /** A look that also keeps who runs where (router.mjs remember): saved, panes renamed, exits logged. */
   async function look(): Promise<Look> {
-    forgetGivenUp()
+    forgetMoved()
     const seen = await view()
     const live = new Map<string, Seen>()
     for (const [id, { session, home }] of seen.hits) {
@@ -2022,7 +2024,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   }
 
   async function sleeping(): Promise<SleepingAnswer[]> {
-    return sleepingOf(await snapshotNow(), sessions).filter(s => SESSION_ID.test(s.session))
+    const snap = await snapshotNow()
+    forgetMoved()
+    return sleepingOf(snap, sessions).filter(s => SESSION_ID.test(s.session))
   }
 
   /** Running Claude sessions by pane: the folder whose registry has each, and its listed id. */
@@ -2128,6 +2132,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
     async sleepingAll() {
       const snap = await snapshotNow()
+      forgetMoved()
       const claude = sleepingOf(snap, sessions).filter(s => SESSION_ID.test(s.session))
       return [
         ...claude,
@@ -2160,7 +2165,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const provider = lines ? piProvider(lines) : ''
         let started = ''
         try {
-          started = piSessionCwd(readFileSync(file, 'utf8').split('\n', 1)[0] ?? '')
+          const [header = ''] = fileLines(file) // the first line only: the file is closed after it
+          started = piSessionCwd(header)
         } catch {}
         const sleeper: PiSleeper = {
           session: file,
@@ -2393,8 +2399,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
     wakePane: pane =>
       during(async (): Promise<WakeOutcome> => {
+        if (holdOf(pane) || heldSession(sessions[pane]?.session)) return { ok: false, why: 'busy', error: MOVING }
+        forgetMoved()
         const entry = sessions[pane]
-        if (holdOf(pane) || heldSession(entry?.session)) return { ok: false, why: 'busy', error: MOVING }
         // A sleeper whose pane wake closed (#204), under its session id: it wakes in a new tab.
         if (isFreed(entry)) return wakeFreed(pane, deps.profiles())
         // Its pane given back by a look a moment ago, after the router picked it (#243): the same.

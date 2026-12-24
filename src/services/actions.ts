@@ -300,7 +300,9 @@ const opening = new Map<string, Promise<ActionResult>>()
 
 /** wakeHere in the item's pane, or for one whose pane wake closed (`freed`) in a new tab. */
 function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
-  return inTurnHere(deps, item, () => wakeHereNow(deps, item, freed))
+  const listed = (): boolean => Object.values(peekWakeSessions()).some(e => e.session === item.session)
+  const before = listed()
+  return inTurnHere(deps, item, () => wakeHereNow(deps, item, freed, () => before && !listed()))
 }
 
 /**
@@ -324,7 +326,13 @@ async function inTurnHere(deps: Deps, item: Item, fn: () => Promise<ActionResult
   }
 }
 
-async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
+/** `moved`: whether it moved to another device while it waited for its turn (#681): no second one starts here then. */
+async function wakeHereNow(
+  deps: Deps,
+  item: Item,
+  freed: FreedPlace | null,
+  moved: () => boolean,
+): Promise<ActionResult> {
   const { profile } = wakeTarget(item, deps.profiles())
   const { wakeTimeoutSec, resumeLarge } = wakeConfig(deps.cfg.wake)
   const timeoutMs = wakeTimeoutSec * 1000
@@ -336,6 +344,7 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
       // Up already (woken by hand, or by wake meanwhile): there.
       const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === item.session)
       if (up) return { ok: true, pane: up.pane_id }
+      if (moved()) return { ok: false, error: t('err.noPane') }
       pane = await openTab(
         defaultTabOps(path => existsSync(path)),
         {
@@ -352,7 +361,7 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
         `wake: ${item.name} wakes in a new tab, ${pane}: its pane ${freed.pane} was closed when it went to sleep`,
       )
       followed(deps, () => followFiles.paneOpened(item.session ?? '', pane))
-    }
+    } else if (moved()) return { ok: false, error: t('err.noPane') }
     const kept = peekWakeSessions()[pane]
     const exited = kept?.session === item.session && kept?.exited
     const target = { pane, session: item.session ?? '', profile, exited }
@@ -623,12 +632,12 @@ async function readyAgyToSleep(
   try {
     const pane = item.pane
     const agent = pane ? await agentGet(pane) : null
-    const actualSession = agent?.session ? (deps.agy.rootSession(agent.session) ?? agent.session) : null
+    const actualSession = agent?.session ? (deps.agy.rootSession(agent.session, true) ?? agent.session) : null
     if (!agent || agent.kind !== AGY_AGENT || actualSession !== (item.session ?? null))
       return { ok: false, why: 'gone' }
     if (agent.status === 'blocked') return { ok: false, why: 'dialog' }
     if (agent.status !== 'idle' && agent.status !== 'done') return { ok: false, why: 'busy' }
-    if (item.session && (deps.agy.hasRunningSubagent(item.session) || deps.agy.hasRunningBgTask(item.session)))
+    if (item.session && (deps.agy.hasRunningSubagent(item.session, true) || deps.agy.hasRunningBgTask(item.session)))
       return { ok: false, why: 'tasks' }
     let agentStatus = agent.status
     let screen = await herdrText(['agent', 'read', pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'], 10_000)
@@ -644,12 +653,12 @@ async function readyAgyToSleep(
         if (!agyFeedbackSurvey(screen) && agyDraft(screen) !== null) break
       }
       const after = await agentGet(pane)
-      const afterSession = after?.session ? (deps.agy.rootSession(after.session) ?? after.session) : null
+      const afterSession = after?.session ? (deps.agy.rootSession(after.session, true) ?? after.session) : null
       if (!after || after.kind !== AGY_AGENT || afterSession !== (item.session ?? null))
         return { ok: false, why: 'gone' }
       if (after.status === 'blocked') return { ok: false, why: 'dialog' }
       if (after.status !== 'idle' && after.status !== 'done') return { ok: false, why: 'busy' }
-      if (item.session && (deps.agy.hasRunningSubagent(item.session) || deps.agy.hasRunningBgTask(item.session)))
+      if (item.session && (deps.agy.hasRunningSubagent(item.session, true) || deps.agy.hasRunningBgTask(item.session)))
         return { ok: false, why: 'tasks' }
       agentStatus = after.status
     }
@@ -980,7 +989,7 @@ export async function send(
   const refused = (agent: HerdrAgent | null): Extract<ActionResult, { ok: false }> | null => {
     const actualSession =
       agent?.kind === AGY_AGENT && agent.session && agent.session !== expectedSession
-        ? (deps.agy.rootSession(agent.session) ?? agent.session)
+        ? (deps.agy.rootSession(agent.session, true) ?? agent.session)
         : (agent?.session ?? null)
     if (
       !agent ||
@@ -988,7 +997,7 @@ export async function send(
       (permitAgyDelivery &&
         (agent.session !== expectedSession ||
           agent.kind !== AGY_AGENT ||
-          deps.agy.rootSession(expectedSession) !== expectedSession))
+          deps.agy.rootSession(expectedSession, true) !== expectedSession))
     )
       return changed()
     if (permitAgyDelivery && agent.status !== 'idle' && agent.status !== 'done')
@@ -1002,7 +1011,7 @@ export async function send(
           expectedSession &&
           claudeTurnStopped(readCard(expectedSession))
         )) ||
-        (agent.kind === AGY_AGENT && expectedSession && deps.agy.hasRunningSubagent(expectedSession)))
+        (agent.kind === AGY_AGENT && expectedSession && deps.agy.hasRunningSubagent(expectedSession, true)))
     )
       return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
     return null

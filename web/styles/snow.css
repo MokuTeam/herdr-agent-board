@@ -36,6 +36,8 @@
   --snow-snowman-rim: rgba(110, 145, 195, 0.48);
   --snow-snowman-carrot: #f07b2c;
   --snow-snowman-twig: #6e5544;
+  --snow-ball-dusk: rgba(84, 118, 174, 0.44);
+  --snow-puddle: rgba(126, 170, 222, 0.55);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -65,6 +67,8 @@
     --snow-snowman-rim: rgba(210, 228, 255, 0.28);
     --snow-snowman-carrot: #ff8c3a;
     --snow-snowman-twig: #8c6e58;
+    --snow-ball-dusk: rgba(48, 72, 120, 0.5);
+    --snow-puddle: rgba(110, 158, 216, 0.5);
   }
 }
 
@@ -94,6 +98,8 @@
   --snow-snowman-rim: rgba(210, 228, 255, 0.28);
   --snow-snowman-carrot: #ff8c3a;
   --snow-snowman-twig: #8c6e58;
+  --snow-ball-dusk: rgba(48, 72, 120, 0.5);
+  --snow-puddle: rgba(110, 158, 216, 0.5);
 }
 
 :root[data-snow="1"] .card {
@@ -317,6 +323,76 @@
 .snow-frog-beanie[data-fading="1"] { opacity: 0; }
 .snow-frog-arm-wave { transform-origin: 46.5px 23.4px; }
 .snow-frog-sparkle { pointer-events: none; }
+/* The hand in the floor's snow and who stands there (#1414: components/SnowYard.ts, Snowman.tsx).
+   A ball is three discs of one size: its snow, its grains, which turn, and the light, which does
+   not. Nothing here takes a click; on a touch screen a strip over the free floor lets a finger take
+   the snow and leaves every vertical swipe to the page. */
+.snow-hand { position: absolute; left: 0; right: 0; bottom: 0; height: 0; pointer-events: none; }
+@media (any-pointer: coarse) {
+  .snow-hand { pointer-events: auto; touch-action: pan-y pinch-zoom; -webkit-touch-callout: none; }
+}
+:root[data-snow-hand="over"] body { cursor: grab; }
+:root[data-snow-hand="hold"], :root[data-snow-hand="hold"] * { cursor: grabbing !important; }
+.snow-balls { position: absolute; top: 0; left: 0; width: 0; height: 0; }
+.snow-ball { position: absolute; top: -35px; left: -35px; width: 70px; height: 70px; }
+.snow-ball > * { position: absolute; inset: 0; width: 70px; height: 70px; border-radius: 50%; }
+.snow-ball-body { background: radial-gradient(circle at 36% 30%, #fff, var(--snow-snowman-body) 46%, var(--snow-snowman-shade)); }
+.snow-ball-light { background: radial-gradient(circle at 34% 27%, rgba(255, 255, 255, 0.7), transparent 36%), radial-gradient(circle at 37% 31%, transparent 50%, var(--snow-ball-dusk) 98%); }
+
+.snowman, .snowman-lean, .snowman-knock { position: absolute; left: 0; width: 0; height: 0; transform-origin: 0 0; }
+.snowman { bottom: 0; }
+.snowman-lean, .snowman-knock { top: 0; }
+.snowman-lean { transition: transform 1.6s ease; }
+.snowman svg { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; fill: none; stroke: none; stroke-width: 0; }
+/* Where he stands on the floor: the same soft shade the frog has under her. */
+.snowman-foot { position: absolute; bottom: -3px; height: 11px; border-radius: 50%; background: radial-gradient(closest-side, var(--snow-ball-dusk), transparent); }
+.snowman-puddle ellipse { fill: var(--snow-puddle); }
+.snowman-puddle .snowman-glint { fill: rgba(255, 255, 255, 0.65); }
+.snowman-thing { transform-box: fill-box; transform-origin: center; }
+.snowman-hat { transform-box: fill-box; transform-origin: center bottom; }
+.snowman[data-fresh] .snowman-thing { animation: snowman-put 480ms cubic-bezier(0.3, 1.5, 0.5, 1) var(--at) both; }
+.snowman[data-hat="wait"] .snowman-hat { visibility: hidden; }
+.snowman[data-hat="frog"] .snowman-hat { animation: snowman-hat-thrown 640ms linear both; }
+.snowman[data-hat="sky"] .snowman-hat { animation: snowman-hat-falls 1300ms linear both; }
+.snowman-knock[data-knock] { animation: snowman-knock 720ms ease-out; }
+@keyframes snowman-put {
+  from { opacity: 0; transform: translateY(-9px) scale(0.3); }
+  45% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+@keyframes snowman-hat-thrown {
+  0% { transform: translate(64px, 40px) rotate(84deg) scale(0.86); animation-timing-function: cubic-bezier(0.2, 0.7, 0.5, 1); }
+  52% { transform: translate(20px, -30px) rotate(-16deg); animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.6); }
+  80% { transform: translate(0, 0) rotate(4deg) scale(1.08, 0.84); animation-timing-function: ease-out; }
+  100% { transform: none; }
+}
+@keyframes snowman-hat-falls {
+  0% { opacity: 0; transform: translate(-34px, -170px) rotate(-38deg); animation-timing-function: ease-in-out; }
+  12% { opacity: 1; }
+  34% { transform: translate(22px, -112px) rotate(26deg); animation-timing-function: ease-in-out; }
+  62% { transform: translate(-12px, -50px) rotate(-16deg); animation-timing-function: ease-in; }
+  86% { transform: translate(0, 0) rotate(3deg) scale(1.08, 0.84); animation-timing-function: ease-out; }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes snowman-knock {
+  18% { transform: rotate(-7deg); }
+  42% { transform: rotate(5deg); }
+  66% { transform: rotate(-2.6deg); }
+  84% { transform: rotate(1deg); }
+}
+
+/* One line somebody on the floor says, gone by itself. */
+.snow-say { position: absolute; left: 0; bottom: 0; width: max-content; max-width: 230px; padding: 6px 11px 7px; border-radius: 13px; background: var(--surface); color: var(--label); box-shadow: 0 0 0 1px var(--border), 0 6px 18px rgba(20, 34, 60, 0.18); font: 500 12.5px/1.35 var(--font); text-wrap: balance; pointer-events: none; transform-origin: var(--tip, 50%) 100%; animation: snow-say 3.8s ease-out both; }
+.snow-say::after { content: ""; position: absolute; bottom: -4px; left: var(--tip, 50%); width: 9px; height: 9px; margin-left: -4.5px; background: inherit; box-shadow: 1px 1px 0 var(--border); transform: rotate(45deg); border-radius: 0 0 2px 0; }
+.snow-say[hidden] { display: none; }
+@keyframes snow-say {
+  from { opacity: 0; transform: translateY(5px) scale(0.9); }
+  5% { opacity: 1; transform: none; }
+  92% { opacity: 1; }
+  to { opacity: 0; }
+}
+.snow-frog-lids { display: none; }
+.snow-frog[data-mood="sulk"] .snow-frog-lids { display: inline; }
 /* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
    either, so the board is drawn as it is without snow (#1065). */
 :root[data-snow-rest] .snow-heaps { opacity: 0; }
@@ -330,7 +406,8 @@
   .snow-icicles { transition: none; }
   .snow-frog { transition: opacity 120ms ease; }
   .snow-frog:active { opacity: 0.78; }
-  .snow-frog-snowman, .snow-frog-beanie { transition: none; }
+  .snow-frog-snowman, .snow-frog-beanie, .snowman-lean { transition: none; }
+  .snowman *, .snow-say { animation: none !important; }
   :root[data-snow="1"] .card::before {
     animation: none !important;
   }

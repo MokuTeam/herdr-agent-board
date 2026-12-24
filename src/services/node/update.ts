@@ -71,7 +71,7 @@ import {
 } from '../../adapters/plugin-update.ts'
 import { bunInstall, gitIn } from '../../adapters/self-update.ts'
 import { ARCHIVE_COMMIT_FILE } from '../../core/node-texts.ts'
-import { firstLines, lockChanges, planFor } from '../../core/self-update.ts'
+import { firstLines, lockChanges, notDone, planFor } from '../../core/self-update.ts'
 import { readTar, type TarEntry } from '../../core/tar.ts'
 import type { GitResult, StepResult } from '../self-update.ts'
 
@@ -254,7 +254,7 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
         d.log(`node: the installer for ${short(now)} failed: ${firstLines(r.detail, 2) || 'no output'}`)
         return
       }
-      for (const line of r.detail.split(/\r?\n/)) if (line.includes(': not changed:')) d.log(`node: ${line.trim()}`)
+      for (const line of notDone(r.detail)) d.log(`node: ${line}`)
       mkdirSync(d.dir, { recursive: true })
       writeFileSync(installedFile, `${JSON.stringify({ commit: now, at: Date.now() })}\n`)
       d.log(

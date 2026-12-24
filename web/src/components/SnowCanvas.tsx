@@ -61,6 +61,7 @@ import {
   PHONE_QUERY,
   paintTile,
   planClearPasses,
+  puffSnow,
   resizeGrid,
   resolveSnowEnabled,
   resolveSnowLight,
@@ -83,9 +84,20 @@ import {
   tileBudget,
   viewScale,
 } from '../models/snow.ts'
+import {
+  type Ball,
+  GRAVITY,
+  openStretches,
+  type Post,
+  type Wobble as SpringVar,
+  stepWobble as stepSpringVar,
+  wakeYard,
+} from '../models/snowball.ts'
+import { figureOf, kept, LINES, lookOf, pickLook } from '../models/snowman.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { storage } from '../state/storage.ts'
 import { Store, useStore } from '../state/store.ts'
+import { changeWinter, useWinter } from '../state/winter.ts'
 import {
   createIceTinkle,
   createIcicleSpriteCache,
@@ -106,6 +118,8 @@ import {
   SNOWMAN_W,
   SnowFrog,
 } from './SnowFrog.tsx'
+import { type HatState, SnowmanFigure } from './Snowman.tsx'
+import { type Placed, type SnowYard, snowYard } from './SnowYard.ts'
 import {
   placeOf,
   seasonAnchor,
@@ -523,23 +537,6 @@ function drawFlakes(
   ctx.globalAlpha = 1
 }
 
-interface SpringVar {
-  v: number
-  vel: number
-}
-
-function stepSpringVar(s: SpringVar, target: number, damping: number, response: number, dt: number): void {
-  const omega = (2 * Math.PI) / response
-  const k = omega * omega
-  const c = 2 * damping * omega
-  for (let left = dt; left > 0; left -= 1 / 240) {
-    const h = Math.min(left, 1 / 240)
-    const f = -k * (s.v - target) - c * s.vel
-    s.vel += f * h
-    s.v += s.vel * h
-  }
-}
-
 const TRANSLATE3D_PX = /^translate3d\(([-\d.eE+]+)px,\s*([-\d.eE+]+)px,/
 
 /**
@@ -791,6 +788,21 @@ export function SnowCanvas({
   const icicleToggleTriggerRef = useRef<((on: boolean) => void) | null>(null)
   const filterChangedRef = useRef(false)
 
+  // What was built from the floor's snow (#1414), where it stands on this page, and the hats of those
+  // built here just now.
+  const winter = useWinter(enabled)
+  const winterRef = useRef(winter)
+  winterRef.current = winter
+  const tRef = useRef(t)
+  tRef.current = t
+  const [placed, setPlaced] = useState<readonly Placed[]>([])
+  const [hats, setHats] = useState<Readonly<Record<string, HatState>>>({})
+  const stripRef = useRef<HTMLDivElement>(null)
+  const ballsRef = useRef<HTMLDivElement>(null)
+  const sayRef = useRef<HTMLDivElement>(null)
+  const yardRef = useRef<SnowYard | null>(null)
+  const placeTriggerRef = useRef<(() => void) | null>(null)
+
   const [fadingOut, setFadingOut] = useState(false)
   const prevEnabledRef = useRef(enabled)
   useEffect(() => {
@@ -1021,7 +1033,19 @@ export function SnowCanvas({
     let swipeY1 = 0
     let swipeAt1 = 0
 
-    type FrogPhase = 'idle' | 'pass' | 'turn' | 'return' | 'turnHome' | 'wave'
+    type FrogPhase =
+      | 'idle'
+      | 'pass'
+      | 'turn'
+      | 'return'
+      | 'turnHome'
+      | 'wave'
+      // With somebody on the floor (#1414): she stops before him, brings him his hat, takes offence, throws back.
+      | 'honk'
+      | 'gift'
+      | 'given'
+      | 'sulk'
+      | 'aim'
     const frog = {
       phase: 'idle' as FrogPhase,
       x: { v: 0, vel: 0 } as SpringVar,
@@ -1044,7 +1068,21 @@ export function SnowCanvas({
       eggPop: { v: 0, vel: 0 } as SpringVar,
       eggTarget: 0,
       eggActive: 'none' as ClearEasterEgg,
+      /** 1 while she drives around somebody, in front of him: nearer, so larger. */
+      near: { v: 0, vel: 0 } as SpringVar,
+      honked: new Set<string>(),
+      gift: null as { id: string; x: number } | null,
+      /** Hit while at work: she comes back to it later. */
+      grudge: false,
+      hits: 0,
+      throws: 0,
     }
+    let yard: SnowYard | null = null
+    let cardRects: readonly CardRect[] = []
+    let placedKey = ''
+    let ballKnocks = 0
+    let pokes = 0
+    const hatTimers = new Set<ReturnType<typeof setTimeout>>()
     const clearOpts = { chutePx: 0, chuteYPx: 0, sprayDir: 1 as -1 | 1, fraction: 1 }
     const icicleStepOpts = { allowSpawns: true }
 
@@ -1098,8 +1136,9 @@ export function SnowCanvas({
     const applyFrogTransform = (bobY: number) => {
       const btn = frogBtnRef.current
       if (!btn) return
-      const sx = frog.scale.v * frog.facing.v
-      const sy = frog.scale.v
+      const size = frog.scale.v * (1 + 0.12 * frog.near.v)
+      const sx = size * frog.facing.v
+      const sy = size
       const ty = frog.y.v + bobY
       const nextTransform = `translate3d(${frog.x.v.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
       if (nextTransform !== prevFrogTransform) {
@@ -1124,6 +1163,112 @@ export function SnowCanvas({
       } else if (frog.eggActive === 'beanie' && beanieRef.current) {
         beanieRef.current.style.transform = `scale(${frog.eggPop.v.toFixed(4)})`
       }
+    }
+
+    /** A line over a place on the floor (content px, and how high over it), gone by itself. */
+    const say = (key: string, x: number, up: number, vars?: Record<string, number>) => {
+      const el = sayRef.current
+      const text = tRef.current?.(key, vars)
+      if (!el || !text) return
+      el.textContent = text
+      el.hidden = false
+      const half = el.offsetWidth / 2
+      const left = Math.max(6, Math.min(frog.layerW - half * 2 - 6, x - half))
+      el.style.left = `${left.toFixed(1)}px`
+      el.style.bottom = `${Math.round(up + 9)}px`
+      el.style.setProperty('--tip', `${Math.max(14, Math.min(half * 2 - 14, x - left)).toFixed(1)}px`)
+      // From the start again, also when the last line is not gone yet.
+      el.style.animation = 'none'
+      void el.offsetWidth
+      el.style.animation = ''
+    }
+    const frogSays = (key: string, vars?: Record<string, number>) => say(key, frog.x.v + FROG_W * 0.64, FROG_H, vars)
+    const manSays = (key: string, at: Placed) =>
+      say(key, at.x, (at.figure.high + at.man.r[2] * 1.2) * at.figure.scale * (1 - 0.5 * at.man.melt))
+    const knock = (id: string) => {
+      const el = frogTrackRef.current?.querySelector(`[data-man="${id}"] .snowman-knock`)
+      if (!el) return
+      el.removeAttribute('data-knock')
+      void (el as HTMLElement).offsetWidth
+      el.setAttribute('data-knock', '1')
+    }
+    const setMood = (mood: 'sulk' | null) => {
+      if (!frogBtnRef.current) return
+      if (mood) frogBtnRef.current.dataset.mood = mood
+      else delete frogBtnRef.current.dataset.mood
+    }
+    const sulk = () => {
+      frog.grudge = false
+      frog.phase = 'sulk'
+      frog.pauseLeft = 4
+      setMood('sulk')
+    }
+
+    /** The snowmen where they stand on a page of this width, smaller under a card that hangs low. */
+    const placeMen = () => {
+      const { layerW, layerH } = frog
+      const next = layerW
+        ? winterRef.current.snowmen.map(man => {
+            const x = Math.max(44, Math.min(Math.max(44, frog.homeX - 34), man.x * layerW))
+            const side = man.r[1] + 34
+            let room = layerH
+            for (const r of cardRects)
+              if (r.left < x + side && r.left + r.width > x - side)
+                room = Math.min(room, layerH - r.top - (r.height ?? 0) - 6)
+            return { man, x, figure: figureOf(man.r, Math.max(0, room)) }
+          })
+        : []
+      yard?.setMen(next)
+      const key = JSON.stringify(next)
+      if (key === placedKey) return
+      placedKey = key
+      setPlaced(next)
+    }
+    placeTriggerRef.current = placeMen
+
+    /** Three on one another: he is a snowman, and one of the board's. */
+    const built = (balls: readonly [Ball, Ball, Ball]) => {
+      const { x } = balls[0]
+      const id = `m${Date.now().toString(36)}${Math.floor(Math.random() * 46656).toString(36)}`
+      const standing = winterRef.current.snowmen.filter(s => s.melt < 1).map(s => s.look)
+      setHats(all => ({ ...all, [id]: 'wait' }))
+      changeWinter({
+        op: 'snowman',
+        id,
+        x: Math.max(0, Math.min(1, x / frog.layerW)),
+        r: [kept(balls[0].r), kept(balls[1].r), kept(balls[2].r)],
+        look: pickLook(Math.random, standing),
+      })
+      if (frog.phase === 'idle' && frog.homeX - x < Math.max(440, frog.layerW * 0.45)) {
+        clearEgg()
+        frog.egg = 'none'
+        frog.gift = { id, x: x + balls[0].r }
+        frog.phase = 'gift'
+        frog.pauseLeft = 1.3
+        return
+      }
+      const timer = setTimeout(() => {
+        hatTimers.delete(timer)
+        setHats(all => ({ ...all, [id]: 'sky' }))
+      }, 2700)
+      hatTimers.add(timer)
+    }
+
+    /** What the frog's machine takes between two places: the snow, a lone ball and what is left of a melted one. */
+    const clearTo = (from: number, to: number, standing: readonly Post[]) => {
+      let removed = 0
+      for (const [a, b] of openStretches(from, to, standing)) removed += clearFloorRange(world, a, b, clearOpts)
+      const lo = Math.min(from, to)
+      const hi = Math.max(from, to)
+      if (yard?.swallow(lo, hi))
+        puffSnow(world, clearOpts.chutePx, clearOpts.chuteYPx, clearOpts.sprayDir * 190, -190, 26)
+      for (const man of winterRef.current.snowmen) {
+        const x = man.x * frog.layerW
+        if (man.melt < 1 || x < lo || x >= hi) continue
+        changeWinter({ op: 'snowman-off', id: man.id })
+        frogSays('frog.puddle')
+      }
+      return removed
     }
 
     /**
@@ -1481,6 +1626,11 @@ export function SnowCanvas({
         }
       }
       if (rects.length) hadCards = true
+      cardRects = rects
+      let lowest = 0
+      for (const r of rects) lowest = Math.max(lowest, r.top + (r.height ?? 0))
+      yard?.layout(layerW, world.floor ? world.floor.row * CELL : layerH, lowest)
+      placeMen()
       if (staticFlakesDirty) {
         seedStaticSnow(world)
         canvas.hidden = !world.snowing
@@ -1523,6 +1673,8 @@ export function SnowCanvas({
 
     const frogMoving = () =>
       frog.phase !== 'idle' ||
+      Math.abs(frog.near.v) > 0.002 ||
+      frog.y.v !== 0 ||
       Math.abs(frog.scale.v - frog.scaleTarget) > 0.002 ||
       Math.abs(frog.scale.vel) > 0.01 ||
       Math.abs(frog.eggPop.v - frog.eggTarget) > 0.002 ||
@@ -1536,6 +1688,7 @@ export function SnowCanvas({
       world.sprayCount > 0 ||
       grainsBusy(world) ||
       swipePending ||
+      yard?.busy() === true ||
       (iciclesOnRef.current && !lightRef.current && iciclesInFlight(icicles))
 
     const refreshIdleAge = (nowMs = Date.now()) => {
@@ -1561,6 +1714,7 @@ export function SnowCanvas({
       hide: () => {
         pendingTime = 0
         onPointerReset()
+        yard?.cancel()
       },
       unlock: () => {
         if (bellsOnRef.current) tinkle.unlock()
@@ -1568,6 +1722,59 @@ export function SnowCanvas({
     })
     const { clock } = engine
     scrollingNow = () => clock.scrolling
+
+    // With reduced motion there are no frames to roll a ball in: the snowmen stand, the snow lies.
+    if (!reducedMotion)
+      yard = snowYard({
+        world,
+        origin,
+        balls: () => ballsRef.current,
+        strip: () => stripRef.current,
+        wake: () => engine.wake(),
+        free: target =>
+          target instanceof Element &&
+          enabledRef.current &&
+          document.documentElement.dataset.snowRest === undefined &&
+          !target.closest(INTERACTIVE_SEL) &&
+          (target.closest('#board, .snow-hand') !== null || target.matches('html, body, .page')),
+        whole: built,
+        hit(post, _ball, speed) {
+          if (speed < 240) return
+          if (post.id === 'frog') {
+            frog.hits++
+            frogSays(`frog.hit.${1 + ((frog.hits - 1) % 3)}`)
+            frog.y.vel = -70
+            if (frog.phase === 'idle') {
+              clearEgg()
+              frog.egg = 'none'
+              sulk()
+            } else frog.grudge = frog.phase !== 'sulk' && frog.phase !== 'aim'
+            return
+          }
+          const at = yard?.men().find(p => p.man.id === post.id)
+          if (!at) return
+          knock(post.id)
+          manSays(`man.hit.${1 + (pokes++ % 2)}`, at)
+        },
+        ice(x0, y0, x1, y1, dt) {
+          if (!enabledRef.current || !iciclesOnRef.current) return 0
+          const broken = swipeIcicles(icicles, world, x0, y0, x1, y1, dt)
+          ballKnocks += broken
+          return broken
+        },
+        poke(at) {
+          if (at.man.melt >= 1) {
+            manSays('man.gone', at)
+            changeWinter({ op: 'snowman-off', id: at.man.id })
+            return
+          }
+          knock(at.man.id)
+          const line = 1 + (pokes++ % LINES)
+          manSays(at.man.melt > 0.35 ? `man.melt.${line}` : `man.${lookOf(at.man.look).id}.${line}`, at)
+        },
+        apart: at => changeWinter({ op: 'snowman-off', id: at.man.id }),
+      })
+    yardRef.current = yard
 
     function tick(now: number, dt: number, awake: boolean, x: number, y: number) {
       const isEnabled = enabledRef.current
@@ -1577,12 +1784,14 @@ export function SnowCanvas({
       world.fade = stepFade(world.fade, awake ? 1 : 0, dt, FADE_IN_SEC, isEnabled ? FADE_OUT_SEC : 0.45)
 
       const frogBusy = frogMoving()
+      const playing = yard?.busy() === true
 
       if (
         (isEnabled && !needsFrame()) ||
         (!awake &&
           world.fade <= 0.001 &&
           !frogBusy &&
+          !playing &&
           world.sprayCount === 0 &&
           (!isEnabled || (world.nextLen === 0 && !iciclesInFlight(icicles)) || now - lastAwakeAt > LAND_MS))
       ) {
@@ -1606,7 +1815,7 @@ export function SnowCanvas({
       if (banded) alignBand(y)
       // While a finger scrolls, the heaps and ice already move with the page. Leave the
       // viewport alone too; do not pay a fresh canvas commit, or catch up missed steps.
-      if (awake && clock.scrolling && lightRef.current && !frogBusy && !world.sprayCount) {
+      if (awake && clock.scrolling && lightRef.current && !frogBusy && !playing && !world.sprayCount) {
         if (banded) drawHeaps(TILES_PER_FRAME, gap)
         pendingTime = 0
         return true
@@ -1618,7 +1827,7 @@ export function SnowCanvas({
       world.viewY = y - origin.y
       pendingTime += dt
       // Keep direct gestures responsive between particle paints.
-      if (!particleDue && !frogBusy && !swipePending && !world.sprayCount && !world.wiped) return true
+      if (!particleDue && !frogBusy && !playing && !swipePending && !world.sprayCount && !world.wiped) return true
       const elapsed = pendingTime
       pendingTime = 0
 
@@ -1653,20 +1862,46 @@ export function SnowCanvas({
           }
         }
         let bobY = 0
+        let beside = false
+        if (frog.phase !== 'wave' && (frog.y.v !== 0 || frog.y.vel !== 0)) {
+          stepSpringVar(frog.y, 0, 0.6, 0.26, dt)
+          if (Math.abs(frog.y.v) < 0.1 && Math.abs(frog.y.vel) < 2) frog.y.v = frog.y.vel = 0
+        }
         if (frog.phase === 'pass') {
           const dir = frog.passDir
+          const standing = yard?.standing() ?? []
+          // Somebody ahead: she brakes, stops and honks once, then drives around him, never through.
+          const nose = dir === -1 ? frog.x.v + 4 : frog.x.v + FROG_W - 4
+          let brake = Number.POSITIVE_INFINITY
+          for (const post of standing) {
+            const gap = (post.x - dir * post.half - nose) * dir
+            if (gap < 30 && gap > -FROG_W - post.half * 2) beside = true
+            if (gap <= 0 || frog.honked.has(post.id)) continue
+            brake = Math.min(brake, gap)
+            if (gap > 14) continue
+            frog.honked.add(post.id)
+            frog.phase = 'honk'
+            frog.pauseLeft = 1.15
+            frog.x.vel = 0
+            frog.y.vel = -90
+            frogSays('frog.honk')
+          }
           const targetFacing = dir === -1 ? 1 : -1
           stepSpringVar(frog.facing, targetFacing, 0.85, 0.22, dt)
           const endX = dir === -1 ? 8 : frog.homeX
           const remaining = (endX - frog.x.v) * dir
           const baseCruise = Math.max(460, Math.min(1150, frog.layerW / 1.15))
           const passFactor = 0.85 + 0.3 * (frog.passIndex / Math.max(1, frog.passCount - 1))
-          const targetSpeed =
+          const targetSpeed = Math.min(
             remaining < 56
               ? Math.max(110, baseCruise * passFactor * (Math.max(0, remaining) / 56))
-              : baseCruise * passFactor
-          frog.x.vel += (dir * targetSpeed - frog.x.vel) * Math.min(1, dt * 10)
-          frog.x.v += frog.x.vel * dt
+              : baseCruise * passFactor * (beside ? 0.55 : 1),
+            Math.max(70, brake * 4),
+          )
+          if (frog.phase === 'pass') {
+            frog.x.vel += (dir * targetSpeed - frog.x.vel) * Math.min(1, dt * (brake < 200 ? 22 : 10))
+            frog.x.v += frog.x.vel * dt
+          }
           const passesLeft = frog.passCount - frog.passIndex
           const fraction = passesLeft <= 1 ? 1 : 1 / passesLeft
           const frontX = dir === -1 ? Math.max(0, frog.x.v + 10) : Math.min(frog.layerW, frog.x.v + FROG_W - 10)
@@ -1676,7 +1911,7 @@ export function SnowCanvas({
           clearOpts.fraction = fraction
           let removed = 0
           if ((frontX - frog.lastClearX) * dir > 0) {
-            removed = clearFloorRange(world, frog.lastClearX, frontX, clearOpts)
+            removed = clearTo(frog.lastClearX, frontX, standing)
             frog.lastClearX = frontX
           }
           frog.wheelAngle -= Math.abs(frog.x.vel) * dt * 8
@@ -1685,7 +1920,7 @@ export function SnowCanvas({
           if (remaining <= 2) {
             const flushTo = dir === -1 ? 0 : frog.layerW
             if ((flushTo - frog.lastClearX) * dir > 0) {
-              clearFloorRange(world, frog.lastClearX, flushTo, clearOpts)
+              clearTo(frog.lastClearX, flushTo, standing)
             }
             frog.passIndex++
             if (frog.passIndex < frog.passCount) {
@@ -1695,6 +1930,7 @@ export function SnowCanvas({
               frog.pauseLeft = 0.12
             } else {
               finishFloorClear(world)
+              if (yard) wakeYard(yard.yard)
               if (dir === -1) {
                 frog.passDir = 1
                 frog.phase = 'turn'
@@ -1703,6 +1939,60 @@ export function SnowCanvas({
                 frog.phase = 'turnHome'
               }
             }
+          }
+        } else if (frog.phase === 'honk') {
+          const before = frog.pauseLeft
+          frog.pauseLeft -= dt
+          beside = true
+          if (before > 0.62 && frog.pauseLeft <= 0.62) frog.y.vel = -80
+          if (frog.pauseLeft <= 0) {
+            frog.phase = 'pass'
+            frogSays('frog.around')
+          }
+        } else if (frog.phase === 'gift') {
+          frog.pauseLeft -= dt
+          if (frog.pauseLeft <= 0 && frog.gift) {
+            const stop = Math.min(frog.homeX, frog.gift.x + 7)
+            stepSpringVar(frog.x, stop, 1.0, 0.5, dt)
+            frog.wheelAngle -= Math.abs(frog.x.vel) * dt * 8
+            if (Math.abs(frog.x.v - stop) < 1.5 && Math.abs(frog.x.vel) < 16) {
+              const { id } = frog.gift
+              frog.gift = null
+              frog.phase = 'given'
+              frog.pauseLeft = 1.5
+              frog.y.vel = -150
+              setHats(all => ({ ...all, [id]: 'frog' }))
+            }
+          }
+        } else if (frog.phase === 'given') {
+          const before = frog.pauseLeft
+          frog.pauseLeft -= dt
+          if (before > 0.9 && frog.pauseLeft <= 0.9) frogSays('frog.hat')
+          if (frog.pauseLeft <= 0) frog.phase = 'return'
+        } else if (frog.phase === 'sulk') {
+          stepSpringVar(frog.facing, -1, 0.8, 0.28, dt)
+          frog.pauseLeft -= dt
+          if (frog.pauseLeft <= 0) {
+            frog.phase = 'aim'
+            frog.pauseLeft = 0.6
+            setMood(null)
+          }
+        } else if (frog.phase === 'aim') {
+          stepSpringVar(frog.facing, 1, 0.82, 0.24, dt)
+          frog.pauseLeft -= dt
+          if (frog.pauseLeft <= 0 && yard) {
+            // One back, to where the hand is, or was a moment ago.
+            const fresh = now - yard.last.at < 20_000
+            const fromX = frog.x.v + 14
+            const fromY = frog.layerH - FROG_H - 6
+            const tx = fresh ? yard.last.x : Math.max(60, fromX - 340)
+            const ty = fresh ? Math.min(yard.last.y, frog.layerH - 40) : fromY - 180
+            const time = Math.max(0.5, Math.min(1.05, Math.hypot(tx - fromX, ty - fromY) / 900))
+            yard.toss('frog', fromX, fromY, tx, ty, 11, time, GRAVITY)
+            frog.throws++
+            frogSays('frog.back', { you: frog.hits, frog: frog.throws })
+            frog.y.vel = -120
+            frog.phase = 'turnHome'
           }
         } else if (frog.phase === 'turn') {
           const endX = frog.passDir === 1 ? 8 : frog.homeX
@@ -1767,6 +2057,7 @@ export function SnowCanvas({
             } else {
               frog.phase = 'idle'
               if (frogBtnRef.current) delete frogBtnRef.current.dataset.clearing
+              if (frog.grudge) sulk()
             }
           }
         } else if (frog.phase === 'wave') {
@@ -1792,7 +2083,15 @@ export function SnowCanvas({
             if (frogBtnRef.current) delete frogBtnRef.current.dataset.clearing
           }
         }
+        stepSpringVar(frog.near, beside ? 1 : 0, 1.0, 0.3, dt)
+        if (!beside && Math.abs(frog.near.v) < 0.002) frog.near.v = frog.near.vel = 0
         applyFrogTransform(bobY)
+      }
+      if (yard && playing) {
+        yard.setFrog({ id: 'frog', x: frog.x.v + FROG_W / 2, half: 25, high: FROG_H - 6 })
+        yard.step(dt)
+        knocked += ballKnocks
+        ballKnocks = 0
       }
 
       world.crosswind = windRef.current
@@ -1823,7 +2122,7 @@ export function SnowCanvas({
       // Preserve urgent tiles on every frame; pace off-band scroll strips, mass shifts, and passive
       // settling, and defer non-urgent heap commits on frames that already repainted static ice.
       if (world.dirtyLen || world.wiped) {
-        const urgent = frogBusy || world.sprayCount > 0 || world.riders.length > 0 || world.wiped
+        const urgent = frogBusy || playing || world.sprayCount > 0 || world.riders.length > 0 || world.wiped
         if (urgent) {
           nextSettlePaint = 0
           nextHeapPaint = 0
@@ -1881,6 +2180,7 @@ export function SnowCanvas({
         }
         if (frog.phase !== 'idle') {
           frog.scale.vel = Math.min(frog.scale.vel, -1.8)
+          if (frog.phase === 'sulk') frogSays('frog.sulk')
           return
         }
         clearEgg()
@@ -1899,6 +2199,10 @@ export function SnowCanvas({
         frog.passDir = -1
         frog.lastClearX = frog.layerW
         frog.egg = rollClearEasterEgg()
+        // Her own little one needs a free place beside her.
+        if (frog.egg === 'snowman' && yard?.standing().some(p => p.x + p.half > frog.homeX - SNOWMAN_W - SNOWMAN_GAP))
+          frog.egg = 'wave'
+        frog.honked.clear()
         frog.phase = 'pass'
         frog.scaleTarget = 1
         if (frogBtnRef.current) frogBtnRef.current.dataset.clearing = '1'
@@ -1936,6 +2240,7 @@ export function SnowCanvas({
     const onIcicleMove = (e: PointerEvent) => {
       // Light ice is static. In particular, a touch scroll must not wake a dry board.
       if (disposed || !enabledRef.current || !iciclesOnRef.current || reducedMotion || lightRef.current) return
+      if (yard?.held) return
       if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return
       const now = performance.now()
       const blocked = e.target instanceof Element && e.target.closest(INTERACTIVE_SEL) !== null
@@ -2026,9 +2331,9 @@ export function SnowCanvas({
       brushPrevX = e.clientX
       brushPrevY = e.clientY
       brushHasPrev = true
-      if (e.pointerType !== 'mouse' || !enabledRef.current || reducedMotion) return
+      if (e.pointerType !== 'mouse' || !enabledRef.current || reducedMotion || yard?.held) return
       if (!engine.running && (world.snowing || performance.now() < clock.restUntil)) return
-      if (!(e.target instanceof Element) || !e.target.closest('#board')) return
+      if (!(e.target instanceof Element) || !e.target.closest('#board, .snow-hand')) return
       const dx = prevValid ? e.clientX - prevX : 0
       const dy = prevValid ? e.clientY - prevY : 0
       const steps = Math.max(1, Math.min(8, Math.ceil(Math.hypot(dx, dy) / BRUSH_RADIUS_PX)))
@@ -2144,6 +2449,8 @@ export function SnowCanvas({
     viewport.addEventListener('contextrestored', onFlakesRestored)
     icicleCanvas.addEventListener('contextrestored', onIceRestored)
     window.addEventListener('blur', onPointerReset, { passive: true })
+    const onHandGone = () => yard?.cancel()
+    window.addEventListener('blur', onHandGone, { passive: true })
     document.addEventListener('pointerleave', onPointerReset, { passive: true })
 
     return () => {
@@ -2182,6 +2489,12 @@ export function SnowCanvas({
       viewport.removeEventListener('contextrestored', onFlakesRestored)
       icicleCanvas.removeEventListener('contextrestored', onIceRestored)
       window.removeEventListener('blur', onPointerReset)
+      window.removeEventListener('blur', onHandGone)
+      yard?.dispose()
+      setMood(null)
+      yardRef.current = null
+      placeTriggerRef.current = null
+      for (const timer of hatTimers) clearTimeout(timer)
       document.removeEventListener('pointerleave', onPointerReset)
     }
   }, [mounted, reducedMotion])
@@ -2245,6 +2558,42 @@ export function SnowCanvas({
     measureTriggerRef.current?.()
   }, [mounted, data, dropped, ui.filter, ui.sleepers, ui.column, ui.query, intensity, snowDepthCm])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the trigger reads the winter from its ref
+  useEffect(() => {
+    placeTriggerRef.current?.()
+  }, [mounted, winter])
+
+  const behind = useMemo(
+    () => (
+      <>
+        <div ref={stripRef} className="snow-hand" aria-hidden="true" />
+        <div aria-hidden="true">
+          {placed.map(({ man, x, figure }) => (
+            <SnowmanFigure
+              key={man.id}
+              man={man}
+              x={x}
+              figure={figure}
+              fresh={man.id in hats}
+              hat={hats[man.id] ?? 'on'}
+              onShown={() => yardRef.current?.settled()}
+            />
+          ))}
+        </div>
+      </>
+    ),
+    [placed, hats],
+  )
+  const before = useMemo(
+    () => (
+      <>
+        <div ref={ballsRef} className="snow-balls" aria-hidden="true" />
+        <div ref={sayRef} className="snow-say" aria-hidden="true" hidden />
+      </>
+    ),
+    [],
+  )
+
   const onFrogDown = useCallback(() => frogActionsRef.current.press(true), [])
   const onFrogUp = useCallback(() => frogActionsRef.current.press(false), [])
   const onFrogClick = useCallback(() => frogActionsRef.current.click(), [])
@@ -2282,6 +2631,8 @@ export function SnowCanvas({
           armWaveRef={armWaveRef}
           sparkleRef={sparkleRef}
           snowmanRef={snowmanRef}
+          behind={behind}
+          before={before}
           onPointerDown={onFrogDown}
           onPointerUp={onFrogUp}
           onPointerCancel={onFrogUp}

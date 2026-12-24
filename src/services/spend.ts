@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { listArchive } from '../adapters/archive-store.ts'
 import { allCards } from '../adapters/cards.ts'
-import { cwdOf } from '../adapters/claude-home.ts'
+import { cwdOf, projectCwd } from '../adapters/claude-home.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import { openDb } from '../adapters/db.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -434,7 +434,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
         const reg = live.get(sessionId)?.session
         let sessionLane = head?.category || card?.category || arch?.category || ''
         if (!sessionLane) {
-          const cwd = reg?.cwd || arch?.cwd || (await cwdOf(full)) || ''
+          const cwd = reg?.cwd || arch?.cwd || (await projectCwd(full))
           sessionLane = (cwd && categoryFor(cfg, cwd)) || 'other'
         }
         const name = head?.name || card?.name || reg?.name || arch?.name || ''
