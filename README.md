@@ -3546,7 +3546,8 @@ the web board runs.
 A node's sessions (#781) ask their questions with options on the master, which holds them: the
 buttons, Hold and the default are the master's, from either page. The node's page shows them as
 the master has them (#784): held, or when the default goes, and "went by default" is the master's
-list for that node's sessions. An answer the owner types in the node session's terminal is in the
+list. Beside them the queue there has the rest of the master's (#1574): its own sessions' questions and
+the other nodes', each with its buttons, as on the master's page. An answer the owner types in the node session's terminal is in the
 master's record as the owner's. A question the node asked before #781 shows there as a plain ask,
 answered in the terminal or with the owner's words typed into the session. A thread's default writes the board's line
 in the thread as a private entry, so on a shared thread the peers get none of it.
@@ -5549,7 +5550,9 @@ board restart ["<note>"]  once this turn is over: Claude exits and resumes in it
                           servers, settings, hooks, skills load anew), then gets
                           "[board reminder; restarted as you asked] <note>"; see Restart
 board schedule [--all]    this session's entries (every session's), those parked with an
-                          archived session too; see Archive
+                          archived session too; see Archive (--session <name|id> another
+                          session's; on a node, in a terminal outside a session, also one of
+                          another machine, by the ids board unschedule takes there)
 board schedule --move <id>  move an entry parked with an archived session to this session
                           (--session: to that one)
 board unschedule <id|all> remove an entry, a parked one too (all: every entry of this session)
@@ -6001,8 +6004,14 @@ Three more paths are the master's answers for a node only, never routes of its o
   `decisions` cut to the asking node's sessions (their keys as the node names them), and since #904
   the other machines' sessions (`items`, never the asking node's own): the node's
   cards and queue show a question the master holds as the master has it, while the node's card
-  still carries it and the master still lists it, and "went by default" is the master's. The node
-  asks again at once when the questions its cards carry for the master change. The node asks for
+  still carries it and the master still lists it, and "went by default" is the master's. Since #1574
+  also what the other machines have under way, each only while there is any: their questions
+  (`otherDecisions`), their starts (`launches`: waiting for room, starting, failed) and their schedule
+  entries (`schedules`), never the asking node's own. The node's page shows them beside its own, and
+  their buttons go up the relay; a start the master sent to this node shows as the node's own. A node or
+  a master before #1574 goes as before. The node
+  asks again at once when the questions its cards carry for the master change, and when an answer, a
+  start or an entry it passed up was taken. The node asks for
   them every 15 seconds while the master's stream is up and its flags came, and when they change; it puts them in its own payload, so its page
   shows those panels with the master's data, and their calls go up the relay. While the master is
   away the node keeps the last ones, its calls answer 503 and the page's banner says the shared

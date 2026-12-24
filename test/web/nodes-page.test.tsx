@@ -459,6 +459,27 @@ describe('a start placed on a device (#502, design 8.3)', () => {
       renderInBoard(<LaunchCard launch={launch({ step: 'placing', place: {} })} look={look(DEVICES)} />, board()),
     )
     expect(choosing).not.toContain('card-device-corner')
+    // A master's own start on a node's page (#1574): where it goes, not whose it is; none while it waits.
+    const relayed = html(
+      renderInBoard(
+        <LaunchCard
+          launch={launch({ step: 'cloning', device: 'desk', place: { device: 'server-1' } })}
+          look={look(DEVICES)}
+        />,
+        board(),
+      ),
+    )
+    expect(relayed).toContain('title="Agent on server-1"')
+    const waits = html(
+      renderInBoard(
+        <LaunchCard
+          launch={launch({ state: 'queued', step: 'placing', device: 'desk', place: {} })}
+          look={look(DEVICES)}
+        />,
+        board(),
+      ),
+    )
+    expect(waits).not.toContain('card-device-corner')
     const standalone = html(renderInBoard(<LaunchCard launch={launch()} look={look()} />, board()))
     expect(standalone).not.toContain('card-device-corner')
     const standalonePlacedLocal = html(
