@@ -1480,10 +1480,12 @@ describe('a call that a restart of a device would break (#1454, #1468)', () => {
     const link = {
       state: () => ({ state: 'online', since: 0, heardAt: 0 }),
       view: () => ({ status: { calls: w.calls } }),
-      fetch: async (path: string) => {
+      fetch: async (path: string, init: RequestInit = {}) => {
         w.asked.push(path)
         if (!path.endsWith('/start')) return Response.json({ ok: true, cwd: '/w/atlas', profile: '' })
-        await w.starting
+        const cut = Promise.withResolvers<never>()
+        init.signal?.addEventListener('abort', () => cut.reject(init.signal?.reason))
+        await Promise.race([w.starting, cut.promise])
         return Response.json({ ok: true, id: RUN_ID })
       },
     } as unknown as Link
@@ -1521,6 +1523,7 @@ describe('a call that a restart of a device would break (#1454, #1468)', () => {
         masterId: () => 'laptop',
         updating: id => w.updating.includes(id),
         updateWaitMs: 400,
+        startTimeoutMs: 200,
       })
     /** server-1's MokuPilot opens a call with `session`. */
     const open = async (calls: ReturnType<typeof make>, session: string) => {
@@ -1641,6 +1644,42 @@ describe('a call that a restart of a device would break (#1454, #1468)', () => {
     })
     expect(await calls.startForItem(card)).toMatchObject(refused('server-2'))
     expect(w.asked).toEqual([])
+  })
+
+  test('a start the node never answers holds the updates until its limit, or until the call ends', async () => {
+    const { w, make, open, touched } = world()
+    const calls = make()
+    onTestFinished(() => calls.close())
+    w.starting = new Promise(() => {})
+    const holds = () => [calls.starting(), touched(calls)]
+    const lost = calls.startRun(await open(calls, SID_SERVER2), { fork: true })
+    await Bun.sleep(20)
+    expect(holds()).toEqual([true, ['server-1', 'server-2']])
+    const answer = await Promise.race([lost, Bun.sleep(2000).then(() => null)])
+    expect([answer?.status, ...holds()]).toEqual([503, false, []])
+    const grant = await open(calls, SID_SERVER2)
+    const ended = calls.startRun(grant, { fork: true })
+    await Bun.sleep(20)
+    await calls.end(grant)
+    expect(holds()).toEqual([false, []])
+    await ended
+  })
+
+  test('a call that ends while its start waits for the node does not start there', async () => {
+    const { w, make, open } = world()
+    const calls = make()
+    onTestFinished(() => calls.close())
+    for (const gone of ['ended', 'revoked']) {
+      const grant = await open(calls, SID_SERVER2)
+      w.asked = []
+      w.updating = ['server-2']
+      const start = calls.startRun(grant, { fork: true })
+      await Bun.sleep(20)
+      if (gone === 'ended') await calls.end(grant)
+      else calls.revokeForNode('server-1')
+      w.updating = []
+      expect([gone, (await start).status, w.asked]).toEqual([gone, 401, []])
+    }
   })
 
   test('a call through a board that restarts itself, this one or the caller, is told at once; one of this board alone goes on', async () => {

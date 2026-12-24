@@ -949,7 +949,9 @@ one. Its reminders go with it; the threads here follow its new key. Once its sta
 way, the old card is marked moved and leaves the board, wake there forgets it (at once, or when it
 starts next, by `<state>/wake-forget.json`; until then the board there does not wake it from wake's
 file either), and its pane closes. Anything that fails
-before that leaves the session where it was (woken again when it was awake). Per-project memory is
+before that leaves the session where it was (woken again when it was awake). So does a device that
+stops answering: it has 2 minutes for a question, 30 for the work (sleep, git), and for a file 2
+minutes and its size at 16 KB/s. Per-project memory is
 not carried: it is keyed by the folder's path. The master carries the files between the two boards
 (up to 120 MB a file), so a move between two nodes works the same.
 
@@ -5586,7 +5588,8 @@ Behavior:
 - A call to a session of a node whose board is being updated waits for the node, up to 20 seconds,
   when it is opened and when its agent starts. A node that is not back by then answers 503 with "try
   again in a minute", which MokuPilot shows. So does, at once, a call through a board that is about to
-  restart itself (the master, or the node whose MokuPilot asks).
+  restart itself (the master, or the node whose MokuPilot asks). A node has 2 minutes to answer a start;
+  a run whose answer was lost has no reader, and the node closes it after 5 minutes.
 
 ### Retry-safe call exports (opt-in)
 

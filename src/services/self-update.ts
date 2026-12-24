@@ -439,7 +439,8 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
     running: () => running,
     restarts: () => restarts,
     async check(o = {}) {
-      if (running) return { at: d.now(), outcome: 'skipped', reason: 'running' }
+      // Merged already, the board on its way out: a second check would only say that it does not restart.
+      if (running || restarts) return { at: d.now(), outcome: 'skipped', reason: 'running' }
       running = true
       let restarting = false
       try {

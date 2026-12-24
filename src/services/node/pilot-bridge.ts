@@ -31,6 +31,7 @@ import {
   parseBridgeResponse,
   parseBridgeStreamChunk,
   parseOpenRequest,
+  START_ANSWER_MS,
 } from '../../core/pilot-call.ts'
 import { type ProfileSet, profileLabel } from '../../core/profiles.ts'
 import type { Config, Item } from '../../core/types.ts'
@@ -113,7 +114,6 @@ export const pilotBridgeGrantsFile = (dir = stateDir()): string => join(dir, 'pi
 
 const DEFAULT_GRANT_TTL_MS = 6 * 3600 * 1000
 const DEFAULT_RPC_TIMEOUT_MS = 30_000
-const DEFAULT_START_TIMEOUT_MS = 120_000
 const DEFAULT_FILES_TIMEOUT_MS = 300_000
 const DEFAULT_STREAM_QUEUE_BYTES = 1024 * 1024
 const EXPIRED_START_TTL_MS = 10 * 60 * 1000
@@ -144,7 +144,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
   const platform = deps.platform ?? process.platform
   const grantTtlMs = deps.grantTtlMs ?? knobMs('BOARD_PILOT_GRANT_TTL_MS', DEFAULT_GRANT_TTL_MS)
   const rpcTimeoutMs = deps.rpcTimeoutMs ?? knobMs('BOARD_PILOT_BRIDGE_MS', DEFAULT_RPC_TIMEOUT_MS)
-  const startTimeoutMs = deps.startTimeoutMs ?? knobMs('BOARD_PILOT_START_MS', DEFAULT_START_TIMEOUT_MS)
+  const startTimeoutMs = deps.startTimeoutMs ?? knobMs('BOARD_PILOT_START_MS', START_ANSWER_MS)
   const filesTimeoutMs = deps.filesTimeoutMs ?? knobMs('BOARD_PILOT_FILES_MS', DEFAULT_FILES_TIMEOUT_MS)
   const maxStreamQueueBytes = Math.max(
     64,

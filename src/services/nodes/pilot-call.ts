@@ -25,6 +25,7 @@ import {
   type PilotHarness,
   type PilotSessionSummary,
   parseOpenRequest,
+  START_ANSWER_MS,
   UUID,
 } from '../../core/pilot-call.ts'
 import { type ProfileSet, profileLabel } from '../../core/profiles.ts'
@@ -142,6 +143,8 @@ export interface NodePilotCallsDeps {
   updating?: (device: string) => boolean
   /** How long a call waits for a node that is being updated, in ms (default 20 s). */
   updateWaitMs?: number
+  /** How long a node may take to answer a start, in ms (default START_ANSWER_MS). */
+  startTimeoutMs?: number
   /** Maximum active bridge grants per calling node (#730, default 16). */
   maxGrantsPerNode?: number
 }
@@ -231,6 +234,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   const grantTtlMs = deps.grantTtlMs ?? knobMs('BOARD_PILOT_GRANT_TTL_MS', DEFAULT_GRANT_TTL_MS)
   const checkTimeoutMs = deps.checkTimeoutMs ?? knobMs('BOARD_PILOT_CHECK_MS', CHECK_TIMEOUT_MS)
   const updateWaitMs = deps.updateWaitMs ?? UPDATE_WAIT_MS
+  const startTimeoutMs = deps.startTimeoutMs ?? START_ANSWER_MS
   const maxGrantsPerNode = Math.max(1, deps.maxGrantsPerNode ?? DEFAULT_MAX_GRANTS_PER_NODE)
   const ownerKey = (ownerDevice?: string): string => ownerDevice ?? LOCAL
   const isForkExpired = (entry: OriginFork, now: number): boolean =>
@@ -519,7 +523,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     }
   }
 
-  async function forwardJson(device: string, path: string, body: string): Promise<Response> {
+  async function forwardJson(device: string, path: string, body: string, timeoutMs?: number): Promise<Response> {
     const r = reach(device)
     if ('error' in r) return jsonRes(r.status, { ok: false, error: r.error })
     try {
@@ -527,6 +531,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body,
+        ...(timeoutMs && { signal: AbortSignal.timeout(timeoutMs) }),
       })
       const text = await res.text()
       return new Response(text, {
@@ -1173,6 +1178,8 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       }
       const held = await heldByUpdate(grant.target.kind === 'node' ? grant.target.device : LOCAL, grant.ownerDevice)
       if (held) return jsonRes(503, { ok: false, error: held })
+      // Ended or revoked while it waited: as a request that comes with it now.
+      if (!grants.has(grant.id)) return jsonRes(401, { ok: false, error: 'unauthorized' })
       // Nothing awaited since the look: an update that begins from here on sees the start (inCall, starting).
       starts.push(grant)
       try {
@@ -1187,7 +1194,14 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
           }
           return answerToResponse(ans)
         }
-        const res = await forwardJson(grant.target.device, '/api/node/pilot-call/start', JSON.stringify(forwarded))
+        // Without a limit a node that stopped answering would hold the updates for good. A run it did
+        // start, its answer lost, has no reader there: the node closes it after 5 minutes.
+        const res = await forwardJson(
+          grant.target.device,
+          '/api/node/pilot-call/start',
+          JSON.stringify(forwarded),
+          startTimeoutMs,
+        )
         const text = await res.text()
         try {
           const parsed = JSON.parse(text) as { ok?: unknown; id?: unknown }
@@ -1343,10 +1357,10 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       sweep()
       const touches = (g: NodePilotCallGrant): boolean =>
         g.ownerDevice === device || (g.target.kind === 'node' && g.target.device === device)
-      return starts.some(touches) || [...grants.values()].some(g => touches(g) && live(g))
+      return [...grants.values()].some(g => touches(g) && (starts.includes(g) || live(g)))
     },
 
-    starting: () => starts.length > 0,
+    starting: () => starts.some(g => grants.has(g.id)),
 
     close() {
       for (const grant of [...grants.values()]) {

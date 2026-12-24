@@ -477,6 +477,17 @@ test('from the last look on the board says that it restarts, and no more when it
   expect(await run({ changed: ['README.md'] })).toEqual(['merge false', 'after false'])
 })
 
+test('asked again after the merge, the board still says that it restarts (#1468)', async () => {
+  const w = world()
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check()).toMatchObject({ outcome: 'updated', restarting: true })
+  const before = w.state()
+  expect(await u.check({ byHand: true })).toMatchObject({ outcome: 'skipped', reason: 'running' })
+  expect(await u.tick()).toBeNull()
+  expect(u.restarts()).toBe(true)
+  expect(w.state()).toEqual(before)
+})
+
 test('a call that began while the update was made ready, with nothing to install: not merged (#1468)', async () => {
   let looks = 0
   const w = world({}, { inCall: () => ++looks > 1 })
