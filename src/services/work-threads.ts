@@ -969,9 +969,10 @@ export const CARRIED_BY = 'threads-carried'
  * an older one's), and its cursor goes. `to`'s cursor starts after everything that line covers and
  * never moves back; the gap after the line holds. Its owner watch goes to `to` when that has none,
  * with a line of it that has not gone out, else both go (#1375). A notice sent to it alone (#1192)
- * goes along. Last, its open threads name `to` as their creator, assignee or the writer of a held
- * done, watched or not (followOpenThreads), and a verdict left to it, read and not settled, is told to
- * `to` again (#1189). How many watches and fields of threads moved.
+ * goes along, and so does a line carried to it that has not gone out. Last, its open threads name `to`
+ * as their creator, assignee or the writer of a held done, watched or not (followOpenThreads), and a
+ * verdict left to it, read and not settled, is told to `to` again (#1189). How many watches and fields
+ * of threads moved.
  */
 export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly string[]): number {
   const schedule = ctx.schedule ?? fileSchedule
@@ -992,7 +993,8 @@ export function carryWatches(ctx: ThreadsCtx, to: SessionParty, from: readonly s
       for (const e of schedule.list()) {
         if ((e.key !== oldKey && e.key !== old) || e.claim) continue
         const asks = e.by === 'asks' && !!ownerWatch
-        if (!asks && e.by !== NOTIFY_BY && !(e.by === 'threads' && ws.length)) continue
+        const along = e.by === NOTIFY_BY || e.by === CARRIED_BY
+        if (!asks && !along && !(e.by === 'threads' && ws.length)) continue
         const { id, created, claim, key, name, by, ...line } = e
         // Added before it is taken back: a refused add leaves the old line where it was.
         if (!asks || !taken)

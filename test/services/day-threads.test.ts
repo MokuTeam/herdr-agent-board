@@ -380,6 +380,24 @@ describe('a held done', () => {
     })
   })
 
+  test('two days gone on before a line went out: it goes along both times, and none is left behind', () => {
+    const head = leftToDay()
+    const asked = lines(one)
+    goOn(two, [one])
+    // Another line that waits for the day: what a thread it made has come to.
+    const other = give(two, ben)
+    post(ben, other, { status: 'waiting', waitingOn: 'the export' })
+    goOn(three, [one, two])
+    const four = session('dddddddd-0000-4000-8000-0000000000a4', 'work-c3')
+    goOn(four, [one, two, three])
+    expect([lines(one), lines(two), lines(three)]).toEqual([[], [], []])
+    expect(lines(four)).toHaveLength(2)
+    expect(lines(four)).toContain(asked[0] as string)
+    expect(lines(four).join('\n')).toContain('waiting: the export')
+    post(four, head, { status: 'done', summary: 'checked them' })
+    expect(lines(four)).toHaveLength(1)
+  })
+
   test('a proposed close confirmed after the move: done, with the words it was proposed with', () => {
     const head = give(lead, one)
     post(one, head, { status: 'owner', waitingOn: 'which year' })
