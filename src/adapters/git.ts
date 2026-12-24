@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { type GitIdentity, identityOf } from '../core/git-access.ts'
+import { GIT_PLACE, type GitIdentity, identityOf } from '../core/git-access.ts'
 import { ARCHIVE_COMMIT_FILE } from '../core/node-texts.ts'
 import { repoAddress } from '../core/portable.ts'
 import { run } from './process.ts'
@@ -27,17 +27,6 @@ export type CheckoutChanges =
       truncated: boolean
       collectedAt: number
     }
-
-/** What names git's repository, its index or its objects, past the folder git is started for. */
-const GIT_PLACE = [
-  'GIT_DIR',
-  'GIT_COMMON_DIR',
-  'GIT_WORK_TREE',
-  'GIT_INDEX_FILE',
-  'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  'GIT_NAMESPACE',
-]
 
 /**
  * The environment of every git the board runs: this process's, `more` over it, without the

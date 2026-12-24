@@ -25,13 +25,16 @@ export function stripGitEnv(env: NodeJS.ProcessEnv = process.env): void {
 
 /**
  * Bun.spawn and Bun.spawnSync without an `env` start the child with the environment this process
- * was started with, whatever process.env says by now: everything the guard took out would be back
- * there. From here on they take process.env, as node:child_process does.
+ * was started with, whatever process.env says by now: everything the guards took out would be back
+ * there. From here on they take a copy of process.env as it is now, so call it after the guards. A
+ * copy, not process.env itself: a variable the board's code sets later does not reach such a child
+ * in production, and must not here either.
  */
-export function spawnWithProcessEnv(): void {
+export function spawnWithGuardedEnv(): void {
   type Spawn = (cmd: unknown, options?: { env?: unknown }) => unknown
   const { spawn, spawnSync } = Bun as unknown as Record<'spawn' | 'spawnSync', Spawn>
-  const own = (o?: object & { env?: unknown }): object => ({ ...o, env: o?.env ?? process.env })
+  const guarded = { ...process.env }
+  const own = (o?: object & { env?: unknown }): object => ({ ...o, env: o?.env ?? guarded })
   const over =
     (real: Spawn): Spawn =>
     (cmd, options) =>
@@ -69,7 +72,6 @@ export function guardStateEnv(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 stripGitEnv()
-spawnWithProcessEnv()
 
 export const HERDR_GUARD_STATE_DIR: string | null = process.env.FAKE_HERDR_STATE
   ? null
@@ -77,3 +79,5 @@ export const HERDR_GUARD_STATE_DIR: string | null = process.env.FAKE_HERDR_STATE
       guardHerdrEnv(process.env)
       return guardStateEnv(process.env)
     })()
+
+spawnWithGuardedEnv()

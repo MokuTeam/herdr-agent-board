@@ -313,6 +313,30 @@ test('preload guard: git run by a test or its children stays out of the reposito
   }
 }, 30_000)
 
+test('preload guard: Bun.spawn without an env passes the guarded environment, not what is set later (#1421)', () => {
+  const script =
+    'const e = process.env; console.log(JSON.stringify([e.BOARD_TEST_LATE ?? null, e.HERDR_BIN_PATH, e.XDG_STATE_HOME]))'
+  const seen = (r: { stdout: Buffer }): unknown => JSON.parse(r.stdout.toString())
+  const { HERDR_BIN_PATH, XDG_STATE_HOME } = process.env
+  process.env.BOARD_TEST_LATE = '1'
+  try {
+    // As in production, where such a child gets what the board itself was started with.
+    expect(seen(Bun.spawnSync([process.execPath, '-e', script]))).toEqual([null, HERDR_BIN_PATH, XDG_STATE_HOME])
+    expect(seen(Bun.spawnSync({ cmd: [process.execPath, '-e', script] }))).toEqual([
+      null,
+      HERDR_BIN_PATH,
+      XDG_STATE_HOME,
+    ])
+    expect(seen(Bun.spawnSync([process.execPath, '-e', script], { env: process.env }))).toEqual([
+      '1',
+      HERDR_BIN_PATH,
+      XDG_STATE_HOME,
+    ])
+  } finally {
+    delete process.env.BOARD_TEST_LATE
+  }
+})
+
 test('preload guard points board state dirs and wakeLog at a temp dir (#1295)', () => {
   const guardPath = fileURLToPath(new URL('./herdr-guard.ts', import.meta.url))
   const fakeReal = join(tmpdir(), 'agent-board-fake-real-home')

@@ -84,6 +84,7 @@ import { modelBack, pinnedClaudeModel, SESSION_ID } from '../core/resume.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import {
   ChangedWhileReadError,
+  type EventOf,
   type ImportResult,
   type LogHead,
   markKey,
@@ -934,7 +935,7 @@ function writeTarget(
         ran: lastClaudeModel(events),
         // With no turn in agy it is the conversation that model had.
         fits:
-          events.findLast(e => e.kind === 'assistant')?.origin.provider === CLAUDE_AGENT ||
+          events.findLast(isAnswer)?.origin.provider === CLAUDE_AGENT ||
           lines.reduce((n, l) => n + Buffer.byteLength(l), 0) <= ANY_WINDOW_BYTES,
       })
       if (back.model !== undefined) target.model = back.model
@@ -963,13 +964,13 @@ function writeTarget(
   return { ok: true, ...(back && { back }) }
 }
 
-/** The model of the log's last turn in Claude Code; a turn agy took names none there, a line Claude Code made up no model. */
-const lastClaudeModel = (events: readonly SessionEvent[]): string | undefined => {
-  const last = events.findLast(
-    e => e.kind === 'assistant' && e.origin.provider === CLAUDE_AGENT && !!e.model && e.model !== '<synthetic>',
-  )
-  return last?.kind === 'assistant' ? last.model : undefined
-}
+/** Whether a model wrote `e`: agy's, or one Claude Code names. A line Claude Code made up ("No response requested.") names none. */
+const isAnswer = (e: SessionEvent): e is EventOf<'assistant'> =>
+  e.kind === 'assistant' && (e.origin.provider !== CLAUDE_AGENT || (!!e.model && e.model !== '<synthetic>'))
+
+/** The model of the log's last turn in Claude Code. */
+const lastClaudeModel = (events: readonly SessionEvent[]): string | undefined =>
+  events.filter(isAnswer).findLast(e => e.origin.provider === CLAUDE_AGENT)?.model
 
 /**
  * The target up in the pane on its own session id. A trust dialog of the move's folder is answered
