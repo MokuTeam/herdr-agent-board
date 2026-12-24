@@ -1,22 +1,23 @@
 // Cards: what agents (and the user, from the board) said about a session that herdr cannot
 // see: its category, what it works on, what it waits for. One small JSON file per session, so
 // sessions writing at the same time never clobber each other. Keyed by the Claude session id,
-// which survives sleep and resume; agents without one are keyed by their pane.
-import { mkdirSync, readdirSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
+// which survives sleep and resume; agents without one are keyed by their pane. How a key's file is
+// called: key-files.ts.
 import { applyTodo, type Todo, type TodoOp, todosOf } from '../core/todos.ts'
 import type { Card } from '../core/types.ts'
 import { readClearMove } from './claude-clear.ts'
-import { isRecord, readJson, updateJson } from './json-store.ts'
+import { isRecord } from './json-store.ts'
+import { keyFiles } from './key-files.ts'
 import { cardsDir } from './paths.ts'
 
-const safe = (key: string): string => String(key).replace(/[^A-Za-z0-9_-]/g, '_')
-const file = (key: string): string => join(cardsDir(), `${safe(key)}.json`)
-
-const isCard = (v: unknown): v is Card => isRecord(v)
+const files = keyFiles(
+  cardsDir,
+  (v: unknown): v is Card => isRecord(v),
+  c => Number(c.updatedAt) || 0,
+)
 
 export function readCard(key: string): Card | null {
-  return readJson(file(key), isCard)
+  return files.read(key)
 }
 
 /** The project role is owned by the native card on the device running the session. */
@@ -37,29 +38,24 @@ export type CardPatch = { [K in keyof Card]?: Card[K] | '' }
 
 /** Merge `patch` into the card and save it. Empty strings clear a field. */
 export function writeCard(key: string, patch: CardPatch): Card {
-  mkdirSync(cardsDir(), { recursive: true })
-  return updateJson(
-    file(key),
-    (saved: Card | null): Card => {
-      const now = Date.now()
-      // When `doing` was written (#321), so a newer recap can stand over it; cleared with it.
-      const at = patch.doing === undefined ? {} : { doingAt: patch.doing ? now : '' }
-      // A card that goes to another lane leaves its sub-lane behind (#1251), sub-lanes on or off: only
-      // a card that has one, as the feature was used, changes.
-      const left =
-        saved?.subLane !== undefined &&
-        patch.subLane === undefined &&
-        patch.category !== undefined &&
-        (patch.category || undefined) !== saved.category
-      // The same order as { ...saved, ...patch, updatedAt }; '' values go just below.
-      const card: Card = Object.assign({ ...(saved ?? { key }) }, patch, at, left ? { subLane: '' } : {}, {
-        updatedAt: now,
-      })
-      for (const [k, v] of Object.entries(card)) if (v === '' || v === null) delete card[k]
-      return card
-    },
-    isCard,
-  )
+  return files.update(key, (saved): Card => {
+    const now = Date.now()
+    // When `doing` was written (#321), so a newer recap can stand over it; cleared with it.
+    const at = patch.doing === undefined ? {} : { doingAt: patch.doing ? now : '' }
+    // A card that goes to another lane leaves its sub-lane behind (#1251), sub-lanes on or off: only
+    // a card that has one, as the feature was used, changes.
+    const left =
+      saved?.subLane !== undefined &&
+      patch.subLane === undefined &&
+      patch.category !== undefined &&
+      (patch.category || undefined) !== saved.category
+    // The same order as { ...saved, ...patch, updatedAt }; '' values go just below.
+    const card: Card = Object.assign({ ...(saved ?? { key }) }, patch, at, left ? { subLane: '' } : {}, {
+      updatedAt: now,
+    })
+    for (const [k, v] of Object.entries(card)) if (v === '' || v === null) delete card[k]
+    return card
+  }) as Card
 }
 
 /**
@@ -72,27 +68,22 @@ export function changeTodos(
   op: TodoOp,
   now = Date.now(),
 ): { ok: true; todo?: Todo } | { ok: false; error: string } {
-  mkdirSync(cardsDir(), { recursive: true })
   let result: { ok: true; todo?: Todo } | { ok: false; error: string } = { ok: false, error: 'todo.err.gone' }
-  updateJson(
-    file(key),
-    (saved: Card | null): Card | undefined => {
-      const seq = Number(saved?.todoSeq) || 0
-      const r = applyTodo(todosOf(saved?.todos), op, now, () => crypto.randomUUID().slice(0, 8), seq)
-      if ('error' in r) {
-        result = { ok: false, error: r.error }
-        return undefined
-      }
-      result = { ok: true, ...(r.todo && { todo: r.todo }) }
-      const card: Card = { ...(saved ?? { key }), updatedAt: now }
-      if (r.list.length) card.todos = r.list
-      else delete card.todos
-      // The last number given (#319), so a number never comes back once its point is gone.
-      if (r.seq) card.todoSeq = r.seq
-      return card
-    },
-    isCard,
-  )
+  files.update(key, (saved): Card | undefined => {
+    const seq = Number(saved?.todoSeq) || 0
+    const r = applyTodo(todosOf(saved?.todos), op, now, () => crypto.randomUUID().slice(0, 8), seq)
+    if ('error' in r) {
+      result = { ok: false, error: r.error }
+      return undefined
+    }
+    result = { ok: true, ...(r.todo && { todo: r.todo }) }
+    const card: Card = { ...(saved ?? { key }), updatedAt: now }
+    if (r.list.length) card.todos = r.list
+    else delete card.todos
+    // The last number given (#319), so a number never comes back once its point is gone.
+    if (r.seq) card.todoSeq = r.seq
+    return card
+  })
   return result
 }
 
@@ -101,15 +92,10 @@ export function changeTodos(
  * card as saved (null: none) and returns it changed, or undefined to leave it as it is.
  */
 export function updateCard(key: string, change: (saved: Card | null) => Card | undefined): Card | null | undefined {
-  mkdirSync(cardsDir(), { recursive: true })
-  return updateJson(
-    file(key),
-    (saved: Card | null): Card | undefined => {
-      const next = change(saved)
-      return next && { ...next, key: next.key ?? key, updatedAt: Date.now() }
-    },
-    isCard,
-  )
+  return files.update(key, (saved): Card | undefined => {
+    const next = change(saved)
+    return next && { ...next, key: next.key ?? key, updatedAt: Date.now() }
+  })
 }
 
 /**
@@ -121,35 +107,15 @@ export function rewriteCard(
   key: string,
   change: (saved: Card | null) => Card | null | undefined,
 ): Card | null | undefined {
-  mkdirSync(cardsDir(), { recursive: true })
-  return updateJson(file(key), change, isCard)
+  return files.update(key, change)
 }
-
-/** Whether two keys share one card file (their names differ only in characters a file name cannot hold). */
-export const sameCardFile = (a: string, b: string): boolean => safe(a) === safe(b)
 
 /** Remove a card; one that is not there is no error. */
 export function removeCard(key: string): void {
-  try {
-    unlinkSync(file(key))
-  } catch {}
+  files.remove(key)
 }
 
-/** Every card by key. */
+/** Every card by key. An invalid explicit store throws: it must not silently look like an empty board. */
 export function allCards(): Map<string, Card> {
-  const cards = new Map<string, Card>()
-  // An invalid explicit store must not silently look like an empty board.
-  const dir = cardsDir()
-  let names: string[]
-  try {
-    names = readdirSync(dir)
-  } catch {
-    return cards
-  }
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue
-    const card = readJson(join(dir, name), isCard)
-    if (card?.key) cards.set(card.key, card)
-  }
-  return cards
+  return files.all()
 }

@@ -1,6 +1,7 @@
 // What the board shows of wake (#119): its state line, in the payload and the panel (phones read it
 // too), and the panel's settings (GET /api/wake). One type for the server and the page.
 import type { WakeHooksState } from '../install-plan.ts'
+import type { SessionRef } from '../schedule-rules.ts'
 import type { ReaperConfig, ResumeLarge, TelegramMode } from './config.ts'
 import type { TelegramStatus, WakeState } from './status.ts'
 
@@ -63,6 +64,8 @@ export interface WakeSettingsView {
   telegram: TelegramMode
   /** What the board answers to Claude's large-session resume question (#1226). */
   resumeLarge: ResumeLarge
+  /** The session told of the stuck ones (#1389), as config.json has it; absent: none picked. */
+  alertTo?: SessionRef
   /** tg-mcp's host and port (plus token source name when expanded), when Telegram's url and token are found; never the token. */
   found: { host: string; tokenSource?: string } | null
   /** Telegram's last poll error, as wake answers it. */

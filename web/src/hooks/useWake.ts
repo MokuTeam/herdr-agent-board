@@ -5,6 +5,7 @@
 // the same; the log once asked for; Switch over… and what it took over. Nothing is asked on a
 // phone: those routes are the computer's.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { SessionRef } from '../../../src/core/schedule-rules.ts'
 import type { Translator } from '../../../src/core/types.ts'
 import type { ResumeLarge, TelegramMode } from '../../../src/core/wake/config.ts'
 import type { Switched, WakeSettingsView } from '../../../src/core/wake/view.ts'
@@ -27,6 +28,8 @@ export interface WakeActions {
   reaper(fields: ReaperEdit): Promise<boolean>
   telegram(mode: TelegramMode): Promise<boolean>
   resumeLarge(mode: ResumeLarge): Promise<boolean>
+  /** The session told of the stuck ones (#1389); null: nobody but the senders. */
+  alertTo(session: SessionRef | null): Promise<boolean>
   start(): Promise<boolean>
   again(): Promise<boolean>
   /** wake.log's last lines, shown under the buttons. */
@@ -91,6 +94,7 @@ export function wakeActions(deps: WakeActionDeps): WakeActions {
     reaper: fields => op({ op: 'reaper', ...fields }, reaperSent(fields)),
     telegram: mode => op({ op: 'telegram', mode }, { telegram: mode }),
     resumeLarge: mode => op({ op: 'resumeLarge', mode }, { resumeLarge: mode }),
+    alertTo: session => op({ op: 'alertTo', session }, { alertTo: session }),
     start: () => op({ op: 'start' }),
     again: () => op({ op: 'again' }),
     async log() {
