@@ -143,9 +143,6 @@ export function dayBeats(raw: unknown, now: number): boolean | null {
 export const dayGoesOn = (date: string, started: number | null): boolean =>
   started !== null && started * 1000 < dayEnd(date)
 
-/** Whether an item is the day's session with its day running, not one that does not answer now (#1498). */
-export const isRunningDay = (i: { readonly day?: true; readonly dayAway?: true }): boolean => !!i.day && !i.dayAway
-
 /** When a day folder's local date ends. */
 export function dayEnd(name: string): number {
   const [y = 0, m = 1, d = 1] = name.split('-').map(Number)
