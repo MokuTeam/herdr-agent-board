@@ -13,10 +13,10 @@ import { MAX_BLOB_BYTES } from '../../adapters/bundle-files.ts'
 import { isBranch, isSha } from '../../adapters/fn-git.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { isAgySession } from '../../core/agy.ts'
-import { isCodexSession } from '../../core/codex.ts'
+import { isCodexSession, sameCodexRun } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import { RELAY_ANSWER_MAX, RELAY_CHUNK_MAX } from '../../core/master-relay.ts'
-import { AGY_CONTINUATION_RECEIPT, CODEX_DELIVERY_RECEIPT } from '../../core/node-door.ts'
+import { AGY_CONTINUATION_RECEIPT, CODEX_DELIVERY_RECEIPT, CODEX_NOW } from '../../core/node-door.ts'
 import {
   MAX_BRIDGE_RESPONSE_BYTES,
   MAX_BRIDGE_STREAM_BATCH_BYTES,
@@ -51,6 +51,8 @@ export interface NodeDoorSources {
   agyInputAt?: (session: string, digest: string) => number | undefined
   /** Whether a Codex session of this node took in what was typed then (#1151, services/codex-delivery.ts). */
   codexTook?: (typed: CodexTyped) => boolean
+  /** The Codex in a pane of this node now (#1407, adapters/herdr.ts codexIn). */
+  codexIn?: (pane: string) => Promise<{ run: string; session: string | null } | null>
   /** `GET /api/node/status` (services/node/status.ts); null once `node` left config.json. */
   status(): Promise<unknown>
   workdeskReminder?(body: unknown): Promise<unknown>
@@ -245,6 +247,18 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
         const now = Date.now()
         const typed = { session, digest, at: now - age, ...(ago(until) && { until: now - until }) }
         return json(200, { found: o.codexTook(typed) })
+      },
+    },
+    {
+      method: 'POST',
+      path: CODEX_NOW,
+      async handle(_req, ctx) {
+        const { pane, run } = await ctx.body()
+        if (!o.codexIn || typeof pane !== 'string' || !/^\w[\w:.-]{0,99}$/.test(pane) || typeof run !== 'string')
+          return json(400, { error: 'invalid Codex query' })
+        const now = await o.codexIn(pane)
+        if (now && !sameCodexRun(run, now.run)) return json(200, { other: true })
+        return json(200, { session: now?.session ?? null })
       },
     },
     {

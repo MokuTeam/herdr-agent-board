@@ -1201,8 +1201,11 @@ window too; `--pane` is then refused, as a pane keeps the env it has. Codex has 
 its first prompt, so the card of a session started on a model (`modelWant`) is written once the
 brief went in; the output line ends with ` kind=codex`. Until then a `board send` to it is kept for
 that one Codex, by its process and terminal: if another one has the pane by the time the message goes,
-nothing is typed and the sender is told. Where herdr does not say which Codex runs there (herdr older
-than 0.9.5), `board send` refuses and says why.
+nothing is typed and the sender is told. Once the same Codex has its session id, the message goes on to
+that session. For a Codex on a node the master asks the node both; a node of an older version cannot
+say, so a message for one that got its id meanwhile ends as missed there, and the sender is told.
+Where herdr does not say which Codex runs there (herdr older than 0.9.5), `board send` refuses and
+says why.
 
 which is how the board knows who started whom. With `nodes` in config.json (a board with other
 devices to place sessions on) and the board answering on its port, a new session (no
