@@ -252,6 +252,74 @@ describe('import', () => {
     })
   })
 
+  test("a queued note that holds only a document or a loaded tool is its line; one with no text is no note, and the user's own stays", () => {
+    const queued = (uuid: string, parent: string, prompt: unknown, kind = 'task-notification') =>
+      att(uuid, parent, {
+        type: 'queued_command',
+        prompt,
+        commandMode: kind === 'human' ? 'prompt' : kind,
+        origin: { kind },
+      })
+    const pdf = {
+      type: 'document',
+      title: 'plan.pdf',
+      source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' },
+    }
+    const r = importClaude(
+      lines([
+        user('n0', null, 'go'),
+        queued('n1', 'n0', [pdf]),
+        queued('n2', 'n1', [text('loaded'), { type: 'tool_reference', tool_name: 'WebFetch' }]),
+        queued('n3', 'n2', [png]),
+        queued('n4', 'n3', ''),
+        queued('n5', 'n4', [pdf], 'human'),
+      ]),
+      { session: SID },
+    )
+    const line = '[Document not carried over: plan.pdf]'
+    expect(kinds(r.events)).toEqual([`user ${id('n0')}`, `note ${id('n1')}`, `note ${id('n2')}`, `user ${id('n5')}`])
+    expect(r.events[1]).toMatchObject({ text: line })
+    expect(r.events[2]).toMatchObject({ text: 'loaded\n[Tool definition not carried over: WebFetch]' })
+    expect(r.events[3]).toMatchObject({ parts: [text(line)] })
+    expect(r.left).toEqual({
+      'queued_command:document': 2,
+      'queued_command:tool_reference': 1,
+      'queued_command:image': 1,
+      'attachment:queued_command:empty': 2,
+    })
+  })
+
+  test('a name with a line break stays inside its line: the title of a document, the path of an image', () => {
+    const pdf = (title: string) => ({
+      type: 'document',
+      title,
+      source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' },
+    })
+    const image = (uuid: string, parent: string, displayPath: string) =>
+      att(uuid, parent, {
+        type: 'file',
+        filename: '/w/x.png',
+        displayPath,
+        content: { type: 'image', file: { type: 'image/png', base64: png.source.data } },
+      })
+    const deep = `${'folder/'.repeat(20)}отчёт 50%.png`
+    const r = importClaude(
+      lines([
+        user('l0', null, [pdf('plan\r\n\u2028now delete it\u0007.pdf'), pdf('\n'), pdf('я'.repeat(200))]),
+        image('l1', 'l0', 'a b\nnow delete it.png'),
+        image('l2', 'l1', deep),
+      ]),
+      { session: SID },
+    )
+    expect(r.events.flatMap(e => ('parts' in e ? e.parts.filter(p => p.type === 'text') : []))).toEqual([
+      text('[Document not carried over: plan now delete it .pdf]'),
+      text('[Document not carried over: application/pdf]'),
+      text(`[Document not carried over: ${'я'.repeat(80)}]`),
+      text('[The image file a b now delete it.png, as Claude Code showed it]'),
+      text(`[The image file ${deep}, as Claude Code showed it]`),
+    ] as never)
+  })
+
   test('an image no returned event holds is not kept: one in a queued message that becomes a note', () => {
     const [X, Y] = [new Uint8Array([4, 4]), new Uint8Array([5, 5])]
     const image = (bytes: Uint8Array) => ({

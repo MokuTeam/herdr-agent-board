@@ -31,6 +31,7 @@ import {
   leave,
   modelView,
   type Origin,
+  oneLine,
   type Part,
   RewoundError,
   type SessionEvent,
@@ -368,10 +369,10 @@ function partsOf(
       } else leave(left, `${where}:image:${str(src?.type) || 'unknown'}`)
     } else {
       leave(left, `${where}:${str(b?.type) || typeof raw}`)
-      const name = str(b?.title) || str(rec(b?.source)?.media_type) || 'no name'
+      const name = oneLine(str(b?.title)) || oneLine(str(rec(b?.source)?.media_type)) || 'no name'
       if (b?.type === 'document') parts.push({ type: 'text', text: `[Document not carried over: ${name}]` })
       else if (b?.type === 'tool_reference')
-        parts.push({ type: 'text', text: `[Tool definition not carried over: ${str(b.tool_name)}]` })
+        parts.push({ type: 'text', text: `[Tool definition not carried over: ${oneLine(str(b.tool_name))}]` })
     }
   }
   return parts
@@ -624,7 +625,10 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
         else if (a?.isMeta === true || str(a?.commandMode) !== 'prompt' || (from && from !== 'human')) {
           const images = parts.filter(p => p.type === 'image').length
           if (images) count('queued_command:image', images)
-          add({ kind: 'note', text: textOf(prompt), source: `queued:${from || str(a?.commandMode)}` })
+          // Of the parts, not the prompt: what a document left is a line there.
+          const text = textOf(parts)
+          if (text) add({ kind: 'note', text, source: `queued:${from || str(a?.commandMode)}` })
+          else count('attachment:queued_command:empty')
         } else add({ kind: 'user', parts })
         return
       }
@@ -641,7 +645,9 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
         // An image has no text: the model got it as an image of a user message, which is not the user's own.
         else if (content?.type === 'image' && str(image?.base64)) {
           const source = { type: 'base64', media_type: image?.type, data: image?.base64 }
-          const label = `[The image file ${str(a?.displayPath) || str(a?.filename)}, as Claude Code showed it]`
+          // A path is cut later than a name: its end is the file.
+          const path = oneLine(str(a?.displayPath) || str(a?.filename), 300)
+          const label = `[The image file ${path}, as Claude Code showed it]`
           add({
             kind: 'user',
             parts: partsOf(

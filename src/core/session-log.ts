@@ -120,6 +120,10 @@ export const leave = (left: Record<string, number>, kind: string, n = 1): void =
   left[kind] = (left[kind] ?? 0) + n
 }
 
+/** A name from a session (a file's, a document's title) as one line of at most `max` characters, without control or invisible ones, so a line that quotes it stays one. */
+export const oneLine = (name: string, max = 80): string =>
+  [...name.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ').trim()].slice(0, max).join('')
+
 /** An event's id, derived from its native record: the same record always gives the same id. `n`: the record's nth event after its first. */
 export const eventId = (origin: Origin, n = 0): string =>
   `${origin.provider}:${origin.session}:${origin.ref}${n ? `#${n}` : ''}`
