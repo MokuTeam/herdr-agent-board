@@ -104,10 +104,11 @@ test('a start stopped at a dialog says which one, here and on a node (#1407)', (
 
 test('--trust: a start at the trust dialog is on its way while its board answers, then the owner’s (#805)', () => {
   const trusted: Followed = { ...followed, trust: true }
-  for (const device of [undefined, 'server-1']) {
+  // Codex's folder question is answered the same way (#831).
+  for (const [device, agent] of [[undefined], ['server-1'], [undefined, 'codex'], ['server-1', 'codex']]) {
     const at = (more: Record<string, unknown>) => ({
       items: [],
-      launches: [launch({ ...more, ...(device && { id: `@server-1:${SID}`, device }) })],
+      launches: [launch({ ...more, ...(agent && { agent }), ...(device && { id: `@server-1:${SID}`, device }) })],
     })
     const pending = { kind: 'pending', device: device ?? null, seen: true }
     expect(outcomeOf(at({ state: 'trust', step: 'trust' }), trusted, en)).toEqual({ ...pending, looks: 1 } as never)

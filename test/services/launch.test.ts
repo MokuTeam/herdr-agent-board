@@ -1400,6 +1400,30 @@ test('#831: after the folder Codex asks about its hooks: the card says it waits 
   assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']])
 }, 30_000)
 
+test('#831: a Codex herdr calls idle before its question is drawn, or whose screen cannot be read, gets no first message yet', async () => {
+  for (const [what, read] of [
+    ['nothing drawn', { text: '' }],
+    ['a read that fails', { code: 'timeout', error: 'timeout: the pane did not answer' }],
+  ] as const) {
+    const { box, post, board, launched, started } = await boardServer({}, codexOnPath)
+    const dir = join(box.dir, 'slow to draw')
+    mkdirSync(dir)
+    const state = { ...codexHeld(dir, 'idle'), 'agent start': HERDR['agent start'] }
+    box.state({ ...state, 'pane read': read, 'agent read': read })
+    const id = await started(codexStart(dir))
+    await until(() => box.calls().filter(a => a[0] === 'agent' && a[1] === 'read').length >= 2)
+    assert.deepEqual(promptsSent(box), [], what)
+    box.state(state)
+    await launchState(board, id, l => l?.state === 'trust', `${what}: never asked to trust`)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [[], []], what)
+    assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 200)
+    box.state(codexReady(dir))
+    const l = await launched(id)
+    assert.equal(l.state, 'done', l.error)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']], what)
+  }
+}, 40_000)
+
 test('#831: a placed Codex start with --trust is answered by the board itself, as Claude’s; without nodes the word is not taken', async () => {
   for (const nodes of [true, false]) {
     const { box, board, launched, started } = await boardServer(nodes ? { nodes: {} } : {}, codexOnPath)
@@ -2481,6 +2505,7 @@ test('Codex on PATH (#426): offered with its models; a start goes through herdr�
   box.state({
     ...HERDR,
     'agent get': { result: { agent: { agent: 'codex', agent_session: { value: S }, agent_status: 'idle' } } },
+    'agent read': { text: '› ' },
   })
   const dir = join(box.dir, 'Codex – проект 100%')
   mkdirSync(dir)
@@ -2569,6 +2594,7 @@ test('Codex from the window with codexHome in config.json: the tab gets CODEX_HO
   box.state({
     ...HERDR,
     'agent get': { result: { agent: { agent: 'codex', agent_session: { value: S }, agent_status: 'idle' } } },
+    'agent read': { text: '› ' },
   })
   const dir = join(box.dir, 'Codex – проект')
   mkdirSync(dir)

@@ -590,25 +590,29 @@ export function launchRunner({
   const codexScreen = (pane: string): Promise<string> =>
     herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
 
-  /** Shared wait loop for a confirmed Codex startup/model chooser (#1252). */
-  async function waitPastCodexDialog(l: Launch, pane: string): Promise<void> {
-    let screen = await codexScreen(pane)
-    if (!screen || !codexChoiceDialog(screen)) return
-    // herdr can call a Codex idle at its folder question: the card asks it here too (#831).
-    if (await trustShown(l)) {
-      await holdForTrust(l)
-      return
-    }
-    l.state = 'waiting'
-    step(l, 'dialog')
+  /**
+   * Wait until Codex shows its input line, before the first message: at a chooser or a question the Enter of
+   * that message would answer it (#1252, #831). A read that fails, or a screen that shows neither yet, is no
+   * answer and is looked at again.
+   */
+  async function untilCodexInput(l: Launch, pane: string): Promise<void> {
     const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
-    // Once a chooser is confirmed, an unavailable read (!screen) is NOT an answer.
-    while (!screen || codexChoiceDialog(screen)) {
-      if (stopped(l) || Date.now() >= deadline)
-        throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    for (;;) {
+      const screen = await codexScreen(pane)
+      const asks = codexChoiceDialog(screen) || codexHooksReview(screen)
+      if (codexComposerUp(screen) && !asks) break
+      if (asks && l.state !== 'waiting') {
+        // herdr can call a Codex idle at its folder question: the card asks it here too (#831).
+        if (await trustShown(l)) {
+          await holdForTrust(l)
+          return
+        }
+        l.state = 'waiting'
+        step(l, 'dialog')
+      }
+      if (stopped(l) || Date.now() >= deadline) throw new LaunchError(t(waitEnd(l, !screen)), 'dialog')
       await pause(1500)
       await agentNow(l)
-      screen = await codexScreen(pane)
     }
     l.state = 'starting'
   }
@@ -651,7 +655,7 @@ export function launchRunner({
       step(l, 'rename')
       await agyRename(pane, l.name).catch(err => deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`))
     } else if (kind === CODEX_AGENT && (l.message || (await trustShown(l)))) {
-      await waitPastCodexDialog(l, pane)
+      await untilCodexInput(l, pane)
     }
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {
@@ -948,7 +952,7 @@ export function launchRunner({
         deps.log(`launch ${l.name}: naming: ${messageOf(err)}`)
       }
     } else if (kind === CODEX_AGENT && l.message) {
-      await waitPastCodexDialog(l, pane)
+      await untilCodexInput(l, pane)
     }
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {

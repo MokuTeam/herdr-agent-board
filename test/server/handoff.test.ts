@@ -159,6 +159,8 @@ function herdrHandoff(
   const srcStatus = opts.sourceStatus ?? 'idle'
   const nextAgent = opts.nextAgent ?? 'agy'
   const nextSession = opts.nextSession ?? NEW_CODEX
+  // Codex gets its first message only once its input line is up (#831).
+  const agentRead = opts.agentRead ?? (nextAgent === 'codex' ? '› ' : CLAUDE_PROMPT)
   const pane = {
     pane_id: 'wP:p1',
     tab_id: 'wP:t1',
@@ -191,8 +193,8 @@ function herdrHandoff(
       result: { agent: { agent: nextAgent, agent_status: 'idle', agent_session: { value: nextSession } } },
     },
     'agent read wP:p1': { text: opts.sourceRead ?? CLAUDE_PROMPT },
-    'agent read wP:p9': { text: opts.agentRead ?? CLAUDE_PROMPT },
-    'agent read': { text: opts.agentRead ?? CLAUDE_PROMPT },
+    'agent read wP:p9': { text: agentRead },
+    'agent read': { text: agentRead },
     'pane read wP:p9': { text: opts.agentRead ?? '❯ ' },
     'pane read': { text: '❯ ' },
     'agent start': { result: null },
