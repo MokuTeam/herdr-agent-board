@@ -8,8 +8,10 @@
 // payload, a state or a status (links.ts onChange), which also comes once the link is up after this
 // board starts; there is no timer of its own. Its own sessions only: a node's payload also has the
 // other machines' for its page (#904), this board's among them, and those never hold it (#1454). What
-// it waits for is in the log once per pair of commits, and in the device's view while it waits; a
-// node online and behind for BEHIND_MS is told to the owner once, until it runs this board's commit.
+// has no card and would not survive the node's restart holds it too: a MokuPilot call that runs there
+// or is the node's, and a session on the move to or from it. What it waits for is in the log once per
+// pair of commits, and in the device's view while it waits; a node online and behind for BEHIND_MS is
+// told to the owner once, until it runs this board's commit.
 //
 // At once when asked (`board nodes update <id>`, the Devices row's Update), a session in a turn or
 // not. Once a try for a pair of commits (this board's, the node's) failed, it is not made again by
@@ -28,6 +30,10 @@ import type { NodeLinks } from './links.ts'
 export const BACK_MS = 3 * 60_000
 /** A node online and behind for this long is told to the owner. */
 export const BEHIND_MS = 3 * 60 * 60_000
+/** `seen` of a stretch behind is written this often while the device is looked at. */
+const SEEN_MS = 5 * 60_000
+/** A stretch last seen longer ago than this when this board starts: the board was off, the time starts again. */
+const OFF_MS = 30 * 60_000
 /** The most names a wait gives. */
 const WAIT_NAMES = 3
 /** The archive's upload may take this long: 20 MB through an ssh forward. */
@@ -69,6 +75,10 @@ export interface NodeUpdaterOptions {
   onChange(): void
   /** Whether config.json marks the device revoked (#510): it gets no update, by itself or asked. */
   revoked?: (id: string) => boolean
+  /** A MokuPilot call would break with the device's restart (services/nodes/pilot-call.ts inCall). */
+  inCall?: (id: string) => boolean
+  /** A session is on the move to or from the device (services/nodes/move-device.ts). */
+  inMove?: (id: string) => boolean
   /** Where a device's stretch behind this board is kept: this board may restart many times in it. */
   store: Pick<DeviceStore, 'behind' | 'setBehind'>
   /** Tells the owner that a device has been behind for `ms`. */
@@ -196,16 +206,26 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
 
   /**
    * What holds the device's update: its own sessions in a turn, as this board shows them (nodePart
-   * leaves out the other machines' its payload has too), and the starts on their way there (a clone
-   * or a bundle the board's restart would cut).
+   * leaves out the other machines' its payload has too), the starts on their way there (a clone or a
+   * bundle the board's restart would cut), a call and a move. The node counts the calls it runs, for
+   * one this board has no grant of: another master's.
    */
   function waitOf(id: string): UpdateWait | null {
     const link = o.links.link(id)
     const busy = (nodePart(link?.payload(), null)?.items ?? []).filter(i => i.status === 'working')
-    const starts = link?.view().status?.launches ?? 0
-    if (!busy.length && starts <= 0) return null
+    const status = link?.view().status
+    const starts = status?.launches ?? 0
+    const call = !!status?.calls || o.inCall?.(id) === true
+    const move = o.inMove?.(id) === true
+    if (!busy.length && starts <= 0 && !call && !move) return null
     const names = busy.slice(0, WAIT_NAMES).map(i => i.name)
-    return { turns: busy.length, names: busy.length > WAIT_NAMES ? [...names, '…'] : names, starts }
+    return {
+      turns: busy.length,
+      names: busy.length > WAIT_NAMES ? [...names, '…'] : names,
+      starts,
+      ...(call && { call }),
+      ...(move && { move }),
+    }
   }
 
   /** What the device's view says of its wait; the board publishes when that changed. */
@@ -217,7 +237,11 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
   }
 
   function stretchOf(id: string): DeviceBehind | null {
-    if (!stretches.has(id)) stretches.set(id, o.store.behind(id))
+    if (!stretches.has(id)) {
+      const kept = o.store.behind(id)
+      const off = kept !== null && clock.now() - kept.seen > OFF_MS
+      stretches.set(id, off ? { ...kept, since: clock.now() } : kept)
+    }
     return stretches.get(id) ?? null
   }
   function setStretch(id: string, next: DeviceBehind | null): void {
@@ -233,15 +257,16 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
    */
   function staysBehind(id: string): void {
     const now = clock.now()
-    const stretch = stretchOf(id)
-    if (!stretch) setStretch(id, { since: now, told: false })
-    if (!stretch || stretch.told || now - stretch.since < BEHIND_MS) return
-    setStretch(id, { ...stretch, told: true })
-    o.log(`nodes: ${id} has been behind for ${Math.floor((now - stretch.since) / 60_000)} min: the owner is told`)
-    o.tellBehind(id, now - stretch.since)
+    const { since, told, seen } = stretchOf(id) ?? { since: now, told: false, seen: 0 }
+    if (told) return
+    const tell = now - since >= BEHIND_MS
+    if (tell || now - seen >= SEEN_MS) setStretch(id, { since, told: tell, seen: now })
+    if (!tell) return
+    o.log(`nodes: ${id} has been behind for ${Math.floor((now - since) / 60_000)} min: the owner is told`)
+    o.tellBehind(id, now - since)
   }
 
-  /** By itself: ships when the node is online on another commit, no session there in a turn, and this pair was not tried. */
+  /** By itself: ships when the node is online on another commit, nothing holds it (waitOf), and this pair was not tried. */
   async function look(id: string): Promise<void> {
     if (closed || !o.links.on()) return
     if (pending.has(id)) {
@@ -288,8 +313,14 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
       logged.set(id, pair)
       return staysBehind(id)
     }
+    const can = await o.canShip()
+    // What began while git was asked holds it as well: looked at again at once.
+    if (waitOf(id)) {
+      again.add(id)
+      return
+    }
     tried.set(id, pair)
-    if (!(await o.canShip())) {
+    if (!can) {
       fail(id, ours, 'no-checkout')
       return
     }

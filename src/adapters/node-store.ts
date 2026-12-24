@@ -521,14 +521,15 @@ export interface DeviceStore {
   dropCredentials(id: string): void
 }
 
-/** A stretch a device is behind this board's commit, and whether the owner was told of it. */
+/** A stretch a device is behind this board's commit, whether the owner was told of it, and when it was last looked at. */
 export interface DeviceBehind {
   since: number
   told: boolean
+  seen: number
 }
 
 const isBehind = (v: unknown): v is DeviceBehind =>
-  isRecord(v) && typeof v.since === 'number' && typeof v.told === 'boolean'
+  isRecord(v) && typeof v.since === 'number' && typeof v.told === 'boolean' && typeof v.seen === 'number'
 
 /** A device's revocation as `revoke.json` keeps it. */
 export interface Revocation {

@@ -54,6 +54,8 @@ export interface NodePilotCallGrant {
   allowedSessions: Set<string>
   /** Run IDs started under this grant. */
   runs: Set<string>
+  /** When the last of them was started. */
+  runAt?: number
   expiresAt: number
 }
 
@@ -99,6 +101,8 @@ export interface NodePilotCalls {
   deliverCallEnd(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
   /** End and revoke a grant, closing any active runs on the target. */
   end(grant: NodePilotCallGrant): Promise<Response>
+  /** A restart of `device`'s board would break a call: a live run is there, or the device's MokuPilot has it (#1454). */
+  inCall(device: string): boolean
   /** Close all grants (board shutdown). */
   close(): void
 }
@@ -146,6 +150,8 @@ interface OriginFork {
 }
 
 const CHECK_TIMEOUT_MS = 5000
+/** For this long after a run's start the node's status, asked every 30 s, may be from before it. */
+const RUN_UNSEEN_MS = 60_000
 const DEFAULT_GRANT_TTL_MS = 6 * 3600 * 1000
 const DEFAULT_MAX_GRANTS_PER_NODE = 16
 const CALL_PARENT_TTL_MS = 24 * 3600 * 1000
@@ -788,6 +794,18 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     })
   }
 
+  /**
+   * Whether a run of the grant is live. This board knows its own; of a node's, which outlive this
+   * board's restart, the node's status says whether it runs any. A node of an older board does not
+   * say: its runs count until the grant ends (MokuPilot's `end`, else `expiresAt`).
+   */
+  function live(grant: NodePilotCallGrant): boolean {
+    if (!grant.runs.size) return false
+    if (grant.target.kind === 'local') return !!deps.localPilotCall?.running().some(id => grant.runs.has(id))
+    const calls = deps.links.link(grant.target.device)?.view().status?.calls
+    return calls !== 0 || Date.now() - (grant.runAt ?? 0) < RUN_UNSEEN_MS
+  }
+
   function closeGrantRuns(grant: NodePilotCallGrant, kill: boolean): Promise<unknown> {
     const closes = [...grant.runs].map(runId => {
       if (grant.target.kind === 'local') {
@@ -1122,6 +1140,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         const body = ans.body as { ok?: unknown; id?: unknown }
         if (ans.status === 200 && body?.ok === true && isPilotCallId(body.id) && !grant.runs.has(body.id)) {
           grant.runs.add(body.id)
+          grant.runAt = Date.now()
           if (grants.has(grant.id)) saveState()
         }
         return answerToResponse(ans)
@@ -1132,6 +1151,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         const parsed = JSON.parse(text) as { ok?: unknown; id?: unknown }
         if (res.ok && parsed.ok === true && isPilotCallId(parsed.id) && !grant.runs.has(parsed.id)) {
           grant.runs.add(parsed.id)
+          grant.runAt = Date.now()
           if (grants.has(grant.id)) saveState()
         }
       } catch {}
@@ -1272,6 +1292,13 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       if (grants.delete(grant.id)) saveState()
       await closeGrantRuns(grant, false)
       return jsonRes(200, { ok: true })
+    },
+
+    inCall(device) {
+      sweep()
+      return [...grants.values()].some(
+        g => (g.ownerDevice === device || (g.target.kind === 'node' && g.target.device === device)) && live(g),
+      )
     },
 
     close() {

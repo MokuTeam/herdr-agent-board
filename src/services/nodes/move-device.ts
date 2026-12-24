@@ -10,6 +10,10 @@
 // session again when it was awake: nothing is lost and the session stays where it was.
 //
 // Between two nodes the master is the way between: the files pass through this process as streams.
+//
+// The source holds the pack in memory until it finishes, so neither board may restart meanwhile: a
+// move with a device whose update is on its way is refused, and `moves` holds the updates of both
+// while it runs (services/nodes/update.ts, #1454).
 // A node on a board without these routes answers 404 for them: it is said so, update it first.
 import { isRecord } from '../../adapters/json-store.ts'
 import { pause } from '../../adapters/pacing.ts'
@@ -107,6 +111,10 @@ export interface DeviceMoveOptions {
   /** Master-held schedule entries and probe watches for this session, re-keyed on move. */
   masterSchedule?: MasterScheduleOps
   log: (text: string) => void
+  /** An update of this node is on its way: its board restarts at the end of it. */
+  updating?: (id: string) => boolean
+  /** The moves that run now, each by its two devices: added and taken out here. */
+  moves?: Set<readonly string[]>
   /** How long the target's start is waited for before the source finishes anyway (2 minutes). */
   startWaitMs?: number
 }
@@ -317,9 +325,17 @@ export async function moveToDevice(
       out.push({ target: t, result: 'refused', why: source, ...who })
       continue
     }
-    const r = await (dryRun ? planOne : moveOne)(o, cfg, source, target, at?.key ?? item.key, expect).catch(
-      (err: unknown): DeviceMoveOutcome => ({ target: t, result: 'refused', why: messageOf(err) }),
-    )
+    const updating = [from, device].find(id => o.updating?.(id))
+    if (updating) {
+      const why = `${labelOf(updating)} is being updated: try again in a minute`
+      out.push({ target: t, result: 'refused', why, ...who })
+      continue
+    }
+    const pair = [from, device]
+    if (!dryRun) o.moves?.add(pair)
+    const r = await (dryRun ? planOne : moveOne)(o, cfg, source, target, at?.key ?? item.key, expect)
+      .catch((err: unknown): DeviceMoveOutcome => ({ target: t, result: 'refused', why: messageOf(err) }))
+      .finally(() => o.moves?.delete(pair))
     out.push({ ...r, target: t, ...who, ...(r.newKey && { newKey: r.newKey }) })
   }
   return out

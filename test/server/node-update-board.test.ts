@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { ROOT } from '../../src/adapters/paths.ts'
 import { besidePlugin, readPending, writeTree } from '../../src/adapters/plugin-update.ts'
+import { projectFolderName } from '../../src/core/resume.ts'
 import { readTar } from '../../src/core/tar.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { nodeBoard, nodePair, PAIR_ENV } from '../support/node-pair.ts'
@@ -120,6 +121,67 @@ describe('a node updates to its master’s commit', () => {
     pair.master.proc.kill()
     await pair.master.proc.exited
     await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    const ended = await Promise.race([node.proc.exited, Bun.sleep(30_000).then(() => null)])
+    expect(ended?.code).toBe(75)
+    expect(text(root, '.archive-commit')).toBe(`${repo.b}\n`)
+  }, 90_000)
+
+  test("a MokuPilot call on the node holds its update over the master's own restart, and it goes once the call ends (#1454)", async () => {
+    const dir = await scratch()
+    const repo = pluginRepo(join(dir, 'repo'))
+    const checkout = (commit: string) => Bun.spawnSync(['git', '-C', repo.dir, 'checkout', '-q', commit])
+    checkout(repo.a)
+    const root = join(dir, 'node', 'agent-board')
+    nodePlugin(repo, root)
+    // the call's agent: reads its lines until the call ends
+    const claude = join(dir, 'claude.mjs')
+    writeFileSync(claude, '#!/usr/bin/env bun\nfor await (const _ of process.stdin);\n', { mode: 0o755 })
+    const session = '11111111-2222-3333-4444-555555555555'
+    const pair = await nodePair({
+      env: { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux' },
+      masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
+      // paced as the rest: a minute without MokuPilot's stream, which this test does not open
+      nodeEnv: () => ({ CLAUDE_BIN: claude, BOARD_PILOT_CALL_IDLE_MS: '3000000' }),
+      panes: (_id, box) => {
+        const folder = join(box.env.HOME ?? box.dir, '.claude', 'projects', projectFolderName(box.dir))
+        mkdirSync(folder, { recursive: true })
+        const line = { type: 'user', cwd: box.dir, sessionId: session, message: { role: 'user', content: 'hi' } }
+        writeFileSync(join(folder, `${session}.jsonl`), `${JSON.stringify(line)}\n`)
+        return [
+          { pane_id: 'p1', agent: 'claude', agent_session: { value: session }, agent_status: 'idle', cwd: box.dir },
+        ]
+      },
+    })
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.sameCommit === true, 10_000)
+    const post = async (url: string, headers: Record<string, string>, body: unknown): Promise<Record<string, string>> =>
+      (await (await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).json()) as never
+    const door = '/api/mokupilot/node-call'
+    let call: Record<string, string> = {}
+    await until(async () => {
+      call = await post(`${pair.master.url}${door}/open`, { 'x-board': '1' }, { session, device: 'server-1' })
+      return !!call.url
+    }, 10_000)
+    const auth = { authorization: `Bearer ${call.token}` }
+    expect(await post(`${call.url}/start`, auth, { fork: true })).toMatchObject({ ok: true })
+    // the master updates itself: it is back on B, the node idle on A, its call still on
+    checkout(repo.b)
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const back = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    const row = async (): Promise<{ updateWaits?: unknown; status?: { calls?: number } } | undefined> =>
+      (
+        (await (await fetch(`${back.url}/api/nodes`)).json()) as { devices: { id: string; updateWaits?: unknown }[] }
+      ).devices.find(d => d.id === 'server-1')
+    await until(async () => (await row())?.updateWaits !== undefined, 10_000)
+    expect(await row()).toMatchObject({ updateWaits: { turns: 0, starts: 0, call: true }, status: { calls: 1 } })
+    await Bun.sleep(1000)
+    expect(node.proxy.requests.filter(r => r.includes('/api/node/update'))).toEqual([])
+    const said = back.proc.messages.filter(m => (m as { log?: string }).log?.includes('waits for a MokuPilot call'))
+    expect(said).toHaveLength(1)
+    // hung up
+    await post(`${back.url}${new URL(call.url ?? '').pathname}/end`, auth, {})
     const ended = await Promise.race([node.proc.exited, Bun.sleep(30_000).then(() => null)])
     expect(ended?.code).toBe(75)
     expect(text(root, '.archive-commit')).toBe(`${repo.b}\n`)

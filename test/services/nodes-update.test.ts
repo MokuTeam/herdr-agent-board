@@ -6,7 +6,7 @@
 // hold nothing, a wait says what for, and a node behind for hours is told to the owner once (#1454).
 import { describe, expect, test } from 'bun:test'
 import type { DeviceBehind } from '../../src/adapters/node-store.ts'
-import { type DeviceUpdate, updateWaitWords } from '../../src/core/nodes.ts'
+import { type DeviceUpdate, type UpdateWait, updateWaitWords } from '../../src/core/nodes.ts'
 import { BEHIND_MS, createNodeUpdater, type NodeUpdaterOptions } from '../../src/services/nodes/update.ts'
 import { fakeClock } from '../support/fake-tunnel.ts'
 
@@ -24,6 +24,7 @@ function fakeNode(id: string) {
     commit: THEIRS,
     items: [] as { key: string; status: string; name?: string; device?: string }[],
     launches: 0,
+    calls: undefined as number | undefined,
     requests: [] as string[],
     /** What the node answers `POST /api/node/update`; the blob is answered with its sha256. */
     update: { status: 200, body: { ok: true, commit: OURS, restarting: true } } as Reply,
@@ -34,7 +35,7 @@ function fakeNode(id: string) {
   node.link = {
     id,
     state: () => ({ state: node.state, since: 0, heardAt: null }),
-    view: () => ({ id, status: { commit: node.commit, launches: node.launches } }),
+    view: () => ({ id, status: { commit: node.commit, launches: node.launches, calls: node.calls } }),
     payload: () => ({ items: node.items.map(i => ({ name: i.key, ...i })) }),
     async fetch(path: string, init: RequestInit = {}) {
       node.requests.push(`${init.method ?? 'GET'} ${path}`)
@@ -90,6 +91,10 @@ function harness(over: Partial<NodeUpdaterOptions> = {}, ids = ['server-1']) {
   const settle = async (): Promise<void> => {
     for (let i = 0; i < 5; i++) await Bun.sleep(1)
   }
+  const change = async (id = 'server-1'): Promise<void> => {
+    for (const fn of fns) fn(id)
+    await settle()
+  }
   return {
     updater,
     time,
@@ -100,9 +105,13 @@ function harness(over: Partial<NodeUpdaterOptions> = {}, ids = ['server-1']) {
     archives: () => archives,
     published: () => published,
     /** The link brings a payload, a state or a status. */
-    async change(id = 'server-1'): Promise<void> {
-      for (const fn of fns) fn(id)
-      await settle()
+    change,
+    /** Time goes by while the link brings something every few minutes. */
+    async stay(ms: number): Promise<void> {
+      for (let left = ms; left > 0; left -= 10 * 60_000) {
+        await time.advance(Math.min(left, 10 * 60_000))
+        await change()
+      }
     },
     settle,
   }
@@ -230,8 +239,7 @@ describe('the master ships its commit to a node by itself', () => {
     const working = [{ key: 's-1', status: 'working' }]
     h.node().items = working
     await h.change()
-    await h.time.advance(BEHIND_MS - 1000)
-    await h.change()
+    await h.stay(BEHIND_MS - 1000)
     expect(h.told).toEqual([])
     // this board updates itself meanwhile: another commit, the same stretch; its link connects first
     const store = {
@@ -261,6 +269,23 @@ describe('the master ships its commit to a node by itself', () => {
     await h.time.advance(BEHIND_MS)
     await next.change()
     expect(next.told).toHaveLength(2)
+  })
+
+  test("a night with this board off is not the node's: its time behind starts again (#1454)", async () => {
+    for (const [off, told] of [
+      [15 * 60 * 60_000, 0],
+      [20 * 60_000, 1],
+    ] as const) {
+      const h = harness()
+      const now = h.time.now()
+      h.behind.set('server-1', { since: now - off - BEHIND_MS + 60_000, told: false, seen: now - off })
+      h.node().items = [{ key: 's-1', status: 'working' }]
+      await h.change()
+      expect(h.told).toHaveLength(told)
+      await h.stay(BEHIND_MS)
+      expect(h.told).toHaveLength(1)
+      if (!told) expect(h.told[0]?.[1]).toBe(BEHIND_MS)
+    }
   })
 
   test('a node that was away starts its time again; one whose update failed counts as behind (#1454)', async () => {
@@ -434,6 +459,51 @@ describe('the master ships its commit to a node by itself', () => {
     h.node().launches = 0
     await h.change()
     expect(h.node().requests).toHaveLength(2)
+  })
+
+  test('a call holds it, one the node says it runs and one this board knows of; so does a move; asked, it goes (#1454)', async () => {
+    const held = { call: false, move: false }
+    const h = harness({ inCall: () => held.call, inMove: () => held.move })
+    const waits = async (): Promise<string | null> => {
+      await h.change()
+      expect(h.node().requests).toEqual([])
+      const w = h.updater.waits('server-1')
+      return w && updateWaitWords(w)
+    }
+    h.node().calls = 1
+    expect(await waits()).toBe('a MokuPilot call')
+    h.node().calls = 0
+    held.call = true
+    expect(await waits()).toBe('a MokuPilot call')
+    held.move = true
+    expect(await waits()).toBe('a MokuPilot call, a session on the move to or from it')
+    held.call = false
+    expect(await waits()).toBe('a session on the move to or from it')
+    expect(h.logs.filter(l => l.includes('waits for'))).toHaveLength(1)
+    held.move = false
+    await h.change()
+    expect(h.updater.waits('server-1')).toBeNull()
+    expect(h.node().requests).toHaveLength(2)
+    const g = harness({ inCall: () => true })
+    expect((await g.updater.ship('server-1')).ok).toBe(true)
+  })
+
+  test('a move that begins while git is asked holds it: nothing is sent until it is over (#1454)', async () => {
+    let moving = false
+    const h = harness({
+      canShip: async () => {
+        moving = true
+        return true
+      },
+      inMove: () => moving,
+    })
+    await h.change()
+    expect(h.node().requests).toEqual([])
+    expect(h.updater.waits('server-1')).toEqual({ turns: 0, names: [], starts: 0, move: true })
+  })
+
+  test("a wait of a kind this version does not know, a newer master's, is something else (#1454)", () => {
+    expect(updateWaitWords({ turns: 0, names: [], starts: 0, later: 2 } as UpdateWait)).toBe('something else')
   })
 
   test('a revoked device gets nothing, by itself or asked', async () => {

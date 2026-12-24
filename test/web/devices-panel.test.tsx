@@ -695,6 +695,16 @@ describe('Update, on a node on another version (#590)', () => {
     expect(updateLine(device('s', waiting), translator('ru'))?.text).toEndWith(
       'Сейчас: работают 2 сессии (docs, fix 100%), запускается 1 сессия',
     )
+    const waitsFor = (more: object, lang = en) =>
+      updateLine(device('s', { sameCommit: false, updateWaits: { turns: 0, names: [], starts: 0, ...more } }), lang)
+        ?.text
+    expect(waitsFor({ call: true, move: true })).toEndWith('Now: a MokuPilot call, a session moving to or from it')
+    expect(waitsFor({ call: true, move: true }, translator('ru'))).toEndWith(
+      'Сейчас: идёт звонок MokuPilot, переносится сессия',
+    )
+    // a kind of a newer master's is not an empty text
+    expect(waitsFor({ later: 2 })).toEndWith('Now: something else')
+    expect(waitsFor({ later: 2 }, translator('ru'))).toEndWith('Сейчас: что-то ещё')
     // offline: said, with no button; revoked: nothing; a node that knows no commit is behind
     const away = { state: 'offline' as const, since: NOW, heardAt: null }
     expect(updateLine(device('s', { sameCommit: false, link: away }), en)).toMatchObject({

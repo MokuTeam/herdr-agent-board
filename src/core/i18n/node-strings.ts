@@ -266,6 +266,9 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Runs another version of the board than this computer. It updates by itself once nothing is under way there. Now: {what}',
     'node.dev.waitsTurns': ['{n} session working ({names})', '{n} sessions working ({names})'],
     'node.dev.waitsStarts': ['{n} session starting', '{n} sessions starting'],
+    'node.dev.waitsCall': 'a MokuPilot call',
+    'node.dev.waitsMove': 'a session moving to or from it',
+    'node.dev.waitsOther': 'something else',
     'node.behind.title': '{name}: another version of the board',
     'node.behind.body': [
       "It has not updated to this computer's version for {n} hour. Settings → Devices says why, and updates it now.",
@@ -844,6 +847,9 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'работают {n} сессий ({names})',
     ],
     'node.dev.waitsStarts': ['запускается {n} сессия', 'запускаются {n} сессии', 'запускаются {n} сессий'],
+    'node.dev.waitsCall': 'идёт звонок MokuPilot',
+    'node.dev.waitsMove': 'переносится сессия',
+    'node.dev.waitsOther': 'что-то ещё',
     'node.behind.title': '{name}: другая версия доски',
     'node.behind.body': [
       'Не обновляется до версии этого компьютера уже {n} час. Почему, видно в Настройки → Устройства, там же можно обновить сейчас.',

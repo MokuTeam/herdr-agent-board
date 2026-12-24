@@ -1277,6 +1277,8 @@ export async function startServer({
   // A session moved to or from another device (#616): this board's two halves, made the first time a
   // move needs them (on a master's move, or a node's door); a board that never moves one runs none of it.
   let moveHalves: { out: MoveOut; in: MoveIn } | null = null
+  /** The moves between devices this board carries now (#1454): a node's update waits for them. */
+  const deviceMoves = new Set<readonly string[]>()
   const movers = (): { out: MoveOut; in: MoveIn } =>
     (moveHalves ??= {
       out: createMoveOut({ deps, items: board.items, log }),
@@ -1955,6 +1957,8 @@ export async function startServer({
                   rekeyWatch,
                 },
                 log,
+                updating: id => nodeUpdater?.updating(id) ?? false,
+                moves: deviceMoves,
                 startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
               },
               targets,
@@ -2531,6 +2535,7 @@ export async function startServer({
       functions: () => ownFunctions().stamp(),
       items: board.items,
       launches: () => launches.list(),
+      calls: () => nodePilotCall?.running().length ?? 0,
       profiles: () => shownProfiles(deps.profiles().list),
       launch: () => cfg.launch,
       version: PLUGIN_VERSION,
@@ -3084,6 +3089,8 @@ export async function startServer({
       archive: commit => archiveCommit(root, commit),
       onChange: () => board.publish(),
       revoked: id => nodesConfig(cfg.nodes)?.devices[id]?.revoked === true,
+      inCall: id => nodePilotCalls?.inCall(id) ?? false,
+      inMove: id => [...deviceMoves].some(pair => pair.includes(id)),
       store: createDeviceStore(),
       tellBehind: (id, ms) => {
         const name = nodesConfig(cfg.nodes)?.devices[id]?.title || id

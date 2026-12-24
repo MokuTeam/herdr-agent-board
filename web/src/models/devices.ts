@@ -368,8 +368,11 @@ export function updateLine(
     const what = [
       ...(w.turns ? [t('node.dev.waitsTurns', { n: w.turns, names: w.names.join(', ') })] : []),
       ...(w.starts ? [t('node.dev.waitsStarts', { n: w.starts })] : []),
+      ...(w.call ? [t('node.dev.waitsCall')] : []),
+      ...(w.move ? [t('node.dev.waitsMove')] : []),
     ].join(', ')
-    return { state: 'waits', text: t('node.dev.waits', { what }), offer: online }
+    // None of these: a kind of a newer master's.
+    return { state: 'waits', text: t('node.dev.waits', { what: what || t('node.dev.waitsOther') }), offer: online }
   }
   if (u?.state === 'failed') {
     const error = u.error ?? ''

@@ -15,7 +15,7 @@ import type { Item } from '../../src/core/types.ts'
 import type { WatchEntry } from '../../src/core/watches.ts'
 import type { MoveIn } from '../../src/services/move-in.ts'
 import type { MoveOut } from '../../src/services/move-out.ts'
-import { type MasterScheduleOps, moveToDevice } from '../../src/services/nodes/move-device.ts'
+import { type DeviceMoveOptions, type MasterScheduleOps, moveToDevice } from '../../src/services/nodes/move-device.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const SHA = 'a'.repeat(64)
@@ -72,7 +72,7 @@ type Door = (path: string, init: RequestInit) => Promise<Response> | Response
 const ok = (body: unknown): Response => Response.json(body)
 
 /** The source here (a stub that says what was asked of it), the target a node answering by `door`. */
-function world(door: Door) {
+function world(door: Door, over: Partial<DeviceMoveOptions> = {}) {
   const asked: string[] = []
   const out: MoveOut = {
     pack: async () => {
@@ -110,6 +110,7 @@ function world(door: Door) {
         rekeyThreads: () => asked.push('rekey'),
         log: () => {},
         startWaitMs: 2000,
+        ...over,
       },
       [S],
       'server-1',
@@ -194,6 +195,41 @@ test('a node without these routes is said to need an update; the source called o
   const [r] = await w.run()
   expect(r?.why).toBe('server-1 runs a board without device moves: update it first')
   expect(w.asked).toEqual(['pack', 'abort'])
+})
+
+test('a device whose update is on its way takes no move and gives none: refused before anything is asked (#1454)', async () => {
+  const w = world(doorWith(), { updating: id => id === 'server-1' })
+  const [to] = await w.run()
+  expect(to).toMatchObject({ result: 'refused', why: 'Server 1 is being updated: try again in a minute' })
+  const from = world(doorWith(), {
+    updating: id => id === 'server-2',
+    nodes: () =>
+      ({
+        ...NODES,
+        devices: { ...NODES.devices, 'server-2': { ...NODES.devices['server-1'], id: 'server-2', title: '' } },
+      }) as NodesConfig,
+    items: () => [{ key: `@server-2:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item],
+  })
+  expect((await from.run())[0]?.why).toBe('server-2 is being updated: try again in a minute')
+  expect([...w.asked, ...w.seen, ...from.asked, ...from.seen]).toEqual([])
+})
+
+test('a move that runs is in `moves` by its two devices, to its end and when it fails (#1454)', async () => {
+  for (const fails of [false, true]) {
+    const moves = new Set<readonly string[]>()
+    const during: string[] = []
+    const w = world(
+      doorWith(path => {
+        during.push([...moves].flat().join('>'))
+        if (fails && path === '/api/node/move/in/commit') throw new Error('reset')
+        return null
+      }),
+      { moves },
+    )
+    expect((await w.run())[0]?.result).toBe(fails ? 'refused' : 'moved')
+    expect(new Set(during)).toEqual(new Set(['local>server-1']))
+    expect(moves.size).toBe(0)
+  }
 })
 
 test('refusals use the device title when renamed (#601)', async () => {
