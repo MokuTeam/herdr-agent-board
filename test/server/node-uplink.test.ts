@@ -1789,7 +1789,8 @@ test('paired Claude Code continuation is typed once into the same session, and s
     registry('shell')
     await checkpoint('a dev server runs')
     await turn('Stop')
-    await becomes({ phase: 'queued', depth: 3 })
+    // The one before was never typed, so it does not count.
+    await becomes({ phase: 'queued', depth: 2 })
     await look('idle')
     await becomes({ phase: 'missed' })
     await retired()
@@ -1803,7 +1804,7 @@ test('paired Claude Code continuation is typed once into the same session, and s
     // checkpoint takes the place of the held one.
     await checkpoint('the build runs')
     await turn('Stop')
-    await becomes({ phase: 'queued', depth: 4 })
+    await becomes({ phase: 'queued', depth: 2 })
     for (const [prompt, source] of [
       ['<task-notification>\n<status>completed</status>\n</task-notification>', undefined],
       ['<event kind="repl-eval" at="2026-12-24T10:00:00.000Z">green</event>', 'poll_event'],
@@ -1818,7 +1819,41 @@ test('paired Claude Code continuation is typed once into the same session, and s
       expect(revOf()).toBeGreaterThan(held)
       await becomes({ phase: 'queued' })
     }
-    await becomes({ phase: 'queued', depth: 6 })
+    await becomes({ phase: 'queued', depth: 2 })
+
+    // A word of its creator in the thread does, though the line that tells the session of it does not.
+    expect((await creator(['post', 'atlas-1', 'Stop, do not continue'])).code).toBe(0)
+    await look('idle')
+    await becomes({ phase: 'cancelled' })
+    await retired()
+    await look('working')
+    await turn('UserPromptSubmit', '[board reminder from threads] atlas-1 +1. More: board thread changes')
+
+    // So does a sleep asked for on this board: a node of a version before answers it and writes no mark on the card.
+    const slept = { target: sid, key: sid, name: 'One', result: 'asleep' }
+    node.proxy.intercept = async (method, path) =>
+      method === 'POST' && path.endsWith('/sleep') ? Response.json({ ok: true, results: [slept] }) : null
+    for (const [path, body] of [
+      ['/api/sleep', { targets: [target], explicit: true }],
+      [`/api/session/${encodeURIComponent(target)}/sleep`, {}],
+    ] as const) {
+      await checkpoint(`before ${path}`)
+      await turn('Stop')
+      await becomes({ phase: 'queued', depth: 1 })
+      const r = await fetch(`${restarted.url}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(body),
+      })
+      expect(r.status, await r.text()).toBe(200)
+      await becomes({ phase: 'cancelled' })
+      await retired()
+      await turn('UserPromptSubmit')
+    }
+    node.proxy.intercept = null
+    await checkpoint('26 checked, 3 sent')
+    await turn('Stop')
+    await becomes({ phase: 'queued', depth: 1 })
 
     // Somebody there put it to sleep: the node says so, and the continuation ends without waking it.
     const cardFile = join(stateFolder(node.box), 'cards', `${sid}.json`)
@@ -1833,7 +1868,7 @@ test('paired Claude Code continuation is typed once into the same session, and s
     expect(prompts(node.box)).toHaveLength(1)
     await checkpoint('27 checked, 3 sent')
     await turn('Stop')
-    await becomes({ depth: 7, agent: 'claude' })
+    await becomes({ depth: 1, agent: 'claude' })
     const off = await creator(['set', 'atlas-1', '--continue', 'off'])
     expect(off.code, off.stderr).toBe(0)
     // Read again when the session is free for it: cancelled, nothing typed.
@@ -1843,7 +1878,7 @@ test('paired Claude Code continuation is typed once into the same session, and s
     await turn('UserPromptSubmit')
     expect((await cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-1', '--state', 'late'])).code).not.toBe(0)
     await turn('Stop')
-    await becomes({ phase: 'cancelled', depth: 7 })
+    await becomes({ phase: 'cancelled', depth: 1 })
     expect(prompts(node.box)).toHaveLength(1)
   } finally {
     db.close()

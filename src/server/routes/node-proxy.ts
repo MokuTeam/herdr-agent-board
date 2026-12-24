@@ -57,6 +57,7 @@ import type { NodeLinks } from '../../services/nodes/links.ts'
 import type { RemoteDelivery, RemoteDeviceState, RemoteSent } from '../../services/scheduler.ts'
 import { auditForwarded } from '../../services/secrets.ts'
 import { terminalOn } from '../../services/terminals.ts'
+import { cancelForSleep } from '../../services/thread-continuation.ts'
 import { type Body, type Guard, json, type Route, type RouteContext } from '../http.ts'
 import { MAX_UPLOAD } from '../uploads.ts'
 import type { HtmlTicketStore } from './fs.ts'
@@ -400,7 +401,9 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
             body: JSON.stringify(await ctx.rawBody()),
           }
     // This board's file token is never sent on: the node has a token of its own.
-    return forward(p.device, r.link, `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`, init, req)
+    const res = await forward(p.device, r.link, `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`, init, req)
+    if (p.area === 'session' && p.rest === '/sleep' && res.ok) cancelForSleep(nodeKey(p.device, p.key))
+    return res
   }
 
   /** The node's outcomes of a bulk request, or, when it gave none, one failure for each target it was sent. */
@@ -425,7 +428,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (!isRecord(answer)) code = `HTTP ${res.status}`
       else if (typeof answer.error === 'string') code = answer.error
     }
-    return outcomesOf(path, answer, asked, code, o => rekeyOutcome(device, o, asked))
+    const outcomes = outcomesOf(path, answer, asked, code, o => rekeyOutcome(device, o, asked))
+    if (path === '/api/sleep' && body.explicit === true)
+      for (const o of outcomes[0] ?? [])
+        if (typeof o.key === 'string' && (o.result === 'asleep' || o.result === 'already')) cancelForSleep(o.key)
+    return outcomes
   }
 
   /** `answer`'s outcomes (results, or done and failed for the archive), each made by `rekey`; else a failure for each target. */

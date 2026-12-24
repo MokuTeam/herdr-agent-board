@@ -167,6 +167,10 @@ export function supersedeContinuations(db: BoardDb, sid: string, at: number, agy
   })
 }
 
+/** Somebody else wrote in the thread after the checkpoint `rev`: the creator, the owner, not the board itself. */
+const othersWrote = (db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: string): boolean =>
+  entriesOf(db, thread, { since: rev }).some(e => e.type !== 'system' && !isSession(e.author, sid))
+
 function nextDepth(
   db: Pick<BoardDb, 'db'>,
   thread: string,
@@ -190,11 +194,12 @@ function nextDepth(
   const own = agent === CLAUDE_AGENT && run?.agent === agent && keyOf(run) === sid
   const over = own ? run.phase !== 'dispatching' : ['started', 'missed', 'cancelled'].includes(run?.phase ?? '')
   if (run && (rev <= run.rev || run.notice !== null || (!from && !over))) return 0
-  // Such turns would count the chain from 1 again. Its count goes on until someone else writes in the thread.
-  if (own)
-    return entriesOf(db, thread, { since: run.rev }).some(e => e.type !== 'system' && !isSession(e.author, sid))
-      ? 1
-      : run.depth + 1
+  // Such turns would count the chain from 1 again. Its count goes on until someone else writes in the thread. One
+  // that was never typed (no `prompt`) does not count, but one past the limit, which was said then.
+  if (own) {
+    if (othersWrote(db, thread, run.rev, sid)) return 1
+    return run.prompt === null && run.depth <= MAX_CHAIN ? run.depth : run.depth + 1
+  }
   return from && run ? run.depth + 1 : 1
 }
 
@@ -233,6 +238,13 @@ export function reserveContinuation(
     // Its own turns go on past the limit: said once, not at every checkpoint until somebody writes (#1397).
     const said = depth > MAX_CHAIN + 1
     const now = Date.now()
+    // A session has one not typed yet, its newest checkpoint's (#1397): Claude Code's own turns can save another thread's.
+    if (agent === CLAUDE_AGENT && !capped)
+      tx.db
+        .query(
+          "UPDATE thread_continuations SET phase = 'cancelled' WHERE sid = ? AND device IS ? AND thread <> ? AND phase IN ('pending', 'queued')",
+        )
+        .run(target.sid, target.device, head.id)
     tx.db
       .query(`
       INSERT INTO thread_continuations (thread, rev, sid, device, checkpoint, created_at, depth, phase, agent)
@@ -264,6 +276,22 @@ export function reserveContinuation(
   })
 }
 
+/**
+ * Whether a pending entry of its session leaves a Claude Code continuation as it is (#1397): the board's own line on
+ * another thread, which starts a turn nobody typed, or another thread's continuation that is over or of an older
+ * checkpoint.
+ */
+function leavesClaude(db: BoardDb, run: Run, entry: ScheduleEntry): boolean {
+  if (run.agent !== CLAUDE_AGENT) return false
+  const ref = refOf(entry)
+  if (!ref) return entry.from?.key === EVENT_FROM.key
+  const other = db.db
+    .query('SELECT phase, created_at FROM thread_continuations WHERE thread = ? AND rev = ?')
+    .get(ref.thread, ref.rev) as Pick<Run, 'phase' | 'created_at'> | null
+  if (other?.phase === 'dispatching') return false
+  return !other || !['pending', 'queued'].includes(other.phase) || other.created_at < run.created_at
+}
+
 function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | null {
   const head = getThread(db, run.thread)
   const key = keyOf(run)
@@ -277,12 +305,13 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
       e =>
         e.key === key &&
         !isNoWait(e) &&
-        // The board's own line on another thread starts a turn that leaves a Claude Code session's as it is (#1397).
-        !(run.agent === CLAUDE_AGENT && e.from?.key === EVENT_FROM.key) &&
+        !leavesClaude(db, run, e) &&
         !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
     )
   )
     return null
+  // The line that tells a Claude Code session of it starts a turn nobody typed, so the word itself disarms (#1397).
+  if (run.agent === CLAUDE_AGENT && othersWrote(db, run.thread, run.rev, key)) return null
   const later = db.db
     .query(`
     SELECT 1 FROM thread_entries WHERE thread = ? AND n > ? AND (
@@ -618,6 +647,18 @@ export function isUnsent(entry: ScheduleEntry): boolean {
       )
     }) ?? false
   )
+}
+
+/**
+ * This board put a node's session to sleep because somebody asked (#1397): what was ready for it does not wake it. A
+ * node of a version before says nothing of that when it is asked to type. The sleep stands whatever comes of this.
+ */
+export function cancelForSleep(key: string): void {
+  try {
+    withThreadsDb(false, db => {
+      if (db) supersedeContinuations(db, key, Date.now())
+    })
+  } catch {}
 }
 
 /** Dispatching entries belong to receipt recovery and must never re-enter the send path. */

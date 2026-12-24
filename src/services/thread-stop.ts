@@ -203,6 +203,8 @@ export function stopThreadTurn(
           return retry
         })()
         if (eligible.length && !hasThreadWait(assignee, turn.continuation)) {
+          // The newest checkpoint's (#1397): the thread somebody wrote in last can be another one.
+          if (native === CLAUDE_AGENT) eligible.sort((a, b) => b.checkpoint.seq - a.checkpoint.seq)
           try {
             for (const { head, checkpoint } of eligible) {
               if (

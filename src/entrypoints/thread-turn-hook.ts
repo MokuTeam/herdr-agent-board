@@ -28,15 +28,19 @@ export function markPutToSleep(cfg: Settings, key: string): void {
   } catch {}
 }
 
+const TASK_BLOCK = /<task-notification>[\s\S]*?<\/task-notification>/g
+const EVENT_BLOCK = /<event\s[^>]*>[\s\S]*?<\/event>/g
+
 /**
- * A prompt nobody typed (#1397): a background task or a Monitor reporting back, Code Mode's delivery, or the board's
- * own lines on threads. One that a line of the owner or another session came in with (#306) is theirs.
+ * A prompt nobody typed (#1397): nothing in it but a background task or a Monitor reporting back, Code Mode's delivery,
+ * and the board's own lines on threads. Anything beside them may be somebody's words, so in doubt it was typed: also
+ * the further lines of a post that a line on a thread quotes.
  */
 function nobodyTyped(prompt: string): boolean {
   const text = prompt.trim()
-  if (text.startsWith('<task-notification>') || codeModeEvent(text)) return true
-  const lines = text.split('\n').filter(l => /^\[board (?:reminder|schedule)\b/.test(l))
-  return reminderNotice(text) !== null && lines.every(l => reminderNotice(l)?.from === EVENT_FROM.name)
+  const rest = (codeModeEvent(text) ? text.replace(EVENT_BLOCK, '') : text).replace(TASK_BLOCK, '')
+  const lines = rest.split('\n').filter(l => l.trim())
+  return !!text && lines.every(l => reminderNotice(l)?.from === EVENT_FROM.name)
 }
 
 /** The hook supplies its own verified session key. The node checks native identity before forwarding the card key. */
