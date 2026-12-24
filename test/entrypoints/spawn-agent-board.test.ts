@@ -326,6 +326,8 @@ test('with the board down, and without nodes, the line and herdr’s calls are m
     'pane get',
     'agent list',
     'agent rename wA:p9 acme-invoices-2',
+    // No startup dialog on its screen: only then is anything typed (#1252).
+    'agent read wA:p9 --source visible --ansi',
     'agent prompt wA:p9 /rename Acme invoices',
     'pane read wA:p9 --source visible',
     'agent prompt wA:p9 Go.',

@@ -177,6 +177,7 @@ async function startNow(
     compact: cfg.compact,
     resumeLarge: wakeConfig(cfg.wake).resumeLarge,
     launcherChild,
+    onNode: node !== null,
     env: process.env,
     home,
     ticketNames: launch.linkedWorkspaces === true,

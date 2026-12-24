@@ -194,6 +194,7 @@ function verifyOf(s: string | null): VerifyHead | null {
       : null,
     fails: Number(v.fails) || 0,
     last: isVerdict(v.last) ? v.last : null,
+    ...(isParty(v.asked) && { asked: v.asked }),
   }
 }
 
@@ -369,6 +370,17 @@ export function verifyingThreads(db: Pick<BoardDb, 'db'>): ThreadHead[] {
     db.db
       .query(
         `SELECT ${HEAD_COLUMNS} FROM threads WHERE verify IS NOT NULL AND json_valid(verify) AND json_type(verify, '$.run') = 'object'`,
+      )
+      .all() as HeadRow[]
+  ).map(headOf)
+}
+
+/** Threads whose last verdict waits on the session that made them (#1189). */
+export function askedThreads(db: Pick<BoardDb, 'db'>): ThreadHead[] {
+  return (
+    db.db
+      .query(
+        `SELECT ${HEAD_COLUMNS} FROM threads WHERE status = 'waiting' AND verify IS NOT NULL AND json_valid(verify) AND json_type(verify, '$.asked') = 'object'`,
       )
       .all() as HeadRow[]
   ).map(headOf)
@@ -987,11 +999,9 @@ export function addWatchKept(tx: Tx, w: Watch, at: number): void {
     .run(w.session, w.target, w.what, w.idle ? 1 : 0, w.wake ? 1 : 0, w.name, at, w.since)
 }
 
-/** Every watch of `session` but those on the targets `keep` names; how many went. */
-export function dropWatchesOf(tx: Tx, session: string, keep: readonly WatchTarget[] = []): number {
-  const marks = keep.map(() => '?').join(', ')
-  const sql = `DELETE FROM thread_watch WHERE session = ?${keep.length ? ` AND target NOT IN (${marks})` : ''}`
-  return tx.db.query(sql).run(session, ...keep).changes
+/** Every watch of `session`; how many went. */
+export function dropWatchesOf(tx: Tx, session: string): number {
+  return tx.db.query('DELETE FROM thread_watch WHERE session = ?').run(session).changes
 }
 
 export interface Cursor {
@@ -1040,19 +1050,17 @@ export function setCursor(tx: Tx, session: string, to: Cursor | null): void {
     .run(session, to.seq, to.at, to.asked, to.given)
 }
 
-/** The fields of a head that name a session: who made the thread, who holds it, who said its held done. */
-const PARTY_COLUMNS = ['created_by', 'assignee', 'proposed'] as const
+/**
+ * The fields of a head that name a session, and where in them: who made the thread, who holds it, who
+ * said its held done, who said the one a verdict left to its creator was about (#1189).
+ */
+const PARTY_COLUMNS = { created_by: '$', assignee: '$', proposed: '$.by', verify: '$.asked' } as const
+type PartyColumn = keyof typeof PARTY_COLUMNS
+const PARTY_FIELDS = Object.keys(PARTY_COLUMNS) as PartyColumn[]
 
 /** One field of the heads that names `from` names `to` instead (`name` null: the name it has); how many rows changed. */
-function rekeyHeads(
-  tx: Tx,
-  col: (typeof PARTY_COLUMNS)[number],
-  from: string,
-  to: string,
-  name: string | null,
-  openOnly = false,
-): number {
-  const party = col === 'proposed' ? '$.by' : '$'
+function rekeyHeads(tx: Tx, col: PartyColumn, from: string, to: string, name: string | null, openOnly = false): number {
+  const party = PARTY_COLUMNS[col]
   return tx.db
     .query(
       `UPDATE threads SET ${col} = json_set(${col}, '${party}.key', ?2, '${party}.name', coalesce(?3, json_extract(${col}, '${party}.name')))
@@ -1068,7 +1076,8 @@ export function openThreadSessions(db: BoardDb): Set<string> {
     .query(
       `SELECT json_extract(created_by, '$.key') AS key ${open}
        UNION SELECT json_extract(assignee, '$.key') ${open}
-       UNION SELECT json_extract(proposed, '$.by.key') ${open}`,
+       UNION SELECT json_extract(proposed, '$.by.key') ${open}
+       UNION SELECT json_extract(verify, '$.asked.key') ${open}`,
     )
     .all() as { key: string | null }[]
   return new Set(rows.flatMap(r => r.key ?? []))
@@ -1082,7 +1091,7 @@ export function openThreadSessions(db: BoardDb): Set<string> {
 export function followOpenThreads(tx: Tx, from: string, to: SessionParty): number {
   if (!from || !to.key || from === to.key) return 0
   let n = 0
-  for (const col of PARTY_COLUMNS) n += rekeyHeads(tx, col, from, to.key, to.name || null, true)
+  for (const col of PARTY_FIELDS) n += rekeyHeads(tx, col, from, to.key, to.name || null, true)
   return n
 }
 
@@ -1097,7 +1106,7 @@ export function rekeySession(tx: Tx, from: string, to: string, name?: string): n
   if (!from || !to || from === to) return 0
   const nextName = typeof name === 'string' && name.trim() ? name.trim() : null
   let n = 0
-  for (const col of PARTY_COLUMNS) n += rekeyHeads(tx, col, from, to, nextName)
+  for (const col of PARTY_FIELDS) n += rekeyHeads(tx, col, from, to, nextName)
   n += nextName
     ? tx.db
         .query('UPDATE OR IGNORE thread_watch SET session = ?2, name = ?3 WHERE session = ?1')

@@ -211,15 +211,17 @@ export function withoutPeers(
   }
 }
 
+/** A verdict that asks somebody to settle the thread, in words (#1189). */
+export const verdictLine = (outcome: 'fail' | 'unsure', line: string): string =>
+  outcome === 'fail' ? `verification failed twice: ${line}` : `the verifier could not check: ${line}`
+
 /** What the thread waits on after a verification that reached the owner (#492). */
 export function ownerLine(outcome: 'fail' | 'unsure' | 'timeout' | 'error', line: string, limitMin = 30): string {
   const why =
-    outcome === 'fail'
-      ? `verification failed twice: ${line}`
-      : outcome === 'unsure'
-        ? `the verifier could not check: ${line}`
-        : outcome === 'timeout'
-          ? `no verdict within ${limitMin} min`
-          : `no verifier: ${line}`
+    outcome === 'fail' || outcome === 'unsure'
+      ? verdictLine(outcome, line)
+      : outcome === 'timeout'
+        ? `no verdict within ${limitMin} min`
+        : `no verifier: ${line}`
   return oneLine(why, SUMMARY_MAX)
 }

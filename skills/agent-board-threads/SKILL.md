@@ -86,14 +86,30 @@ starts a fresh verifier that checks the work against the acceptance lines (`acce
 the checklist, knowing nothing of your conversation. Write the done so a stranger can check it: what
 you changed, where (paths, record ids, the pull request), how you tested it, and what you could not
 do. A fail comes back to you as one line ("verification failed: ..."): read the reasons with
-`board thread show <key>`, fix, and say done again. The second fail in a row goes to the owner. If the owner keeps your held
-done open, you hear that in one line too: the work is back with you.
+`board thread show <key>`, fix, and say done again. The second fail in a row, and what the verifier
+could not check (`unsure`), go to the session that made the thread (to the owner when there is none).
+Your line then says whom it waits on ("verification failed, waits on lead: ..."): stop there, do not fix
+and say done again. That session accepts the work or sends it back to you ("sent back by lead: <what to
+fix>"), or gives it to another session; until then your `done`, any other status and an `ask` are
+refused, a note without `--status` is not. A line that ends in "In full: board thread show <key> --full"
+was cut: read the rest before you start. If the owner keeps your held done open, you hear that in one line too: the work is back with you.
 While your done is held, another done is refused: `post --status doing` takes it back first.
 You cannot turn verification off on a thread you hold or whose done is held.
 
 Handing work out: `board thread new --verify --accept "<what must be true>" ... "<title>"`, one
 `--accept` per check, each one checkable by someone who only sees the result. You hear "done
-(verified)" when it passes, nothing while it is held.
+(verified)" when it passes, nothing while it is held. After a second fail in a row or an `unsure` you
+are asked, not the owner: "atlas-13 waits on <you>: ...". Read the reasons (`board thread show <key>`),
+then settle it yourself:
+
+- accept the work: `board thread done <key> "<summary>"` (it is not verified again);
+- send it back: `board thread post <key> --status doing "<what to fix>"`; whoever said it was
+  done and the assignee hear those words;
+- give it to another session: `board thread set <key> --assignee <session>`; that one hears what the
+  verifier found and goes on, the worker before it hears nothing from you.
+
+Settle it soon: nobody else can move the thread on meanwhile. Only when you cannot decide, ask the
+owner: `board thread ask <key> "<question>"`; the answer comes back to you.
 
 If you are the verifier (your first message starts with `[board verify]`): change nothing, look at
 everything yourself, and end with exactly one `board thread verdict <key> pass --file <report> |

@@ -6,6 +6,9 @@
 // `<server>` MCP server in ~/.claude.json, as the old herdr-wake plugin did. There is no
 // `wakeCommand`: every wake is `board resume`.
 
+import type { SessionRef } from '../schedule-rules.ts'
+import { sessionRefOf } from '../stuck.ts'
+
 /** Whether wake is on without a `wake` section: it starts with the board on every install. */
 export const WAKE_SHIPPED: boolean = true
 /** Wake's port on 127.0.0.1: its API, and what keeps it to one process. */
@@ -46,6 +49,8 @@ export interface WakeConfig {
    */
   closePanes: boolean
   resumeLarge: ResumeLarge
+  /** The session told when another one does not take what is due for it (#1389); absent: nobody but the senders. */
+  alertTo?: SessionRef
 }
 
 const record = (v: unknown): Record<string, unknown> | null =>
@@ -81,6 +86,7 @@ function switchOf(section: unknown): boolean {
 export function wakeConfig(section: unknown): WakeConfig {
   const w = record(section) ?? {}
   const enabled = switchOf(section)
+  const alertTo = sessionRefOf(w.alertTo)
   return {
     enabled,
     reaper: reaperConfig(w.reaper),
@@ -95,6 +101,7 @@ export function wakeConfig(section: unknown): WakeConfig {
     listSleepingDays: count(w.listSleepingDays, 7),
     closePanes: w.closePanes !== false,
     resumeLarge: RESUME_LARGE.find(m => m === w.resumeLarge) ?? 'summary',
+    ...(alertTo && { alertTo }),
   }
 }
 

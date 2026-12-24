@@ -579,6 +579,10 @@ const ENTRY: Record<string, Check> = {
   idle: bool,
   // Waiting behind unsent text in the session's input box for long (#1327): the master's card says so.
   held: bool,
+  // Not taken by its session for long (#1389): since when and why, as the card says it.
+  stuck: bool,
+  stuckSince: num,
+  stuckWhy: str(LEN.text),
   runs: num,
   missed: num,
   lastRun: num,

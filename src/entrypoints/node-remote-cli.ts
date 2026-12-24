@@ -2,6 +2,7 @@
 // (sleep, archive, fork) and Devices (board nodes, board update). These go to this computer's own
 // board, whose relay hands them to the master (core/master-relay.ts); this computer's own sessions
 // stay with the commands' own code, as before. Nothing here runs on a board without `node`.
+import { isRecord } from '../adapters/json-store.ts'
 import { knobMs, pace } from '../adapters/pacing.ts'
 import { parseTo } from '../core/agent-send.ts'
 import { BOARD_SLICES_PATH } from '../core/master-relay.ts'
@@ -345,4 +346,50 @@ export async function verifyDeviceMoveOnNode(o: {
     await new Promise(resolve => setTimeout(resolve, pollMs))
   }
   return { reachable: everReachable, outcomes: lastOutcomes }
+}
+
+/** What a node finds of its own update once the answer to it was lost (#1400). */
+export type NodeUpdateFound =
+  | { state: 'updated'; commit: string }
+  | { state: 'failed'; error: string; detail?: unknown }
+  /** The board answers, on another commit than its master's. */
+  | { state: 'other'; commit: string }
+  | { state: 'unreachable' }
+
+/** The master did not hear the node out, which its restart does too: the node may yet come back on the new commit. */
+const UNHEARD: ReadonlySet<unknown> = new Set(['offline', 'timeout'])
+
+/**
+ * After a lost answer to this node's own update (#1400), asks its board, once that is back, how the
+ * master sees this node: on the master's commit, or the update's failure. While the master says it is
+ * under way (`ownUpdate`; an older master does not say) the wait starts again: the master ends each
+ * step of an update in its own time.
+ */
+export async function verifyUpdateOnNode(o: {
+  port: unknown
+  waitMs?: number
+  pollMs?: number
+}): Promise<NodeUpdateFound> {
+  const waitMs = o.waitMs ?? knobMs('BOARD_UPDATE_RECOVER_MS', 210_000)
+  const pollMs = o.pollMs ?? Math.max(20, Math.round(3000 * pace()))
+  let deadline = Date.now() + waitMs
+  for (;;) {
+    let found: NodeUpdateFound = { state: 'unreachable' }
+    const r = await boardCall(o.port, '/api/nodes', { ms: 10_000 })
+    const rows: unknown[] = r?.status === 200 && Array.isArray(r.body.devices) ? r.body.devices : []
+    const mine = rows.find((d): d is Record<string, unknown> => isRecord(d) && d.id === LOCAL)
+    if (mine) {
+      const sha = isRecord(mine.status) && typeof mine.status.commit === 'string' ? mine.status.commit : ''
+      const commit = sha.slice(0, 12)
+      if (mine.sameCommit === true) return { state: 'updated', commit }
+      const update = isRecord(r?.body.ownUpdate) ? r.body.ownUpdate : null
+      found = { state: 'other', commit }
+      if (update?.state === 'failed') {
+        found = { state: 'failed', error: String(update.error), detail: update.detail }
+        if (!UNHEARD.has(update.error)) return found
+      } else if (update) deadline = Date.now() + waitMs
+    }
+    if (Date.now() >= deadline) return found
+    await new Promise(resolve => setTimeout(resolve, pollMs))
+  }
 }

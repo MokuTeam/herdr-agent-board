@@ -2,7 +2,7 @@
 // <dir>/skills/herdr-agents/SKILL.md, and the board's copy put there by the install action; the
 // Team skill (agent-board-team, #369) the same way, by its name. Only that file is read or
 // written; someone else's skill of that name is left alone.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { SKILL, type SkillAction, type SkillFacts, skillAction, skillFile } from '../core/setup.ts'
 
@@ -30,4 +30,28 @@ export function installSkill(dir: string, source: string, name: string = SKILL):
     writeFileSync(file, source)
   }
   return { file, action }
+}
+
+/** Whether a path is itself a link (a junction on Windows too). */
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The board's copy of the skill `name` taken out of the folder `dir`; someone else's of that name stays,
+ * and so does one behind a link (the skill, its folder or `skills`): what it leads to is not this folder's.
+ */
+export function removeSkill(dir: string, name: string): void {
+  const file = skillFile(dir, name)
+  if ([file, dirname(file), dirname(dirname(file))].some(isLink)) return
+  const installed = read(file)
+  if (installed === null || skillAction(installed, null) === 'foreign') return
+  rmSync(file, { force: true })
+  try {
+    rmdirSync(dirname(file))
+  } catch {} // Something else is in its folder: that stays.
 }

@@ -279,6 +279,27 @@ describe('a node’s start with --trust on its master (#798)', () => {
     expect(Object.keys(plain.started[0]?.options ?? {})).toEqual(['byHand'])
   })
 
+  test('a node that answers the trust dialog is waited for, so the start exits 0; without trust it stops there (#805)', async () => {
+    const steps = ['trust', 'trust', 'trusting', 'trusting']
+    const payload = (n: number) => ({
+      items: [],
+      launches: [
+        {
+          id: `@server-1:${SID}`,
+          device: 'server-1',
+          pane: 'w4:p2',
+          ...(steps[n] ? { state: 'trust', step: steps[n] } : { state: 'done', step: 'message' }),
+        },
+      ],
+    })
+    expect(await spawnFrom('laptop', who, ask({ trust: true, timeoutSec: 30 }), deps({ payload }).d)).toEqual({
+      code: 0,
+      out: [`pane=@server-1:w4:p2 name=Atlas worker agent=@server-1:${SID} device=server-1 session=${SID}`],
+      err: [],
+    })
+    expect(await spawnFrom('laptop', who, ask({ timeoutSec: 30 }), deps({ payload }).d)).toMatchObject({ code: 1 })
+  })
+
   test('a trust that is not true is no call the board reads: refused before anything starts (exit 3)', async () => {
     const { d, started } = deps()
     for (const trust of [false, 'yes', 1, null]) {

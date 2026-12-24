@@ -3,6 +3,7 @@ import { bgTaskActive, bgTaskLabel, isBgTaskStuck } from '../../../src/core/bg-t
 import { type ChecklistItem, checklistActive } from '../../../src/core/checklist.ts'
 import type { FormQuestion } from '../../../src/core/dialogs/question-form.ts'
 import { heldByPrompt, type ScheduleEntry } from '../../../src/core/schedule-rules.ts'
+import { stuckOn, stuckWhy } from '../../../src/core/stuck.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { longWhen, shortWhen } from '../../../src/core/when-format.ts'
 import { attentionTime } from './attention.ts'
@@ -140,6 +141,24 @@ export function cardPromptHeld(
   if (it.status !== 'done' && it.status !== 'idle') return null
   const n = heldByPrompt(schedules, it.key)
   return n ? { n, label: t('card.promptHeld', { n }), tooltip: t('card.promptHeldHint') } : null
+}
+
+/**
+ * What a session's card says when what is due for it does not reach it (#1389): how many entries wait,
+ * since when and why, as its senders were told. Nothing before the scheduler says so, nor while the
+ * session is at work, nor beside the line on unsent text, which says it already.
+ */
+export function cardStuck(
+  it: Pick<Item, 'key' | 'status'>,
+  schedules: readonly ScheduleEntry[],
+  now: number,
+  t: Translator,
+): { label: string; tooltip: string } | null {
+  if (it.status === 'working' || cardPromptHeld(it, schedules, t)) return null
+  const s = stuckOn(schedules, it.key)
+  if (!s) return null
+  const label = t('card.stuck', { n: s.n, since: shortWhen(s.since, t, now), why: stuckWhy(s.why, t) })
+  return { label, tooltip: `${label}\n${t('card.stuckHint')}` }
 }
 
 /** "5 min ago" and the like, against the board's clock `now`; nothing for no time. */

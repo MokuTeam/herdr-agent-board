@@ -60,6 +60,7 @@ import { sameDir, sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts
 import { launchTarget, type ProfileSet, sessionProfile } from '../core/profiles.ts'
 import { SESSION_ID } from '../core/resume.ts'
 import { cleanName, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
+import { withoutStretch } from '../core/stuck.ts'
 import { TURN_RESUME_KIND } from '../core/turn-resume.ts'
 import type { Config, Item, Translator } from '../core/types.ts'
 import { sleepLabels } from '../core/wake/sessions.ts'
@@ -425,7 +426,8 @@ export function holdEntries(key: string): number {
       dropped++
       continue
     }
-    const { claim, tried, waited, pendingSince, why, retryAt, attempts, ...entry } = e
+    const { claim, tried, waited, pendingSince, why, retryAt, attempts, ...rest } = e
+    const entry = withoutStretch(rest)
     if (update(key, r => ({ ...r, held: [...r.held.filter(x => x.id !== e.id), entry] }))) removeEntry(e.id)
   }
   return dropped

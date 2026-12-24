@@ -19,9 +19,11 @@ import { CASES_HELP, drivePath, HELP, parseArgs, withConvertedPaths } from '../.
 import { profileReport, profileTag, sessionProfile } from '../../src/core/profiles.ts'
 import { spawnAgentLauncher } from '../../src/services/launch/launcher.ts'
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
+import { unusedPort } from '../support/board-server.ts'
 import { isolatedHome } from '../support/env.ts'
 import { resumeScreen } from '../support/resume-screen.ts'
 import { enterSandbox, root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { trustScreen } from '../support/trust-screen.ts'
 import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 // spawn-agent end to end against the sandbox's fake herdr.
@@ -227,6 +229,30 @@ test('spawn-agent: a dialog before Claude is ready, a brief herdr calls stalled,
   const noWorkspace = await runSpawn(box2, ['--name', 'Nowhere', '--cwd', box2.dir])
   assert.match(noWorkspace.stderr, /No herdr workspace/)
 }, 30_000)
+
+test('spawn-agent on a node: a start that stops at the folder trust leaves the name asked for on the card of its pane (#805)', async () => {
+  const stopped = async (cfg: Record<string, unknown>, screen: (dir: string) => string) => {
+    const box = await sandbox()
+    boardConfig(box, { language: 'en', port: await unusedPort(), wake: false, wakeUrl: '', ...cfg })
+    box.state({
+      ...STATE,
+      'pane get': {
+        result: { pane: { pane_id: 'wA:p9', terminal_id: 'term-9', agent: 'claude', agent_status: 'blocked' } },
+      },
+      'pane read': { text: screen(box.dir) },
+    })
+    const r = await runSpawn(box, ['--name', 'Atlas worker', '--cwd', box.dir, '--workspace', 'wA'])
+    assert.equal(r.code, 1, r.stderr)
+    assert.match(r.stderr, /Claude in wA:p9 waits for a dialog/)
+    const card = cardOf(box, 'pane-wA_p9')
+    return card && [card.spawnName, card.spawnTerminal]
+  }
+  const node = { node: { id: 'server-1', port: await unusedPort(), workRoot: '~/work' } }
+  assert.deepEqual(await stopped(node, trustScreen), ['Atlas worker', 'term-9'])
+  // Another dialog, or a board that is no node: no card, as before.
+  assert.equal(await stopped(node, () => 'Some other dialog'), null)
+  assert.equal(await stopped({}, trustScreen), null)
+}, 60_000)
 
 // Claude's box with a line in it, as `agent read --ansi` shows it (core/dialogs/input-box.ts).
 const boxWith = (typed: string) => `● ok\n${'─'.repeat(40)}\n❯ ${typed}\n${'─'.repeat(40)}\n  ⏵⏵ auto mode on\n`
@@ -994,6 +1020,29 @@ test('spawn-agent --resume waits when idle starts with an empty screen and answe
   assert.equal(r.code, 0, r.stderr)
   assert.deepEqual(keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
   assert.match(wakeLogOf(box), /answered the large-session resume question in BigLate \(wA:p9\): summary/)
+}, 30_000)
+
+test('spawn-agent --resume reads a screen herdr could not show again, and says so when it never could (#1433)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const failed = { error: 'timed out', code: 'timeout' }
+  const start = async (status: string, read: unknown, ...more: string[]) => {
+    const box = await sandbox()
+    box.state({ ...STATE, 'pane get': at(status), 'pane read': read })
+    boardConfig(box, {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const args = ['--name', 'Big', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID, ...more]
+    const r = await runSpawn(box, args)
+    return { ...r, typed: box.calls().filter(a => ['send-keys', 'send-text', 'prompt'].includes(a[1] ?? '')) }
+  }
+  const once = await start('idle', { seq: [failed, { text: EMPTY_INPUT }] })
+  assert.equal(once.code, 0, once.stderr)
+  assert.deepEqual(once.typed, [])
+  for (const status of ['idle', 'blocked']) {
+    const never = await start(status, failed, '--timeout-sec', '1')
+    assert.equal(never.code, 1)
+    assert.match(never.stderr, /Claude did not get ready in wA:p9 within 1 s: herdr could not show its screen/)
+    assert.deepEqual(never.typed, [])
+  }
 }, 30_000)
 
 test('a Return through the board’s own launcher leaves its answer in wake.log, spawn-agent’s stderr dropped (#1226)', async () => {

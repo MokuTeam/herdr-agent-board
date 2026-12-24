@@ -7,6 +7,7 @@ import { realpathSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { type GitIdentity, identityOf } from '../core/git-access.ts'
 import { repoAddress } from '../core/portable.ts'
+import { gitEnv } from './git.ts'
 import { run } from './process.ts'
 
 /** A clone may take minutes; a fetch, a checkout and the questions far less. */
@@ -16,12 +17,11 @@ const ASK_MS = 15_000
 
 /** Git's environment here: no prompt for a login, an ssh that asks nothing. */
 export function quiet(): Record<string, string | undefined> {
-  return {
-    ...process.env,
+  return gitEnv({
     GIT_TERMINAL_PROMPT: '0',
     GCM_INTERACTIVE: 'never',
     GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
-  }
+  })
 }
 
 /** What git said when it failed: its last line, short and printable. */

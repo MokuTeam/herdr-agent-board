@@ -68,6 +68,61 @@ test('a waiting launch names its agent here and on a node (#1309)', () => {
   }
 })
 
+test('a start stopped at a dialog says which one, here and on a node (#1407)', () => {
+  const said = (l: Record<string, unknown>, item?: Record<string, unknown>) =>
+    [undefined, 'server-1'].map(device => {
+      const id = device ? `@server-1:${SID}` : 'abcd1234'
+      const on = device && { device }
+      const r = outcomeOf(
+        {
+          launches: [launch({ pane: 'wA:p9', agent: 'claude', ...l, id, ...on })],
+          items: item
+            ? [
+                { key: 'other', pane: 'wA:p1' },
+                { key: 'k', pane: 'wA:p9', ...item, ...on },
+              ]
+            : [],
+        },
+        followed,
+        en,
+      )
+      return r.kind === 'failed' ? /waits for a dialog(.*?)\. Answer it on its card/.exec(r.error)?.[1] : r.kind
+    })
+  const both = (what: string) => [what, what]
+  expect(said({ state: 'trust', trustTarget: { scope: 'repository', folder: '/w' } })).toEqual(
+    both(': repository trust'),
+  )
+  // An older node sends no target: that state is the folder's dialog all the same.
+  expect(said({ state: 'trust' })).toEqual(both(': folder trust'))
+  const asks = { attention: 'decision', question: 'Claude Code Mode dialog' }
+  expect(said({ state: 'waiting' }, asks)).toEqual(both(': Claude Code Mode dialog'))
+  expect(said({ state: 'waiting', pane: null, key: 'k' }, asks)).toEqual(both(': Claude Code Mode dialog'))
+  // Not known: no guess.
+  expect(said({ state: 'waiting' })).toEqual(both(''))
+  expect(said({ state: 'waiting' }, { attention: 'question', question: 'Which one?' })).toEqual(both(''))
+})
+
+test('--trust: a start at the trust dialog is on its way while its board answers, then the owner’s (#805)', () => {
+  const trusted: Followed = { ...followed, trust: true }
+  for (const device of [undefined, 'server-1']) {
+    const at = (more: Record<string, unknown>) => ({
+      items: [],
+      launches: [launch({ ...more, ...(device && { id: `@server-1:${SID}`, device }) })],
+    })
+    const pending = { kind: 'pending', device: device ?? null, seen: true }
+    expect(outcomeOf(at({ state: 'trust', step: 'trust' }), trusted, en)).toEqual({ ...pending, looks: 1 } as never)
+    // Answered: the board waits for Claude, however long the start may take.
+    const answered = at({ state: 'trust', step: 'trusting' })
+    expect(outcomeOf(answered, { ...trusted, looks: 400 }, en)).toMatchObject(pending)
+    // Not answered after a while (the cursor not found, a node that knows no --trust): said as before.
+    expect(outcomeOf(at({ state: 'trust', step: 'trust' }), { ...trusted, looks: 15 }, en).kind).toBe('failed')
+    // Any other dialog, and a start without --trust, fail at once.
+    expect(outcomeOf(at({ state: 'waiting', step: 'dialog' }), trusted, en).kind).toBe('failed')
+    expect(outcomeOf(at({ state: 'trust', step: 'trust' }), followed, en).kind).toBe('failed')
+    expect(outcomeOf(answered, followed, en).kind).toBe('failed')
+  }
+})
+
 test('the caller is found by its session id (including headless day cards), else by its pane, never among a node’s items', () => {
   const items = [
     { key: '@server-1:x', session: 'x', pane: 'wA:p1', device: 'server-1' },
@@ -236,7 +291,7 @@ test('outcomeOf with agent agy: names Antigravity on trust dialog and uses real 
   expect(outcomeOf(ownTrust, followed, en)).toEqual({
     kind: 'failed',
     error:
-      'Antigravity in wA:p3 waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.',
+      'Antigravity in wA:p3 waits for a dialog: folder trust. Answer it on its card on the board, which finishes the start.',
   })
   const nodeTrust = {
     items: [],
@@ -246,7 +301,7 @@ test('outcomeOf with agent agy: names Antigravity on trust dialog and uses real 
   expect(outcomeOf(nodeTrust, { ...followed, device: 'laptop' }, en)).toEqual({
     kind: 'failed',
     error:
-      'Antigravity on Laptop waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.',
+      'Antigravity on Laptop waits for a dialog: folder trust. Answer it on its card on the board, which finishes the start.',
   })
   const nodeDone = {
     items: [],

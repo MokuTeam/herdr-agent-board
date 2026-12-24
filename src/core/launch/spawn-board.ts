@@ -119,6 +119,10 @@ export interface Followed {
   device: string | null
   /** The launch was in a payload once: one that is gone and left nothing was taken off the board. */
   seen: boolean
+  /** Started with --trust (#805): the board that runs it answers the folder-trust dialog itself. */
+  trust?: boolean
+  /** How many payloads showed it at that dialog with no answer yet. */
+  looks?: number
 }
 
 /**
@@ -127,12 +131,32 @@ export interface Followed {
  * `failed`: the reason, exit 1.
  */
 export type Outcome =
-  | { kind: 'pending'; device: string | null; seen: boolean }
+  | { kind: 'pending'; device: string | null; seen: boolean; looks?: number }
   | { kind: 'here'; pane: string; agent: string }
   | { kind: 'printed'; line: string }
   | { kind: 'failed'; error: string }
 
 const DIALOG = new Set(['trust', 'waiting'])
+
+/**
+ * How many payloads, about a second apart, may show a --trust start at the trust dialog before it is
+ * the owner's: the board answers within a few seconds, or not at all (the cursor not found, an older
+ * node that does not know --trust).
+ */
+const TRUST_LOOKS = 15
+
+/** Whether the board that runs it answers the dialog itself (--trust, #805): not the owner's yet. */
+const answering = (l: LaunchView, f: Followed): boolean =>
+  !!f.trust && l.state === 'trust' && (l.step === 'trusting' || (f.looks ?? 0) < TRUST_LOOKS)
+
+/** The dialog a start waits for, as far as its card knows (#1407): ': folder trust', else ''. */
+function dialogOf(l: LaunchView, items: readonly Item[]): string {
+  if (l.state === 'trust') return `: ${l.trustTarget?.scope ?? 'folder'} trust`
+  const item = items.find(
+    i => i.device === l.device && ((!!l.key && i.key === l.key) || (!!l.pane && i.pane === l.pane)),
+  )
+  return item?.attention === 'decision' && !item.tool?.pending && item.question ? `: ${item.question}` : ''
+}
 
 /** Whether a node's item is this session: its key there, its session id, or pi's file named after it. */
 function ofSession(i: Item, session: string): boolean {
@@ -203,11 +227,12 @@ export function outcomeOf(
           : own.error
       return { kind: 'failed', error: why || 'the board could not start it: see its card on the board' }
     }
+    if (answering(own, f)) return { kind: 'pending', device, seen, looks: (f.looks ?? 0) + 1 }
     if (DIALOG.has(own.state)) {
       const title = dialogAgent(own.agent)
       return {
         kind: 'failed',
-        error: `${title} in ${own.pane ?? 'its tab'} waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.`,
+        error: `${title} in ${own.pane ?? 'its tab'} waits for a dialog${dialogOf(own, items)}. Answer it on its card on the board, which finishes the start.`,
       }
     }
   }
@@ -217,11 +242,12 @@ export function outcomeOf(
     const theirs = launches.find(l => l.device === device && l.id === key)
     if (theirs?.state === 'failed')
       return { kind: 'failed', error: `on ${label}: ${theirs.error || 'the start failed: see its card on the board'}` }
+    if (theirs && answering(theirs, f)) return { kind: 'pending', device, seen, looks: (f.looks ?? 0) + 1 }
     if (theirs && DIALOG.has(theirs.state)) {
       const title = dialogAgent(theirs.agent)
       return {
         kind: 'failed',
-        error: `${title} on ${label} waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.`,
+        error: `${title} on ${label} waits for a dialog${dialogOf(theirs, items)}. Answer it on its card on the board, which finishes the start.`,
       }
     }
     const item = items.find(i => i.device === device && ofSession(i, session))
