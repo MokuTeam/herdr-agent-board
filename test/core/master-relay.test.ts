@@ -336,6 +336,62 @@ describe("the owner switch on a device (nodes.devices.<id>.owner): on unless the
 })
 
 describe('plainPath: the path checked is the path that runs', () => {
+  const PI = 'C:\\Users\\Анна Мария\\.pi\\agent\\sessions\\--C--w--\\2026-10-20T05-10-02-695Z_100% 01a1.jsonl'
+
+  test('the key of a pi session on Windows, its file, is plain in its one spelling (#1485)', () => {
+    for (const key of [PI, `@ben:${PI}`, 'd:\\x.jsonl']) {
+      const seg = encodeURIComponent(key)
+      for (const p of [`/api/session/${seg}`, `/api/session/${seg}/message`, `/api/term/${seg}/agent/stream`])
+        expect([p, plainPath(p)]).toEqual([p, true])
+      expect(relayRuns('POST', `/api/term/${seg}/agent/input`, 'write')).toBe(true)
+      expect(relayRuns('POST', `/api/term/${seg}/agent/input`)).toBe(false)
+      expect(relayRuns('POST', `/api/term/${seg}/shell/focus`, 'write')).toBe(false)
+      // The same key spelled otherwise, or with more behind it that is not plain.
+      for (const p of [
+        `/api/session/${seg.replaceAll('%5C', '%5c')}`,
+        `/api/session/${seg.replaceAll('%5C', '\\')}`,
+        `/api/session/${seg.replace('jsonl', '%6asonl')}`,
+        `/api/session/${seg}/..`,
+        `/api/session/${seg}/../../board`,
+        `/api/session/${seg}/%2e%2e/board`,
+        `/api/session/${seg}/a%5Cb`,
+        `/api/session/${seg}/a\\b`,
+        `/api/session/${seg}%5C..%5C..%5Cboard`,
+        `/api/threads/${seg}`,
+        `/api/launch/${seg}/trust`,
+        `/api/browser/${seg}/tabs`,
+      ])
+        expect([p, plainPath(p)]).toEqual([p, false])
+    }
+  })
+
+  test('any other key with a backslash is not: parts of dots, another place, no pi file', () => {
+    for (const key of [
+      'C:\\a\\..\\x.jsonl',
+      'C:\\a\\.\\x.jsonl',
+      'C:\\a\\.. \\x.jsonl',
+      'C:\\a\\...\\x.jsonl',
+      'C:\\..\\x.jsonl',
+      'C:\\a\\\\x.jsonl',
+      'C:\\a/..\\x.jsonl',
+      'C:\\a\\x.jsonl/../../board',
+      'C:a\\x.jsonl',
+      'C:\\a:b\\x.jsonl',
+      'C:\\a\\x.jsonl\n',
+      'C:\\a\\\u0000x.jsonl',
+      'C:\\a\\x.json',
+      'C:\\a\\x.jsonl\\',
+      '\\\\server\\share\\x.jsonl',
+      '\\\\?\\C:\\x.jsonl',
+      '\\x.jsonl',
+      '..\\x.jsonl',
+      '..\\..\\board',
+      '@ben:C:\\a\\x.jsonl',
+    ])
+      for (const seg of [encodeURIComponent(`@ben:${key}`), ...(key.startsWith('@') ? [] : [encodeURIComponent(key)])])
+        expect([seg, plainPath(`/api/session/${seg}/message`)]).toEqual([seg, false])
+  })
+
   test('a letter spelled as %XX is another spelling of a path, not plain', () => {
     expect(plainPath('/api/threads/%65vents')).toBe(false)
     expect(plainPath('/api/thr%65ads')).toBe(false)
