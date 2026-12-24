@@ -37,7 +37,7 @@ import {
   shippedStateMoved,
   writeHandoverState,
 } from '../adapters/handover-store.ts'
-import { snapshot, workspaceList } from '../adapters/herdr.ts'
+import { codexIn, snapshot, workspaceList } from '../adapters/herdr.ts'
 import { hasDesktop, observe as observeComputer } from '../adapters/idle.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { knownFolders } from '../adapters/known-folders.ts'
@@ -2726,6 +2726,7 @@ export async function startServer({
       doorRoutes: nodeDoorRoutes({
         status: () => status.answer(),
         agyInputAt: deps.agy.userInputAt,
+        codexIn,
         codexTook: typed => codexTookIn(deps.codex.transcriptPath(typed.session ?? null), typed),
         workdeskReminder: workdeskNodeReminderDoor(deps),
         launch: body => nodeLaunch.answer(body),
