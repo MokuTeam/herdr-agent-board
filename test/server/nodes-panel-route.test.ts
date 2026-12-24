@@ -11,6 +11,7 @@ import { type DeviceView, nodesConfig } from '../../src/core/nodes.ts'
 import type { Route } from '../../src/server/http.ts'
 import { type NodesPanel, nodesRoutes } from '../../src/server/routes/nodes.ts'
 import type { NodeLinks } from '../../src/services/nodes/links.ts'
+import type { ShipAnswer, ShipAsk } from '../../src/services/nodes/update.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const NODES = {
@@ -248,6 +249,44 @@ describe('POST /api/nodes, the panel’s ops (#510)', () => {
     if (!get || !post) throw new Error('no routes')
     expect(Object.keys((await call(get)).body)).toEqual(['devices', 'problems'])
     expect(await call(post, { op: 'whenFull', whenFull: 'wait' })).toEqual({ status: 400, body: { error: 'op' } })
+  })
+
+  test('update: --force and who asked go with it; refused for a call or a move with a 409 (#1024)', async () => {
+    isolatedHome()
+    seed({ language: 'en', nodes: NODES })
+    const asked: unknown[] = []
+    let answer: ShipAnswer = { ok: false, commit: 'c'.repeat(40), error: 'busy-call' }
+    const updater = {
+      view: () => null,
+      waits: () => null,
+      ship: async (id: string, ask?: ShipAsk) => {
+        asked.push([id, ask])
+        return answer
+      },
+    }
+    const known = { ...links(), link: () => ({}) } as unknown as NodeLinks
+    const [, post] = nodesRoutes(known, undefined, panel(), undefined, updater)
+    if (!post) throw new Error('no route')
+    const from = async (body: object, ctx: object = {}, headers: Record<string, string> = {}) => {
+      const req = new Request('http://127.0.0.1/api/nodes', { method: 'POST', headers })
+      const full = { op: 'update', id: 'server-1', ...body }
+      const context = { body: async () => full, rawBody: async () => full, remote: false, peer: () => '', ...ctx }
+      return ((await post.handle(req, context as never)) as Response).status
+    }
+    expect(await from({ by: 'cli' })).toBe(409)
+    answer = { ...answer, error: 'busy-move' }
+    expect(await from({ by: 'page' }, { remote: true }, { 'x-forwarded-for': '203.0.113.7' })).toBe(409)
+    answer = { ok: true, commit: 'c'.repeat(40) }
+    expect(await from({ by: 'cli', force: true }, { relayFrom: 'server-1' })).toBe(200)
+    // an older board's request does not say
+    expect(await from({}, { relayFrom: 'server-1' })).toBe(200)
+    expect(await from({ force: 1 })).toBe(400)
+    expect(asked).toEqual([
+      ['server-1', { force: false, by: 'asked by the command line, this computer' }],
+      ['server-1', { force: false, by: 'asked by the page, 203.0.113.7' }],
+      ['server-1', { force: true, by: 'asked by the command line, server-1' }],
+      ['server-1', { force: false, by: 'asked from server-1' }],
+    ])
   })
 
   test('GET includes held count per remote device when non-zero and omits it when 0 (#695)', async () => {

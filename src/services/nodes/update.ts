@@ -14,7 +14,8 @@
 // told to the owner once, until it runs this board's commit.
 //
 // At once when asked (`board nodes update <id>`, the Devices row's Update), a session in a turn or
-// not. Once a try for a pair of commits (this board's, the node's) failed, it is not made again by
+// not; a call or a move refuses an asked one too (#1024), which then goes by itself after it, or now
+// with --force. Once a try for a pair of commits (this board's, the node's) failed, it is not made again by
 // itself until either commit changes; asked, it is. While it runs, and until the node's status names
 // the new commit, the device's view says so; a node that does not come back on it within BACK_MS is
 // a failure.
@@ -51,6 +52,14 @@ export interface ShipAnswer {
   detail?: string
 }
 
+/** How an update is asked for. */
+export interface ShipAsk {
+  /** A call or a move does not hold it (`--force`). */
+  force?: boolean
+  /** Who asked, in the log's words (server/routes/asked-by.ts). */
+  by?: string
+}
+
 export interface NodeUpdater {
   /** The device's update as its view shows it; null when none runs and none failed. */
   view(id: string): DeviceUpdate | null
@@ -58,8 +67,8 @@ export interface NodeUpdater {
   waits(id: string): UpdateWait | null
   /** An update to the device is on its way (sent, or the node restarting on it). */
   updating(id: string): boolean
-  /** Ships this board's commit to the device now (asked): a session in a turn or not. */
-  ship(id: string): Promise<ShipAnswer>
+  /** Ships this board's commit to the device now (asked): a session in a turn or not, a call or a move only by force. */
+  ship(id: string, ask?: ShipAsk): Promise<ShipAnswer>
   close(): void
 }
 
@@ -152,11 +161,12 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
         ? 'not-built'
         : 'node'
 
-  async function send(id: string, commit: string): Promise<ShipAnswer> {
+  async function send(id: string, commit: string, ask: ShipAsk = {}): Promise<ShipAnswer> {
     const link = o.links.link(id)
     if (link?.state().state !== 'online') return fail(id, commit, 'offline')
     set(id, { state: 'updating', commit, at: clock.now() })
-    o.log(`nodes: updating ${id} to ${short(commit)}`)
+    const asked = ask.by ? ` (${ask.by}${ask.force ? ', --force' : ''})` : ''
+    o.log(`nodes: updating ${id} to ${short(commit)}${asked}`)
     const archive = await archiveOf(commit)
     if (!archive) return fail(id, commit, 'git-archive')
     if (archive.bytes.length > MAX_ARCHIVE_BYTES) return fail(id, commit, 'too-big')
@@ -338,7 +348,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
       const s = states.get(id)?.state
       return s === 'updating' || s === 'restarting'
     },
-    async ship(id) {
+    async ship(id, ask = {}) {
       const now = states.get(id)
       if (pending.has(id) || now?.state === 'updating' || now?.state === 'restarting')
         return { ok: false, commit: now?.commit ?? '', error: 'busy' }
@@ -352,8 +362,17 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
           if (states.has(id)) set(id, null)
           return { ok: true, current: true, commit: ours }
         }
+        const wait = waitOf(id)
+        // Offline is said as before: what the device last said of its calls may be over.
+        if ((wait?.call || wait?.move) && !ask.force && o.links.link(id)?.state().state === 'online') {
+          // Asked for, so it goes by itself after this, a pair that failed before too.
+          tried.delete(id)
+          setWait(id, wait)
+          if (ask.by) o.log(`nodes: not updating ${id} to ${short(ours)} yet (${ask.by}): ${updateWaitWords(wait)}`)
+          return { ok: false, commit: ours, error: wait.call ? 'busy-call' : 'busy-move' }
+        }
         if (theirs !== null) tried.set(id, `${ours}>${theirs}`)
-        return await send(id, ours)
+        return await send(id, ours, ask)
       } finally {
         pending.delete(id)
       }

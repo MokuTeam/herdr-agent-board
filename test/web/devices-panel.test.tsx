@@ -25,6 +25,7 @@ import {
   type PanelSettings,
   refusedText,
   thresholdTyped,
+  updateHeldText,
   updateLine,
 } from '../../web/src/models/devices.ts'
 import { settingPicked, settingsMenu } from '../../web/src/models/settings-menu.ts'
@@ -776,8 +777,39 @@ describe('Update, on a node on another version (#590)', () => {
     )
     await p.world.fire(p.pick('[data-id="server-3"] .devices-update-go'), 'click')
     await settled()
-    expect(posted(calls)).toEqual([{ op: 'update', id: 'server-3' }])
+    expect(posted(calls)).toEqual([{ op: 'update', id: 'server-3', by: 'page' }])
     expect(toasts).toEqual([])
+  })
+
+  test('Update while a call or a move holds it: why, and that it goes by itself after (#1024)', async () => {
+    for (const [error, said] of [
+      [
+        'busy-call',
+        'Not updated: the restart would cut off a MokuPilot call. It updates by itself once the call ends.',
+      ],
+      [
+        'busy-move',
+        'Not updated: a session is moving to or from this device. It updates by itself once the move ends.',
+      ],
+    ] as const) {
+      toasts.length = 0
+      answers([409, { ok: false, error }])
+      const p = live(
+        <DevicesPanel open onClose={() => {}} initial={SETTINGS} />,
+        board({
+          data: payload({ devices: [device('server-3', { sameCommit: false })], categories: CATEGORIES }),
+          now: NOW,
+          toast: (text: string, bad?: boolean) => void toasts.push([text, bad]),
+        }),
+      )
+      await p.world.fire(p.pick('[data-id="server-3"] .devices-update-go'), 'click')
+      await settled()
+      expect(toasts).toEqual([[said, undefined]])
+    }
+    const ru = translator('ru')
+    expect(updateHeldText('busy-call', ru)).toStartWith('Не обновлено: перезапуск оборвёт звонок')
+    expect(updateHeldText('busy-move', ru)).toStartWith('Не обновлено: на это устройство')
+    for (const other of ['busy', 'offline', undefined]) expect(updateHeldText(other, ru)).toBeNull()
   })
 })
 

@@ -43,6 +43,8 @@ export const UPDATE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'selfUpdate.skipped.diverged': '{branch} went its own way from its upstream ({detail}): update it by hand.',
     'selfUpdate.skipped.lockfiles': 'Skipped: package.json or bun.lock was added or removed upstream: update by hand.',
     'selfUpdate.skipped.busy': 'Waiting: {detail}. Tried again in 5 minutes.',
+    'selfUpdate.skipped.call':
+      'Waiting for a MokuPilot call: the restart would cut it off. The update goes in once the call ends.',
     'selfUpdate.skipped.restart':
       'Skipped: nothing would start this board again after the update (it does not run under run.ts).',
     'selfUpdate.skipped.running': 'An update is under way.',
@@ -103,6 +105,8 @@ export const UPDATE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'selfUpdate.skipped.lockfiles':
       'Пропущено: package.json или bun.lock добавлен или удалён в upstream: обновите руками.',
     'selfUpdate.skipped.busy': 'Ждёт: {detail}. Повтор через 5 минут.',
+    'selfUpdate.skipped.call':
+      'Ждёт конца звонка MokuPilot: перезапуск его оборвёт. Обновится, когда звонок закончится.',
     'selfUpdate.skipped.restart': 'Пропущено: после обновления доску некому запустить снова (она не под run.ts).',
     'selfUpdate.skipped.running': 'Обновление уже идёт.',
     'selfUpdate.failed.install': 'bun install не прошёл; checkout остался на {from}. {detail}',

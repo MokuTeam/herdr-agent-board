@@ -57,6 +57,7 @@ function deps(root: string, events: string[], over: Partial<SelfUpdateDeps> = {}
     config: () => true,
     canRestart: true,
     busy: () => null,
+    inCall: () => false,
     install: async () => {
       events.push(`install ${readFileSync(join(root, 'bun.lock'), 'utf8').trim()}`)
       return { ok: true, detail: '' }

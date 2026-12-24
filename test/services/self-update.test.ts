@@ -89,6 +89,7 @@ function world(repo: Partial<Repo> = {}, over: Partial<SelfUpdateDeps> = {}) {
     config: () => true,
     canRestart: true,
     busy: () => null,
+    inCall: () => false,
     install: async () => {
       events.push('install')
       return { ok: true, detail: '' }
@@ -337,6 +338,60 @@ test('a launch in flight holds it, and the schedule comes back in five minutes',
   expect(await u.tick()).toMatchObject({ outcome: 'updated' })
 })
 
+test('a call the restart would cut holds it, by the schedule and asked, and it goes at the first look after the call (#1024)', async () => {
+  for (const [ask, config] of [
+    [{}, { every: 'day', at: '04:00' }],
+    [{ byHand: true, by: 'asked by the page, this computer' }, undefined],
+  ] as const) {
+    let inCall = true
+    const lines: string[] = []
+    const w = world({}, { inCall: () => inCall, config: () => config, log: l => lines.push(l) })
+    const u = createSelfUpdate(w.deps)
+    const asked = 'by' in ask ? ` (${ask.by})` : ''
+    expect(await u.check(ask)).toMatchObject({ outcome: 'skipped', reason: 'call' })
+    // looked at each minute, with nothing asked of git and nothing more in the log
+    for (let i = 0; i < 3; i++) {
+      w.tick(MIN)
+      expect(await u.tick()).toBeNull()
+    }
+    expect(w.events).toEqual(['fetch'])
+    expect(lines).toEqual([`self-update: skipped (call)${asked}`])
+    inCall = false
+    expect(await u.tick()).toMatchObject({ outcome: 'updated', restarting: true, ...('by' in ask && { byHand: true }) })
+    expect(lines).toContain(`self-update: main aaaaaaaa -> bbbbbbbb: 1 files${asked}`)
+    expect(await u.tick()).toBeNull()
+  }
+})
+
+test('a call: --force does not wait; an update with no restart, and none at all, have nothing to wait for (#1024)', async () => {
+  const lines: string[] = []
+  const inCall = () => true
+  const forced = world({}, { inCall, log: l => lines.push(l) })
+  const ask = { byHand: true, force: true, by: 'asked by the command line, server-1' }
+  expect(await createSelfUpdate(forced.deps).check(ask)).toMatchObject({ outcome: 'updated' })
+  expect(lines[0]).toEndWith('1 files (asked by the command line, server-1, --force)')
+  const docs = world({ changed: ['README.md'] }, { inCall })
+  expect(await createSelfUpdate(docs.deps).check()).toMatchObject({ outcome: 'updated' })
+  expect(docs.events).not.toContain('restart')
+  const current = world({ behind: 0 }, { inCall })
+  expect(await createSelfUpdate(current.deps).check()).toMatchObject({ outcome: 'current' })
+  // a start in flight still holds a forced one: that is not what it is for
+  const busy = world({}, { inCall, busy: () => '1 session start in flight' })
+  expect(await createSelfUpdate(busy.deps).check(ask)).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+})
+
+test('a scheduled update a call held does not go once the updates are turned off (#1024)', async () => {
+  let inCall = true
+  let on = true
+  const w = world({}, { inCall: () => inCall, config: () => on })
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check()).toMatchObject({ reason: 'call' })
+  inCall = false
+  on = false
+  expect(await u.tick()).toBeNull()
+  expect(w.events).toEqual(['fetch'])
+})
+
 test('the schedule: off reads nothing; a recent pending record waits; one check at a time', async () => {
   let loads = 0
   const off = world({}, { config: () => undefined })
@@ -439,6 +494,17 @@ test('a session start that began during bun install: everything put back, tried 
   expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'skipped', reason: 'busy' })
   expect(w.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
   expect(w.events).not.toContain('merge')
+})
+
+test('a call that began during bun install: everything put back, and it goes after the call (#1024)', async () => {
+  let calls = 0
+  let over = false
+  const w = world({ changed: ['bun.lock'], locks: 'M\tbun.lock' }, { inCall: () => !over && ++calls > 1 })
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check()).toMatchObject({ outcome: 'skipped', reason: 'call' })
+  expect(w.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
+  over = true
+  expect(await u.tick()).toMatchObject({ outcome: 'updated' })
 })
 
 test('a failed git diff after the fetch is skipped, never merged without its plan', async () => {

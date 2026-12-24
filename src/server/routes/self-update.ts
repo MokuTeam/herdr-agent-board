@@ -7,6 +7,7 @@ import { t } from '../../core/lang.ts'
 import { autoUpdateConfig, standing, standingText, type UpdateState } from '../../core/self-update.ts'
 import type { SelfUpdate } from '../../services/self-update.ts'
 import { json, type Route } from '../http.ts'
+import { askedBy } from './asked-by.ts'
 
 export interface SelfUpdateApp {
   updater: SelfUpdate
@@ -49,7 +50,7 @@ export function selfUpdateRoutes(app: SelfUpdateApp): Route[] {
       method: 'POST',
       path: '/api/self-update',
       guard: ['board-header', 'origin'],
-      async handle(_req, ctx) {
+      async handle(req, ctx) {
         const raw = await ctx.rawBody()
         const b = isRecord(raw) ? raw : {}
         if (b.op === 'settings') {
@@ -58,7 +59,8 @@ export function selfUpdateRoutes(app: SelfUpdateApp): Route[] {
           return json(r.ok ? 200 : 400, { ...r, view: await view() })
         }
         if (b.op === 'check') {
-          const result = await app.updater.check({ byHand: true })
+          if (b.force !== undefined && typeof b.force !== 'boolean') return json(400, { ok: false, error: 'force' })
+          const result = await app.updater.check({ byHand: true, force: b.force === true, by: askedBy(req, ctx, b.by) })
           app.changed()
           return json(200, { ok: true, result, view: await view() })
         }

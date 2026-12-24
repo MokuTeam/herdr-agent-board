@@ -660,6 +660,7 @@ export async function startServer({
       const n = launches.list().filter(l => l.state !== 'done' && l.state !== 'failed').length
       return n ? `${n} session start${n === 1 ? '' : 's'} in flight` : null
     },
+    inCall: () => !!nodePilotCall?.running().length,
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),

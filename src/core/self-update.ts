@@ -49,6 +49,7 @@ export type SkipReason =
   | 'diverged'
   | 'lockfiles'
   | 'busy'
+  | 'call'
   | 'restart'
   | 'running'
 
@@ -67,6 +68,7 @@ export const SKIP_REASONS: readonly SkipReason[] = [
   'diverged',
   'lockfiles',
   'busy',
+  'call',
   'restart',
   'running',
 ]
@@ -123,7 +125,7 @@ export interface UpdateState {
 
 /** A pending update older than this is a board that did not come back. */
 export const BACK_MS = 3 * 60_000
-/** A check that waited on a launch in flight is tried again this soon. */
+/** A check that waited on a launch in flight, or on a call of the board before this one, is tried again this soon. */
 export const BUSY_RETRY_MS = 5 * 60_000
 const HOUR = 60 * 60_000
 
@@ -253,11 +255,13 @@ export function lastSlot(at: string, now: number): number {
  * Whether the schedule asks for a check now. Every hour: an hour after the last check (at once when
  * there is none). Once a day: the day's time passed since the last check, or, with none, since the
  * board started (a board started after the time waits for the next day's). A check that waited on a
- * launch in flight is tried again five minutes later.
+ * launch in flight is tried again five minutes later; so is one that waited on a call when the board
+ * restarted meanwhile (else services/self-update.ts goes on at once after the call).
  */
 export function due(cfg: AutoUpdateConfig, last: UpdateRecord | undefined, now: number, startedAt: number): boolean {
   if (!cfg.on) return false
-  if (last?.outcome === 'skipped' && last.reason === 'busy' && !last.byHand) return now - last.at >= BUSY_RETRY_MS
+  if (last?.outcome === 'skipped' && (last.reason === 'busy' || last.reason === 'call') && !last.byHand)
+    return now - last.at >= BUSY_RETRY_MS
   if (cfg.every === 'hour') return !last || now - last.at >= HOUR
   return lastSlot(cfg.at, now) > (last?.at ?? startedAt)
 }
@@ -314,7 +318,7 @@ export function standing(cfg: AutoUpdateConfig, s: UpdateState, now: number): Up
     }
   if (last.outcome === 'skipped')
     return {
-      level: last.reason === 'node' || last.reason === 'busy' || last.reason === 'running' ? 'ok' : 'warn',
+      level: ['node', 'busy', 'call', 'running'].includes(last.reason ?? '') ? 'ok' : 'warn',
       key: `skipped.${last.reason ?? 'fetch'}`,
       values: { branch: last.branch ?? '', detail: last.detail ?? '' },
     }

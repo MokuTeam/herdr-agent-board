@@ -5266,15 +5266,20 @@ dictionary there plus its plural rule; a test checks that every dictionary has e
   fast-forwards: it never switches branches, merges or resets. Changed tracked files, a detached
   HEAD, no upstream, a failed fetch or a branch with commits of its own are skipped, with the reason
   in the panel and in `board doctor`, and tried again at the next check; so is a session that is
-  being started (again in 5 minutes). When `package.json` or `bun.lock` changed, `bun install`
-  runs before the merge, while the old code still runs; after it the board and wake restart as on
-  any code change, and the new board runs the install again when hooks, skills or launchers changed
-  (a dated copy of each `settings.json` first, in `self-update/settings` in the state folder). A
-  board that does not come back within 3 minutes is a red line in the panel and in `board doctor`.
+  being started (again in 5 minutes). A MokuPilot call whose agent runs on this board, which the
+  restart would cut off, holds the update until it ends, `board update` too: it says so and goes in
+  within a minute after the call, and `board update --force` does not wait. A call whose agent runs on
+  a node does not hold it: the node keeps the agent and what it says while the board restarts. When
+  `package.json` or `bun.lock` changed, `bun install` runs before the merge, while the old code still
+  runs; after it the board and wake restart as on any code change, and the new board runs the install
+  again when hooks, skills or launchers changed (a dated copy of each `settings.json` first, in
+  `self-update/settings` in the state folder). A board that does not come back within 3 minutes is a
+  red line in the panel and in `board doctor`.
   A board installed from an archive (no `.git`, its commit in `.archive-commit`) has the same
   controls: its first check turns the folder into a git checkout.
   A node follows its master's version. Settings → Updates on a paired node manages that master's
-  schedule. Each update is a line in `web.log`.
+  schedule. Each update is a line in `web.log`, with who asked for it: the command line or the page,
+  and on which device.
 
 Code: `src/server/`, `web/src/` (React; no build step: the server bundles `web/src/main.tsx` in
 memory with Bun; springs in `web/src/models/spring.ts`, the sheet's place in
@@ -5871,7 +5876,8 @@ Three more paths are the master's answers for a node only, never routes of its o
 Since #786 a terminal on a node also has `board nodes` (the master's devices; `update <id>` and
 `sync <id>` asked of the master), `board update` (the master ships its commit to this node; the
 update restarts the board its answer comes back through, so a lost answer is looked for after, and it
-says whether the node runs the master's commit now, #1400), and
+says whether the node runs the master's commit now, #1400; both updates are refused during a
+MokuPilot call or a session's move there, and go by themselves after it or now with `--force`, #1024), and
 `board sleep`, `board archive --session`, `board unschedule` (`@<device>:<id>` or `all --session <target>`) and `board fork --session` resolving sessions board-wide by bare id, 8-hex ref, pane, name, `"Name [ref]"`, or `@<device>:<key>`, which go through the node's own board and its relay (#997). The node's own page shows
 the master's devices with this computer as the row with no link (`relayedDevices`), and the Team
 panel while the master runs Team.

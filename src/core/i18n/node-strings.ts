@@ -279,6 +279,10 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updating': "Updating to this computer's version",
     'node.dev.restarting': 'Updated: its board is restarting on the new version',
     'node.dev.updateFailed': 'The update failed: {why}',
+    'node.dev.updateHeld.busy-call':
+      'Not updated: the restart would cut off a MokuPilot call. It updates by itself once the call ends.',
+    'node.dev.updateHeld.busy-move':
+      'Not updated: a session is moving to or from this device. It updates by itself once the move ends.',
     'node.dev.upd.offline': 'the device is not reachable',
     'node.dev.upd.busy': 'an update is under way already',
     'node.dev.upd.revoked': 'the device is revoked',
@@ -862,6 +866,10 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updating': 'Обновляется до версии этого компьютера',
     'node.dev.restarting': 'Обновлено: его доска перезапускается на новой версии',
     'node.dev.updateFailed': 'Обновление не удалось: {why}',
+    'node.dev.updateHeld.busy-call':
+      'Не обновлено: перезапуск оборвёт звонок MokuPilot. Обновится само, когда звонок закончится.',
+    'node.dev.updateHeld.busy-move':
+      'Не обновлено: на это устройство или с него переносится сессия. Обновится само, когда перенос закончится.',
     'node.dev.upd.offline': 'устройство недоступно',
     'node.dev.upd.busy': 'обновление уже идёт',
     'node.dev.upd.revoked': 'устройство отозвано',
