@@ -2,6 +2,7 @@ import { describe, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import {
   type InstallPaths,
+  isBoardCommand,
   isOurCommand,
   OLD_WAKE_HOOK,
   planSettings,
@@ -178,6 +179,32 @@ describe('planSettings', () => {
         )
       }
     }
+  })
+
+  test('a notification hook of someone else under a home folder named like the board stays (#1416)', () => {
+    const entry = (command: string) => ({ hooks: [{ type: 'command', command }] })
+    const theirs = [
+      'powershell -File "C:\\Users\\agent-board\\.claude\\hooks\\toast.ps1"',
+      'powershell -File "c:\\users\\agent-board\\tools\\toast.ps1"',
+      'pwsh /home/agent-board/hooks/toast.ps1',
+    ].map(entry)
+    // The board's own there, from this copy or another, and one of an older place in a folder of the board.
+    const ours = [
+      'powershell -File "C:\\Users\\agent-board\\AppData\\Roaming\\herdr\\plugins\\agent-board\\src\\integrations\\toast.ps1"',
+      'powershell -File "c:\\users\\agent-board\\board\\src\\integrations\\toast.ps1"',
+      'powershell -File "C:\\Work\\agent-board\\src\\toast.ps1"',
+    ].map(entry)
+    const before = { hooks: { Notification: [...theirs, ...ours] } }
+    const off = planSettings(before, paths, { toast: false })
+    assert.deepEqual(settingsOf(off.settings).Notification, theirs)
+    assert.deepEqual(
+      off.replaced,
+      ours.map(e => e.hooks[0]?.command),
+    )
+    // Theirs alone do not turn the board's on.
+    assert.equal(planSettings({ hooks: { Notification: theirs } }, paths).toast, false)
+    for (const e of theirs) assert.equal(isBoardCommand(e.hooks[0]?.command ?? ''), false)
+    for (const e of ours) assert.equal(isBoardCommand(e.hooks[0]?.command ?? ''), true)
   })
 
   test('no settings.json yet: hooks and status line from nothing', () => {
@@ -375,6 +402,7 @@ describe('isOurCommand', () => {
       'node "/home/agent-board/.herdr/plugins/herdr-wake/src/hook.mjs" pre-send',
       'node /home/agent-board/hooks/statusline.mjs',
       'node "C:\\Users\\agent-board\\tools\\hook.mjs"',
+      'node "c:\\users\\agent-board\\tools\\hook.mjs"',
       'npx ccusage statusline',
       '',
     ])

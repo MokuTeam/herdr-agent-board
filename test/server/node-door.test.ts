@@ -6,7 +6,7 @@
 // the board's route table is the same, and the local hello is byte for byte main's.
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
@@ -712,22 +712,27 @@ describe('wrong tokens', () => {
     // hello needs no token: it answers whatever the count.
     expect((await viaDoor(doorPort).get('/api/hello')).status).toBe(200)
 
-    // masters.json that does not parse is put back from its good copy (#1232): the master gets in.
+    // masters.json a crash cut short is put back from its good copy (#1232): the master gets in.
     const masters = join(nodeFolder(box), 'masters.json')
     const good = readFileSync(masters, 'utf8')
-    writeFileSync(masters, '{ half')
+    writeFileSync(masters, good.slice(0, 40))
+    const { atime, mtime } = statSync(`${masters}.good`)
+    utimesSync(masters, atime, mtime)
     expect((await viaDoor(doorPort, TOKEN_A).get('/api/board')).status).toBe(200)
     expect(readFileSync(masters, 'utf8')).toBe(good)
-    // With no good copy that parses either: no master is turned away as a wrong token, and nothing
-    // of the file is told before a token checks out; the hello says only that it is damaged.
-    writeFileSync(`${masters}.good`, '{ half')
-    writeFileSync(masters, '{ half')
-    expect(await answer(viaDoor(doorPort, TOKEN_A).get('/api/board'))).toEqual([500, { error: 'server' }])
-    const [status, hello] = await answer(viaDoor(doorPort).get('/api/hello'))
-    expect([status, (hello as { node: unknown }).node]).toEqual([
-      200,
-      { api: 1, id: 'server-1', claimed: true, damaged: 'masters' },
-    ])
+    // A broken hand edit is not (#1416), nor anything with no good copy that parses either: no master is
+    // turned away as a wrong token, and nothing of the file is told before a token checks out; the
+    // hello says only that it is damaged.
+    for (const copy of [good, '{ half']) {
+      writeFileSync(`${masters}.good`, copy)
+      writeFileSync(masters, '{ half')
+      expect(await answer(viaDoor(doorPort, TOKEN_A).get('/api/board'))).toEqual([500, { error: 'server' }])
+      const [status, hello] = await answer(viaDoor(doorPort).get('/api/hello'))
+      expect([status, (hello as { node: unknown }).node]).toEqual([
+        200,
+        { api: 1, id: 'server-1', claimed: true, damaged: 'masters' },
+      ])
+    }
   }, 30_000)
 })
 

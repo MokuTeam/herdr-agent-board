@@ -56,9 +56,9 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.masters.damagedDetail':
       '{file} does not read as a list of masters. Its good copy does: the board puts it back the next time a master calls.',
     'setup.masters.lostDetail':
-      '{file} does not read as a list of masters, and it has no good copy that does: every master is refused.',
+      '{file} does not read as a list of masters, and the board has no copy it may put back: every master is refused.',
     'setup.masters.lostFix':
-      'Move it aside, run board node token --name <master> here and give that token to the master: board nodes token <this node id> there.',
+      'After a hand edit, fix the slip in it (a bracket, a quote) and the masters it names get in again. Otherwise move it aside, run board node token --name <master> here and give that token to the master: board nodes token <this node id> there.',
     'setup.masters.restored': "The node's masters.json was found damaged and put back from its good copy",
     'setup.masters.restoredDetail': 'The damaged file is kept as {files}.',
     'setup.masters.restoredFix': 'Look at it, then delete it.',
@@ -250,9 +250,9 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.masters.damagedDetail':
       '{file} не читается как список мастеров. Его хорошая копия читается: доска вернёт её на место при следующем обращении мастера.',
     'setup.masters.lostDetail':
-      '{file} не читается как список мастеров, и читаемой хорошей копии нет: все мастера получают отказ.',
+      '{file} не читается как список мастеров, и копии, которую доска может вернуть, нет: все мастера получают отказ.',
     'setup.masters.lostFix':
-      'Отложите его в сторону, выполните здесь board node token --name <мастер> и передайте токен мастеру: там board nodes token <id этого узла>.',
+      'После правки руками исправьте в нём ошибку (скобку, кавычку), и названные в нём мастера снова войдут. Иначе отложите его в сторону, выполните здесь board node token --name <мастер> и передайте токен мастеру: там board nodes token <id этого узла>.',
     'setup.masters.restored': 'masters.json узла был повреждён и восстановлен из хорошей копии',
     'setup.masters.restoredDetail': 'Повреждённый файл сохранён как {files}.',
     'setup.masters.restoredFix': 'Посмотрите его, потом удалите.',

@@ -217,7 +217,7 @@ describe('a direct link to a node board', () => {
   }, 30_000)
 })
 
-test('a node whose masters.json is damaged and has no good copy says so in its hello: refused, no stream asked (#1232)', async () => {
+test('a node whose masters.json does not read says so in its hello: refused, no stream asked (#1232)', async () => {
   const t = fakeClock()
   const asked: string[] = []
   const fetch = async (url: string): Promise<Response> => {
@@ -234,7 +234,7 @@ test('a node whose masters.json is damaged and has no good copy says so in its h
   await t.advance(0)
   const s = l.state()
   expect([s.state, s.reason]).toEqual(['refused', 'masters'])
-  expect(s.detail).toContain("the node's masters.json is damaged")
+  expect(s.detail).toContain("the node's masters.json does not read")
   expect(asked).toEqual(['/api/hello'])
   await l.close()
 })

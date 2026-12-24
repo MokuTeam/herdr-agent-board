@@ -12,10 +12,14 @@
 // When a master was last seen goes to `masters-seen.json` beside it, a file whose loss costs nothing;
 // the `seenAt` in masters.json is the one an older board wrote. Each write puts the new list in
 // `masters.json.good` first, and a list the file holds that the copy does not (the install step's, a
-// hand's) is copied at its first read. A masters.json that does not read as masters (the zeros a crash
-// left, half a file, a broken hand edit) is set aside as `masters.json.damaged-<time>` and the copy is
-// put back in its place, with one log line; with no copy that reads, it throws as before
-// (mastersDamaged), and the door's hello says so, so the master shows why its link is refused.
+// hand's) is copied at its first read. What a crash left of the board's own write (zeros, half of the
+// copy's text, lostWrite) is set aside as `masters.json.damaged-<time>` and the copy is put back in its
+// place, with one log line. Anything else that does not read as masters is a hand edit with a slip in it
+// (#1416), and the copy may still name the master it took out: nothing is put back, every master is
+// refused and its streams end until the file is fixed (but a comma left before a bracket, the usual
+// slip, is read as it is meant). There, and with no copy that reads, it throws (mastersDamaged):
+// `board node` and `board doctor` say so on the node, and the door's hello tells the master, which
+// shows it on the device.
 //
 // A master's token is 32 random bytes, base64url, handed out once by add(); only its SHA-256 is
 // kept, as a phone's is (services/remote.ts), and hashes are compared in constant time. The file is
@@ -24,7 +28,7 @@
 // from a shell ends its open streams too: while a stream watches, the file is read again every
 // second (paced in tests), and only then.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { UPLINK_SEEN_MAX, type UplinkResult, uplinkResultOf } from '../core/node-uplink.ts'
 import { DEVICE_ID, validMasterUrl } from '../core/nodes.ts'
@@ -86,14 +90,41 @@ const isTimes = (v: unknown): v is Record<string, number> =>
 /** The start of the name a masters.json that did not read is set aside under, its time after it (#1232). */
 export const MASTERS_DAMAGED = 'masters.json.damaged-'
 const DAMAGED = 'EMASTERS'
-/** Whether `err` is a masters.json that does not read as masters, with no good copy that does (#1232). */
+/** Whether `err` is a masters.json that does not read as masters and is not put back from its good copy (#1232). */
 export const mastersDamaged = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === DAMAGED
 
-/** A list of masters, or null when `text` is not one; a BOM a Windows editor put first is no damage. */
+/**
+ * A list of masters, or null when `text` is not one; a BOM a Windows editor put first is no damage, nor
+ * is the comma a hand leaves before a bracket when it takes the last master out (#1416).
+ */
 function parsedMasters(text: string): MasterRecord[] | null {
+  const plain = text.replace(/^\uFEFF/, '')
+  for (const json of [plain, plain.replace(/,(\s*[\]}])/g, '$1')])
+    try {
+      const value: unknown = JSON.parse(json)
+      return isMasters(value) ? value : null
+    } catch {}
+  return null
+}
+
+/** The board writes masters.json right after its good copy: one written later than this was written by another. */
+const OWN_WRITE_MS = 10_000
+
+/**
+ * The text of `file`'s good copy when `file`, which does not read as masters, is what a crash left of the
+ * board's own write of that text: zeros where its data was lost, or its start alone. Null for anything
+ * else, a hand edit above all (#1416): the copy may name a master that edit took out. A start that ends
+ * between two masters is a hand's too: the rest of the list was cut out, not lost.
+ */
+function lostWrite(file: string): string | null {
   try {
-    const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
-    return isMasters(value) ? value : null
+    const good = readFileSync(`${file}.good`)
+    const text = good.toString('utf8')
+    if (!parsedMasters(text) || statSync(file).mtimeMs - statSync(`${file}.good`).mtimeMs > OWN_WRITE_MS) return null
+    const left = readFileSync(file)
+    if (left.includes(0)) return left.every((byte, i) => byte === 0 || byte === good[i]) ? text : null
+    const start = good.subarray(0, left.length).equals(left) && !/\}[\s,]*$/.test(left.toString('utf8'))
+    return start ? text : null
   } catch {
     return null
   }
@@ -114,8 +145,8 @@ export interface MastersFileState {
   file: string
   /** false: it is there and does not read as a list of masters. */
   reads: boolean
-  /** Whether masters.json.good reads as one. */
-  good: boolean
+  /** It does not read, and the board puts masters.json.good back in its place (lostWrite). */
+  heals: boolean
   /** The damaged files set aside (MASTERS_DAMAGED), oldest first. */
   damaged: string[]
 }
@@ -135,15 +166,11 @@ export function mastersFileState(dir = nodeDir()): MastersFileState | null {
     .map(n => join(dir, n))
   const there = names.includes('masters.json')
   if (!there && !damaged.length) return null
-  const reads = (path: string): boolean => {
-    try {
-      const text = textOf(path)
-      return text !== null && parsedMasters(text) !== null
-    } catch {
-      return false
-    }
-  }
-  return { file, reads: !there || reads(file), good: reads(`${file}.good`), damaged }
+  let reads = !there
+  try {
+    reads ||= parsedMasters(readFileSync(file, 'utf8')) !== null
+  } catch {}
+  return { file, reads, heals: !reads && lostWrite(file) !== null, damaged }
 }
 
 /** A name as given, or null when it will not do. */
@@ -165,7 +192,7 @@ function sameHash(a: string, b: string): boolean {
 export interface NodeStore {
   /**
    * The masters, as the file has them now, each with when it was last seen; throws when it is there
-   * but cannot be read, or does not read as masters and has no good copy that does (mastersDamaged).
+   * but cannot be read, or does not read as masters and is not put back from its good copy (mastersDamaged).
    */
   list(): MasterRecord[]
   /** Adds a master; its token is in the answer and nowhere else. */
@@ -211,8 +238,8 @@ export function createNodeStore({
   /**
    * The masters; none while there is no file. A file that cannot be read for a moment (EMFILE,
    * EACCES) is no revocation: it throws, so the door answers 500 and not 401, no stream ends, and
-   * nothing writes over it. One that does not read as masters is put back from its good copy
-   * (restore), or throws the same way when there is none.
+   * nothing writes over it. One a crash cut short is put back from its good copy (restore); any
+   * other that does not read as masters throws the same way.
    */
   function read(): MasterRecord[] {
     const text = textOf(file)
@@ -222,40 +249,31 @@ export function createNodeStore({
       keepGood(text)
       return masters
     }
-    // Only a copy that reads can help: with none, nothing takes the lock (the hello asks unauthenticated).
-    if (goodCopy() === null) throw damaged()
+    // With nothing to put back, nothing takes the lock (the hello asks unauthenticated).
+    if (lostWrite(file) === null) throw damaged()
     return withLock(file, restore)
   }
-  /** The good copy's text, when it reads as masters; null otherwise. */
-  function goodCopy(): string | null {
-    try {
-      const text = textOf(goodFile)
-      return text !== null && parsedMasters(text) ? text : null
-    } catch {
-      return null
-    }
-  }
   function damaged(): Error {
-    return Object.assign(new Error('masters.json is not a list of masters: fix or remove it'), { code: DAMAGED })
+    return Object.assign(
+      new Error(`masters.json is not a list of masters: every master is refused until you fix or remove it (${file})`),
+      { code: DAMAGED },
+    )
   }
   /**
    * Under masters.json's lock: the list as the file has it now or, when it does not read as masters,
    * its good copy put back in its place, the damaged file set aside and one line logged. Throws
-   * (mastersDamaged) when the copy does not read either: nothing is written over the file.
+   * (mastersDamaged) when it is not a write a crash cut short: nothing is written over the file.
    */
   function restore(): MasterRecord[] {
     const text = textOf(file)
     if (text === null) return []
     const masters = parsedMasters(text)
     if (masters) return masters
-    const good = goodCopy()
+    const good = lostWrite(file)
     const copy = good === null ? null : parsedMasters(good)
     if (good === null || !copy) throw damaged()
     // Copied aside, then replaced by a rename: masters.json is never missing, which would read as no
     // master at all (unclaimed), whatever fails on the way.
-    // shortcut: a hand edit read while an editor is halfway through rewriting it in place is set aside
-    // and replaced from the copy too (the aside keeps it, doctor names it); wait for a second read if
-    // that ever bites.
     const aside = join(dir, `${MASTERS_DAMAGED}${new Date(now()).toISOString().replace(/[:.]/g, '-')}`)
     copyFileSync(file, aside)
     replaceFile(file, good, undefined, 0o600)
@@ -301,12 +319,16 @@ export function createNodeStore({
       { mode: 0o600 },
     )
   }
-  /** The watchers are told only from a list that was read: a failed read ends no stream. */
+  /**
+   * The watchers are told only from a list that was read: a failed read ends no stream (null). A hand
+   * edit with a slip in it (a good copy is there, read() did not put it back) ends every one: a master
+   * it took out does not watch on until the file is fixed (#1416).
+   */
   const readable = (): MasterRecord[] | null => {
     try {
       return read()
-    } catch {
-      return null
+    } catch (err) {
+      return mastersDamaged(err) && existsSync(goodFile) ? [] : null
     }
   }
 
