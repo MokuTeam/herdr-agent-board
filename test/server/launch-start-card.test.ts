@@ -53,6 +53,8 @@ function show(box: Sandbox, started?: { agent: string | null; session?: string; 
     'agent get': { result: { agent: { agent: started?.agent, agent_status: 'idle' } } },
     'agent read': { text: '› ' },
     'agent prompt': { result: null },
+    'agent rename': { result: null },
+    'pane run': { result: null },
     'pane get wA:p9': { result: { pane } },
   })
 }
@@ -254,6 +256,41 @@ describe('a start whose session has no id yet (#1506)', () => {
     expect(card(box, `${OTHER}.json`)).toEqual(its)
     expect(paneCards(box)).toEqual([])
   }, 40_000)
+
+  test('the same for a start that knows its id, a Claude: herdr’s own way and a launch.command with {sessionId} (#1520)', async () => {
+    for (const command of [false, true]) {
+      const box = await sandbox()
+      const given = join(box.dir, 'given')
+      const script = join(box.dir, 'launcher.ts')
+      writeFileSync(
+        script,
+        `await Bun.write(${JSON.stringify(given)}, process.argv.at(-1) ?? '')\nconsole.log('pane=wA:p9')\n`,
+      )
+      const slept = { session: OTHER, pane: 'wA:p9', agent: 'claude', name: 'Asleep', workspace: 'Alpha', cwd: box.dir }
+      const wake = await fakeWake({ sleeping: [{ ...slept, slept_at: new Date().toISOString() }] })
+      mkdirSync(box.cards, { recursive: true })
+      const its = { key: OTHER, updatedAt: 1, category: 'other', doing: 'Asleep since noon' }
+      writeFileSync(join(box.cards, `${OTHER}.json`), JSON.stringify(its))
+      show(box, { agent: 'claude' })
+      const launch = command ? { command: [process.execPath, script, '{name}', '{model}', '{sessionId}'] } : {}
+      const only = await board(box, launch, { wakeUrl: wake.url })
+      await only.start({ ...(!command && { agent: 'claude' }), message: '', parent: PARENT, model: 'opus' })
+      await only.refresh()
+      expect(await only.item(OTHER)).toMatchObject({ pane: 'wA:p9', unnamed: true })
+      expect(card(box, `${OTHER}.json`)).toEqual(its)
+      const asked = box.calls().map(c => c.join(' '))
+      const id = command ? readFileSync(given, 'utf8') : /--session-id (\S+)/.exec(asked.join('\n'))?.[1]
+      expect(id).toMatch(/^[\da-f-]{36}$/)
+      show(box, { agent: 'claude', session: String(id) })
+      await only.refresh()
+      const said = { category: 'acme', spawnName: 'Codex job', parent: PARENT, modelWant: 'opus' }
+      expect(card(box, `${id}.json`)).toMatchObject(said)
+      expect(await only.item(String(id))).toMatchObject({ category: 'acme' })
+      expect(card(box, `${OTHER}.json`)).toEqual(its)
+      expect(paneCards(box)).toEqual([])
+      await only.stop()
+    }
+  }, 60_000)
 
   test('herdr shows its terminal with no agent for a moment: the card stays, and goes once none came back', async () => {
     const box = await withCodex()

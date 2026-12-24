@@ -734,8 +734,9 @@ export function createLaunches({
       l.pane ??= it.pane
       // Its card gets the lane under the key it has now. A Claude pane is keyed by its session id
       // in a moment, so only other agents get a card by their pane. One that goes by the id of a sleeper
-      // which had the pane has none of its own yet: that card is the sleeper's (#1506).
-      const sleepers = !l.sessionId && !!it.unnamed
+      // which had the pane has none of its own yet: that card is the sleeper's (#1506), unless it is the
+      // sleeper that this start resumes (#1520).
+      const sleepers = !!it.unnamed && it.session?.toLowerCase() !== id?.toLowerCase()
       if (l.carded !== it.key && (it.session || it.agent !== 'claude') && !sleepers) {
         try {
           const before = l.carded
