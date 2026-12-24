@@ -1253,11 +1253,10 @@ With no overrides Codex runs on the user's `config.toml`.
 `--dangerously-bypass-approvals-and-sandbox` is not offered. Codex is started with `--no-daemon`
 when it takes the option: without it the session runs in Codex's shared background server, in its
 env, and herdr never learns the session's id (no card, no hooks, no `board` for the agent). Every
-start and wake of Codex by the board, forks aside, also gets `-c check_for_update_on_startup=false`:
+start, wake and fork of Codex by the board also gets `-c check_for_update_on_startup=false`:
 with a newer version out Codex opens on "Update now / Skip", which would stop the session.
 `config.toml` keeps its own setting, and a Codex you start yourself still asks; its card then says so,
-and the board answers nothing there. A fork still asks too (Codex starts it another way when it gets
-such a `-c`), and its launch card names the question while it waits. When `codexHome` is set in config.json
+and the board answers nothing there. When `codexHome` is set in config.json
 (`install.ts --codex --codex-home`), the new tab gets `CODEX_HOME=<that folder>`, from the board's
 window too; `--pane` is then refused, as a pane keeps the env it has. Codex has no session id until
 its first prompt, so the card of a session started on a model (`modelWant`) is written once the
@@ -1430,12 +1429,13 @@ without arguments that pick the session (`--resume`, `--continue`, `--session-id
 its own session (or another's, with `--session`) with `board fork [--name "<Name>"] ["<note>"]`:
 the web board starts it as its Fork does, the note is its first message.
 
-A Codex fork uses `herdr agent start --kind codex` and `codex fork <id>`, independently
+A Codex fork uses `herdr agent start --kind codex` and `codex fork <id>`, with the same `--no-daemon`
+and update setting as a [new Codex](#spawn-agent), independently
 of `launch.claude`, `launch.command`, `launch.agent` and Claude profiles. It needs the source's local
 rollout in the board's `CODEX_HOME` (default `~/.codex`); the new Codex uses herdr's shell environment
-and its Codex configuration. Keep those pointed at the same Codex home. The folder comes from the
-rollout header and is set when the tab is created, so folder names and messages do not travel through
-the Codex shell command. After herdr reports a distinct new id, the board writes the fork's name,
+(with a node's env file its variables too, and the home of the rollout) and its Codex configuration.
+Keep those pointed at the same Codex home. The folder comes from the rollout header and is set when the
+tab is created, so folder names and messages do not travel through the Codex shell command. After herdr reports a distinct new id, the board writes the fork's name,
 lane and source link and sends the optional first message with `herdr agent prompt`, without waiting
 for that first turn to finish. Without a message the fork waits for input. A delayed identity leaves
 one pending launch, rather than offering Retry for a live fork; Dismiss stops waiting. A startup

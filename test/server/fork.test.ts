@@ -209,7 +209,10 @@ test('Codex Fork uses its own launcher and new identity, keeps the source and ac
   expect(await b.payload()).toMatchObject({ fork: false, codexFork: true })
   expect(await settled(b, r.body.id)).toMatchObject({ state: 'done', fork: S })
   const start = box.calls().find(c => c[0] === 'agent' && c[1] === 'start')
-  expect(start?.slice(3)).toEqual(['--kind', 'codex', '--pane', 'wP:p9', '--timeout', '120000', '--', 'fork', S])
+  expect(start?.slice(3)).toEqual([
+    ...['--kind', 'codex', '--pane', 'wP:p9', '--timeout', '120000'],
+    ...['--', '-c', 'check_for_update_on_startup=false', 'fork', S],
+  ])
   expect(box.calls()).toContainEqual([
     'tab',
     'create',
@@ -232,6 +235,10 @@ test('#1591: a Codex fork gets the variables of the node’s env file and the ho
   for (const dedicated of [false, true]) {
     const box = await sandbox()
     const dir = codexProject(box)
+    // This Codex takes --no-daemon: without it the fork would run in the shared server, with the server's env.
+    const [bin, help] =
+      process.platform === 'win32' ? ['codex.cmd', '@echo --no-daemon'] : ['codex', '#!/bin/sh\necho --no-daemon']
+    writeFileSync(join(box.dir, 'bin', bin), `${help}\n`, { mode: 0o755 })
     herdrWith(box, dir, 'codex')
     let home = join(box.env.USERPROFILE as string, '.codex')
     if (dedicated) {
@@ -254,7 +261,8 @@ test('#1591: a Codex fork gets the variables of the node’s env file and the ho
       'MCP_DOCS_AUTHORIZATION=Bearer c4n4ry x',
     ])
     const start = box.calls().find(c => c[0] === 'agent' && c[1] === 'start')
-    expect(start?.slice(-3)).toEqual(['--', 'fork', S])
+    const options = ['--no-daemon', '-c', 'check_for_update_on_startup=false']
+    expect(start?.slice(-6)).toEqual(['--', ...options, 'fork', S])
   }
 }, 60_000)
 

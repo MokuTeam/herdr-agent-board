@@ -654,6 +654,35 @@ test("before Codex starts, its home gets the missing trust of the board's hooks;
   }
 }, 30_000)
 
+test('a CODEX_HOME the caller has from its profile’s env file is not the new Codex’s, for the tab and the trust alike; another one still counts (#1593)', async () => {
+  for (const [what, profile, given, trust] of [
+    ['the file’s', 'default', 'theirs', false],
+    ['the file’s, --trust', 'default', 'theirs', true],
+    ['of another profile’s file, --trust', 'work', 'theirs/', true],
+    ['its own, --trust', 'default', 'own home', true],
+  ] as const) {
+    const { box, dir } = await codexBox()
+    const usual = codexHome(join(box.env.HOME as string, '.codex'))
+    const inherited = codexHome(join(box.dir, given))
+    const env = join(stateFolder(box), 'node', 'env')
+    mkdirSync(env, { recursive: true })
+    writeFileSync(join(env, `${profile}.env`), `CODEX_HOME='${join(box.dir, 'theirs')}'\n`)
+    const r = await runSpawn(box, [...argsFor(dir), ...(trust ? ['--trust'] : [])], {
+      CODEX_HOME: given.endsWith('/') ? `${inherited}/` : inherited,
+    })
+    assert.equal(r.code, 0, `${what}: ${r.stderr}`)
+    const counts = given === 'own home'
+    const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create') ?? []
+    expect(
+      tab.filter((_, i) => tab[i - 1] === '--env'),
+      what,
+    ).toEqual(counts ? [`CODEX_HOME=${inherited}`] : [])
+    const [runsIn, other] = counts ? [inherited, usual] : [usual, inherited]
+    expect(Object.keys(trustIn(runsIn)), what).toHaveLength(3)
+    expect(existsSync(join(other, 'config.toml')), what).toBe(false)
+  }
+}, 60_000)
+
 test('at "Hooks need review" spawn-agent presses nothing and names the keys of that screen, for the board\'s hooks alone too (#1565)', async () => {
   for (const foreign of [[], ['Stop']]) {
     const question = { text: hooksQuestion(3 + foreign.length) }

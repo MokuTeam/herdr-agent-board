@@ -4,6 +4,7 @@
 // logged: a refused name is said by its name alone.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { sameDir } from '../core/launch/names.ts'
 import { type EnvMap, parseEnvFile } from '../core/node-env.ts'
 import { DEFAULT_PROFILE } from '../core/profiles.ts'
 import { nodeDir } from './node-store.ts'
@@ -44,6 +45,8 @@ export function readNodeEnv(profile: string, log: (text: string) => void): EnvMa
   return vars
 }
 
+const isCodexHome = (name: string): boolean => name.toUpperCase() === 'CODEX_HOME'
+
 /**
  * What a Codex gets: the default profile's file, as it has no Claude profile, without CODEX_HOME.
  * config.json's `codexHome` sets that: in a home of the file's the board finds no rollout and has
@@ -51,11 +54,20 @@ export function readNodeEnv(profile: string, log: (text: string) => void): EnvMa
  */
 export function readCodexNodeEnv(log: (text: string) => void): EnvMap | null {
   const all = Object.entries(readNodeEnv(DEFAULT_PROFILE, log) ?? {})
-  const vars = all.filter(([name]) => name.toUpperCase() !== 'CODEX_HOME')
+  const vars = all.filter(([name]) => !isCodexHome(name))
   if (vars.length < all.length)
     log(`node env: CODEX_HOME in ${DEFAULT_PROFILE}.env is left out for a Codex: set codexHome in config.json`)
   return vars.length ? Object.fromEntries(vars) : null
 }
+
+/**
+ * Whether `dir` is the CODEX_HOME of a profile's env file. A Claude session of that profile has it in
+ * its own env (Claude gets the file whole), and a Codex it starts must not take it from there (#1593).
+ */
+export const isNodeEnvCodexHome = (dir: string): boolean =>
+  readAllNodeEnvFiles().some(file =>
+    Object.entries(file.vars).some(([name, value]) => isCodexHome(name) && sameDir(value, dir)),
+  )
 
 /**
  * Reads all `<state>/node/env/*.env` files, `default.env` first and the remaining files sorted

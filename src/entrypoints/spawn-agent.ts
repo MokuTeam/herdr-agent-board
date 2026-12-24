@@ -165,6 +165,10 @@ async function startNow(
   const node = nodeConfig(cfg.node)
   const policy = node?.folders === 'strict' ? projectFolders(node, { home }) : null
   if (o.newFolder && !policy) throw new Error('--new-folder requires node.folders = strict on this device')
+  // Of a caller whose own env has it from its profile's env file: no Codex home the board looks in (#1593).
+  const inherited = o.agent === 'codex' ? process.env.CODEX_HOME : undefined
+  if (inherited && (await import('../adapters/node-env.ts')).isNodeEnvCodexHome(inherited))
+    delete process.env.CODEX_HOME
   const r = await spawnAgent(o, {
     ...(policy && { folderPolicy: policy }),
     ...(o.agent === 'pi'
