@@ -60,6 +60,7 @@ import { forkCard } from '../../core/links.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
+import { DEFAULT_PROFILE } from '../../core/profiles.ts'
 import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
@@ -118,6 +119,8 @@ export interface Launch extends LaunchRequest {
   /** The terminal of `rootPane` when herdr said, else null. */
   rootTerminal: string | null
   rootTab: string | null
+  /** `rootPane` is in a tab the board opened for it beside `rootTab` (launcher.ts LaunchContext). */
+  ownTab?: boolean
   /** A tab the worktree came with, left over once the profile's own tab was opened. */
   spareTab: string | null
   /** The pane `spareTab` came with and its terminal, as herdr said when it opened the tab. */
@@ -320,7 +323,8 @@ export function launchRunner({
     // The profile's env file (#507): each tab, workspace and launcher opened for it gets those
     // variables. Read on every board, node or master: a node made the master by a handover keeps the
     // file and its sessions still need it (#824). No file, nothing changes.
-    l.nodeEnv = readNodeEnv(l.profile, deps.log)
+    // A Codex has no Claude profile: it gets the default one's file, as from spawn-agent (#1588).
+    l.nodeEnv = readNodeEnv(l.agent === CODEX_AGENT && !l.fork ? DEFAULT_PROFILE : l.profile, deps.log)
     const compactCard = l.resume ? readCard(l.resume) : l.sessionGiven ? readCard(l.sessionGiven) : null
     l.compactWindow = l.agent === CLAUDE_AGENT ? compactWindowTokens(compactCard, deps.cfg.compact) : null
     // A resumed one has its id and its card already; the card is told the profile it is meant to
@@ -435,6 +439,7 @@ export function launchRunner({
     const opened = await openInProfile(l, env => tabCreateRoot(ws.id, l.cwd, l.label, env))
     l.rootPane = opened.pane
     l.rootTerminal = opened.terminal
+    l.ownTab = true
     if (spareRootTab && ws.tab && !ws.alreadyOpen) {
       l.spareTab = ws.tab
       l.spareRoot = { pane: ws.pane, terminal: ws.terminal }

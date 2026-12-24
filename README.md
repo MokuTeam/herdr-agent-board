@@ -1155,8 +1155,8 @@ How it starts, by `launch` in config.json:
   with a non-zero exit, its last error line is the reason shown. Without `{sessionId}` that line is
   all that tells the board which session is the start's: until the launcher has ended, the start and
   the new session are two cards, and one that never prints it leaves the session without the start's
-  lane and name. A new workspace's first tab is
-  closed after a launcher opened its own tab in it. `launch.timeoutSec` (180): then the
+  lane and name, and a new workspace's empty first tab open: the board cannot tell that the launcher
+  opened its own. Otherwise that first tab is closed. `launch.timeoutSec` (180): then the
   launcher and everything it started are ended (`taskkill /T` on Windows, its process group
   elsewhere), so nothing opens a tab after the card said it timed out.
   - Prefer `{messageFile}` to `{message}`. A first message is free text: as a plain argument it
