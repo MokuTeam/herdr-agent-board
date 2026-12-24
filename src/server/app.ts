@@ -205,7 +205,7 @@ import {
 import type { Config, Item } from '../core/types.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
-import { itemParty, threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
+import { itemParty, THREAD_KEY, threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { workdeskEventsConfig } from '../core/workdesk-events.ts'
 import { childRunner, createHttpMcp } from '../entrypoints/mcp-http.ts'
@@ -1384,21 +1384,16 @@ export async function startServer({
     }
   }
   /**
-   * A reveal sent up to this node's master (#841): only while the node's page goes there (the master
-   * online with its board's URL, #744), so the board's window shows the master's page. Null on any
-   * other board, and when the master did not answer within REVEAL_UP_MS: what waits on it (web-open.ts)
-   * gives up after 3 s.
+   * What this node's master answers to `path` (a POST with `body`, else a GET), or null when nothing
+   * came within REVEAL_UP_MS: what waits on it (web-open.ts) gives up after 3 s.
    */
-  async function revealUp(what: NodeReveal): Promise<Response | null> {
-    const m = nodeMasterNow()
-    const relay = masterRelay
-    if (!m?.online || !m.url || !relay?.online()) return null
+  async function askMaster(relay: MasterRelay, path: string, search = '', body?: unknown): Promise<Response | null> {
     // Given up on, the request goes too: the relay drops its wait and tells the master (`close`).
     const gone = new AbortController()
-    const req = new Request(`http://127.0.0.1${NODE_REVEAL_PATH}`, {
-      method: 'POST',
+    const req = new Request(`http://127.0.0.1${path}${search}`, {
+      method: body === undefined ? 'GET' : 'POST',
       headers: { 'content-type': 'application/json', 'x-board': '1' },
-      body: JSON.stringify(what),
+      ...(body !== undefined && { body: JSON.stringify(body) }),
       signal: gone.signal,
     })
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -1413,7 +1408,7 @@ export async function startServer({
     })
     try {
       const sent = relay
-        .relay(req, { rawPath: NODE_REVEAL_PATH, search: '', remote: false, refuse: () => null })
+        .relay(req, { rawPath: path, search, remote: false, refuse: () => null })
         .then(res => res ?? null)
       const res = await Promise.race([sent, late])
       if (!res) log(`reveal up: no answer from the master`)
@@ -1425,6 +1420,28 @@ export async function startServer({
     } finally {
       clearTimeout(timer)
     }
+  }
+  /**
+   * A reveal sent up to this node's master (#841): while the node's page goes there (the master
+   * online with its board's URL, #744), so the board's window shows the master's page. Without that
+   * URL the page stays here (#1575): a thread is looked up on the master and shown on this board's
+   * own pages, a session is this board's own matter. Null on any other board.
+   */
+  async function revealUp(what: NodeReveal): Promise<Response | null> {
+    const m = nodeMasterNow()
+    if (!m) return null
+    const relay = m.online && masterRelay?.online() ? masterRelay : null
+    const away = () => json(503, relayError(RELAY_ERRORS.offline))
+    if (relay && m.url) return (await askMaster(relay, NODE_REVEAL_PATH, '', what)) ?? away()
+    if (!('thread' in what)) return null
+    if (!relay) return away()
+    const key = what.thread
+    if (!THREAD_KEY.test(key)) return json(400, { ok: false, error: t('thread.err.bad') })
+    const res = await askMaster(relay, `/api/threads/${encodeURIComponent(key)}`, '?last=1')
+    if (!res?.ok) return res ?? away()
+    // A page whose window is being raised connects again: it is told then (routes/threads.ts).
+    threadShown.asked(key)
+    return json(200, { ok: true, thread: key, pages: events.size() })
   }
   /** The name of the machine this node's board is served from, for a node's one-line notes (#777); null when none is paired. */
   function masterNameHere(): string | null {
