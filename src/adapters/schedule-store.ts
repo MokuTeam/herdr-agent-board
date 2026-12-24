@@ -207,16 +207,25 @@ export function askRestart(fields: RestartAsk): { entry: ScheduleEntry; again: b
 /**
  * The session `fields.key` put to sleep once it is free (`board sleep --when-free`): the one asked
  * for already, else a new entry of kind 'sleep', due now. `moveTo` (`board move --when-free`, #250):
- * then moved to that profile; the one asked for already takes it. Returns { entry, again }.
+ * then moved to that profile; the one asked for already takes it. `self`: the session asked for it
+ * itself, which the one asked for already stays only while nobody else does (#1397). Returns { entry, again }.
  */
-export function askSleep(fields: Omit<RestartAsk, 'text'> & { moveTo?: string }): {
+export function askSleep(fields: Omit<RestartAsk, 'text'> & { moveTo?: string; self?: true }): {
   entry: ScheduleEntry
   again: boolean
 } {
   const pending = listEntries().find(e => e.kind === 'sleep' && e.key === fields.key)
   if (pending) {
-    const moved = fields.moveTo ? updateEntry(pending.id, e => ({ ...e, moveTo: fields.moveTo })) : null
-    return { entry: moved ?? pending, again: true }
+    const others = pending.self === true && !fields.self
+    const changed =
+      fields.moveTo || others
+        ? updateEntry(pending.id, e => ({
+            ...e,
+            ...(fields.moveTo && { moveTo: fields.moveTo }),
+            ...(others && { self: undefined }),
+          }))
+        : null
+    return { entry: changed ?? pending, again: true }
   }
   const now = Date.now()
   return { entry: addEntry({ ...fields, kind: 'sleep', idle: true, text: '', at: now, next: now }), again: false }

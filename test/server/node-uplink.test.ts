@@ -1694,8 +1694,8 @@ test('paired Claude Code continuation is typed once into the same session, and s
   const db = new Database(join(stateFolder(pair.master.box), 'board.db'))
   try {
     const run = () => db.query('SELECT phase, depth, agent FROM thread_continuations').get()
-    const turn = async (event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan') => {
-      await nativeHook(node, 'hook', { hook_event_name: event, session_id: sid, prompt })
+    const turn = async (event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan', source?: string) => {
+      await nativeHook(node, 'hook', { hook_event_name: event, session_id: sid, prompt, source })
       const dir = join(stateFolder(node.box), 'node', 'outbox')
       await waitFor('turn received by master', async () => !existsSync(dir) || readdirSync(dir).length === 0)
     }
@@ -1723,8 +1723,20 @@ test('paired Claude Code continuation is typed once into the same session, and s
     await becomes({ depth: 1, agent: 'claude' })
     expect(prompts(node.box)).toHaveLength(0)
 
+    // Its turn is over, its own background command still runs there: the node takes no continuation (#1397).
+    const registry = (status: 'shell' | 'idle') => {
+      const dir = join(node.box.env.HOME as string, '.claude', 'sessions')
+      mkdirSync(dir, { recursive: true })
+      const live = { sessionId: sid, kind: 'interactive', pid: process.pid, status }
+      writeFileSync(join(dir, `${sid}.json`), JSON.stringify(live))
+    }
+    const asked = () => node.proxy.requests.filter(r => r.startsWith('POST') && r.endsWith('/message')).length
+    registry('shell')
     show(node.box, 'idle')
     node.proc.send('refresh')
+    await waitFor('continuation asked for more than once', async () => asked() > 1)
+    expect(prompts(node.box)).toHaveLength(0)
+    registry('idle')
     const prompt = await waitFor(
       'continuation typed into the session',
       async () => prompts(node.box).find(p => p[3]?.includes('atlas-1 checkpoint rev'))?.[3],
@@ -1734,7 +1746,9 @@ test('paired Claude Code continuation is typed once into the same session, and s
 
     pair.master.proc.kill()
     await pair.master.proc.exited
-    const restarted = await serveBoard(pair.master.box, { ...pair.masterConfig, threads: true }, pair.env)
+    // What the schedule tries for: a continuation the node holds, too (#1397).
+    const limits = { threads: true, scheduleWaitMin: 0.03 }
+    const restarted = await serveBoard(pair.master.box, { ...pair.masterConfig, ...limits }, pair.env)
     await waitFor('uplink after master restart', async () => {
       const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
       return devices.filter((d: { link?: { state: string } }) => d.link?.state === 'online').length === 2
@@ -1760,9 +1774,101 @@ test('paired Claude Code continuation is typed once into the same session, and s
     await turn('UserPromptSubmit', 'stop for a moment')
     await becomes({ phase: 'cancelled' })
     await retired()
+
+    const look = async (status: 'working' | 'idle') => {
+      show(node.box, status)
+      node.proc.send('refresh')
+      await waitFor(`master sees the session ${status}`, async () => {
+        const { items } = await fetch(`${restarted.url}/api/board`).then(r => r.json())
+        return items.some((i: { key: string; status: string }) => i.key === target && i.status === status)
+      })
+    }
+    const revOf = () => (db.query('SELECT rev FROM thread_continuations').get() as { rev: number }).rev
+
+    // A background command left running there holds it as long as the schedule tries; then its creator is told (#1397).
+    registry('shell')
+    await checkpoint('a dev server runs')
+    await turn('Stop')
+    // The one before was never typed, so it does not count.
+    await becomes({ phase: 'queued', depth: 2 })
+    await look('idle')
+    await becomes({ phase: 'missed' })
+    await retired()
+    const told = await creator(['show', 'atlas-1', '--last', '100'])
+    expect(told.stdout).toContain(`no native start for atlas-1 checkpoint rev ${revOf()}.`)
+    registry('idle')
+    await look('working')
+    await turn('UserPromptSubmit')
+
+    // What nobody typed does not disarm it: a background task or Code Mode's output begins a turn, whose
+    // checkpoint takes the place of the held one.
+    await checkpoint('the build runs')
+    await turn('Stop')
+    await becomes({ phase: 'queued', depth: 2 })
+    for (const [prompt, source] of [
+      ['<task-notification>\n<status>completed</status>\n</task-notification>', undefined],
+      ['<event kind="repl-eval" at="2026-12-24T10:00:00.000Z">green</event>', 'poll_event'],
+    ] as const) {
+      const held = revOf()
+      await turn('UserPromptSubmit', prompt, source)
+      await turn('Stop')
+      expect([revOf(), run()]).toEqual([held, expect.objectContaining({ phase: 'queued' })])
+      await turn('UserPromptSubmit', prompt, source)
+      await checkpoint(`green after ${source ?? 'a task'}`)
+      await turn('Stop')
+      expect(revOf()).toBeGreaterThan(held)
+      await becomes({ phase: 'queued' })
+    }
+    await becomes({ phase: 'queued', depth: 2 })
+
+    // A word of its creator in the thread does, though the line that tells the session of it does not.
+    expect((await creator(['post', 'atlas-1', 'Stop, do not continue'])).code).toBe(0)
+    await look('idle')
+    await becomes({ phase: 'cancelled' })
+    await retired()
+    await look('working')
+    await turn('UserPromptSubmit', '[board reminder from threads] atlas-1 +1. More: board thread changes')
+
+    // So does a sleep asked for on this board: a node of a version before answers it and writes no mark on the card.
+    const slept = { target: sid, key: sid, name: 'One', result: 'asleep' }
+    node.proxy.intercept = async (method, path) =>
+      method === 'POST' && path.endsWith('/sleep') ? Response.json({ ok: true, results: [slept] }) : null
+    for (const [path, body] of [
+      ['/api/sleep', { targets: [target], explicit: true }],
+      [`/api/session/${encodeURIComponent(target)}/sleep`, {}],
+    ] as const) {
+      await checkpoint(`before ${path}`)
+      await turn('Stop')
+      await becomes({ phase: 'queued', depth: 1 })
+      const r = await fetch(`${restarted.url}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(body),
+      })
+      expect(r.status, await r.text()).toBe(200)
+      await becomes({ phase: 'cancelled' })
+      await retired()
+      await turn('UserPromptSubmit')
+    }
+    node.proxy.intercept = null
+    await checkpoint('26 checked, 3 sent')
+    await turn('Stop')
+    await becomes({ phase: 'queued', depth: 1 })
+
+    // Somebody there put it to sleep: the node says so, and the continuation ends without waking it.
+    const cardFile = join(stateFolder(node.box), 'cards', `${sid}.json`)
+    const card = () => JSON.parse(readFileSync(cardFile, 'utf8'))
+    writeFileSync(cardFile, JSON.stringify({ ...card(), putToSleep: true }))
+    await look('idle')
+    await becomes({ phase: 'cancelled' })
+    await retired()
+    await look('working')
+    await turn('UserPromptSubmit')
+    expect(card().putToSleep).toBeUndefined()
+    expect(prompts(node.box)).toHaveLength(1)
     await checkpoint('27 checked, 3 sent')
     await turn('Stop')
-    await becomes({ depth: 3, agent: 'claude' })
+    await becomes({ depth: 1, agent: 'claude' })
     const off = await creator(['set', 'atlas-1', '--continue', 'off'])
     expect(off.code, off.stderr).toBe(0)
     // Read again when the session is free for it: cancelled, nothing typed.
@@ -1772,7 +1878,7 @@ test('paired Claude Code continuation is typed once into the same session, and s
     await turn('UserPromptSubmit')
     expect((await cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-1', '--state', 'late'])).code).not.toBe(0)
     await turn('Stop')
-    await becomes({ phase: 'cancelled', depth: 3 })
+    await becomes({ phase: 'cancelled', depth: 1 })
     expect(prompts(node.box)).toHaveLength(1)
   } finally {
     db.close()

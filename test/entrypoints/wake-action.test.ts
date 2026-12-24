@@ -2,6 +2,7 @@
 // and "Wake the Claude session in this pane": the focused pane (herdr's plugin context, else the
 // pane it runs in) goes to the wake's API on wake.port; with wake off nothing is sent.
 import { expect, setDefaultTimeout, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { unusedPort } from '../support/board-server.ts'
 import { root, type Sandbox } from '../support/sandbox.ts'
@@ -81,6 +82,36 @@ test('wake-action: the focused pane goes to the wake’s API; wake off sends not
       expect(out).toMatchObject({ code: 1, stdout: 'wake is off\n' })
     }
     expect(wake.asked).toHaveLength(3)
+  } finally {
+    await wake.stop()
+  }
+})
+
+// What a thread's --continue has ready does not wake a session its owner put to sleep here (#1397).
+test.each([
+  ['threads on', { threads: true }, true],
+  ['threads off', {}, undefined],
+] as const)('wake-action: the card of a session put to sleep says so, %s', async (_what, threads, marked) => {
+  const box = await wakeSandbox()
+  const port = await unusedPort()
+  writeBoardConfig(box, { ...wakeOnConfig(port), ...threads })
+  const sid = 'cccccccc-1111-4111-8111-111111111111'
+  const agent = { agent: 'claude', agent_status: 'idle', agent_session: { value: sid } }
+  box.state({ 'agent get': { result: { agent } } })
+  let ok = false
+  const wake = fakeWake(port, (_path, target) => (ok ? { ok, name: 'One', pane: target } : { ok, error: 'busy' }))
+  const card = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/cards', `${sid}.json`)
+  const mark = () => (existsSync(card) ? JSON.parse(readFileSync(card, 'utf8')).putToSleep : undefined)
+  try {
+    expect((await runAction(box, ['sleep', 'w1:p2'])).code).toBe(1)
+    expect(mark()).toBeUndefined()
+    ok = true
+    expect((await runAction(box, ['wake', 'w1:p2'])).code).toBe(0)
+    expect(mark()).toBeUndefined()
+    expect((await runAction(box, ['sleep', 'w1:p2'])).code).toBe(0)
+    expect(mark()).toBe(marked)
+    // Without threads herdr is asked nothing more than before.
+    if (!marked) expect(box.calls()).toEqual([])
   } finally {
     await wake.stop()
   }

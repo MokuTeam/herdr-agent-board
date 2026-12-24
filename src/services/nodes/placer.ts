@@ -547,8 +547,10 @@ export function createPlacer(o: PlacerOptions): Placer {
       ...(l.effort && { effort: l.effort }),
       message: l.message,
       workspace: l.workspaceLabel,
-      ...(l.remote === device && l.workspaceId && { workspaceId: l.workspaceId }),
-      ...(l.remote === device && l.newWorkspace && { newWorkspace: true }),
+      // Picked in the New session window among the node's own (#948). An agent's start and a verifier's (#675)
+      // mean the workspace of that name, or one made for it (#1471).
+      ...(l.remote === device && h.task.byHand && l.workspaceId && { workspaceId: l.workspaceId }),
+      ...(l.remote === device && h.task.byHand && l.newWorkspace && { newWorkspace: true }),
       // A node's own folder (#760) goes back to it as that folder, not as a clone of its repository.
       source:
         h.source?.kind === 'repo' && h.task.origin !== LOCAL && device === h.task.origin
