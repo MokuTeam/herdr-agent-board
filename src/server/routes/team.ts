@@ -49,6 +49,7 @@ import { uploadsCheck } from '../../adapters/own-files.ts'
 import {
   addOwnerService,
   ownerServices,
+  setAnswerGrant,
   setAttachmentGrant,
   setLocalAttachmentGrant,
 } from '../../adapters/owner-services.ts'
@@ -507,6 +508,11 @@ export function teamRoutes(
       ownerServicesChanged?.()
       return { status: 200, body: { ok: true } }
     }
+    if (a.kind === 'owner-service-answers') {
+      if (!setAnswerGrant(a.key, a.allow)) return { status: 404, body: { ok: false, error: 'service' } }
+      ownerServicesChanged?.()
+      return { status: 200, body: { ok: true } }
+    }
     if (a.kind === 'owner-service-attachment-grant') {
       const thread = readThreads()[a.thread]
       if (!thread || thread.archived || thread.createdAt !== a.createdAt)
@@ -612,6 +618,8 @@ export function teamRoutes(
       }
     }
     if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
+    if (a.kind === 'owner-service-answers')
+      return { kind: a.kind, name: ownerServices().find(s => s.key === a.key)?.name ?? a.key, allow: a.allow }
     if (a.kind === 'owner-service-local-attachment-grant') {
       const found = localAttachment(a)
       return {

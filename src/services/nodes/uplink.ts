@@ -820,7 +820,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const decision = heldDecision(who.key, r.id)
       return {
         code: 0,
-        out: [` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}`],
+        out: [
+          ` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.forServices ? ` · note: ${t('svc.marked')}` : ''}`,
+        ],
         err: [],
         ...(decision && { decision }),
       }

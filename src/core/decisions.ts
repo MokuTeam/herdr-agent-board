@@ -63,7 +63,12 @@ export interface AskSpec {
   options: string[]
   recommend: number | null
   defaultMs: number | null
+  /** --board-only (#1402): no owner service may answer it. */
+  boardOnly?: boolean
 }
+
+/** `board ask`'s flag without a value: the question is answered on the board only (#1402). */
+export const BOARD_ONLY = '--board-only'
 
 /** "30m", "2h", "1h30m", "90 min": ms, or null for anything else. */
 export function parseDuration(raw: string): number | null {
@@ -96,8 +101,13 @@ export function parseAsk(before: readonly string[], after: readonly string[], cf
   let recommend: string | undefined
   let after_: string | undefined
   const rest: string[] = []
+  let boardOnly = false
   for (let i = 0; i < before.length; i++) {
     const w = before[i] as string
+    if (w === BOARD_ONLY) {
+      boardOnly = true
+      continue
+    }
     if (!(FLAGS as readonly string[]).includes(w)) {
       rest.push(w)
       continue
@@ -109,7 +119,8 @@ export function parseAsk(before: readonly string[], after: readonly string[], cf
     else if (w === '--recommend') recommend = v
     else after_ = v
   }
-  return askSpec([...rest, ...after].join(' '), options, recommend, after_, cfg)
+  const spec = askSpec([...rest, ...after].join(' '), options, recommend, after_, cfg)
+  return boardOnly ? { ...spec, boardOnly } : spec
 }
 
 /** The same from words already parsed (`board thread ask`): the refusals of parseAsk. */

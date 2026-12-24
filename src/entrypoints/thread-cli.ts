@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { type BoardDb, DbError, openDb } from '../adapters/db.ts'
+import { noteAsk } from '../adapters/service-answers.ts'
 import {
   childrenOf,
   entriesOf,
@@ -43,10 +44,12 @@ import {
 import {
   type AskSpec,
   askSpec,
+  BOARD_ONLY,
   type CardDecision,
   type DecisionsConfig,
   type ReservedDecision,
 } from '../core/decisions.ts'
+import { t } from '../core/lang.ts'
 import { OWNER_THREAD_SUBS } from '../core/master-relay.ts'
 import { hasDecisionFlags, KEPT_SUBS, type UplinkSettled } from '../core/node-uplink.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
@@ -112,7 +115,7 @@ export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--
 board thread post <key> [--status next|doing|waiting|owner|done|dropped] [--summary "<line>"] [--waiting "<on what>"]
                         [--file <path>]... [--link <url>]... [--reply <entry>] [--notify <session>]... [--private] [--settle] ["<text>"]
 board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]... [--notify <session>]...
-board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on)
+board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on) [--board-only]
 board thread set <key> [--title "<t>"] [--assignee <session|none>] [--lane <id>] [--parent <key|none>]
 board thread show <key> [--last <n>] [--since <n>] [--full]
 board thread list [--mine | --lane <id> | --all] [--status <s>] [--done]
@@ -196,6 +199,7 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
       i++
       continue
     }
+    if ((cut < 0 || i < cut) && a === BOARD_ONLY) continue
     out.push(a)
   }
   return out
@@ -285,7 +289,7 @@ export function parseArgs(
       const v = o.subLanes && a === '--lane' ? splitLane(given).lane : given
       values.set(a, [...(values.get(a) ?? []), v])
       i++
-    } else if (known.bare.includes(a) || EVERY.includes(a)) bare.add(a)
+    } else if (known.bare.includes(a) || EVERY.includes(a) || (sub === 'ask' && a === BOARD_ONLY)) bare.add(a)
     else if (a.startsWith('--') && flags) throw unknownFlag(sub, a)
     else words.push(a)
   }
@@ -882,6 +886,8 @@ class Run {
         const spec = decisions
           ? askSpec(question, a.all('--option'), a.one('--recommend'), a.one('--default-after'), decisions)
           : null
+        const boardOnly = a.has(BOARD_ONLY)
+        if (spec && boardOnly) spec.boardOnly = true
         const head = this.thread(key)
         const session = this.ctx.actor.kind === 'session'
         // Options and a default only on the session's own question: its default would be typed in as
@@ -908,7 +914,15 @@ class Run {
               spec ? { spec, thread: { id: w.head.id, key: w.head.key, ask: w.entry.id }, reserved } : undefined,
             )
           : undefined
-        return this.wrote(w, typeof extra === 'string' && extra ? [extra] : [])
+        // A service may answer it unless marked (#1402); the decision, when there is one, is noted with it.
+        let marked = false
+        try {
+          marked = session && noteAsk([w.entry.id], boardOnly, w.entry.at) && !boardOnly
+        } catch {}
+        return this.wrote(w, [
+          ...(typeof extra === 'string' && extra ? [extra] : []),
+          ...(marked ? [`note: ${t('svc.marked')}`] : []),
+        ])
       }
       case 'set': {
         const head = this.thread(a.words[0])

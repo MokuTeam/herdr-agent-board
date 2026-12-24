@@ -1693,6 +1693,26 @@ export async function startServer({
   }
   lookAtSwitches()
 
+  // Types an answer into the session that asked: the Decisions page, and an owner service (#1402).
+  async function tellSession(key: string, text: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const { t } = await import('../core/lang.ts')
+    // During a move to the other agent (#1117), kept for the session the card ends up with.
+    return tellAfterMove(key, text, async () => {
+      // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
+      if (parseNodeKey(key)) {
+        if (!nodeProxy) return { ok: false, error: t('err.gone') }
+        const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
+        return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+      }
+      const { collect } = await import('../services/board.ts')
+      const { send } = await import('../services/actions.ts')
+      const item = (await collect(deps)).find(i => i.key === key)
+      if (!item) return { ok: false, error: t('err.gone') }
+      const r = await send(deps, item, text)
+      return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+    })
+  }
+
   const htmlTickets = createHtmlTickets()
 
   // The order of main's `if` chain: the first route that answers wins.
@@ -1857,24 +1877,7 @@ export async function startServer({
       // A shared thread's answer (#394): sent now, or held for the passkey as the Threads panel's is.
       work,
       confirm: teamConfirm,
-      async tell(key, text) {
-        const { t } = await import('../core/lang.ts')
-        // During a move to the other agent (#1117), kept for the session the card ends up with.
-        return tellAfterMove(key, text, async () => {
-          // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
-          if (parseNodeKey(key)) {
-            if (!nodeProxy) return { ok: false, error: t('err.gone') }
-            const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-            return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
-          }
-          const { collect } = await import('../services/board.ts')
-          const { send } = await import('../services/actions.ts')
-          const item = (await collect(deps)).find(i => i.key === key)
-          if (!item) return { ok: false, error: t('err.gone') }
-          const r = await send(deps, item, text)
-          return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
-        })
-      },
+      tell: tellSession,
     }),
     // Secret requests (#273): the owner's submit writes the sink, or the owner declines; the phone too.
     ...secretsRoutes({ refresh }),
@@ -2024,6 +2027,15 @@ export async function startServer({
       ownerServicesEnabled: () => !isNodeOnly(cfg),
       mcp: createHttpMcp({
         version: PLUGIN_VERSION || 'dev',
+        // An owner service's read of the open questions and its answer to one (#1402).
+        answers: {
+          cfg,
+          tell: (key, line) => tellSession(resolveSessionKey(key), line),
+          changed: () => {
+            board.publish()
+            refresh()
+          },
+        },
         readLocalAttachment: (scope, offset) =>
           threadsConfig(cfg.threads) ? readLocalAttachment(scope, offset) : Promise.resolve('not found'),
         readAttachment: request => readTeamAttachment(team, request, log),

@@ -5,7 +5,7 @@
 import type { BoardDb } from './db.ts'
 
 export type AnsweredBy = 'owner' | 'default' | 'withdrawn'
-export type Via = 'button' | 'text' | 'prompt' | 'default' | 'replaced' | 'cleared'
+export type Via = 'button' | 'text' | 'prompt' | 'default' | 'replaced' | 'cleared' | 'service'
 
 export interface DecisionRow {
   id: string

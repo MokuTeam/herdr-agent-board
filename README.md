@@ -231,6 +231,34 @@ id and attaches files from board uploads. Folder trust and shell probes require 
 token applies at the issuing board's local endpoint. On a master, the normal board commands can
 reach sessions on its nodes.
 
+#### Bring the owner's answer back
+
+A service that shows you open questions elsewhere (a messenger bot) can bring your answer back as
+yours (#1402). It is off for every service. In **Owner services**, **Allow bringing my answers**
+gives it to one service, **Stop bringing answers** takes it away, both with your passkey; revoking
+the service removes it. The board trusts the service to check that the person answering is you.
+
+A granted service sees one more tool on `/mcp`, `owner_questions`; its token is checked on every call.
+
+- `op: "list"`: the open questions of `board ask` with options and of `board thread ask` (also one
+  its card no longer shows), each with `id`, `session`, `thread`, the full `question`, `options`,
+  `recommend`, `askedAt`, `defaultAt`, `answerable` and, when not, `why`.
+- `op: "answer"`: `id` with `thread`, or with `session` for a question with no thread, and `option`
+  (its number) or `text`. Only the question named is answered: one answered, withdrawn or replaced
+  is refused. The same answer again says `repeated` and writes nothing. `told: false, queued: true`
+  means the session did not take the line yet; the schedule types it later.
+
+The record, the thread and the session say "The owner through service <name>: …". The text goes on
+one line, and nothing in it reads as a line of the board's.
+
+**Answered on the board only** (`why: "board_only"`): a question asked with `--board-only`
+(`board ask … --board-only`, `board thread ask … --board-only`, `board_only: true` on the MCP
+tools), and every question asked before the service got the grant. While a grant is on, an ask
+without the flag says so, for permissions, money, deletion and releases. A question on a shared
+thread is answered on the board too (`why: "shared"`). A `board ask` without options has no id and
+is not listed; secret forms never are. Your page, phone, nodes, Hold and defaults work as before.
+Each answer and refusal is in the Team audit log with its reason, without the token or the words.
+
 #### Read an incoming Team MP3
 
 An owner grants access to one service and one exact Team thread. On the board's owner page, the
@@ -3461,8 +3489,8 @@ takes the flags as words of the question and says so. By hand, `"decisions": tru
 `"decisions": { "defaults": false }` for the options, the queue and the record without anything
 deciding by itself: `--default-after` is refused with one line. With the key absent nothing changes:
 `board ask` takes every word as the question, the brief, the payload and the hook are as before, and
-the table in `board.db` stays empty. Not yet: the queue in a messenger with buttons, and approvals an
-agent can check.
+the table in `board.db` stays empty. A messenger can show the queue and bring your answer back through
+an [owner service](#bring-the-owners-answer-back). Not yet: approvals an agent can check.
 
 ## Workdesk assignments
 

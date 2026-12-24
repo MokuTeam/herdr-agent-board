@@ -30,6 +30,10 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.record': 'Decisions',
     'dec.byOwner': 'you',
     'dec.byButton': 'you, by button',
+    'dec.byService': 'you, through a service',
+    'svc.through': 'The owner through service {name}: {text}',
+    'svc.marked':
+      'an owner service may bring the answer: for a permission, money, deletion or a release ask with --board-only',
     'dec.byDefault': 'by default',
     'dec.withdrawn': 'withdrawn',
     'dec.noAnswer': 'no answer',
@@ -68,6 +72,10 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.record': 'Решения',
     'dec.byOwner': 'вы',
     'dec.byButton': 'вы, кнопкой',
+    'dec.byService': 'вы, через сервис',
+    'svc.through': 'Владелец через сервис {name}: {text}',
+    'svc.marked':
+      'ответ может принести сервис владельца: разрешения, деньги, удаление и выпуск спрашивайте с --board-only',
     'dec.byDefault': 'по умолчанию',
     'dec.withdrawn': 'снят',
     'dec.noAnswer': 'без ответа',
