@@ -3,9 +3,9 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { listArchive, updateArchived } from '../../src/adapters/archive-store.ts'
+import { archivedFiles, listArchive, updateArchived } from '../../src/adapters/archive-store.ts'
 import { allCards, readCard, removeCard, writeCard } from '../../src/adapters/cards.ts'
-import { folderTouched } from '../../src/adapters/folder-records.ts'
+import { folderTouched, folderUnwatched } from '../../src/adapters/folder-records.ts'
 import { archiveDir, cardsDir, scheduleDir } from '../../src/adapters/paths.ts'
 import {
   addEntry,
@@ -170,4 +170,69 @@ test('a record is the caller’s own too: what it writes into one, nobody else r
   // As the scheduler does with a line that may say something else by now.
   for (const r of look()) Object.assign(r as object, { name: 'written', extra: true })
   expect(look()).toEqual(before)
+})
+
+/** A file put in place as another process does: beside it, renamed over it. Nobody here is told. */
+function elsewhere(path: string, value: unknown): void {
+  writeFileSync(`${path}.tmp`, JSON.stringify(value))
+  renameSync(`${path}.tmp`, path)
+}
+
+test('the names of the archive are listed again after a second where the folder keeps no time of its changes', async () => {
+  isolatedHome()
+  updateArchived('s1', () => record('s1'))
+  const old = new Date(Date.now() - 60_000)
+  utimesSync(archiveDir(), old, old)
+  expect([...archivedFiles()]).toEqual(['s1.json'])
+  elsewhere(join(archiveDir(), 's2.json'), record('s2'))
+  utimesSync(archiveDir(), old, old) // as on FAT: the folder's time says nothing
+  await Bun.sleep(1000)
+  expect([...archivedFiles()].sort()).toEqual(['s1.json', 's2.json'])
+  // With a watcher at once, whatever the folder's time says.
+  elsewhere(join(archiveDir(), 's3.json'), record('s3'))
+  utimesSync(archiveDir(), old, old)
+  folderTouched(archiveDir(), 's3.json')
+  expect(archivedFiles().has('s3.json')).toBe(true)
+})
+
+test('where the watcher names the files written, only those are looked at, and a write nobody named is found', async () => {
+  isolatedHome()
+  for (const key of ['s1', 's2', 's3', 's4']) writeCard(key, { name: 'one' })
+  const card = (key: string) => join(cardsDir(), `${key}.json`)
+  const named = (key: string) => allCards().get(key)?.name
+  allCards()
+  folderTouched(cardsDir(), 's1.json') // its first word: what was written before it, nobody named
+  allCards()
+  await settle()
+  allCards()
+  // A write as its watcher tells it: the lock, the file beside, the record. A file changed in place
+  // and not named yet is read only where every file is looked at: that is how the test counts.
+  elsewhere(card('s1'), { key: 's1', name: 'two' })
+  for (const key of ['s2', 's3', 's4']) writeFileSync(card(key), JSON.stringify({ key, name: 'own' }))
+  for (const name of ['s1.json.lock', 's1.json.9.tmp', 's1.json']) folderTouched(cardsDir(), name)
+  expect(parsed(() => expect(named('s1')).toBe('two'))).toBe(process.platform === 'linux' ? 1 : 4)
+  for (const key of ['s2', 's3', 's4']) folderTouched(cardsDir(), `${key}.json`)
+  expect(['s2', 's3', 's4'].map(named)).toEqual(['own', 'own', 'own'])
+  // Two at once, one of them gone and one new.
+  rmSync(card('s2'))
+  elsewhere(card('s5'), { key: 's5', name: 'new' })
+  for (const name of ['s2.json', 's5.json']) folderTouched(cardsDir(), name)
+  expect([...allCards().keys()].sort()).toEqual(['s1', 's3', 's4', 's5'])
+  // Named late: another's name came first.
+  elsewhere(card('s3'), { key: 's3', name: 'two' })
+  folderTouched(cardsDir(), 's1.json')
+  allCards()
+  folderTouched(cardsDir(), 's3.json')
+  expect(named('s3')).toBe('two')
+  // Not named at all: the folder's time tells.
+  await settle()
+  allCards()
+  elsewhere(card('s4'), { key: 's4', name: 'two' })
+  expect(named('s4')).toBe('two')
+  // Nobody names files once the watcher ended.
+  folderUnwatched(cardsDir())
+  allCards()
+  elsewhere(card('s4'), { key: 's4', name: 'three' })
+  writeCard('s1', { name: 'three' })
+  expect([named('s1'), named('s4')]).toEqual(['three', 'three'])
 })

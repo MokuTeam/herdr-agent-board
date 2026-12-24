@@ -441,8 +441,8 @@ process.stdin.on('data', onData)
 
 let watchTimer: ReturnType<typeof setTimeout> | undefined
 try {
-  watch(cardsDir(), () => {
-    folderTouched(cardsDir())
+  watch(cardsDir(), (_event, name) => {
+    folderTouched(cardsDir(), name)
     clearTimeout(watchTimer)
     watchTimer = setTimeout(() => void refresh(), 150)
   })
