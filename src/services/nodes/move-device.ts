@@ -20,7 +20,7 @@
 // A node on a board without these routes answers 404 for them: it is said so, update it first.
 import { randomUUID } from 'node:crypto'
 import { isRecord } from '../../adapters/json-store.ts'
-import { pause } from '../../adapters/pacing.ts'
+import { pace, pause } from '../../adapters/pacing.ts'
 import {
   changesKey,
   isCarriedDuplicate,
@@ -127,7 +127,7 @@ export interface DeviceMoveOptions {
   log: (text: string) => void
   /** An update of this device is on its way (`local`: this board's own): its board restarts at the end of it. */
   updating?: (id: string) => boolean
-  /** The moves that run now, each by its two devices: added and taken out here. */
+  /** The moves that run now, each by its two devices, and the call-offs not answered yet, by their source alone: added and taken out here. */
   moves?: Set<readonly string[]>
   /** How long the target's start is waited for before the source finishes anyway (2 minutes). */
   startWaitMs?: number
@@ -148,10 +148,11 @@ export interface MoveLimits {
  */
 const LIMITS: MoveLimits = { askMs: 2 * 60_000, workMs: 30 * 60_000 }
 
-/** The waits before each try to call off a move whose pack got no answer (#1482): an hour in all, as long as its source keeps a pack. */
-const CALL_OFF_MS = [0, 15_000, 30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000]
-/** The tries for a source on an older board, some minutes: a pack still being made there is only found once it is. */
-const OLDER_TRIES = 6
+/** The wait between two tries to call off a move whose pack got no answer (#1482), and how long it is tried: as long as its source keeps a pack. */
+const CALL_OFF_EVERY_MS = 15_000
+const CALL_OFF_FOR_MS = 60 * 60_000
+/** The tries by the session on an older board, 5 minutes: a pack still being made there is only found once it is. */
+const OLDER_TRIES = 20
 
 /** A launch's state that could not be asked: the wait goes on. */
 const UNKNOWN = 'unknown'
@@ -436,23 +437,31 @@ async function planOne(
 
 /**
  * Call off a move whose pack got no answer (#1482): its source may have put the session to sleep and
- * keep the pack, or be at it still. By the move's own id, so it is never another one's.
+ * keep the pack, or be at it still. By the move's own id, so it is never another one's. Until that is
+ * over neither board updates itself: a restart would drop the pack there, or this call-off here.
  * shortcut: kept in memory, a restart of this board ends it; write it down if that turns up.
  */
 async function callOffLost(o: DeviceMoveOptions, source: MoveSide, key: string, move: string): Promise<void> {
-  let tries = 0
-  for (const ms of CALL_OFF_MS) {
-    await pause(ms)
-    const r = await source.callOff?.(move)
-    if (r === 'unanswered') continue
-    if (r === 'older') {
-      if (++tries > OLDER_TRIES) return
-      // Only by its session there: not while this board moves something else from it, whose pack it could be.
-      const other = [...(o.moves ?? [])].some(([from]) => from === source.id)
-      if (other || !(await source.abort(key))) continue
+  const held = [source.id]
+  o.moves?.add(held)
+  try {
+    const until = Date.now() + CALL_OFF_FOR_MS * pace()
+    for (let tries = 0; tries < OLDER_TRIES && Date.now() < until; await pause(CALL_OFF_EVERY_MS)) {
+      if (o.link(source.id)?.state().state !== 'online') continue
+      const r = await source.callOff?.(move)
+      if (r === 'unanswered') continue
+      if (r === 'older') {
+        // Only by its session there: not while this board moves something else from it, whose pack it could be.
+        if ([...(o.moves ?? [])].some(([from, to]) => from === source.id && to !== undefined)) continue
+        tries++
+        if (!(await source.abort(key))) continue
+      }
+      o.log(`move: ${key} called off on ${source.id}, which had not answered`)
+      return
     }
-    o.log(`move: ${key} called off on ${source.id}, which had not answered`)
-    return
+    o.log(`move: ${key} could not be called off on ${source.id}: if it sleeps there, wake it by hand`)
+  } finally {
+    o.moves?.delete(held)
   }
 }
 
