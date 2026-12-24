@@ -109,6 +109,7 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', String(/^\/api\/node\/sink\/[a-z0-9][a-z0-9_-]{0,39}$/)],
       ['POST', '/api/node/leave'],
       ['POST', '/api/node/move/out'],
+      ['POST', '/api/node/move/out/abort'],
       ['GET', String(new RegExp(`^/api/node/move/out/${MOVE_SESSION}/file/\\d{1,5}$`))],
       ['POST', String(new RegExp(`^/api/node/move/out/${MOVE_SESSION}/(abort|finish)$`))],
       ['POST', '/api/node/move/in/check'],
@@ -159,6 +160,7 @@ describe('the door takes what 6.2 lists', () => {
     const sid = '0f8fad5b-d9cb-469f-a165-70867728950e'
     for (const [method, raw] of [
       ['POST', '/api/node/move/out'],
+      ['POST', '/api/node/move/out/abort'],
       ['GET', `/api/node/move/out/${sid}/file/3`],
       ['POST', `/api/node/move/out/${sid}/abort`],
       ['POST', `/api/node/move/out/${sid}/finish`],
@@ -168,6 +170,7 @@ describe('the door takes what 6.2 lists', () => {
       expect(refusal(method, raw)).toBeNull()
     for (const [method, raw] of [
       ['GET', '/api/node/move/out'],
+      ['GET', '/api/node/move/out/abort'],
       ['GET', `/api/node/move/out/${sid}/file/..%2F..%2Fconfig.json`],
       ['GET', '/api/node/move/out/..%2Fx/file/0'],
       ['POST', `/api/node/move/out/${sid}/wake`],

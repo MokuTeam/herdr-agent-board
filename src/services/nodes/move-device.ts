@@ -7,7 +7,8 @@
 // source finishes: its card marked moved and hidden, its entries removed, its pane closed. The
 // threads on this board follow the session's new key (`<id>` here, `@<device>:<id>` on a node).
 // Anything that fails before the target's start calls the move off at the source, which wakes the
-// session again when it was awake: nothing is lost and the session stays where it was.
+// session again when it was awake: nothing is lost and the session stays where it was. A source that
+// did not answer may be packing it all the same: it is called off there once it can be reached (#1482).
 //
 // Between two nodes the master is the way between: the files pass through this process as streams.
 //
@@ -17,8 +18,9 @@
 // The updates wait for a move, so none of its requests may hang for good: each to a node has a limit
 // (MoveLimits), and one that runs into it is a node that did not answer.
 // A node on a board without these routes answers 404 for them: it is said so, update it first.
+import { randomUUID } from 'node:crypto'
 import { isRecord } from '../../adapters/json-store.ts'
-import { pause } from '../../adapters/pacing.ts'
+import { pace, pause } from '../../adapters/pacing.ts'
 import {
   changesKey,
   isCarriedDuplicate,
@@ -78,14 +80,18 @@ export interface DeviceMoveOutcome {
 /** One board's half of a move, the same whether it is this one or a node. */
 export interface MoveSide {
   readonly id: string
-  pack(key: string, from: string, dryRun?: boolean): Promise<PackResult>
+  /** `move`: this move's id. `lost`: no answer came, and how far the pack got there is not known (#1482). */
+  pack(key: string, from: string, dryRun?: boolean, move?: string): Promise<PackResult & { lost?: true }>
   /** The file `n` of the pack, of `size` bytes. */
   file(
     session: string,
     n: number,
     size: number,
   ): Promise<{ ok: true; body: ReadableStream<Uint8Array> } | { ok: false; why: string }>
-  abort(session: string): Promise<void>
+  /** Whether it woke the session again. */
+  abort(session: string): Promise<boolean>
+  /** A move whose `pack` was lost, called off by its id; `older`: a board that knows none. A node's only. */
+  callOff?(move: string): Promise<'done' | 'older' | 'unanswered'>
   finish(session: string, to: string): Promise<{ ok: true; notes: string[] } | { ok: false; why: string }>
   check(pack: MovePack): Promise<MoveInCheck>
   put(sha: string, body: ReadableStream<Uint8Array>, size: number): Promise<{ ok: true } | { ok: false; why: string }>
@@ -121,7 +127,7 @@ export interface DeviceMoveOptions {
   log: (text: string) => void
   /** An update of this device is on its way (`local`: this board's own): its board restarts at the end of it. */
   updating?: (id: string) => boolean
-  /** The moves that run now, each by its two devices: added and taken out here. */
+  /** The moves that run now, each by its two devices, and the call-offs not answered yet, by their source alone: added and taken out here. */
   moves?: Set<readonly string[]>
   /** How long the target's start is waited for before the source finishes anyway (2 minutes). */
   startWaitMs?: number
@@ -142,6 +148,12 @@ export interface MoveLimits {
  */
 const LIMITS: MoveLimits = { askMs: 2 * 60_000, workMs: 30 * 60_000 }
 
+/** The wait between two tries to call off a move whose pack got no answer (#1482), and how long it is tried: as long as its source keeps a pack. */
+const CALL_OFF_EVERY_MS = 15_000
+const CALL_OFF_FOR_MS = 60 * 60_000
+/** The tries by the session on an older board, 5 minutes: a pack still being made there is only found once it is. */
+const OLDER_TRIES = 20
+
 /** A launch's state that could not be asked: the wait goes on. */
 const UNKNOWN = 'unknown'
 
@@ -157,9 +169,7 @@ export function localSide(o: Pick<DeviceMoveOptions, 'out' | 'in'>): MoveSide {
       if (!abs) return { ok: false, why: 'the file is no longer offered' }
       return { ok: true, body: Bun.file(abs).stream() }
     },
-    async abort(session) {
-      await o.out.abort(session)
-    },
+    abort: async session => (await o.out.abort(session)).woken,
     finish: (session, to) => o.out.finish(session, to),
     check: pack => o.in.check(pack),
     put: (sha, body) => o.in.put(sha, body),
@@ -189,7 +199,7 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>, { askMs, workMs 
         timeout: false,
       } as RequestInit)
     } catch (err) {
-      return { ok: false, why: `${id} did not answer (${messageOf(err)})`, error: 'offline' }
+      return { ok: false, why: `${id} did not answer (${messageOf(err)})`, error: 'offline', lost: true }
     }
     if (res.status === 404) {
       await res.body?.cancel()
@@ -200,17 +210,23 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>, { askMs, workMs 
       return { ok: false, why: `${id} is not reachable now`, error: 'offline' }
     }
     const got: unknown = await res.json().catch(() => null)
-    return isRecord(got) ? got : { ok: false, why: `${id} answered ${res.status}` }
+    return isRecord(got) ? got : { ok: false, why: `${id} answered ${res.status}`, lost: true }
   }
   const why = (r: Record<string, unknown>): string => (typeof r.why === 'string' && r.why) || 'it failed there'
   const enc = encodeURIComponent
   return {
     id,
-    async pack(key, from, dryRun) {
-      const r = await call('/api/node/move/out', { key, from, ...(dryRun && { dryRun: true }) }, workMs)
+    async pack(key, from, dryRun, move) {
+      const asked = { key, from, ...(dryRun && { dryRun: true }), ...(move && { move }) }
+      const r = await call('/api/node/move/out', asked, workMs)
       return r.ok === true && isRecord(r.pack) && typeof r.key === 'string'
         ? { ok: true, pack: r.pack as unknown as MovePack, key: r.key, wasAwake: r.wasAwake === true }
-        : { ok: false, why: why(r), ...(typeof r.kind === 'string' && { kind: r.kind as never }) }
+        : {
+            ok: false,
+            why: why(r),
+            ...(typeof r.kind === 'string' && { kind: r.kind as never }),
+            ...(r.lost === true && { lost: true }),
+          }
     },
     async file(session, n, size) {
       let res: Response
@@ -229,7 +245,11 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>, { askMs, workMs 
       return { ok: true, body: res.body }
     },
     async abort(session) {
-      await call(`/api/node/move/out/${enc(session)}/abort`, {}).catch(() => {})
+      return (await call(`/api/node/move/out/${enc(session)}/abort`, {})).woken === true
+    },
+    async callOff(move) {
+      const r = await call('/api/node/move/out/abort', { move })
+      return r.ok === true ? 'done' : r.error === 'older' ? 'older' : 'unanswered'
     },
     async finish(session, to) {
       const r = await call(`/api/node/move/out/${enc(session)}/finish`, { to })
@@ -415,6 +435,36 @@ async function planOne(
   }
 }
 
+/**
+ * Call off a move whose pack got no answer (#1482): its source may have put the session to sleep and
+ * keep the pack, or be at it still. By the move's own id, so it is never another one's. Until that is
+ * over neither board updates itself: a restart would drop the pack there, or this call-off here.
+ * shortcut: kept in memory, a restart of this board ends it; write it down if that turns up.
+ */
+async function callOffLost(o: DeviceMoveOptions, source: MoveSide, key: string, move: string): Promise<void> {
+  const held = [source.id]
+  o.moves?.add(held)
+  try {
+    const until = Date.now() + CALL_OFF_FOR_MS * pace()
+    for (let tries = 0; tries < OLDER_TRIES && Date.now() < until; await pause(CALL_OFF_EVERY_MS)) {
+      if (o.link(source.id)?.state().state !== 'online') continue
+      const r = await source.callOff?.(move)
+      if (r === 'unanswered') continue
+      if (r === 'older') {
+        // Only by its session there: not while this board moves something else from it, whose pack it could be.
+        if ([...(o.moves ?? [])].some(([from, to]) => from === source.id && to !== undefined)) continue
+        tries++
+        if (!(await source.abort(key))) continue
+      }
+      o.log(`move: ${key} called off on ${source.id}, which had not answered`)
+      return
+    }
+    o.log(`move: ${key} could not be called off on ${source.id}: if it sleeps there, wake it by hand`)
+  } finally {
+    o.moves?.delete(held)
+  }
+}
+
 async function moveOne(
   o: DeviceMoveOptions,
   cfg: NodesConfig,
@@ -424,8 +474,13 @@ async function moveOne(
   expect?: string,
 ): Promise<DeviceMoveOutcome> {
   const fail = (why: string): DeviceMoveOutcome => ({ target: key, result: 'refused', why })
-  const packed = await source.pack(key, source.id === LOCAL ? cfg.id : source.id)
-  if (!packed.ok) return fail(packed.why)
+  const move = randomUUID()
+  const packed = await source.pack(key, source.id === LOCAL ? cfg.id : source.id, false, move)
+  if (!packed.ok) {
+    if (!packed.lost) return fail(packed.why)
+    void callOffLost(o, source, key, move).catch((err: unknown) => o.log(`move: ${key}: ${messageOf(err)}`))
+    return fail(`${packed.why}: the move is called off there as soon as it can be reached`)
+  }
   const session = packed.pack.session
   // Moved with the changes the owner saw listed, or not at all.
   if (expect !== undefined && changesKey(packed.pack) !== expect) {

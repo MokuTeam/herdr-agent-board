@@ -21,6 +21,7 @@ import {
   type MasterScheduleOps,
   moveToDevice,
 } from '../../src/services/nodes/move-device.ts'
+import { until } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const SHA = 'a'.repeat(64)
@@ -77,7 +78,7 @@ type Door = (path: string, init: RequestInit) => Promise<Response> | Response
 const ok = (body: unknown): Response => Response.json(body)
 
 /** The source here (a stub that says what was asked of it), the target a node answering by `door`. */
-function world(door: Door, over: Partial<DeviceMoveOptions> = {}) {
+function world(door: Door, over: Partial<DeviceMoveOptions> = {}, state = () => 'online') {
   const asked: string[] = []
   const out: MoveOut = {
     pack: async () => {
@@ -90,6 +91,7 @@ function world(door: Door, over: Partial<DeviceMoveOptions> = {}) {
       asked.push('abort')
       return { ok: true, woken: true }
     },
+    callOff: async () => ({ ok: true, woken: false }),
     finish: async () => {
       asked.push('finish')
       return { ok: true, notes: [] }
@@ -97,7 +99,7 @@ function world(door: Door, over: Partial<DeviceMoveOptions> = {}) {
   }
   const seen: string[] = []
   const link = {
-    state: () => ({ state: 'online', since: 0 }) as unknown as LinkStatus,
+    state: () => ({ state: state(), since: 0 }) as unknown as LinkStatus,
     fetch: async (path: string, init: RequestInit = {}) => {
       seen.push(`${init.method ?? 'GET'} ${path}`)
       if (init.body instanceof ReadableStream) await new Response(init.body).arrayBuffer()
@@ -255,7 +257,7 @@ test('a node that stops answering a move does not hold it for good: each request
     const moves = new Set<readonly string[]>()
     const w = world(door, { moves, limits, startWaitMs: 1, ...over })
     const [r] = (await Promise.race([w.run(to), Bun.sleep(3000).then(() => [])])) as DeviceMoveOutcome[]
-    return { r, w, held: moves.size }
+    return { r, w, held: [...moves].filter(m => m.length > 1).length }
   }
   for (const [at, result, says] of [
     ['/in/check', 'refused', 'server-1 did not answer ('],
@@ -298,6 +300,140 @@ test('a node that stops answering a move does not hold it for good: each request
     expect([at, r?.result, held]).toEqual([at, result, 0])
     expect(r?.why ?? r?.notes?.join('\n')).toContain(says)
   }
+})
+
+/** A move from server-1 to this board whose pack `answers`; what was asked of the node after it, and with which move id. */
+async function lostPack(
+  answers: () => Response,
+  after: (path: string, n: number) => Response,
+  over: Partial<DeviceMoveOptions> = {},
+  state?: () => string,
+) {
+  const asked: { path: string; move: unknown }[] = []
+  const w = world(
+    (path, init) => {
+      const { move } = JSON.parse(String(init.body)) as { move?: unknown }
+      asked.push({ path: path.replace('/api/node/move/out', ''), move })
+      return path === '/api/node/move/out' ? answers() : after(path, asked.length - 1)
+    },
+    { items: () => [{ key: `@server-1:${S}`, session: S, name: 'Atlas', agent: 'claude' } as Item], ...over },
+    state,
+  )
+  const [r] = await w.run('local')
+  return { r, asked, after: () => asked.slice(1).map(a => a.path) }
+}
+const gone = (): Response => {
+  throw new Error('socket closed')
+}
+
+test('a pack that got no answer is called off at its node by the id of the move, again until the node says so (#1482)', async () => {
+  for (const answers of [gone, () => new Response('', { status: 502 })]) {
+    const w = await lostPack(answers, (_path, n) =>
+      n === 1 ? gone() : n === 2 ? new Response('', { status: 503 }) : ok({ ok: true, woken: true }),
+    )
+    expect(w.r?.result).toBe('refused')
+    expect(w.r?.why).toContain('the move is called off there as soon as it can be reached')
+    await until(() => w.asked.length === 4)
+    await Bun.sleep(400) // the wait before a next try: 15 s at this pace
+    expect(w.after()).toEqual(['/abort', '/abort', '/abort'])
+    const ids = new Set(w.asked.map(a => a.move))
+    expect([ids.size, typeof [...ids][0]]).toEqual([1, 'string'])
+  }
+})
+
+test('while the node is away nothing is asked; it is as soon as it is back, and no update of it or of this board goes before (#1482)', async () => {
+  let state = 'online'
+  const moves = new Set<readonly string[]>()
+  const logs: string[] = []
+  let answered = false
+  const w = await lostPack(
+    () => {
+      state = 'offline'
+      return gone()
+    },
+    () => (answered ? ok({ ok: true, woken: true }) : ok({ ok: false, woken: false })),
+    { moves, log: text => logs.push(text) },
+    () => state,
+  )
+  const held = (): boolean => [...moves].some(m => m.includes('server-1'))
+  // longer than the waits between two tries ever were at their start: 15, 30 and 60 s at this pace
+  await Bun.sleep(1200)
+  expect([w.after(), held()]).toEqual([[], true])
+  state = 'online'
+  await Bun.sleep(400)
+  // It answered that the session is not awake again yet: asked again, held still.
+  expect([w.after().length > 1, held(), logs]).toEqual([true, true, []])
+  answered = true
+  await until(() => !held())
+  expect(logs).toEqual([`move: ${S} called off on server-1, which had not answered`])
+})
+
+test('an older node is called off by the session however long another move from it ran before; a few minutes of tries, then given up (#1482)', async () => {
+  const pace = process.env.BOARD_TEST_PACE
+  process.env.BOARD_TEST_PACE = '0.001'
+  try {
+    const running = ['server-1', 'server-2']
+    const moves = new Set<readonly string[]>([running])
+    const w = await lostPack(
+      gone,
+      path => (path.endsWith('/out/abort') ? new Response('', { status: 404 }) : ok({ ok: true, woken: false })),
+      { moves },
+    )
+    await Bun.sleep(700) // 40 tries and more
+    const bySession = (): number => w.after().filter(p => p === `/${S}/abort`).length
+    expect(bySession()).toBe(0)
+    moves.delete(running)
+    await until(() => moves.size === 0 && bySession() > 0)
+    expect(bySession()).toBe(20)
+  } finally {
+    process.env.BOARD_TEST_PACE = pace
+  }
+})
+
+test('a call-off that is given up is said in the log (#1482)', async () => {
+  const pace = process.env.BOARD_TEST_PACE
+  process.env.BOARD_TEST_PACE = '0.0001' // an hour in 0.4 s
+  try {
+    const logs: string[] = []
+    const moves = new Set<readonly string[]>()
+    await lostPack(gone, gone, { moves, log: text => logs.push(text) })
+    await until(() => moves.size === 0)
+    expect(logs).toEqual([`move: ${S} could not be called off on server-1: if it sleeps there, wake it by hand`])
+  } finally {
+    process.env.BOARD_TEST_PACE = pace
+  }
+})
+
+test('a node that refused the pack, or was never asked, is not told to call anything off: it may hold the move of somebody else (#1482)', async () => {
+  for (const [answer, why] of [
+    [
+      () => ok({ ok: false, kind: 'busy', why: 'a move of it is on its way already' }),
+      'a move of it is on its way already',
+    ],
+    [() => new Response('', { status: 503 }), 'server-1 is not reachable now'],
+    [() => new Response('', { status: 404 }), 'server-1 runs a board without device moves: update it first'],
+  ] as const) {
+    const w = await lostPack(answer, gone)
+    expect(w.r).toMatchObject({ result: 'refused', why })
+    await Bun.sleep(50)
+    expect(w.after()).toEqual([])
+  }
+})
+
+test('a node on a board before #1482 knows no move by its id: called off by the session a few times, not while another move from it runs', async () => {
+  const older = (path: string, n: number): Response =>
+    path.endsWith('/out/abort') ? new Response('', { status: 404 }) : ok({ ok: true, woken: n > 4 })
+  const w = await lostPack(gone, older)
+  await until(() => w.asked.length === 7)
+  await Bun.sleep(700)
+  expect(w.after()).toEqual(['/abort', `/${S}/abort`, '/abort', `/${S}/abort`, '/abort', `/${S}/abort`])
+  // another one's pack is there under the same session, for all this board knows
+  const moves = new Set<readonly string[]>([['server-1', 'server-2']])
+  const held = await lostPack(gone, older, { moves })
+  await until(() => held.asked.length >= 3)
+  expect(new Set(held.after())).toEqual(new Set(['/abort']))
+  moves.clear()
+  await until(() => held.after().includes(`/${S}/abort`))
 })
 
 test("the node's work has its whole limit: Bun's own, 5 minutes without a byte, is off (#1467)", async () => {
@@ -695,6 +831,7 @@ test('master to node move carries pack entries and re-keys non-pack master entri
     holds: () => false,
     file: () => join(dir, 't.jsonl'),
     abort: async () => ({ ok: true, woken: false }),
+    callOff: async () => ({ ok: true, woken: false }),
     finish: async () => {
       store.ops.removeEntry('p1')
       return { ok: true, notes: [] }

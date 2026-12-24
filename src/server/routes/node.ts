@@ -856,7 +856,17 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       async handle(_req, ctx) {
         const body = await ctx.rawBody().catch(() => null)
         if (!isRecord(body)) return json(400, { ok: false, why: 'body' })
-        return json(200, await m.out.pack(text(body.key), text(body.from), body.dryRun === true))
+        const move = text(body.move) || undefined
+        return json(200, await m.out.pack(text(body.key), text(body.from), body.dryRun === true, move))
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/node/move/out/abort',
+      async handle(_req, ctx) {
+        const body = await ctx.rawBody().catch(() => null)
+        const move = isRecord(body) ? text(body.move) : ''
+        return move ? json(200, await m.out.callOff(move)) : json(400, { ok: false, why: 'body' })
       },
     },
     {
