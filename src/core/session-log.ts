@@ -66,6 +66,8 @@ export interface ImportResult {
   blobs: Map<string, Uint8Array>
   upTo: string | null
   left: Record<string, number>
+  /** An event an earlier import gave, with what the source holds of it only now (mendedBy). */
+  mended?: SessionEvent
 }
 
 /**
@@ -136,9 +138,12 @@ export const lostImages = (e: SessionEvent): LostImage[] =>
 
 /**
  * `held` with what `again`, the same record read once more, has in place of each note of a lost image
- * (#1491): the image, or a note with today's reason. What `held` carries already stays as it is.
+ * (#1491): the image, or a note with today's reason; and a summary with what stood ahead of it, when it has
+ * none (#1502). What `held` carries already stays as it is.
  */
-export function withImagesOf(held: SessionEvent, again: SessionEvent): SessionEvent {
+export function mendedBy(held: SessionEvent, again: SessionEvent): SessionEvent {
+  if (held.kind === 'summary' && again.kind === 'summary' && !held.before && again.before)
+    return { ...held, before: again.before }
   if (!('parts' in held) || !('parts' in again) || held.parts.length !== again.parts.length) return held
   const parts = held.parts.map((p, i) => (p.type === 'text' && p.lost ? (again.parts[i] ?? p) : p))
   return { ...held, parts }

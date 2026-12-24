@@ -164,8 +164,8 @@ function hashesOf(request: Request, requests: ReadonlyMap<string, Request>): str
 
 /** The first Claude Code that shows its model messages ahead of a compaction's summary (none of 38 sessions of an older one, 79 of 87 since). */
 const KEEPS_BEFORE = '2.1.337'
-/** How the reminder ahead of those messages starts, after its tag. */
-const KEPT_REMINDER = 'This conversation was compacted.'
+/** The start of the reminder ahead of those messages. Another reminder (project rules, a memory) may quote its words further on. */
+const KEPT_REMINDER = /^<system-reminder>\s*This conversation was compacted\./
 
 /**
  * What Claude Code showed its model ahead of a compaction's summary (#1502): a reminder that says so, the
@@ -203,7 +203,7 @@ function keptBefore(
     const blocks = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : list(m.content)
     const texts = blocks.map(b => (rec(b)?.type === 'text' ? str(rec(b)?.text) : ''))
     const end = texts.indexOf(summary)
-    const from: number = on ? 0 : texts.findIndex(x => x.startsWith('<system-reminder>') && x.includes(KEPT_REMINDER))
+    const from: number = on ? 0 : texts.findIndex(x => KEPT_REMINDER.test(x))
     const kept = from < 0 ? [] : blocks.slice(from, end < 0 ? undefined : end)
     on ||= kept.length > 0
     if (kept.length) {
@@ -399,6 +399,11 @@ export interface ClaudeImport {
   session: string
   /** The watermark: the uuid of the last record an earlier import read or a render wrote. */
   after?: string | null
+  /**
+   * The id of a summary before the watermark that an earlier import gave without `before`: still the last one,
+   * it is looked at again, and given in `mended` when the file holds that now, or counted as the first time.
+   */
+  bare?: string | null
 }
 
 /**
@@ -447,7 +452,7 @@ export interface ClaudeImport {
  * reads is the reader's own error. Any other iterable (a generator) can be read once: the records
  * that give events are held until the import ends.
  */
-export function importClaude(lines: ClaudeLines, { session, after = null }: ClaudeImport): ImportResult {
+export function importClaude(lines: ClaudeLines, { session, after = null, bare = null }: ClaudeImport): ImportResult {
   const left: Record<string, number> = {}
   const blobs = new Map<string, Uint8Array>()
   const source = typeof lines === 'function' ? lines : asLines(lines)
@@ -703,7 +708,7 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
     const message = str(rec(r.message)?.id) || str(r.uuid)
     step(r, i)
     if (i < start) {
-      for (let k = from; k < events.length; k++) shed(events[k] as SessionEvent)
+      for (const e of events.slice(from)) if (e.id !== bare) shed(e)
       // The message an assistant record before the watermark went on.
       const joined = r.type === 'assistant' && assistants.get(message)
       if (joined) shed(joined)
@@ -722,7 +727,8 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
   }
   // What the model was shown ahead of the last one, the only summary of the view.
   const latest = summaries.at(-1)
-  if (latest && fresh.has(latest.summary)) {
+  let mended: SessionEvent | undefined
+  if (latest && (fresh.has(latest.summary) || latest.summary.id === bare)) {
     const { summary, version } = latest
     const line = chain[where.get(summary) as number]?.line as number
     const before = again && keptBefore(summary.text, line, index, again)
@@ -732,13 +738,15 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
       summary.before = got.events.map((e, k) => ({ ...e, id: eventId(origin, k + 1), at, origin }))
       for (const [sha, bytes] of got.blobs) blobs.set(sha, bytes)
       for (const [k, v] of Object.entries(got.left)) leave(counted, k, v)
+      if (!fresh.has(summary)) mended = summary
     } else if (!before && atLeast(version, KEEPS_BEFORE)) leave(counted, 'kept_before_summary')
   }
   const out = events.filter(e => fresh.has(e) && kept(e))
   const empty = [...fresh].filter(e => !kept(e)).length
   if (empty) leave(counted, 'assistant:thinking only', empty)
   for (const [k, v] of Object.entries(counted)) leave(left, k, v)
-  return { events: out, blobs, upTo: str(chain[chain.length - 1]?.uuid) || after || null, left }
+  const upTo = str(chain[chain.length - 1]?.uuid) || after || null
+  return { events: out, blobs, upTo, left, ...(mended && { mended }) }
 }
 
 /**

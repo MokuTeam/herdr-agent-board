@@ -824,6 +824,106 @@ describe('a move that goes through', () => {
     expect(later.steps.indexOf('Посчитай')).toBeLessThan(later.steps.indexOf('What we did.'))
   })
 
+  test('a move after one that was undone looks again for what stood ahead of the summary: not there, named again; there now, carried, and in the log of a board from before too (#1502)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('claude', SID)
+      const compacted = [
+        ...CLAUDE_LINES,
+        rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+        rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+      ]
+      const reminder = '<system-reminder>\nThis conversation was compacted.\n</system-reminder>'
+      const content = [reminder, 'Посчитай 50% от счёта', 'What we did.'].map(text => ({ type: 'text', text }))
+      const asked = [
+        JSON.stringify({ type: 'api-request-blob', hash: 'h1', message: { role: 'user', content } }),
+        JSON.stringify({ type: 'api-request', id: 'q1', tail: ['h1'], querySource: 'repl_main_thread' }),
+        asst('a3', 's1', 'm3', 'Going on.'),
+      ]
+      const go = (starts: boolean, ports: Partial<SwitchPorts> = {}) => {
+        w.starts = starts
+        Object.assign(w.pane, { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } })
+        w.io.busy.add('w1:p1')
+        return switchSession(
+          { ...w.ports, ...ports },
+          { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} },
+        )
+      }
+      const log = `claude-${SID}`
+      const summary = () => readSessionLog(log).events.filter(e => e.kind === 'summary')
+      claudeSource(w, compacted)
+      expect((await go(false)).ok).toBe(false)
+      expect(summary()).toHaveLength(1)
+      expect(summary()[0]).not.toHaveProperty('before')
+      const ids = readSessionLog(log).events.map(e => e.id)
+      const events = join(sessionLogDir(log), 'events.jsonl')
+      const [bare, head] = [readFileSync(events, 'utf8'), readFileSync(join(sessionLogDir(log), 'head.json'), 'utf8')]
+
+      // The source went on, and the file holds its first request: undone again, and the log has it from now on.
+      claudeSource(w, [...compacted, ...asked])
+      const size = (l: SessionEvent[]) => agyViewSize(l, () => undefined).bytes
+      expect((await go(false)).ok).toBe(false)
+      const mended = readSessionLog(log)
+      expect(mended.bad).toBe(0)
+      expect(mended.events.map(e => e.id)).toEqual([...ids, `claude:${SID}:a3`])
+      expect(summary()[0]).toMatchObject({
+        before: [
+          {
+            kind: 'user',
+            parts: [
+              { type: 'text', text: reminder },
+              { type: 'text', text: 'Посчитай 50% от счёта' },
+            ],
+          },
+        ],
+      })
+
+      // The log as a board from before left it. What is found counts for the limit of agy's view before anything is kept.
+      const putBack = () => {
+        writeFileSync(events, bare)
+        writeFileSync(join(sessionLogDir(log), 'head.json'), head)
+      }
+      putBack()
+      const cut = await go(true, { agyViewLimit: size(mended.events) - 1 })
+      expect(cut.ok ? null : cut.allowCut).toBe(true)
+      expect(readFileSync(events, 'utf8')).toBe(bare)
+      const out = await go(true, { agyViewLimit: size(mended.events) })
+      if (!out.ok) throw new Error(out.error)
+      expect(out.text).not.toContain('kept_before_summary')
+      expect(readSessionLog(log).events).toEqual(mended.events)
+      const rows = readAgyStepRows(join(w.agyRoot, 'conversations', `${out.session}.db`))
+      const steps = JSON.stringify(importAgy(out.session, rows, null).events)
+      expect(steps.split('Посчитай')).toHaveLength(2)
+      expect(steps.indexOf('Посчитай')).toBeLessThan(steps.indexOf('What we did.'))
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('a move after one that was undone, the file still without what stood ahead of the summary: the answer names it again, once (#1502)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('claude', SID)
+      claudeSource(w, [
+        ...CLAUDE_LINES,
+        rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+        rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+      ])
+      const go = () => switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+      w.starts = false
+      expect((await go()).ok).toBe(false)
+      w.starts = true
+      Object.assign(w.pane, { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } })
+      w.io.busy.add('w1:p1')
+      const out = await go()
+      if (!out.ok) throw new Error(out.error)
+      expect(out.left.kept_before_summary).toBe(1)
+      expect(out.text).toContain('kept_before_summary 1')
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
   test('every image carried: nothing said of images; many lost: ten named and how many more', async () => {
     const w = world('agy', AGY)
     imagesSource(w, [keptImage(w, 'a.png', 640)])

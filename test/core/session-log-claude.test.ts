@@ -10,6 +10,7 @@ import {
   eventLine,
   type ImportResult,
   isSessionEvent,
+  mendedBy,
   modelView,
   type Part,
   RewoundError,
@@ -637,6 +638,45 @@ describe('what a compaction kept ahead of its summary (#1502)', () => {
     expect(read(file('2.1.354', { blobs: blobs.filter(b => !b.includes('"h8"')) })).left).toEqual({
       'system:compact_boundary': 1,
     })
+  })
+
+  test('a reminder that only quotes the words is not the start of it, in any version', () => {
+    const rules = text(
+      `<system-reminder>\nProject rules. Claude Code says "This conversation was compacted." then.\n</system-reminder>`,
+    )
+    const blob = (hash: string, content: Rec[]) =>
+      JSON.stringify({ type: 'api-request-blob', hash, message: { role: 'user', content } })
+    for (const version of ['2.1.300', '2.1.354']) {
+      const quoted = [blob('w0', [rules, text('more rules'), text(SUMMARY)])]
+      const r = read(file(version, { requests: [request('q4', null, 0, ['w0'])], blobs: quoted }))
+      expect(modelView(r.events).map(e => e.origin.ref)).toEqual(['s1', 'k4', 'k5', 'k6'])
+      expect(r.left).toEqual({ 'system:compact_boundary': 1 })
+    }
+    const both = [blob('w0', [rules, text(REMINDER), text('first task, 50%'), text(SUMMARY)])]
+    const r = read(file('2.1.354', { requests: [request('q4', null, 0, ['w0'])], blobs: both }))
+    expect(modelView(r.events)[0]).toMatchObject({ parts: [text(REMINDER), text('first task, 50%')] })
+  })
+
+  test('a summary an earlier import gave without it is looked at again: found, given by itself; not there, counted', () => {
+    const seen = file('2.1.354', { requests: [] })
+    const first = read(seen)
+    const bare = id('s1')
+    const again = (l: string[]) => importClaude(l, { session: SID, after: 'k6', bare })
+    expect(again(seen)).toEqual({ events: [], blobs: new Map(), upTo: 'k6', left: { kept_before_summary: 1 } })
+    const r = again(file())
+    expect([r.events, r.left]).toEqual([[], {}])
+    const whole = read(file()).events
+    expect(first.events.map(e => (e.id === bare ? mendedBy(e, r.mended as SessionEvent) : e))).toEqual(whole)
+    // Not asked for, or covered by a compaction since: as before.
+    expect(read(file(), 'k6')).not.toHaveProperty('mended')
+    const next = [
+      ...file(),
+      ...lines([
+        { ...boundary('2.1.336'), uuid: 'b2', logicalParentUuid: 'k6', compactMetadata: {} },
+        user('s2', 'b2', 'Summary two.', { isCompactSummary: true }),
+      ]),
+    ]
+    expect(again(next)).not.toHaveProperty('mended')
   })
 
   test('a log written before this, moved again: nothing twice, nothing gone; a compaction since gives its own', () => {

@@ -91,6 +91,7 @@ import {
   type LogHead,
   lostImages,
   markKey,
+  mendedBy,
   modelView,
   RewoundError,
   type SessionEvent,
@@ -315,16 +316,17 @@ type Read = ImportResult | { refuse: string; params?: Record<string, unknown> }
 /**
  * The source's records after `after`, as events. The importers are synchronous and read here, in
  * the command's process (SwitchPorts.reading); never in the web board's. A Claude Code file is read
- * twice, not held.
+ * twice, not held. `bare`: bareSummary.
  */
 function readSource(
   src: Source,
   after: string | null,
   p: Pick<SwitchPorts, 'agyRoot' | 'agyVersion' | 'reading'>,
+  bare: string | null = null,
 ): Read {
   try {
     if (src.side.agent === CLAUDE_AGENT)
-      return importClaude(() => fileLines(src.file, p.reading), { session: src.side.session, after })
+      return importClaude(() => fileLines(src.file, p.reading), { session: src.side.session, after, bare })
     // shortcut: every step row is read, the watermark's included, to check it is unchanged; rows
     // from the watermark on once the codec gives its index (#1120).
     const rows = readAgyStepRows(src.file)
@@ -342,9 +344,21 @@ function readSource(
   }
 }
 
+/**
+ * The log's last summary, when Claude Code wrote it in this source and the log has nothing of what stood ahead
+ * of it (#1502): an undone move read it before the file held that, or a board from before did not look. It is
+ * before the mark, so no later read gives it. Null when there is no such summary.
+ */
+function bareSummary(events: readonly SessionEvent[], side: MoveSide): string | null {
+  const last = events.findLast((e): e is EventOf<'summary'> => e.kind === 'summary')
+  const its = last?.origin.provider === CLAUDE_AGENT && last.origin.session === side.session
+  return side.agent === CLAUDE_AGENT && its && !last.before ? last.id : null
+}
+
 /** What an import gave, kept in the log: its images, its events, and the head's mark of the source. */
 function keepRead(log: string, side: MoveSide, got: ImportResult, after: string | null): string | null {
   putSessionBlobs(log, got.blobs)
+  if (got.mended) mendSessionLog(log, [got.mended])
   appendSessionLog(log, got.events)
   const upTo = got.upTo ?? after
   if (upTo !== null)
@@ -600,8 +614,9 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       dropMoveRecord(it.key)
       return no(leaving === null ? 'switch.err.webDown' : 'switch.err.leaving')
     }
+    const logged = readSessionLog(log).events
     // Read the source while it still runs, idle: what refuses a move refuses it before it is touched.
-    const first = readSource(src, after, p)
+    const first = readSource(src, after, p, bareSummary(logged, source))
     if ('refuse' in first) {
       dropMoveRecord(it.key)
       return no(first.refuse, first.params)
@@ -618,7 +633,8 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     // Tool results agy shows its model cut after their first 48 KiB (it tells the model so): said, never refused.
     let toolsCut = 0
     if (r.to.agent === AGY_AGENT) {
-      const kept = readSessionLog(log).events
+      const { mended } = first
+      const kept = mended ? logged.map(e => (e.id === mended.id ? mendedBy(e, mended) : e)) : logged
       const have = new Set(kept.map(e => e.id))
       // The images of what was just read are not in the log yet: they come from the read.
       const view = agyViewSize(

@@ -1468,7 +1468,8 @@ their place, with the PDF's title when Claude Code kept one, and the outcome cou
 After a compaction Claude Code (2.1.337 and later) also shows its model your earlier messages and the
 closing replies to them, long ones cut, ahead of the summary. They go along, ahead of the summary too.
 Claude Code writes them down with its first request after the compaction, so a session moved before
-that request goes without them, and the outcome counts it as `kept_before_summary`.
+that request goes without them, and the outcome counts it as `kept_before_summary`. When the move is
+undone, the next one looks for them again.
 
 The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
 comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
