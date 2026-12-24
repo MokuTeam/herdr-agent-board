@@ -106,7 +106,9 @@ test('handoffSession passes trust: true and localOnly: true to launches.start fo
 test('handoffSession dismisses a launch without cancel when the wait times out (#1287)', async () => {
   const { deps, item } = await makeFixture({ BOARD_HANDOFF_WAIT_MS: '80' })
   const dismissed: string[] = []
+  const handoffs = new Set<string>()
   const app: HandoffApp = {
+    handoffs,
     items: () => [item],
     launches: {
       async start() {
@@ -115,6 +117,8 @@ test('handoffSession dismisses a launch without cancel when the wait times out (
       list: () => [],
       state: (): LaunchState => ({ state: 'trust', error: '', sessionId: null, pane: 'wP:p9', key: null }),
       dismiss: id => {
+        // Under way until its launch is off the board (#1499).
+        expect([...handoffs]).toEqual([id])
         dismissed.push(id)
         return { ok: true }
       },
@@ -124,6 +128,7 @@ test('handoffSession dismisses a launch without cancel when the wait times out (
   const res = await handoffSession(deps, app, item, { to: 'agy', name: 'Stuck Agy' })
   expect(res).toMatchObject({ ok: false, why: 'handoff.err.timeout' })
   expect(dismissed).toEqual(['launch-stuck'])
+  expect(handoffs.size).toBe(0)
 })
 
 test('handoffSession cancels and closes tab via cancel() when the wait times out (#1287)', async () => {

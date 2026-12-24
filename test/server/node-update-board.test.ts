@@ -14,7 +14,7 @@ import { SPAWN_NOT_STARTED, spawnCallArgv } from '../../src/core/launch/spawn-no
 import { projectFolderName } from '../../src/core/resume.ts'
 import { readTar } from '../../src/core/tar.ts'
 import { serveBoard } from '../support/board-server.ts'
-import { nodeBoard, nodePair, PAIR_ENV } from '../support/node-pair.ts'
+import { type FakePane, nodeBoard, nodePair, PAIR_ENV, showPanes } from '../support/node-pair.ts'
 import { gitDir, type PluginRepo, pluginRepo } from '../support/plugin-tar.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
@@ -335,6 +335,25 @@ describe('a node updates to its master’s commit', () => {
     expect((await check()).result).toMatchObject({ outcome: 'skipped', reason: 'move' })
     packed.resolve()
     await move
+    // the node hands its session off: its threads and time move here once it has answered (#1499)
+    const started = Promise.withResolvers<void>()
+    node.proxy.intercept = async (_method, path) => {
+      if (!path.endsWith('/handoff')) return null
+      if (handoffs() === 1) await started.promise
+      return Response.json({ ok: false, error: 'at work' }, { status: 409 })
+    }
+    const handOff = () =>
+      postJson(`${pair.master.url}/api/session/${encodeURIComponent(`@server-1:${there}`)}/handoff`, page, {
+        to: 'agy',
+      })
+    const handoffs = () => node.proxy.requests.filter(q => q.endsWith('/handoff')).length
+    const handoff = handOff()
+    await until(() => handoffs() === 1, 10_000)
+    // a second request for the same session, which the node refuses at once, does not end the first one's hold
+    expect(await handOff()).toMatchObject({ error: 'at work' })
+    expect((await check()).result).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+    started.resolve()
+    expect(await handoff).toMatchObject({ error: 'at work' })
     const asked = await check()
     expect(asked.result).toMatchObject({ outcome: 'updated', restarting: true })
     expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.b)
@@ -366,12 +385,56 @@ describe('a node updates to its master’s commit', () => {
     expect(answer).toMatchObject({ state: 'answered', code: SPAWN_NOT_STARTED, err: [why] })
     const board = (await (await fetch(`${pair.master.url}/api/board`)).json()) as { launches: unknown[] }
     expect(board.launches).toEqual([])
+    // a handoff on the node too, which is not asked (#1499)
+    expect(await handOff()).toEqual({ ok: false, error: why } as never)
+    expect(handoffs()).toBe(2)
     const logs = pair.master.proc.messages.flatMap(m => (m as { log?: string }).log ?? [])
     expect(logs).toContain('self-update: skipped (call) (asked by the command line, this computer)')
     expect(
       logs.filter(l => l.startsWith('self-update: main ') && l.endsWith('(asked by the page, this computer)')),
     ).toHaveLength(1)
   }, 90_000)
+
+  test("a handoff the node makes for the master holds the node's update, though its last status counts no start (#1499)", async () => {
+    const dir = await scratch()
+    const repo = pluginRepo(join(dir, 'repo'))
+    const root = join(dir, 'node', 'agent-board')
+    nodePlugin(repo, root)
+    const session = '11111111-2222-3333-4444-555555555555'
+    const pane = (box: Sandbox, agent_status: 'working' | 'idle'): FakePane[] => [
+      { pane_id: 'p1', agent: 'claude', agent_session: { value: session }, agent_status, cwd: box.dir },
+    ]
+    const pair = await nodePair({
+      env: { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux' },
+      masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
+      panes: (_id, box) => pane(box, 'working'),
+    })
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.updateWaits?.turns === 1, 10_000)
+    // the node takes its time for it, and its status goes on saying no start
+    const started = Promise.withResolvers<void>()
+    node.proxy.intercept = async (method, path) => {
+      if (method === 'POST' && path === '/api/node/update') return Response.json({ error: 'install' }, { status: 500 })
+      if (!path.endsWith('/handoff')) return null
+      await started.promise
+      return Response.json({ ok: false, error: 'at work' }, { status: 409 })
+    }
+    const handoff = postJson(
+      `${pair.master.url}/api/session/${encodeURIComponent(`@server-1:${session}`)}/handoff`,
+      { 'x-board': '1' },
+      { to: 'agy' },
+    )
+    await until(() => node.proxy.requests.some(q => q.endsWith('/handoff')), 10_000)
+    // the last turn there ends
+    showPanes(node.box, pane(node.box, 'idle'))
+    const waits = await pair.waitDevice('server-1', d => d.updateWaits?.turns !== 1, 10_000)
+    expect(waits).toMatchObject({ updateWaits: { turns: 0, starts: 1 }, status: { launches: 0 } })
+    expect(node.proxy.requests.filter(r => r.includes('/api/node/update'))).toEqual([])
+    started.resolve()
+    expect(await handoff).toMatchObject({ error: 'at work' })
+    await pair.waitDevice('server-1', d => d.update?.state === 'failed', 10_000)
+  }, 60_000)
 
   test('asked by `board nodes update`: a node on this commit is current; one whose update fails says so on its row', async () => {
     const dir = await scratch()

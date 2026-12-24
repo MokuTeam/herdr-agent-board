@@ -9,6 +9,7 @@ import { createThread, threadByKey } from '../../src/adapters/work-thread-store.
 import { TOOL_DETAIL_MAX } from '../../src/core/handoff.ts'
 import { unusedPort } from '../support/board-server.ts'
 import { nodePair, PAIR_ENV } from '../support/node-pair.ts'
+import { gitDir, pluginRepo } from '../support/plugin-tar.ts'
 import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { agyTrustScreen, trustScreen } from '../support/trust-screen.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
@@ -384,6 +385,47 @@ test('handoff moves Claude session to agy with bounded brief, moves thread/lane/
     b.proc.kill()
     await b.proc.exited
   }
+}, 45_000)
+
+test('the board’s own update waits for a handoff that still looks for its new session once the launch is done (#1499)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'codex')
+  box.env.PATH = [binDir, gitDir(), box.env.PATH].join(delimiter)
+  // The board's checkout, one commit behind.
+  const repo = pluginRepo(join(box.dir, 'repo'))
+  const mine = join(box.dir, 'plugin')
+  Bun.spawnSync(['git', 'clone', '-q', repo.dir, mine])
+  Bun.spawnSync(['git', '-C', mine, 'reset', '-q', '--hard', repo.a])
+
+  const dir = claudeProject(box, S, 400)
+  const { threadKey } = seedDbForSession(box, S, 'Probe card')
+  // Once the brief is typed, herdr takes its time to say what runs in the new pane.
+  const gate = join(box.dir, 'answered')
+  const pane = { pane_id: 'wP:p9', tab_id: 'wP:t9', workspace_id: 'wP', agent: 'codex', agent_status: 'idle', cwd: dir }
+  herdrHandoff(box, dir, {
+    nextAgent: 'codex',
+    state: {
+      'pane get wP:p9': {
+        until: ['agent prompt wP:p9'],
+        result: { pane },
+        // biome-ignore lint/suspicious/noThenProperty: the fake herdr's field
+        then: { waitFor: gate, result: { pane: { ...pane, agent_session: { value: NEW_CODEX } } } },
+      },
+      'agent get wP:p9': { result: { agent: { agent: 'codex', agent_status: 'idle' } } },
+    },
+  })
+  const b = await startBoard(box, { time: TIME_CFG }, S, { BOARD_TEST_PLUGIN_ROOT: mine })
+  const handoff = b.post(`/api/session/${S}/handoff`, { to: 'codex', name: 'Codex cont' })
+  await until(async () => ((await b.payload()).launches as { state: string }[])[0]?.state === 'done', 20_000)
+  const check = async () => (await b.post('/api/self-update', { op: 'check', by: 'page' })).body.result
+  expect(await check()).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+  writeFileSync(gate, '')
+  expect((await handoff).body).toMatchObject({ ok: true, key: NEW_CODEX, threadsMoved: 1 })
+  const db = openDb({ path: join(stateFolder(box), 'board.db') })
+  expect(db && threadByKey(db, threadKey)?.assignee).toMatchObject({ key: NEW_CODEX })
+  db?.close()
+  expect(await check()).toMatchObject({ outcome: 'updated', restarting: true })
 }, 45_000)
 
 test('handoff refuses mid-turn working session and leaves card, archive, thread, and time untouched', async () => {

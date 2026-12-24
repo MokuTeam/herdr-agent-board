@@ -25,6 +25,7 @@
 // - A device that is not reachable: 503 `{ error: 'node-offline', device }`; one refused for its
 //   link's version: 503 `node-api`. A device config.json does not have: 404, as a session that is gone.
 
+import { randomUUID } from 'node:crypto'
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
@@ -84,6 +85,13 @@ export interface NodeProxyApp {
   onNodeSwitch?(from: string, to: string, name: string): void
   /** Open thread keys on the master assigned to `key`, forwarded into the node's handoff brief (#634). */
   openThreads?(key: string): string[]
+  /**
+   * The handoffs under way: this board's update waits for one a node makes too, whose threads and time
+   * it moves (#1499). Such a one is in it as the session's `@<device>:<key>` and an id of the request's own.
+   */
+  handoffs?: Set<string>
+  /** This board restarts in a moment, at the end of its own update. */
+  restarts?(): boolean
   /** Remove master-held schedule entries for a node session (`board unschedule all`, #997). */
   cancelMasterSchedule?(key: string): number
 }
@@ -286,14 +294,24 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         const prev = Array.isArray(sent.threads) ? sent.threads.filter((x): x is string => typeof x === 'string') : []
         sent.threads = [...new Set([...masterThreads, ...prev])]
       }
-      const res = await forward(
-        p.device,
-        r.link,
-        `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
-        jsonInit(sent),
-        req,
-      )
-      const answer = await answerOf(res)
+      // The threads and the time move here only once the node has answered.
+      if (app.restarts?.()) return json(503, { ok: false, error: t('launch.err.updating') })
+      const hold = `${oldMasterKey} ${randomUUID()}`
+      app.handoffs?.add(hold)
+      let res: Response
+      let answer: unknown
+      try {
+        res = await forward(
+          p.device,
+          r.link,
+          `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
+          jsonInit(sent),
+          req,
+        )
+        answer = await answerOf(res)
+      } finally {
+        app.handoffs?.delete(hold)
+      }
       if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.key === 'string') {
         const newMasterKey = nodeKey(p.device, answer.key)
         const moved = app.onNodeHandoff?.(oldMasterKey, newMasterKey, String(answer.name ?? '')) ?? {

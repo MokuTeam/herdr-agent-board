@@ -87,6 +87,8 @@ export interface NodeUpdaterOptions {
   inCall?: (id: string) => boolean
   /** A session is on the move to or from the device (services/nodes/move-device.ts). */
   inMove?: (id: string) => boolean
+  /** How many handoffs the device makes for this board now (server/routes/node-proxy.ts). */
+  handoffs?: (id: string) => number
   /** Where a device's stretch behind this board is kept: this board may restart many times in it. */
   store: Pick<DeviceStore, 'behind' | 'setBehind' | 'asked' | 'setAsked'>
   /** Tells the owner that a device has been behind for `ms`. */
@@ -219,13 +221,15 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
    * What holds the device's update: its own sessions in a turn, as this board shows them (nodePart
    * leaves out the other machines' its payload has too), the starts on their way there (a clone or a
    * bundle the board's restart would cut), a call and a move. The node counts the calls it runs, for
-   * one this board has no grant of: another master's. Asked for, only a call and a move hold it.
+   * one this board has no grant of: another master's. A handoff this board forwards is a start from
+   * its first moment, though the status, asked every 30 s, counts it later or never (#1499). Asked
+   * for, only a call and a move hold it.
    */
   function waitOf(id: string, asked: boolean): UpdateWait | null {
     const link = o.links.link(id)
     const busy = asked ? [] : (nodePart(link?.payload(), null)?.items ?? []).filter(i => i.status === 'working')
     const status = link?.view().status
-    const starts = asked ? 0 : (status?.launches ?? 0)
+    const starts = asked ? 0 : Math.max(status?.launches ?? 0, o.handoffs?.(id) ?? 0)
     const call = !!status?.calls || o.inCall?.(id) === true
     const move = o.inMove?.(id) === true
     if (!busy.length && starts <= 0 && !call && !move) return null
