@@ -1065,7 +1065,8 @@ says "waits for a dialog (folder trust?)"): the session is in its tab, so the bo
 there rather than retry. A dialog Claude asks next (a project's MCP servers) is answered in
 herdr; the card says it waits there. On a node a session no board started (`spawn-agent` run there,
 or `claude` by hand) that stops at that dialog has the same card, under the name `spawn-agent` was
-given, and both buttons work from the master too.
+given, which the session keeps, and both buttons work from the master too. A confirmation the dialog
+does not take brings the buttons back after 10 seconds.
 
 How it starts, by `launch` in config.json:
 

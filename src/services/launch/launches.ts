@@ -128,8 +128,11 @@ export interface LaunchPlacer {
 export interface Launches {
   /** `items`: the board now, for the lanes it has and the panes that are not this launch's. */
   start(body: unknown, items?: Item[], options?: StartOptions): Promise<StartResult>
-  /** After each refresh: links launches to the sessions they started and gives those their lane. */
-  observe(items: Item[]): void
+  /**
+   * After each refresh: links launches to the sessions they started and gives those their lane. `panes`:
+   * herdr's panes with the terminal each holds.
+   */
+  observe(items: Item[], panes?: ReadonlyMap<string, string | null>): void
   /** An item a launch started: in the chosen lane until its card says so too, and how the launch goes. */
   decorate(item: Item): Item
   dismiss(id: string): LaunchActionResult
@@ -167,6 +170,7 @@ const LANE_ONLY = [
   'serviceStartBy',
   'key',
   'spawnName',
+  'spawnTerminal',
   'category',
   'subLane',
   'updatedAt',
@@ -515,14 +519,14 @@ export function createLaunches({
       )
     const asks = new Map(items.flatMap(i => (i.trustAsk && i.pane && !own(i) ? [[i.pane, i] as const] : [])))
     for (const [pane, l] of asking) {
-      const ask = asks.get(pane)?.trustAsk
-      if (ask && ask.terminal === (l.terminal ?? '') && ask.folder === l.trustTarget?.folder && l.state === 'trust')
+      const i = asks.get(pane)
+      const ask = i?.trustAsk
+      if (ask && ask.terminal === (l.terminal ?? '') && ask.folder === l.trustTarget?.folder && l.state === 'trust') {
+        l.name = i.name // spawn-agent writes the name a moment after the board first sees the dialog.
         continue
+      }
       l.state = 'done'
-      if (!ask && items.some(i => i.key === l.key)) continue
-      // spawn-agent wrote the name under the pane's key for as long as the session has no id of its own.
       asking.delete(pane)
-      if (!ask && l.key && laneOnly(l.key)) removeCard(l.key)
     }
     for (const [pane, i] of asks) {
       if (asking.has(pane) || !i.trustAsk) continue
@@ -551,7 +555,30 @@ export function createLaunches({
     }
   }
 
-  function observe(items: Item[]): void {
+  /**
+   * On a node: a name spawn-agent left on its pane's card at that dialog (#805) goes to the session's own
+   * card once it has an id, unless that one has a name. It goes nowhere when the pane holds another
+   * terminal by now, or no Claude: the session it was for ended at the dialog.
+   */
+  function moveAskedNames(items: Item[], panes: ReadonlyMap<string, string | null>): void {
+    for (const pane of new Set([...panes.keys(), ...asking.keys()])) {
+      const key = `pane-${pane}`
+      const card = readCard(key)
+      if (!card?.spawnTerminal) continue
+      const same = panes.get(pane) === card.spawnTerminal
+      const it = same ? items.find(i => i.pane === pane && i.agent === CLAUDE_AGENT && !i.sleeping) : undefined
+      if (it && !it.session) continue // Still at the dialog, or on its way up.
+      try {
+        const own = it && readCard(it.key)
+        if (it && card.spawnName && !own?.name && !own?.spawnName) writeCard(it.key, { spawnName: card.spawnName })
+        if (laneOnly(key)) removeCard(key)
+        else writeCard(key, { spawnName: '', spawnTerminal: '' })
+      } catch {} // A locked card: the next refresh tries again.
+    }
+  }
+
+  function observe(items: Item[], panes?: ReadonlyMap<string, string | null>): void {
+    if (panes && nodeConfig(deps.cfg.node)) moveAskedNames(items, panes)
     observeAsking(items)
     const claimed = new Set<string>()
     // A pi session started with the board's id is keyed by its file, whose name holds that id.

@@ -787,9 +787,10 @@ export async function spawnAgent(
           continue
         }
         // On a node its card asks about that dialog here and on the master (#805): under the name asked for,
-        // which its session's own card gets only once it has an id.
-        if (onNode && !isBoardChild && kind === CLAUDE_AGENT && cardName && !p.session)
-          if (trustFor(await screen(pane), kind, cwd, home)) writeCard(`pane-${pane}`, { spawnName: cardName })
+        // which the board gives its session once it has an id (launches.ts moveAskedNames).
+        if (onNode && !isBoardChild && kind === CLAUDE_AGENT && cardName && !p.session && p.terminal)
+          if (trustFor(await screen(pane), kind, cwd, home))
+            writeCard(`pane-${pane}`, { spawnName: cardName, spawnTerminal: p.terminal })
         throw new Error(
           isCodex
             ? `Codex in ${pane} waits for a dialog (${codexUpdateDialog(shown) ? 'its update question: Esc skips it' : 'folder trust?'}). Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`

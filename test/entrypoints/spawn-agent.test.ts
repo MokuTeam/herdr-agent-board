@@ -236,19 +236,22 @@ test('spawn-agent on a node: a start that stops at the folder trust leaves the n
     boardConfig(box, { language: 'en', port: await unusedPort(), wake: false, wakeUrl: '', ...cfg })
     box.state({
       ...STATE,
-      'pane get': { result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status: 'blocked' } } },
+      'pane get': {
+        result: { pane: { pane_id: 'wA:p9', terminal_id: 'term-9', agent: 'claude', agent_status: 'blocked' } },
+      },
       'pane read': { text: screen(box.dir) },
     })
     const r = await runSpawn(box, ['--name', 'Atlas worker', '--cwd', box.dir, '--workspace', 'wA'])
     assert.equal(r.code, 1, r.stderr)
     assert.match(r.stderr, /Claude in wA:p9 waits for a dialog/)
-    return cardOf(box, 'pane-wA_p9')?.spawnName
+    const card = cardOf(box, 'pane-wA_p9')
+    return card && [card.spawnName, card.spawnTerminal]
   }
   const node = { node: { id: 'server-1', port: await unusedPort(), workRoot: '~/work' } }
-  assert.equal(await stopped(node, trustScreen), 'Atlas worker')
+  assert.deepEqual(await stopped(node, trustScreen), ['Atlas worker', 'term-9'])
   // Another dialog, or a board that is no node: no card, as before.
-  assert.equal(await stopped(node, () => 'Some other dialog'), undefined)
-  assert.equal(await stopped({}, trustScreen), undefined)
+  assert.equal(await stopped(node, () => 'Some other dialog'), null)
+  assert.equal(await stopped({}, trustScreen), null)
 }, 60_000)
 
 // Claude's box with a line in it, as `agent read --ansi` shows it (core/dialogs/input-box.ts).

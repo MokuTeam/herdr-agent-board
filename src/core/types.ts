@@ -77,6 +77,8 @@ export interface Card {
   name?: string
   /** Explicit human-readable --name from launch (#1248): fallback above auto-slug, below card.name and native titles. */
   spawnName?: string
+  /** On a pane's own card: the terminal whose start left `spawnName` there, at the folder-trust dialog (#805). */
+  spawnTerminal?: string
   updatedAt?: number
   /** The id of the profile its hooks reported (absent when the folder is no known profile). */
   profile?: string
