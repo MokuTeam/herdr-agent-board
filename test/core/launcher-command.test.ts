@@ -105,6 +105,22 @@ test('what a launcher said: its pane when it worked, the reason when it did not'
     `${code}error: herdr pane read: Unexpected answer\n      at herdr (/srv/board/src/adapters/herdr.ts:211:7)\n\nBun v1.4.3 (Linux x64)\n`
   for (const code of ['210 |   const out = await run(args)\n211 |   throw new Error(out)\n            ^\n', ''])
     assert.equal(launcherError('', bun(code)).message, 'herdr pane read: Unexpected answer')
+  // An async system call has no place in the code: not the progress line printed before it.
+  const enoent = `ENOENT: no such file or directory, open '/srv/x'\n    path: "/srv/x",\n syscall: "open",\n   errno: -2,\n    code: "ENOENT"\n\n`
+  const end = '\nBun v1.4.3 (Linux x64)\n'
+  assert.equal(
+    launcherError('', `queued, 1 ahead\n${enoent}${end}`).message,
+    "ENOENT: no such file or directory, open '/srv/x'",
+  )
+  // An error with a cause: the error itself, which comes first, with the cause's code shown or not.
+  const outer =
+    "3 | throw new Error('no pane', { cause })\n              ^\nerror: no pane\n      at /srv/x.ts:3:11\n\n"
+  const inner =
+    "2 | const cause = new Error('refused')\n                    ^\nerror: refused\n      at /srv/x.ts:2:15\n"
+  for (const cause of [inner, enoent])
+    assert.equal(launcherError('', `queued, 1 ahead\n${outer}${cause}${end}`).message, 'no pane')
+  // A child that failed with a report of its own first: the launcher's error, not the child's.
+  assert.equal(launcherError('', `${inner}${end}${outer}${end}`).message, 'no pane')
   assert.equal(failureKind('Claude did not get ready in w2:p1 within 120 s'), 'timeout')
   assert.equal(failureKind('No such folder: C:\\x'), 'folder')
   assert.equal(failureKind('anything', 'ENOENT'), 'launcher')
