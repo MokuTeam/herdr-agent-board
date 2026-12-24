@@ -2189,8 +2189,9 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   pane, not the shell's after a `cd`), and the prompt says it was set before `/clear`.
 - `board agents [--json]` (#628) lists every reachable session on the board with its `[ref]`,
   agent kind (`claude`, `agy`, `pi`, `codex`), device/node and state, marking `(this session)`. On
-  a node it asks the master over the uplink (master's and this node's sessions only) and falls back
-  to the node's local board when the master is offline or older. `board mcp --agents` exposes
+  a node it asks the master over the uplink (every machine's sessions) and falls back to the node's
+  local board when the master is offline or older, with a line that says as of when the other
+  machines' sessions there are (#1578). `board mcp --agents` exposes
   `ListAgents` and `SendMessage` over stdio JSON-RPC using the same path.
 - `/mcp` on the board's own port (#813) is the board as an MCP server over Streamable HTTP, for
   any agent harness: tools `card`, `schedule`, `agents`, `threads`, `thread`, `team` (#819: `board
@@ -5942,7 +5943,9 @@ On a node, opening its local web board opens the master's board instead (#744): 
 advertises its public tunnel URL over the existing node link, and when the master is online with
 a URL the local board replaces the location with the master's board (`location.replace`). When the
 master is offline or has no public URL, the page stays on the node's local board with a quiet
-banner naming the node and master (and a link when a URL is known). Opening the local board with
+banner: one line that names this computer and the one with the shared board as their cards do (and a
+link when a URL is known). While that computer is away the line says as of when the other machines'
+sessions are, and that changes to them have to wait (#1578). Opening the local board with
 `?local=1` keeps that browser tab on the node's local board and shows the banner with a link to
 the shared board. Boards without `node` (standalone and master boards) and the herdr TUI board
 are unchanged.
@@ -5951,7 +5954,8 @@ While the page stays on the node's board (no URL, or `?local=1`), it shows the o
 sessions beside the node's own (#904): the master's under its id (`@<master>:<key>`), the other
 nodes' as the master names them, from the master's slices (below). Their cards act through the
 master as any other machine's do; a card of the master's own is answered by the master by its own
-key. They follow the slices' pace (every 15 seconds) and stay as last heard while the master is away.
+key. They follow the slices' pace (every 15 seconds) and stay as last heard while the master is away;
+no other machine shows as online then, as only the master hears them (#1578).
 
 ### A node's board asks its master (the master relay)
 

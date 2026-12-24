@@ -223,6 +223,28 @@ test("a node's page: this computer is the row with no link, the master named by 
   expect(devicesForNode([dev('local'), dev('ben')], 'ben', true)).toBeNull()
 })
 
+test("a node's page while its master is away: no other machine is online, each as last heard (#1578)", () => {
+  const link = (state: string, more = {}) => ({ link: { state, since: 1000, heardAt: 60_000, ...more } })
+  const devices = [
+    dev('local', { selfId: 'atlas' }),
+    dev('ben', link('online') as Partial<BoardDevice>),
+    dev('cleo', link('online') as Partial<BoardDevice>),
+    dev('dana', link('connecting', { heardAt: null }) as Partial<BoardDevice>),
+    dev('Эва 100%', link('refused', { reason: 'token' }) as Partial<BoardDevice>),
+  ]
+  const away = devicesForNode(devices, 'ben', false)
+  // How long: from when it was last heard, not from when it had come online.
+  expect(away?.map(d => d.link)).toEqual([
+    { state: 'offline', since: 60_000, heardAt: 60_000 },
+    null,
+    { state: 'offline', since: 60_000, heardAt: 60_000 },
+    { state: 'offline', since: 1000, heardAt: null },
+    { state: 'refused', since: 1000, heardAt: 60_000, reason: 'token' },
+  ] as unknown as BoardDevice['link'][])
+  // The master there: each as it says.
+  expect(devicesForNode(devices, 'ben', true)?.slice(2)).toEqual(devices.slice(2))
+})
+
 test("the slices in a node's payload: Team's numbers unless it runs its own, devices unless it is a master too", () => {
   const slices = slicesOf({
     teamRev: 4,

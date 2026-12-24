@@ -88,7 +88,7 @@ test('pane-less Codex day on a node: listed on master and node, sends without --
   }).exited
   expect(masterAgents.code).toBe(0)
   expect(masterAgents.stdout).toContain(`work-c0 [${DAY.slice(0, 8)}]`)
-  expect(masterAgents.stdout).toContain(`codex  ·  node ${node.id}`)
+  expect(masterAgents.stdout).toContain(`codex  ·  ${node.id}`)
 
   // 2. Node `board agents` from the pane-less Codex day shell marks it (this session).
   const nodeAgents = await node.box.run('cli', {

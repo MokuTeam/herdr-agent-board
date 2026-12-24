@@ -6,6 +6,7 @@
 import { expect, test } from 'bun:test'
 import { boardSlicesOf, itemsForNode, nodeSlicesView } from '../../src/core/board-slices.ts'
 import type { Item } from '../../src/core/types.ts'
+import { boardConfig } from '../support/mcp-client.ts'
 import { nodePair, type PairNode } from '../support/node-pair.ts'
 
 const MASTER = '9b2e4c1d-3a5f-4b6c-8d7e-0f1a2b3c4d5e'
@@ -117,6 +118,50 @@ test("the sessions for a node's page: the master's under its id, the others' as 
   )
   expect(nodeSlicesView(slices, { self: 'mac', ownTeam: false, ownDevices: true, online: true }).items).toBeUndefined()
 })
+
+test('the main computer away (#1578): the other machines stay as last heard, none of them online, and `board agents` says so', async () => {
+  const pair = await nodePair({
+    count: 2,
+    env: { BOARD_NODE_SLICES_MS: '200' },
+    masterPanes: box => [
+      { pane_id: 'm1', agent: 'claude', agent_session: { value: MASTER }, agent_status: 'idle', cwd: box.dir },
+    ],
+  })
+  const [a, b] = pair.nodes as [PairNode, PairNode]
+  type Page = {
+    items: Row[]
+    devices?: { id: string; link: { state: string; since: number; heardAt: number | null } | null }[]
+    nodeMaster?: { online: boolean }
+  }
+  const pageOf = async (): Promise<Page> => (await (await fetch(`${a.url}/api/board`)).json()) as Page
+  const linkOf = (p: Page, id: string) => p.devices?.find(d => d.id === id)?.link
+  const others = (p: Page): string[] => p.items.map(i => i.key).filter(k => k.startsWith('@'))
+  const before = await until('the page has the third machine online', async () => {
+    const p = await pageOf()
+    return linkOf(p, b.id)?.state === 'online' && others(p).some(k => k.startsWith(`@${b.id}:`)) ? p : null
+  })
+
+  pair.master.proc.kill()
+  await pair.master.proc.exited
+  const away = await until('the page knows the main computer is away', async () => {
+    const p = await pageOf()
+    return p.nodeMaster?.online === false && linkOf(p, 'laptop')?.state === 'offline' ? p : null
+  })
+  expect(others(away)).toEqual(others(before))
+  const third = linkOf(away, b.id)
+  expect(third?.state).toBe('offline')
+  expect(third?.heardAt).toBeGreaterThan(Date.now() - 180_000)
+
+  boardConfig(a.box, a.url, { node: { id: a.id, port: a.doorPort, workRoot: a.box.dir } })
+  const r = await a.box.run('cli', { args: ['agents'], env: { HERDR_PANE_ID: '', CLAUDE_CODE_SESSION_ID: '' } }).exited
+  expect(r.code).toBe(0)
+  expect(r.stderr).toMatch(
+    /^note: laptop did not answer: the other machines' sessions are as of \w{3} [\d-]{10} \d\d:\d\d, messages to them have to wait$/m,
+  )
+  expect(
+    r.stdout.split('\n').filter(l => l.includes(`  ·  ${b.id}  ·  `) && l.endsWith('  ·  not reachable now')),
+  ).toHaveLength(others(before).filter(k => k.startsWith(`@${b.id}:`)).length)
+}, 60_000)
 
 test("the master's own page keeps its nodes' sessions by their prefixed keys, as before", async () => {
   const pair = await nodePair({ count: 1, masterPanes: () => [] })

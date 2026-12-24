@@ -160,7 +160,9 @@ export function withNodeDecisions(
 /**
  * The master's devices as node `self`'s page shows them (#786): this computer is the row with no
  * link (`local`), as a master's page shows its own, and the master's own row is named by its id,
- * heard while its relay stream is up (`online`). Null when the master does not list this node.
+ * heard while its relay stream is up (`online`). Without it nobody tells this node about the others:
+ * what the master last had online is not reachable from here, since it was last heard (#1578). Null
+ * when the master does not list this node.
  */
 export function devicesForNode<T extends DeviceRow>(devices: readonly T[], self: string, online: boolean): T[] | null {
   const mine = devices.find(d => d.id === self)
@@ -182,12 +184,14 @@ export function devicesForNode<T extends DeviceRow>(devices: readonly T[], self:
         kind: mine.kind,
         link: {
           state: online ? 'online' : 'offline',
-          since: now,
+          since: online ? now : (mine.link?.heardAt ?? now),
           heardAt: online ? now : (mine.link?.heardAt ?? null),
         },
       } as T
     }
-    return d
+    if (online || (d.link?.state !== 'online' && d.link?.state !== 'connecting')) return d
+    const { heardAt, since } = d.link
+    return { ...d, link: { state: 'offline', since: heardAt ?? since, heardAt } }
   })
 }
 

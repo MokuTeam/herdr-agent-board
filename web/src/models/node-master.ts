@@ -1,6 +1,9 @@
 // Local board redirect and banner decisions for a node (#744): pure, browser-safe logic.
 import { isDevice, VIEWER_TICKET, validMasterUrl } from '../../../src/core/node-key.ts'
-import type { NodeMasterPayload } from '../../../src/core/payload.ts'
+import type { BoardPayload, NodeMasterPayload } from '../../../src/core/payload.ts'
+import type { Translator } from '../../../src/core/types.ts'
+import { shortWhen } from '../../../src/core/when-format.ts'
+import { deviceOf, deviceTitle } from './devices.ts'
 import { sessionInHash } from './reveal.ts'
 import { threadInHash } from './work-threads.ts'
 
@@ -51,6 +54,26 @@ export function readStayLocal(
 export type NodeMasterAction =
   | { kind: 'redirect'; url: string }
   | { kind: 'banner'; nodeId: string; masterName: string; url: string | null; offline: boolean }
+
+/**
+ * The banner's one line (#1578), the machines by the names their cards have once the master's list is
+ * here: where the shared board is; while that computer is away, as of when the others' sessions are.
+ */
+export function bannerWords(
+  banner: Extract<NodeMasterAction, { kind: 'banner' }>,
+  data: Pick<BoardPayload, 'devices' | 'relayedDevices'> | null,
+  t: Translator,
+): string {
+  const devices = data?.relayedDevices ? data.devices : undefined
+  const here = deviceOf(devices, 'local')
+  const main = deviceOf(devices, data?.relayedDevices?.master ?? '')
+  const name = main ? deviceTitle(main, t) : banner.masterName
+  if (!banner.offline) return t('node.banner.text', { here: here ? deviceTitle(here, t) : banner.nodeId, name })
+  const heardAt = main?.link?.heardAt
+  return heardAt
+    ? t('node.banner.offline', { name, when: shortWhen(heardAt, t) })
+    : t('node.banner.offlineNone', { name })
+}
 
 export interface NodeMasterOptions {
   remote?: boolean
