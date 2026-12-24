@@ -163,6 +163,48 @@ test('the main computer away (#1578): the other machines stay as last heard, non
   ).toHaveLength(others(before).filter(k => k.startsWith(`@${b.id}:`)).length)
 }, 60_000)
 
+test('the main computer silent while its link is still up (#1613): "as of" is when its last list came, a message has to wait', async () => {
+  const pair = await nodePair({
+    count: 1,
+    // The link stays up for the whole test, as on a tunnel with no keepalive.
+    env: { BOARD_NODE_SLICES_MS: '200', BOARD_NODE_DEAD_MS: '120000', BOARD_RELAY_HEAD_MS: '700' },
+    nodeCfg: () => ({ refreshSec: 1 }),
+    masterPanes: box => [
+      { pane_id: 'm1', agent: 'claude', agent_session: { value: MASTER }, agent_status: 'idle', cwd: box.dir },
+    ],
+  })
+  const [a] = pair.nodes as [PairNode]
+  type Page = {
+    items: Row[]
+    devices?: { id: string; link: { state: string; heardAt: number } | null }[]
+    nodeMaster?: { online: boolean }
+    lastSuccessfulRefreshAt?: number
+  }
+  const pageOf = async (): Promise<Page> => (await (await fetch(`${a.url}/api/board`)).json()) as Page
+  await until("the page has the main computer's session", async () =>
+    (await pageOf()).items.some(i => i.key === `@laptop:${MASTER}`) ? true : null,
+  )
+
+  await a.proxy.cut('silent')
+  const cutAt = Date.now()
+  const page = await until('the page is made again after a second of silence', async () => {
+    const p = await pageOf()
+    return (p.lastSuccessfulRefreshAt ?? 0) > cutAt + 1000 ? p : null
+  })
+  expect(page.nodeMaster?.online).toBe(true)
+  const link = page.devices?.find(d => d.id === 'laptop')?.link
+  expect(link?.state).toBe('online')
+  expect(link?.heardAt).toBeLessThan(cutAt + 500)
+  expect(link?.heardAt).toBeGreaterThan(cutAt - 10_000)
+
+  boardConfig(a.box, a.url, { node: { id: a.id, port: a.doorPort, workRoot: a.box.dir } })
+  const r = await a.box.run('cli', { args: ['agents'], env: { HERDR_PANE_ID: '', CLAUDE_CODE_SESSION_ID: '' } }).exited
+  expect(r.code).toBe(0)
+  expect(r.stderr).toMatch(
+    /^note: laptop did not answer: the other machines' sessions are as of \w{3} [\d-]{10} \d\d:\d\d, messages to them have to wait$/m,
+  )
+}, 60_000)
+
 test("the master's own page keeps its nodes' sessions by their prefixed keys, as before", async () => {
   const pair = await nodePair({ count: 1, masterPanes: () => [] })
   const [n] = pair.nodes as [PairNode]

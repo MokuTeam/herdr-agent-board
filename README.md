@@ -2210,8 +2210,8 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
 - `board agents [--json]` (#628) lists every reachable session on the board with its `[ref]`,
   agent kind (`claude`, `agy`, `pi`, `codex`), device/node and state, marking `(this session)`. On
   a node it asks the master over the uplink (every machine's sessions) and falls back to the node's
-  local board when the master is offline or older, with a line that says as of when the other
-  machines' sessions there are (#1578). `board mcp --agents` exposes
+  local board when the master is offline or older, with a line that says when the master last
+  gave the other machines' sessions there (#1578). `board mcp --agents` exposes
   `ListAgents` and `SendMessage` over stdio JSON-RPC using the same path.
 - `/mcp` on the board's own port (#813) is the board as an MCP server over Streamable HTTP, for
   any agent harness: tools `card`, `schedule`, `agents`, `threads`, `thread`, `team` (#819: `board

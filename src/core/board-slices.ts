@@ -317,16 +317,23 @@ export function withNodeDecisions(
  * The master's devices as node `self`'s page shows them (#786): this computer is the row with no
  * link (`local`), as a master's page shows its own, and the master's own row is named by its id,
  * heard while its relay stream is up (`online`). Without it nobody tells this node about the others:
- * what the master last had online is not reachable from here, since it was last heard (#1578). Null
+ * what the master last had online is not reachable from here, since it was last heard (#1578).
+ * `heardAt`: when the master last gave them (#1613), which its stream being up does not tell. Null
  * when the master does not list this node.
  */
-export function devicesForNode<T extends DeviceRow>(devices: readonly T[], self: string, online: boolean): T[] | null {
+export function devicesForNode<T extends DeviceRow>(
+  devices: readonly T[],
+  self: string,
+  online: boolean,
+  heardAt?: number | null,
+): T[] | null {
   const mine = devices.find(d => d.id === self)
   const master = devices.find(d => d.id === 'local')
   if (!mine || !master) return null
   const masterId = master.selfId || master.status?.id || ''
   if (!masterId || masterId === self) return null
   const now = Date.now()
+  const at = heardAt ?? (online ? now : (mine.link?.heardAt ?? null))
   return devices.map((d): T => {
     if (d === mine) {
       const { selfId: _s, revoked: _r, update: _u, updateWaits: _w, held: _h, ...rest } = d
@@ -340,8 +347,8 @@ export function devicesForNode<T extends DeviceRow>(devices: readonly T[], self:
         kind: mine.kind,
         link: {
           state: online ? 'online' : 'offline',
-          since: online ? now : (mine.link?.heardAt ?? now),
-          heardAt: online ? now : (mine.link?.heardAt ?? null),
+          since: at ?? now,
+          heardAt: at,
         },
       } as T
     }
@@ -362,7 +369,7 @@ export type NodeSlicesView = Partial<BoardPayload> & Pick<BoardSlices, 'teamMast
  */
 export function nodeSlicesView(
   slices: BoardSlices,
-  o: { self: string; ownTeam: boolean; ownDevices: boolean; online: boolean },
+  o: { self: string; ownTeam: boolean; ownDevices: boolean; online: boolean; heardAt?: number | null },
 ): NodeSlicesView {
   // Decisions (#784) go with the node's own queue and cards (core/node-decisions.ts withMasterDecisions).
   const {
@@ -393,7 +400,7 @@ export function nodeSlicesView(
     if (teamMasters) out.teamMasters = teamMasters
   }
   if (!o.ownDevices && devices) {
-    const mine = devicesForNode(devices, o.self, o.online)
+    const mine = devicesForNode(devices, o.self, o.online, o.heardAt)
     const master = devices.find(d => d.id === 'local')
     if (mine && master) {
       out.devices = mine

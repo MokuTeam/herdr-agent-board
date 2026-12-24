@@ -15,6 +15,8 @@ import type { MasterRelay } from './master-relay.ts'
 export interface NodeMasterSlices {
   /** The parts as the master last gave them; null before it has, or while it has none of them on. */
   current(): BoardSlices | null
+  /** When the master last gave them, the same ones again too (#1613); null before it has. */
+  heardAt(): number | null
   /** Asks the master now (its flags changed). */
   poke(): void
   /**
@@ -43,6 +45,7 @@ const FOLLOW_MS = 3000
 export function createNodeMasterSlices(deps: NodeMasterSlicesDeps): NodeMasterSlices {
   let last: BoardSlices | null = null
   let lastText = 'null'
+  let heardAt: number | null = null
   let asking = false
   /** Poked while a question was out: its answer may be older than what poked, so ask again. */
   let again = false
@@ -83,7 +86,10 @@ export function createNodeMasterSlices(deps: NodeMasterSlicesDeps): NodeMasterSl
       if (res.status === 403 && (body as { error?: unknown } | null)?.error === RELAY_ERRORS.owner) return take(null)
       // A master that does not give them yet (an older version) or is away: the last ones stay.
       const slices = res.ok ? boardSlicesOf(body) : null
-      if (slices && !closed) take(Object.keys(slices).length ? slices : null)
+      if (slices && !closed) {
+        heardAt = Date.now()
+        take(Object.keys(slices).length ? slices : null)
+      }
     } catch (err) {
       deps.log(`master slices: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -102,6 +108,7 @@ export function createNodeMasterSlices(deps: NodeMasterSlicesDeps): NodeMasterSl
 
   return {
     current: () => last,
+    heardAt: () => heardAt,
     poke: () => void ask(),
     follow() {
       void ask()
