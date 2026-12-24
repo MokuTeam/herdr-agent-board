@@ -236,6 +236,25 @@ export function createVerifier(host: VerifyHost): Verifier {
       const fresh = getThread(db, head.id)
       if (fresh?.proposed?.verify) toOwner(db, cfg, fresh, key, 'error', why)
     }
+    /**
+     * The start was refused once the thread named its verifier: its feed says so, not that none was named, and
+     * the owner has it. Refused only because the board restarts in a moment (#1479), nothing is wrong with it: the
+     * thread names no verifier again, and the next tick, most likely the restarted board's, starts one.
+     */
+    const refused = (r: Extract<StartResult, { ok: false }>, limit: ScheduleEntry | null): void => {
+      if (limit) removeEntry(limit.id)
+      const fresh = getThread(db, head.id)
+      if (fresh && fresh.verify?.run?.key === key) {
+        if (r.again)
+          postEntry(ctxOf(db, cfg, verifierParty(key, head.key)), fresh, {
+            type: 'system',
+            set: { verifier: null },
+            ...(sharingOf(fresh) && { private: true }),
+          })
+        else toOwner(db, cfg, fresh, key, 'error', `the start was refused: ${r.error}`)
+      }
+      host.log(`verify ${head.key}: ${r.error}`)
+    }
     if (device !== null) {
       const info = host.node?.(device) ?? null
       if (!info?.configured) return fail(`device ${device} is not configured`)
@@ -319,14 +338,7 @@ export function createVerifier(host: VerifyHost): Verifier {
       } catch (err) {
         r = { ok: false, field: '', error: messageOf(err) }
       }
-      if (!r.ok) {
-        if (limit) removeEntry(limit.id)
-        const fresh = getThread(db, head.id)
-        if (fresh && fresh.verify?.run?.key === key)
-          toOwner(db, cfg, fresh, key, 'error', `the start was refused: ${r.error}`)
-        host.log(`verify ${head.key}: ${r.error}`)
-        return
-      }
+      if (!r.ok) return refused(r, limit)
       started.set(head.id, { launch: r.id, key, at })
       launchOf.set(key, r.id)
       host.log(`verify ${head.key}: ${name} starts on ${device} in ${worker.cwd}`)
@@ -416,15 +428,7 @@ export function createVerifier(host: VerifyHost): Verifier {
     } catch (err) {
       r = { ok: false, field: '', error: messageOf(err) }
     }
-    if (!r.ok) {
-      if (limit) removeEntry(limit.id)
-      const fresh = getThread(db, head.id)
-      // The thread already names the verifier: its feed says the start was refused, not that none was named.
-      if (fresh && fresh.verify?.run?.key === key)
-        toOwner(db, cfg, fresh, key, 'error', `the start was refused: ${r.error}`)
-      host.log(`verify ${head.key}: ${r.error}`)
-      return
-    }
+    if (!r.ok) return refused(r, limit)
     started.set(head.id, { launch: r.id, key, at })
     launchOf.set(key, r.id)
     host.log(`verify ${head.key}: ${name} starts in ${worker.cwd}`)

@@ -657,6 +657,7 @@ export async function startServer({
     onChange: () => board.publish(),
     placer: () => (nodePlacer && nodesConfig(cfg.nodes) ? nodePlacer : null),
     frozen: () => handoverFrozen,
+    restarts: () => selfUpdate.restarts(),
   })
   // The board's update of itself from git (#617, services/self-update.ts): checked by the schedule
   // below while config.json's `autoUpdate` is on, or asked (Settings, `board update`). A restart

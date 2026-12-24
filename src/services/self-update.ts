@@ -389,7 +389,7 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
         }
       }
       // A session start, a call or a move that began meanwhile would be cut short by the restart. The
-      // last look: from here on a call or a move is told that the board is being updated (restarts).
+      // last look: from here on each of them is told that the board is being updated (restarts, #1479).
       const late = d.busy()
       const cut = late ? null : cuts()
       if (late || cut) {
