@@ -985,7 +985,7 @@ async function targetUp(p: SwitchPorts, pane: string, target: MoveSide, trust: b
       target.agent === CLAUDE_AGENT
         ? await waitReady(p.io, pane, left, { sleep: pause, now: p.now, log: p.log, resumeLarge: p.resumeLarge })
         : await waitAgyReady(p.agyOps, pane, target.session, left, { sleep: pause, now: p.now, log: p.log })
-    if (got === 'timeout') return false
+    if (got === 'timeout' || got === 'unread') return false
     if (got === 'ready') {
       const now = await p.io.pane(pane).catch(() => null)
       if (now?.agent === target.agent && sameId(now.agent_session?.value, target.session)) return true

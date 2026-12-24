@@ -1022,6 +1022,29 @@ test('spawn-agent --resume waits when idle starts with an empty screen and answe
   assert.match(wakeLogOf(box), /answered the large-session resume question in BigLate \(wA:p9\): summary/)
 }, 30_000)
 
+test('spawn-agent --resume reads a screen herdr could not show again, and says so when it never could (#1433)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const failed = { error: 'timed out', code: 'timeout' }
+  const start = async (status: string, read: unknown, ...more: string[]) => {
+    const box = await sandbox()
+    box.state({ ...STATE, 'pane get': at(status), 'pane read': read })
+    boardConfig(box, {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const args = ['--name', 'Big', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID, ...more]
+    const r = await runSpawn(box, args)
+    return { ...r, typed: box.calls().filter(a => ['send-keys', 'send-text', 'prompt'].includes(a[1] ?? '')) }
+  }
+  const once = await start('idle', { seq: [failed, { text: EMPTY_INPUT }] })
+  assert.equal(once.code, 0, once.stderr)
+  assert.deepEqual(once.typed, [])
+  for (const status of ['idle', 'blocked']) {
+    const never = await start(status, failed, '--timeout-sec', '1')
+    assert.equal(never.code, 1)
+    assert.match(never.stderr, /Claude did not get ready in wA:p9 within 1 s: herdr could not show its screen/)
+    assert.deepEqual(never.typed, [])
+  }
+}, 30_000)
+
 test('a Return through the board’s own launcher leaves its answer in wake.log, spawn-agent’s stderr dropped (#1226)', async () => {
   const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
   const box = await sandbox()
