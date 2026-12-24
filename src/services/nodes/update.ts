@@ -189,7 +189,9 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ commit, sha256: archive.sha256 }),
         signal: AbortSignal.timeout(UPDATE_MS),
-      })
+        // Bun's own limit, 5 minutes without a byte, would end the node's work before UPDATE_MS does (#1481).
+        timeout: false,
+      } as RequestInit)
       const a = await answerOf(res)
       if (!res.ok || a.ok !== true)
         return fail(id, commit, words(a, res.status), typeof a.detail === 'string' ? a.detail : undefined)
