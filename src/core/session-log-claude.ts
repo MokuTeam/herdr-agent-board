@@ -18,6 +18,7 @@
 // Claude Code 2.1.330, some of older versions back to 2.1.283): 47 compared (1156 tool calls, 25
 // with a compaction), all 47 the same; 12 had no request with all its blobs in the file; 1 (549 MB)
 // was not compared.
+import { atLeast } from './node-plan.ts'
 import {
   blobName,
   type Call,
@@ -30,6 +31,7 @@ import {
   leave,
   modelView,
   type Origin,
+  oneLine,
   type Part,
   RewoundError,
   type SessionEvent,
@@ -61,7 +63,7 @@ const kindOf = (r: Rec): string => {
  */
 export type EventHead = SessionEvent extends infer E
   ? E extends SessionEvent
-    ? Omit<E, 'parts' | 'text' | 'calls'>
+    ? Omit<E, 'parts' | 'text' | 'calls' | 'before'>
     : never
   : never
 /** Our mark on a rendered record: the log, the heads of the events it holds, and the tool ids it rewrote (clean to original). */
@@ -116,20 +118,120 @@ interface Place {
   slim: Rec | null
 }
 
+/** A request of the main thread or a helper as the file records it: `keep` messages of `base`, then `tail`, by hash. */
+interface Request {
+  base: string
+  keep: number
+  tail: string[]
+  line: number
+  main: boolean
+}
+const REQUEST = '{"type":"api-request",'
+const REQUEST_BLOB = '{"type":"api-request-blob",'
+
+/** Note the request a line records, if it is one. */
+function noteRequest(line: string, at: number, requests: Map<string, Request>): void {
+  if (!line.startsWith(REQUEST)) return
+  let r: Rec | null = null
+  try {
+    r = rec(JSON.parse(line))
+  } catch {}
+  if (!r) return
+  requests.set(str(r.id), {
+    base: str(r.base),
+    keep: Number(r.keep) || 0,
+    tail: list(r.tail).map(str),
+    line: at,
+    main: !r.agentId && /^(repl_main_thread|sdk)/.test(str(r.querySource)),
+  })
+}
+
+/** The hashes of a request's messages, in order; null when a request it is built on is not in the file. */
+function hashesOf(request: Request, requests: ReadonlyMap<string, Request>): string[] | null {
+  const out: string[][] = []
+  let limit = Number.POSITIVE_INFINITY
+  for (let q = request; ; ) {
+    const keep = q.base ? q.keep : 0
+    if (Number.isFinite(limit) && keep + q.tail.length < limit) return null
+    if (limit > keep) out.unshift(q.tail.slice(0, limit - keep))
+    limit = Math.min(limit, keep)
+    if (!limit) return out.flat()
+    const base = requests.get(q.base)
+    if (!base || base.line >= q.line) return null
+    q = base
+  }
+}
+
+/** The first Claude Code that shows its model messages ahead of a compaction's summary (none of 38 sessions of an older one, 79 of 87 since). */
+const KEEPS_BEFORE = '2.1.337'
+/** The start of the reminder ahead of those messages. Another reminder (project rules, a memory) may quote its words further on. */
+const KEPT_REMINDER = /^<system-reminder>\s*This conversation was compacted\./
+
+/**
+ * What Claude Code showed its model ahead of a compaction's summary (#1502): a reminder that says so, the
+ * user's messages and the closing replies, a few calls, long ones cut and gaps marked. Which ones it takes the
+ * boundary does not say, and nothing else in the file does, but the first request after the summary holds them
+ * as they were sent, and every later one the same. The messages of that request from the reminder to the summary, as
+ * the lines of a session of their own; none when it has no such reminder; null when the file does not have
+ * the request (none was made yet) or a message of it up to the summary.
+ */
+function keptBefore(
+  summary: string,
+  line: number,
+  index: { requests: ReadonlyMap<string, Request>; read: number },
+  again: () => Iterable<string>,
+): string[] | null {
+  const request = [...index.requests.values()].find(r => r.main && r.line > line)
+  const hashes = request && hashesOf(request, index.requests)
+  if (!hashes) return null
+  const want = new Set(hashes)
+  const messages = new Map<string, Rec | null>()
+  let n = 0
+  for (const l of again()) {
+    if (n++ >= index.read || messages.size === want.size) break
+    const hash = l.startsWith(REQUEST_BLOB) && /"hash":"([^"]+)"/.exec(l.slice(0, 400))?.[1]
+    if (!hash || !want.has(hash) || messages.has(hash)) continue
+    try {
+      messages.set(hash, rec(rec(JSON.parse(l))?.message))
+    } catch {}
+  }
+  const out: string[] = []
+  let on = false
+  for (const hash of hashes) {
+    const m = messages.get(hash)
+    if (!m) return null
+    const blocks = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : list(m.content)
+    const texts = blocks.map(b => (rec(b)?.type === 'text' ? str(rec(b)?.text) : ''))
+    const end = texts.indexOf(summary)
+    const from: number = on ? 0 : texts.findIndex(x => KEPT_REMINDER.test(x))
+    const kept = from < 0 ? [] : blocks.slice(from, end < 0 ? undefined : end)
+    on ||= kept.length > 0
+    if (kept.length) {
+      const parentUuid = out.length ? String(out.length - 1) : null
+      const message = { role: m.role, content: kept }
+      out.push(JSON.stringify({ type: m.role, uuid: String(out.length), parentUuid, message }))
+    }
+    if (end >= 0) return out
+  }
+  return null
+}
+
 /**
  * The first read: the place of every record that can be on the chain, with the record itself slim
  * when it gives no event (its line is not parsed again), and in `whole` the records that give
  * events when the lines cannot be read again. Counted: lines that are not a JSON object, and a
  * helper's records after the first record of `after` (older Claude Code wrote them here; they are
- * never on the main chain). `read`: how many lines there were.
+ * never on the main chain). `requests`: the API requests the file records, by id, in its order.
+ * `read`: how many lines there were.
  */
 function indexLines(
   lines: Iterable<string>,
   after: string | null,
   whole: Map<number, Rec> | null,
   left: Record<string, number>,
-): { places: Place[]; read: number; helpers: number } {
+): { places: Place[]; requests: Map<string, Request>; read: number; helpers: number } {
   const places: Place[] = []
+  const requests = new Map<string, Request>()
   let read = 0
   let helpers = 0
   let past = !after
@@ -142,10 +244,10 @@ function indexLines(
       const parent = str(r.parentUuid) || str(r.logicalParentUuid)
       places.push({ uuid: str(r.uuid), parent, side: r.isSidechain === true, line: read, slim: gives ? null : slim(r) })
       if (gives) whole?.set(read, r)
-    }
+    } else noteRequest(line, read, requests)
     read++
   }
-  return { places, read, helpers }
+  return { places, requests, read, helpers }
 }
 
 /**
@@ -267,10 +369,10 @@ function partsOf(
       } else leave(left, `${where}:image:${str(src?.type) || 'unknown'}`)
     } else {
       leave(left, `${where}:${str(b?.type) || typeof raw}`)
-      const name = str(b?.title) || str(rec(b?.source)?.media_type) || 'no name'
+      const name = oneLine(str(b?.title)) || oneLine(str(rec(b?.source)?.media_type)) || 'no name'
       if (b?.type === 'document') parts.push({ type: 'text', text: `[Document not carried over: ${name}]` })
       else if (b?.type === 'tool_reference')
-        parts.push({ type: 'text', text: `[Tool definition not carried over: ${str(b.tool_name)}]` })
+        parts.push({ type: 'text', text: `[Tool definition not carried over: ${oneLine(str(b.tool_name))}]` })
     }
   }
   return parts
@@ -297,6 +399,11 @@ export interface ClaudeImport {
   session: string
   /** The watermark: the uuid of the last record an earlier import read or a render wrote. */
   after?: string | null
+  /**
+   * The id of a summary before the watermark that an earlier import gave without `before`: still the last one,
+   * it is looked at again, and given in `mended` when the file holds that now, or counted as the first time.
+   */
+  bare?: string | null
 }
 
 /**
@@ -305,7 +412,9 @@ export interface ClaudeImport {
  * - The main chain only (mainChain); helpers' transcripts are their own files and are not carried.
  * - A compaction: the history before the boundary stays in the log as it was; the isCompactSummary
  *   record becomes a summary event whose upTo is the last event before the records Claude Code
- *   kept verbatim (compactMetadata.preservedMessages, or preservedSegment.headUuid).
+ *   kept verbatim (compactMetadata.preservedMessages, or preservedSegment.headUuid). The last one also
+ *   holds, in `before`, what the model was shown ahead of it (keptBefore), or `kept_before_summary`
+ *   is counted when the file cannot say.
  * - isVirtual records are skipped: Code Mode writes a script's inner calls as virtual pairs for
  *   the transcript view, and they never go to the model.
  * - Assistant records of one message.id are one assistant event (its text and parallel calls), at
@@ -333,7 +442,7 @@ export interface ClaudeImport {
  * gives no event, and every block left out of one that does, is counted in `left` by kind.
  *
  * The source: a function is called twice (each time it gives the text or its lines), a string or
- * an array is read twice. The first read
+ * an array is read twice, and once more for a compaction after the watermark (keptBefore). The first read
  * keeps an index of the records that can be on the chain (where each is, and a record that gives
  * no event slim); the second parses only the lines of the chain's records that give events, as
  * many lines as the first read found. So a session file is never held whole, only the index, the
@@ -343,7 +452,7 @@ export interface ClaudeImport {
  * reads is the reader's own error. Any other iterable (a generator) can be read once: the records
  * that give events are held until the import ends.
  */
-export function importClaude(lines: ClaudeLines, { session, after = null }: ClaudeImport): ImportResult {
+export function importClaude(lines: ClaudeLines, { session, after = null, bare = null }: ClaudeImport): ImportResult {
   const left: Record<string, number> = {}
   const blobs = new Map<string, Uint8Array>()
   const source = typeof lines === 'function' ? lines : asLines(lines)
@@ -372,7 +481,7 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
   // The chain index of the record each event came from, and the summaries whose upTo is named once
   // it is known which events are kept (a thinking-only message is not).
   const where = new Map<SessionEvent, number>()
-  const summaries: [EventOf<'summary'>, number][] = []
+  const summaries: { summary: EventOf<'summary'>; until: number; version: string }[] = []
   const assistants = new Map<string, EventOf<'assistant'>>()
   const firstOfMessage = new Map<string, string>()
   const ids: Record<string, string> = {}
@@ -462,7 +571,12 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
       const content = message?.content
       if (r.isCompactSummary === true) {
         const summary = add({ kind: 'summary', text: textOf(content) }) as EventOf<'summary'>
-        if (boundary) summaries.push([summary, summaryUntil(boundary, boundaryAt, chain, i)])
+        if (boundary)
+          summaries.push({
+            summary,
+            until: summaryUntil(boundary, boundaryAt, chain, i),
+            version: str(boundary.version),
+          })
         boundary = null
         return
       }
@@ -516,7 +630,10 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
         else if (a?.isMeta === true || str(a?.commandMode) !== 'prompt' || (from && from !== 'human')) {
           const images = parts.filter(p => p.type === 'image').length
           if (images) count('queued_command:image', images)
-          add({ kind: 'note', text: textOf(prompt), source: `queued:${from || str(a?.commandMode)}` })
+          // Of the parts, not the prompt: what a document left is a line there.
+          const text = textOf(parts)
+          if (text) add({ kind: 'note', text, source: `queued:${from || str(a?.commandMode)}` })
+          else count('attachment:queued_command:empty')
         } else add({ kind: 'user', parts })
         return
       }
@@ -533,7 +650,9 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
         // An image has no text: the model got it as an image of a user message, which is not the user's own.
         else if (content?.type === 'image' && str(image?.base64)) {
           const source = { type: 'base64', media_type: image?.type, data: image?.base64 }
-          const label = `[The image file ${str(a?.displayPath) || str(a?.filename)}, as Claude Code showed it]`
+          // A path is cut later than a name: its end is the file.
+          const path = oneLine(str(a?.displayPath) || str(a?.filename), 300)
+          const label = `[The image file ${path}, as Claude Code showed it]`
           add({
             kind: 'user',
             parts: partsOf(
@@ -589,7 +708,7 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
     const message = str(rec(r.message)?.id) || str(r.uuid)
     step(r, i)
     if (i < start) {
-      for (let k = from; k < events.length; k++) shed(events[k] as SessionEvent)
+      for (const e of events.slice(from)) if (e.id !== bare) shed(e)
       // The message an assistant record before the watermark went on.
       const joined = r.type === 'assistant' && assistants.get(message)
       if (joined) shed(joined)
@@ -602,15 +721,32 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
   // An assistant record holding nothing but thinking gives no event.
   const kept = (e: SessionEvent): boolean => !(e.kind === 'assistant' && !e.text && !e.calls.length)
   // A summary covers up to the last kept event before the records its compaction kept verbatim.
-  for (const [summary, until] of summaries) {
+  for (const { summary, until } of summaries) {
     const last = events.findLast(e => (where.get(e) ?? until) < until && kept(e))
     if (last) summary.upTo = last.id
+  }
+  // What the model was shown ahead of the last one, the only summary of the view.
+  const latest = summaries.at(-1)
+  let mended: SessionEvent | undefined
+  if (latest && (fresh.has(latest.summary) || latest.summary.id === bare)) {
+    const { summary, version } = latest
+    const line = chain[where.get(summary) as number]?.line as number
+    const before = again && keptBefore(summary.text, line, index, again)
+    if (before?.length) {
+      const got = importClaude(before, { session })
+      const { at, origin } = summary
+      summary.before = got.events.map((e, k) => ({ ...e, id: eventId(origin, k + 1), at, origin }))
+      for (const [sha, bytes] of got.blobs) blobs.set(sha, bytes)
+      for (const [k, v] of Object.entries(got.left)) leave(counted, k, v)
+      if (!fresh.has(summary)) mended = summary
+    } else if (!before && atLeast(version, KEEPS_BEFORE)) leave(counted, 'kept_before_summary')
   }
   const out = events.filter(e => fresh.has(e) && kept(e))
   const empty = [...fresh].filter(e => !kept(e)).length
   if (empty) leave(counted, 'assistant:thinking only', empty)
   for (const [k, v] of Object.entries(counted)) leave(left, k, v)
-  return { events: out, blobs, upTo: str(chain[chain.length - 1]?.uuid) || after || null, left }
+  const upTo = str(chain[chain.length - 1]?.uuid) || after || null
+  return { events: out, blobs, upTo, left, ...(mended && { mended }) }
 }
 
 /**
@@ -743,6 +879,7 @@ const headOf = (e: SessionEvent): EventHead => {
   delete head.parts
   delete head.text
   delete head.calls
+  delete head.before // records of their own, ahead of the summary's
   return head as EventHead
 }
 

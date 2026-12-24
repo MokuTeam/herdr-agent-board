@@ -803,6 +803,9 @@ describe('the master holds what a node sends to the table itself', () => {
       '/api/session/@ben:k/../../board',
       '/api/threads/a%5Cb',
       '/api/threads/%65vents',
+      // Half of a character pair, which has no encoding: refused like the others, and the stream goes on.
+      '/api/session/\ud800/message',
+      '/api/session/C%3A%5C\udc00.jsonl',
     ].entries()) {
       const head = await h.ask(`hostile-${i}xx`, path)
       expect([path, head?.status]).toEqual([path, 400])

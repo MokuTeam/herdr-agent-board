@@ -5,8 +5,11 @@ import { changeWinter, readWinter, type WinterView } from '../../adapters/winter
 import { winterOpOf } from '../../core/winter.ts'
 import { json, type Route } from '../http.ts'
 
-/** `tree`: this board keeps the tree too. One without it (#1414 alone) would refuse what is hung. */
-const answer = (view: WinterView): Response => json(200, { ok: true, tree: true, ...view })
+/**
+ * `tree`: this board keeps the tree too. One without it (#1414 alone) would refuse what is hung. `made`: and
+ * what was made by hand for it (#1495).
+ */
+const answer = (view: WinterView): Response => json(200, { ok: true, tree: true, made: true, ...view })
 
 export function winterRoutes(): Route[] {
   return [

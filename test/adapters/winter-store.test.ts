@@ -67,3 +67,25 @@ test('a file that is no JSON is put aside whole, never written over', () => {
   expect(aside.sort()).toEqual(['winter.json.broken', 'winter.json.broken-2'])
   for (const name of aside) expect(readFileSync(`${stateDir()}/${name}`, 'utf8')).toBe(torn)
 })
+
+/** Written by the board's version before #1495: a snowman, two tasks and a riddle done, three hung, the star up. */
+const FIRST = await Bun.file(new URL('../fixtures/winter-first.json', import.meta.url)).text()
+
+test('the file of the version before is read as it is, and what comes now is added to it (#1495)', () => {
+  isolatedHome()
+  put(FIRST)
+  const was = JSON.parse(FIRST)['2026']
+  expect(readWinter(DEC).winter).toEqual({ ...was, tree: { ...was.tree, made: [] } })
+  changeWinter({ op: 'tree-done', id: 'day-8', won: ['mandarin'] }, DEC)
+  changeWinter({ op: 'tree-hang', id: 'mandarin', x: 0.5, y: 0.6, from: 'phone' }, DEC)
+  changeWinter({ op: 'tree-made', id: 'flake', how: 'cuts' }, DEC)
+  const { won, hung, done, made, ...rest } = onDisk()['2026'].tree
+  expect({ won: won.slice(0, -1), hung: hung.slice(0, -1), done: done.slice(0, -1), ...rest }).toEqual(was.tree)
+  expect([won.at(-1).id, hung.at(-1).id, done.at(-1).id, made]).toEqual([
+    'mandarin',
+    'mandarin',
+    'day-8',
+    [{ id: 'flake', how: 'cuts', at: DEC }],
+  ])
+  expect(onDisk()['2026'].snowmen).toEqual(was.snowmen)
+})

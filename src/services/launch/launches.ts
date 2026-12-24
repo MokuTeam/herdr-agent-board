@@ -4,10 +4,11 @@
 // it to the session it started, the card's buttons (dismiss, go to it, trust, close its tab) and
 // what the new-session window offers, the agents a start may pick among it (core/launch/agents.ts).
 import { hostname } from 'node:os'
-import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
+import { allCards, readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { cachedCodexModels } from '../../adapters/codex-home.ts'
 import { herdr, paneTab, paneTabTerminal, snapshot, workspaceList } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { pace } from '../../adapters/pacing.ts'
 import { findCommand } from '../../adapters/setup-facts.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
@@ -24,6 +25,7 @@ import { sameDir } from '../../core/launch/names.ts'
 import { refusalText } from '../../core/launch/place-text.ts'
 import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { forkCard } from '../../core/links.ts'
+import { paneOfKey } from '../../core/node-key.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { isPiItem, piSessionId } from '../../core/pi.ts'
 import { DEFAULT_PROFILE, shownProfiles } from '../../core/profiles.ts'
@@ -174,6 +176,7 @@ const LANE_ONLY = [
   'key',
   'spawnName',
   'spawnTerminal',
+  'spawnAgent',
   'category',
   'subLane',
   'updatedAt',
@@ -185,6 +188,19 @@ const LANE_ONLY = [
   'forkAt',
   'parent',
 ]
+/** How long herdr may show a start's terminal with no agent before its card there goes (moveStartCards). */
+const EMPTY_MS = 60_000
+/** What a start's card on its pane gives the session's own card (moveStartCards). */
+const START_CARD = [
+  'category',
+  'subLane',
+  'name',
+  'spawnName',
+  'profileWant',
+  'modelWant',
+  'parent',
+  'serviceStartBy',
+] as const
 const laneOnly = (key: string, allowName = false): boolean => {
   const card = readCard(key)
   if (!card) return true
@@ -269,6 +285,16 @@ export function createLaunches({
    * flight: `list` leaves them out.
    */
   const asking = new Map<string, Launch>()
+  /** Panes with the card of a start whose session has no id yet, a board's before this one too (#1506). */
+  const unnamed = new Set<string>()
+  try {
+    for (const [key, card] of allCards()) {
+      const pane = card.spawnTerminal ? paneOfKey(card.key ?? key) : null
+      if (pane) unnamed.add(pane)
+    }
+  } catch {} // A store that cannot be read: the board says so itself.
+  /** Of those, the ones whose terminal herdr shows with no agent, and since when. */
+  const empty = new Map<string, number>()
   const byId = (id: string): Launch | undefined => launches.get(id) ?? [...asking.values()].find(l => l.id === id)
   const closedTabs = new WeakSet<Launch>()
   removeLeftoverMessages()
@@ -416,6 +442,7 @@ export function createLaunches({
   function runLocal(l: Launch): void {
     runner
       .run(l)
+      .then(() => cardOnPane(l))
       .then(() => {
         l.state = 'done'
         l.doneAt = Date.now()
@@ -565,29 +592,112 @@ export function createLaunches({
   }
 
   /**
-   * On a node: a name spawn-agent left on its pane's card at that dialog (#805) goes to the session's own
-   * card once it has an id, unless that one has a name. It goes nowhere when the pane holds another
-   * terminal by now, or no Claude: the session it was for ended at the dialog.
+   * A start is over and its session has no id the board knows: Codex has one only after its first
+   * prompt, a launcher of one's own may not say it. What the session's card is to have is on the pane's
+   * card by then, so it is not lost with this process or with the launch (#1506).
    */
-  function moveAskedNames(items: Item[], panes: ReadonlyMap<string, string | null>): void {
-    for (const pane of new Set([...panes.keys(), ...asking.keys()])) {
+  async function cardOnPane(l: Launch): Promise<void> {
+    const key = `pane-${l.pane}`
+    // A refresh wrote it already: on the session's own card, or here, with the terminal if it was known.
+    const written = (): boolean =>
+      !!l.carded && (paneOfKey(l.carded) === null || (l.carded === key && !!readCard(key)?.spawnTerminal))
+    if (l.sessionId || !l.pane || written()) return
+    try {
+      const at = await paneTabTerminal(l.pane)
+      l.terminal ??= at.terminal
+      if (l.terminal && !written() && !l.closed) cardStart(l, key, at.agent)
+    } catch {} // The next refresh writes it, as for any start.
+  }
+
+  /** The card of a launch's session under the key it has now, `agent` there: its lane, name, model and parent. */
+  function cardStart(l: Launch, key: string, agent: string | null): void {
+    const terminal = paneOfKey(key) !== null && !l.sessionId ? l.terminal : null
+    const found = l.sessionId ? null : readCard(key)
+    // Written since the start began: the name and the lane on it are the owner's, and stay.
+    const own = found && (found.updatedAt ?? 0) >= l.startedAt ? found : null
+    // The pane is this start's own: the rest of a card there is an earlier one's, whose id herdr gave out again.
+    if (terminal && laneOnly(key, true)) removeCard(key)
+    const existing = readCard(key)
+    const prior = l.carded ? readCard(l.carded) : null
+    const priorUserName = typeof prior?.name === 'string' && prior.name ? prior.name : undefined
+    const priorAt = typeof prior?.updatedAt === 'number' ? prior.updatedAt : 0
+    const existingAt = typeof existing?.updatedAt === 'number' ? existing.updatedAt : 0
+    const writeUserName = !!priorUserName && (!existing?.name || priorAt >= existingAt)
+    const launchName = !l.resume && l.name.trim() ? l.name.trim() : undefined
+    writeCard(key, {
+      category: l.category,
+      ...subLanePatch(l.subLane, l.category, existing),
+      ...(writeUserName && { name: priorUserName }),
+      ...(launchName && (terminal || !existing?.spawnName) && { spawnName: launchName }),
+      // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
+      ...(l.codexFork
+        ? { name: l.name, ...(l.fork && forkCard(l.fork)) }
+        : l.agyFork
+          ? { ...(l.fork && forkCard(l.fork)) }
+          : l.agent === CODEX_AGENT
+            ? {}
+            : { profileWant: l.profile }),
+      ...(l.model && { modelWant: l.model }),
+      ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
+      ...(l.by && { serviceStartBy: l.by }),
+      // A launcher of one's own may start another agent than Claude: what herdr shows, once it does.
+      ...(terminal && { spawnTerminal: terminal, spawnAgent: agent ?? (l.agent === CLAUDE_AGENT ? '' : l.agent) }),
+      ...(own?.name && { name: own.name }),
+      ...(own?.category && { category: own.category, subLane: own.subLane ?? '' }),
+    })
+    if (terminal && l.pane) unnamed.add(l.pane)
+    l.carded = key
+  }
+
+  /**
+   * What a start left on its pane's card goes to the session's own card once it has an id; what that
+   * one says already stays. A launch leaves its lane and the rest there (cardStart), spawn-agent on a
+   * node the name of a Claude that stopped at the folder-trust dialog (#805). It goes nowhere when the
+   * pane holds another terminal by now, another agent, or none for EMPTY_MS (at the dialog: none at
+   * all): the session it was for has ended.
+   */
+  function moveStartCards(items: Item[], panes: ReadonlyMap<string, string | null>): void {
+    const asked = nodeConfig(deps.cfg.node) ? [...panes.keys(), ...asking.keys()] : []
+    for (const pane of new Set([...unnamed, ...asked])) {
       const key = `pane-${pane}`
       const card = readCard(key)
-      if (!card?.spawnTerminal) continue
+      if (!card?.spawnTerminal) {
+        unnamed.delete(pane)
+        empty.delete(pane)
+        continue
+      }
+      const start = !!card.category
       const same = panes.get(pane) === card.spawnTerminal
-      const it = same ? items.find(i => i.pane === pane && i.agent === CLAUDE_AGENT && !i.sleeping) : undefined
-      if (it && !it.session) continue // Still at the dialog, or on its way up.
+      const there = same ? items.find(i => i.pane === pane && !i.sleeping) : undefined
+      const agent = start ? card.spawnAgent : CLAUDE_AGENT
+      const it = agent && there?.agent !== agent ? undefined : there
+      // herdr was asked before the pane was there, or does not see the agent for a moment.
+      if (!it && [...launches.values()].some(l => l.pane === pane)) continue
+      if (start && same && !there) {
+        const since = empty.get(pane) ?? Date.now()
+        empty.set(pane, since)
+        if (Date.now() - since < EMPTY_MS * pace()) continue
+      }
+      empty.delete(pane)
       try {
+        // Still at the dialog, not prompted yet, or on its way up, under the id of a sleeper that had the pane too.
+        if (it && (!it.session || it.unnamed)) {
+          if (!agent && it.agent) writeCard(key, { spawnAgent: it.agent })
+          continue
+        }
         const own = it && readCard(it.key)
-        if (it && card.spawnName && !own?.name && !own?.spawnName) writeCard(it.key, { spawnName: card.spawnName })
-        if (laneOnly(key)) removeCard(key)
-        else writeCard(key, { spawnName: '', spawnTerminal: '' })
+        const said = { ...own, spawnName: own?.name || own?.spawnName, subLane: own?.category || own?.subLane }
+        const fields = (start ? START_CARD : (['spawnName'] as const)).filter(k => card[k] && !said[k])
+        if (it && fields.length) writeCard(it.key, Object.fromEntries(fields.map(k => [k, card[k]])))
+        if (laneOnly(key, start)) removeCard(key)
+        else writeCard(key, { spawnName: '', spawnTerminal: '', spawnAgent: '' })
+        unnamed.delete(pane)
       } catch {} // A locked card: the next refresh tries again.
     }
   }
 
   function observe(items: Item[], panes?: ReadonlyMap<string, string | null>): void {
-    if (panes && nodeConfig(deps.cfg.node)) moveAskedNames(items, panes)
+    if (panes) moveStartCards(items, panes)
     observeAsking(items)
     const claimed = new Set<string>()
     // A pi session started with the board's id is keyed by its file, whose name holds that id.
@@ -623,36 +733,15 @@ export function createLaunches({
       l.key = it.key
       l.pane ??= it.pane
       // Its card gets the lane under the key it has now. A Claude pane is keyed by its session id
-      // in a moment, so only other agents get a card by their pane.
-      if (l.carded !== it.key && (it.session || it.agent !== 'claude')) {
+      // in a moment, so only other agents get a card by their pane. One that goes by the id of a sleeper
+      // which had the pane has none of its own yet: that card is the sleeper's (#1506).
+      const sleepers = !l.sessionId && !!it.unnamed
+      if (l.carded !== it.key && (it.session || it.agent !== 'claude') && !sleepers) {
         try {
-          const existing = readCard(it.key)
-          const prior = l.carded ? readCard(l.carded) : null
-          const priorUserName = typeof prior?.name === 'string' && prior.name ? prior.name : undefined
-          const priorAt = typeof prior?.updatedAt === 'number' ? prior.updatedAt : 0
-          const existingAt = typeof existing?.updatedAt === 'number' ? existing.updatedAt : 0
-          const writeUserName = !!priorUserName && (!existing?.name || priorAt >= existingAt)
-          const launchName = !l.resume && l.name.trim() ? l.name.trim() : undefined
-          writeCard(it.key, {
-            category: l.category,
-            ...subLanePatch(l.subLane, l.category, existing),
-            ...(writeUserName && { name: priorUserName }),
-            ...(launchName && !existing?.spawnName && { spawnName: launchName }),
-            // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
-            ...(l.codexFork
-              ? { name: l.name, ...(l.fork && forkCard(l.fork)) }
-              : l.agyFork
-                ? { ...(l.fork && forkCard(l.fork)) }
-                : l.agent === CODEX_AGENT
-                  ? {}
-                  : { profileWant: l.profile }),
-            ...(l.model && { modelWant: l.model }),
-            ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
-            ...(l.by && { serviceStartBy: l.by }),
-          })
+          const before = l.carded
+          cardStart(l, it.key, it.agent ?? null)
           // pi's card is under its file and agy's under its conversation id: the start card goes once moved.
-          if ((isPiItem(it) || isAgyItem(it)) && l.carded && laneOnly(l.carded, true)) removeCard(l.carded)
-          l.carded = it.key
+          if ((isPiItem(it) || isAgyItem(it)) && before && laneOnly(before, true)) removeCard(before)
         } catch {}
       }
     }

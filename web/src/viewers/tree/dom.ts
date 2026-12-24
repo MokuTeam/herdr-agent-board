@@ -37,5 +37,6 @@ export function sprite(cell: number, className = ''): HTMLElement {
   return el
 }
 
-/** A decoration's picture. */
-export const toySprite = (id: string, className = ''): HTMLElement => sprite(TOYS[id]?.cell ?? CELLS.box, className)
+/** A decoration's picture, out of the sheet it is in. */
+export const toySprite = (id: string, className = ''): HTMLElement =>
+  sprite(TOYS[id]?.cell ?? CELLS.box, `${className}${TOYS[id]?.more ? ' more' : ''}`)

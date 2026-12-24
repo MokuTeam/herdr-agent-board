@@ -119,6 +119,24 @@ describe('events', () => {
     if (posix) expect(mode(file)).toBe(0o600)
   })
 
+  test('a summary read again gets what stood ahead of it once, and keeps the rest of its line (#1502)', () => {
+    const origin = { provider: 'claude', session: 's1', ref: 's' }
+    const base = { id: eventId(origin), at: '2026-12-04T10:00:00.000Z', origin, kind: 'summary' as const }
+    const shown = (text: string): SessionEvent => ({ ...user('s', text), id: eventId(origin, 1) })
+    const held: SessionEvent = { ...base, text: 'We did a.', upTo: 'claude:s1:1' }
+    appendSessionLog('log-1', [user('1', 'a'), held, user('2', 'b')])
+    mendSessionLog('log-1', [{ ...base, text: 'other', before: [shown('first')] }])
+    const mended = [user('1', 'a'), { ...held, before: [shown('first')] }, user('2', 'b')]
+    expect(readSessionLog('log-1')).toEqual({ events: mended, bad: 0 })
+    mendSessionLog('log-1', [{ ...base, text: 'other', before: [shown('second')] }])
+    expect(readSessionLog('log-1').events).toEqual(mended)
+    // One that would not read back changes nothing.
+    appendSessionLog('log-2', [held])
+    const broken = { ...user('9', 'x'), id: 'none' }
+    expect(() => mendSessionLog('log-2', [{ ...base, text: '', before: [broken] }])).toThrow(/not a session event/)
+    expect(readSessionLog('log-2').events).toEqual([held])
+  })
+
   test("a log id is the board's own: no path in it", () => {
     for (const id of ['', '../x', 'a/b', 'a\\b', 'C:x', 'x'.repeat(129)]) expect(() => sessionLogDir(id)).toThrow()
     expect(sessionLogDir('ab_C-9')).toBe(join(sessionLogsDir(), 'ab_C-9'))

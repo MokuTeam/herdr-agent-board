@@ -1,9 +1,11 @@
 // The decorations with a character (#1415): what each one looks like beyond its picture, what it does
 // by itself while the tree is on show, and what comes of poking it. The rest of them have a line to
 // say, or a few (tree.toy.<id>.poke.<n>), one after the other.
-import { CELLS, contextOf, TOYS } from '../../models/tree.ts'
+import { paintTree, sheets } from '../../components/tree-paint.ts'
+import { CELLS, contextOf, MORE_CELLS, TOYS, TREE_ASPECT, treeDay } from '../../models/tree.ts'
 import { make, showCell } from './dom.ts'
 import { type TreeHost, timers } from './host.ts'
+import { sparks } from './sparks.ts'
 
 export interface Character {
   /** The line of its story. */
@@ -11,7 +13,20 @@ export interface Character {
   poke(): void
   /** Somebody looks at it closely. */
   looked?(): void
+  /** In the hand, and how fast it goes, px/s. */
+  dragged?(vx: number): void
+  /** Something was hung, moved or taken off. */
+  changed?(): void
   destroy(): void
+}
+
+/** Another decoration, as seen from this one. */
+export interface Near {
+  id: string
+  /** From this hook to that one, shares of the tree's height. */
+  dx: number
+  dy: number
+  kick(speed: number): void
 }
 
 export interface Hold {
@@ -20,7 +35,15 @@ export interface Hold {
   picture: HTMLElement
   /** A number of this browser's own. */
   machine: number
-  tell(text: string): void
+  tell(text: string | HTMLElement): void
+  /** The frog says it. */
+  say(text: string): void
+  /** What else hangs there, the nearest first. */
+  near(): Near[]
+  /** All the others feel it, degrees per second. */
+  sway(speed: number): void
+  /** It snows over the whole stage for a while. */
+  snow(): void
   /** The angle it hangs at from now on. */
   rest(angle: number): void
   /** A push, degrees per second. */
@@ -131,6 +154,279 @@ const SPECIAL: Record<string, Special> = {
     },
   }),
 
+  // Eaten slice by slice. What is left of it is the peel, until nobody looks.
+  mandarin({ host, el, picture, tell }, after) {
+    let eaten = 0
+    const show = () => {
+      showCell(picture, eaten > 3 ? MORE_CELLS.peel : eaten ? MORE_CELLS.peeled : (TOYS.mandarin?.cell ?? 0))
+      el.dataset.eaten = String(eaten)
+    }
+    const grow = () =>
+      after(45_000, () => {
+        if (el.matches(':hover, .told')) return grow()
+        eaten = 0
+        show()
+      })
+    return {
+      story: () => host.t(eaten > 3 ? 'tree.toy.mandarin.at.5' : 'tree.toy.mandarin.story'),
+      poke() {
+        if (eaten > 3) return tell(host.t('tree.toy.mandarin.at.5'))
+        eaten++
+        show()
+        tell(host.t(`tree.toy.mandarin.at.${eaten}`))
+        if (eaten < 4) return
+        host.found('mandarin')
+        grow()
+      },
+    }
+  },
+
+  // What hangs within his reach does not hang still.
+  cat({ host, el, picture, tell, kick, near }, after) {
+    const REACH = 0.19
+    let pushed = 0
+    let busy = false
+    const push = (): 'heavy' | 'pushed' | 'alone' => {
+      const by = near().find(n => Math.hypot(n.dx, n.dy) < REACH && Math.abs(n.dx) > 0.02)
+      if (!by) return 'alone'
+      busy = true
+      const side = Math.sign(by.dx)
+      el.classList.toggle('left', side < 0)
+      showCell(picture, MORE_CELLS.paw)
+      const heavy = !!TOYS[by.id]?.heavy
+      after(110, () => (heavy ? kick(-side * 260) : by.kick(-side * 430)))
+      after(620, () => {
+        showCell(picture, TOYS.cat?.cell ?? 0)
+        busy = false
+      })
+      if (++pushed === 3) host.found('cat')
+      return heavy ? 'heavy' : 'pushed'
+    }
+    const later = () =>
+      after(9000 + Math.random() * 9000, () => {
+        if (!busy && !document.hidden && !host.still() && !el.matches('.held')) push()
+        later()
+      })
+    later()
+    return {
+      poke() {
+        if (busy) return
+        const how = push()
+        if (how === 'pushed') tell(host.t(`tree.toy.cat.poke.${1 + ((pushed - 1) % 3)}`))
+        else tell(host.t(`tree.toy.cat.${how}`))
+      },
+    }
+  },
+
+  // Somebody was here before.
+  candy({ host, picture, tell, near }, after) {
+    let asked = 0
+    return {
+      poke() {
+        picture.classList.add('flat')
+        after(5200, () => picture.classList.remove('flat'))
+        const who = near()[0]?.id
+        const n = asked++ % 3
+        if (n === 0) tell(host.t('tree.toy.candy.empty'))
+        else if (n === 2) tell(host.t('tree.toy.candy.smell'))
+        else
+          tell(who ? host.t('tree.toy.candy.who', { who: host.t(`tree.toy.${who}`) }) : host.t('tree.toy.candy.nobody'))
+      },
+    }
+  },
+
+  // The very tree it hangs on is in it. Shaken, it snows, and not only in there.
+  globe({ host, picture, tell, say, sway, snow }, after) {
+    const inside = make('canvas', 'toy-inside', { 'aria-hidden': 'true' })
+    picture.append(inside)
+    let gone = false
+    let looks = ''
+    let was = 0
+    /** Which way the hand went last, how often it has turned about, and when. */
+    let way = 0
+    let turns = 0
+    let at = 0
+    let asked = 0
+    let snowing = false
+    const paint = () => {
+      const { hung, star } = host.tree()
+      const next = JSON.stringify([hung.map(h => [h.id, h.x, h.y]), star > 0])
+      if (next === looks) return
+      looks = next
+      void Promise.all([host.picture('tree-small.webp'), sheets(host.picture, hung, '-small')]).then(
+        ([body, both]) => {
+          const ctx = inside.getContext('2d')
+          if (gone || !ctx || next !== looks) return
+          const high = 132
+          inside.height = high + 16
+          inside.width = Math.round(high * TREE_ASPECT)
+          ctx.translate(0, 16)
+          paintTree(ctx, body, both, { hung, star }, inside.width, high)
+        },
+        () => {},
+      )
+    }
+    paint()
+    const shaken = () => {
+      if (snowing) return
+      snowing = true
+      picture.classList.add('shaken')
+      snow()
+      say(host.t('tree.toy.globe.snow'))
+      host.found('globe')
+      after(5600, () => say(host.t('tree.toy.globe.who')))
+      after(12_000, () => {
+        snowing = false
+        picture.classList.remove('shaken')
+      })
+    }
+    return {
+      changed: paint,
+      // What the hand does to the globe is done to all that is in it, and the tree is in it.
+      dragged(vx) {
+        if (!host.still()) sway((was - vx) * 0.055)
+        was = vx
+        if (Math.abs(vx) < 260 || Math.sign(vx) === way) return
+        const now = performance.now()
+        turns = now - at < 700 ? turns + 1 : 1
+        way = Math.sign(vx)
+        at = now
+        if (turns < 5) return
+        turns = 0
+        shaken()
+      },
+      poke() {
+        if (snowing) return tell(host.t('tree.toy.globe.who'))
+        if (performance.now() - at > 4000) asked = 0
+        at = performance.now()
+        sway(asked % 2 ? 60 : -60)
+        if (++asked < 3) return tell(host.t(`tree.toy.globe.more.${asked}`))
+        asked = 0
+        shaken()
+      },
+      destroy() {
+        gone = true
+      },
+    }
+  },
+
+  // It counts what hangs on this tree and nothing else.
+  receipt: ({ host, tell }) => {
+    let asked = 0
+    return {
+      poke() {
+        if (asked++ % 2) return tell(host.t('tree.toy.receipt.why'))
+        const { hung } = host.tree()
+        const vars = { n: hung.length, d: Math.max(1, treeDay(Date.now())) }
+        const eaten = document.querySelector('.tree-toy[data-toy="mandarin"][data-eaten="4"]')
+        const rows = ['title', 'toys', 'days', 'frog', 'smell', 'hours', 'round', 'total', eaten ? 'paid' : 'end']
+        tell(
+          make(
+            'span',
+            'toy-receipt',
+            {},
+            {},
+            ...rows.map((name, i) => {
+              const [what = '', much] = host.t(`tree.toy.receipt.${name}`, vars).split('|')
+              return make(
+                'span',
+                much === undefined ? 'wide' : name,
+                { style: `--i: ${i}` },
+                {},
+                make('span', '', {}, {}, what),
+                much !== undefined && make('span', '', {}, {}, much),
+              )
+            }),
+          ),
+        )
+      },
+    }
+  },
+
+  mitten({ host, tell, kick, near }, after) {
+    let n = 0
+    return {
+      poke() {
+        for (const [i, by] of [210, -330, 330, -300].entries()) after(i * 190, () => kick(by))
+        const cold = near().some(o => o.id === 'limit' && Math.hypot(o.dx, o.dy) < 0.22)
+        n++
+        tell(host.t(cold && n % 2 ? 'tree.toy.mitten.thaw' : `tree.toy.mitten.poke.${1 + ((n - 1) % 2)}`))
+      },
+    }
+  },
+
+  // One of the two is out, by what it is like outside.
+  house({ host, picture, tell }, after) {
+    const duty = () => {
+      const now = host.weather()
+      return now ? (now.wet ? MORE_CELLS.rainy : MORE_CELLS.sunny) : (TOYS.house?.cell ?? 0)
+    }
+    showCell(picture, duty())
+    return {
+      story() {
+        const now = host.weather()
+        if (!now) return host.t('tree.toy.house.story')
+        const t = Math.round(now.t)
+        const degrees = `${t > 0 ? '+' : t < 0 ? '\u2212' : ''}${Math.abs(t)}°`
+        return host.t(now.wet ? 'tree.toy.house.wet' : 'tree.toy.house.dry', { t: degrees })
+      },
+      changed: () => showCell(picture, duty()),
+      poke() {
+        const now = duty()
+        const { sunny, rainy } = MORE_CELLS
+        // With no weather to go by each of them has a look out and goes back in.
+        showCell(picture, now === rainy ? sunny : rainy)
+        if (now === TOYS.house?.cell) after(900, () => showCell(picture, sunny))
+        after(1900, () => showCell(picture, duty()))
+        tell(host.t(now === TOYS.house?.cell ? 'tree.toy.house.both' : 'tree.toy.house.off'))
+      },
+    }
+  },
+
+  walnut({ host, picture, tell }) {
+    let n = 0
+    return {
+      poke() {
+        const open = n++ % 2 === 0
+        showCell(picture, open ? MORE_CELLS.nutOpen : (TOYS.walnut?.cell ?? 0))
+        picture.classList.toggle('lamp', open)
+        const night = new Date().getHours() < 6
+        if (!open) tell(host.t('tree.toy.walnut.shut'))
+        else tell(host.t(night ? 'tree.toy.walnut.night' : `tree.toy.walnut.open.${1 + (((n - 1) / 2) % 2)}`))
+      },
+    }
+  },
+
+  // Burns once. The frog has another one, always the last.
+  sparkler({ host, el, tell, say }, after) {
+    let at: 'dry' | 'burns' | 'out' = 'dry'
+    let fire: { destroy(): void } | null = null
+    const BURNS = 14_000
+    return {
+      story: () => host.t(`tree.toy.sparkler.${at === 'dry' ? 'story' : at}`),
+      poke() {
+        if (at === 'dry') {
+          at = 'burns'
+          el.classList.add('burns')
+          if (!host.still()) fire = sparks(el, BURNS)
+          after(BURNS, () => {
+            at = 'out'
+            el.classList.replace('burns', 'burnt')
+            fire?.destroy()
+            fire = null
+          })
+          after(BURNS + 11_000, () => {
+            at = 'dry'
+            el.classList.remove('burnt')
+            say(host.t('tree.toy.sparkler.new'))
+          })
+        }
+        tell(host.t(`tree.toy.sparkler.${at}`))
+      },
+      destroy: () => fire?.destroy(),
+    }
+  },
+
   friday: ({ host, tell }) => ({
     poke() {
       const now = new Date()
@@ -158,6 +454,11 @@ export function character(id: string, hold: Hold): Character {
       if (!own.poke || id === 'node-modules') tell(line())
     },
     ...(own.looked && { looked: own.looked }),
-    destroy: wait.clear,
+    ...(own.dragged && { dragged: own.dragged }),
+    ...(own.changed && { changed: own.changed }),
+    destroy() {
+      wait.clear()
+      own.destroy?.()
+    },
   }
 }

@@ -5,13 +5,15 @@
 // - Both terminals, the session's own and Console, open, take keys and close, on either machine.
 // - A page that closes leaves nothing reading there; so does a link that breaks, and the page is
 //   told which machine does not answer.
-// - What the page gave up on while the link stood still is not done later: keys typed again arrive once.
+// - What the page gave up on while a link stood still, the node's to the master or the master's to the
+//   node of the session, is not done later: keys typed again arrive once.
 // - Who it is not for: a page without the token or the header, another site, a session of the node, a
 //   caller through the node's tunnel or its Tailscale, a node whose owner is turned off or that is
 //   revoked, and nobody with the terminal off on the master or on the page's own machine.
 // - The master's page and a phone signed in there open a node session's terminal as before.
-import { expect, test } from 'bun:test'
+import { expect, onTestFinished, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { connect, createServer } from 'node:net'
 import { join } from 'node:path'
 import { LOGIN_COOKIE } from '../../src/core/access.ts'
 import type { BoardPayload } from '../../src/core/payload.ts'
@@ -261,6 +263,105 @@ test('what the page gave up on while the link stood still is not done later; typ
     expect((await post(m.term(key, 'shell/input'), { session, steps: [{ text: 'ls' }] })).status).toBe(200)
     await Bun.sleep(700)
     expect(did(box, 'pane close')).toEqual([])
+  }
+}, 90_000)
+
+/** The network between the master and a node's door, as TCP: stall() holds what the master sends, until the call it gives. */
+async function wire(): Promise<{ port: number; to(port: number): void; stall(): () => void }> {
+  const port = await unusedPort()
+  let door = 0
+  let held: (() => void)[] | null = null
+  const pass = (fn: () => void): void => void (held ? held.push(fn) : fn())
+  const server = createServer(from => {
+    const up = connect(door, '127.0.0.1')
+    from.on('data', d => pass(() => up.write(d)))
+    from.on('close', () => pass(() => up.end()))
+    up.on('data', d => from.write(d))
+    up.on('close', () => from.destroy())
+    for (const s of [from, up]) s.on('error', () => s.destroy())
+  }).listen(port, '127.0.0.1')
+  onTestFinished(() => void server.close())
+  return {
+    port,
+    to: p => {
+      door = p
+    },
+    stall: () => {
+      held = []
+      return () => {
+        const all = held ?? []
+        held = null
+        for (const fn of all) fn()
+      }
+    },
+  }
+}
+
+test('nor while the link from the master to the node that runs the session stood still, from either page (#1500)', async () => {
+  const net = await wire()
+  const m = await mesh({
+    // Longer than the stalls: the link is slow here, not gone.
+    env: { BOARD_NODE_DEAD_MS: '30000' },
+    deviceCfg: (id, node) => {
+      if (id !== 'server-2') return {}
+      net.to(node.doorPort)
+      return { link: { kind: 'direct', url: `http://127.0.0.1:${net.port}` } }
+    },
+  })
+  const did = (what: string): number => m.b.box.calls().filter(c => c.join(' ').startsWith(what)).length
+  const yes = { session: CODEX, steps: [{ text: 'yes' }, { key: 'enter' }] }
+  const master = (rest: string): string => `${m.pair.master.url}/api/term/${encodeURIComponent(KEYS.node)}/${rest}`
+  for (const [name, at] of [
+    ["the master's page", master],
+    ["a node's page", (rest: string) => m.term(KEYS.node, rest)],
+  ] as const) {
+    const before = typed(m.b.box).length
+    const [opened, closed] = [did('tab create'), did('pane close')]
+    const givenUp = (rest: string, body: unknown): Promise<string> =>
+      fetch(at(rest), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(400),
+      }).then(
+        res => `answered ${res.status}`,
+        () => 'given up',
+      )
+    let goOn = net.stall()
+    expect([name, await givenUp('agent/input', yes), await givenUp('shell/open', {})]).toEqual([
+      name,
+      'given up',
+      'given up',
+    ])
+    await Bun.sleep(300)
+    goOn()
+    await Bun.sleep(1200)
+    expect([name, typed(m.b.box).length, did('tab create')]).toEqual([name, before, opened])
+    expect((await post(at('agent/input'), yes)).status).toBe(200)
+    expect(typed(m.b.box).slice(before)).toEqual([
+      ['send-text', 'w1:p1', 'yes'],
+      ['send-keys', 'w1:p1', 'enter'],
+    ])
+    // Its page still waits after 3 seconds: typed whole, once.
+    goOn = net.stall()
+    const waited = post(at('agent/input'), yes)
+    await Bun.sleep(3000)
+    goOn()
+    expect([name, (await waited).status]).toEqual([name, 200])
+    expect(typed(m.b.box).slice(before + 2)).toEqual([
+      ['send-text', 'w1:p1', 'yes'],
+      ['send-keys', 'w1:p1', 'enter'],
+    ])
+    // A close given up on leaves the shell.
+    expect((await post(at('shell/open'))).status).toBe(200)
+    goOn = net.stall()
+    expect(await givenUp('shell/close', {})).toBe('given up')
+    await Bun.sleep(300)
+    goOn()
+    await Bun.sleep(1200)
+    expect([name, did('pane close')]).toEqual([name, closed])
+    expect((await post(at('shell/close'))).status).toBe(200)
+    expect(did('pane close')).toBe(closed + 1)
   }
 }, 90_000)
 

@@ -5,26 +5,15 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { emptyTree, type Tree } from '../../../src/core/winter-tree.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { reducedMotion } from '../models/spring.ts'
-import {
-  BULB_COLORS,
-  BULB_LAYERS,
-  dryness,
-  garland,
-  garlandLit,
-  hasNews,
-  LAST_GREEN,
-  STAR_ROOM,
-  TREE_ASPECT,
-  treeDay,
-} from '../models/tree.ts'
+import { BULB_COLORS, BULB_LAYERS, dryness, garland, garlandLit, hasNews, LAST_GREEN, treeDay } from '../models/tree.ts'
 import { useSeasons } from '../state/SeasonProvider.tsx'
 import { useStore } from '../state/store.ts'
 import { frogHere, openTree, treeShine, useTreeStands } from '../state/tree.ts'
 import { useTreeKnown, useWinter } from '../state/winter.ts'
+import type { paint } from '../viewers/small-tree.ts'
 import { classNames } from './class-names.ts'
-import { besideApp } from './files/viewers.ts'
+import { besideApp, loadViewer } from './files/viewers.ts'
 import { useMidnight } from './midnight.ts'
-import { paintTree, picture } from './tree-paint.ts'
 
 export function TreeCorner() {
   const { settings, now } = useSeasons()
@@ -101,19 +90,9 @@ const SmallTree = memo(function SmallTree({ tree, news, dry, asks }: SmallTreePr
   // biome-ignore lint/correctness/useExhaustiveDependencies: `look` is what of the tree is painted
   useEffect(() => {
     let gone = false
-    void Promise.all([picture('tree-small.webp'), picture('tree-toys-small.webp')]).then(([body, toys]) => {
-      const el = canvas.current
-      const ctx = el?.getContext('2d')
-      if (gone || !el || !ctx) return
-      const scale = Math.min(2, window.devicePixelRatio || 1)
-      // Its canvas goes over the top of the button by the room of the star.
-      el.height = Math.round(el.offsetHeight * scale)
-      const height = Math.round(el.height / (1 + STAR_ROOM))
-      el.width = Math.round(height * TREE_ASPECT)
-      ctx.translate(0, el.height - height)
-      paintTree(ctx, body, toys, tree, el.width, height, { dry })
-      setPainted(true)
-    }, noPicture)
+    void loadViewer<{ paint: typeof paint }>('small-tree')
+      .then(small => canvas.current && small.paint(canvas.current, tree, dry, () => gone))
+      .then(done => done && setPainted(true), noPicture)
     return () => {
       gone = true
     }

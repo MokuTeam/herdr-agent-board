@@ -1467,6 +1467,12 @@ and the log so far), not the output it ended with, which the outcome counts as
 `error_message`. A PDF and the tool definitions a tool search loaded do not go along: a line stands in
 their place, with the PDF's title when Claude Code kept one, and the outcome counts them.
 
+After a compaction Claude Code (2.1.337 and later) also shows its model your earlier messages and the
+closing replies to them, long ones cut, ahead of the summary. They go along, ahead of the summary too.
+Claude Code writes them down with its first request after the compaction, so a session moved before
+that request goes without them, and the outcome counts it as `kept_before_summary`. When the move is
+undone, the next one looks for them again.
+
 The outcome always names the model the target starts on. `--model` picks it. Without it, a session that
 comes back to Claude Code goes on with the model it last ran there, by the rule a wake follows: the
 full name its start asked for, else the model family of its last Claude Code turn, as the profile sets
@@ -1934,7 +1940,10 @@ It runs commands on this computer, so:
   typed in herdr itself.
 - Keys never land late: a request herdr is slow with shows "Waiting for herdr", the page gives
   it up after 8 s and drops what was typed meanwhile (and says so), and the server starts no
-  herdr call for a request older than 4 s. The first call that fails stops the rest of it.
+  herdr call for a request older than 4 s. The first call that fails stops the rest of it. For a
+  session on another computer the request also starts within 4 s of when the master sent it (it
+  tells the node, by the node's own clock), so what a link that stood still brings later is not
+  typed, and opens or closes no shell.
 - `"terminal": false` in config.json turns it off: no button, and every terminal route answers
   404 (for a board opened from a phone through a tunnel, say).
 

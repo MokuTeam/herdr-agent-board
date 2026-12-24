@@ -1,7 +1,7 @@
 // A picture of the tree to show around (#1415): drawn here, on a canvas, from what the window shows.
 // Nothing is sent: it is copied or saved by whoever asked for it.
 import { winterOf } from '../../../../src/core/winter.ts'
-import { paintTree } from '../../components/tree-paint.ts'
+import { paintTree, sheets } from '../../components/tree-paint.ts'
 import { BULB_LAYERS, dryness, garlandHangs, garlandLit, STAR_ROOM, TOYS, TREE_ASPECT } from '../../models/tree.ts'
 import { button, make } from './dom.ts'
 import type { Task, TaskHost } from './host.ts'
@@ -83,12 +83,12 @@ const WRITTEN: Record<string, { text: string; x: number; y: number; size: number
 }
 
 async function drawn(host: TaskHost): Promise<HTMLCanvasElement> {
-  const [body, toys, frog] = await Promise.all([
+  const tree = host.tree()
+  const [body, both, frog] = await Promise.all([
     host.picture('tree-big.webp'),
-    host.picture('tree-toys.webp'),
+    sheets(host.picture, tree.hung),
     frogPicture(host),
   ])
-  const tree = host.tree()
   const canvas = make('canvas', 'shot-picture', { width: String(W), height: String(H) })
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('no canvas')
@@ -107,12 +107,12 @@ async function drawn(host: TaskHost): Promise<HTMLCanvasElement> {
     ctx.fillRect(-wide, -high * 0.5, wide * 3, high)
   }
   const spot = (x: number, y: number) => ({ x: x * wide, y: y * high })
-  paintTree(ctx, body, toys, tree, wide, high, {
+  paintTree(ctx, body, both, tree, wide, high, {
     larger: 1,
     dry: dryness(Date.now()),
     garland() {
       if (!garlandHangs(tree)) return
-      paintGarland(ctx, spot, high, toys)
+      paintGarland(ctx, spot, high, both.toys)
       if (lit) for (let i = 0; i < BULB_LAYERS; i++) paintGlow(ctx, i, spot, high)
     },
   })
