@@ -1,7 +1,7 @@
-// A card and an archive record have a file no other key's can be (#1123), and every file a version
-// before wrote is still found, read and written where it is.
+// Two keys never share a card's or an archive record's file (#1123), and this version and the ones
+// before it find each other's.
 import { expect, onTestFinished, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   archivedFiles,
@@ -79,7 +79,7 @@ test('two keys that had one file keep separate cards and archive records', () =>
   }
 })
 
-test('no two names differ only in case, and every system takes them, whatever the key', () => {
+test('every key has a file of its own, under a name every system takes', () => {
   isolatedHome()
   const long = `/home/anna/.pi/agent/sessions/${'deep-folder/'.repeat(40)}2026-12-01_${SID}.jsonl`
   const keys = [
@@ -97,26 +97,34 @@ test('no two names differ only in case, and every system takes them, whatever th
   ]
   for (const key of keys) writeCard(key, { name: key })
   for (const key of keys) expect(readCard(key)).toMatchObject({ key, name: key })
-  const names = namesIn(cardsDir()).filter(n => n !== 'Atlas.json' && n !== 'atlas.json')
-  expect(names).toHaveLength(keys.length - 2)
-  expect(new Set(names.map(n => n.toLowerCase())).size).toBe(names.length)
+  const names = namesIn(cardsDir())
+  expect(names).toHaveLength(keys.length)
   for (const n of names) {
     expect(n).toMatch(/^[A-Za-z0-9_~-]+\.json$/)
-    expect(n.length).toBeLessThan(120)
+    // The temporary file of a write is named after it too.
+    expect(`${n}.4194304.tmp`.length).toBeLessThanOrEqual(255)
     expect(n).not.toMatch(/^(con|prn|aux|nul|com\d|lpt\d)\./i)
   }
 })
 
-test('a key the old name did not change keeps its file name', () => {
+test('a version before finds by its key what this one wrote, and this one what that version changed after a rollback', () => {
   isolatedHome()
-  for (const key of [SID, 'pane-12', 'a_b', 's1', 'x'.repeat(200)]) {
-    writeCard(key, { name: 'n' })
+  const keys = [SID, 'pane-12', 'a_b', 'pane-w1:p2', '@server-2:pane-w1:p2', PI, 'карточка', `/${'x'.repeat(237)}`]
+  for (const key of keys) {
+    writeCard(key, { name: 'n', ask: 'Which one?' })
     updateArchived(key, () => record(key, 'n'))
-    expect(readBefore(cardsDir(), key)).toMatchObject({ key, name: 'n' })
+    const card = readBefore(cardsDir(), key)
+    expect(card).toMatchObject({ key, name: 'n', ask: 'Which one?' })
     expect(readBefore(archiveDir(), key)).toMatchObject({ key, name: 'n' })
+    // The question dismissed there, the card moved to another lane, the record returned.
+    const { ask: _ask, ...dismissed } = card
+    writeBefore(cardsDir(), key, { ...dismissed, category: 'acme' })
+    writeBefore(archiveDir(), key, record(key, 'n', { state: 'restoring' }))
+    expect(readCard(key)).toEqual({ ...dismissed, category: 'acme' })
+    expect(getArchived(key)?.state).toBe('restoring')
   }
-  expect(namesIn(cardsDir())).toHaveLength(5)
-  expect(namesIn(archiveDir())).toHaveLength(5)
+  expect(namesIn(cardsDir())).toEqual(keys.map(nameBefore).sort())
+  expect(namesIn(archiveDir())).toEqual(keys.map(nameBefore).sort())
 })
 
 test('a file a version before wrote is read and written where it is, so that version finds it after a rollback', () => {
@@ -161,61 +169,110 @@ test('a file two keys share is the one its record names; the other starts clean 
   }
 })
 
-test('a second file a version before wrote beside a new one is read with it as one, and the next write leaves one', () => {
-  isolatedHome()
-  const key = 'pane-w1:p2'
-  writeCard(key, { name: 'Anna', category: 'atlas' })
+/** The key's card and record under names of their own, as another key had the plain ones; that key is gone since. */
+function besideAnother(key: string, other: string): void {
+  writeCard(other, { name: 'Ben' })
+  updateArchived(other, () => record(other, 'Ben'))
+  writeCard(key, { name: 'Anna', category: 'atlas', ask: 'Which one?' })
   changeTodos(key, { op: 'add', text: 'first', owner: 'user', by: 'user' })
   updateArchived(key, () => record(key, 'Anna', { note: 'old', held: [held('r1', key), held('r2', key)] }))
-  // The board not restarted yet, or the version before after a rollback, knows only the old name.
-  const later = Date.now() + 1000
-  const second = { id: 't2', text: 'second', owner: 'user', by: 'user', at: later }
-  writeBefore(cardsDir(), key, { key, category: 'acme', todos: [second], updatedAt: later })
+  removeCard(other)
+  updateArchived(other, () => null)
+}
+/** What a version before writes for the key then: a file of its own under the plain name. */
+function secondFile(key: string): void {
+  const at = Date.now() + 1000
+  const second = { id: 't2', text: 'second', owner: 'user', by: 'user', at }
+  writeBefore(cardsDir(), key, { key, category: 'acme', todos: [second], updatedAt: at })
   writeBefore(archiveDir(), key, record(key, 'Anna', { archivedAt: 5, held: [held('r2', key), held('r3', key)] }))
+}
+const KEY = 'pane-w1:p2'
+const OTHER = 'pane-w1_p2'
 
-  const joined = { key, name: 'Anna', category: 'acme', todos: [{ text: 'first' }, { text: 'second' }] }
-  expect(readCard(key)).toMatchObject(joined)
+test('a key whose plain name is free again goes back to it at its next write', () => {
+  isolatedHome()
+  besideAnother(KEY, OTHER)
+  expect([readBefore(cardsDir(), KEY), readBefore(archiveDir(), KEY)]).toEqual([null, null])
+  writeCard(KEY, { doing: 'x' })
+  updateArchived(KEY, r => r && { ...r, note: 'new' })
+  expect([namesIn(cardsDir()), namesIn(archiveDir())]).toEqual([[nameBefore(KEY)], [nameBefore(KEY)]])
+  expect(readBefore(cardsDir(), KEY)).toMatchObject({ name: 'Anna', doing: 'x', todos: [{ text: 'first' }] })
+  expect(readBefore(archiveDir(), KEY)).toMatchObject({ note: 'new', held: [{ id: 'r1' }, { id: 'r2' }] })
+})
+
+test('two files of one key are read as one, and a write joins them before it changes anything', () => {
+  isolatedHome()
+  besideAnother(KEY, OTHER)
+  secondFile(KEY)
+  const joined = { key: KEY, name: 'Anna', category: 'acme', todos: [{ text: 'first' }, { text: 'second' }] }
+  expect(readCard(KEY)).toMatchObject(joined)
   expect([...allCards().values()]).toMatchObject([joined])
   expect(listArchive()).toMatchObject([
     { note: 'old', archivedAt: 5, held: [{ id: 'r1' }, { id: 'r2' }, { id: 'r3' }] },
   ])
   expect(namesIn(cardsDir())).toHaveLength(2)
 
-  // A change that writes nothing leaves both.
-  updateCard(key, () => undefined)
-  expect(namesIn(cardsDir())).toHaveLength(2)
-  writeCard(key, { category: '' })
-  updateArchived(key, r => r && { ...r, note: 'new' })
-  expect(namesIn(cardsDir())).toEqual([nameBefore(key)])
-  expect(namesIn(archiveDir())).toEqual([nameBefore(key)])
-  expect(readCard(key)).toMatchObject({ name: 'Anna', todos: [{ text: 'first' }, { text: 'second' }] })
-  expect(readCard(key)?.category).toBeUndefined()
-  expect(getArchived(key)).toMatchObject({ note: 'new', held: [{ id: 'r1' }, { id: 'r2' }, { id: 'r3' }] })
+  // Another writer that comes in the middle of this one finds one file, so nothing old to join again.
+  let files: string[] = []
+  updateCard(KEY, c => {
+    files = namesIn(cardsDir()).filter(n => n.endsWith('.json'))
+    expect(c).toMatchObject(joined)
+    const { ask: _ask, ...dismissed } = c ?? { key: KEY }
+    return dismissed
+  })
+  expect(files).toEqual([nameBefore(KEY)])
+  writeCard(KEY, { doing: 'x' })
+  expect(readCard(KEY)).toMatchObject({ ...joined, doing: 'x' })
+  expect(readCard(KEY)?.ask).toBeUndefined()
+  updateArchived(KEY, r => r && { ...r, note: 'new' })
+  expect(namesIn(archiveDir())).toEqual([nameBefore(KEY)])
+  expect(getArchived(KEY)).toMatchObject({ note: 'new', held: [{ id: 'r1' }, { id: 'r2' }, { id: 'r3' }] })
+})
+
+test('a second file that cannot be taken away fails the write: what it would bring back stays out', () => {
+  isolatedHome()
+  besideAnother(KEY, OTHER)
+  const [own = ''] = namesIn(cardsDir())
+  secondFile(KEY)
+  shortLockWait()
+  mkdirSync(join(cardsDir(), `${own}.lock`)) // another writer has it
+  const before = readCard(KEY)
+  expect(() => writeCard(KEY, { ask: '' })).toThrow(/Timed out waiting for lock/)
+  expect(readCard(KEY)).toEqual(before)
+  expect(readCard(KEY)?.ask).toBe('Which one?')
+  rmdirSync(join(cardsDir(), `${own}.lock`))
+  writeCard(KEY, { ask: '' })
+  writeCard(KEY, { doing: 'x' })
+  expect(readCard(KEY)).toMatchObject({ name: 'Anna', doing: 'x' })
+  expect(readCard(KEY)?.ask).toBeUndefined()
 })
 
 test('a key removed with both its files there does not come back', () => {
   isolatedHome()
-  const key = 'pane-w1:p2'
-  writeCard(key, { name: 'Anna' })
-  updateArchived(key, () => record(key, 'Anna'))
-  writeBefore(cardsDir(), key, { key, category: 'acme', updatedAt: 1 })
-  writeBefore(archiveDir(), key, record(key, 'Anna', { archivedAt: 5 }))
-  removeCard(key)
-  updateArchived(key, () => null)
-  expect([readCard(key), allCards().size, getArchived(key), listArchive()]).toEqual([null, 0, null, []])
+  besideAnother(KEY, OTHER)
+  secondFile(KEY)
+  removeCard(KEY)
+  updateArchived(KEY, () => null)
+  expect([readCard(KEY), allCards().size, getArchived(KEY), listArchive()]).toEqual([null, 0, null, []])
+  expect([namesIn(cardsDir()), namesIn(archiveDir())]).toEqual([[], []])
 })
 
-test('a write waits for the lock a version before takes on the file it shares with it', () => {
-  isolatedHome()
-  const key = 'pane-w1:p2'
-  writeBefore(cardsDir(), key, { key, name: 'Anna', updatedAt: 1 })
-  mkdirSync(join(cardsDir(), `${nameBefore(key)}.lock`))
+/** Writers give up on a held lock at once. */
+function shortLockWait(): void {
   const was = process.env.BOARD_LOCK_TIMEOUT_MS
   process.env.BOARD_LOCK_TIMEOUT_MS = '50'
   onTestFinished(() => {
     if (was === undefined) delete process.env.BOARD_LOCK_TIMEOUT_MS
     else process.env.BOARD_LOCK_TIMEOUT_MS = was
   })
+}
+
+test('a write waits for the lock a version before takes on the file it shares with it', () => {
+  isolatedHome()
+  const key = 'pane-w1:p2'
+  writeBefore(cardsDir(), key, { key, name: 'Anna', updatedAt: 1 })
+  mkdirSync(join(cardsDir(), `${nameBefore(key)}.lock`))
+  shortLockWait()
   expect(() => writeCard(key, { name: 'Ben' })).toThrow(/Timed out waiting for lock/)
   expect(readCard(key)?.name).toBe('Anna')
 })

@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path'
 import type { BoardPayload } from '../../src/core/payload.ts'
 import { serveBoard } from '../support/board-server.ts'
-import { recordFile } from '../support/record-file.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
@@ -132,14 +131,15 @@ test('shared cards observe CLI, hooks and UI dismissal while legitimate asks and
   expect(store?.detail).toContain(join(preview.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/schedule'))
 })
 
-test('the cards override applies to every key without changing other state paths', async () => {
+test('the cards override applies to every key without changing its filename or other state paths', async () => {
   const box = await sandbox()
   const cards = join(box.dir, 'Команда 100%', 'cards')
   for (const key of [SID, 'pane-w1:p2', 'C:\\Team Work\\сессия 100%.jsonl']) {
     const out = await box.run('write', { key, patch: { ask: 'Keep this ask' } }, { HERDR_BOARD_CARDS_DIR: cards })
       .exited
     expect(out.code).toBe(0)
-    expect(JSON.parse(readFileSync(recordFile(cards, key), 'utf8'))).toMatchObject({ key, ask: 'Keep this ask' })
+    const file = join(cards, `${key.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ key, ask: 'Keep this ask' })
   }
   expect(existsSync(box.cards)).toBe(false)
 })

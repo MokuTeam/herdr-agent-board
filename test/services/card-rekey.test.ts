@@ -99,6 +99,7 @@ const state = (name: string, at: number): StateRow => ({
 })
 const move = (key: string, at: number): Move => ({ key, kind: 'work', line: 'x', name: 'n', lane: 'atlas', at })
 const sha = (key: string): string => createHash('sha256').update(key).digest('hex')
+const safe = (key: string): string => key.replace(/[^A-Za-z0-9_-]/g, '_')
 
 /**
  * Every store the table of #1118 names, filled with `from`; `hook`: the new key's start hook wrote a
@@ -278,7 +279,7 @@ function leftovers(s: Snapshot, from: string, to: string): string[] {
     }
     if (body.includes(text)) out.push(path)
     const name = path.split('/').at(-1) ?? ''
-    if (name.includes(sha(from))) out.push(`name ${path}`)
+    if (name.includes(sha(from)) || (safe(from) !== safe(to) && name === `${safe(from)}.json`)) out.push(`name ${path}`)
   }
   for (const [table, rows] of Object.entries({ ...s.db, ...s.journal }))
     if (JSON.stringify(rows).includes(text)) out.push(`table ${table}`)

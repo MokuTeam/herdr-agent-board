@@ -5,19 +5,18 @@
 // so two keys could share one file ("a b" and "a_b", any two names in another alphabet of the same
 // length), and on a disk blind to case two keys that differ in case do. Now:
 //
-// - a key that name does not change keeps it;
-// - any other key gets a name of its own, with a hash of the key in it, that no other key can have;
-// - a file under the plain name stays where it is, and is read and written there, for as long as its
-//   record says it is the key's: nothing is renamed, and a version before still finds it;
-// - whose a shared file is, its record says. The other key starts clean under its own name.
+// - whose a file is, its record says;
+// - a key goes by that plain name, where a version before looks too, while the file is free or its own;
+// - only a key whose plain name another key's record holds, or one no file name can hold, gets a name
+//   of its own, with a hash of the key in it, that no other key can have.
 //
-// A version before that runs beside this one (a board not restarted yet, an update taken back) does
-// not look under a key's own name, and may write a second file of the key under the plain one. The
-// two are read as one (merged), and the next write leaves one file, the plain one.
+// So a key can come to have two files: under its own name, and under the plain one, written by a
+// version before or since the other key left it. The two are read as one (merged), and a write joins
+// them under the plain name before it changes anything.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Guard, isRecord, readJson, updateJson } from './json-store.ts'
+import { type Guard, isRecord, readJson, replaceFile, updateJson, withLock } from './json-store.ts'
 
 /** The key with every character a plain name cannot hold as `_`. */
 const safe = (key: string): string => key.replace(/[^A-Za-z0-9_-]/g, '_')
@@ -27,11 +26,11 @@ export const plainName = (key: string): string => `${safe(String(key))}.json`
 
 /** Names Windows keeps for devices, whatever extension follows. */
 const DEVICE = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i
-// A file name holds 255 characters, the lock's and the temporary file's endings among them.
-const PLAIN_MAX = 200
+// A file name holds 255 characters; `.json` and the `.<pid>.tmp` of a write take up to 17 of them.
+const PLAIN_MAX = 238
 
-/** Whether a new file of the key goes under its plain name: no character of it was changed, and every system takes it. */
-const keepsPlain = (key: string): boolean => safe(key) === key && key.length <= PLAIN_MAX && !DEVICE.test(key)
+/** Whether every system takes the key's plain name. */
+const fits = (key: string): boolean => key.length <= PLAIN_MAX && !DEVICE.test(safe(key))
 
 /**
  * The key's own name: how it starts, for a person who looks, and a hash of the whole key. No plain
@@ -41,12 +40,12 @@ const ownName = (key: string): string =>
   `${safe(key).slice(0, 60)}~${createHash('sha256').update(JSON.stringify(key)).digest('hex').slice(0, 32)}.json`
 
 /**
- * Whether the record under the key's plain name is the key's. For a key that keeps that name it is,
- * unless the record names another key the same file could be for; any other key must be named by it.
+ * Whether the record under the key's plain name is the key's. For a key that name does not change it
+ * is, unless the record names another key the same file could be for; any other key must be named by it.
  */
 function owns(record: { key?: unknown }, key: string): boolean {
   if (record.key === key) return true
-  if (!keepsPlain(key)) return false
+  if (safe(key) !== key) return false
   return typeof record.key !== 'string' || safe(record.key).toLowerCase() !== key.toLowerCase()
 }
 
@@ -79,10 +78,10 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
 
   function read(raw: string): T | null {
     const key = String(raw)
-    // shortcut: a key that keeps its plain name has a second file only where another key's record had
-    // its name, and that file is not joined once the plain one is the key's; join it here and in
-    // update when keys that differ only in such characters or in case turn up in use.
-    if (keepsPlain(key)) return atPlain(key) ?? readJson(ownFile(key), guard)
+    // shortcut: a key its plain name does not change is read there alone, as before, and a second file
+    // of it is joined at the next write only; no real key of that kind has shared its name yet.
+    const alone = safe(key) === key ? atPlain(key) : null
+    if (alone) return alone
     // The own file first: a write that joins the two saves the plain one before the other goes.
     const own = readJson(ownFile(key), guard)
     const plain = atPlain(key)
@@ -99,6 +98,28 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
     }
   }
 
+  /**
+   * The key's file under its own name taken into the plain one, unless that is another key's, and
+   * nothing else changed. It is gone before the caller's change, or the caller's write fails: one left
+   * behind would bring back at the next write what this change takes out.
+   */
+  function joinFiles(key: string): void {
+    if (!existsSync(ownFile(key))) return
+    withLock(plainFile(key), () => {
+      const saved = readJson(plainFile(key), guard)
+      if (saved ? !owns(saved, key) : !fits(key)) return
+      updateJson(
+        ownFile(key),
+        (own: T | null) => {
+          if (!own) return undefined
+          replaceFile(plainFile(key), JSON.stringify(saved ? merged(own, saved, at) : own))
+          return null
+        },
+        guard,
+      )
+    })
+  }
+
   return {
     /** The key's record, or null. */
     read,
@@ -111,7 +132,7 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
       if (listed.has(ownName(key))) return true
       if (!listed.has(plainName(key))) return false
       const r = readJson(plainFile(key), guard)
-      return r ? owns(r, key) : keepsPlain(key)
+      return !r || owns(r, key)
     },
 
     /** Every record by the key it names. */
@@ -129,47 +150,32 @@ export function keyFiles<T extends { key?: unknown }>(dir: () => string, guard: 
     update(raw: string, change: (current: T | null) => T | null | undefined): T | null | undefined {
       const key = String(raw)
       mkdirSync(dir(), { recursive: true })
-      const plain = plainFile(key)
-      const own = ownFile(key)
-      const keeps = keepsPlain(key)
-      if (keeps || atPlain(key)) {
-        let elsewhere = false
-        let spare: T | null = null
+      if (fits(key) || atPlain(key)) {
+        joinFiles(key)
+        let taken = false
         const next = updateJson(
-          plain,
+          plainFile(key),
           (saved: T | null) => {
-            // Under the lock: the file can have gone, or have come to be another key's, since.
-            elsewhere = saved ? !owns(saved, key) : !keeps || existsSync(own)
-            if (elsewhere) return undefined
-            if (!keeps) spare = readJson(own, guard)
-            return change(saved && spare ? merged(spare, saved, at) : saved)
+            // Under the lock: of two keys that come to a free name at once, the second finds the first's record.
+            taken = saved ? !owns(saved, key) : !fits(key)
+            return taken ? undefined : change(saved)
           },
           guard,
         )
-        if (!elsewhere) {
-          if (spare && next !== undefined) dropSpare(own, spare)
-          return next
-        }
+        if (!taken) return next
       }
-      return updateJson(own, change, guard)
+      return updateJson(ownFile(key), change, guard)
     },
 
     /** The key's record gone; a file that is another key's stays. None there is no error. */
     remove(raw: string): void {
       const key = String(raw)
       const r = readJson(plainFile(key), guard)
-      for (const file of [...((r ? owns(r, key) : keepsPlain(key)) ? [plainFile(key)] : []), ownFile(key)])
+      // The own file first, or a write in between would join it to the plain one again.
+      for (const file of [ownFile(key), ...(!r || owns(r, key) ? [plainFile(key)] : [])])
         try {
           unlinkSync(file)
         } catch {}
     },
-  }
-
-  /** The second file of a key whose record is whole in the plain one now, unless somebody wrote it since. */
-  function dropSpare(file: string, joined: T): void {
-    const was = JSON.stringify(joined)
-    try {
-      updateJson(file, cur => (cur && JSON.stringify(cur) === was ? null : undefined), guard)
-    } catch {} // Locked: it is joined again at the next write.
   }
 }

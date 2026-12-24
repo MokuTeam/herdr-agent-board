@@ -5630,11 +5630,11 @@ made it take snapshots; Undo removes `set`). No passphrase and no key in it: the
 `backup/backup-key.json` in the state folder, readable by you alone.
 
 Cards: `%LOCALAPPDATA%\herdr\plugins\agent-board\cards\<session id>.json`. Sessions in the archive:
-`archive\<session id>.json` beside them (see [Archive](#archive)). A key with anything but letters,
-digits, `_` and `-` in it (a pane without a session, `pane-w1:p2`, or a pi session's file) has a hash
-of the key in its file's name, `pane-w1_p2~<hash>.json`, so no two keys share a file (#1123). A file
-from before that, `pane-w1_p2.json`, stays where it is while its `key` says it is that key's
-(`src/adapters/key-files.ts`).
+`archive\<session id>.json` beside them (see [Archive](#archive)). A character of a
+key other than a letter, a digit, `_` or `-` is written as `_`: the card of `pane-w1:p2` is
+`pane-w1_p2.json`. The `key` in a file says whose it is. When that name is another key's file, or no
+file can have it, the key gets one with a hash of it, `pane-w1_p2~<hash>.json`, so no two keys share a
+file (#1123, `src/adapters/key-files.ts`).
 
 **Sharing cards with an isolated preview (#71).** `HERDR_BOARD_CARDS_DIR` selects an absolute
 cards directory for this process. Unset or empty, the layout above is unchanged. Set the preview

@@ -20,7 +20,6 @@ import { profileReport, profileTag, sessionProfile } from '../../src/core/profil
 import { spawnAgentLauncher } from '../../src/services/launch/launcher.ts'
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
 import { isolatedHome } from '../support/env.ts'
-import { recordFile } from '../support/record-file.ts'
 import { resumeScreen } from '../support/resume-screen.ts'
 import { enterSandbox, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 import { workdeskThreads } from '../support/workdesk-fixture.ts'
@@ -1253,7 +1252,7 @@ const PI_READY = {
     },
   },
 }
-const piCardOf = (box: Sandbox): unknown => JSON.parse(readFileSync(recordFile(box.cards, PI_FILE), 'utf8'))
+const PI_CARD = PI_FILE.replace(/[^A-Za-z0-9_-]/g, '_')
 
 test('a start command that starts pi: pi is named with /name, briefed, and its file’s card wants the profile', async () => {
   const { box, dir } = await profileBox({}, () => [], { default: { command: 'pi' } })
@@ -1277,7 +1276,7 @@ test('a start command that starts pi: pi is named with /name, briefed, and its f
     'agent prompt wA:p9 Check the invoices.',
   ])
   // The card is pi's, under its file; the one written under the id before pi was up is gone.
-  expect(piCardOf(box)).toMatchObject({ key: PI_FILE, profileWant: 'default' })
+  expect(cardOf(box, PI_CARD)).toMatchObject({ key: PI_FILE, profileWant: 'default' })
   expect(cardOf(box, SID)).toBeNull()
 }, 30_000)
 
@@ -1303,7 +1302,7 @@ test('pi moves start card category onto its file card and drops the start card; 
     SID,
   ])
   assert.equal(piRes.code, 0, piRes.stderr)
-  expect(piCardOf(piBox.box)).toMatchObject({ key: PI_FILE, category: 'acme', profileWant: 'default' })
+  expect(cardOf(piBox.box, PI_CARD)).toMatchObject({ key: PI_FILE, category: 'acme', profileWant: 'default' })
   expect(cardOf(piBox.box, SID)).toBeNull()
 
   const claudeBox = await profileBox()
@@ -1349,7 +1348,7 @@ test('pi’s first Enter takes the completion of /name: the line still in its ed
     'pane read wA:p9 --source visible',
   ])
   // Without --session-id, pi's card still persists the requested --name as spawnName fallback (#1248).
-  expect(piCardOf(box)).toMatchObject({ spawnName: 'Acme invoices' })
+  expect(cardOf(box, PI_CARD)).toMatchObject({ spawnName: 'Acme invoices' })
 }, 30_000)
 
 test('pi waiting for a dialog before it is ready: said as pi’s, with /name to type, nothing typed', async () => {
@@ -1586,7 +1585,7 @@ test('pi takes the model in its own form: --agent pi and a start command that st
   assert.equal(r.code, 0, r.stderr)
   assert.equal(callList(asked.box)[1], `pane run wA:p9 pi --thinking low --model ${MODEL} --session-id ${SID}`)
   // The card is pi's, under its file, with the model too.
-  expect(piCardOf(asked.box)).toMatchObject({ key: PI_FILE, profileWant: 'default', modelWant: MODEL })
+  expect(cardOf(asked.box, PI_CARD)).toMatchObject({ key: PI_FILE, profileWant: 'default', modelWant: MODEL })
   expect(cardOf(asked.box, SID)).toBeNull()
   const cmd = await profileBox({}, () => [], { default: { command: 'pi' } })
   cmd.box.state(piState)

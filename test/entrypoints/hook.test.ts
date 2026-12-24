@@ -10,7 +10,6 @@ import { promptOf } from '../../src/core/schedule-rules.ts'
 import { WAKE_SHIPPED } from '../../src/core/wake/config.ts'
 import { threadsBrief, threadsConfig } from '../../src/core/work-threads.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
-import { recordFile } from '../support/record-file.ts'
 import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { notification } from '../support/task-notification.ts'
 
@@ -18,14 +17,12 @@ setDefaultTimeout(15_000)
 
 // The Claude Code hook against a sandbox's cards and config.
 type Card = Record<string, unknown>
-const cardOf = (box: Sandbox, key: string): Card | null => {
-  const file = recordFile(box.cards, key)
-  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
-}
-/** A card as every version wrote it before #1123: under its key with the other characters as `_`. */
+const cardFile = (box: Sandbox, key: string): string => join(box.cards, `${key.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
+const cardOf = (box: Sandbox, key: string): Card | null =>
+  existsSync(cardFile(box, key)) ? JSON.parse(readFileSync(cardFile(box, key), 'utf8')) : null
 function putCard(box: Sandbox, card: Card & { key: string }): void {
   mkdirSync(box.cards, { recursive: true })
-  writeFileSync(join(box.cards, `${card.key.replace(/[^A-Za-z0-9_-]/g, '_')}.json`), JSON.stringify(card))
+  writeFileSync(cardFile(box, card.key), JSON.stringify(card))
 }
 const configFile = (box: Sandbox): string =>
   join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')

@@ -11,7 +11,6 @@ import { parseArgs, type SpawnOptions } from '../../src/core/launch/spawn-args.t
 import { openInProfile } from '../../src/services/launch/launcher.ts'
 import { askBoard } from '../../src/services/launch/spawn-board.ts'
 import { gitDir, pluginRepo } from '../support/plugin-tar.ts'
-import { recordFile } from '../support/record-file.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 // spawn-agent --agent codex (#426, stage B): its command line, its start against the fake herdr,
@@ -727,7 +726,7 @@ test('spawn-agent --agent codex inherits caller lane when unmatched and respects
   )
   assert.equal(r1.code, 0, r1.stderr)
   expect(cardOf(b1.box, SID)).toMatchObject({ key: SID, category: 'agent-board' })
-  expect(JSON.parse(readFileSync(recordFile(b1.box.cards, 'pane-wA:p9'), 'utf8'))).toMatchObject({ parent: CALLER })
+  expect(cardOf(b1.box, 'pane-wA_p9')).toMatchObject({ parent: CALLER })
 
   const b2 = await codexBox()
   boardConfig(b2.box, { categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [b2.dir] }] })

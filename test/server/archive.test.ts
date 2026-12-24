@@ -20,7 +20,6 @@ import { dueAgain, hides } from '../../src/services/archive.ts'
 import { archiveApi, isBoardPayload } from '../../web/src/api/client.ts'
 import { archiveNotes } from '../../web/src/models/archive-view.ts'
 import { unusedPort } from '../support/board-server.ts'
-import { recordFile } from '../support/record-file.ts'
 import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
@@ -2160,7 +2159,7 @@ test('pane-only session (no session id): refused while working or with a draft, 
       /^ok · closed verify-agent-board-180: its pane is closed; it has no session id, so it cannot be brought back from the archive/,
     )
     assert.equal(existsSync(cardPath), false)
-    assert.equal(existsSync(recordFile(join(stateDir(box), 'archive'), paneKey)), false)
+    assert.equal(existsSync(join(stateDir(box), 'archive', `${paneKey.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)), false)
   } finally {
     b.proc.kill()
     await b.proc.exited
