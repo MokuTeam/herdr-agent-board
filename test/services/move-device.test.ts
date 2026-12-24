@@ -300,6 +300,17 @@ test('a node that stops answering a move does not hold it for good: each request
   }
 })
 
+test("the node's work has its whole limit: Bun's own, 5 minutes without a byte, is off (#1467)", async () => {
+  const own = new Map<string, unknown>()
+  const rest = doorWith()
+  const w = world((path, init) => {
+    own.set(path, (init as BunFetchRequestInit).timeout)
+    return rest(path, init)
+  })
+  expect((await w.run())[0]?.result).toBe('moved')
+  expect(['check', 'commit'].map(step => own.get(`/api/node/move/in/${step}`))).toEqual([false, false])
+})
+
 test('a file has more time the bigger it is (#1467)', async () => {
   // 16 bytes a millisecond on top of the 60 ms: 260 ms for this one
   const pack = { ...PACK, files: [{ ...PACK.files[0], size: 3200 }] } as MovePack

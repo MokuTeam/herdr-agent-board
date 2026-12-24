@@ -185,7 +185,9 @@ export function nodeSide(id: string, link: Pick<Link, 'fetch'>, { askMs, workMs 
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(ms),
-      })
+        // Bun's own limit, 5 minutes without a byte, would end the node's work before `ms` does.
+        timeout: false,
+      } as RequestInit)
     } catch (err) {
       return { ok: false, why: `${id} did not answer (${messageOf(err)})`, error: 'offline' }
     }
