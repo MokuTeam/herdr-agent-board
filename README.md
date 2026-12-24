@@ -2105,6 +2105,13 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
 - A cron entry whose session stays gone for 3 runs in a row is dropped (logged as removed).
 - Delivery is at least once: a board that dies between typing the text and recording the run
   sends it again once its claim expires (5 minutes).
+- To Codex it is at most once: the board types it and looks for it in the conversation's rollout.
+  One not seen there within seconds (a session that has just been woken resumes first) shows as
+  "delivery not confirmed" in `board schedule` and is looked for on every tick, by its text and
+  the time it was typed, on a node by the node. Found, it is sent. Not found for 10 minutes, or
+  for `scheduleWaitMin` while the session is at work (it may still be in its queue), it ends: the
+  log says "Not confirmed" and the session that sent it is told once. It is never typed again. While its
+  node is offline it waits; a node of an older version cannot say, so there it ends after 10 minutes.
 - With no board running the scheduler, `board remind` says so; the entry goes out once one runs.
 - At most two sleeping sessions are woken at once. An entry cancelled while its session wakes
   up is not sent.

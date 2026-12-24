@@ -211,6 +211,7 @@ import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
 import { cardRekeyFile, finishCardRekey, rekeyCard } from '../services/card-rekey.ts'
 import { caseItems, liveOf } from '../services/case-sessions.ts'
+import { codexTookIn } from '../services/codex-delivery.ts'
 import { dayWatchTick } from '../services/day-watches.ts'
 import { decisionsPayload, nodeItemsDecisions } from '../services/decisions.ts'
 import type { Deps } from '../services/deps.ts'
@@ -2690,6 +2691,7 @@ export async function startServer({
       doorRoutes: nodeDoorRoutes({
         status: () => status.answer(),
         agyInputAt: deps.agy.userInputAt,
+        codexTook: typed => codexTookIn(deps.codex.transcriptPath(typed.session ?? null), typed),
         workdeskReminder: workdeskNodeReminderDoor(deps),
         launch: body => nodeLaunch.answer(body),
         bundle: nodeBundle,

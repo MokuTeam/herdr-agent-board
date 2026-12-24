@@ -316,11 +316,35 @@ function userText(item: Rec): string {
     .trim()
 }
 
-/** Whether this rollout record contains the exact user message submitted to Codex. */
-export function codexUserEcho(line: string, text: string): boolean {
-  const record = parse(line)
+/** What the user said in a rollout record, null for any other record. */
+function userSaid(record: Rec | null): string | null {
   const item = rec(record?.payload)
-  return record?.type === 'response_item' && item?.type === 'message' && item.role === 'user' && userText(item) === text
+  return record?.type === 'response_item' && item?.type === 'message' && item.role === 'user' ? userText(item) : null
+}
+
+/** Whether this rollout record contains the exact user message submitted to Codex. */
+export const codexUserEcho = (line: string, text: string): boolean => userSaid(parse(line)) === text
+
+/**
+ * Whether these last `lines` of a rollout have a user message that `is` the one looked for, written at `from`
+ * or later and before `until` (each record says when it was written); undefined when they hold none and do not
+ * reach back to `from`.
+ */
+export function codexSaidBetween(
+  lines: readonly string[],
+  is: (text: string) => boolean,
+  from: number,
+  until: number,
+): boolean | undefined {
+  for (const line of lines.toReversed()) {
+    const record = parse(line)
+    const at = Date.parse(str(record?.timestamp))
+    if (Number.isNaN(at)) continue
+    if (at < from) return false
+    const said = at < until ? userSaid(record) : null
+    if (said !== null && is(said)) return true
+  }
+  return undefined
 }
 
 function toolInput(item: Rec): Rec | null {

@@ -839,6 +839,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     ],
     'sched.codexGone.told':
       'Your message to {name} was not delivered: the board could not reach the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
+    'sched.codexUnconfirmed.told':
+      'The board could not confirm that your message to {name} arrived: its conversation has not shown it for {after}. The board does not send it again. Look there or ask before you do. It said: {text}',
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
@@ -855,6 +857,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.waiting': 'Due, waiting for the session',
     'sched.sent': 'Sent',
     'sched.missed': 'Missed',
+    'sched.unconfirmed': 'Not confirmed',
     'sched.failedRun': 'Did not happen',
     'sched.lateBy': '{late} late',
     'sched.why.busy': 'the session stayed busy',
@@ -863,6 +866,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.why.dialog': 'a dialog stayed open',
     'sched.why.tasks': 'background tasks kept running',
     'sched.why.node-revoked': 'the device was revoked',
+    'sched.why.delivery-unknown': 'not seen in the conversation; look there before you send it again',
     'sched.why.node-forgotten': 'the device was removed',
     'sched.runs': ['{n} run', '{n} runs'],
     'sched.missedN': ['{n} missed', '{n} missed'],
@@ -1725,6 +1729,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     ],
     'sched.codexGone.told':
       'Твоё сообщение для {name} не доставлено: доска не смогла достучаться до Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
+    'sched.codexUnconfirmed.told':
+      'Доска не смогла подтвердить, что твоё сообщение для {name} дошло: в диалоге его нет уже {after}. Ещё раз доска его не отправит. Посмотри там или спроси, прежде чем отправлять снова. Текст: {text}',
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',
@@ -1741,6 +1747,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.waiting': 'Срок наступил, ждут сессию',
     'sched.sent': 'Отправлено',
     'sched.missed': 'Пропущено',
+    'sched.unconfirmed': 'Не подтверждено',
     'sched.failedRun': 'Не состоялось',
     'sched.lateBy': 'опоздание {late}',
     'sched.why.busy': 'сессия была занята',
@@ -1749,6 +1756,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.why.dialog': 'диалог так и был открыт',
     'sched.why.tasks': 'шли фоновые задачи',
     'sched.why.node-revoked': 'устройство было отозвано',
+    'sched.why.delivery-unknown': 'в диалоге его не видно; посмотри там, прежде чем отправлять снова',
     'sched.why.node-forgotten': 'устройство было удалено',
     'sched.runs': ['{n} запуск', '{n} запуска', '{n} запусков'],
     'sched.missedN': ['{n} пропуск', '{n} пропуска', '{n} пропусков'],

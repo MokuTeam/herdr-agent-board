@@ -12,7 +12,8 @@
 //   secret form's answer writes the node's sink and nothing of it is on the master.
 // - Without `nodes`: the route table is the board's own, and a prefixed key is what it was there.
 import { describe, expect, onTestFinished, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDeviceStore, createNodeStore } from '../../src/adapters/node-store.ts'
 import { LOGIN_COOKIE } from '../../src/core/access.ts'
@@ -141,6 +142,65 @@ describe('a node card through the master', () => {
     expect(attempts).toBe(1)
     expect(prompts(node.box)).toEqual([])
   }, 30_000)
+
+  test.each(['this version', 'an older one'] as const)(
+    'a delivery to a node Codex not seen in time is looked for by the node (%s, #1151)',
+    async version => {
+      const rollouts = join('sessions', '2026', '12', '20')
+      const codexHome = mkdtempSync(join(tmpdir(), 'node-codex-'))
+      onTestFinished(() => rmSync(codexHome, { recursive: true, force: true }))
+      const pane = (box: Sandbox): FakePane => ({ ...codexPane(box, 'p'), agent_session: { value: SID } })
+      const pair = await nodePair({
+        panes: (_id, box) => [pane(box)],
+        masterCfg: { scheduleTickSec: 0.2 },
+        masterEnv: { BOARD_CODEX_SETTLE_MS: version === 'this version' ? '20000' : '1500' },
+        nodeEnv: () => ({ CODEX_HOME: codexHome }),
+      })
+      const [node] = pair.nodes
+      if (!node) throw new Error('no node')
+      herdrOf(pair.master.box, [])
+      const key = `@server-1:${SID}`
+      await boardWhen(pair.master.url, board => keys(board).includes(key))
+      let typed = 0
+      let asked = 0
+      node.proxy.intercept = async (method, path) => {
+        // The node's board did not see it in time, and says so.
+        if (method === 'POST' && path.endsWith('/message')) {
+          typed++
+          return Response.json({ ok: false, deliveryUnknown: true, error: 'unconfirmed' }, { status: 409 })
+        }
+        if (!path.endsWith('/codex-delivery-receipt')) return null
+        asked++
+        return version === 'this version' ? null : Response.json({ error: 'not found' }, { status: 404 })
+      }
+      const held = entry(pair.master.box, { id: 'd1d2d5', key, text: 'late', next: Date.now() - 1000 })
+      await until(() => asked >= 2)
+      expect(JSON.parse(readFileSync(held, 'utf8')).why).toBe('delivery-unknown')
+      if (version === 'this version') {
+        mkdirSync(join(codexHome, rollouts), { recursive: true })
+        const line = {
+          timestamp: new Date().toISOString(),
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '[board reminder] late' }] },
+        }
+        writeFileSync(
+          join(codexHome, rollouts, `rollout-2026-12-20T09-00-00-${SID}.jsonl`),
+          `${JSON.stringify({ type: 'session_meta', payload: { id: SID, cwd: node.box.dir } })}\n${JSON.stringify(line)}\n`,
+        )
+      }
+      await until(() => !existsSync(held))
+      const log = readFileSync(join(stateFolder(pair.master.box), 'schedule', 'log.jsonl'), 'utf8')
+      expect(
+        log
+          .trim()
+          .split('\n')
+          .map(l => JSON.parse(l).result),
+      ).toEqual([version === 'this version' ? 'sent' : 'delivery-unknown'])
+      expect(typed).toBe(1)
+      expect(prompts(node.box)).toEqual([])
+    },
+    40_000,
+  )
 
   test('actions, the sheet, files, uploads, schedule edits and reminders reach the node; desktop routes do not', async () => {
     const tunnelPort = await unusedPort()
