@@ -794,6 +794,36 @@ describe('a move that goes through', () => {
     expect(steps).toContain('[Tool definition not carried over: WebFetch]')
   })
 
+  test('Claude Code to agy right after a compaction: the answer says what stood ahead of the summary did not go; once the file holds it, it goes (#1502)', async () => {
+    const REMINDER = '<system-reminder>\nThis conversation was compacted.\n</system-reminder>'
+    const compacted = [
+      ...CLAUDE_LINES,
+      rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+      rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+    ]
+    const content = [REMINDER, 'Посчитай 50% от счёта', 'What we did.'].map(text => ({ type: 'text', text }))
+    const asked = [
+      JSON.stringify({ type: 'api-request-blob', hash: 'h1', message: { role: 'user', content } }),
+      JSON.stringify({ type: 'api-request', id: 'q1', tail: ['h1'], querySource: 'repl_main_thread' }),
+      asst('a3', 's1', 'm3', 'Going on.'),
+    ]
+    const moved = async (lines: string[]) => {
+      const w = world('claude', SID)
+      claudeSource(w, lines)
+      const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+      if (!out.ok) throw new Error(out.error)
+      const rows = readAgyStepRows(join(w.agyRoot, 'conversations', `${out.session}.db`))
+      return { text: out.text, steps: JSON.stringify(importAgy(out.session, rows, null).events) }
+    }
+    const now = await moved(compacted)
+    expect(now.text).toContain('kept_before_summary 1')
+    expect(now.steps).not.toContain('Посчитай')
+    const later = await moved([...compacted, ...asked])
+    expect(later.text).not.toContain('kept_before_summary')
+    expect(later.steps.indexOf('Посчитай')).toBeGreaterThan(0)
+    expect(later.steps.indexOf('Посчитай')).toBeLessThan(later.steps.indexOf('What we did.'))
+  })
+
   test('every image carried: nothing said of images; many lost: ten named and how many more', async () => {
     const w = world('agy', AGY)
     imagesSource(w, [keptImage(w, 'a.png', 640)])

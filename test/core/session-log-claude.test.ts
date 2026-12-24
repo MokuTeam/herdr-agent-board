@@ -2,6 +2,7 @@
 // on synthetic records of every kind it meets, the renderer's file as Claude Code checks it, and a
 // round trip through both, also after Claude Code went on in the rendered file and compacted it.
 import { describe, expect, test } from 'bun:test'
+import { newAgyIds } from '../../src/adapters/agy-conversation.ts'
 import {
   blobName,
   ChangedWhileReadError,
@@ -15,6 +16,7 @@ import {
   readEventLines,
   type SessionEvent,
 } from '../../src/core/session-log.ts'
+import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
 import {
   CLAUDE,
   type ClaudeLines,
@@ -418,6 +420,181 @@ describe('a compaction', () => {
     const r = importClaude(lines(records), { session: SID, after: 'c4' })
     expect(kinds(r.events)).toEqual([`summary ${id('s1')}`, `note ${id('f1')}`, `user ${id('c5')}`])
     expect(r.events[0]).toMatchObject({ upTo: id('c2') })
+  })
+})
+
+describe('what a compaction kept ahead of its summary (#1502)', () => {
+  const REMINDER =
+    '<system-reminder>\nThis conversation was compacted. What follows is what was said before.\n</system-reminder>'
+  const GAP = '<system-reminder>\nPart of the conversation is left out here.\n</system-reminder>'
+  const SUMMARY = 'This session is being continued. Summary.'
+  const boundary = (version: string) =>
+    sys('b1', null, 'compact_boundary', {
+      version,
+      logicalParentUuid: 'k4',
+      compactMetadata: { preservedMessages: { uuids: ['k4'] } },
+    })
+  const told = [
+    user('k1', null, 'first task, 50%'),
+    asst('k2', 'k1', 'm1', [text('A long closing reply of the first turn.')]),
+    user('k3', 'k2', 'second task'),
+    asst('k4', 'k3', 'm2', [text('On the second.')]),
+  ]
+  const since = [
+    user('s1', 'b1', SUMMARY, { isCompactSummary: true }),
+    asst('k5', 's1', 'm3', [text('Going on.')]),
+    user('k6', 'k5', 'third task'),
+  ]
+  // The messages by hash, as the file records them, and the requests that name them.
+  const MESSAGES: Record<string, Rec> = {
+    h0: {
+      role: 'user',
+      content: [text('<system-reminder>\nProject rules.\n</system-reminder>'), text(REMINDER), text('first task, 50%')],
+    },
+    h1: { role: 'system', content: [] },
+    h2: { role: 'assistant', content: [text('A long [cut] turn.')] },
+    h3: { role: 'user', content: [text(GAP), text('and quickly')] },
+    h4: { role: 'assistant', content: [use('toolu_9', 'REPL', { code: 'cut' })] },
+    h5: { role: 'user', content: [result('toolu_9', '[Result not shown]')] },
+    h6: { role: 'assistant', content: [text('Done.')] },
+    h7: { role: 'user', content: [text('second task'), text(SUMMARY)] },
+    h8: { role: 'assistant', content: [text('On the second.')] },
+    old: { role: 'user', content: 'first task, 50%' },
+    side: { role: 'user', content: [text(REMINDER), text('a helper'), text(SUMMARY)] },
+  }
+  const blobs = Object.entries(MESSAGES).map(([hash, message]) =>
+    JSON.stringify({ type: 'api-request-blob', hash, message }),
+  )
+  const request = (id: string, base: string | null, keep: number, tail: string[], extra: Rec = {}) =>
+    JSON.stringify({ type: 'api-request', id, base, keep, tail, querySource: 'repl_main_thread', ...extra })
+  const requests = [
+    request('q2', null, 0, ['side'], { agentId: 'a1' }),
+    request('q3', null, 0, ['side'], { querySource: 'compact' }),
+    request('q4', 'q1', 1, ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'h7', 'h8']),
+    request('q5', 'q4', 9, ['old']),
+  ]
+  const file = (version = '2.1.354', o: { blobs?: string[]; requests?: string[] } = {}): string[] => [
+    ...lines(told),
+    request('q0', null, 0, ['old']),
+    request('q1', null, 0, ['h0', 'old']),
+    ...lines([boundary(version), since[0] as Rec]),
+    ...(o.requests ?? requests),
+    ...(o.blobs ?? blobs),
+    ...lines(since.slice(1)),
+  ]
+  const read = (l: string[], after: string | null = null) => importClaude(l, { session: SID, after })
+
+  test('the view starts with it, in its order, as the first request after the compaction holds it', () => {
+    const r = read(file())
+    const view = modelView(r.events)
+    expect(view.map(e => [e.id, e.kind])).toEqual([
+      [id('s1', 1), 'user'],
+      [id('s1', 2), 'assistant'],
+      [id('s1', 3), 'user'],
+      [id('s1', 4), 'assistant'],
+      [id('s1', 5), 'tool_result'],
+      [id('s1', 6), 'assistant'],
+      [id('s1', 7), 'user'],
+      [id('s1'), 'summary'],
+      [id('k4'), 'assistant'],
+      [id('k5'), 'assistant'],
+      [id('k6'), 'user'],
+    ])
+    // The project's rules are the target's own to give; the reminder that says what this is goes along.
+    expect(view[0]).toMatchObject({ parts: [text(REMINDER), text('first task, 50%')] })
+    expect(view[1]).toMatchObject({ text: 'A long [cut] turn.' })
+    expect(view[2]).toMatchObject({ parts: [text(GAP), text('and quickly')] })
+    expect(view[3]).toMatchObject({ calls: [{ id: 'toolu_9', name: 'REPL', input: { code: 'cut' } }] })
+    expect(view[4]).toMatchObject({ call: 'toolu_9', parts: [text('[Result not shown]')] })
+    expect(view[6]).toMatchObject({ parts: [text('second task')] })
+    expect(r.left).toEqual({ 'system:compact_boundary': 1 })
+    expect(r.events.every(isSessionEvent)).toBe(true)
+    // The events of the log are the ones there were: nothing twice, nothing gone.
+    expect(r.events.map(e => e.id)).toEqual(['k1', 'k2', 'k3', 'k4', 's1', 'k5', 'k6'].map(ref => id(ref)))
+  })
+
+  test('both targets get it ahead of the summary, the call with its result, and agy counts it', () => {
+    const { events } = read(file())
+    const agy = renderAgy(events, { ...newAgyIds(), blob: () => undefined })
+    const said = agy.transcript.map(l => String(JSON.parse(l).content ?? 'a call'))
+    expect(said).toHaveLength(11)
+    expect(said[0]).toContain(`${REMINDER}\nfirst task, 50%`)
+    expect(said[4]).toBe('[Result not shown]')
+    expect(said[7]).toContain(SUMMARY)
+    expect(agy.left).toEqual({})
+    const plain = events.map(e => (e.kind === 'summary' ? { ...e, before: [] } : e))
+    const none = () => undefined
+    expect(agyViewSize(events, none).bytes).toBeGreaterThan(agyViewSize(plain, none).bytes + 7 * 90)
+
+    const claude = renderClaude(events, OPTS)
+    const written = claude.lines.slice(1).map(l => JSON.parse(l))
+    expect(written.map(w => w.type)).toEqual(
+      'user assistant user assistant user assistant user user assistant assistant user'.split(' '),
+    )
+    expect(written.findIndex(w => w.isCompactSummary)).toBe(7)
+    expect(written[4].message.content).toEqual([result('toolu_9', '[Result not shown]')])
+    // What it holds is in records of its own, once.
+    expect(claude.lines.join('\n').split('A long [cut] turn.')).toHaveLength(2)
+    expect(claude.left).toEqual({})
+  })
+
+  test('a file that does not hold that request is counted; an older version, or a request that shows nothing, is not', () => {
+    const counted = { 'system:compact_boundary': 1, kept_before_summary: 1 }
+    const cases: [string, string[], Record<string, number>][] = [
+      ['no request since', file('2.1.354', { requests: [] }), counted],
+      ['a message missing', file('2.1.354', { blobs: blobs.filter(b => !b.includes('"h2"')) }), counted],
+      ['a request it is built on missing', file('2.1.354', { requests: [request('q4', 'gone', 1, ['h7'])] }), counted],
+      ['no request since, an older version', file('2.1.336', { requests: [] }), { 'system:compact_boundary': 1 }],
+      [
+        'nothing shown',
+        file('2.1.354', {
+          requests: [request('q4', null, 0, ['plain'])],
+          blobs: [
+            JSON.stringify({
+              type: 'api-request-blob',
+              hash: 'plain',
+              message: { role: 'user', content: [text('rules'), text(SUMMARY)] },
+            }),
+          ],
+        }),
+        { 'system:compact_boundary': 1 },
+      ],
+    ]
+    for (const [name, l, left] of cases) {
+      const r = read(l)
+      expect([name, r.left]).toEqual([name, left])
+      expect([name, modelView(r.events).map(e => e.origin.ref)]).toEqual([name, ['s1', 'k4', 'k5', 'k6']])
+    }
+    // A message missing after the summary is no matter.
+    expect(read(file('2.1.354', { blobs: blobs.filter(b => !b.includes('"h8"')) })).left).toEqual({
+      'system:compact_boundary': 1,
+    })
+  })
+
+  test('a log written before this, moved again: nothing twice, nothing gone; a compaction since gives its own', () => {
+    // The board before it left out what stood ahead of the summary; the log keeps its events as they are.
+    const log = read(file().filter(l => !l.startsWith('{"type":"api-request'))).events
+    const more = [...file(), ...lines([asst('k7', 'k6', 'm4', [text('Third done.')])])]
+    const next = read(more, 'k6')
+    expect(kinds(next.events)).toEqual([`assistant ${id('k7')}`])
+    expect(next.left).toEqual({})
+    expect(modelView([...log, ...next.events]).map(e => e.origin.ref)).toEqual(['s1', 'k4', 'k5', 'k6', 'k7'])
+
+    const again = [
+      ...more,
+      ...lines([
+        { ...boundary('2.1.354'), uuid: 'b2', logicalParentUuid: 'k7', compactMetadata: {} },
+        user('s2', 'b2', 'Summary two.', { isCompactSummary: true }),
+      ]),
+      request('q9', null, 0, ['n0']),
+      JSON.stringify({
+        type: 'api-request-blob',
+        hash: 'n0',
+        message: { role: 'user', content: [text(REMINDER), text('third task'), text('Summary two.')] },
+      }),
+    ]
+    const last = read(again, 'k7')
+    expect(modelView([...log, ...next.events, ...last.events]).map(e => e.id)).toEqual([id('s2', 1), id('s2')])
   })
 })
 
