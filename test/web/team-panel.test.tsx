@@ -6,7 +6,7 @@
 // this computer only, and the source's calls with the board's header; and nothing of it, no
 // /api/team fetch, on a page without the payload's teamRev or on a remote page that is not the
 // owner's.
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { SidePanels } from '../../web/src/components/SidePanels.tsx'
 import { TeamBody, type TeamBodyProps } from '../../web/src/components/team/TeamPanel.tsx'
@@ -30,7 +30,10 @@ import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
 import { answers, restoreFetch, sent } from './support/fetch-answers.ts'
 import { byClass, findAll, hasClass, type Node } from './support/markup.ts'
+import { partsHere } from './support/parts.ts'
 import { type Host, hostElements } from './support/react-events.ts'
+
+beforeAll(partsHere)
 
 afterEach(restoreFetch)
 

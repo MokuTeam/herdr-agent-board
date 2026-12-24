@@ -137,10 +137,21 @@ describe("the board in a phone's browser, through tailscale serve", () => {
     const manifest = await phone('/manifest.webmanifest')
     expect(manifest.headers.get('content-type')).toBe('application/manifest+json')
     expect(await manifest.json()).toMatchObject({ display: 'standalone', start_url: '/' })
-    // The script by the page's build (#116), the version the board goes by.
-    const board = (await (await fetch(`${url}/api/board`)).json()) as { version: string }
-    expect(html).toContain(`<script type="module" src="app.js?v=${board.version}"></script>`)
-    const script = await phone(`/app.js?v=${board.version}`, { decompress: false } as RequestInit, {
+    // The script by its build (#116), as the computer's own page names it, and what it loads later for
+    // the service worker to keep (#1451); each is served by that address, and by no other build's.
+    const app = /<script type="module" src="(app\.js\?v=[\w-]+)"><\/script>/.exec(html)?.[1] ?? ''
+    expect(await (await fetch(`${url}/`)).text()).toContain(`src="${app}"`)
+    const later = Array.from(html.matchAll(/<link rel="prefetch" href="([^"]+)">/g), m => m[1] ?? '')
+    expect(later.map(a => a.replace(/\?.*/, '')).sort()).toEqual([
+      'part-main.js',
+      'part-panels.js',
+      'part-settings.js',
+      'texts-rest-en.js',
+    ])
+    for (const address of [app, ...later])
+      expect([address, (await phone(`/${address}`)).status]).toEqual([address, 200])
+    for (const address of later) expect((await phone(`/${address.replace(/\?.*/, '?v=before')}`)).status).toBe(404)
+    const script = await phone(`/${app}`, { decompress: false } as RequestInit, {
       'accept-encoding': 'gzip, deflate, br',
     })
     expect(script.headers.get('content-type')).toContain('javascript')
@@ -164,7 +175,8 @@ describe("the board in a phone's browser, through tailscale serve", () => {
     const html = await (await fetch(`${url}/`)).text()
     expect(html).not.toContain('data-remote')
     expect(html).not.toContain('manifest')
-    expect(html).toContain('<script type="module" src="app.js"></script>')
+    expect(html).not.toContain('prefetch')
+    expect(html).toMatch(/<script type="module" src="app\.js\?v=[\w-]+"><\/script>/)
   })
 
   test('it pairs as a browser: approved on the computer, the token goes into a cookie the page cannot read', async () => {

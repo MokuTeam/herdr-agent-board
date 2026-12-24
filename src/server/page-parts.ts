@@ -1,0 +1,180 @@
+// The page's own script and what it loads later (#1451). app.js holds what every page needs at once:
+// the board, its cards, a card's chat, the threads. An `import()` in it (web/src/parts.ts) makes a
+// part, a script of its own; what two parts share and app.js does not need is one more file.
+//
+// Every address names its build (app.js?v=…, part-settings.js?v=…), for a part imports app.js by its
+// address: under another one the browser would run the whole page a second time. So the page asks
+// for app.js by exactly this address (core/pwa.ts scriptByBuild), and a part is served by its full
+// address or not at all (web-bundle.ts file).
+//
+// The texts are a third of what the page used to load, so app.js carries one language, and of it the
+// texts its own code asks for. The rest comes with the first part, another language when it is picked.
+import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import type { Dictionary } from '../core/i18n/strings.ts'
+import type { Lang } from '../core/types.ts'
+
+export type Texts = Record<Lang, Dictionary>
+
+/** The board's texts: the module that has them all, and what stands in for it in the page's script. */
+export interface TextModules {
+  /** Exports STRINGS (core/i18n/strings.ts). */
+  all: string
+  /** web/src/i18n/texts.ts */
+  page: string
+}
+
+export interface PageBuild {
+  js: string
+  map: string
+  /** The `v` of app.js's address. */
+  build: string
+  /** The parts and the texts by address, the parts' source maps by name. */
+  files: Map<string, string>
+  /** For each language: the line that gives app.js its texts, and the addresses the page loads later. */
+  langs: Partial<Record<Lang, { line: string; later: string[] }>>
+}
+
+const DEFINE = { 'process.env.NODE_ENV': '"production"' }
+/** The page's script names its map, served beside it: twice the script's size, for devtools only. */
+export const mapLink = (name: string): string => `\n//# sourceMappingURL=${name}.map\n`
+
+/** The texts as they are on disk now (a page rebuilt while the board runs shows the ones just written). */
+async function readTexts(module: string): Promise<Texts> {
+  const { outputs } = await Bun.build({ entrypoints: [module], target: 'browser', format: 'cjs' })
+  const made: { exports: { STRINGS?: Texts } } = { exports: {} }
+  new Function('module', 'exports', (await outputs[0]?.text()) ?? '')(made, made.exports)
+  if (!made.exports.STRINGS) throw new Error(`no STRINGS in ${module}`)
+  return made.exports.STRINGS
+}
+
+/**
+ * The keys `js` asks for: the ones that stand in it as they are, and the ones that begin as one of
+ * its templates does (`col.${column}`). It may take some too many, which costs a few bytes; a key put
+ * together in any other way is missed, and its text comes with the rest.
+ */
+export function keysIn(js: string, keys: readonly string[]): Set<string> {
+  const whole = new Set(js.match(/[\w-]+(?:\.[\w-]+)*/g))
+  const heads = new Set(Array.from(js.matchAll(/([\w-]+\.[\w.-]*)\$\{/g), m => m[1] ?? ''))
+  return new Set(keys.filter(k => whole.has(k) || [...heads].some(head => k.startsWith(head))))
+}
+
+/** `keys` in `lang`, and in English the ones it has no text for (translator.ts falls back to it). */
+function textsOf(texts: Texts, lang: Lang, keys: readonly string[]): Partial<Texts> {
+  const own = keys.filter(k => k in texts[lang])
+  const none = keys.filter(k => !(k in texts[lang]) && k in texts.en)
+  const pick = (from: Lang, list: string[]) => Object.fromEntries(list.map(k => [k, texts[from][k] ?? '']))
+  return { [lang]: pick(lang, own), ...(none.length && { en: pick('en', none) }) }
+}
+
+/** react-dom's inner names go short, once per run: they are in no component stack, and a third of its size. */
+const shortened = new Map<string, Promise<string>>()
+async function reactDom(root: string): Promise<{ path: string; js: string } | null> {
+  let path: string
+  try {
+    const cjs = join(dirname(Bun.resolveSync('react-dom/client', root)), 'cjs')
+    path = realpathSync(join(cjs, 'react-dom-client.production.js'))
+  } catch {
+    return null // an entry without React (the tests), or a React laid out another way: bundled as it is
+  }
+  let js = shortened.get(path)
+  if (!js) {
+    js = Bun.build({
+      entrypoints: [path],
+      target: 'browser',
+      format: 'cjs',
+      external: ['react', 'react-dom', 'scheduler'],
+      minify: true,
+      define: DEFINE,
+    }).then(r => r.outputs[0]?.text() ?? '')
+    shortened.set(path, js)
+  }
+  return { path, js: await js }
+}
+
+/** The page's entry bundled in memory, its parts apart. Null when it did not build (logged). */
+export async function buildPage(
+  entry: string,
+  root: string,
+  modules: TextModules | undefined,
+  log: (text: string) => void,
+): Promise<PageBuild | null> {
+  const texts = modules && (await readTexts(modules.all))
+  // In every address beside the code's own hash: a new text makes a new build too.
+  const mark = texts ? `-${createHash('sha1').update(JSON.stringify(texts)).digest('hex').slice(0, 8)}` : ''
+  const react = await reactDom(root)
+  const result = await Bun.build({
+    entrypoints: [entry],
+    target: 'browser',
+    format: 'esm',
+    splitting: true,
+    naming: { entry: `app.js?v=[hash]${mark}`, chunk: `part-[name].js?v=[hash]${mark}` },
+    // Spaces and syntax only, and the names kept (syntax alone drops a function expression's,
+    // memo(function Card…)): the component stacks a phone sends to the board's log
+    // (ErrorBoundary.tsx) still say which component failed. Identifiers stay as they are: renamed,
+    // they lose the names even with keepNames.
+    minify: { whitespace: true, syntax: true, identifiers: false, keepNames: true },
+    sourcemap: 'external',
+    // React's production build: without it the page gets the development one (slower, larger,
+    // and with its warnings in the console).
+    define: DEFINE,
+    plugins: [
+      {
+        name: 'page',
+        setup(build) {
+          if (modules)
+            build.onResolve({ filter: /strings\.ts$/ }, args =>
+              resolve(dirname(args.importer), args.path) === resolve(modules.all) ? { path: modules.page } : undefined,
+            )
+          if (react)
+            build.onLoad({ filter: /react-dom-client\.production\.js$/ }, args =>
+              args.path === react.path ? { contents: react.js, loader: 'js' } : undefined,
+            )
+        },
+      },
+    ],
+  })
+  const main = result.outputs.find(o => o.kind === 'entry-point')
+  if (!result.success || !main) {
+    log(`web bundle: ${result.logs[0]?.message ?? 'build failed'}`)
+    return null
+  }
+  // By its path: an output's own `sourcemap` is another's when there are several.
+  const mapOf = async (path: string) => (await result.outputs.find(o => o.path === `${path}.map`)?.text()) ?? ''
+  const js = await main.text()
+  const build = main.path.split('?v=')[1] ?? ''
+  const files = new Map<string, string>()
+  const parts: string[] = []
+  for (const o of result.outputs) {
+    if (o.kind !== 'chunk') continue
+    const address = o.path.replace(/^\.\//, '')
+    const name = address.replace(/\?.*$/, '')
+    // Two under one name would push each other out of a phone's cache (web/sw.js).
+    if (files.has(`${name}.map`)) log(`web bundle: two parts are called ${name}`)
+    parts.push(address)
+    files.set(address, (await o.text()) + mapLink(name))
+    files.set(`${name}.map`, await mapOf(o.path))
+  }
+  const langs: PageBuild['langs'] = {}
+  if (texts) {
+    const keys = [...new Set([...Object.keys(texts.en), ...Object.keys(texts.ru)])]
+    const first = keysIn(js, keys)
+    for (const lang of Object.keys(texts) as Lang[]) {
+      const now = textsOf(texts, lang, [...first])
+      const rest = textsOf(
+        texts,
+        lang,
+        keys.filter(k => !first.has(k)),
+      )
+      const file = (when: string) => `texts-${when}-${lang}.js?v=${build}`
+      files.set(file('first'), `export default ${JSON.stringify(now)}\n`)
+      files.set(file('rest'), `export default ${JSON.stringify(rest)}\n`)
+      // A function, so that app.js finds it from its first line though it stands after the last one:
+      // the source map keeps its lines.
+      const line = `\nfunction BOARD_TEXTS(){return ${JSON.stringify({ lang, build, texts: now })}}`
+      langs[lang] = { line, later: [...parts, file('rest')] }
+    }
+  }
+  return { js, map: await mapOf(main.path), build, files, langs }
+}

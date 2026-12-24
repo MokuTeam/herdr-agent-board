@@ -106,7 +106,7 @@ describe('routes', () => {
     expect(html).toContain('<div id="root"></div>')
     // The React page: every file it links to is served.
     const links = [...html.matchAll(/(?:href|src)="([^"]+)"/g)].map(m => m[1])
-    expect(links).toEqual([
+    expect(links.map(link => link?.replace(/^app\.js\?v=[\w-]+$/, 'app.js?v=<build>'))).toEqual([
       'icon.svg',
       'theme.js',
       'styles/app.css',
@@ -158,7 +158,7 @@ describe('routes', () => {
       'styles/settings-panel.css',
       'styles/snow.css',
       'styles/look-terminal.css',
-      'app.js',
+      'app.js?v=<build>',
     ])
     for (const link of links) expect([link, (await fetch(`${url}/${link}`)).status]).toEqual([link, 200])
     // No Omarchy here (the sandbox's HOME) and no look in config.json: the page as web/index.html

@@ -1,8 +1,9 @@
 // The page: top-level files of web/ and its styles/ by name, app.js with its source map (and
 // theme.js, the viewer's light or dark before the page paints) from the in-memory bundle of the
-// React page (web-bundle.ts), with the quick look's viewers and what they load (`dirs`: a
-// package's folders, server/viewers.ts). Last in the table: any GET no other route took. `html`
-// changes the page as it goes out: the board for a phone's browser (core/pwa.ts).
+// React page (web-bundle.ts), its parts by their whole address (page-parts.ts), with the quick look's
+// viewers and what they load (`dirs`: a package's folders, server/viewers.ts). Last in the table: any
+// GET no other route took. `html` changes the page as it goes out: its script by its build, and the
+// board for a phone's browser (core/pwa.ts).
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
@@ -64,6 +65,9 @@ export function matchesTag(ifNoneMatch: string | null, etag: string): boolean {
 }
 
 const same = (a: Body, b: Body): boolean => a === b || (typeof a !== 'string' && typeof b !== 'string' && a.equals(b))
+
+/** The request's `?v=…`, by which a part of the page is asked for (page-parts.ts); a Host Bun cannot read leaves a bare path. */
+const query = (req: Request): string => /\?[^#]*/.exec(req.url)?.[0] ?? ''
 
 /** A file in one of `dirs` (served folder, two deep, to the folder it is in), or null. */
 function inDirs(name: string, dirs: Record<string, string>): string | null {
@@ -127,7 +131,9 @@ export function staticRoute(
             ? bundle.map()
             : name === 'theme.js'
               ? bundle.early()
-              : (bundle.file?.(name) ?? (await readFile(packaged ?? join(web, name)).catch(() => null)))
+              : (bundle.file?.(name + query(req)) ??
+                bundle.file?.(name) ??
+                (await readFile(packaged ?? join(web, name)).catch(() => null)))
       if (!file) return json(404, { error: 'not found' })
       const body = html && name.endsWith('.html') ? html(file.toString()) : file
       const text = TEXT.has(extname(name))

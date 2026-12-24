@@ -5,7 +5,7 @@
 // at a third of the panel (upstream's two columns, made for the session's card) and Time sat at the
 // left in a column of its own. The geometry is the stylesheet's alone, so the stylesheet is what is
 // pinned here, with the markup that picks it; upstream's sheets stay as they were (styles.test.ts).
-import { expect, test } from 'bun:test'
+import { beforeAll, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import type { ReactNode } from 'react'
@@ -16,6 +16,9 @@ import type { Schedule } from '../../web/src/hooks/useSchedule.ts'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, renderInBoard } from './support/board.tsx'
 import { byId } from './support/markup.ts'
+import { partsHere } from './support/parts.ts'
+
+beforeAll(partsHere)
 
 const web = join(import.meta.dir, '..', '..', 'web')
 const css = (name: string) => readFileSync(join(web, 'styles', name), 'utf8')

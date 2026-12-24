@@ -7,9 +7,12 @@
 // The page names its script by build (app.js?v=…, core/pwa.ts), and each build is kept apart: a
 // new page waits for its own script rather than run the one kept from before while the new one is
 // slow to come (it is megabytes); only with no answer at all does the one from before stand in.
+// A part of the page and its texts (part-….js, texts-….js, server/page-parts.ts) run with the app.js
+// they were built with and no other, so nothing stands in for them: the page says it has none.
 const CACHE = 'board-shell'
 const PAGE = './'
 const WAIT_MS = 4000
+const OF_ONE_BUILD = /\/(part|texts)-[^/]*$/
 
 const offline = () =>
   new Response(
@@ -34,9 +37,12 @@ self.addEventListener('install', event => {
 })
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))
 
-/** What is kept for `key`: that build of a file, else the one kept before it. */
+/** What is kept for `key`: that build of a file, else the one kept before it, but for a part of the page. */
 async function keptAny(cache, key) {
-  return (await cache.match(key)) ?? (await cache.match(key, { ignoreSearch: true }))
+  const own = await cache.match(key)
+  const address = new URL(typeof key === 'string' ? key : key.url, location.href)
+  if (own || OF_ONE_BUILD.test(address.pathname)) return own
+  return await cache.match(key, { ignoreSearch: true })
 }
 
 /** A file kept under a new build (app.js?v=…): the builds kept before it go. */

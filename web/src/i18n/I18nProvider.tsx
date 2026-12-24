@@ -1,9 +1,22 @@
 // Texts in the board's language. The server says which one (config `language`); the toolbar
-// switches it, and the page shows the pick at once.
-import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
+// switches it, and the page shows the pick at once, or as soon as its texts are here (texts.ts):
+// until then it stays in the language it has.
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { translator } from '../../../src/core/i18n/translator.ts'
+import { useLanguage as speakCore } from '../../../src/core/lang.ts'
 import type { Translator } from '../../../src/core/types.ts'
 import { type Asked, serverLanguage } from '../models/language.ts'
+import { hasLanguage, inParts, languageNow, wholeLanguage } from './texts.ts'
 
 export interface I18n {
   t: Translator
@@ -16,10 +29,25 @@ export interface I18n {
 const I18nContext = createContext<I18n | null>(null)
 
 export function I18nProvider({ lang: initial, children }: { lang: string; children: ReactNode }) {
-  const [lang, setLang] = useState(initial)
+  const [lang, setLang] = useState(() => languageNow(initial))
   const asked = useRef<Asked>(null)
+  const next = useRef(lang)
   const t = useMemo(() => translator(lang), [lang])
+  const turn = useCallback((to: string) => {
+    next.current = to
+    if (hasLanguage(to)) return setLang(to)
+    // One that does not come is asked for again with the next board (follow).
+    wholeLanguage(to).then(
+      () => next.current === to && setLang(to),
+      () => {},
+    )
+  }, [])
 
+  // What src/core says on its own (a field refused before it is sent) went by the browser's language,
+  // which this page may have no texts in.
+  useLayoutEffect(() => {
+    if (inParts) speakCore(t.lang)
+  }, [t])
   useEffect(() => {
     document.documentElement.lang = t.lang
   }, [t])
@@ -27,16 +55,16 @@ export function I18nProvider({ lang: initial, children }: { lang: string; childr
   const value = useMemo<I18n>(
     () => ({
       t,
-      choose(next) {
-        asked.current = { lang: next, at: Date.now() }
-        setLang(next)
+      choose(to) {
+        asked.current = { lang: to, at: Date.now() }
+        turn(to)
       },
       follow(boardLang) {
-        const next = serverLanguage(boardLang, t.lang, asked.current, Date.now())
-        if (next) setLang(next)
+        const to = serverLanguage(boardLang, t.lang, asked.current, Date.now())
+        if (to) turn(to)
       },
     }),
-    [t],
+    [t, turn],
   )
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }
