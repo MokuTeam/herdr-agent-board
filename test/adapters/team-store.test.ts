@@ -24,18 +24,19 @@ import {
   audit,
   changePins,
   changeThreads,
-  channelDeleted,
   dropThreadDrafts,
   dropThreadInbox,
   dropThreadOutbox,
   dropThreadReactions,
   ensureKey,
+  goneChannel,
   type InboxItem,
   KEEP_DELETED_CHANNELS,
   KEEP_PER_PEER,
   keepDraftFile,
   keepJoinedKey,
   markAcked,
+  noteLeaveTaken,
   readChannelNotices,
   readDrafts,
   readInbox,
@@ -333,23 +334,37 @@ test('a deleted channel is remembered (#856): through later changes of the threa
   const key = (n: number): string => `team/${String(n).padStart(8, '0')}-2222-4333-8444-555555555555`
   // A file from before #856 has none.
   changeThreads(() => {})
-  expect(channelDeleted(key(1))).toBe(false)
-  changeThreads((_, deleted) => {
-    deleted[key(1)] = 1
+  expect(goneChannel(key(1))).toBeNull()
+  changeThreads((_, gone) => {
+    gone[key(1)] = 1
   })
   const env = await question(me, A, 'channel notice')
   addChannelNotices([{ env, id: msgOf(env).id, to: A, state: 'queued', at: 1 }])
   setChannelNoticeState(msgOf(env).id, 'acked', 5)
   changeThreads(() => {})
-  expect(channelDeleted(key(1))).toBe(true)
-  expect(channelDeleted(key(2))).toBe(false)
+  expect(goneChannel(key(1))).toBe(1)
+  expect(goneChannel(key(2))).toBeNull()
   expect(readChannelNotices()).toHaveLength(1)
-  changeThreads((_, deleted) => {
-    for (let n = 2; n <= KEEP_DELETED_CHANNELS + 1; n++) deleted[key(n)] = n
+  changeThreads((_, gone) => {
+    for (let n = 2; n <= KEEP_DELETED_CHANNELS + 1; n++) gone[key(n)] = n
   })
-  expect(channelDeleted(key(1))).toBe(false)
-  expect(channelDeleted(key(2))).toBe(true)
-  expect(channelDeleted(key(KEEP_DELETED_CHANNELS + 1))).toBe(true)
+  expect(goneChannel(key(1))).toBeNull()
+  expect(goneChannel(key(2))).toBe(2)
+  expect(goneChannel(key(KEEP_DELETED_CHANNELS + 1))).toBe(KEEP_DELETED_CHANNELS + 1)
+
+  // Ones this board left (#1422) are kept with them, under the one limit, whichever came last.
+  const left = { at: KEEP_DELETED_CHANNELS + 2, by: A, notice: 'n-1' }
+  changeThreads((_, gone) => {
+    gone[key(1)] = left
+  })
+  expect(goneChannel(key(1))).toEqual(left)
+  expect(goneChannel(key(2))).toBeNull()
+  expect(goneChannel(key(3))).toBe(3)
+  noteLeaveTaken('n-2', 7)
+  expect(goneChannel(key(1))).toEqual(left)
+  noteLeaveTaken('n-1', 7)
+  expect(goneChannel(key(1))).toEqual({ ...left, knew: 7 })
+  expect(goneChannel(key(3))).toBe(3)
 })
 
 test('joinTeam and leaveTeam refuse a broken config.json with the parse error and leave it byte for byte; missing file gets defaults', () => {

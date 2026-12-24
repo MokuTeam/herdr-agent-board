@@ -29,7 +29,6 @@ import {
   changeDirectoryState,
   changePins,
   changeThreads,
-  channelDeleted,
   type Draft,
   type DraftFile,
   dropDraftFile,
@@ -39,11 +38,14 @@ import {
   dropThreadReactions,
   ensureBoxKey,
   ensureKey,
+  type GoneChannel,
+  goneChannel,
   type InboxItem,
   type InFile,
   keepDraftFile,
   keepSealed,
   markAcked,
+  noteLeaveTaken,
   type OutboxItem,
   type OutFile,
   type ReactionOutboxItem,
@@ -538,6 +540,8 @@ export interface PeerDirectory {
 
 /** Threads kept per peer (and for the team); past it the quietest one nobody handles goes (#216). */
 export const MAX_THREADS_PER_SCOPE = 200
+/** Copies kept while a leave notice is on its way (#1422): what one channel's starter says before their board comes online. */
+const MAX_PUT_OFF = 50
 
 /** Up this long: the backoff starts over. */
 export const UP_RESETS_MS = 60_000
@@ -770,6 +774,7 @@ export function createTeam({
         }, PING_MS)
         setState('online')
         directoryTries.clear()
+        putOff.clear()
         resend()
         files.welcome()
         return
@@ -819,6 +824,7 @@ export function createTeam({
             refuseChannelNotice(f.id, f.code, clock.now()))
         )
           changed()
+        if (f.id) await takePutOff(f.id)
         return
       case 'ping':
         frame({ t: 'pong' })
@@ -923,9 +929,13 @@ export function createTeam({
             if (!ok) {
               audit('drop', cn.to, { why: 'bad_ack', id: f.id })
               setChannelNoticeState(f.id, 'delivered', f.at)
-            } else setChannelNoticeState(f.id, 'acked', f.at)
+            } else {
+              noteLeaveTaken(f.id, Date.parse(a.ts))
+              setChannelNoticeState(f.id, 'acked', f.at)
+            }
           } else setChannelNoticeState(f.id, f.state, f.at)
           changed()
+          await takePutOff(f.id)
           return
         }
         // A directory of ours (#832): acked counts only with the peer's own signature over it.
@@ -987,6 +997,9 @@ export function createTeam({
     const ref = msg.body.thread
     // A shared thread's entry (#394) only while this board keeps them, and only where it fits (11.4).
     const share = msg.body.work?.share === true
+    const fits = channelFits(thread, msg, me.peer)
+    // Not acked: the hub has it too, and brings it again on the next connect.
+    if (typeof fits === 'object') return putOffFor(fits.until, raw)
     const workMisfit =
       !!msg.body.work &&
       (!workOn() || !ref || !work?.mayTake({ from: msg.from, topic: thread, ref, ...(share && { share }) }))
@@ -995,7 +1008,7 @@ export function createTeam({
       log('team: dropped a message (a shared thread this board does not keep, or one it does not fit)')
     } else if (msg.body.channel) {
       keepChannelNotice(msg, held)
-    } else if (!channelFits(thread, msg.body.thread, msg.from, me.peer)) {
+    } else if (!fits) {
       // Acked all the same: the hub need not bring it again.
       audit('drop', msg.from, { why: 'channel', id: msg.id })
       log('team: dropped a message (a channel this board is not in, or a thread it does not fit)')
@@ -1246,17 +1259,54 @@ export function createTeam({
    * before that member can answer: the hub hands each board its copies in order). A new channel is
    * not taken while the team's threads are at their cap: channels are never dropped to make room,
    * so a full scope cannot be used to forget one. An archived channel (#854) takes no new messages,
-   * and one this board deleted (#856) is not started again by a member who missed the notice.
+   * and one gone from this board (#856, #1422) is started again only as mayReturn says.
    */
-  function channelFits(key: string, ref: ThreadRef | undefined, from: string, self: string): boolean {
+  function channelFits(key: string, msg: Message, self: string): boolean | { until: string } {
+    const { from } = msg
     const all = readThreads()
     const have = Object.hasOwn(all, key) ? all[key] : undefined
-    const members = ref?.members
+    const members = msg.body.thread?.members
     if (!members) return !have?.members
     if (!members.includes(self) || !members.includes(from)) return false
     if (have) return !!have.members && !have.archived && (have.members.includes(from) || have.by === from)
-    if (channelDeleted(key)) return false
+    const gone = goneChannel(key)
+    const back = gone === null || mayReturn(gone, msg)
+    if (back !== true) return back
     return Object.values(all).filter(t => t.scope === TEAM).length < MAX_THREADS_PER_SCOPE
+  }
+
+  /**
+   * Whether a copy starts a channel gone from this board again: never one this board deleted (#856),
+   * and one it left, or whose archived copy it removed, only for who started it (#1422), who can add
+   * this board again or share the thread again (#569). What they sent before their board took the
+   * leave notice is as late as anybody's: told by their own clock, and while the hub has not said
+   * that it took it, not known yet (`until`: that notice). A starter who was sent no notice (a board
+   * too old for it, a removed archive), or whose notice ran out, is judged by when it was sent alone.
+   */
+  function mayReturn(gone: GoneChannel, msg: Message): boolean | { until: string } {
+    if (typeof gone === 'number' || gone.by !== msg.from) return false
+    if (msg.body.work?.share) return true
+    const sent = Date.parse(msg.ts)
+    if (gone.knew !== undefined) return sent > gone.knew
+    const notice = gone.notice && readChannelNotices().find(n => n.id === gone.notice)
+    if (notice && (notice.state === 'queued' || notice.state === 'delivered')) return { until: notice.id }
+    return sent > gone.at
+  }
+
+  /** Copies not judged yet (mayReturn), by the leave notice whose state says: this connection's. */
+  const putOff = new Map<string, Envelope[]>()
+
+  /** Keeps a copy until the hub says more of the notice; past MAX_PUT_OFF only the hub has it. */
+  function putOffFor(notice: string, env: Envelope): void {
+    const list = putOff.get(notice) ?? []
+    if (list.length < MAX_PUT_OFF) putOff.set(notice, [...list, env])
+  }
+
+  /** The hub said something of the notice: what waited for it is taken again. */
+  async function takePutOff(notice: string): Promise<void> {
+    const list = putOff.get(notice) ?? []
+    putOff.delete(notice)
+    for (const env of list) await takeDeliver(env)
   }
 
   /** A message that came in, kept: the inbox, its thread, the audit and the hearers. */
@@ -1320,7 +1370,7 @@ export function createTeam({
     const parts = splitKey(key)
     if (!parts) return false
     const now = clock.now()
-    return changeThreads(threads => {
+    return changeThreads((threads, gone) => {
       const have = Object.hasOwn(threads, key) ? threads[key] : undefined
       if (have) {
         have.lastAt = now
@@ -1342,6 +1392,7 @@ export function createTeam({
         lastAt: now,
         ...(ref?.members && { members: ref.members }),
       }
+      delete gone[key]
       // A peer cannot grow the file without end: past the cap, its quietest thread nobody handles
       // goes (its messages stay in the inbox, under the thread's key). Never a channel (#355): its
       // record is what keeps its words with its members.
@@ -1794,13 +1845,13 @@ export function createTeam({
 
   /**
    * Removes a channel and all its local messages, reactions, drafts, agent switches and read mark
-   * (#854); `gone`: this board deleted it for everyone, and remembers that (#856).
+   * (#854), and remembers it as `was` says, so a late copy does not start it again (#856, #1422).
    */
-  function purgeChannel(key: string, gone = false): void {
+  function purgeChannel(key: string, was: GoneChannel): void {
     dropAttachmentGrants(key)
-    changeThreads((threads, deleted) => {
+    changeThreads((threads, gone) => {
       delete threads[key]
-      if (gone) deleted[key] = clock.now()
+      gone[key] = was
     })
     dropThreadInbox(key)
     dropThreadOutbox(key)
@@ -2259,7 +2310,7 @@ export function createTeam({
       const { targets, skipped } = noticeTargets(rec.members.filter(m => m !== self.pub && isPeerId(m)))
       const built = await buildChannelNotices(rec.id, 'delete', targets)
       if (!built.ok) return built
-      purgeChannel(key, true)
+      purgeChannel(key, clock.now())
       if (built.copies.length) {
         addChannelNotices(built.copies)
         if (authed) for (const c of built.copies) frame({ t: 'send', env: c.env })
@@ -2279,7 +2330,8 @@ export function createTeam({
       )
       const built = await buildChannelNotices(rec.id, 'leave', targets)
       if (!built.ok) return built
-      purgeChannel(key)
+      const told = built.copies.find(c => c.to === rec.by)
+      purgeChannel(key, { at: clock.now(), by: rec.by, ...(told && { notice: told.id }) })
       if (built.copies.length) {
         addChannelNotices(built.copies)
         if (authed) for (const c of built.copies) frame({ t: 'send', env: c.env })

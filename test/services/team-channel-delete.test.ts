@@ -7,6 +7,9 @@
 // - Older boards ignore the notice (relayed by the hub, rejected as unknown body field).
 // - A board too old to read the notice (no `reactions` in its caps) is not sent one (#856).
 // - The creator's board remembers a channel it deleted: a late post does not start it again (#856).
+// - A board remembers a channel it left, or whose archived copy it removed (#1422): a late post does
+//   not start it again, whoever sent it; its starter adding this board again, or sharing the thread
+//   again, does.
 // - Peers cannot delete a channel they did not start (local refusal and inbound auth drop).
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -25,11 +28,18 @@ import {
   readReactions,
   readThreads,
 } from '../../src/adapters/team-store.ts'
-import { type Envelope, generateKey, type KeyPair, type Message, openEnvelope } from '../../src/core/team.ts'
-import { createTeam, type InboundEvent, type TeamService } from '../../src/services/team-hub.ts'
+import {
+  type Envelope,
+  generateKey,
+  type KeyPair,
+  type Message,
+  openEnvelope,
+  type WorkBody,
+} from '../../src/core/team.ts'
+import { createTeam, type InboundEvent, type TeamService, type WorkHooks } from '../../src/services/team-hub.ts'
 import { createTeamNotify, type TeamNotify } from '../../src/services/team-notify.ts'
 import { createTeamRouter, type NoticeSchedule, type RouterItem } from '../../src/services/team-router.ts'
-import { type Client, type Harness, msgOf, question, startHarness } from '../hub/harness.ts'
+import { ackOf, type Client, type Harness, msgOf, question, startHarness } from '../hub/harness.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/team-service.ts'
 
@@ -60,7 +70,7 @@ function readAudits(): Array<{ action: string; peer: string | null; [k: string]:
     .map(l => JSON.parse(l) as { action: string; peer: string | null; [k: string]: unknown })
 }
 
-async function setupBoards(caraCaps: string[] = CAPS) {
+async function setupBoards(caraCaps: string[] = CAPS, work?: WorkHooks) {
   isolatedHome()
   const [A, B, C] = (await Promise.all([generateKey(), generateKey(), generateKey()])) as [KeyPair, KeyPair, KeyPair]
   const joined = await h.join(A, 'alice', undefined, CAPS)
@@ -78,6 +88,7 @@ async function setupBoards(caraCaps: string[] = CAPS) {
   svc = createTeam({
     cfg,
     log: () => {},
+    ...(work && { work }),
     onChange: () => {
       notify?.changed()
     },
@@ -536,4 +547,136 @@ test('#856 a member whose board is too old for the notice is not sent one, and i
   expect((await nextMsg(b)).body).toEqual({ text: 'channel notice', channel: { id, op: 'delete' } })
   expect((await c.settle(150)).filter(f => f.t === 'deliver')).toEqual([])
   expect(readChannelNotices().map(n => n.to)).toEqual([B.pub])
+})
+
+/** A time `ms` from now, as a message says it. */
+const at = (ms: number): string => new Date(Date.now() + ms).toISOString()
+
+/** Waits until the hub tells the sender that this board took the message. */
+async function acked(c: Client, env: Envelope): Promise<void> {
+  for (let done = false; !done; ) {
+    const s = await c.take('state', 4000)
+    done = s.id === msgOf(env).id && s.state === 'acked'
+  }
+}
+
+/** A channel of alice, ben and cara that `from` started, as it is on alice's board; `say` posts in it. */
+async function theirChannel(w: Awaited<ReturnType<typeof setupBoards>>, from: KeyPair, c: Client) {
+  const id = crypto.randomUUID()
+  const key = `team/${id}`
+  const members = [w.A.pub, w.B.pub, w.C.pub].sort()
+  const say = async (by: KeyPair, client: Client, text: string, ts: string, work?: WorkBody): Promise<Envelope> => {
+    const thread = { id, title: 'Deals', group: true as const, members }
+    const env = await question(by, w.A.pub, text, { body: { text, thread, ...(work && { work }) } }, ts)
+    client.send({ t: 'send', env })
+    return env
+  }
+  await acked(c, await say(from, c, 'kickoff', at(0)))
+  expect(readThreads()[key]?.by).toBe(from.pub)
+  return { id, key, say }
+}
+
+test('#1422 a late post does not bring a left channel back, its starter adding this board again does', async () => {
+  const w = await setupBoards()
+  const { B, C, b, c, team, notify } = w
+  const { key, say } = await theirChannel(w, B, b)
+  expect(await team.leaveChannel(key)).toEqual({ ok: true, copies: 2, skipped: [] })
+  const notice = (await b.take('deliver', 4000)).env
+
+  // Cara missed the notice.
+  await acked(c, await say(C, c, 'late', at(0)))
+  expect(readThreads()[key]).toBeUndefined()
+
+  // So did Ben, who started it: his post waits, unacked, until his board has taken the notice.
+  const late = await say(B, b, 'late too', at(100))
+  const waits = (await b.settle(200)).filter(f => f.t === 'state' && f.id === msgOf(late).id)
+  expect(waits.length).toBeGreaterThan(0)
+  expect(waits.some(f => f.t === 'state' && f.state === 'acked')).toBe(false)
+  expect(readThreads()[key]).toBeUndefined()
+  b.send(await ackOf(B, notice, at(60_000)))
+  await acked(b, late)
+  // Written before that too, sent after it.
+  await acked(b, await say(B, b, 'from the queue', at(30_000)))
+  expect(readThreads()[key]).toBeUndefined()
+  expect([readInbox(B.pub), readInbox(C.pub)]).toEqual([[], []])
+  expect(notify.unread()).toBe(0)
+
+  // Written after it: Ben added Alice again, and Cara is a member as before.
+  await acked(b, await say(B, b, 'welcome back', at(61_000)))
+  await acked(c, await say(C, c, 'hi again', at(62_000)))
+  expect(readThreads()[key]?.by).toBe(B.pub)
+  expect(team.threadLines(key).map(l => l.text)).toEqual(['welcome back', 'hi again'])
+
+  // Left once more, it is remembered once more.
+  expect((await team.leaveChannel(key)).ok).toBe(true)
+  await acked(c, await say(C, c, 'late again', at(63_000)))
+  expect(readThreads()[key]).toBeUndefined()
+})
+
+test('#1422 added again while this board was off: the hub brings the post before it says that the notice was taken', async () => {
+  const w = await setupBoards()
+  const { A, B, b, cfg, team } = w
+  const { key, say } = await theirChannel(w, B, b)
+  expect((await team.leaveChannel(key)).ok).toBe(true)
+  const notice = (await b.take('deliver', 4000)).env
+  team.stop()
+  await h.offline(A.pub)
+  const late = await say(B, b, 'late', at(0))
+  b.send(await ackOf(B, notice, at(60_000)))
+  const again = await say(B, b, 'welcome back', at(61_000))
+  await b.settle(100)
+  svc = createTeam({ cfg, log: () => {}, onChange: () => {}, onInbound: () => {} })
+  svc.start()
+  await acked(b, late)
+  await acked(b, again)
+  expect(svc.threadLines(key).map(l => l.text)).toEqual(['welcome back'])
+})
+
+test('#1422 a removed archive does not come back with a late post', async () => {
+  const w = await setupBoards()
+  const { A, B, C, b, c, team } = w
+  const { id, key, say } = await theirChannel(w, B, b)
+  const del = await question(B, A.pub, 'channel notice', {
+    body: { text: 'channel notice', channel: { id, op: 'delete' } },
+  })
+  b.send({ t: 'send', env: del })
+  await until(() => !!readThreads()[key]?.archived, 'channel archived', 4000)
+  expect(await team.leaveChannel(key)).toEqual({ ok: true, copies: 0, skipped: [] })
+  await acked(c, await say(C, c, 'late', at(0)))
+  await acked(b, await say(B, b, 'written before the removal', at(-60_000)))
+  expect(readThreads()[key]).toBeUndefined()
+  // Its starter can start it again under the same id.
+  await acked(b, await say(B, b, 'open again', at(1000)))
+  expect(team.threadLines(key).map(l => l.text)).toEqual(['open again'])
+})
+
+test('#1422 a starter whose board is too old for the notice is judged by when it wrote', async () => {
+  const w = await setupBoards(['threads', 'channels', 'replies'])
+  const { B, C, b, c, team } = w
+  const { key, say } = await theirChannel(w, C, c)
+  expect(await team.leaveChannel(key)).toEqual({ ok: true, copies: 1, skipped: ['cara'] })
+  await acked(b, await say(B, b, 'late', at(0)))
+  await acked(c, await say(C, c, 'written before', at(-60_000)))
+  expect(readThreads()[key]).toBeUndefined()
+  // It never hears that this board left, as before: leaving named it as not told.
+  await acked(c, await say(C, c, 'written after', at(1000)))
+  expect(readThreads()[key]?.by).toBe(C.pub)
+})
+
+test('#1422 a thread shared again by who started the channel gets in at once, its other entries wait', async () => {
+  const work: WorkBody = {
+    n: 1,
+    type: 'note',
+    head: { key: 'acme-7', title: 'Map the columns', status: 'doing', summary: '', rev: 1 },
+  }
+  const w = await setupBoards(CAPS, { on: () => true, mayTake: () => true })
+  const { B, C, b, c, team } = w
+  const { key, say } = await theirChannel(w, B, b)
+  expect((await team.leaveChannel(key)).ok).toBe(true)
+  await b.take('deliver', 4000)
+  await say(B, b, 'an entry', at(0), work)
+  await acked(c, await say(C, c, 'shared by another', at(0), { ...work, share: true }))
+  expect(readThreads()[key]).toBeUndefined()
+  await acked(b, await say(B, b, 'shared again', at(0), { ...work, share: true }))
+  expect(team.threadLines(key).map(l => l.text)).toEqual(['shared again'])
 })

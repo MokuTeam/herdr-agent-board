@@ -661,7 +661,7 @@ export interface ChannelNoticeOutboxItem {
 }
 
 export const KEEP_CHANNEL_NOTICES = 200
-/** Deleted channels remembered (#856), the latest: a line of about 60 bytes each. */
+/** Channels gone from this board that it remembers (#856, #1422), the latest: at most about 250 bytes each. */
 export const KEEP_DELETED_CHANNELS = 500
 
 /** A thread as this board keeps it: in a pair (scope: the peer's id) or the team (scope: `team`). */
@@ -686,13 +686,19 @@ export interface ThreadRecord {
   /** Deleted by its creator (#854): kept locally as read-only archive until removed or restored. */
   archived?: ChannelArchive
 }
-/** The channels this board deleted (#856), by thread key: when. */
-type DeletedChannels = Record<string, number>
+/**
+ * A channel gone from this board, so that no late copy starts it here again. One this board started
+ * and deleted (#856): when. One it left, or whose archived copy it removed (#1422): also who started
+ * it (they may add this board again), the leave notice that went to them, and when their board took
+ * it, by its own clock (as the times of its posts are).
+ */
+export type GoneChannel = number | { at: number; by: string; notice?: string; knew?: number }
+type GoneChannels = Record<string, GoneChannel>
 type ThreadsFile = {
   v: 1
   threads: Record<string, ThreadRecord>
   notices?: ChannelNoticeOutboxItem[]
-  deleted?: DeletedChannels
+  deleted?: GoneChannels
 }
 const isThreads = (v: unknown): v is ThreadsFile =>
   isRecord(v) && v.v === 1 && isRecord(v.threads) && (v.notices === undefined || Array.isArray(v.notices))
@@ -701,43 +707,57 @@ const isThreads = (v: unknown): v is ThreadsFile =>
 export const readThreads = (): Record<string, ThreadRecord> =>
   bare(readJson(teamThreadsFile(), isThreads)?.threads ?? {})
 
-const deletedOf = (f: ThreadsFile | null): DeletedChannels => bare(isRecord(f?.deleted) ? f.deleted : {})
+const goneOf = (f: ThreadsFile | null): GoneChannels => bare(isRecord(f?.deleted) ? f.deleted : {})
 
-/** Whether this board deleted the channel `key` (#856): no copy of it from a member starts it again. */
-export const channelDeleted = (key: string): boolean => {
-  const all = deletedOf(readJson(teamThreadsFile(), isThreads))
-  return Object.hasOwn(all, key)
+/** The channel `key` as this board remembers it once it is gone from here (#856, #1422), else null. */
+export const goneChannel = (key: string): GoneChannel | null => {
+  const all = goneOf(readJson(teamThreadsFile(), isThreads))
+  return Object.hasOwn(all, key) ? (all[key] ?? null) : null
 }
 
 /** The latest KEEP_DELETED_CHANNELS of them. */
-const keptDeleted = (all: DeletedChannels): DeletedChannels =>
-  Object.fromEntries(
+const keptGone = (all: GoneChannels): GoneChannels => {
+  const at = (g: GoneChannel): number => (typeof g === 'number' ? g : g.at)
+  return Object.fromEntries(
     Object.entries(all)
-      .sort((a, b) => b[1] - a[1])
+      .sort((a, b) => at(b[1]) - at(a[1]))
       .slice(0, KEEP_DELETED_CHANNELS),
   )
+}
 
-/** Changes the threads under their lock: `fn` edits the map, and the deleted channels (#856), in place. */
-export function changeThreads<R>(fn: (threads: Record<string, ThreadRecord>, deleted: DeletedChannels) => R): R {
+/** Changes the threads under their lock: `fn` edits the map, and the channels gone from here (#856), in place. */
+export function changeThreads<R>(fn: (threads: Record<string, ThreadRecord>, gone: GoneChannels) => R): R {
   mkdirSync(stateDir(), { recursive: true })
   let result: R | undefined
   updateJson(
     teamThreadsFile(),
     (cur: ThreadsFile | null) => {
       const threads = bare(cur?.threads ?? {})
-      const deleted = deletedOf(cur)
-      result = fn(threads, deleted)
+      const gone = goneOf(cur)
+      result = fn(threads, gone)
       return {
         v: 1 as const,
         threads,
         ...(cur?.notices?.length && { notices: cur.notices }),
-        ...(Object.keys(deleted).length && { deleted: keptDeleted(deleted) }),
+        ...(Object.keys(gone).length && { deleted: keptGone(gone) }),
       }
     },
     isThreads,
     PRIVATE,
   )
   return result as R
+}
+
+/**
+ * The board of who started a left channel took the leave notice `id` at `ts` (#1422): what it sends
+ * after that was sent knowing of it. Writes nothing for any other notice.
+ */
+export function noteLeaveTaken(id: string, ts: number): void {
+  const ours = (g: GoneChannel): g is Exclude<GoneChannel, number> => typeof g !== 'number' && g.notice === id
+  if (!Object.values(goneOf(readJson(teamThreadsFile(), isThreads))).some(ours)) return
+  changeThreads((_, gone) => {
+    for (const g of Object.values(gone)) if (ours(g)) g.knew = ts
+  })
 }
 
 /** Outgoing channel notices kept on this board (#854). Creates nothing. */
