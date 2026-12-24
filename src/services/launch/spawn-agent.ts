@@ -95,7 +95,7 @@ import type { ResumeLarge } from '../../core/wake/config.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
 import { largeResume } from '../wake/resume-large.ts'
 import type { projectFolders } from './project-folders.ts'
-import { agyNameLater, renameLeft, screenNow } from './prompt.ts'
+import { renameLeft, screenNow } from './prompt.ts'
 
 /** A folder as given, absolute: ~ is the home folder, a relative one is from here. */
 export function absoluteDir(p: string): string {
@@ -801,11 +801,9 @@ export async function spawnAgent(
         throw new Error(
           isCodex
             ? `Codex in ${pane} waits for a dialog (${codexUpdateDialog(shown) ? 'its update question: Esc skips it' : 'folder trust?'}). Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
-            : kind === AGY_AGENT
-              ? `${naming.title} in ${pane} waits for a dialog. Answer it in that tab and send the brief. Once it works on that, name it: ${hint(pane, naming.command(o.name))}`
-              : kind === PI_AGENT
-                ? `${naming.title} in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
-                : `Claude in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, `/rename ${o.name}`)} and send the brief.`,
+            : kind === PI_AGENT || kind === AGY_AGENT
+              ? `${naming.title} in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
+              : `Claude in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, `/rename ${o.name}`)} and send the brief.`,
         )
       }
     }
@@ -891,11 +889,9 @@ export async function spawnAgent(
 
   // /rename runs locally, no turn: herdr never sees it working and calls the prompt stalled. The
   // name is cosmetic and Claude runs by now: no failure for it, or a retry would start a second one.
-  // A resumed session keeps the name it had. A new agy (not a fork) has no conversation to name yet:
-  // its /rename goes after the brief (#710).
-  const agyNew = kind === AGY_AGENT && !o.resume && !o.fork
+  // A resumed session keeps the name it had.
   let renamed = false
-  if (!o.resume && !agyNew) {
+  if (!o.resume) {
     const line = naming.command(o.name)
     try {
       await prompt(pane, line)
@@ -978,12 +974,6 @@ export async function spawnAgent(
     }
     if (!sent)
       throw new Error(`The brief did not reach ${naming.title} in ${pane}. Send it by hand: ${hint(pane, '<brief>')}`)
-    if (agyNew) {
-      const session = async (): Promise<string | null> => (await paneInfo(pane, 5000)).session
-      await agyNameLater(pane, o.name, createAgyHome(defaultAgyRoot(env, home)), session).catch(err =>
-        log(`/rename in ${pane}: ${messageOf(err)}`),
-      )
-    }
   }
   if (isCodex && (cardName || o.model || cardCategory) && text)
     await cardCodex(pane, o.model, cardCategory, !!o.lane, cardName, cardSub)

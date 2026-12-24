@@ -6,7 +6,6 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { planShims } from '../../src/core/install-plan.ts'
-import { agyTalks } from '../support/agy-conversation.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 import { agyTrustScreen } from '../support/trust-screen.ts'
 
@@ -135,7 +134,7 @@ test.skipIf(!SH)(
 )
 
 test.skipIf(!SH)(
-  'spawn-agent --agent agy in Git Bash: hints carry MSYS_NO_PATHCONV=1 when blocked, and --trust sends brief + /rename (#898)',
+  'spawn-agent --agent agy in Git Bash: hints carry MSYS_NO_PATHCONV=1 when blocked, and --trust sends /rename + brief (#898)',
   async () => {
     const AGY_ID = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
     const AGY_READY = {
@@ -180,7 +179,6 @@ test.skipIf(!SH)(
     expect(blocked.stderr).toContain('MSYS_NO_PATHCONV=1 herdr agent prompt wA:p9 "/rename Anna"')
 
     const box2 = await sandbox()
-    agyTalks(box2.env.HOME as string, AGY_ID)
     box2.state({
       ...STATE,
       'pane get': { seq: [AGY_BLOCKED, AGY_READY] },

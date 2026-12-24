@@ -21,7 +21,6 @@ import { defaultProfileDir, mergeProfiles, profileSet } from '../../src/core/pro
 import type { Item } from '../../src/core/types.ts'
 import { checkRequest } from '../../src/services/launch/request.ts'
 import { spareWorktreeRootTab, worktreeSubdir } from '../../src/services/launch/run.ts'
-import { agyTalks } from '../support/agy-conversation.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { agyTrustScreen, codexTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
@@ -1457,7 +1456,6 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
   const dir1 = join(builtin.box.dir, 'agy-builtin')
   mkdirSync(dir1)
   const AGY_ID = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
-  agyTalks(homeOf(builtin.box), AGY_ID)
   const agyReady = {
     result: {
       pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'agy', agent_status: 'idle', agent_session: { value: AGY_ID } },
@@ -1497,14 +1495,13 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
     JSON.stringify(builtin.box.calls()),
   )
   assert.deepEqual(keysSent(builtin.box), ['wA:p9 enter'])
-  // The first message, then the name: before it agy has no conversation to name (#710).
-  assert.deepEqual(promptsSent(builtin.box), ['wA:p9 Go', 'wA:p9 /rename Agy One'])
+  assert.deepEqual(promptsSent(builtin.box), ['wA:p9 /rename Agy One', 'wA:p9 Go'])
 
-  // 2. herdrLauncher with launch.agent: 'agy' recognizes agyTrustScreen, answers with trust: true, and names it after its message.
+  // 2. herdrLauncher with launch.agent: 'agy' recognizes agyTrustScreen, answers with trust: true, and retries /rename once if dropped.
   const herdrAgy = await boardServer({ launch: { agent: 'agy' }, nodes: {} })
-  agyTalks(homeOf(herdrAgy.box), AGY_ID)
   const dir2 = join(herdrAgy.box.dir, 'agy-herdr')
   mkdirSync(dir2)
+  const nothing = Array.from({ length: 10 }, () => ({ text: 'Antigravity' }))
   herdrAgy.box.state({
     ...HERDR,
     'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
@@ -1514,7 +1511,7 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
         { text: agyTrustScreen(dir2, { selected: 'no' }) },
         { text: agyTrustScreen(dir2, { selected: 'no' }) },
         { text: agyTrustScreen(dir2, { selected: 'yes' }) },
-        { text: 'Antigravity' },
+        ...nothing,
         { text: 'Conversation renamed to: Agy Two\n' },
       ],
     },
@@ -1531,7 +1528,7 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
   )
   assert.equal(l2.state, 'done', JSON.stringify(l2))
   assert.deepEqual(keysSent(herdrAgy.box), ['wA:p9 up', 'wA:p9 enter'])
-  assert.deepEqual(promptsSent(herdrAgy.box), ['wA:p9 Hello agy', 'wA:p9 /rename Agy Two'])
+  assert.deepEqual(promptsSent(herdrAgy.box), ['wA:p9 /rename Agy Two', 'wA:p9 /rename Agy Two', 'wA:p9 Hello agy'])
 
   // 3. Claude with trust: true on spawnAgentLauncher does NOT pass --trust to spawn-agent (handled by run.ts, as on main).
   const builtinClaude = await boardServer({ nodes: {} })
@@ -2699,7 +2696,6 @@ test('pi on PATH and no launch.pi: a start in the board’s own profile that ask
 test('a start that asks for agy writes the start card with the lane and spawn-agent moves it to the conversation card without passing --session-id to agy (#663)', async () => {
   const AGY_ID = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
   const { box, started, launched } = await boardServer({ launch: { agy: 'agy' } })
-  agyTalks(homeOf(box), AGY_ID)
   const agyReady = {
     result: {
       pane: {

@@ -70,7 +70,7 @@ import { folderName } from '../node/checkout.ts'
 import { largeResume } from '../wake/resume-large.ts'
 import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
-import { agyNameLater, agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
+import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
 import type { LaunchRequest } from './request.ts'
 
 /** A launch as the board keeps it while it runs. */
@@ -651,7 +651,7 @@ export function launchRunner({
     } else if (kind === PI_AGENT && !l.resume) {
       step(l, 'rename')
       await piName(pane, l.name).catch(err => deps.log(`launch ${l.name}: /name: ${messageOf(err)}`))
-    } else if (kind === AGY_AGENT && l.fork) {
+    } else if (kind === AGY_AGENT && !l.resume) {
       step(l, 'rename')
       await agyRename(pane, l.name).catch(err => deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`))
     } else if (kind === CODEX_AGENT && (l.message || (await trustShown(l)))) {
@@ -662,21 +662,7 @@ export function launchRunner({
       step(l, 'message')
       if (left) throw new LaunchError(t('launch.err.message.draft'), 'message')
       if (!(await typeLine(pane, l.message))) throw new LaunchError(t('launch.err.message.lost'), 'message')
-      await nameAgy(l, kind, pane)
     }
-  }
-
-  /**
-   * A new agy's /rename, once its first message made the conversation it names (#710); whether it
-   * took. A fork has one from the start and is named before its message.
-   */
-  async function nameAgy(l: Launch, kind: string, pane: string): Promise<boolean> {
-    if (kind !== AGY_AGENT || l.resume || l.fork) return false
-    const session = async (): Promise<string | null> => (await agentGet(pane, 5000))?.session ?? null
-    return agyNameLater(pane, l.name, deps.agy, session).catch(err => {
-      deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`)
-      return false
-    })
   }
 
   /** What herdr says of the launch's agent now (null when it cannot say); a pane that is gone ends the launch. */
@@ -953,7 +939,7 @@ export function launchRunner({
       } catch (err) {
         deps.log(`launch ${l.name}: naming: ${messageOf(err)}`)
       }
-    } else if (kind === AGY_AGENT && l.fork) {
+    } else if (kind === AGY_AGENT && !l.resume) {
       step(l, 'rename')
       try {
         let renamed = await agyRename(pane, l.name)
@@ -976,10 +962,6 @@ export function launchRunner({
       if (kind === 'claude' && !(await inputEmpty(pane)) && (await pastDialog(l, pane, 'message')).draft !== '')
         throw new LaunchError(t('launch.err.message.draft'), 'message')
       if (!(await typeLine(pane, l.message))) throw new LaunchError(t('launch.err.message.lost'), 'message')
-      if ((await nameAgy(l, kind, pane)) && nameAgent)
-        await takenNames()
-          .then(taken => herdr(['agent', 'rename', pane, uniqueSlug(agentSlug(l), taken)]))
-          .catch(err => deps.log(`launch ${l.name}: naming: ${messageOf(err)}`))
     }
   }
 

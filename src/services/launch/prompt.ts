@@ -1,9 +1,8 @@
 // Typing into a live agent's prompt through herdr: a line, Claude's /rename and pi's /name, and the checks that
 // come first. Shared by the launches (name and first message) and renaming a session.
-import type { AgyHome } from '../../adapters/agy-home.ts'
 import { agentNames, herdr, herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
-import { knobMs, pause } from '../../adapters/pacing.ts'
+import { pause } from '../../adapters/pacing.ts'
 import { inputDraft, type PromptScreen, promptScreen } from '../../core/dialogs/input-box.ts'
 import { stillTyped } from '../../core/launch/spawn-args.ts'
 import { AGY_NAMING, PI_NAMING } from '../../core/pi.ts'
@@ -118,28 +117,6 @@ export async function agyRename(pane: string, name: string): Promise<boolean> {
     if (i === 1 && stillTyped(shown, line)) await herdr(['pane', 'send-keys', pane, 'enter']).catch(() => {})
   }
   return false
-}
-
-/** How long agy's first turn may take to write its conversation; past it, it goes without the name. */
-const AGY_TALK_MS = 20_000
-
-/**
- * The name of an agy just started, once its first message went (#710): herdr knows its session from
- * the start, but until its first turn has written the conversation /rename is an error on its screen.
- * `session`: the pane's, asked at each look. False when no conversation came in time.
- * shortcut: one started without a first message gets no name of its own (its card has it), name it at
- * its first turn when somebody misses that in agy's own lists.
- */
-export async function agyNameLater(
-  pane: string,
-  name: string,
-  agy: Pick<AgyHome, 'transcriptPath'>,
-  session: () => Promise<string | null>,
-): Promise<boolean> {
-  for (const deadline = Date.now() + knobMs('BOARD_AGY_TALK_MS', AGY_TALK_MS); ; await pause(500)) {
-    if (agy.transcriptPath(await session().catch(() => null))) return agyRename(pane, name)
-    if (Date.now() >= deadline) return false
-  }
 }
 
 /** The names herdr's agents go by; none when herdr cannot say. */

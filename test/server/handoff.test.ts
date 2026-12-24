@@ -229,7 +229,6 @@ async function startBoard(
     },
     {
       BOARD_TEST_PACE: '0.02',
-      BOARD_AGY_TALK_MS: '100', // its agy writes no conversation: started without a name of its own (#710)
       BOARD_HANDOFF_WAIT_MS: '8000',
       CODEX_HOME: join(box.env.HOME as string, '.codex'),
       PI_CODING_AGENT_DIR: join(box.env.HOME as string, '.pi', 'agent'),

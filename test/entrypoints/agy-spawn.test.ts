@@ -3,8 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { createAgyHome } from '../../src/adapters/agy-home.ts'
-import { agyTalks } from '../support/agy-conversation.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 import { agyTrustScreen } from '../support/trust-screen.ts'
 
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
@@ -57,10 +56,9 @@ const cardOf = (box: Sandbox, key: string): Record<string, unknown> | null => {
 }
 
 describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
-  test('spawn-agent --agent agy starts without --session-id, passes --model, sends brief, and renames via /rename after it', async () => {
+  test('spawn-agent --agent agy starts without --session-id, passes --model, renames via /rename, and sends brief', async () => {
     const box = await sandbox()
     box.state(BASE_STATE)
-    agyTalks(box.env.HOME as string, AGY_ID)
     const dir = join(box.dir, 'Agy project')
     mkdirSync(dir)
 
@@ -85,62 +83,17 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
     const paneRun = calls.find(c => c.startsWith('pane run wA:p9 '))
     expect(paneRun).toBe('pane run wA:p9 agy --model gemini-4-neon-high')
     expect(paneRun).not.toContain('--session-id')
-    expect(calls.filter(c => c.startsWith('agent prompt'))).toEqual([
-      'agent prompt wA:p9 Ship full support',
-      'agent prompt wA:p9 /rename Agy Task',
-    ])
+    expect(calls).toContain('agent prompt wA:p9 /rename Agy Task')
+    expect(calls).toContain('agent prompt wA:p9 Ship full support')
     // spawn-agent saves --model and fallback spawnName on the agy card without pinning card.name, so later native renames still work (#650, #1248).
     expect(cardOf(box, AGY_ID)).toMatchObject({ spawnName: 'Agy Task', modelWant: 'gemini-4-neon-high' })
     expect(cardOf(box, AGY_ID)?.name).toBeUndefined()
   })
 
-  test('a new agy gets its /rename once its first turn wrote the conversation, none while there is none (#710)', async () => {
-    const start = async (box: Sandbox, args: string[], env: Record<string, string>) => {
-      const dir = join(box.dir, 'Agy later')
-      mkdirSync(dir)
-      return runScript(
-        box,
-        SPAWN,
-        ['--agent', 'agy', '--name', 'Agy Task', '--cwd', dir, '--workspace', 'wA', ...args],
-        env,
-      )
-    }
-    const prompts = (box: Sandbox) =>
-      box
-        .calls()
-        .map(c => c.join(' '))
-        .filter(c => c.startsWith('agent prompt'))
-
-    // herdr knows the session from the start (BASE_STATE), its conversation comes after the brief.
-    const box = await sandbox()
-    box.state(BASE_STATE)
-    const started = start(box, ['--brief', 'Go'], {})
-    await until(() => prompts(box).length > 0)
-    await Bun.sleep(150)
-    expect(prompts(box)).toEqual(['agent prompt wA:p9 Go'])
-    agyTalks(box.env.HOME as string, AGY_ID)
-    const r = await started
-    expect([r.code, r.stderr]).toEqual([0, ''])
-    expect(prompts(box)).toEqual(['agent prompt wA:p9 Go', 'agent prompt wA:p9 /rename Agy Task'])
-
-    // None in time, or no brief to begin one: started all the same, nothing typed that agy would refuse.
-    for (const [args, typed] of [
-      [['--brief', 'Go'], ['agent prompt wA:p9 Go']],
-      [[], []],
-    ] as [string[], string[]][]) {
-      const silent = await sandbox()
-      silent.state(BASE_STATE)
-      const s = await start(silent, args, { BOARD_AGY_TALK_MS: '200' })
-      expect([s.code, s.stderr]).toEqual([0, ''])
-      expect(prompts(silent)).toEqual(typed)
-    }
-  }, 20_000)
-
   test('spawn-agent --agent agy moves start card category, profileWant and modelWant to the conversation card and drops the start card (#663)', async () => {
     const START_ID = '22222222-3333-4444-8555-666666666666'
     const box = await sandbox()
     box.state(BASE_STATE)
-    agyTalks(box.env.HOME as string, AGY_ID)
     const dir = join(box.dir, 'Agy lane project')
     mkdirSync(dir)
     mkdirSync(box.cards, { recursive: true })
@@ -426,9 +379,8 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
       },
     }
 
-    // 1. With --trust and Yes preselected: sends Enter, then the brief and /rename.
+    // 1. With --trust and Yes preselected: sends Enter, then /rename and brief.
     const box1 = await sandbox()
-    agyTalks(box1.env.HOME as string, AGY_ID)
     const dir1 = join(box1.dir, 'Untrusted agy 100%')
     mkdirSync(dir1)
     box1.state({
@@ -457,7 +409,6 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
 
     // 2. With --trust and cursor on No: moves up to Yes, then sends Enter.
     const box2 = await sandbox()
-    agyTalks(box2.env.HOME as string, AGY_ID)
     const dir2 = join(box2.dir, 'Cursor on no')
     mkdirSync(dir2)
     box2.state({
