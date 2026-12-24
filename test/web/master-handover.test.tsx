@@ -5,6 +5,7 @@ import type { BoardDevice } from '../../src/core/payload.ts'
 import { DevicesPanel } from '../../web/src/components/devices/DevicesPanel.tsx'
 import { MasterHandover } from '../../web/src/components/devices/MasterHandover.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
@@ -304,6 +305,8 @@ describe('web/MasterHandover (#697)', () => {
       await act(async () => {
         root.unmount()
       })
+      // The springs' loop is shared with the files after this one (#1176).
+      stopAllSprings()
       for (const [k, desc] of saved) {
         if (desc) Object.defineProperty(g, k, desc)
         else delete g[k]
@@ -451,6 +454,8 @@ describe('web/MasterHandover (#697)', () => {
       await act(async () => {
         root.unmount()
       })
+      // The springs' loop is shared with the files after this one (#1176).
+      stopAllSprings()
       for (const [k, desc] of saved) {
         if (desc) Object.defineProperty(g, k, desc)
         else delete g[k]

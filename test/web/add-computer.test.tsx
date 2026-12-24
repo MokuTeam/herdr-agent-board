@@ -10,6 +10,7 @@ import { DevicesPanel } from '../../web/src/components/devices/DevicesPanel.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { validateComputerStart } from '../../web/src/models/computer-setup.ts'
 import type { PanelSettings } from '../../web/src/models/devices.ts'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
@@ -246,6 +247,8 @@ describe('Add a computer UI (#513)', () => {
       await act(async () => {
         root.unmount()
       })
+      // The springs' loop is shared with the files after this one (#1176).
+      stopAllSprings()
       for (const [k, desc] of saved) {
         if (desc) Object.defineProperty(g, k, desc)
         else delete g[k]
@@ -355,6 +358,8 @@ describe('Add a computer UI (#513)', () => {
       await act(async () => {
         root.unmount()
       })
+      // The springs' loop is shared with the files after this one (#1176).
+      stopAllSprings()
       for (const [k, desc] of saved) {
         if (desc) Object.defineProperty(g, k, desc)
         else delete g[k]

@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { board, payload } from './support/board.tsx'
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
@@ -92,6 +93,8 @@ afterEach(() => {
     act(() => root?.unmount())
     root = null
   }
+  // The springs' loop is shared with the files after this one (#1176).
+  stopAllSprings()
 })
 
 const OFFLINE = 'The shared board is not reachable from this computer now: try again once it is back'

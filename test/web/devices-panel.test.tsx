@@ -29,6 +29,7 @@ import {
   updateLine,
 } from '../../web/src/models/devices.ts'
 import { settingPicked, settingsMenu } from '../../web/src/models/settings-menu.ts'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { type Board, BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
@@ -978,6 +979,8 @@ describe('rename a device (#601)', () => {
     })
 
     afterAll(() => {
+      // The springs' loop is shared with the files after this one (#1176).
+      stopAllSprings()
       restoreFetch()
       for (const [k, d] of saved) {
         if (d) Object.defineProperty(g, k, d)
