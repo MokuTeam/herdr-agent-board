@@ -477,6 +477,7 @@ export function createBoardState({
         since,
         paneStartedAt: _p,
         unnamed: _u,
+        trustAsk: _t,
         pipe,
         apiError,
         apiErrorAt,
@@ -612,7 +613,7 @@ export function createBoardState({
       ...(agyLimits !== undefined && { agyLimits }),
       ...(codexLimits.length > 0 && { codexLimits }),
       items: combined,
-      launches: others ? [...launches.list(), ...others.launches] : launches.list(),
+      launches: others ? [...launches.shown(), ...others.launches] : launches.shown(),
       // A node's page draws its master's lanes, then its own the master does not have (#923).
       categories: relayedLanes?.length ? lanesWithMaster(relayedLanes, categories) : categories,
       ...(relayedLanes?.length && { ownLanes }),
@@ -833,7 +834,9 @@ export function createBoardState({
       // The panes the board opened in a profile that herdr no longer has, or gave to another
       // terminal, are forgotten; one opened while herdr was being asked is not in its answer yet.
       const asked = Date.now()
+      let herdrPanes: ReadonlyMap<string, string | null> | undefined
       const seen = (panes: ReadonlyMap<string, string | null>): void => {
+        herdrPanes = panes
         try {
           forgetProfilePanes(panes, asked)
         } catch (err) {
@@ -868,7 +871,7 @@ export function createBoardState({
           return end ? { ...it, switchEnd: end } : it
         })
       logEdges()
-      launches.observe(items)
+      launches.observe(items, herdrPanes)
       journal?.observe(items)
       try {
         turnResume?.observe(items)

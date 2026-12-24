@@ -178,6 +178,8 @@ export interface LaunchRunner {
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+/** How long the trust dialog has to go after its Enter, before the card asks again (#805). */
+const TRUST_TAKES_MS = 10_000
 /** How long a launch waits for a dialog to be answered in its terminal, as for any dialog on the way up. */
 const DIALOG_WAIT_MS = 15 * 60_000
 /** How long continuous idle without an input box (or resume question) is waited out before counting as ready (#1295). */
@@ -931,6 +933,7 @@ export function launchRunner({
         if (key === '') {
           await herdr(['pane', 'send-keys', l.pane, 'enter'])
           step(l, 'trusting')
+          void askAgain(l)
           return { ok: true }
         }
         await herdr(['pane', 'send-keys', l.pane, key])
@@ -941,6 +944,15 @@ export function launchRunner({
       return { ok: false, error: t('err.send', { name: l.name, why: messageOf(err) }) }
     } finally {
       l.trusting = false
+    }
+  }
+
+  /** An Enter that did not take: with the same dialog still there, the card has its buttons again. */
+  async function askAgain(l: Launch): Promise<void> {
+    const waits = (): boolean => l.state === 'trust' && l.step === 'trusting' && !stopped(l)
+    while (waits()) {
+      await pause(TRUST_TAKES_MS)
+      if (waits() && (await trustShown(l)) && waits()) step(l, 'trust')
     }
   }
 

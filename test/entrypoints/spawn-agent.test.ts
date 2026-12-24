@@ -19,9 +19,11 @@ import { CASES_HELP, drivePath, HELP, parseArgs, withConvertedPaths } from '../.
 import { profileReport, profileTag, sessionProfile } from '../../src/core/profiles.ts'
 import { spawnAgentLauncher } from '../../src/services/launch/launcher.ts'
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
+import { unusedPort } from '../support/board-server.ts'
 import { isolatedHome } from '../support/env.ts'
 import { resumeScreen } from '../support/resume-screen.ts'
 import { enterSandbox, root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { trustScreen } from '../support/trust-screen.ts'
 import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 // spawn-agent end to end against the sandbox's fake herdr.
@@ -227,6 +229,30 @@ test('spawn-agent: a dialog before Claude is ready, a brief herdr calls stalled,
   const noWorkspace = await runSpawn(box2, ['--name', 'Nowhere', '--cwd', box2.dir])
   assert.match(noWorkspace.stderr, /No herdr workspace/)
 }, 30_000)
+
+test('spawn-agent on a node: a start that stops at the folder trust leaves the name asked for on the card of its pane (#805)', async () => {
+  const stopped = async (cfg: Record<string, unknown>, screen: (dir: string) => string) => {
+    const box = await sandbox()
+    boardConfig(box, { language: 'en', port: await unusedPort(), wake: false, wakeUrl: '', ...cfg })
+    box.state({
+      ...STATE,
+      'pane get': {
+        result: { pane: { pane_id: 'wA:p9', terminal_id: 'term-9', agent: 'claude', agent_status: 'blocked' } },
+      },
+      'pane read': { text: screen(box.dir) },
+    })
+    const r = await runSpawn(box, ['--name', 'Atlas worker', '--cwd', box.dir, '--workspace', 'wA'])
+    assert.equal(r.code, 1, r.stderr)
+    assert.match(r.stderr, /Claude in wA:p9 waits for a dialog/)
+    const card = cardOf(box, 'pane-wA_p9')
+    return card && [card.spawnName, card.spawnTerminal]
+  }
+  const node = { node: { id: 'server-1', port: await unusedPort(), workRoot: '~/work' } }
+  assert.deepEqual(await stopped(node, trustScreen), ['Atlas worker', 'term-9'])
+  // Another dialog, or a board that is no node: no card, as before.
+  assert.equal(await stopped(node, () => 'Some other dialog'), null)
+  assert.equal(await stopped({}, trustScreen), null)
+}, 60_000)
 
 // Claude's box with a line in it, as `agent read --ansi` shows it (core/dialogs/input-box.ts).
 const boxWith = (typed: string) => `● ok\n${'─'.repeat(40)}\n❯ ${typed}\n${'─'.repeat(40)}\n  ⏵⏵ auto mode on\n`

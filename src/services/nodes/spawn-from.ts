@@ -191,7 +191,14 @@ export async function spawnFrom(
   d.taken?.()
 
   // Followed as spawn-agent follows a start on its own board.
-  let f: Followed = { id: started.id, session: started.session ?? null, name: req.name, device: null, seen: false }
+  let f: Followed = {
+    id: started.id,
+    session: started.session ?? null,
+    name: req.name,
+    device: null,
+    seen: false,
+    ...(req.trust && { trust: true }),
+  }
   const secs = Math.min(req.timeoutSec, SPAWN_FOLLOW_MAX_SEC)
   const deadline = Date.now() + secs * 1000
   while (Date.now() < deadline) {
@@ -215,7 +222,7 @@ export async function spawnFrom(
           err: [],
         }
       }
-      f = { ...f, device: r.device, seen: r.seen }
+      f = { ...f, device: r.device, seen: r.seen, ...(r.looks && { looks: r.looks }) }
     }
     await pause(1000)
   }
