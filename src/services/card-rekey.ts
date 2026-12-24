@@ -32,7 +32,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getArchived, listArchive, updateArchived } from '../adapters/archive-store.ts'
-import { allCards, readCard, removeCard, rewriteCard, sameCardFile } from '../adapters/cards.ts'
+import { allCards, readCard, removeCard, rewriteCard } from '../adapters/cards.ts'
 import { countDbKeys, rewriteDbKeys } from '../adapters/db-rekey.ts'
 import { fileKeyJournal } from '../adapters/journal-store.ts'
 import { createFile, isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
@@ -407,7 +407,7 @@ function holdersOf(m: CardRekeyMarker, steps: ReadonlySet<string>): string[] {
   const out: string[] = []
   if (steps.has('card') && (getArchived(to) || getArchived(from))) out.push('archive record')
   out.push(...heldIn(to, steps))
-  if (steps.has('card') && !sameCardFile(from, to)) {
+  if (steps.has('card')) {
     // The way back goes where the earlier session has no card of its own (a fork woken by hand has
     // one); a move, to a card with no chain yet.
     const card = readCard(to)
@@ -614,27 +614,21 @@ function run(ctx: CardRekeyCtx, want: CardRekeyMarker, resume = false): CardReke
 /** The card under its new key with the chain, written over what its start hook wrote; the old file goes. */
 function cardForward(m: CardRekeyMarker): number {
   const { from, to } = m
-  const same = sameCardFile(from, to)
   const moved = (c: Card | null): boolean => {
     const chain = chainOf(c)
     return chain?.at(-1)?.session === to && chain.at(-2)?.session === from
   }
   const old = readCard(from)
-  // Keys that share one file: the moved card is in that very file once this step ran.
-  if (!moved(old)) {
-    const facts: CardMove = {
-      from,
-      to,
-      at: m.at,
-      source: m.source ?? { provider: 'unknown' },
-      target: m.target ?? { provider: 'unknown' },
-    }
-    // No card under the old key: the chain still records the move.
-    rewriteCard(to, saved =>
-      moved(saved) ? undefined : movedCard(old ?? { key: from }, same ? null : saved, facts, m.journal),
-    )
+  const facts: CardMove = {
+    from,
+    to,
+    at: m.at,
+    source: m.source ?? { provider: 'unknown' },
+    target: m.target ?? { provider: 'unknown' },
   }
-  if (!same) removeCard(from)
+  // No card under the old key: the chain still records the move.
+  rewriteCard(to, saved => (moved(saved) ? undefined : movedCard(old ?? { key: from }, saved, facts, m.journal)))
+  removeCard(from)
   return 1
 }
 
@@ -643,11 +637,9 @@ function cardBack(key: string, earlier: string): number {
   const head = readCard(key)
   const back = head && restoredCards(head)
   if (!back || back.key !== earlier) return 0
-  const same = sameCardFile(key, earlier)
   // A card of nothing but its key was no card at all.
   const card = Object.keys(back.card).length > 1 ? back.card : null
-  if (!same) rewriteCard(earlier, () => card ?? undefined)
-  if (same) rewriteCard(key, () => card)
-  else rewriteCard(key, () => back.prior.card ?? null)
+  rewriteCard(earlier, () => card ?? undefined)
+  rewriteCard(key, () => back.prior.card ?? null)
   return 1
 }
