@@ -5990,6 +5990,10 @@ What goes up is a declared list, one feature group at a time:
 - Moves, bulk requests and schedule cancellations (#786, #997): `POST /api/move` with a device other than `local` (or a profile move naming another machine's session), `POST /api/sleep` or `POST /api/archive` that name another machine's session, and `POST /api/schedule` (`cancel` or `cancel-all`) naming another machine's entry id or session. The node names its own sessions in bulk requests by `@<its id>:<key>` (and `local` by its id), so the master's node proxy hands them back; anything else stays with the node's own route.
 - The archive (#1576): `GET /api/archive`, every other machine's records in the node's own terms;
   `?local=1` asks the node for its own.
+- What another machine's session has beside its own path (#1573), for the owner only: its tasks
+  (`POST /api/todos`) and a file sent with a message (`POST /api/upload`, up to its own 30 MB). Each goes
+  up only when its `key` names another machine's session; what names this computer's own session, or
+  none, stays here.
 
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
 and the master hands it to its own node proxy. So does one for its terminal

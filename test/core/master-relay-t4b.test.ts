@@ -5,11 +5,13 @@ import { expect, test } from 'bun:test'
 import { devicesForNode, nodeSlicesView, nodesAnswerForNode, slicesOf } from '../../src/core/board-slices.ts'
 import {
   masterBulkBody,
+  masterCardBody,
   masterNodesBody,
   masterScheduleBody,
   masterThreadBody,
   nodeBulkBody,
   RELAY_MOVE_HEAD_MS,
+  relayBodyMax,
   relayBodyWants,
   relayDevicesPath,
   relayMatch,
@@ -19,6 +21,7 @@ import {
   threadsAnswerForNode,
 } from '../../src/core/master-relay.ts'
 import type { BoardDevice } from '../../src/core/payload.ts'
+import { MAX_UPLOAD } from '../../src/core/upload-name.ts'
 
 const never = () => false
 
@@ -90,6 +93,25 @@ test("a body-gated path goes up only for a move to another device or another mac
   expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel', id: 'e1' }, 'ben')).toBe(false)
   expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel-all', key: '@cleo:k1' }, 'ben')).toBe(true)
   expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel-all', key: '@ben:k1' }, 'ben')).toBe(false)
+})
+
+test("a card's tasks (#1573) go up only for another machine's session, and name the master's own bare", () => {
+  const path = '/api/todos'
+  expect(relayMatch('POST', path, never)).toMatchObject({ kind: 'table', entry: { group: 'card', when: 'foreign' } })
+  expect(relayBodyWants('foreign', path, { key: '@cleo:C:\\a b\\ю%.jsonl' }, 'ben')).toBe(true)
+  for (const body of [{ key: '@ben:k1' }, { key: 'k1' }, { op: 'add' }, { key: 5 }, { targets: ['@cleo:k1'] }, null])
+    expect([body, relayBodyWants('foreign', path, body, 'ben')]).toEqual([body, false])
+  // The board-wide setting of Settings, whatever else is beside it.
+  expect(relayBodyWants('foreign', '/api/todos', { op: 'settings', mode: 'mine', key: '@cleo:k1' }, 'ben')).toBe(false)
+
+  expect(masterCardBody({ key: '@atlas:k 1%', op: 'add' }, 'atlas')).toEqual({ key: 'k 1%', op: 'add' })
+  expect(masterCardBody({ key: '@ben:k1', op: 'add' }, 'atlas')).toEqual({ key: '@ben:k1', op: 'add' })
+  expect(masterCardBody({ op: 'add' }, 'atlas')).toEqual({ op: 'add' })
+  expect(masterCardBody(null, 'atlas')).toBeNull()
+
+  // The upload keeps its own limit; the rest have the relay's.
+  expect(relayBodyMax('POST', '/api/upload')).toBe(MAX_UPLOAD)
+  expect(relayBodyMax('POST', '/api/todos')).toBeLessThan(MAX_UPLOAD)
 })
 
 test('a node names its own sessions by prefixed key and its own device by id; the master strips its own', () => {

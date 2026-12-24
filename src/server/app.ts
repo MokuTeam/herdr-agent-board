@@ -135,6 +135,7 @@ import {
   MASTER_CONFIRM_PATH,
   MASTER_SCOPE_PREFIX,
   masterBulkBody,
+  masterCardBody,
   masterDeviceId,
   masterLaunchBody,
   masterNodesBody,
@@ -150,6 +151,7 @@ import {
   RELAY_ERRORS,
   type RelayTerm,
   type RelayWho,
+  relayCardBody,
   relayDevicesPath,
   relayError,
   relayedChange,
@@ -2407,6 +2409,12 @@ export async function startServer({
       const body = masterScheduleBody(await req.json().catch(() => null), selfId)
       req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
     }
+    // Tasks of one session (#1573): this board's own by its bare key, any other's for the node proxy.
+    if (from && req.method === 'POST' && relayCardBody(raw)) {
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      const body = masterCardBody(await req.json().catch(() => null), selfId)
+      req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
+    }
     // A thread handed to a session from a node's page (#1569): that session as this board names it.
     if (from && req.method === 'POST' && relayThreadsPath(raw)) {
       const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
@@ -2751,8 +2759,8 @@ export async function startServer({
     })
     nodeSlices = upSlices
     masterRelay = upRelay
-    // An answer or a Hold the master took (#784), a start or an entry changed there or on another node
-    // (#1574): its parts again at once, so the page shows it.
+    // An answer or a Hold the master took (#784), a start, an entry or a card changed there or on another node
+    // (#1574, #1573): its parts again at once, so the page shows it.
     masterRelayFirst = masterRelayRoute(upRelay, (method, rawPath, status) => {
       if (method === 'POST' && status === 200 && relayedChange(rawPath)) upSlices.follow()
       // The master waits for the passkey (#887): its window opens on this board's localhost, which

@@ -20,7 +20,7 @@ import type { SlashCommand } from '../../../src/core/slash-commands.ts'
 import type { CardSpend, ChainSpendCover, SpendCounts } from '../../../src/core/spend.ts'
 import type { ConversationTurn } from '../../../src/core/transcript.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
-import { offlineAnswer } from '../models/devices.ts'
+import { farAnswer, offlineAnswer } from '../models/devices.ts'
 
 export type { BoardCategory, BoardLimits, BoardPayload, BoardProfile, Swatch } from '../../../src/core/payload.ts'
 
@@ -128,9 +128,9 @@ export class ApiError extends Error {
 
 /** The text a toast shows for a failed call, as the board words it. */
 export function errorText(err: unknown, t: Translator): string {
-  // An action on an offline device's card (#502): "server-1 is not reachable".
+  // An action on an offline device's card (#502): "server-1 is not reachable"; or one the way there refused (#1573).
   if (err instanceof ApiError)
-    return offlineAnswer(err.reply, t) ?? (err.message || t('err.status', { code: err.status }))
+    return farAnswer(err.reply, err.status, t) ?? (err.message || t('err.status', { code: err.status }))
   return t('err.offline', { why: err instanceof Error ? err.message : String(err) })
 }
 

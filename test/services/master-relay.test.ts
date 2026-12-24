@@ -156,6 +156,8 @@ function masterBoard() {
         })
       },
     },
+    { method: 'POST', path: '/api/todos', handle: async (_req, ctx) => json(200, { got: await ctx.rawBody() }) },
+    { method: 'POST', path: '/api/upload', handle: (_req, ctx) => json(200, { search: ctx.url.search }) },
     // The node proxy's place: another device's session.
     {
       method: 'ANY',
@@ -260,12 +262,20 @@ async function rig(
     carry?: Carry
     terminal?: boolean
     sessions?: string[]
+    /** Nodes of this node's own, a master too. */
+    devices?: string[]
     relayed?: (method: string, rawPath: string, status: number) => void
   } = {},
 ): Promise<Rig> {
   const cfg = {
     ...(o.node !== false && { node: { id: 'server-1', port: NODE_PORT, workRoot: '/tmp' } }),
     ...(o.terminal !== undefined && { terminal: o.terminal }),
+    ...(o.devices && {
+      nodes: {
+        id: 'server-1',
+        devices: Object.fromEntries(o.devices.map(id => [id, { link: { kind: 'direct', url: 'http://127.0.0.1:9' } }])),
+      },
+    }),
   } as Config
   const items = (o.sessions ?? ['pane-p1']).map(nodeItem)
   const relay = createMasterRelay({
@@ -565,6 +575,38 @@ describe("other machines' sessions", () => {
     const focus = await r.ask('/api/session/@ben:pane-p2/focus', post({}))
     expect(focus.status).toBe(403)
     expect(await focus.json()).toEqual({ error: 'desktop' })
+  })
+})
+
+describe("a task and a message's file of other machines' sessions (#1573)", () => {
+  const add = (key: string): RequestInit => post({ key, op: 'add', text: 'я 100%', owner: 'user' })
+  const file = (): RequestInit => ({ method: 'POST', headers: { 'x-board': '1', 'x-filename': 'a.txt' }, body: 'x' })
+  const to = (key: string): string => `/api/upload?key=${encodeURIComponent(key)}`
+
+  test("go up as they came, the master's own file without its name; a node of this node's own stays its own", async () => {
+    const r = await rig({ devices: ['cleo'] })
+    const task = await r.ask('/api/todos', add('@ben:pane-p2'))
+    expect(await task.json()).toEqual({ got: { key: '@ben:pane-p2', op: 'add', text: 'я 100%', owner: 'user' } })
+    expect(await (await r.ask(to('@ben:pane-p2'), file())).json()).toEqual({ search: '?key=%40ben%3Apane-p2' })
+    expect(await (await r.ask(to('@laptop:pane-1'), file())).json()).toEqual({ search: '' })
+    expect(r.master.seen).toHaveLength(3)
+    for (const key of ['pane-p1', '@server-1:pane-p1', '@cleo:p1']) {
+      expect([key, (await r.ask('/api/todos', add(key))).status]).toEqual([key, 409])
+      expect([key, (await r.ask(to(key), file())).status]).toEqual([key, 409])
+    }
+    expect((await r.ask('/api/upload', file())).status).toBe(409)
+    expect((await r.ask('/api/todos', post({ op: 'settings', mode: 'mine', key: '@ben:p1' }))).status).toBe(409)
+    expect(r.master.seen).toHaveLength(3)
+  })
+
+  test('not without X-Board, for a session of the node, or through the remote listener: the master is never asked', async () => {
+    const r = await rig()
+    expect((await r.ask(to('@ben:p1'), { method: 'POST', body: 'x' })).status).toBe(403)
+    for (const init of [{ headers: { 'x-board': '1', 'x-board-session': 'pane-p1' } }, { remote: true }]) {
+      expect((await r.ask(to('@ben:p1'), { ...file(), ...init })).status).toBe(403)
+      expect((await r.ask('/api/todos', { ...add('@ben:p1'), ...init })).status).toBe(403)
+    }
+    expect(r.master.seen).toHaveLength(0)
   })
 })
 

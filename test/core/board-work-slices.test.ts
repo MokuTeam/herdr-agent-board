@@ -194,7 +194,7 @@ test("the buttons of another machine's start go up the relay; any other launch p
   // The master's own go by their id, as before.
   expect(relayMatch('POST', '/api/launch/ab12cd34/dismiss', none)).toMatchObject({ kind: 'table' })
   // A write that changes what the page shows asks the master for its parts again at once.
-  for (const path of ['/api/decisions', '/api/schedule', '/api/launch', `/api/launch/${id}/dismiss`])
+  for (const path of ['/api/decisions', '/api/schedule', '/api/launch', `/api/launch/${id}/dismiss`, '/api/todos'])
     expect(relayedChange(path)).toBe(true)
   for (const path of ['/api/threads', '/api/launches', '/api/session/x/message'])
     expect(relayedChange(path)).toBe(false)

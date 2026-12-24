@@ -14,14 +14,17 @@
 //
 // Another machine's terminal (#830) goes up like its session, the owner's only. Its stream takes this
 // board's file token here, as its own terminals do (server/routes/terminal.ts); the token stays here.
+// So do that session's tasks and a file sent with a message (#1573), which name it beside their path.
 import { createHash, randomBytes } from 'node:crypto'
 import { knobMs } from '../../adapters/pacing.ts'
+import { t } from '../../core/lang.ts'
 import {
   IDEMPOTENCY_HEADER,
   isIdemKey,
   isRelayId,
   nodeBulkBody,
   plainPath,
+  queryKey,
   RELAY_BODY_MAX,
   RELAY_ERRORS,
   RELAY_INLINE_BYTES,
@@ -38,10 +41,11 @@ import {
   relayMatch,
   SESSION_HEADER,
 } from '../../core/master-relay.ts'
-import { nodeQuery } from '../../core/node-proxy.ts'
+import { deviceKey, nodeQuery } from '../../core/node-proxy.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { longSpendQuery, SPEND_LONG_MS, SPEND_SHORT_MS } from '../../core/spend.ts'
 import type { Config, Item } from '../../core/types.ts'
+import { MAX_UPLOAD } from '../../core/upload-name.ts'
 import { terminalOn } from '../terminals.ts'
 import type { Answer } from './bundle.ts'
 
@@ -332,14 +336,21 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
       // A body-gated entry (#786): its body decides, read from a copy so a body that stays here
       // reaches this board's own route whole.
       let gated: Uint8Array<ArrayBuffer> | null = null
-      if (match.kind === 'table' && match.entry.when) {
+      const when = match.kind === 'table' ? match.entry.when : undefined
+      if (when === 'key') {
+        const named = queryKey(caller.search)
+        if (!named || skip(named.device)) return undefined
+      } else if (when) {
         const self = nodeConfig(deps.cfg.node)?.id ?? ''
         const copy = await bodyUpTo(req.clone(), RELAY_BODY_MAX)
         let body: unknown = null
         try {
           body = copy ? JSON.parse(new TextDecoder().decode(copy)) : null
         } catch {}
-        if (!copy || !self || !relayBodyWants(match.entry.when, caller.rawPath, body, self)) return undefined
+        if (!copy || !self || !relayBodyWants(when, caller.rawPath, body, self)) return undefined
+        // A session of a node of this board's own, when it is a master too: its own node proxy's.
+        const named = deviceKey((body as Record<string, unknown>).key)
+        if (named && skip(named.device)) return undefined
         const own = (target: string): string | null => {
           const want = target.toLowerCase()
           const items = deps.items()
@@ -378,7 +389,11 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
       let bytes: Uint8Array<ArrayBuffer> | null = new Uint8Array(0)
       if (gated) bytes = gated
       else if (write) {
-        bytes = await bodyUpTo(req, relayBodyMax(req.method, caller.rawPath))
+        const max = relayBodyMax(req.method, caller.rawPath)
+        bytes = await bodyUpTo(req, max)
+        // An upload is refused in the words of this board's own (server/uploads.ts).
+        if (!bytes && max === MAX_UPLOAD)
+          return jsonRes(413, { ok: false, error: t('err.upload.big', { mb: MAX_UPLOAD >> 20 }) })
         if (!bytes) return refused(413, RELAY_ERRORS.tooBig)
       }
       const headers: Record<string, string> = {}

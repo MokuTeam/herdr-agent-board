@@ -57,7 +57,8 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
   test("what stays local is not the relay's: other settings, local sessions, other methods", () => {
     for (const [method, path] of [
       ['POST', '/api/settings'],
-      ['POST', '/api/todos'],
+      ['POST', '/api/open-url'],
+      ['GET', '/api/upload'],
       ['POST', '/api/profiles'],
       ['GET', '/api/feature-settings'],
       ['GET', '/api/categories'],
@@ -207,6 +208,13 @@ describe('masterPath: a key of the master itself loses its prefix', () => {
     expect(masterPath('/api/session/@ben:p1/message', 'laptop')).toBe('/api/session/@ben:p1/message')
     expect(masterPath('/api/threads?lane=atlas', 'laptop')).toBe('/api/threads?lane=atlas')
     expect(masterPath('/api/session/@laptop:p1', '')).toBe('/api/session/@laptop:p1')
+  })
+
+  test("a key in the query (#1573): the master's own goes whole, another device's stays, other paths keep theirs", () => {
+    const own = `key=${encodeURIComponent('@laptop:s 1%')}`
+    expect(masterPath(`/api/upload?${own}`, 'laptop')).toBe('/api/upload')
+    expect(masterPath('/api/upload?key=@ben:p1', 'laptop')).toBe('/api/upload?key=@ben:p1')
+    expect(masterPath(`/api/threads?${own}`, 'laptop')).toBe(`/api/threads?${own}`)
   })
 
   test("relayRuns: the table, another machine's session and one of the master's own, nothing else", () => {
