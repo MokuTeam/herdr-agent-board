@@ -493,6 +493,56 @@ describe('import what agy wrote', () => {
     expect(res.upTo).toBe(stepWatermark(rows[10] as AgyStepRow))
   })
 
+  test('an error agy showed its model is a note in its words; one it told only the user is counted (#1174)', () => {
+    const rows = [
+      agyRow(0, STEP.PLANNER_RESPONSE, 7, [msg(20, [str(1, 'cut short')])]),
+      agyRow(1, STEP.ERROR_MESSAGE, 3, [
+        msg(24, [msg(3, [str(2, 'the call had no name'), str(6, 'stack')]), num(4, 1)]),
+      ]),
+      agyRow(2, STEP.ERROR_MESSAGE, 3, [msg(24, [msg(3, [str(2, 'quota'), num(7, 429)]), num(5, 1), num(6, 1)])]),
+      agyRow(3, STEP.ERROR_MESSAGE, 3, [msg(24, [msg(3, [str(6, 'no short text')]), num(4, 1)])]),
+    ]
+    const res = importAgy(SRC, rows, null)
+    expect(res.events.map(e => [e.origin.ref, e.kind])).toEqual([['1', 'note']])
+    expect(res.events[0]).toMatchObject({ text: 'Error: the call had no name', source: 'error_message' })
+    expect(res.left).toEqual({ 'step_status:15:7': 1, error_message: 2 })
+    // Written to agy and read back, it is the same note.
+    const again = importAgy(NEW, renderAgy(res.events, opts).rows, null)
+    expect(again.events.map(content)).toEqual(res.events.map(content))
+  })
+
+  test("a call taken to the background gives the notice agy's model saw, not the output the task ended with (#1174)", () => {
+    const task = (idx: number, status: number, fields: Field[], output: string, ...more: Field[]) =>
+      agyRow(
+        idx,
+        STEP.GENERIC,
+        status,
+        [msg(140, [msg(2, [str(1, output)])]), msg(148, fields), ...more],
+        [msg(4, agyCall)],
+      )
+    const [name, path] = [str(1, 'c-1/task-4'), str(2, '/a/brain/c-1/tasks/task-4.log')]
+    const rows = [
+      task(0, 3, [name, path, str(3, 'line 1'), str(4, 'ls')], 'line 1\nline 2\nexit 0'),
+      task(1, 3, [name, path], ''),
+      // Canceled later: the model still got the notice, and no error.
+      task(2, 6, [name, path], '', msg(31, [str(2, 'canceled')])),
+      // A shape the board has not seen: the output, as for any other call.
+      task(3, 3, [str(4, 'ls')], 'exit 0'),
+    ]
+    const res = importAgy(SRC, rows, null)
+    const notice =
+      'Tool is running as a background task with task id: c-1/task-4\nTask logs are available at: /a/brain/c-1/tasks/task-4.log'
+    const results = res.events.map(e => (e.kind === 'tool_result' ? [e.parts, e.error] : e.kind))
+    expect(results).toEqual([
+      [[{ type: 'text', text: `${notice}\nLog output:\nline 1` }], undefined],
+      [[{ type: 'text', text: notice }], undefined],
+      [[{ type: 'text', text: notice }], undefined],
+      [[{ type: 'text', text: 'exit 0' }], undefined],
+    ])
+    expect(res.left).toEqual({ background_task_output: 2 })
+    expect(unknownLeft(res.left)).toEqual([])
+  })
+
   test('a step not settled is counted and not read; the steps after it are, the watermark on the last settled one', () => {
     const user = agyRow(0, STEP.USER_INPUT, 3, [msg(19, [str(2, 'Run the build.')])])
     const cut = agyRow(1, STEP.PLANNER_RESPONSE, 2, [msg(20, [str(1, 'was cut off')])])

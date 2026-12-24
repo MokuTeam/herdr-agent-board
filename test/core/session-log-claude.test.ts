@@ -213,6 +213,43 @@ describe('import', () => {
     })
   })
 
+  test('a PDF and a tool a search loaded leave a line in their place, and are counted (#1174)', () => {
+    const pdf = (title?: string) => ({
+      type: 'document',
+      source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' },
+      ...(title && { title }),
+    })
+    const r = importClaude(
+      lines([
+        user('d0', null, [text('read it'), pdf('plan.pdf')]),
+        asst('d1', 'd0', 'md', [use('toolu_d', 'Read'), use('toolu_s', 'ToolSearch')]),
+        user('d2', 'd1', [
+          result('toolu_d', [text('PDF file read'), pdf()]),
+          result('toolu_s', [
+            { type: 'tool_reference', tool_name: 'WebFetch' },
+            { type: 'tool_reference', tool_name: 'mcp__x__y' },
+          ]),
+        ]),
+        // Some versions gave the PDF in a record of its own.
+        user('d3', 'd2', [pdf()], { isMeta: true }),
+      ]),
+      { session: SID },
+    )
+    const none = text('[Document not carried over: application/pdf]')
+    expect(r.events.flatMap(e => ('parts' in e ? [e.parts] : []))).toEqual([
+      [text('read it'), text('[Document not carried over: plan.pdf]')],
+      [text('PDF file read'), none],
+      [text('[Tool definition not carried over: WebFetch]'), text('[Tool definition not carried over: mcp__x__y]')],
+    ] as never)
+    expect(r.events.at(-1)).toMatchObject({ kind: 'note', text: none.text })
+    expect(r.left).toEqual({
+      'user:document': 1,
+      'tool_result:document': 1,
+      'tool_result:tool_reference': 2,
+      'meta:document': 1,
+    })
+  })
+
   test('an image no returned event holds is not kept: one in a queued message that becomes a note', () => {
     const [X, Y] = [new Uint8Array([4, 4]), new Uint8Array([5, 5])]
     const image = (bytes: Uint8Array) => ({
@@ -320,6 +357,33 @@ describe('a compaction', () => {
     expect(r.events[5]).toMatchObject({ text: 'Read a.ts\n1 const a = 1', source: 'file' })
     expect(modelView(r.events).map(e => e.origin.ref)).toEqual(['s1', 'c3', 'c4', 'f1', 'c5'])
     expect(r.left).toEqual({ 'system:compact_boundary': 1 })
+  })
+
+  test('an image file it read again after it is an image that says whose it is; one without its bytes is counted (#1174)', () => {
+    const shown = (uuid: string, parent: string, file: Rec) =>
+      att(uuid, parent, {
+        type: 'file',
+        filename: '/w/chart.png',
+        displayPath: 'chart.png',
+        content: { type: 'image', file },
+      })
+    const r = importClaude(
+      lines([
+        user('i1', null, 'go on'),
+        shown('i2', 'i1', { type: 'image/png', base64: png.source.data, originalSize: 6 }),
+        shown('i3', 'i2', { type: 'image/png' }),
+      ]),
+      { session: SID },
+    )
+    expect(kinds(r.events)).toEqual([`user ${id('i1')}`, `user ${id('i2')}`])
+    expect(r.events[1]).toMatchObject({
+      parts: [
+        { type: 'text', text: '[The image file chart.png, as Claude Code showed it]' },
+        { type: 'image', mime: 'image/png', blob: blobName(PNG) },
+      ],
+    })
+    expect(r.blobs.get(blobName(PNG))).toEqual(PNG)
+    expect(r.left).toEqual({ 'attachment:file:not rendered': 1 })
   })
 
   test('the summary never covers up to an event the import leaves out, such as a message of thinking only', () => {

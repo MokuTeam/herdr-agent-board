@@ -242,7 +242,11 @@ function mainChain(places: readonly Place[], left: Record<string, number>): Plac
   return chain.reverse()
 }
 
-/** The parts of a content array's text and image blocks; images go to `blobs`, any other block is counted. */
+/**
+ * The parts of a content array's text and image blocks; images go to `blobs`, any other block is counted. A
+ * document (a PDF) and a tool a search loaded leave a line in their place (#1174): such a result often holds
+ * nothing else, and the target's model would take it for an empty one.
+ */
 function partsOf(
   blocks: readonly unknown[],
   blobs: Map<string, Uint8Array>,
@@ -261,7 +265,13 @@ function partsOf(
         blobs.set(blob, bytes)
         parts.push({ type: 'image', mime: str(src.media_type) || 'application/octet-stream', blob })
       } else leave(left, `${where}:image:${str(src?.type) || 'unknown'}`)
-    } else leave(left, `${where}:${str(b?.type) || typeof raw}`)
+    } else {
+      leave(left, `${where}:${str(b?.type) || typeof raw}`)
+      const name = str(b?.title) || str(rec(b?.source)?.media_type) || 'no name'
+      if (b?.type === 'document') parts.push({ type: 'text', text: `[Document not carried over: ${name}]` })
+      else if (b?.type === 'tool_reference')
+        parts.push({ type: 'text', text: `[Tool definition not carried over: ${str(b.tool_name)}]` })
+    }
   }
   return parts
 }
@@ -305,10 +315,10 @@ export interface ClaudeImport {
  * - Attachments are harness context the target's harness gives again, dropped and counted, except
  *   queued_command (a message sent while the agent worked: a user event, a note when it was not
  *   the owner's), file (a file named with @ or read again after a compaction, sent to the model as
- *   user text: a note of that text) and a poll_events of the harness' own Poll call (Code Mode: an
- *   assistant event with the call poll_<the uuid of the first record of the message it follows>
- *   and its result). A poll_events delivered through the model's own Poll call repeats that call's
- *   result.
+ *   user text: a note of that text, or for an image a user event with a line that says what it is)
+ *   and a poll_events of the harness' own Poll call (Code Mode: an assistant event with the call
+ *   poll_<the uuid of the first record of the message it follows> and its result). A poll_events
+ *   delivered through the model's own Poll call repeats that call's result.
  * - Records a render wrote (LOG_KEY) give back the events they print, ids and all (a store holds
  *   each id once), and a tool id they rewrote is mapped back in the results Claude Code added.
  * - system:local_command records (a slash command and its output) are notes: Claude Code sends them.
@@ -517,8 +527,26 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
           .map(x => str(rec(x)?.content))
           .filter(Boolean)
           .join('\n')
+        const content = rec(a?.content)
+        const image = rec(content?.file)
         if (text) add({ kind: 'note', text, source: 'file' })
-        else count('attachment:file:not rendered')
+        // An image has no text: the model got it as an image of a user message, which is not the user's own.
+        else if (content?.type === 'image' && str(image?.base64)) {
+          const source = { type: 'base64', media_type: image?.type, data: image?.base64 }
+          const label = `[The image file ${str(a?.displayPath) || str(a?.filename)}, as Claude Code showed it]`
+          add({
+            kind: 'user',
+            parts: partsOf(
+              [
+                { type: 'text', text: label },
+                { type: 'image', source },
+              ],
+              found,
+              {},
+              kind,
+            ),
+          })
+        } else count('attachment:file:not rendered')
         return
       }
       if (kind === 'poll_events' && !a?.deliveredVia) {
