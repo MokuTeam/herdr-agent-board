@@ -291,8 +291,8 @@ if (args.includes('--codex')) {
       console.log(
         [
           "Codex's sandbox: board and spawn-agent fail inside it, and this install adds no rule that lets them out.",
-          'For sandboxed sessions run the install with --codex --codex-home (a Codex home of its own that has the rules),',
-          `or add these lines to ${join(dir, 'rules', 'default.rules')} and restart Codex (Codex Desktop, if it uses this folder, gets them too):`,
+          'For the sessions the board and spawn-agent start, run the install with --codex --codex-home (a Codex home of its own that has the rules).',
+          `A codex you start yourself still reads ${dir}. For that one add these lines to ${join(dir, 'rules', 'default.rules')} and restart Codex (Codex Desktop, if it uses this folder, gets them too):`,
           BOARD_RULES,
           'Either way run each board command as a call of its own that starts with board: no cd, ; or script around it.',
         ].join('\n'),

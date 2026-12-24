@@ -350,7 +350,10 @@ test('a plain --codex says what a sandboxed Codex needs for board and writes no 
   writeFileSync(mine, 'prefix_rule(pattern=["ls"], decision="allow")\n')
   const plain = await install(box, ['--codex'], { CODEX_HOME: dir })
   expect(plain.code).toBe(0)
-  expect(plain.stdout).toContain('run the install with --codex --codex-home')
+  expect(plain.stdout).toContain(
+    'For the sessions the board and spawn-agent start, run the install with --codex --codex-home',
+  )
+  expect(plain.stdout).toContain(`A codex you start yourself still reads ${dir}.`)
   expect(plain.stdout).toContain(`add these lines to ${mine} and restart Codex`)
   expect(plain.stdout).toContain(`\n${BOARD_RULES}\n`)
   expect(plain.stdout).toContain('run each board command as a call of its own')
