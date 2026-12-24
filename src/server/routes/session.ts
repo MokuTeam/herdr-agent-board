@@ -845,12 +845,25 @@ async function act(
 
 const gone = () => json(404, { error: t('err.gone') })
 
+/** What a MokuPilot call says to the session it is a fork of. */
+const CALL_ACTIONS: ReadonlySet<string> = new Set(['callstart', 'callend', 'callreport'])
+
 export function sessionRoutes(app: SessionApp): Route[] {
+  /**
+   * The session a path names. What a call says to a conversation this node's MokuPilot day had before is the
+   * day's, under that conversation's id (#1544): its receipt is there, and it goes on from there (#1537).
+   */
+  const named = (key = '', what = ''): Item | undefined => {
+    const item = app.find(key)
+    if (item || !CALL_ACTIONS.has(what)) return item
+    const day = app.items().find(i => i.day && i.dayFrom?.includes(key))
+    return day && { ...day, session: key }
+  }
   /** The handler with the session its path names; gone by now answers as gone before. */
   const withItem =
     (handle: (item: Item, ...rest: Parameters<Handler>) => Promise<Response>): Handler =>
     (req, ctx) => {
-      const item = app.find(ctx.params[0] ?? '')
+      const item = named(ctx.params[0], ctx.params[1])
       return item ? handle(item, req, ctx) : gone()
     }
   const action = withItem(async (item, req, ctx) => {
@@ -877,7 +890,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     {
       method: 'ANY',
       path: /^\/api\/session\/([^/]+)(?:\/(\w+))?$/,
-      handle: (_req, ctx) => (app.find(ctx.params[0] ?? '') ? undefined : gone()),
+      handle: (_req, ctx) => (named(ctx.params[0], ctx.params[1]) ? undefined : gone()),
     },
     {
       method: 'GET',

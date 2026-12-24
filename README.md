@@ -5684,8 +5684,9 @@ States:
   receipt-backed exports do not follow a replacement session after `/clear`. One that waits for a
   MokuPilot day goes on with the day to its next conversation, as everything else sent to the day does,
   and so do `call-start` and `call-end` with a `--call-id`. The receipt then has one more field,
-  `followedTo`, the conversation it went on to; `session` stays the one it was sent to. On the day's own
-  computer `--status` and a retry find it by either id; a master asks a node's day by either with `--status`.
+  `followedTo`, the conversation it went on to; `session` stays the one it was sent to. `--status`
+  and a retry find it by either id, on the day's own computer and on the master of a node the day is on. A
+  node whose board is too old for that takes nothing for an earlier conversation, and the command says so.
   A report sent again to the next conversation before the first one went on there still goes once: the first
   ends, and its receipt tells how far the other got. Other content under the same id goes as well.
 - `dispatching`: the transport attempt was recorded before sending. Exit code 2 means do not replay.
