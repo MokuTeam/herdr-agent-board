@@ -25,6 +25,12 @@ export const endsStretch = (why: string): boolean => FINE.has(why)
 const NOT_ITS_OWN: ReadonlySet<unknown> = new Set([NODE_OFFLINE_WHY, CODEX_DELIVERY_UNKNOWN])
 export const saidElsewhere = (why: unknown): boolean => NOT_ITS_OWN.has(why)
 
+/** Waits behind which a message for one Codex (`codexRun`, #1342) is given up without a word that it is lost: the Codex is there. */
+const CODEX_THERE: ReadonlySet<unknown> = new Set(['busy', 'dialog', 'draft'])
+/** A message whose sender gets a line of its own once it is lost, so not one of the stretch as well. */
+export const toldWhenLost = (entry: ScheduleEntry, why: unknown = entry.why): boolean =>
+  !!entry.codexRun && typeof why === 'string' && !CODEX_THERE.has(why)
+
 /** The reasons said in the board's words (`sched.stuck.<word>`). */
 const WORDS: ReadonlySet<string> = new Set(['dialog', 'draft', 'gone', 'wake', 'node', 'other'])
 

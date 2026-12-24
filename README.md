@@ -2041,8 +2041,11 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   Settings → Sleep and wake… (woken, once if that fails), but not to a session that is stuck
   itself; the card of the stuck session says the same. **With nobody picked the senders are told all
   the same, on every board that has this version**: the setting only adds a reader. A line not
-  delivered by the time its stretch ends is taken back. A wake that did not begin (wake does not
-  answer, no turn to start) is a wait, not a failure. Not called stuck: a session at work, one
+  delivered by the time its stretch ends is taken back, unless an entry was given up in it (missed,
+  above): then the line says that instead, how many, and that they have to be sent again if they are
+  still needed, and waits for its reader. A message for one Codex that is not there any more has its
+  own line (#1342), so its sender gets no second one from here. A wake that did not begin (wake does
+  not answer, no turn to start) is a wait, not a failure. Not called stuck: a session at work, one
   asleep whose entries are not to wake it, and a device that is offline, which has its own line. The
   quiet window and the time the board was off do not count.
 - An entry belongs to the session it is for. After `/clear`, which gives the session a new id,

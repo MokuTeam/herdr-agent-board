@@ -270,8 +270,13 @@ test('a call report behind unsent text in a session at work waits for its turn: 
   expect(all(box)).toHaveLength(1)
 })
 
-/** The session asleep in p1, s2 (`second`) beside it; `answer`: what wake says when asked to wake it. */
-async function sleeper(box: Sandbox, answer: Record<string, unknown> | (() => unknown), second = 'idle') {
+/** The session asleep in p1, s2 (`second`) beside it; `answer`: what wake says when asked to wake it; `more` of herdr. */
+async function sleeper(
+  box: Sandbox,
+  answer: Record<string, unknown> | (() => unknown),
+  second = 'idle',
+  more: Record<string, unknown> = {},
+) {
   const { work, list } = twoProfiles(box)
   const cwd = projectDir(box)
   transcript(work, cwd)
@@ -289,6 +294,7 @@ async function sleeper(box: Sandbox, answer: Record<string, unknown> | (() => un
         },
       },
       'agent get p2': agent(2, second),
+      ...more,
     },
   })
   const wake = await fakeWake({
@@ -314,6 +320,74 @@ test('a wake that fails is told at once, in its own words; the tries after it sa
   const before = tried()
   await until(() => tried() >= before + 3, 10_000)
   expect(prompts(box, 'p2')).toHaveLength(1)
+})
+
+test('a message given up: the line that waits for its sleeping sender says so, and stays', async () => {
+  const box = await sandbox()
+  const { cfg, tried } = await sleeper(box, { ok: false, error: 'not to be woken' }, 'blocked')
+  const to = { key: 's2', name: 'p2' }
+  const from = { key: SID, name: 'Report' }
+  put(box, { id: 'c3c301', ...to, text: 'secret one', from })
+  put(box, { id: 'c3c302', ...to, text: 'secret two', from })
+  put(box, { id: 'c3c303', ...to, text: 'secret check', cron: '0 0 1 1 *', from })
+  await scheduler(box, { ...cfg, scheduleWaitMin: 0.05 }, boardOnPath(box))
+  const lines = () => all(box).filter(e => e.key === SID)
+  await until(() => lines().length === 1, 10_000)
+  expect(lines()[0]).toMatchObject({ about: 's2', noWake: true })
+  expect(String(lines()[0]?.text)).toContain('3 entries wait since')
+  // The two messages go, the repeating one waits for its next time: nothing of the stretch is left.
+  await until(() => !read(box, 'c3c301') && !read(box, 'c3c302') && read(box, 'c3c303')?.missed === 1, 15_000)
+  await until(() => (lines()[0]?.gaveUp as { n: number } | undefined)?.n === 3)
+  expect(read(box, 'c3c303')?.stuck).toBeUndefined()
+  // The session is free again, and the sender awake: it hears that and only that.
+  const up = { ...pane(box, 1, 'idle'), agent_session: { value: SID } }
+  box.state({
+    'api snapshot': { result: { snapshot: { panes: [up, pane(box, 2, 'idle')], tabs: [], workspaces: [] } } },
+    'agent get p1': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } } } },
+    'agent get p2': agent(2, 'idle'),
+    'agent read': EMPTY,
+    'agent prompt': { result: {} },
+  })
+  await until(() => prompts(box, 'p1').length === 1, 10_000)
+  expect(prompts(box, 'p1')[0]).toMatch(
+    /3 entries for p2, due since .+, were given up and not delivered\. Send them again if they are still needed\. The reason: A dialog is open in its terminal$/,
+  )
+  expect(prompts(box, 'p1')[0]).not.toContain('secret')
+  expect(prompts(box, 'p2')).toEqual([])
+  expect(tried()).toBe(0)
+})
+
+test('a message given up behind unsent text: the line on that text does not say any more that it goes in by itself', async () => {
+  const box = await sandbox()
+  const [top, rule] = SCREEN.split('\n') as [string, string]
+  const { cfg } = await sleeper(box, { ok: false, error: 'not to be woken' }, 'idle', {
+    'agent read p2': { text: [top, rule, '❯ half a thought', rule, '  ? for shortcuts'].join('\n') },
+  })
+  put(box, { id: 'd4d401', key: 's2', name: 'p2', text: 'one', from: { key: SID, name: 'Report' } })
+  await scheduler(box, { ...cfg, scheduleWaitMin: 0.05 }, { ...boardOnPath(box), BOARD_HELD_PROMPT_MS: '300' })
+  const line = () => all(box).find(e => e.key === SID)
+  await until(() => !!line(), 10_000)
+  expect(String(line()?.text)).toContain('goes in by itself')
+  await until(() => !read(box, 'd4d401') && !!line()?.gaveUp, 15_000)
+  expect(String(line()?.text)).toMatch(/^1 entry for p2, .+ given up .+\. The reason: Its input box holds unsent text$/)
+  expect(all(box)).toHaveLength(1)
+})
+
+test('a sender that was stuck too hears of its message given up; one that heard of the stretch is not told twice', async () => {
+  const box = await sandbox()
+  herdrWith(box, 'blocked', 'blocked')
+  // The sender's own wait does not run out here.
+  put(box, { id: 'e5e503', key: 's2', name: 'Sender', text: 'for the sender', waited: -600_000 })
+  await scheduler(box, { wake: false, scheduleWaitMin: 0.05 })
+  await until(() => read(box, 'e5e503')?.stuck === true, 10_000)
+  put(box, { id: 'e5e501', text: 'one', from: S2 })
+  put(box, { id: 'e5e502', text: 'two', from: S3 })
+  await until(() => prompts(box, 'p3').length === 1, 10_000)
+  expect(all(box).some(e => e.key === 's2' && e.about === 's1')).toBe(false)
+  await until(() => all(box).some(e => e.key === 's2' && e.about === 's1' && !!e.gaveUp), 15_000)
+  expect(read(box, 'e5e501')).toBeNull()
+  await Bun.sleep(600)
+  expect(prompts(box, 'p3')).toHaveLength(1)
 })
 
 test('a wake that ends at a dialog is told at once', async () => {

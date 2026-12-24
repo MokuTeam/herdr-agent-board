@@ -15,9 +15,11 @@
 // step ('sleep', 'wake', 'note': how far it got), attempts and retryAt (herdr-wake refused or
 // failed), tasksSince (background tasks hold it) and failed (it gave up, why: only that note is
 // left to type). One its session does not take keeps since when, why and who was told (stuck and
-// stuck*: core/stuck.ts); alert: a line that tells of that, which nobody is told about in turn, and
-// about: the key of the session it tells of. A retry-safe call report carries its receipt's identity
-// (receipt: call-receipts.ts); its file is written 0600, and the receipt is settled when the entry goes.
+// stuck*: core/stuck.ts); alert: a line that tells of that, which nobody is told about in turn, with
+// about: the key of the session it tells of (behind: of one with unsent text, #1327), and gaveUp: how
+// many entries for it were given up, since when. A retry-safe call report carries its receipt's
+// identity (receipt: call-receipts.ts); its file is written 0600, and the receipt is settled when the
+// entry goes.
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

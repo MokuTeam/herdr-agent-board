@@ -266,7 +266,7 @@ test('a Codex that asks whether to update holds its messages: the sender is told
     'agent prompt': { result: {} },
   })
   put(box, message('d4d4d4', { key: 'pane-p1', pane: 'p1', codexRun: '11@term_1' }))
-  await scheduler(box, 300)
+  await scheduler(box, 300, { BOARD_STUCK_MS: '600' })
   await until(() => prompts(box, 'p2').length === 1)
   expect(prompts(box, 'p2')[0]).toContain('Your 1 message to p1 waits: its Codex has been asking')
   expect(prompts(box, 'p2')[0]).toContain('whether to update')
@@ -339,13 +339,20 @@ for (const [name, over, why, told] of [
     const box = await sandbox()
     freshCodex(box, undefined, told ? 'idle' : 'working', over)
     put(box, message('b8b8b8', { key: 'pane-p1', name: 'p1', pane: 'p1', cwd: box.dir, codexRun: '11@term_1' }))
-    await scheduler(box, 60_000, {}, { scheduleWaitMin: 0.01 })
+    // Past the wait of a stuck session (#1389), and with its sender picked to hear of one: still one line for it.
+    await scheduler(
+      box,
+      60_000,
+      { BOARD_STUCK_MS: '400' },
+      { scheduleWaitMin: 0.03, wake: { enabled: false, alertTo: from } },
+    )
     await until(() => logged(box).some(l => l.id === 'b8b8b8'))
     expect(logged(box).find(l => l.id === 'b8b8b8')).toMatchObject({ result: 'missed' })
     expect(logged(box).find(l => l.id === 'b8b8b8')?.why).toContain(why)
     if (told) await until(() => prompts(box, 'p2').length === told)
     await Bun.sleep(600)
     expect(prompts(box, 'p2').filter(p => p.includes('Your message to p1 was not delivered'))).toHaveLength(told)
+    expect(prompts(box, 'p2')).toHaveLength(told)
     expect(typedInto(box, 'p1')).toEqual([])
   })
 }

@@ -819,6 +819,10 @@ export const STRINGS: Record<Lang, Dictionary> = {
       '{name} does not take what is due for it: {n} entry waits since {since}. {why}',
       '{name} does not take what is due for it: {n} entries wait since {since}. {why}',
     ],
+    'sched.stuck.gaveUp': [
+      '{n} entry for {name}, due since {since}, was given up and not delivered. Send it again if it is still needed. The reason: {why}',
+      '{n} entries for {name}, due since {since}, were given up and not delivered. Send them again if they are still needed. The reason: {why}',
+    ],
     'sched.stuck.dialog': 'A dialog is open in its terminal',
     'sched.stuck.draft': 'Its input box holds unsent text',
     'sched.stuck.gone': 'It is not on the board',
@@ -1696,6 +1700,11 @@ export const STRINGS: Record<Lang, Dictionary> = {
       '{name} не получает то, что ей пора получить: {n} запись ждёт с {since}. {why}',
       '{name} не получает то, что ей пора получить: {n} записи ждут с {since}. {why}',
       '{name} не получает то, что ей пора получить: {n} записей ждут с {since}. {why}',
+    ],
+    'sched.stuck.gaveUp': [
+      '{n} запись для {name}, ждала с {since}, снята и не доставлена. Отправь ещё раз, если ещё нужно. Причина: {why}',
+      '{n} записи для {name}, ждали с {since}, сняты и не доставлены. Отправь ещё раз, если ещё нужно. Причина: {why}',
+      '{n} записей для {name}, ждали с {since}, сняты и не доставлены. Отправь ещё раз, если ещё нужно. Причина: {why}',
     ],
     'sched.stuck.dialog': 'В её терминале открыт диалог',
     'sched.stuck.draft': 'В её поле ввода недописанный текст',

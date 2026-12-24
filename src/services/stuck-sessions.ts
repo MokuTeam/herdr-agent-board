@@ -9,7 +9,9 @@
 // the picked session is, as nobody else may be there to hear, until a wake for it fails.
 //
 // A line says whom it is about (`about`, its key) and lives no longer than the stretch: one not
-// delivered by then is taken back, or a session that slept meanwhile would hear old news.
+// delivered by then is taken back, or a session that slept meanwhile would hear old news. Unless an
+// entry was given up in it (missed after scheduleWaitMin): that is no old news, so the line says it
+// (`gaveUp`) and waits for its reader however the stretch ends.
 //
 // shortcut: a stretch lives in the entries that wait, so once the last of them is given up as missed
 // (scheduleWaitMin) a later message starts a new one; keep a record for each session if that repeats.
@@ -17,7 +19,7 @@ import { addEntry, listEntries, removeEntry, updateEntry } from '../adapters/sch
 import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { t } from '../core/lang.ts'
 import type { ScheduleEntry, SessionRef } from '../core/schedule-rules.ts'
-import { NO_STRETCH, pickedOn, type Stretch, saidElsewhere, stretchOf, stuckWhy } from '../core/stuck.ts'
+import { NO_STRETCH, pickedOn, type Stretch, saidElsewhere, stretchOf, stuckWhy, toldWhenLost } from '../core/stuck.ts'
 import type { Item } from '../core/types.ts'
 import { shortWhen } from '../core/when-format.ts'
 import { CONTINUATION_KIND } from './thread-continuation.ts'
@@ -44,15 +46,90 @@ export function endStretch(key: string): void {
     if (e.key === key && e.stuckSince !== undefined) updateEntry(e.id, x => ({ ...x, ...NO_STRETCH }))
 }
 
+/** The session that sent an entry. The board's own (a thread's news, a watch) is none, though one may have its name. */
+const sentBy = (e: ScheduleEntry): SessionRef | undefined =>
+  e.by === 'user' || !e.from || SYNTHETIC_FROM_KEYS.has(e.from.key) ? undefined : e.from
+
 /**
  * The lines not delivered yet whose stretch is over are taken back: its session took something or is
- * at work, or the last entry that waited was cancelled, missed or moved.
+ * at work, or the last entry that waited was cancelled or moved. Not one that says an entry was given up.
  */
 function takeBack(entries: readonly ScheduleEntry[]): boolean {
   const lasts = new Set(entries.filter(e => e.stuck === true).map(e => e.key))
-  const old = entries.filter(e => typeof e.about === 'string' && !lasts.has(e.about))
+  const old = entries.filter(e => typeof e.about === 'string' && !e.gaveUp && !lasts.has(e.about))
   for (const e of old) removeEntry(e.id)
   return old.length > 0
+}
+
+/** A line for `reader`, once it is free. */
+function addLine(
+  reader: { key: string; name: string },
+  text: string,
+  now: number,
+  more: Record<string, unknown>,
+): void {
+  addEntry(
+    { key: reader.key, name: reader.name, text, at: now, next: now, idle: true, by: 'agent', alert: true, ...more },
+    { overCap: true },
+  )
+}
+
+/**
+ * An entry of a stretch was given up. Whoever has a line on the stretch still to come (or the one on
+ * unsent text, #1327, `behind`) hears this in its place, whoever has heard nothing of the stretch gets
+ * one now (it was stuck too, say); one that heard is not told twice. `own`: its sender has a line of
+ * its own for it (#1342).
+ */
+export function tellGivenUp(
+  entry: ScheduleEntry,
+  {
+    items,
+    alertTo,
+    own,
+    now,
+    log,
+  }: {
+    items: readonly Item[]
+    alertTo: SessionRef | undefined
+    own: boolean
+    now: number
+    log: (text: string) => void
+  },
+): void {
+  if (typeof entry.stuckSince !== 'number' || entry.alert === true) return
+  const { key, stuckSince } = entry
+  // Those told of the stretch, the sender told of unsent text (#1327) too.
+  const told = [...(Array.isArray(entry.stuckTold) ? entry.stuckTold : []), entry.told !== undefined && entry.from?.key]
+  const lines = listEntries().filter(e => e.about === key || e.behind === key)
+  const seen = new Set([key])
+  const from = sentBy(entry)
+  for (const ref of [from, alertTo]) {
+    if (!ref) continue
+    const item = pickedOn(ref, items)
+    const reader = item?.key ?? ref.key
+    if (seen.has(reader)) continue
+    seen.add(reader)
+    if (own && ref === from) continue
+    const mine = lines.filter(e => e.key === reader || e.key === ref.key)
+    const line = mine.find(e => e.gaveUp) ?? mine[0]
+    if (!line && (!item || told.includes(reader))) continue
+    const before = line?.gaveUp as { n: number; since: number } | undefined
+    const gaveUp = { n: (before?.n ?? 0) + 1, since: Math.min(before?.since ?? stuckSince, stuckSince) }
+    const text = t('sched.stuck.gaveUp', {
+      n: gaveUp.n,
+      name: items.find(i => i.key === key)?.name || entry.name || key.slice(0, 8),
+      since: shortWhen(gaveUp.since, t, now),
+      why: stuckWhy(entry.stuckWhy, t),
+    })
+    try {
+      if (line) updateEntry(line.id, e => ({ ...e, text, gaveUp }))
+      else if (item) addLine(item, text, now, { about: key, gaveUp, ...(ref === from && { noWake: true }) })
+      for (const e of mine) if (e !== line) removeEntry(e.id)
+      log(`schedule: ${ref.name || reader} told: ${gaveUp.n} given up for ${entry.name || key}`)
+    } catch (err) {
+      log(`schedule: telling ${ref.name || reader}: ${messageOf(err)}`)
+    }
+  }
 }
 
 /** Says each stretch that is to be said; true when an entry changed, so the cards are drawn again. */
@@ -91,13 +168,14 @@ export function tellStuck({
     const add = (item: Item | undefined, picked: boolean): void => {
       if (item && !stuckKeys.has(item.key) && !s.told.includes(item.key)) to.set(item.key, { item, picked })
     }
-    for (const e of s.waiting) {
-      // Its sender hears of unsent text from the scheduler's own line (#1327).
-      if (!e.from || e.by === 'user' || (e.why === 'draft' && typeof e.draftId === 'string')) continue
-      // The board's own (a thread's news, a watch) is no session, though one may have its name.
-      if (!SYNTHETIC_FROM_KEYS.has(e.from.key)) add(pickedOn(e.from, items), false)
-    }
-    add(pickedOn(alertTo, items), true)
+    // Its sender hears of unsent text and of Codex's update question from the scheduler's own line (#1327,
+    // #1342), and of a message for one Codex that is not there once that is lost: one line, not two.
+    const elsewhere = (e: ScheduleEntry): boolean =>
+      ((e.why === 'draft' || e.why === 'dialog') && typeof e.draftId === 'string') || toldWhenLost(e)
+    for (const e of s.waiting) if (!elsewhere(e)) add(pickedOn(sentBy(e), items), false)
+    const picked = pickedOn(alertTo, items)
+    // The picked session too, when all that waits is its own.
+    if (!s.waiting.every(e => elsewhere(e) && picked && pickedOn(sentBy(e), items) === picked)) add(picked, true)
 
     // Marked first: a line that cannot be made is not tried again on every tick.
     const told = [...s.told, ...to.keys()]
@@ -123,21 +201,7 @@ export function tellStuck({
     const text = t('sched.stuck.told', { n, name: s.name, since: shortWhen(s.since, t, now), why: stuckWhy(s.why, t) })
     for (const { item, picked } of to.values()) {
       try {
-        addEntry(
-          {
-            key: item.key,
-            name: item.name,
-            text,
-            at: now,
-            next: now,
-            idle: true,
-            ...(!picked && { noWake: true }),
-            by: 'agent',
-            alert: true,
-            about: s.key,
-          },
-          { overCap: true },
-        )
+        addLine(item, text, now, { about: s.key, ...(!picked && { noWake: true }) })
       } catch (err) {
         log(`schedule: telling ${item.name}: ${messageOf(err)}`)
       }

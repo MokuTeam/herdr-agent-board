@@ -265,8 +265,10 @@ describe('offline node hold (#695)', () => {
 
     const now = Date.now()
     const from = { key: 's-master', name: 'Sender' }
-    putEntry(pair.master.box, { id: 'f00001', idle: true, text: 'one', at: now - 1000, next: now - 1000, from })
-    putEntry(pair.master.box, { id: 'f00002', idle: true, text: 'two', at: now - 1000, next: now - 1000, from })
+    // One after the other: once the node is back only the first is tried, the second waits behind it.
+    const at = now - 1000
+    putEntry(pair.master.box, { id: 'f00001', idle: true, text: 'one', at, next: at, created: at - 2000, from })
+    putEntry(pair.master.box, { id: 'f00002', idle: true, text: 'two', at, next: at, created: at - 1000, from })
     await until(() => readEntry(pair.master.box, 'f00002')?.why === 'node-offline', 10_000)
     await Bun.sleep(1800)
     const lines = (): string[] =>
@@ -283,6 +285,9 @@ describe('offline node hold (#695)', () => {
     node.proxy.restore()
     await until(() => readEntry(pair.master.box, 'f00001')?.stuck === true, 15_000)
     expect(readEntry(pair.master.box, 'f00001')).toMatchObject({ stuckWhy: 'dialog', stuckTold: ['s-master'] })
+    // For the card too: it waits for the session now, not for the device.
+    await until(() => readEntry(pair.master.box, 'f00002')?.stuck === true)
+    expect(readEntry(pair.master.box, 'f00002')?.why).toBeUndefined()
     // Waiting for its reader, or typed in already.
     const said = (): string[] => [...lines(), ...prompts(pair.master.box)]
     await until(() => said().length > 0)
@@ -357,10 +362,17 @@ describe('offline node hold (#695)', () => {
     const now = Date.now()
     putEntry(pair.master.box, { id: 'd00001', text: 'one-off', at: now - 1000, next: now - 1000 })
     putEntry(pair.master.box, { id: 'd00002', text: 'cron', cron: '* * * * *', next: now - 1000 })
+    // Its session was stuck before the device went, and its sender's line waits still (#1389).
+    const told = { stuck: true, stuckSince: now - 5000, stuckFor: 4000, stuckWhy: 'dialog', stuckTold: ['s-away'] }
+    const from = { key: 's-away', name: 'Away' }
+    putEntry(pair.master.box, { id: 'd00003', text: 'told', at: now - 1000, next: now - 1000, from, ...told })
+    const line = { key: 's-away', name: 'Away', text: 'it waits', alert: true, about: S1, noWake: true, idle: true }
+    putEntry(pair.master.box, { id: 'd00004', at: now, next: now, ...line })
     await until(
       () =>
         readEntry(pair.master.box, 'd00001')?.why === 'node-offline' &&
-        readEntry(pair.master.box, 'd00002')?.why === 'node-offline',
+        readEntry(pair.master.box, 'd00002')?.why === 'node-offline' &&
+        readEntry(pair.master.box, 'd00003')?.why === 'node-offline',
       10_000,
     )
 
@@ -371,7 +383,7 @@ describe('offline node hold (#695)', () => {
     })
     expect(res.status).toBe(200)
 
-    await until(() => readRuns(pair.master.box).length === 2, 10_000)
+    await until(() => readRuns(pair.master.box).length === 3, 10_000)
     expect(readEntry(pair.master.box, 'd00001')).toBeNull()
     expect(readEntry(pair.master.box, 'd00002')).toBeNull()
     expect(
@@ -381,7 +393,9 @@ describe('offline node hold (#695)', () => {
     ).toEqual([
       ['d00001', 'missed', 'node-revoked'],
       ['d00002', 'missed', 'node-revoked'],
+      ['d00003', 'missed', 'node-revoked'],
     ])
+    expect(readEntry(pair.master.box, 'd00004')).toMatchObject({ gaveUp: { n: 1 } })
   }, 60_000)
 
   test('session gone after node returns ends held entry as missed with gone', async () => {
