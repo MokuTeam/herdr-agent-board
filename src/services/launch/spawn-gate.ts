@@ -10,19 +10,23 @@
 // session it started still ran. A refusal is one line, and a question on the caller's card, so the
 // owner sees it instead of the session failing quietly. A ledger that cannot be used lets the start
 // through. It guards against runaway starts; a process that drops its identity is the owner.
+import { hostname } from 'node:os'
 import { readCard, writeCard } from '../../adapters/cards.ts'
 import { type HerdrPane, snapshot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { readSpawns, reserveSpawn, settleSpawn } from '../../adapters/spawn-ledger.ts'
 import { t } from '../../core/lang.ts'
 import { MCP_CALLER, type SpawnOptions } from '../../core/launch/spawn-args.ts'
+import { nodeConfig, nodeKey, nodesConfig } from '../../core/nodes.ts'
 import { isOwnerServiceKey } from '../../core/owner-services.ts'
 import {
   type Alive,
+  chainOf,
   childOfLine,
   kept,
   needsAlive,
   type SpawnParty,
+  type SpawnTrail,
   type SpawnVerdict,
   spawnLimitsOf,
   spawnVerdict,
@@ -40,12 +44,14 @@ export const gated = (o: SpawnOptions): boolean => o.resume === undefined && o.p
  * The session spawn-agent runs for, as its env names it: a root Codex or Antigravity session by its
  * own id, as the board command reads it (services/own-session.ts), else a Claude session by its id;
  * a pane alone only while pi runs in it (PI_CODING_AGENT) or the board's MCP runs the command for
- * the caller in it (BOARD_MCP_CALLER). Null outside any: the owner, a plain terminal included.
+ * the caller in it (BOARD_MCP_CALLER, which says the pane's session when herdr knows it, #829). Null
+ * outside any: the owner, a plain terminal included.
  */
 export function callerParty(env: Env, card: typeof readCard = readCard): SpawnParty | null {
   const codex = codexCallerOf(env, card) ? env.CODEX_THREAD_ID : ''
   const agy = !codex && agyCallerOf(env, card) ? env.ANTIGRAVITY_CONVERSATION_ID : ''
-  const session = codex || agy || env.CLAUDE_CODE_SESSION_ID || ''
+  const named = env[MCP_CALLER] === '1' ? '' : env[MCP_CALLER]
+  const session = codex || agy || env.CLAUDE_CODE_SESSION_ID || named || ''
   const pane = env.HERDR_PANE_ID || ''
   if (!session && !(pane && (env.PI_CODING_AGENT || env[MCP_CALLER]))) return null
   return { ...(session && { session }), ...(pane && { pane }) }
@@ -68,6 +74,8 @@ export interface GateDeps {
 }
 
 export interface SpawnGate {
+  /** What the start takes along to the board that runs it (#829), on a board with other machines. */
+  trail?: SpawnTrail
   /** The start ran (spawn-agent's line, and what it knows of the session) or did not (null). */
   settle(line: string | null, child?: SpawnParty): void
 }
@@ -144,12 +152,28 @@ export async function gateSpawn(o: SpawnOptions, d: GateDeps): Promise<SpawnGate
     const items = remote ? await (d.items ?? boardItems(d.cfg))().catch(() => null) : null
     alive = aliveOf(panes, items)
   }
-  // With every session taken as running: a start that passes then passes whatever herdr says.
-  if (needsAlive(limits, kept(readSpawns(d.file), now), caller, now)) await consult()
+  // This computer's name among the board's machines, when it has others (#829).
+  const { nodes, node } = d.cfg
+  const self = nodes || node ? (nodesConfig(nodes, hostname())?.id ?? nodeConfig(node)?.id) : undefined
+  const before = kept(readSpawns(d.file), now)
+  // With every session taken as running: a start that passes then passes whatever herdr says. The depth
+  // another machine counts on from is the real one, so herdr is asked about a caller's own parents.
+  if (needsAlive(limits, before, caller, now) || (self && chainOf(before, caller, () => true).depth > 0))
+    await consult()
+  let root = caller
   /** The start checked and written under the ledger's lock; null when the ledger cannot be used. */
   const reserve = () => {
     try {
-      return reserveSpawn(caller, o.name, now, entries => spawnVerdict(limits, entries, caller, now, alive), d.file)
+      return reserveSpawn(
+        caller,
+        o.name,
+        now,
+        entries => {
+          root = chainOf(entries, caller, alive).root
+          return spawnVerdict(limits, entries, caller, now, alive)
+        },
+        d.file,
+      )
     } catch (err) {
       if (isOwnerServiceKey(caller.session)) throw new Error('Could not check owner service spawn limits')
       // A ledger that cannot be read or written never stops a start: it goes ahead unchecked.
@@ -172,7 +196,9 @@ export async function gateSpawn(o: SpawnOptions, d: GateDeps): Promise<SpawnGate
     throw new Error(verdict.line)
   }
   if (id === null) return null
+  const top = root.pane?.startsWith('@') ? root.pane : self && nodeKey(self, root.session ?? root.pane ?? '')
   return {
+    ...(self && top && { trail: { id, depth: verdict.depth, root: top } }),
     settle(line, child) {
       try {
         settleSpawn(id, line === null ? null : { ...childOfLine(line), ...child }, d.file)

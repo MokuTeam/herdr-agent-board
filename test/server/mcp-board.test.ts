@@ -16,6 +16,7 @@ import { serveBoard } from '../support/board-server.ts'
 import { boardConfig, rpc, tool } from '../support/mcp-client.ts'
 import { type FakePane, showPanes } from '../support/node-pair.ts'
 import { type Sandbox, sandbox } from '../support/sandbox.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 const claude = (box: Sandbox, pane: string, session: string): FakePane => ({
   pane_id: pane,
@@ -167,7 +168,7 @@ test("spawn through /mcp: a new tab in the caller's workspace and profile, also 
   // herdr answers the board's first look only once the start was asked for.
   const gate = join(mkdtempSync(join(tmpdir(), 'mcp-gate-')), 'open')
   onTestFinished(() => rmSync(join(gate, '..'), { recursive: true, force: true }))
-  const { project, work, spawn, created } = await spawnBox({ waitFor: gate })
+  const { box, project, work, spawn, created } = await spawnBox({ waitFor: gate })
   const asked = spawn()
   await Bun.sleep(200)
   expect(created()).toBeUndefined()
@@ -175,6 +176,9 @@ test("spawn through /mcp: a new tab in the caller's workspace and profile, also 
   const r = await asked
   expect(r, r.text).toMatchObject({ error: false })
   expect(r.text).toContain('pane=wA:p9')
+  // Counted for the session in the pane, as a start from its own shell is (#829).
+  const { entries } = JSON.parse(readFileSync(join(stateFolder(box), 'spawns.json'), 'utf8'))
+  expect(entries.map((e: { by: unknown }) => e.by)).toEqual([{ session: 'anna-1', pane: 'p1' }])
   expect(created()).toEqual([
     'tab',
     'create',

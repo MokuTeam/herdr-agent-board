@@ -135,6 +135,11 @@ describe('the call a node sends its master', () => {
     const away = { ...call, facts: null }
     expect(spawnCallOf(spawnCallArgv(away))).toEqual(away)
   })
+  test('how deep the start is and from where goes along (#829); an older node sends none, a wrong one is as none', () => {
+    const spawned = { id: '0f8fad5b-d9cb-469f-a165-70867728950e', depth: 2, root: '@laptop:atlas-sid' }
+    expect(spawnCallOf(spawnCallArgv({ ...call, spawned }))).toEqual({ ...call, spawned })
+    expect(spawnCallOf([JSON.stringify({ ...call, spawned: { ...spawned, depth: 'x' } })])).toEqual(call)
+  })
   test('anything else is no call', () => {
     const word = (v: unknown) => [JSON.stringify(v)]
     expect(spawnCallOf([])).toBeNull()

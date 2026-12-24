@@ -36,6 +36,7 @@ import type { NodeConfig } from '../../core/nodes.ts'
 import type { NodeTurn } from '../../core/placement.ts'
 import { subdirTravels } from '../../core/portable.ts'
 import type { ProfileSet } from '../../core/profiles.ts'
+import { type SpawnTrail, spawnTrailOf } from '../../core/spawn-limits.ts'
 import { subId } from '../../core/sub-lanes.ts'
 import { validName } from '../../core/team.ts'
 import type { LaunchView } from '../../core/types.ts'
@@ -74,6 +75,8 @@ export interface NodeLaunchRequest {
   exactSession?: boolean
   /** spawn-agent --trust (#798): this board answers Claude's folder-trust dialog for the folder. */
   trust?: boolean
+  /** A session's start (#829): how deep it is and from where; none from an older master or for the owner's. */
+  spawned?: SpawnTrail
   source:
     | {
         kind: 'repo'
@@ -99,7 +102,7 @@ export interface NodeLaunchDeps {
   start: (
     body: unknown,
     session: string,
-    options?: { exactSession?: boolean; trust?: boolean; by?: string },
+    options?: { exactSession?: boolean; trust?: boolean; by?: string; spawned?: SpawnTrail },
   ) => Promise<StartResult>
   /** The node's launch by its id now, for the answer to an id it has. */
   launch: (id: string) => LaunchView | undefined
@@ -184,6 +187,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
   const str = (v: unknown): string => (typeof v === 'string' ? v : '')
   const workspaceId = str(b.workspaceId).trim()
   const effort = str(b.effort).trim()
+  const spawned = spawnTrailOf(b.spawned)
   return {
     id: b.id,
     name: str(b.name),
@@ -200,6 +204,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
     ...(by && { by }),
     ...(b.exactSession === true && { exactSession: true }),
     ...(b.trust === true && { trust: true }),
+    ...(spawned && { spawned }),
     source,
   }
 }
@@ -339,12 +344,13 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
           ...(r.effort && { effort: r.effort }),
         },
         r.id,
-        ...(r.exactSession || r.trust || r.by
+        ...(r.exactSession || r.trust || r.by || r.spawned
           ? [
               {
                 ...(r.exactSession && { exactSession: true }),
                 ...(r.trust && { trust: true }),
                 ...(r.by && { by: r.by }),
+                ...(r.spawned && { spawned: r.spawned }),
               },
             ]
           : []),

@@ -10,6 +10,7 @@ import { herdr, paneTab, paneTabTerminal, snapshot, workspaceList } from '../../
 import { isRecord } from '../../adapters/json-store.ts'
 import { pace } from '../../adapters/pacing.ts'
 import { findCommand } from '../../adapters/setup-facts.ts'
+import { linkSpawn } from '../../adapters/spawn-ledger.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
@@ -29,6 +30,7 @@ import { paneOfKey } from '../../core/node-key.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { isPiItem, piSessionId } from '../../core/pi.ts'
 import { DEFAULT_PROFILE, shownProfiles } from '../../core/profiles.ts'
+import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import { subLanePatch, subLanesOn } from '../../core/sub-lanes.ts'
 import type { Item, LaunchView } from '../../core/types.ts'
 import { raiseTerminal } from '../../integrations/terminal-window.ts'
@@ -101,6 +103,8 @@ export interface StartOptions {
    * folder. The board answers the folder-trust dialog for the launch's folder.
    */
   trust?: boolean
+  /** A session's start (#829): what its caller's limits say of it, for the ledger where it runs. */
+  spawned?: SpawnTrail
   /** Keep this launch local to the current board instead of letting the node placer move it (#634). */
   localOnly?: boolean | undefined
 }
@@ -303,6 +307,8 @@ export function createLaunches({
     deps,
     step: (l, name) => {
       l.step = name
+      // Claude has its id before it is up: known from its first turn on, when it may start others.
+      if (l.sessionId && !linked.has(l)) linkCaller(l)
       changed()
     },
     // A launch waits its turn with the wakes (#1207): the board's gate, when it has one.
@@ -326,6 +332,7 @@ export function createLaunches({
       trust = false,
       localOnly = false,
       by,
+      spawned,
     }: StartOptions = {},
   ): Promise<StartResult> {
     if (frozen()) {
@@ -420,6 +427,7 @@ export function createLaunches({
     if (by) l.by = by
     if (origin) l.originFacts = origin.facts
     if (trust && !resume && !fork) l.trust = true
+    if (spawned && !resume && !fork) l.spawned = spawned
     if (node) {
       l.id = node.session
       l.sessionGiven = node.session
@@ -438,12 +446,29 @@ export function createLaunches({
     return { ok: true, id: l.id, ...(placing && l.sessionGiven && { session: l.sessionGiven }) }
   }
 
+  /** The ledger says which session a session's start became (#829), as far as the board knows it. */
+  const linked = new WeakSet<Launch>()
+  function linkCaller(l: Launch): void {
+    if (!l.spawned) return
+    linked.add(l)
+    // Another agent than Claude does not go by the id the board gave: its pane names it.
+    const session = l.agent === CLAUDE_AGENT ? l.sessionId : null
+    if (!l.pane && !session) return
+    try {
+      linkSpawn(l.spawned, l.name, { ...(l.pane && { pane: l.pane }), ...(session && { session }) })
+    } catch (err) {
+      // As in the gate: a ledger that cannot be written never stops a start.
+      deps.log(`launch ${l.name}: the limits' ledger: ${messageOf(err)}`)
+    }
+  }
+
   /** Runs a launch here: its state and failure for its card. */
   function runLocal(l: Launch): void {
     runner
       .run(l)
       .then(() => cardOnPane(l))
       .then(() => {
+        linkCaller(l)
         l.state = 'done'
         l.doneAt = Date.now()
       })

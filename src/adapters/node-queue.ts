@@ -9,6 +9,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { GitIdentity } from '../core/git-access.ts'
 import type { Blocker, Task } from '../core/placement.ts'
+import type { SpawnTrail } from '../core/spawn-limits.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import { nodesDir } from './node-store.ts'
 
@@ -57,6 +58,8 @@ export interface QueueEntry {
   exactSession?: true
   /** spawn-agent --trust (#798): the board that runs it answers the folder-trust dialog. */
   trust?: true
+  /** A session's start (#829): what its caller's limits say of it (read back through spawnTrailOf). */
+  spawned?: SpawnTrail
 }
 
 interface QueueFile {

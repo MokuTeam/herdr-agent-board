@@ -5,6 +5,7 @@
 import { isRecord } from '../../adapters/json-store.ts'
 import { ownerServices } from '../../adapters/owner-services.ts'
 import { isOwnerServiceKey, ownerServiceBy } from '../../core/owner-services.ts'
+import { spawnTrailOf } from '../../core/spawn-limits.ts'
 import type { Item } from '../../core/types.ts'
 import type { Launches } from '../../services/launch/launches.ts'
 import { json, type Route } from '../http.ts'
@@ -27,8 +28,14 @@ export function launchRoutes(launches: Launches, items: () => Item[]): Route[] {
         const key = agents && typeof body.ownerService === 'string' ? body.ownerService : undefined
         const service = isOwnerServiceKey(key) ? ownerServices().find(s => s.key === key) : undefined
         if (key && !service) return json(403, { ok: false, error: 'owner service' })
+        // What its caller's limits say of it (#829): only an agent's start has any.
+        const spawned = agents ? spawnTrailOf(body.spawned) : undefined
         const r = await (agents
-          ? launches.start(body, items(), { byHand: false, ...(service && { by: ownerServiceBy(service.name) }) })
+          ? launches.start(body, items(), {
+              byHand: false,
+              ...(service && { by: ownerServiceBy(service.name) }),
+              ...(spawned && { spawned }),
+            })
           : launches.start(body, items()))
         return json(r.ok ? 200 : 400, r)
       },

@@ -1279,7 +1279,8 @@ many sessions one session started may run at once (10), how many levels of agent
 below a session the owner started (3, counted over parents that still run), and how many starts
 one session makes in an hour (30); 0 is no limit. They hold for spawn-agent run in a session's
 pane (a Claude, Codex or Antigravity session by its id, pi by its pane), and for the board's MCP
-when it runs the command for a caller it names, by its pane alone too (`BOARD_MCP_CALLER`). They
+when it runs the command for a caller it names, by its pane alone too (`BOARD_MCP_CALLER`, with the
+session herdr shows in that pane, so its starts there and in its shell count as one session's). They
 are written on the computer itself only: Settings from another device does not show them, and
 `POST /api/settings` through a remote listener refuses an edit that names them. A refused start exits 1 with the reason on stderr
 and puts the question on the session's card; a start that fails after its tab opened still counts.
@@ -1287,7 +1288,13 @@ The owner's starts are never counted: the page, a terminal with no session in it
 the board runs (`BOARD_OWNER_START`). A resume, a start in a pane (`--pane`) and a Workdesk worker
 are not gated. spawn-agent keeps the record of who started whom in `spawns.json` in the board's
 state folder, a week long, and asks herdr which of those sessions still run only when a limit on
-running sessions or depth would otherwise refuse; a record it cannot write lets the start through.
+running sessions or depth would otherwise refuse, or on a board with other computers when a session
+started the caller; a record it cannot write lets the start through.
+On a board with other computers (`nodes`, `node`) a start takes its depth and the session at the top
+of its chain along (#829): the computer that runs it counts the levels on from there, and a start that
+waited in the queue is written down for its caller once it runs. The other two numbers stay the
+caller's own computer's: a master does not count a node's starts as its own. From a board of an
+older version the chain begins anew, as before.
 The limits stop runaway starts; a process that drops its session's identity is taken as the owner.
 
 `--device <id|local>` (#760) names the machine: a device id of `nodes`, or `local` (or the

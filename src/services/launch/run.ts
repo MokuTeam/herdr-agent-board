@@ -61,6 +61,7 @@ import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
 import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import { subLanePatch } from '../../core/sub-lanes.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
@@ -109,6 +110,8 @@ export interface Launch extends LaunchRequest {
   place?: LaunchPlace
   /** spawn-agent on a node (#760): what the node read of its folder (`remote`), for the placer's rule. */
   originFacts?: NodeFolderFacts
+  /** A session's start (#829): what its caller's limits say of it; absent for the owner's. */
+  spawned?: SpawnTrail
   /** The key whose card has its lane. */
   carded: string | null
   /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */

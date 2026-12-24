@@ -26,6 +26,7 @@ import { UPLINK_REFUSED } from '../../core/node-uplink.ts'
 import type { NodeConfig } from '../../core/nodes.ts'
 import { everyMachineHas, pathsIn } from '../../core/portable.ts'
 import { type Profile, spawnEnv } from '../../core/profiles.ts'
+import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { NodeCall, NodeCallAnswer } from '../../entrypoints/node-call.ts'
 import { absoluteDir, profileRefusal } from './spawn-agent.ts'
@@ -50,6 +51,8 @@ export interface AskMasterDeps {
    * `launch.agent`), which may run spawn-agent itself, unmarked: such a node's starts stay its own.
    */
   ownLauncher?: boolean
+  /** What the caller's limits say of the start (#829), for the board that runs it. */
+  trail?: SpawnTrail
   /** Tests: the folder's facts; read with git by default. */
   facts?: (cwd: string, brief: string) => Promise<NodeFolderFacts>
 }
@@ -155,6 +158,7 @@ export async function askMaster(o: SpawnOptions, node: NodeConfig, d: AskMasterD
     ...(o.lane !== undefined && o.subLane !== undefined && { subLane: o.subLane }),
     ...(o.newFolder && { newFolder: true as const }),
     ...(o.trust && { trust: true as const }),
+    ...(d.trail && { spawned: d.trail }),
   }
   const argv = spawnCallArgv(req)
   if ((argv[0] ?? '').length > CALL_CHARS) return here("the brief is too long to send to the board's computer")

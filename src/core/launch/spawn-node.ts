@@ -6,6 +6,7 @@
 import { LANE_ID } from '../categories.ts'
 import { type GitIdentity, identityOf } from '../git-access.ts'
 import { DEVICE_ID, LOCAL } from '../node-key.ts'
+import { type SpawnTrail, spawnTrailOf } from '../spawn-limits.ts'
 import { SUB_ID } from '../sub-lanes.ts'
 import { hasUnprintable } from '../team.ts'
 
@@ -55,6 +56,8 @@ export interface SpawnCall {
   /** --trust (#798): the board that runs it answers Claude's folder-trust dialog for its folder. */
   trust?: true
   newFolder?: true
+  /** What the caller's limits on the node say of the start (#829); none from an older node. */
+  spawned?: SpawnTrail
   timeoutSec: number
   /** The herdr workspace label it opens in: the caller's, as the node shows it. */
   workspace: string
@@ -139,6 +142,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
   if (!text(workspace, 200)) return null
   const facts = factsOf(raw.facts)
   if (facts === undefined) return null
+  const spawned = spawnTrailOf(raw.spawned)
   return {
     name,
     cwd,
@@ -155,6 +159,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
     ...(subLane !== undefined && { subLane: subLane as string }),
     ...(newFolder === true && { newFolder: true as const }),
     ...(trust === true && { trust: true as const }),
+    ...(spawned && { spawned }),
   }
 }
 

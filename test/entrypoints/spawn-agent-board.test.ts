@@ -150,6 +150,8 @@ test('with nodes and the board up, the start is the board’s: posted as an agen
   )
   // This computer's herdr was asked nothing: the node started it.
   assert.deepEqual(box.calls(), [])
+  const trail = board.posted()?.spawned as { id: string; root: string } | undefined
+  assert.match(trail?.root ?? '', new RegExp(`^@[^:]+:${CALLER}$`))
   assert.deepEqual(board.posted(), {
     name: 'Acme invoices',
     cwd: dir,
@@ -160,6 +162,8 @@ test('with nodes and the board up, the start is the board’s: posted as an agen
     profile: 'default',
     parent: CALLER,
     byHand: false,
+    // How deep the start is, for the limits of the board that runs it (#829).
+    spawned: { ...trail, depth: 1 },
   })
 }, 30_000)
 

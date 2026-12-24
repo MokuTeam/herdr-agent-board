@@ -106,6 +106,14 @@ describe('a node’s start on its master (#760)', () => {
     ])
   })
 
+  test('how deep the node’s session made it goes on with the start (#829)', async () => {
+    const { d, started } = deps({ payload: onNode('server-1') })
+    const spawned = { id: SID, depth: 2, root: '@laptop:lead-session' }
+    expect((await spawnFrom('laptop', who, ask({ spawned }), d)).code).toBe(0)
+    expect(started[0]?.options.spawned).toEqual(spawned)
+    expect(started[0]?.body).not.toHaveProperty('spawned')
+  })
+
   test('--device pins it: the master’s own id is local; a session run here names this computer', async () => {
     const { d, started } = deps({
       payload: () => ({

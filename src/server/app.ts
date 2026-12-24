@@ -2118,7 +2118,11 @@ export async function startServer({
           env: () => process.env,
           cwd: ROOT,
           exists: existsSync,
-          workspaceOf: async pane => (await snapshot()).panes.find(p => p.pane_id === pane)?.workspace_id ?? undefined,
+          paneOf: async pane => {
+            const p = (await snapshot()).panes.find(x => x.pane_id === pane)
+            const session = p?.agent ? p.agent_session?.value : undefined
+            return { ...(p?.workspace_id && { workspace: p.workspace_id }), ...(session && { session }) }
+          },
           readCaller: caller => readCaller(caller, { find: findCaller, stale: board.stale, refresh: board.refresh }),
           fallbackWorkspace: async caller => {
             const workspaces = await workspaceList()
@@ -2734,6 +2738,7 @@ export async function startServer({
           node: { session, ...(o?.exactSession && { exactSession: true }) },
           ...(o?.trust && { trust: true }),
           ...(o?.by && { by: o.by }),
+          ...(o?.spawned && { spawned: o.spawned }),
         }),
       launch: id => launches.list().find(l => l.id === id),
       profiles: () => deps.profiles(),
