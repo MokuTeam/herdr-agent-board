@@ -49,7 +49,10 @@ const isStack = (v: unknown): v is [number, number, number] =>
 
 export const emptyWinter = (): Winter => ({ built: 0, snowmen: [] })
 
-/** The winter a day belongs to, by the year it began in: January is still the winter of the year before. */
+/**
+ * The winter a day belongs to, by the year it began in: January is still the winter of the year before.
+ * South of the equator that cuts one winter in two on 1 July.
+ */
 export function winterOf(now: number): string {
   const day = new Date(now)
   return String(day.getMonth() < 6 ? day.getFullYear() - 1 : day.getFullYear())
@@ -97,7 +100,7 @@ export function winterOpOf(raw: unknown): WinterOp | null {
 }
 
 const HOUR = 3_600_000
-/** A page tells the weather every 20 minutes (WEATHER_MS); a longer silence says nothing of the hours in between. */
+/** A page tells the weather every 20 minutes (WEATHER_MS); its word is good for this long, and says nothing of the hours after. */
 const THAW_GAP = HOUR
 
 /** How much of a snowman an hour at `t` °C takes: about nine hours at +1, three at +8 and warmer. */
@@ -129,12 +132,13 @@ export function applyWinter(winter: Winter, op: WinterOp, now: number): Winter {
   const last = winter.thaw
   // Frost after frost says nothing new either.
   if (op.t <= 0 && (!last || last.t <= 0)) return winter
-  // Several devices tell the same hour: each word melts only the time since the last one.
-  const hours = last ? Math.max(0, Math.min(THAW_GAP, now - last.at)) / HOUR : 0
-  const part = last && last.t > 0 ? meltPerHour((last.t + Math.max(0, op.t)) / 2) * hours : 0
-  return {
-    ...winter,
-    snowmen: part ? winter.snowmen.map(s => ({ ...s, melt: Math.min(1, s.melt + part) })) : winter.snowmen,
-    thaw: { at: now, t: op.t },
+  // Several devices tell the same hour: each word melts only the time since the last one, and of that
+  // only what he has stood through himself.
+  const melted = (s: Snowman): Snowman => {
+    if (!last || last.t <= 0) return s
+    const hours = (Math.min(now, last.at + THAW_GAP) - Math.max(last.at, s.at)) / HOUR
+    if (hours <= 0) return s
+    return { ...s, melt: Math.min(1, s.melt + meltPerHour((last.t + Math.max(0, op.t)) / 2) * hours) }
   }
+  return { ...winter, snowmen: winter.snowmen.map(melted), thaw: { at: now, t: op.t } }
 }

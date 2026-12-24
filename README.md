@@ -5668,11 +5668,11 @@ The same flow is available in Settings -> Devices -> "Move master role…".
    backups on both devices.
 3. **Encrypted transfer and rekeying**: seals `board.db`, `thread-files/`, `journal.db`, `access*`
    (passwords, passkeys, logins), `team*` keys and files, `calendar/secret/` and cache, `tunnel/`
-   config and key, `schedule/` and `owner-watch.json`, and `nodes/` records (including relay keys)
-   in `ABK1` (gzip + AES-256-GCM) and ships them over the existing node link. On the target,
-   session keys across `board.db`, `journal.db`, `schedule/`, and `owner-watch.json` are rekeyed
-   (`local <-> @<device>:`), `nodes` and `node` roles are flipped on both sides, and any third-party
-   nodes are re-paired with fresh tokens.
+   config and key, `schedule/` and `owner-watch.json`, `nodes/` records (including relay keys), and
+   `winter.json` in `ABK1` (gzip + AES-256-GCM) and ships them over the existing node link. On the
+   target, session keys across `board.db`, `journal.db`, `schedule/`, and `owner-watch.json` are
+   rekeyed (`local <-> @<device>:`), `nodes` and `node` roles are flipped on both sides, and any
+   third-party nodes are re-paired with fresh tokens.
 4. **Verify and commit (or auto-rollback)**: starts the new master role and verifies that nodes are
    linked, tunnel and Team connect (when enabled), and threads, time, access, and schedule are
    readable before closing the old master's master role. If any check fails, both devices roll back

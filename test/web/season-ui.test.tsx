@@ -21,6 +21,7 @@ import { defaults, SEASONS_KEY, seasonSettings } from '../../web/src/models/seas
 import { IDLE_TIMEOUT_MS, PHONE_QUERY } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { changeSeasons, SeasonProvider } from '../../web/src/state/SeasonProvider.tsx'
+import { changeWinter, resetWinter } from '../../web/src/state/winter.ts'
 import { board, item, payload } from './support/board.tsx'
 import { answers, restoreFetch, sent } from './support/fetch-answers.ts'
 
@@ -751,6 +752,30 @@ test('a dry forecast reports snow on the ground without saying it is snowing (#1
   expect(rootEl.textContent).toContain('16 cm')
   expect(rootEl.querySelector('.season-weather')?.getAttribute('title')).toContain('16 cm')
   expect(rootEl.querySelector('.season-weather')?.textContent).toContain('-16°C')
+})
+
+test('a snowman melts only while the page shows the winter he stands in (#1414)', async () => {
+  const thaws = (calls: ReturnType<typeof answers>) =>
+    sent(calls).flatMap(([url, , , body]) => (url === '/api/winter' && body?.op === 'thaw' ? [body.t] : []))
+  for (const [sky, choice, told] of [
+    ['snow', 'auto', [2]],
+    ['rain', 'auto', []],
+    ['snow', 'off', []],
+  ] as const) {
+    resetWinter()
+    savedPrefs({ choice, home: place, weather: true })
+    // The board is away for the winter, so he stays on this page; the forecast comes.
+    const calls = answers([503, {}], [200, { weather: { ...weather, sky, temperature: 2 } }], [503, {}], [503, {}])
+    changeWinter({ op: 'snowman', id: 'man-one', x: 0.5, r: [26, 20, 15], look: 'senior' })
+    await show(<SeasonLayer />)
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 5))
+    })
+    expect(thaws(calls)).toEqual(told)
+    await act(async () => root?.unmount())
+    root = undefined
+  }
+  resetWinter()
 })
 
 test('a zone alone needs no provider and a card must be linked explicitly. Team hidden means no card, no peer traffic', async () => {

@@ -15,6 +15,7 @@ import {
   SNOW_FULL_KEY,
   SNOW_KEY,
 } from '../../web/src/models/snow.ts'
+import { figureOf } from '../../web/src/models/snowman.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { resetWinter } from '../../web/src/state/winter.ts'
 import { board, item, payload } from './support/board.tsx'
@@ -373,12 +374,13 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(Number.parseInt(strip.style.height, 10)).toBeGreaterThan(0)
       expect(Number.parseInt(strip.style.height, 10)).toBeLessThanOrEqual(96)
       const touch = { pointerType: 'touch' }
-      for (let x = 60; x < 860; x += 24) {
-        point('pointerdown', strip, x, FLOOR - 4, touch)
-        for (const dy of [6, 14, 30, 60]) point('pointermove', strip, x + 3, FLOOR - 4 - dy, touch)
-        expect(point('touchmove', strip, x, FLOOR - 64)).toBe(false)
-        point('pointercancel', strip, x + 3, FLOOR - 64, touch)
-      }
+      for (const hand of [touch, { pointerType: 'pen' }])
+        for (let x = 60; x < 860; x += 24) {
+          point('pointerdown', strip, x, FLOOR - 4, hand)
+          for (const dy of [6, 14, 30, 60]) point('pointermove', strip, x + 3, FLOOR - 4 - dy, hand)
+          expect(point('touchmove', strip, x, FLOOR - 64)).toBe(false)
+          point('pointercancel', strip, x + 3, FLOOR - 64, hand)
+        }
       expect(ballsNow()).toBe(0)
       expect(pull(strip, touch)).not.toBeNull()
       // Now the swipe is the hand's.
@@ -432,6 +434,103 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       kept.done()
     }
   })
+
+  const HOLD = 260
+  test('a finger that rests on the snow takes it; a second finger beside it zooms (#1414)', async () => {
+    const kept = winterBoard()
+    const { unmount } = await mount(0)
+    const touch = { pointerType: 'touch' }
+    const wait = () => new Promise(r => setTimeout(r, HOLD))
+    try {
+      await frames(5)
+      const strip = win.document.querySelector('.snow-hand') as HTMLElement
+      for (let x = 60; x < 860 && !ballsNow(); x += 24) {
+        point('pointerdown', strip, x, FLOOR - 4, touch)
+        point('pointerdown', strip, x + 80, FLOOR - 4, { ...touch, pointerId: 2, isPrimary: false })
+        await wait()
+        expect(ballsNow()).toBe(0)
+        expect(point('touchmove', strip, x, FLOOR - 4)).toBe(false)
+        point('pointerup', strip, x, FLOOR - 4, touch)
+        // The same place, one finger alone.
+        point('pointerdown', strip, x, FLOOR - 4, touch)
+        await wait()
+        if (!ballsNow()) point('pointerup', strip, x, FLOOR - 4, touch)
+      }
+      expect(ballsNow()).toBe(1)
+      expect(point('touchmove', strip, 0, 0)).toBe(true)
+    } finally {
+      await unmount()
+      kept.done()
+    }
+  }, 30_000)
+
+  test("a snowman's head comes off sideways, or after a short hold, and never to a swipe that scrolls (#1414)", async () => {
+    const man: Snowman = { id: 'man-one', x: 0.5, r: [26, 20, 15], look: 'senior', n: 1, at: 1, melt: 0 }
+    const head = FLOOR - figureOf(man.r).at[2]
+    const kept = winterBoard()
+    const wait = () => new Promise(r => setTimeout(r, HOLD))
+    const touch = { pointerType: 'touch' }
+    /** One gesture on his head, on a page of its own; whether he was taken apart. */
+    const pullHead = async (gesture: (strip: Element, boardEl: Element) => Promise<void> | void) => {
+      kept.winter = { built: 1, snowmen: [man] }
+      kept.ops.length = 0
+      resetWinter()
+      const { settle, unmount } = await mount(0)
+      try {
+        await settle()
+        await frames(5)
+        expect(win.document.querySelectorAll('.snowman').length).toBe(1)
+        const strip = win.document.querySelector('.snow-hand') as HTMLElement
+        await act(async () => gesture(strip, win.document.getElementById('board') as HTMLElement))
+        await settle()
+        const apart = kept.ops.length > 0
+        expect(kept.ops).toEqual(apart ? [{ op: 'snowman-off', id: 'man-one' }] : [])
+        expect(ballsNow()).toBe(apart ? 3 : 0)
+        return apart
+      } finally {
+        await unmount()
+      }
+    }
+    try {
+      for (const hand of [touch, { pointerType: 'pen' }]) {
+        const up = await pullHead(strip => {
+          point('pointerdown', strip, 500, head, hand)
+          for (const dy of [6, 16, 40]) point('pointermove', strip, 503, head - dy, hand)
+          expect(point('touchmove', strip, 503, head - 40)).toBe(false)
+          point('pointercancel', strip, 503, head - 40, hand)
+        })
+        expect(up).toBe(false)
+        const sideways = await pullHead(strip => {
+          point('pointerdown', strip, 500, head, hand)
+          for (const dx of [6, 16, 40]) point('pointermove', strip, 500 + dx, head - 3, hand)
+          expect(point('touchmove', strip, 540, head)).toBe(true)
+        })
+        expect(sideways).toBe(true)
+      }
+      const held = await pullHead(async strip => {
+        point('pointerdown', strip, 500, head, touch)
+        await wait()
+        expect(point('touchmove', strip, 500, head)).toBe(true)
+        point('pointermove', strip, 500, head - 20, touch)
+      })
+      expect(held).toBe(true)
+      const twoFingers = await pullHead(async strip => {
+        point('pointerdown', strip, 500, head, touch)
+        point('pointerdown', strip, 600, head, { ...touch, pointerId: 2, isPrimary: false })
+        await wait()
+        expect(point('touchmove', strip, 500, head)).toBe(false)
+        point('pointermove', strip, 460, head, touch)
+      })
+      expect(twoFingers).toBe(false)
+      const mouse = await pullHead((_strip, boardEl) => {
+        point('pointerdown', boardEl, 500, head)
+        point('pointermove', boardEl, 502, head - 20)
+      })
+      expect(mouse).toBe(true)
+    } finally {
+      kept.done()
+    }
+  }, 30_000)
 
   test('with reduced motion the snowmen stand and nothing can be rolled (#1414)', async () => {
     page.reducedMotion = true
