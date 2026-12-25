@@ -252,6 +252,9 @@ it for your own words and clears only the question named; a message from another
 with that tag. A repeat after a failure types nothing once the session has asked another question,
 run `board done` with a result or closed the thread: the service is told so.
 
+**Only the asking session's own.** A question asked in another session's name (`--session`), here or on a
+node, is never marked, and `--service-confirm` there is refused.
+
 **Only what its author marked.** A service answers a question only when it was asked with
 `--service-ok` (`board ask … --service-ok`, `board thread ask … --service-ok`, `service_ok: true` on the
 MCP tools) while the service had the grant. Every other question is listed with `why: "board_only"`
