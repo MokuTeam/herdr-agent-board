@@ -187,6 +187,7 @@ test("an owner service answers a node session's marked question: the line names 
   const marked = await callBoard(port)({
     cmd: 'ask',
     argv: ['--option', 'yes', '--option', 'no', '--service-ok', '--', 'Rename the column?'],
+    own: true,
     session: S,
     lane: null,
     files: [],
