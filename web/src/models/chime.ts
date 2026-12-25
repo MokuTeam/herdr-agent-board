@@ -2,7 +2,8 @@
 // its height and in a voice of its own. Every tree is a tune, and hanging something elsewhere is another one.
 // No DOM and no Web Audio here: a tree is a list of strikes, a strike is samples, and what is saved is what
 // was heard.
-import type { HungToy } from '../../../src/core/winter-tree.ts'
+import type { HungToy, Tree } from '../../../src/core/winter-tree.ts'
+import { halfOf, placeOf, sizeOf } from './tree-size.ts'
 
 /** One way round, in steps and seconds: whatever hangs crooked still rings in time. */
 export const STEPS = 16
@@ -69,16 +70,30 @@ const BASS = [-12, -15, -19, -17] as const
 const AT_ONCE = 3
 
 const hz = (semitones: number): number => LOW * 2 ** (semitones / 12)
-const tone = (n: number): number => hz(12 * Math.floor(n / SCALE.length) + (SCALE[n % SCALE.length] ?? 0))
+const tone = (n: number): number =>
+  hz(12 * Math.floor(n / SCALE.length) + (SCALE[((n % SCALE.length) + SCALE.length) % SCALE.length] ?? 0))
 
-/** The higher it hangs the higher it rings, 0 to TONES - 1. */
+/** The rings of a tree that has grown go down from there, so far at the most (#1634). */
+const DEEP = -5
+/** The higher it hangs the higher it rings: 0 to TONES - 1 on the first tree. */
 export const toneOf = (y: number): number =>
-  Math.max(0, Math.min(TONES - 1, Math.round(((0.82 - y) / 0.76) * (TONES - 1))))
+  Math.max(DEEP, Math.min(TONES - 1, Math.round(((0.82 - y) / 0.76) * (TONES - 1))))
 /** When the light is there. */
 export const stepOf = (x: number): number => Math.max(0, Math.min(STEPS - 1, Math.floor(((x - 0.03) / 0.94) * STEPS)))
 
+type Ringing = Pick<HungToy, 'id' | 'x' | 'y'>
+
+/** What the light meets on its way: how far across the whole tree, 0 to 1, and how high. */
+export function rungOf(tree: Pick<Tree, 'done' | 'hung'>): Ringing[] {
+  const wide = 2 * halfOf(sizeOf(tree))
+  return tree.hung.map(h => {
+    const { x, y } = placeOf(h)
+    return { id: h.id, x: 0.5 + (x - 0.5) / wide, y }
+  })
+}
+
 /** What rings at a step of a turn, both counted from 0. */
-export function strikesAt(hung: readonly HungToy[], turn: number, step: number): Strike[] {
+export function strikesAt(hung: readonly Ringing[], turn: number, step: number): Strike[] {
   const strikes: Strike[] = []
   const bass = BASS[turn % BASS.length] ?? 0
   if (step === 0) strikes.push({ id: null, voice: 'tine', freq: hz(bass), gain: 0.5 })
@@ -205,7 +220,7 @@ export function render(voice: Voice, freq: number): Float32Array<ArrayBuffer> {
 export const ECHO = { after: 0.23, back: 0.24 } as const
 
 /** What was heard, from the first turn to the last tone: samples at RATE, -1 to 1. */
-export function record(hung: readonly HungToy[], turns: number): Float32Array<ArrayBuffer> {
+export function record(hung: readonly Ringing[], turns: number): Float32Array<ArrayBuffer> {
   const heard: { at: number; strike: Strike }[] = []
   let [at, left] = [0, turns]
   for (let n = 0; n < turns * STEPS; n++) {

@@ -3,9 +3,10 @@
 // say, or a few (tree.toy.<id>.poke.<n>), one after the other.
 
 import { flakePicture } from '../../components/flake-paint.ts'
-import { paintTree, sheets } from '../../components/tree-paint.ts'
+import { bodyOf, paintTree, sheets } from '../../components/tree-paint.ts'
 import { nameOf } from '../../models/flake.ts'
-import { CELLS, contextOf, MORE_CELLS, TOYS, TREE_ASPECT, treeDay } from '../../models/tree.ts'
+import { CELLS, contextOf, MORE_CELLS, TOYS, treeDay } from '../../models/tree.ts'
+import { frameOf, sizeOf } from '../../models/tree-size.ts'
 import { madeHow, make, showCell } from './dom.ts'
 import { type TreeHost, timers } from './host.ts'
 import { sparks } from './sparks.ts'
@@ -56,8 +57,8 @@ export interface Hold {
   press(speed: number): void
 }
 
-/** What "works on my machine" shows, by the machine. */
-const SCREENS = [':)', 'OK', '0x1', '>_', '♥', '100%', '42', '¯\\_(ツ)_/¯'] as const
+/** What "works on my machine" shows, by the machine: four signs at the most, its screen is no wider. */
+const SCREENS = [':)', 'OK', '0x1', '>_', '♥', '100%', '42', '(ツ)'] as const
 
 type Special = (hold: Hold, after: (ms: number, run: () => void) => void) => Partial<Character>
 
@@ -253,19 +254,21 @@ const SPECIAL: Record<string, Special> = {
     let asked = 0
     let snowing = false
     const paint = () => {
-      const { hung, star, made } = host.tree()
-      const next = JSON.stringify([hung.map(h => [h.id, h.x, h.y]), star > 0, made])
+      const { hung, star, made, done } = host.tree()
+      const size = sizeOf({ hung, done })
+      const next = JSON.stringify([hung.map(h => [h.id, h.x, h.y]), star > 0, made, size])
       if (next === looks) return
       looks = next
-      void Promise.all([host.picture('tree-small.webp'), sheets(host.picture, hung, '-small')]).then(
+      void Promise.all([bodyOf(host.picture, size, 0, true), sheets(host.picture, hung, '-small')]).then(
         ([body, both]) => {
           const ctx = inside.getContext('2d')
           if (gone || !ctx || next !== looks) return
-          const high = 132
-          inside.height = high + 16
-          inside.width = Math.round(high * TREE_ASPECT)
-          ctx.translate(0, 16)
-          paintTree(ctx, body, both, { hung, star, made }, inside.width, high)
+          const frame = frameOf(size)
+          inside.height = 148
+          const high = inside.height / frame.h
+          inside.width = Math.round(high * frame.w)
+          ctx.translate(frame.x * high, frame.y * high)
+          paintTree(ctx, body, both, { hung, star, made }, size, high)
         },
         () => {},
       )

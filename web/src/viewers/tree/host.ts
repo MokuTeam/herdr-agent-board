@@ -62,6 +62,18 @@ export interface Task {
   destroy(): void
 }
 
+/** Where the tree is on the stage, px: the picture of the first tree, which is the top of every bigger one. */
+export interface TreePlace {
+  left: number
+  top: number
+  w: number
+  h: number
+  /** Where its stand ends. */
+  foot: number
+  /** Its size (models/tree-size.ts), between two of them while it grows. */
+  size: number
+}
+
 /** Timers that end with what they are for. */
 export function timers() {
   const running = new Set<ReturnType<typeof setTimeout>>()

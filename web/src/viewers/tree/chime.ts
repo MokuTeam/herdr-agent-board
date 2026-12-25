@@ -11,6 +11,7 @@ import {
   RATE,
   record,
   render,
+  rungOf,
   STEPS,
   type Strike,
   speedOf,
@@ -18,15 +19,15 @@ import {
   wav,
 } from '../../models/chime.ts'
 import { isDone, QUESTS, treeDay } from '../../models/tree.ts'
+import { halfOf, stoutOf } from '../../models/tree-size.ts'
 import { button, make } from './dom.ts'
-import { type TreeHost, timers } from './host.ts'
+import { type TreeHost, type TreePlace, timers } from './host.ts'
 
 interface Around {
   host: TreeHost
   view: HTMLElement
   scene: HTMLElement
-  /** Where the tree's picture is, px of the stage. */
-  place(): { left: number; top: number; w: number; h: number }
+  place(): TreePlace
   /** What hangs there rings: it lights up and feels it. */
   ring(id: string, ms: number): void
   say(text: string, ms?: number): void
@@ -171,7 +172,7 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
     left = Math.max(0, left - speed * dt)
     ticked = Math.floor(left * 8)
     for (let n = from; n < gone * STEPS - 1e-9; n++)
-      for (const strike of strikesAt(host.tree().hung, Math.floor(n / STEPS), n % STEPS)) {
+      for (const strike of strikesAt(rungOf(host.tree()), Math.floor(n / STEPS), n % STEPS)) {
         const after = (strike.late ?? 0) / (speed * STEPS)
         sound(strike, after)
         const { id } = strike
@@ -228,16 +229,17 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
     // Seen from the side a key that turns is wide, thin and wide again.
     const wide = Math.cos((left - Math.floor(left)) * Math.PI * 2)
     shaft.style.transform = `scaleY(${(Math.sign(wide || 1) * Math.max(0.14, Math.abs(wide))).toFixed(3)}) rotate(90deg)`
-    const { left: x, w } = place()
-    const at = ((gone % 1) * 0.94 + 0.03) * w + x
+    const { left: x, w, size } = place()
+    const at = (0.5 + ((gone % 1) * 0.94 - 0.47) * 2 * halfOf(size)) * w + x
     beam.style.transform = `translateX(${at.toFixed(1)}px)`
   }
 
   function lay(): void {
-    const { left: x, top, w, h } = place()
+    const { left: x, w, h, foot, size } = place()
+    const stout = stoutOf(size)
     key.hidden = !open()
-    key.style.setProperty('--size', `${Math.max(46, h * 0.092).toFixed(1)}px`)
-    key.style.transform = `translate(${(x + w * 0.7).toFixed(1)}px, ${(top + h * 0.935).toFixed(1)}px)`
+    key.style.setProperty('--size', `${Math.max(46, h * 0.092 * stout).toFixed(1)}px`)
+    key.style.transform = `translate(${(x + w * (0.5 + 0.2 * stout)).toFixed(1)}px, ${(foot - h * 0.065 * stout).toFixed(1)}px)`
     hall.style.setProperty('--wide', `${(w * 0.17).toFixed(1)}px`)
     draw()
   }
@@ -287,7 +289,7 @@ export function chime({ host, view, scene, place, ring, say }: Around) {
     tune.disabled = true
     // A moment for the button to be seen pressed: the samples take one.
     wait.after(30, () => {
-      const bytes = wav(record(host.tree().hung, Math.max(2, Math.min(FULL, Math.round(saved || ROW)))))
+      const bytes = wav(record(rungOf(host.tree()), Math.max(2, Math.min(FULL, Math.round(saved || ROW)))))
       const href = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }))
       make('a', '', { href, download: `${t('tree.c.file')}-${winterOf(Date.now())}.wav` }).click()
       // Not one of `wait`: the window may be closed before, and the tune would stay in memory.

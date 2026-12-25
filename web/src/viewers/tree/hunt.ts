@@ -1,8 +1,9 @@
 // The bug hunt (#1415): a bug walks along the garland and sees most of the snowballs coming. The third
 // one that hits it makes a feature of it. One clock runs while the task is on show.
 
-import { CELLS, TREE_ASPECT } from '../../models/tree.ts'
+import { CELLS } from '../../models/tree.ts'
 import { type Bug, bugAt, dodge, REST_S, stepBug, WAY_END } from '../../models/tree-quests.ts'
+import { TREE_ASPECT } from '../../models/tree-size.ts'
 import { make, showCell, sprite } from './dom.ts'
 import { ending } from './end.ts'
 import { type Task, type TaskHost, timers } from './host.ts'

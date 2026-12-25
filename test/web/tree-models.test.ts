@@ -3,8 +3,20 @@
 import { describe, expect, test } from 'bun:test'
 import { STRINGS } from '../../src/core/i18n/strings.ts'
 import { TREE_STRINGS } from '../../src/core/i18n/tree-strings.ts'
+import { applyWinter, emptyWinter, winterFrom, winterOpOf } from '../../src/core/winter.ts'
 import { emptyTree, MAX_HOW, type Tree } from '../../src/core/winter-tree.ts'
-import { FULL, LAST_S, RATE, record, STEPS, speedOf, strikesAt, TURN_S, wav } from '../../web/src/models/chime.ts'
+import {
+  FULL,
+  LAST_S,
+  RATE,
+  record,
+  rungOf,
+  STEPS,
+  speedOf,
+  strikesAt,
+  TURN_S,
+  wav,
+} from '../../web/src/models/chime.ts'
 import { type Cut, FLAKE_NAMES, flakeFrom, flakeText, holds, nameOf, SNIPS } from '../../web/src/models/flake.ts'
 import { allIn, DISHES, inTheWay, MUSTARD } from '../../web/src/models/fridge.ts'
 import { HEAP, HEAPS, ride } from '../../web/src/models/hill.ts'
@@ -39,6 +51,22 @@ import {
   treeStands,
   treeSwitch,
 } from '../../web/src/models/tree.ts'
+import {
+  frameOf,
+  GROWS,
+  grownId,
+  growsTo,
+  halfOf,
+  heightOf,
+  keptPlace,
+  LARGEST,
+  LOWEST,
+  lowestOf,
+  placeOf,
+  sizeOf,
+  starOf,
+  TREE_ASPECT,
+} from '../../web/src/models/tree-size.ts'
 import { atRest, sagAt, stepSwing, swing } from '../../web/src/models/tree-swing.ts'
 import { say } from '../../web/src/viewers/tree/host.ts'
 import { givenBy, PACKED } from '../../web/src/viewers/tree/parcels.ts'
@@ -181,7 +209,7 @@ describe('its days', () => {
     // It is news too, also when every task of the day is done.
     const now = on(2026, 12, 20)
     const all = tasksOpen(now).map(id => ({ id, at: 1 }))
-    const ready = with_({ done: all, hung: toys(STAR_TOYS), seen: all.length })
+    const ready = with_({ done: [...all, { id: grownId(1), at: 1 }], hung: toys(STAR_TOYS), seen: all.length })
     expect([openCount(ready, now), hasNews(ready, now)]).toEqual([all.length + 1, true])
     expect(hasNews({ ...ready, seen: all.length + 1 }, now)).toBe(false)
     expect(hasNews({ ...ready, star: 5, seen: all.length + 1 }, now)).toBe(false)
@@ -220,6 +248,107 @@ describe('the garland and the balloon', () => {
     )
     for (let n = 1; n < 7; n++) expect(sizes[n]?.size).toBeGreaterThan(sizes[n - 1]?.size ?? 9)
     expect(sizes[7]).toEqual({ size: 0.7, compact: true })
+  })
+})
+
+describe('it grows (#1634)', () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => hung(`t${i}`))
+  const sizes = Array.from({ length: LARGEST + 1 }, (_, n) => n)
+
+  test('a ring at each number of toys, for whoever has them already too; seen once, and never less again', () => {
+    for (const [i, n] of GROWS.entries()) {
+      expect([growsTo({ hung: many(n - 1), done: [] }), growsTo({ hung: many(n), done: [] })]).toEqual([i, i + 1])
+      // Nobody has seen it yet: it stands as it was.
+      expect(sizeOf({ hung: many(n), done: [] })).toBe(0)
+    }
+    expect(growsTo(emptyTree())).toBe(0)
+    expect(growsTo({ hung: many(90), done: [] })).toBe(LARGEST)
+    const seen = [{ id: grownId(2), at: 1 }]
+    expect([sizeOf({ hung: many(21), done: seen }), growsTo({ hung: many(21), done: seen })]).toEqual([2, 2])
+    expect([sizeOf({ hung: [], done: seen }), growsTo({ hung: [], done: seen })]).toEqual([2, 2])
+    // A size of some later version is none that this one can draw.
+    expect(sizeOf({ hung: many(3), done: [{ id: grownId(LARGEST + 5), at: 1 }] })).toBe(0)
+  })
+
+  test('grown and not seen yet it is news, once', () => {
+    const now = on(2026, 12, 20)
+    const quiet = with_({ hung: many(GROWS[0]), seen: openCount(emptyTree(), now) })
+    expect(hasNews(quiet, now)).toBe(true)
+    expect(hasNews({ ...quiet, done: [{ id: grownId(1), at: 1 }] }, now)).toBe(false)
+    expect(hasNews({ ...quiet, hung: many(GROWS[0] - 1) }, now)).toBe(false)
+  })
+
+  test('what hung on the first tree is where it was, and a place on a ring goes through the board and back', () => {
+    for (let y = 0; y <= LOWEST; y += 0.02)
+      for (const x of [0, 0.31, 0.5, 1]) expect(placeOf({ x, y })).toEqual({ x, y })
+    for (const size of sizes.slice(1))
+      for (let y = lowestOf(size - 1) + 0.002; y <= lowestOf(size); y += 0.01)
+        for (const x of edgeAt(y, size)) {
+          const op = winterOpOf({ op: 'tree-hang', id: 'duck', ...keptPlace({ x, y }), from: 'phone' })
+          if (!op) throw new Error(`The board refuses ${x}, ${y}`)
+          // As the file keeps it, and as every version reads it.
+          const kept = winterFrom(JSON.parse(JSON.stringify(applyWinter(emptyWinter(), op, 1)))).tree ?? emptyTree()
+          const spot = placeOf(kept.hung[0] ?? { x: 9, y: 9 })
+          expect(Math.abs(spot.x - x) + Math.abs(spot.y - y)).toBeLessThan(1e-3)
+          // Something hangs on that ring, so the ring is there, also where nobody marked it.
+          expect(sizeOf(kept)).toBe(size)
+        }
+  })
+
+  test('at every size its branches and its star are in the picture, and there is room for as many as made it grow', () => {
+    for (const size of sizes) {
+      const frame = frameOf(size)
+      expect(frame.y).toBeGreaterThan(starOf(size) / 2)
+      expect(frame.h).toBeCloseTo(frame.y + heightOf(size))
+      const spots: { x: number; y: number }[] = []
+      for (let i = 0; i < (GROWS[size] ?? 40); i++) spots.push(freeSpot(spots, size))
+      for (const [i, a] of spots.entries()) {
+        expect(branchAt(a.x, a.y, size)).not.toBeNull()
+        const left = (frame.x + a.x * TREE_ASPECT) / frame.w
+        expect(left > 0 && left < 1 && a.y < heightOf(size)).toBe(true)
+        for (const b of spots.slice(i + 1)) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(0.06)
+      }
+      if (size) expect(Math.max(...spots.map(s => s.y))).toBeGreaterThan(lowestOf(size - 1))
+    }
+  })
+
+  test('a hook catches on a ring that is there, and on none that is not', () => {
+    for (const size of sizes.slice(1)) {
+      const y = lowestOf(size) - 0.03
+      expect(branchAt(0.5, y, size)).toEqual({ x: 0.5, y })
+      expect(branchAt(0.5, y, size - 1)).toBeNull()
+      expect(branchAt(0.5 - halfOf(size) - 0.2, y, size)).toBeNull()
+    }
+  })
+
+  test('the garland goes on over the new rings, and what was lit stays where it is', () => {
+    for (const size of sizes.slice(1)) {
+      const [was, now] = [garland(size - 1), garland(size)]
+      expect(now.bulbs.slice(0, was.bulbs.length)).toEqual(was.bulbs)
+      expect(now.wires.slice(0, was.wires.length)).toEqual(was.wires)
+      const more = now.bulbs.slice(was.bulbs.length)
+      expect(more.length).toBeGreaterThan(8)
+      for (const b of more) {
+        const [left, right] = edgeAt(b.y, size)
+        expect(b.x > left && b.x < right).toBe(true)
+        expect(b.y).toBeLessThan(lowestOf(size))
+      }
+    }
+  })
+
+  test('its tune is the one it had, and what hangs on a ring rings lower', () => {
+    const tree = [0.2, 0.5, 0.8].map((x, i) => ({ ...hung(`t${i}`), x, y: 0.3 + i * 0.2 }))
+    expect(rungOf({ hung: tree, done: [] })).toEqual(tree.map(({ id, x, y }) => ({ id, x, y })))
+    const freq = (y: number, size: number) => {
+      const rung = rungOf({
+        hung: [{ ...hung('t'), ...keptPlace({ x: 0.5, y }) }],
+        done: [{ id: grownId(size), at: 1 }],
+      })
+      for (const { x } of rung) expect(x).toBeCloseTo(0.5)
+      return strikesAt(rung, 0, 8).find(s => s.id === 't')?.freq ?? 0
+    }
+    expect(freq(lowestOf(2) - 0.02, 2)).toBeLessThan(freq(LOWEST - 0.02, 2))
+    expect(freq(lowestOf(4) - 0.02, 4)).toBeGreaterThan(50)
   })
 })
 

@@ -1,11 +1,13 @@
 // What nobody announces around the big tree (#1495): shouting at it, breathing on the window, a star for
 // who can sit still, and a frog who sleeps at night. What was found goes into her log (log.ts). It waits
 // for a hand, a key or a pause while the window is open, and for nothing at all once it is closed.
-import { type Bulb, garland, garlandHangs, garlandLit } from '../../models/tree.ts'
+import { type Bulb, garlandHangs, garlandLit } from '../../models/tree.ts'
+import { lowestOf } from '../../models/tree-size.ts'
 import { make } from './dom.ts'
 import { glass } from './glass.ts'
 import { type TreeHost, timers } from './host.ts'
-import { FOUND } from './log.ts'
+import { garlandAt } from './lights.ts'
+import { logged } from './log.ts'
 
 interface Around {
   host: TreeHost
@@ -15,6 +17,8 @@ interface Around {
   say(text: string, ms?: number): void
   /** Opens the frog's log. */
   log(): void
+  /** How big the tree is (models/tree-size.ts). */
+  size(): number
   /** Where a place of the tree is, px of the stage. */
   spot(x: number, y: number): { x: number; y: number }
   /** How bright each bulb is; null: as the garland is by itself. */
@@ -35,7 +39,6 @@ export function finds(around: Around) {
   const { host, view, scene, frog, say, spot } = around
   const { t } = host
   const wait = timers()
-  const bulbs = garland().bulbs
   const words = t('tree.shout.words').split('|')
   let shown = true
   let active = performance.now()
@@ -64,7 +67,7 @@ export function finds(around: Around) {
     shoutedAt = now
     if (shouts < 3) {
       say(t(by === 'hand' ? `tree.shout.${shouts}` : `tree.shout.deaf.${shouts}`), 3500)
-      around.stir(0, 1, by === 'hand' ? 10 : 16)
+      around.stir(0, 9, by === 'hand' ? 10 : 16)
       return
     }
     shouts = 0
@@ -76,11 +79,12 @@ export function finds(around: Around) {
       return
     }
     const began = now
-    let was = 0.86
+    const from = lowestOf(around.size()) + 0.04
+    let was = from
     frame = requestAnimationFrame(function rise(at) {
       const ms = at - began
       // Out all at once but softly, and then from the lowest branch up.
-      const up = 0.86 - 0.78 * Math.max(0, Math.min(1, (ms - DARK_MS) / RISE_MS)) ** 1.6
+      const up = from - (from - 0.08) * Math.max(0, Math.min(1, (ms - DARK_MS) / RISE_MS)) ** 1.6
       around.light(b => (ms < DARK_MS ? 1 - ms / DARK_MS : Math.max(0, Math.min(1.35, (b.y - up) * 16))))
       if (up < was) around.stir(up, was, 30)
       was = up
@@ -96,7 +100,7 @@ export function finds(around: Around) {
   /** Whether a bulb of the garland is under the hand. */
   function bulbAt(x: number, y: number, reach: number): boolean {
     if (!garlandHangs(host.tree())) return false
-    return bulbs.some(b => {
+    return garlandAt(around.size()).bulbs.some(b => {
       const p = spot(b.x, b.y)
       return Math.hypot(p.x - x, p.y - y) < reach
     })
@@ -160,7 +164,7 @@ export function finds(around: Around) {
     if (asleep) {
       doze(false)
       say(t('tree.sleep.woken'))
-    } else if (host.tree().done.some(d => d.id.startsWith(FOUND))) around.log()
+    } else if (logged(host.tree()).length) around.log()
     else say(t('tree.log.none'))
   })
   pause()

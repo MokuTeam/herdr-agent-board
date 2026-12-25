@@ -14,6 +14,7 @@ import {
   TOYS,
   tasksOpen,
 } from '../../web/src/models/tree.ts'
+import { type Ground, growth, type Pose } from '../../web/src/viewers/tree/grow.ts'
 import { say } from '../../web/src/viewers/tree/host.ts'
 import { parcelDate } from '../../web/src/viewers/tree/parcels.ts'
 import { mount, type TreeView } from '../../web/src/viewers/tree.ts'
@@ -1024,6 +1025,109 @@ test('the decorations of the holidays do their thing by Enter, and find each oth
   }
   expect(eggs().sort()).toEqual(['egg-contact', 'egg-mittens', 'egg-nut'])
   setSystemTime(DEC)
+})
+
+const FULL_TREE = Object.keys(TOYS).slice(0, 21)
+const crowd = FULL_TREE.map((id, i) => ({
+  id,
+  x: 0.4 + (i % 3) * 0.1,
+  y: 0.2 + i * 0.03,
+  at: i + 1,
+  from: 'desktop' as const,
+}))
+
+test('opened with a full tree it has grown: marked once, told once, and everything hangs where it hung (#1634)', async () => {
+  await open({ hung: crowd, seen: 99 })
+  await until(() => tree.done.length)
+  expect(ops).toEqual([{ op: 'tree-done', id: 'grown-2', won: [] }])
+  await until(() => one('.tree-say').textContent)
+  expect(one('.tree-say').textContent).toBe(t('tree.grow.done', { next: 26 }))
+  expect(tree.hung).toEqual(crowd)
+  // Down on the new branches, by the arrows: the board keeps a place there as it keeps any other.
+  const toy = all('.tree-toy').at(-1)
+  for (let i = 0; i < 40; i++) toy?.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  const low = tree.hung.find(h => h.id === FULL_TREE.at(-1))
+  expect(low && low.y > 0.82 && low.y < 1).toBe(true)
+  // Taken off, it does not shrink; opened again there is nothing to tell.
+  for (const id of FULL_TREE.slice(0, 15)) change({ op: 'tree-off', id })
+  const left = { ...tree }
+  view?.destroy()
+  await open(left)
+  await later(1200)
+  expect(ops).toEqual([])
+  expect(one('.tree-say').textContent).not.toBe(t('tree.grow.done', { next: 26 }))
+})
+
+test('the eighth decoration makes it grow, and three of them do not (#1634)', async () => {
+  await open({ won: won('duck'), hung: crowd.filter(h => h.id !== 'duck').slice(0, 7), seen: 99 })
+  await later(1200)
+  expect(ops).toEqual([])
+  one('.tree-item').click()
+  await until(() => tree.done.length)
+  expect(tree.done).toMatchObject([{ id: 'grown-1' }])
+})
+
+test('the show of it: all is open and in sight at the end, it is marked before that, and can be cut short (#1634)', () => {
+  const real = globalThis.requestAnimationFrame
+  let next: FrameRequestCallback | undefined
+  globalThis.requestAnimationFrame = run => {
+    next = run
+    return 1
+  }
+  try {
+    const poses: Pose[] = []
+    const heard: string[] = []
+    const scene = win.document.createElement('div')
+    const view_ = win.document.createElement('div')
+    const ground: Ground = {
+      scene,
+      view: view_,
+      frog: win.document.createElement('div'),
+      place: () => ({ left: 0, top: 0, w: 70, h: 100, foot: 100, size: 0 }),
+      fits: size => 100 / (1 + size / 5),
+      pose: now => void poses.push(now),
+      grown: size => void heard.push(`grown ${size}`),
+      light: () => {},
+      stir: () => {},
+      say: what => void heard.push(what),
+      seen: size => void heard.push(`seen ${size}`),
+    }
+    const run = (ms: number) => {
+      for (const end = now + ms; now < end && next; now += 50) {
+        const frame = next
+        next = undefined
+        frame(now)
+      }
+    }
+    let now = performance.now()
+    const rise = growth(ground)
+    rise.start(0, 2)
+    run(3000)
+    expect(heard).toEqual(['hear'])
+    // Behind another tab for an hour: it goes on from where it was.
+    now += 3_600_000
+    run(1000)
+    expect([rise.busy(), heard]).toEqual([true, ['hear', 'out', 'seen 2']])
+    run(20_000)
+    expect([rise.busy(), heard.slice(3)]).toEqual([false, ['done', 'grown 2']])
+    const last = poses.at(-1)
+    if (!last) throw new Error('Nothing was drawn')
+    expect(last.size).toBeCloseTo(2, 1)
+    expect(last.high).toBeCloseTo(ground.fits(2), 1)
+    expect([last.open(1, 0), last.open(2, 8), last.unrolled(6)].every(v => Math.abs(v - 1) < 0.01)).toBe(true)
+    // Never a jump: from one frame to the next it moves by a little.
+    for (const [i, pose] of poses.entries())
+      if (i) expect(Math.abs(pose.size - (poses[i - 1]?.size ?? 9))).toBeLessThan(0.25)
+    // A task is opened over it.
+    heard.length = 0
+    now = performance.now()
+    rise.start(2, 3)
+    run(500)
+    rise.finish()
+    expect([rise.busy(), heard, scene.children.length, view_.className]).toEqual([false, ['hear', 'grown 3'], 0, ''])
+  } finally {
+    globalThis.requestAnimationFrame = real
+  }
 })
 
 test('what goes on moving by itself stands still with reduced motion', async () => {
