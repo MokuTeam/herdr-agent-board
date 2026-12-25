@@ -2,17 +2,19 @@
 // hand, and what the tree does then: it goes dark and quiet, its lights come on from the bottom up,
 // and when they reach the top the star shines. Every light fades in; nothing blinks.
 import { type PointerSample, project, Spring, velocityOf } from '../../models/spring.ts'
-import { type Bulb, CELLS, STAR, starReady } from '../../models/tree.ts'
+import { type Bulb, CELLS, starReady } from '../../models/tree.ts'
+import { lowestOf, STAR_OVER, starOf } from '../../models/tree-size.ts'
 import { make, sprite } from './dom.ts'
-import { type TreeHost, timers } from './host.ts'
+import { type TreeHost, type TreePlace, timers } from './host.ts'
 
 /** What the star needs of the stage it stands on. */
 export interface Sky {
   host: TreeHost
   scene: HTMLElement
   view: HTMLElement
-  /** The tree's picture on the stage, px. */
-  place(): { left: number; top: number; w: number; h: number }
+  place(): TreePlace
+  /** The needles of the top that stand before the star's foot, painted on a canvas whose zero is that foot. */
+  needles(ctx: CanvasRenderingContext2D): void
   /** How bright each bulb is; null: as the garland is by itself. */
   light(power: ((b: Bulb) => number) | null): void
   /** How bright each layer of the lights is as it breathes right now. */
@@ -61,9 +63,11 @@ const LINE = SHINE + 1500
 const REST = LINE + 2600
 const END = SHINE + 13_000
 
-/** When the light passes the height `y` of the picture. */
-const passes = (y: number): number => {
-  const up = Math.max(0, Math.min(1, (0.82 - y) / 0.68))
+/** The highest bulb, about. */
+const HIGHEST = 0.14
+/** When the light passes the height `y` of a tree whose lowest branch is at `low`. */
+const passes = (y: number, low: number): number => {
+  const up = Math.max(0, Math.min(1, (low - y) / (low - HIGHEST)))
   return RISE + RISING * (1 - (1 - up) ** 1.75)
 }
 const smooth = (p: number): number => {
@@ -76,7 +80,9 @@ export function star(sky: Sky): Star {
   const { t } = host
   const wait = timers()
   const el = make('button', 'tree-star', { type: 'button', 'aria-label': t('tree.star'), hidden: '' })
-  el.append(make('i', 'star-halo'), make('i', 'star-rays'), sprite(CELLS.star))
+  // The needles before its foot, and the same in its light, which is behind it and in front of the tree.
+  const tips = ['', ' warm'].map(warm => make('canvas', `star-tip${warm}`, { 'aria-hidden': 'true' }))
+  el.append(make('i', 'star-halo'), make('i', 'star-rays'), sprite(CELLS.star), ...tips)
   const words = make('div', 'tree-words', { role: 'status' })
   scene.append(el, words)
 
@@ -96,11 +102,11 @@ export function star(sky: Sky): Star {
   /** Where it stands on the top, and where it waits: its foot, px of the stage. */
   const top = () => {
     const p = sky.place()
-    return { x: p.left + p.w / 2, y: p.top + p.h * STAR.size * STAR.over }
+    return { x: p.left + p.w / 2, y: p.top + p.h * starOf(p.size) * STAR_OVER }
   }
   const ground = () => {
     const p = sky.place()
-    return { x: p.left + p.w * 0.79, y: p.top + p.h * 0.985 }
+    return { x: p.left + p.w * 0.79, y: p.foot - p.h * 0.015 }
   }
 
   function draw(): void {
@@ -231,6 +237,7 @@ export function star(sky: Sky): Star {
     grip = null
     at = 'up'
     el.classList.remove('held', 'waits')
+    el.classList.add('up')
     el.setAttribute('aria-label', t('tree.star'))
     const goal = top()
     x.to(goal.x, { velocity: speed.x * 0.4, damping: 0.6, response: 0.26 })
@@ -302,9 +309,10 @@ export function star(sky: Sky): Star {
     const ms = now - show.began
     const { breath } = show
     const before = 1 - smooth(ms / OUT)
+    const low = lowestOf(sky.place().size)
     if (ms < SHINE + 900)
       sky.light(b => {
-        const on = (ms - passes(b.y)) / BULB_ON
+        const on = (ms - passes(b.y, low)) / BULB_ON
         // A little brighter as it comes on, then as it stays.
         return ms < RISE
           ? before * (breath[b.layer] ?? 1)
@@ -315,7 +323,7 @@ export function star(sky: Sky): Star {
       // The heights the light went past since the last frame.
       const height = (at: number) => {
         const part = Math.max(0, Math.min(1, (at - RISE) / RISING))
-        return 0.82 - 0.68 * (1 - (1 - part) ** (1 / 1.75))
+        return low - (low - HIGHEST) * (1 - (1 - part) ** (1 / 1.75))
       }
       sky.stir(height(ms), height(Math.max(RISE, show.seen)), 26)
     }
@@ -325,7 +333,7 @@ export function star(sky: Sky): Star {
       view.classList.remove('hush')
       view.classList.add('star-lit')
       el.classList.remove('out')
-      sky.stir(0, 1, 34)
+      sky.stir(0, 9, 34)
       if (show.first) host.shine('lit')
     }
     if (ms >= LINE && show.seen < LINE) speak(0)
@@ -374,9 +382,61 @@ export function star(sky: Sky): Star {
       wait.clear()
       el.classList.remove('held', 'waits')
     }
+    el.classList.toggle('up', at === 'up')
     if (at !== 'up') return
     el.hidden = false
     if (!show && !calming) view.classList.add('star-lit')
+  }
+
+  function needles(tip: HTMLCanvasElement, size: number): void {
+    const fine = Math.min(2, window.devicePixelRatio || 1)
+    const [w, h] = [Math.round(size * 0.5 * fine), Math.round(size * 0.44 * fine)]
+    ;[tip.width, tip.height] = [w, h]
+    const ctx = tip.getContext('2d')
+    if (!ctx) return
+    ctx.setTransform(fine, 0, 0, fine, w / 2, h / 2)
+    sky.needles(ctx)
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    const wash = (how: GlobalCompositeOperation, to: readonly [number, number], stops: readonly [number, string][]) => {
+      const ends = ctx.createLinearGradient(0, 0, w * to[0], h * to[1])
+      for (const [part, color] of stops) ends.addColorStop(part, color)
+      ctx.globalCompositeOperation = how
+      ctx.fillStyle = ends
+      ctx.fillRect(0, 0, w, h)
+    }
+    // What the halo and the ray (tree.css) put over the branches at that distance.
+    if (tip.classList.contains('warm')) {
+      const [side, middle] = ['rgba(255, 222, 142, 0.62)', 'rgba(255, 232, 168, 0.72)']
+      wash(
+        'source-atop',
+        [1, 0],
+        [
+          [0.3, side],
+          [0.5, middle],
+          [0.7, side],
+        ],
+      )
+    }
+    // They go over into the branches behind them without an edge.
+    const clear = 'transparent'
+    wash(
+      'destination-in',
+      [0, 1],
+      [
+        [0.46, '#000'],
+        [0.7, clear],
+      ],
+    )
+    wash(
+      'destination-in',
+      [1, 0],
+      [
+        [0.21, clear],
+        [0.33, '#000'],
+        [0.67, '#000'],
+        [0.79, clear],
+      ],
+    )
   }
 
   return {
@@ -390,9 +450,11 @@ export function star(sky: Sky): Star {
       if (was !== at) this.lay()
     },
     lay() {
-      const size = sky.place().h * STAR.size
+      const p = sky.place()
+      const size = p.h * starOf(p.size)
       if (!size) return
       el.style.width = el.style.height = `${size}px`
+      for (const tip of tips) needles(tip, size)
       if (at === 'none' || grip || x.moving || y.moving) return
       const spot = at === 'up' ? top() : ground()
       x.set(spot.x)

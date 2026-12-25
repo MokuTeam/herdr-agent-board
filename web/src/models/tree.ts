@@ -3,6 +3,7 @@
 // src/core/winter-tree.ts; what it all says is src/core/i18n/tree-strings.ts.
 import { winterOf } from '../../../src/core/winter.ts'
 import type { HungToy, Tree } from '../../../src/core/winter-tree.ts'
+import { growsTo, LOWEST, lowestOf, ringBox, sizeOf, TREE_ASPECT } from './tree-size.ts'
 
 export const TREE_KEY = 'board.tree'
 
@@ -221,9 +222,10 @@ export function tasksOpen(now: number): string[] {
 export const openCount = (tree: Tree, now: number): number =>
   tasksOpen(now).length + (tree.star || starReady(tree) ? 1 : 0)
 
-/** Something opened since the tree was last looked at. */
+/** Something opened since the tree was last looked at, or it has earned a ring of branches nobody saw grow yet. */
 export const hasNews = (tree: Tree, now: number): boolean =>
-  openCount(tree, now) > tree.seen && (starReady(tree) || tasksOpen(now).some(id => !isDone(tree, id)))
+  (openCount(tree, now) > tree.seen && (starReady(tree) || tasksOpen(now).some(id => !isDone(tree, id)))) ||
+  growsTo(tree) > sizeOf(tree)
 
 /** The night of the old New Year: from eleven on 13 January to one o'clock. */
 export const oldNewYear = (day: Date): boolean =>
@@ -237,10 +239,6 @@ export const garlandLit = (tree: Tree): boolean => garlandHangs(tree) && tree.hu
 /** The star is for a tree that shines and has this much on it: about half of all there is. */
 export const STAR_TOYS = 12
 export const starReady = (tree: Tree): boolean => !tree.star && garlandLit(tree) && tree.hung.length >= STAR_TOYS
-/** Its height, a share of the tree's, and how much of it goes over the tip. */
-export const STAR = { size: 0.15, over: 0.27 } as const
-/** The room it needs above the tree, a share of the tree's height. */
-export const STAR_ROOM = STAR.size * (1 - STAR.over)
 
 /** What was hung after the context balloon makes it grow; at this many it compacts itself. */
 export const CONTEXT_FULL = 7
@@ -250,8 +248,7 @@ export function contextOf(hung: readonly HungToy[]): { size: number; compact: bo
   return after >= CONTEXT_FULL ? { size: 0.7, compact: true } : { size: 0.85 + after * 0.11, compact: false }
 }
 
-/** The width of the tree's picture to its height, and its left and right edge from the top down: shares of the picture. */
-export const TREE_ASPECT = 0.6989
+/** The first tree's left and right edge from the top down: shares of its picture. */
 const EDGE: readonly (readonly [number, number])[] = [
   [0.46, 0.54],
   [0.4, 0.6],
@@ -279,36 +276,47 @@ const EDGE: readonly (readonly [number, number])[] = [
   [0.278, 0.719],
   [0.5, 0.5],
 ]
-/** Below this there is no branch left, only the trunk and its stand. */
-const LOWEST = 0.82
 const HIGHEST = 0.03
+/** Half a ring from its top down: shares of its width. */
+const RING = [0, 0.045, 0.115, 0.18, 0.237, 0.29, 0.339, 0.385, 0.422, 0.47, 0.496, 0.445, 0.4, 0.34, 0.215, 0.09, 0]
 
-/** The tree's left and right edge at `y`. */
-export function edgeAt(y: number): readonly [number, number] {
+/** The left and right edge of a tree of that size at `y`. */
+export function edgeAt(y: number, size = 0): readonly [number, number] {
   const at = Math.max(0, Math.min(1, y)) * (EDGE.length - 1)
   const from = EDGE[Math.floor(at)] ?? [0.5, 0.5]
   const to = EDGE[Math.ceil(at)] ?? from
   const part = at % 1
-  return [from[0] + (to[0] - from[0]) * part, from[1] + (to[1] - from[1]) * part]
+  let edge: [number, number] = [from[0] + (to[0] - from[0]) * part, from[1] + (to[1] - from[1]) * part]
+  // Under the lowest branch it is the trunk's, and with rings there that does not count.
+  if (size && y > LOWEST) edge = [0.5, 0.5]
+  for (let n = 1; n <= size; n++) {
+    const box = ringBox(n)
+    const row = ((y - box.y) / box.h) * (RING.length - 1)
+    if (row < 0 || row > RING.length - 1) continue
+    const [above, under] = [RING[Math.floor(row)] ?? 0, RING[Math.ceil(row)] ?? 0]
+    const half = ((above + (under - above) * (row % 1)) * box.w) / TREE_ASPECT
+    edge = [Math.min(edge[0], 0.5 - half), Math.max(edge[1], 0.5 + half)]
+  }
+  return edge
 }
 
 /** The branch a hook let go at (x, y) catches, or null: that was no branch. */
-export function branchAt(x: number, y: number): { x: number; y: number } | null {
-  if (y < HIGHEST - 0.05 || y > LOWEST + 0.04) return null
-  const high = Math.max(HIGHEST, Math.min(LOWEST, y))
-  const [left, right] = edgeAt(high)
+export function branchAt(x: number, y: number, size = 0): { x: number; y: number } | null {
+  const lowest = lowestOf(size)
+  if (y < HIGHEST - 0.05 || y > lowest + 0.04) return null
+  const high = Math.max(HIGHEST, Math.min(lowest, y))
+  const [left, right] = edgeAt(high, size)
   if (x < left - 0.06 || x > right + 0.06) return null
   const inset = Math.min(0.03, (right - left) / 4)
   return { x: Math.max(left + inset, Math.min(right - inset, x)), y: high }
 }
 
 /** A place for one more: the farthest from all that hangs, a little nearer to the middle. */
-export function freeSpot(hung: readonly { x: number; y: number }[]): { x: number; y: number } {
+export function freeSpot(hung: readonly { x: number; y: number }[], size = 0): { x: number; y: number } {
   let best = { x: 0.5, y: 0.45 }
   let most = Number.NEGATIVE_INFINITY
-  for (let row = 0; row <= 12; row++) {
-    const y = 0.14 + row * 0.052
-    const [left, right] = edgeAt(y)
+  for (let y = 0.14; y < lowestOf(size) - 0.05; y += 0.052) {
+    const [left, right] = edgeAt(y, size)
     for (let col = 0; col <= 8; col++) {
       const x = left + (right - left) * (0.12 + (col / 8) * 0.76)
       // A hook a little to the side is nearer than one above: things hang down.
@@ -328,35 +336,43 @@ export interface Bulb {
   y: number
   /** Which of the layers it blinks with, and its color. */
   layer: number
+  /** The swag it is on, from the top. */
+  swag: number
 }
 
 export const BULB_LAYERS = 3
 export const BULB_COLORS = ['#ffd27a', '#ff8fa3', '#8fd3ff'] as const
 
-/** The garland: swags of wire from side to side, and its bulbs, shares of the tree's picture. */
-export function garland(): { wires: { x: number; y: number }[][]; bulbs: Bulb[] } {
+/** The swags of the first tree; each ring has one more. */
+export const FIRST_SWAGS = 5
+
+/** The garland: swags of wire from side to side, and its bulbs, shares of the first tree's picture. */
+export function garland(size = 0): { wires: { x: number; y: number }[][]; bulbs: Bulb[] } {
   const wires: { x: number; y: number }[][] = []
   const bulbs: Bulb[] = []
-  for (let row = 0; row < 5; row++) {
+  for (let row = 0; row < FIRST_SWAGS + size; row++) {
     // Every swag starts lower on one side and hangs through, the next one the other way round.
     const top = 0.15 + row * 0.135
     const fall = 0.045 + row * 0.006
     const from = row % 2 ? 1 : 0
-    const [l0, r0] = edgeAt(top + (from ? fall : 0))
-    const [, r1] = edgeAt(top + (from ? 0 : fall))
+    // Each stays where it is when the tree grows on.
+    const grown = Math.max(0, row - FIRST_SWAGS + 1)
+    const [l0, r0] = edgeAt(top + (from ? fall : 0), grown)
+    const [, r1] = edgeAt(top + (from ? 0 : fall), grown)
     const left = l0 + 0.05
     const right = Math.min(r0, r1) - 0.05
     const wire: { x: number; y: number }[] = []
-    for (let k = 0; k <= 28; k++) {
-      const p = k / 28
+    const steps = row < FIRST_SWAGS ? 28 : 56
+    for (let k = 0; k <= steps; k++) {
+      const p = k / steps
       const slope = (from ? 1 - p : p) * fall
       wire.push({ x: left + (right - left) * p, y: top + slope + Math.sin(p * Math.PI) * (0.022 + row * 0.006) })
     }
     wires.push(wire)
     const count = 4 + row * 2
     for (let k = 0; k < count; k++) {
-      const spot = wire[Math.round(((k + 0.5) / count) * 28)]
-      if (spot) bulbs.push({ ...spot, layer: bulbs.length % BULB_LAYERS })
+      const spot = wire[Math.round(((k + 0.5) / count) * steps)]
+      if (spot) bulbs.push({ ...spot, layer: bulbs.length % BULB_LAYERS, swag: row })
     }
   }
   return { wires, bulbs }
