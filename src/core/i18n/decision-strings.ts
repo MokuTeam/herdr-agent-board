@@ -32,8 +32,10 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.byButton': 'you, by button',
     'dec.byService': 'you, through a service',
     'svc.through': 'The owner through service {name}: {text}',
+    'svc.confirmed':
+      'The owner answered your request for confirmation through service {name}: {text}. It holds once and only for what this question names; it was not typed in this terminal.',
     'svc.marked':
-      'an owner service can answer only a question asked with --service-ok; never mark money, logins and access, deletion, releases or messages to other people',
+      'an owner service can answer only a marked question: --service-ok a simple one, --service-confirm (with --option) one release, login or access, deletion or spend named exactly; never one asking for a password or a key',
     'dec.byDefault': 'by default',
     'dec.withdrawn': 'withdrawn',
     'dec.noAnswer': 'no answer',
@@ -74,8 +76,10 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.byButton': 'вы, кнопкой',
     'dec.byService': 'вы, через сервис',
     'svc.through': 'Владелец через сервис {name}: {text}',
+    'svc.confirmed':
+      'Владелец ответил на запрос подтверждения через сервис {name}: {text}. Действует один раз и только на то, что названо в этом вопросе; в этом терминале это не набрано.',
     'svc.marked':
-      'сервис владельца ответит только на вопрос с --service-ok; не помечайте деньги, входы и доступы, удаление, выпуск и сообщения другим людям',
+      'сервис владельца ответит только на помеченный вопрос: --service-ok — простой, --service-confirm (с --option) — один выпуск, вход или доступ, удаление или трата, названные точно; вопрос про пароль или ключ не помечайте',
     'dec.byDefault': 'по умолчанию',
     'dec.withdrawn': 'снят',
     'dec.noAnswer': 'без ответа',

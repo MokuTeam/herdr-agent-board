@@ -205,7 +205,7 @@ export function brief(
 }
 
 const serviceBrief =
-  '  An owner service can answer only a question you ask with --service-ok (MCP: service_ok); never mark money, logins and access, deletion, releases or messages to other people.'
+  '  An owner service can answer only a marked question. --service-ok (MCP: service_ok): a simple one, never money, logins and access, deletion, releases or messages to other people. --service-confirm (service_confirm) with --option: one release, login or access, deletion or spend, named exactly in the question (what, where, how much); the answer holds once. Never mark a question asking for a password, key or secret.'
 
 /** How to ask with options, a recommendation and a default (#487), while decisions are on. */
 export function decisionsBrief(cfg: DecisionsConfig, mcp = false): string {

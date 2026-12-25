@@ -97,6 +97,7 @@ describe('the status', () => {
       agents: ['claude'],
       spendMaxDays: 92,
       answers: true,
+      confirms: true,
       at: 1795210000000,
     })
     expect(asked.replaceAll('\\', '/')).toMatch(/\/home\/owner\/work$/)

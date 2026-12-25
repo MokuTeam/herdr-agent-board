@@ -190,8 +190,11 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
   }
   if (entry.kind === 'restart') return restartPrompt(entry)
   // An owner service's answer that waited (#1402): under its own tag, which names its question.
-  if (entry.from?.key === DECISIONS_FROM.key && entry.text.startsWith('answer to question '))
-    return `${SERVICE_TAG} ${entry.text}`
+  if (entry.from?.key === DECISIONS_FROM.key && entry.text.startsWith('answer to question ')) {
+    // Moved to the session that took this one's place (/clear): it did not ask, and is told so.
+    const moved = entry.movedFrom ? ' (asked before /clear: not an answer to you, ask again before acting on it)' : ''
+    return `${SERVICE_TAG} ${entry.text}${moved}`
+  }
   const notes: string[] = []
   if (entry.cron) {
     const runs = countRuns(entry.cron, entry.next, now)

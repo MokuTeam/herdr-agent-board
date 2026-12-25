@@ -253,6 +253,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
 
   const online = (id: string): boolean => o.links.link(id)?.state().state === 'online'
   const nodeAnswers = (id: string): boolean => o.links.link(id)?.view?.().status?.answers === true
+  const nodeConfirms = (id: string): boolean => o.links.link(id)?.view?.().status?.confirms === true
 
   function changed(id: string): void {
     if (closed) return
@@ -718,6 +719,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         idle: false,
         ...(decided?.ctx ?? {}),
         ...(!nodeAnswers(id) && { noServiceOk: true }),
+        ...(!nodeConfirms(id) && { noServiceConfirm: true }),
         ...settleCtx,
         findSession: word => findSession(word, id),
         findNotify: async word => findNotify(word),
@@ -820,7 +822,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const svc = await import('../decisions.ts')
       const spec = parseAsk(before, after, on)
       // A node of an older board would not know the answer's line by its question (#1402).
-      if (!nodeAnswers(id)) spec.serviceOk = false
+      if (!nodeAnswers(id) || (spec.service === 'confirm' && !nodeConfirms(id))) delete spec.service
       const lane = who.lane || call.lane || null
       const r = svc.withDecisionsDb(db =>
         svc.askDecision(db, {
@@ -837,7 +839,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       return {
         code: 0,
         out: [
-          ` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.hint && nodeAnswers(id) ? ` · note: ${t('svc.marked')}` : ''}`,
+          ` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.hint && nodeConfirms(id) ? ` · note: ${t('svc.marked')}` : ''}`,
         ],
         err: [],
         ...(decision && { decision }),

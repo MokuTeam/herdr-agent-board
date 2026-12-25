@@ -63,6 +63,7 @@ import { ownFileCheck } from '../adapters/own-files.ts'
 import { knobMs, pace, pause } from '../adapters/pacing.ts'
 import { archiveDir, cardsDir, pluginRoot, ROOT, scheduleDir, stateDir } from '../adapters/paths.ts'
 import { goLater, holdsGit, pageBuildsAt, pluginCommit, startGuard, touchCode } from '../adapters/plugin-update.ts'
+import { presenceForBrief } from '../adapters/presence-store.ts'
 import { fetchProbe, PROBE_TIMEOUT_MS, probeOrigin, probeOriginAt } from '../adapters/probe.ts'
 import { programsOnPath } from '../adapters/process.ts'
 import { inheritedProfileDir } from '../adapters/profiles.ts'
@@ -2183,10 +2184,13 @@ export async function startServer({
           cfg,
           tell: (key, line) => tellSession(resolveSessionKey(key), line),
           // A node's hook knows a named answer only from the board version that says so (#1402).
-          takes: key => {
+          takes: (key, mark) => {
             const node = parseNodeKey(resolveSessionKey(key))
-            return !node || nodeLinks?.link(node.device)?.view().status?.answers === true
+            if (!node) return true
+            const status = nodeLinks?.link(node.device)?.view().status
+            return (mark === 'confirm' ? status?.confirms : status?.answers) === true
           },
+          presence: () => presenceForBrief(cfg)?.state ?? null,
           changed: () => {
             board.publish()
             refresh()

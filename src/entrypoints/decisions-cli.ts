@@ -38,7 +38,7 @@ export function askCommand(
 ): string {
   const spec = parseAsk(before, after, cfg)
   // Another session's question is never marked for owner services (#1402).
-  if (s.own === false) spec.serviceOk = false
+  if (s.own === false) delete spec.service
   // Another session's card (`--session`): its default would be typed in with nobody named as asking.
   if (s.own === false && (spec.options.length || spec.defaultMs))
     throw new DecisionError(

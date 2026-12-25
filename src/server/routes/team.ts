@@ -509,7 +509,8 @@ export function teamRoutes(
       return { status: 200, body: { ok: true } }
     }
     if (a.kind === 'owner-service-answers') {
-      if (!setAnswerGrant(a.key, a.allow)) return { status: 404, body: { ok: false, error: 'service' } }
+      if (!setAnswerGrant(a.key, a.allow, Date.now(), a.confirms))
+        return { status: 404, body: { ok: false, error: 'service' } }
       ownerServicesChanged?.()
       return { status: 200, body: { ok: true } }
     }
@@ -619,7 +620,12 @@ export function teamRoutes(
     }
     if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
     if (a.kind === 'owner-service-answers')
-      return { kind: a.kind, name: ownerServices().find(s => s.key === a.key)?.name ?? a.key, allow: a.allow }
+      return {
+        kind: a.kind,
+        name: ownerServices().find(s => s.key === a.key)?.name ?? a.key,
+        allow: a.allow,
+        ...(a.confirms && { confirms: true }),
+      }
     if (a.kind === 'owner-service-local-attachment-grant') {
       const found = localAttachment(a)
       return {

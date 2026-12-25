@@ -15,6 +15,8 @@ import type { TeamConfirm } from '../../services/team-confirm.ts'
 import { json, type Route } from '../http.ts'
 import { isLoopback } from './mcp.ts'
 
+const ANSWER_OPS = new Set(['answer-grant', 'answer-remove', 'confirm-grant', 'confirm-remove'])
+
 export function ownerServicesRoutes(
   confirm: TeamConfirm,
   openConfirmation: () => void,
@@ -66,11 +68,17 @@ export function ownerServicesRoutes(
           const error = ownerServiceNameError(ownerServices(), name)
           if (error) return json(400, { ok: false, error })
           action = { kind: 'owner-service-add', name }
-        } else if ((raw.op === 'answer-grant' || raw.op === 'answer-remove') && isOwnerServiceKey(raw.key)) {
+        } else if (ANSWER_OPS.has(String(raw.op)) && isOwnerServiceKey(raw.key)) {
           // Both ways behind the passkey (#1402).
           if (!confirm.hasPasskey()) return json(403, { ok: false, error: 'passkey' })
           if (!ownerServices().some(s => s.key === raw.key)) return json(404, { ok: false, error: 'service' })
-          action = { kind: 'owner-service-answers', key: raw.key, allow: raw.op === 'answer-grant' }
+          const op = String(raw.op)
+          action = {
+            kind: 'owner-service-answers',
+            key: raw.key,
+            allow: op.endsWith('-grant'),
+            ...(op.startsWith('confirm-') && { confirms: true }),
+          }
         } else if (raw.op === 'local-attachment-grant' && isOwnerServiceKey(raw.key) && scope) {
           if (!confirm.hasPasskey()) return json(403, { ok: false, error: 'passkey' })
           if (!localThreadsOn() || !ownerServices().some(s => s.key === raw.key))

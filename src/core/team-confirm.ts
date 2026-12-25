@@ -89,7 +89,7 @@ export type OwnerAction =
     }
   | { kind: 'owner-service-attachment-grant'; key: string; thread: string; createdAt: number }
   /** An owner service bringing the owner's answers back (#1402): given and taken away. */
-  | { kind: 'owner-service-answers'; key: string; allow: boolean }
+  | { kind: 'owner-service-answers'; key: string; allow: boolean; confirms?: true }
   | { kind: 'service-add'; name: string; lane: string }
   /** Delete a channel this board started (#854): removes it locally and archives it for members. */
   | { kind: 'channel-delete'; key: string }

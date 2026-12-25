@@ -21,7 +21,7 @@ import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
-import { SERVICE_OK } from '../core/decisions.ts'
+import { SERVICE_CONFIRM, SERVICE_OK } from '../core/decisions.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
@@ -106,7 +106,12 @@ export const HTTP_TOOLS = [
         service_ok: {
           type: 'boolean',
           description:
-            'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
+            'ask: an owner service may bring the answer to this simple question; never money, logins and access, deletion, releases or messages to other people',
+        },
+        service_confirm: {
+          type: 'boolean',
+          description:
+            'ask with options: the owner may confirm through a service one release, login or access, deletion or spend, named exactly in the question; its answer holds once. Never for a password, key or secret',
         },
         probe: { type: 'string', description: 'wait: the command' },
         every: { type: 'string', description: 'wait with probe: 10m' },
@@ -316,6 +321,7 @@ function cardArgv(a: Record<string, unknown>): string[] {
       ...(recommend !== undefined ? ['--recommend', String(recommend)] : []),
       ...(after ? ['--default-after', after] : []),
       ...(a.service_ok === true ? [SERVICE_OK] : []),
+      ...(a.service_confirm === true ? [SERVICE_CONFIRM] : []),
       '--',
       need(text, 'ask needs text: the question'),
     ]
@@ -524,7 +530,7 @@ export function toolRun(name: unknown, args: Record<string, unknown>): BoardRun 
 export const OWNER_QUESTIONS_TOOL = {
   name: 'owner_questions',
   description:
-    "The open questions for the owner, and the owner's answer to one of them. list: each with id, session, thread, full text, options, recommendation, default time and whether you may answer it. answer: only what the owner answered to that very question; name it by id with its thread, or with its session when it has no thread, and give option (its number) or text.",
+    "The open questions for the owner, and the owner's answer to one of them. list: each with id, session, thread, full text, options, recommendation, default time, its mark (ok: a simple question; confirm: the answer confirms what the question names, once) and whether you may answer it, plus presence: whether the owner is here, away or on a call. answer: only what the owner answered to that very question; name it by id with its thread, or with its session when it has no thread, and give option (its number) or text.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -557,7 +563,7 @@ async function ownerQuestions(
   const unknown = Object.keys(request).some(k => !['id', 'session', 'thread', 'option', 'text'].includes(k))
   if (op === 'list' && !unknown) {
     const questions = serviceQuestions(app, service.key)
-    return questions ? say({ questions }) : say('not found', true)
+    return questions ? say({ presence: app.presence(), questions }) : say('not found', true)
   }
   if (op !== 'answer' || unknown) {
     auditAnswer(service, request, { refused: 'bad' })

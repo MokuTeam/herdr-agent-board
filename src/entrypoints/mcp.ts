@@ -95,11 +95,9 @@ export const TOOLS = [
         key: { type: 'string', description: 'The thread key (all but new)' },
         title: { type: 'string', description: 'new, set: one line, 80 characters at most' },
         text: { type: 'string', description: 'post: a note; ask: the question' },
-        service_ok: {
-          type: 'boolean',
-          description:
-            'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
-        },
+        options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
+        service_ok: { type: 'boolean', description: 'ask: simple question, a service may answer' },
+        service_confirm: { type: 'boolean', description: 'ask with options: a service may confirm the named action' },
         status: { type: 'string', enum: STATUSES },
         summary: { type: 'string', description: 'post: where it stands, one line' },
         to: { type: 'string', description: 'new, set: the session it goes to (none to clear, set)' },
@@ -217,7 +215,20 @@ export function writeArgv(a: Record<string, unknown>): string[] {
     ]
   if (op === 'ask') {
     if (!text?.trim()) throw new Bad('ask needs text: the question')
-    return ['ask', need(key, 'key', 'ask'), ...(a.service_ok === true ? ['--service-ok'] : []), '--', text]
+    const options = a.options === undefined ? [] : a.options
+    if (!Array.isArray(options)) throw new Bad('options must be a list of answers')
+    return [
+      'ask',
+      need(key, 'key', 'ask'),
+      ...options.flatMap(o => {
+        if (typeof o !== 'string' || !o.trim()) throw new Bad('an option is blank')
+        return ['--option', o]
+      }),
+      ...(a.service_ok === true ? ['--service-ok'] : []),
+      ...(a.service_confirm === true ? ['--service-confirm'] : []),
+      '--',
+      text,
+    ]
   }
   if (op === 'set')
     return [

@@ -773,6 +773,8 @@ export interface NodeStatus {
   functions?: string
   /** Its hooks know an owner service's answer by its question (#1402); absent: an older board. */
   answers?: true
+  /** Its `ask` knows --service-confirm (#1402). */
+  confirms?: true
   /** Maximum days in one spend report (#1324). Older nodes omit the limit. */
   spendMaxDays?: number
   at: number
@@ -869,6 +871,7 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
     ...((s.updates === 'git' || s.updates === 'archive') && { updates: s.updates }),
     ...(s.ownProfiles === true && { ownProfiles: true as const }),
     ...(s.answers === true && { answers: true as const }),
+    ...(s.confirms === true && { confirms: true as const }),
     ...(typeof s.functions === 'string' && /^[0-9a-f]{64}$/.test(s.functions) && { functions: s.functions }),
     ...(isNumber(days) && Number.isSafeInteger(days) && days > 0 && { spendMaxDays: days }),
     at: s.at as number,

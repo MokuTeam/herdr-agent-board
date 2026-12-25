@@ -35,6 +35,8 @@ export interface OwnerService {
   attachmentThreads?: string[]
   /** May bring the owner's answers back (#1402): since when; absent: not. */
   answersSince?: number
+  /** When it got the further grant to bring confirmations of important steps (#1402). */
+  confirmsSince?: number
 }
 
 export const ownerServiceBy = (name: string): string => `service ${name}`

@@ -17,9 +17,11 @@ import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 import { audit } from './team-store.ts'
 
-interface Stored extends Omit<OwnerService, 'attachmentThreads' | 'localAttachments' | 'answersSince'> {
+interface Stored
+  extends Omit<OwnerService, 'attachmentThreads' | 'localAttachments' | 'answersSince' | 'confirmsSince'> {
   hash: string
   answersSince?: unknown
+  confirmsSince?: unknown
   localAttachments?: unknown
   attachmentThreads?: unknown
 }
@@ -52,10 +54,13 @@ const identityOf = (s: Stored): OwnerService => {
   const { key, name, attachmentThreads } = s
   const localAttachments = localGrantsOf(s)
   const answersSince = typeof s.answersSince === 'number' ? s.answersSince : null
+  // Only beside the answer grant.
+  const confirmsSince = answersSince !== null && typeof s.confirmsSince === 'number' ? s.confirmsSince : null
   return {
     key,
     name,
     ...(answersSince !== null && { answersSince }),
+    ...(confirmsSince !== null && { confirmsSince }),
     ...(Array.isArray(attachmentThreads) && { attachmentThreads: attachmentThreads.filter(isAttachmentThread) }),
     ...(localAttachments.length > 0 && { localAttachments }),
   }
@@ -113,8 +118,11 @@ export function revokeOwnerService(key: string): boolean {
 
 export const anyAnswerGrant = (): boolean => read().some(s => typeof s.answersSince === 'number')
 
-/** The answer grant (#1402): when it was given, or none. Given again, the first time stays. */
-export function setAnswerGrant(key: string, allow: boolean, now = Date.now()): boolean {
+/**
+ * The answer grant (#1402), and the further one for confirmations: when it was given, or none. Given
+ * again, the first time stays. Taking the answer grant away takes the confirmations too.
+ */
+export function setAnswerGrant(key: string, allow: boolean, now = Date.now(), confirms = false): boolean {
   let found = false
   let changed = false
   mkdirSync(stateDir(), { recursive: true })
@@ -122,18 +130,24 @@ export function setAnswerGrant(key: string, allow: boolean, now = Date.now()): b
     file(),
     current => {
       const service = current?.find(s => s.key === key)
-      if (!service) return undefined
+      // Confirmations only for a service that already brings answers.
+      if (!service || (confirms && allow && typeof service.answersSince !== 'number')) return undefined
       found = true
-      if ((typeof service.answersSince === 'number') === allow) return undefined
+      const field = confirms ? 'confirmsSince' : 'answersSince'
+      if ((typeof service[field] === 'number') === allow) return undefined
       changed = true
-      if (allow) service.answersSince = now
-      else delete service.answersSince
+      if (allow) service[field] = now
+      else {
+        delete service[field]
+        delete service.confirmsSince
+      }
       return current
     },
     stored,
     { mode: 0o600 },
   )
-  if (changed) audit('owner-service', null, { op: allow ? 'answer-grant' : 'answer-remove', key })
+  const op = `${confirms ? 'confirm' : 'answer'}-${allow ? 'grant' : 'remove'}`
+  if (changed) audit('owner-service', null, { op, key })
   return found
 }
 

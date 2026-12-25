@@ -48,6 +48,7 @@ function board(tell: ServiceAnswersApp['tell'] | null = null) {
         return { ok: true }
       }),
     takes: () => true,
+    presence: () => null,
     changed: () => {},
   }
   return { app, told }
@@ -66,7 +67,7 @@ const spec = (over: Partial<AskSpec> = {}): AskSpec => ({
   options: ['Merge now', 'After review'],
   recommend: 1,
   defaultMs: null,
-  serviceOk: true,
+  service: 'ok',
   ...over,
 })
 const ask = (s = spec(), now = Date.now()) =>
@@ -85,7 +86,7 @@ function threadAsk(question = 'Ship it?', serviceOk = true) {
   return withDecisionsDb(db => {
     const made = newThread(ctx(db), { lane: 'atlas', title: 'Release' })
     const asked = askOwner(ctx(db), made.head, question)
-    noteAsk([asked.entry.id], serviceOk, Date.now())
+    noteAsk([asked.entry.id], serviceOk ? 'ok' : undefined, Date.now())
     writeCard(ANNA, { ask: asked.head.waitingOn, askSince: Date.now(), by: 'agent' })
     return { thread: made.head.key, id: asked.entry.id, head: made.head.id }
   })
@@ -222,7 +223,7 @@ test('5: unmarked, asked before the grant, or with no grant at the time: read, n
   const before = threadAsk('Asked before any grant')
   setAnswerGrant(s.key, true)
   const unmarked = threadAsk('Delete the data?', false)
-  const card = ask(spec({ serviceOk: false }))
+  const card = ask(spec({ service: undefined } as never))
   const list = serviceQuestions(app, s.key) ?? []
   expect(list.map(q => [q.id, q.answerable, q.why])).toEqual([
     [before.id, false, 'board_only'],
@@ -243,7 +244,7 @@ test('5: a question asked again does not inherit the mark', async () => {
   const { app } = board()
   const s = service()
   const marked = ask()
-  const again = ask(spec({ serviceOk: false }))
+  const again = ask(spec({ service: undefined } as never))
   expect(serviceQuestions(app, s.key)).toMatchObject([{ id: again.id, answerable: false, why: 'board_only' }])
   expect(await answerForOwner(app, s, { session: ANNA, id: again.id, option: 1 })).toMatchObject({
     code: 'board_only',
@@ -331,7 +332,7 @@ test('5: a shared thread is answered on the board; a service never answers its o
     const actor: Party = { kind: 'session', key: s.key, name: 'Trip' }
     const made = newThread(ctx(db, actor), { lane: 'atlas', title: 'Mine' })
     const asked = askOwner(ctx(db, actor), made.head, 'May I?')
-    noteAsk([asked.entry.id], true, Date.now())
+    noteAsk([asked.entry.id], 'ok', Date.now())
     return { thread: made.head.key, id: asked.entry.id }
   })
   expect(await answerForOwner(app, s, { ...own, text: 'yes' })).toMatchObject({ code: 'gone' })
@@ -395,11 +396,11 @@ test('2, 7: every answer and refusal is logged with its reason, never its words'
 test('2: --service-ok is a flag of both asks, never words of the question', () => {
   expect(parseAsk(['Merge', 'now?', '--service-ok'], [], { defaults: true })).toMatchObject({
     question: 'Merge now?',
-    serviceOk: true,
+    service: 'ok',
   })
   // Inside the question's own words it is not the flag.
-  expect(parseAsk(['Delete it? --service-ok'], [], { defaults: true })).not.toHaveProperty('serviceOk')
-  expect(parseAsk(['Merge?'], ['--service-ok'], { defaults: true })).not.toHaveProperty('serviceOk')
+  expect(parseAsk(['Delete it? --service-ok'], [], { defaults: true })).not.toHaveProperty('service')
+  expect(parseAsk(['Merge?'], ['--service-ok'], { defaults: true })).not.toHaveProperty('service')
   for (const decisions of [true, false]) {
     const a = parseArgs('ask', ['atlas-1', '--service-ok', 'Merge it?'], false, { decisions })
     expect([a.words, a.has('--service-ok')]).toEqual([['atlas-1', 'Merge it?'], true])
@@ -409,8 +410,8 @@ test('2: --service-ok is a flag of both asks, never words of the question', () =
 test('with no grant anywhere an ask writes nothing for services', () => {
   board()
   service('Trip', false)
-  expect(ask(spec({ serviceOk: false })).hint).toBeUndefined()
-  expect(noteAsk(['x'], true, 1)).toBe(false)
+  expect(ask(spec({ service: undefined } as never)).hint).toBeUndefined()
+  expect(noteAsk(['x'], 'ok', 1)).toBe(false)
 })
 
 /** The board stops between the record and the typing. */
@@ -493,4 +494,117 @@ test("3: a question asked for another session's card is never marked", () => {
   const s = service()
   askCommand({ defaults: true }, { key: ANNA, lane: null, own: false }, ['Merge?', '--service-ok'], [], Date.now())
   expect(serviceQuestions(app, s.key)).toMatchObject([{ answerable: false, why: 'board_only' }])
+})
+
+const confirmSpec = (question = 'Release build 12 to production?') =>
+  spec({ question, options: ['Release', 'Do not release'], recommend: null, service: 'confirm' })
+
+/** A service holding both grants. */
+function confirmer(name = 'Trip') {
+  const s = service(name)
+  setAnswerGrant(s.key, true, Date.now(), true)
+  return s
+}
+
+test('confirm 1: a confirmation is an option only, by exact id, once', async () => {
+  const { app, told } = board()
+  const s = confirmer()
+  const d = ask(confirmSpec())
+  expect(serviceQuestions(app, s.key)).toMatchObject([{ id: d.id, mark: 'confirm', answerable: true }])
+  for (const [req, code] of [
+    [{ session: ANNA, id: d.id, text: 'yes' }, 'confirm_option'],
+    [{ session: ANNA, id: 'nope', option: 1 }, 'gone'],
+  ] as const)
+    expect(await answerForOwner(app, s, req)).toMatchObject({ ok: false, code })
+  const req = { session: ANNA, id: d.id, option: 1 }
+  expect(await answerForOwner(app, s, req)).toMatchObject({ ok: true, told: true })
+  expect(await answerForOwner(app, s, req)).toEqual({ ok: true, repeated: true })
+  expect(await answerForOwner(app, s, { ...req, option: 2 })).toMatchObject({ code: 'answered' })
+  expect(told).toHaveLength(1)
+})
+
+test('confirm 1, 4: the answer grant alone, or a question asked before the further one, confirms nothing', async () => {
+  const { app, told } = board()
+  const s = service()
+  const d = ask(confirmSpec())
+  const req = { session: ANNA, id: d.id, option: 1 }
+  expect(serviceQuestions(app, s.key)).toMatchObject([{ mark: 'confirm', answerable: false, why: 'confirm_grant' }])
+  expect(await answerForOwner(app, s, req)).toMatchObject({ ok: false, code: 'confirm_grant' })
+  setAnswerGrant(s.key, true, Date.now() + 10, true)
+  expect(await answerForOwner(app, s, req)).toMatchObject({ ok: false, code: 'confirm_grant' })
+  expect(told).toEqual([])
+  expect(row(d.id)?.answeredAt).toBeNull()
+})
+
+test('confirm 4: the further grant stands only beside the answer grant and goes with it', () => {
+  board()
+  const s = service('Trip', false)
+  expect(setAnswerGrant(s.key, true, 1, true)).toBe(false)
+  setAnswerGrant(s.key, true)
+  expect(ownerServices()[0]?.confirmsSince).toBeUndefined()
+  setAnswerGrant(s.key, true, 2, true)
+  expect(ownerServices()[0]?.confirmsSince).toBe(2)
+  setAnswerGrant(s.key, false)
+  setAnswerGrant(s.key, true)
+  expect(ownerServices()[0]?.confirmsSince).toBeUndefined()
+})
+
+test('confirm 1: an older node, a lost mark and another session’s question are refused', async () => {
+  const { app, told } = board()
+  const s = confirmer()
+  const d = ask(confirmSpec())
+  const old = { ...app, takes: (_: string, mark: string) => mark !== 'confirm' }
+  expect(await answerForOwner(old, s, { session: ANNA, id: d.id, option: 1 })).toMatchObject({ code: 'old_node' })
+  const again = ask(spec({ question: 'Release build 12 to production?', service: undefined } as never))
+  expect(await answerForOwner(app, s, { session: ANNA, id: again.id, option: 1 })).toMatchObject({
+    code: 'board_only',
+  })
+  // Another session's card takes no options at all, so never a confirmation.
+  const words = ['Release?', '--option', 'Release', '--option', 'No', '--service-confirm']
+  expect(() => askCommand({ defaults: true }, { key: ANNA, lane: null, own: false }, words, [], Date.now())).toThrow(
+    "session's own question",
+  )
+  expect(serviceQuestions(app, s.key)).toMatchObject([{ mark: null, why: 'board_only' }])
+  expect(told).toEqual([])
+})
+
+test('confirm 2: an answer carrying a key never goes through a service', async () => {
+  const { app, told } = board()
+  const s = confirmer()
+  const d = ask()
+  const key = `ghp_${'a1B2'.repeat(9)}`
+  expect(await answerForOwner(app, s, { session: ANNA, id: d.id, text: key })).toMatchObject({ code: 'secret' })
+  expect(told).toEqual([])
+  expect(readFileSync(teamAuditFile(), 'utf8')).not.toContain(key)
+})
+
+test('confirm 3, 4: the whole question, what the answer is worth, through which service; neighbours stay', async () => {
+  const { app, told } = board()
+  const s = confirmer()
+  const question = `Release build 12 to production? ${'It changes the price page. '.repeat(20)}End.`
+  const thread = threadAsk('May I rename the column?')
+  const d = ask(confirmSpec(question))
+  expect(await answerForOwner(app, s, { session: ANNA, id: d.id, option: 2 })).toMatchObject({ ok: true })
+  expect(told[0]).toContain(`«${question.trim()}»`)
+  expect(told[0]).toContain('through service Trip: Do not release. It holds once and only for what this question names')
+  expect(told[0]).toContain('it was not typed in this terminal')
+  expect(answeredQuestions(told[0])).toEqual([d.id])
+  expect(row(d.id)).toMatchObject({ via: 'service', answeredBy: 'owner' })
+  expect(row(d.id)?.answer).toContain('service Trip')
+  expect(entries(thread.head).filter(e => e.type === 'answer')).toEqual([])
+  expect(audit().at(-1)).toMatchObject({ op: 'answer', id: d.id, confirm: true })
+})
+
+test('confirm 1: --service-confirm needs named options, no default and a question that fits', () => {
+  const on = { defaults: true }
+  const two = ['--option', 'yes', '--option', 'no', '--service-confirm']
+  expect(parseAsk(['Release?', ...two], [], on)).toMatchObject({ service: 'confirm' })
+  // Both marks: the stricter.
+  expect(parseAsk(['Release?', '--service-ok', ...two], [], on)).toMatchObject({ service: 'confirm' })
+  for (const words of [
+    ['Release?', '--service-confirm'],
+    ['Release?', ...two, '--recommend', '1', '--default-after', '1h'],
+    ['x'.repeat(1001), ...two],
+  ])
+    expect(() => parseAsk(words, [], on)).toThrow('--service-confirm needs')
 })

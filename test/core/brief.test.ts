@@ -257,5 +257,7 @@ test('an owner service with the answer grant: one line on --service-ok and what 
       .split('\n')
       .filter(l => l.includes('--service-ok')),
   ).toHaveLength(1)
-  expect(said(true)).toContain('never mark money, logins and access, deletion, releases or messages to other people')
+  expect(said(true)).toContain('never money, logins and access, deletion, releases or messages to other people')
+  expect(said(true)).toContain('--service-confirm (service_confirm) with --option: one release, login or access')
+  expect(said(true)).toContain('Never mark a question asking for a password, key or secret')
 })

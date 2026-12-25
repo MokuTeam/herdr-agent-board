@@ -236,7 +236,9 @@ A granted service sees one more tool on `/mcp`, `owner_questions`; its token is 
 
 - `op: "list"`: the open questions of `board ask` and `board thread ask` (also a thread's question its
   card no longer shows), each with `id`, `session`, `thread`, the full `question`, `options`,
-  `recommend`, `askedAt`, `defaultAt`, `answerable` and, when not, `why`.
+  `recommend`, `askedAt`, `defaultAt`, `mark` (`ok`, `confirm` or null), `answerable` and, when not,
+  `why`; beside them `presence`, where the owner is (`here`, `away`, `call`, or null on a board without
+  presence). Whether to show a question now is the service's choice.
 - `op: "answer"`: `id` with `thread`, or with `session` for a question with no thread, and `option`
   (its number) or `text`. Only the question named is answered: one answered, withdrawn or replaced
   is refused. The same answer again says `repeated` and writes nothing; while the session has not had
@@ -255,12 +257,26 @@ run `board done` with a result or closed the thread: the service is told so.
 MCP tools) while the service had the grant. Every other question is listed with `why: "board_only"`
 and answered on the board: unmarked, asked before the grant, asked again without the flag, or marked
 with a value of another type. Agents are told never to mark money, logins and access, deletion,
-releases or messages to other people. A question on a shared thread is answered on the board
+releases or messages to other people through this mark. A question on a shared thread is answered on the board
 (`why: "shared"`), and so is one from a node whose board is older than this
 (`why: "old_node"`): update the node. A question without options is answered with `text`; with
 decisions off a `board ask` has no id and is not listed. Secret forms never are. Your page, phone,
 nodes, Hold and defaults work as before. Each answer and refusal is in the Team audit log with its
 reason, without the token or the words.
+
+**Confirmations of important steps** are a further grant: **Allow bringing my confirmations**, beside the
+answer grant and behind your passkey; the answer grant alone, given before or now, never includes it.
+An agent asks with `--service-confirm` (MCP `service_confirm: true`) and `--option` for each answer,
+naming the one release, login or access, deletion or spend exactly. Such a question takes an option's
+number only, has no `--default-after`, and is at most 1000 characters. The service's answer holds once
+and only for what the question names; the session gets the question whole, with "The owner answered
+your request for confirmation through service <name>: <option>. It holds once and only for what this
+question names; it was not typed in this terminal." Without the grant at the time of asking it is
+listed with `why: "confirm_grant"`; from a node with an older board, `old_node`; a mark the board lost
+is `board_only`. A line that reaches a session only after a `/clear` says it is not an answer to that
+session. Passwords, keys and secret forms never go through a service: an answer that looks like a key
+is refused, and agents are told not to mark such a question. Stopping either grant or revoking the
+service takes the confirmations away; the audit log marks each with `confirm`.
 
 #### Read an incoming Team MP3
 

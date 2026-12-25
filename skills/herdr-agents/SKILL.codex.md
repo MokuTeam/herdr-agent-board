@@ -61,7 +61,7 @@ Your brief names a key (`atlas-13`). Report there, not in a message back:
 - `thread` (`op: "post"`, `key: "atlas-13"`, `status: "doing"`, `summary: "<where it stands, one line>"`) at a step worth knowing.
 - `thread` (`op: "post"`, `key: "atlas-13"`, `status: "done"`, `summary: "<the result, one line>"`, `files: ["out/report.md"]`) when you finish (fallback: `board --session <sid> thread done atlas-13 "<summary>" --file out/report.md`). The summary is the one line the others hear: make it say the result.
 - `thread` (`op: "post"`, `key: "atlas-13"`, `status: "waiting"`, `summary` / `text`; CLI fallback for `--waiting "<on what>"`) when blocked outside the board.
-- `thread` (`op: "ask"`, `key: "atlas-13"`, `text: "<question for the owner>"`) when you need the owner's answer; the thread waits on the owner and your card moves to "needs the user". An owner service can answer only a question asked with `service_ok`: never mark money, logins and access, deletion, releases or messages to other people.
+- `thread` (`op: "ask"`, `key: "atlas-13"`, `text: "<question for the owner>"`) when you need the owner's answer; the thread waits on the owner and your card moves to "needs the user". An owner service can answer only a marked question: `service_ok` (CLI `--service-ok`): a simple one, never money, logins and access, deletion, releases or messages to other people. `service_confirm` (`--service-confirm`) with `options`: one release, login or access, deletion or spend, named exactly in the question (what, where, how much); the owner's answer through the service holds once and only for that. Never mark a question asking for a password, key or secret.
 - A flag or argument a call does not take is refused: read the error and fix it.
 
 ## Talk to another session

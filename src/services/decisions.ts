@@ -201,9 +201,9 @@ export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: 
   // Which of them an owner service may answer (#1402). A mark not written leaves it board-only.
   let granted = false
   try {
-    granted = noteAsk([id, a.thread?.ask], !!spec.serviceOk, a.now)
+    granted = noteAsk([id, a.thread?.ask], spec.service, a.now)
   } catch {}
-  return { id, defaultAt, ...(granted && !spec.serviceOk && { hint: true }) }
+  return { id, defaultAt, ...(granted && !spec.service && { hint: true }) }
 }
 
 /** Closes a row and takes its default back; whether this call closed it. */
