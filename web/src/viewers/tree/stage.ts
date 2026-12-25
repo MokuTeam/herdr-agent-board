@@ -1036,8 +1036,13 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
   function grow(): void {
     const to = growsTo(host.tree())
     if (gone || !shown || !parts || to <= size || asking || rise.busy()) return
+    // Not behind another tab.
+    if (document.hidden) {
+      document.addEventListener('visibilitychange', grow, { once: true })
+      return
+    }
     // A moment later: something else is going on.
-    if (hand || view.classList.contains('hush') || view.classList.contains('fogged') || document.hidden) {
+    if (hand || view.classList.contains('hush') || view.classList.contains('fogged')) {
       wait.after(900, grow)
       return
     }
@@ -1224,6 +1229,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
       unwatch()
       observer?.disconnect()
       view.removeEventListener('pointerdown', elsewhere)
+      document.removeEventListener('visibilitychange', grow)
       rise.destroy()
       star.destroy()
       broom.destroy()

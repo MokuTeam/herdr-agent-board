@@ -18,7 +18,7 @@ const OUT = 0.057
 const TALLER = 0.165
 
 export const lowestOf = (size: number): number => LOWEST + size * DOWN
-export const tipsOf = (size: number): number => TIPS + size * DOWN
+const tipsOf = (size: number): number => TIPS + size * DOWN
 /** From the trunk to the widest tip. */
 export const halfOf = (size: number): number => 0.5 + size * OUT
 export const heightOf = (size: number): number => 1 + size * TALLER
@@ -29,7 +29,7 @@ export const stoutOf = (size: number): number => 1 + size * 0.07
 export const starOf = (size: number): number => 0.15 * heightOf(size) ** 0.5
 export const STAR_OVER = 0.27
 /** The room it needs above the tree. */
-export const starRoom = (size: number): number => starOf(size) * (1 - STAR_OVER)
+const starRoom = (size: number): number => starOf(size) * (1 - STAR_OVER)
 
 /**
  * Ring `n` as it is drawn, in heights of the first tree from its left top corner: from tip to tip, with those

@@ -64,7 +64,8 @@ const spring = (ms: number, fade: number, turn: number): number => {
   return 1 - Math.exp(-fade * s) * (Math.cos(turn * s) + (fade / turn) * Math.sin(turn * s))
 }
 
-export const BOUGHS = 9
+/** A ring opens in so many pieces. */
+const BOUGHS = 9
 /** The outer ones first, and at the end those in front. */
 const ORDER = Array.from({ length: BOUGHS }, (_, i) => (i % 2 ? BOUGHS - 1 - (i >> 1) : i >> 1))
 

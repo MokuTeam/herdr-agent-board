@@ -1058,6 +1058,24 @@ test('opened with a full tree it has grown: marked once, told once, and everythi
   expect(one('.tree-say').textContent).not.toBe(t('tree.grow.done', { next: 26 }))
 })
 
+test('behind another tab it does not grow: it waits to be looked at (#1634)', async () => {
+  const hide = (hidden: boolean) => {
+    Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => hidden })
+    win.document.dispatchEvent(new win.Event('visibilitychange'))
+  }
+  try {
+    hide(true)
+    await open({ hung: crowd, seen: 99 })
+    await later(1200)
+    expect(ops).toEqual([])
+    hide(false)
+    await until(() => tree.done.length)
+    expect(tree.done).toMatchObject([{ id: 'grown-2' }])
+  } finally {
+    Reflect.deleteProperty(win.document, 'hidden')
+  }
+})
+
 test('the eighth decoration makes it grow, and three of them do not (#1634)', async () => {
   await open({ won: won('duck'), hung: crowd.filter(h => h.id !== 'duck').slice(0, 7), seen: 99 })
   await later(1200)
