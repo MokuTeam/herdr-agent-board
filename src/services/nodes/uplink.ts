@@ -718,7 +718,10 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         lane,
         idle: false,
         ...(decided?.ctx ?? {}),
-        ...(!nodeAnswers(id) && { noServiceOk: true }),
+        // A node's `thread ask --session` comes under the named session's key (#1402): it says whose it is.
+        // A node that says nothing keeps its options as before, and is not marked.
+        own: async () => call.own !== false,
+        ...((call.own !== true || !nodeAnswers(id)) && { noServiceOk: true }),
         ...(!nodeConfirms(id) && { noServiceConfirm: true }),
         ...settleCtx,
         findSession: word => findSession(word, id),
@@ -775,8 +778,6 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     let id: string | null = null
     const ctx: Partial<ThreadCmdContext> = {
       decisions: on,
-      // The call is the session's own: the node sends only its own key.
-      own: async () => true,
       // Options make it a decision here; a plain question stays the node card's ask alone, as before.
       reserveAsk: async spec =>
         spec.options.length ? svc.reserveDecision({ key, name, spec, now: Date.now(), device: true }) : undefined,
@@ -822,7 +823,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const svc = await import('../decisions.ts')
       const spec = parseAsk(before, after, on)
       // A node of an older board would not know the answer's line by its question (#1402).
-      if (!nodeAnswers(id) || (spec.service === 'confirm' && !nodeConfirms(id))) delete spec.service
+      if (call.own !== true || !nodeAnswers(id) || (spec.service === 'confirm' && !nodeConfirms(id))) delete spec.service
       const lane = who.lane || call.lane || null
       const r = svc.withDecisionsDb(db =>
         svc.askDecision(db, {
