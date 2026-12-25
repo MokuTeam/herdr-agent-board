@@ -321,7 +321,7 @@
 .snow-icicles { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; pointer-events: none; opacity: 1; transition: opacity 500ms ease; }
 .snow-icicles.away { opacity: 0; transition-duration: 140ms; }
 .snow-icicles > canvas { display: block; pointer-events: none; }
-.snow-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+.snow-canvas { position: fixed; inset: 0; width: 100vw; height: 100%; }
 /* Frog-on-snowblower control (#1088): sits outside aria-hidden .snow-layer at the floor's bottom corner. */
 .snow-frog-stage { position: relative; z-index: 16; height: 0; pointer-events: none; user-select: none; }
 .snow-frog-track { position: absolute; top: 0; left: 0; overflow: hidden; pointer-events: none; }
