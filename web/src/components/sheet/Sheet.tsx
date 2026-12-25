@@ -384,8 +384,8 @@ export function SheetView(props: SheetViewProps) {
           ? form
           : asking &&
             item &&
-            (compact ? (
-              <AskedCompact item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} reply={reply} />
+            (compact && !reply ? (
+              <AskedCompact item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} />
             ) : (
               <Asked item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} reply={reply} />
             ))}
@@ -578,7 +578,8 @@ function Asked({
   return (
     <div className="asked">
       <b>{asked.why}</b>
-      {plainWebLinks(asked.text) ?? asked.text}
+      {/* With an answer's form under it (#1633) the question is one item, whole, at every density. */}
+      {reply ? <div>{plainWebLinks(asked.text) ?? asked.text}</div> : (plainWebLinks(asked.text) ?? asked.text)}
       {reply}
       {asked.dismiss && (
         <button

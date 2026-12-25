@@ -195,20 +195,28 @@
 }
 
 /* ---------------------------------------------------------------- answering the open question */
-/* The question a turn ended with (#1633): not squeezed (the card's fields give way first), long text
-   scrolls inside. */
-#sheet .sheet-question:has(.asked-reply) { flex-shrink: 0; max-height: min(42cqh, 680px); }
-#sheet .sheet-inner:has(.sheet-question .asked-reply) .sheet-body { min-height: 96px; }
+/* The question a turn ended with (#1633): whole, with what answers it. The block takes up to 60% of
+   the panel and the conversation gives way; an opened message is the one part that scrolls, so the
+   field and the buttons stay in view. */
+#sheet .sheet-question:has(.asked-reply) { display: flex; flex-direction: column; flex-shrink: 1; min-height: min(220px, 40cqh); max-height: 60cqh; }
 #sheet .sheet-inner:has(.sheet-question .asked-reply) .sheet-card:not([hidden], [data-folded]) { min-height: 64px; }
+#sheet .sheet-question:has(.asked-full) { max-height: 66cqh; }
+#sheet .sheet-inner:has(.sheet-question .asked-reply) .sheet-body { min-height: 96px; }
+#sheet .sheet-inner:has(.sheet-question .asked-full) .sheet-body { min-height: 0; }
+#sheet .asked:has(.asked-reply) { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+#sheet .asked:has(.asked-reply) > *, .asked-reply > * { flex-shrink: 0; }
+#sheet .asked > .asked-reply:has(.asked-full) { flex-shrink: 1; min-height: 0; }
+#sheet .asked:has(.asked-reply) > .asked-dismiss { align-self: flex-start; margin: 8px 0 0; }
 .asked-reply { display: flex; flex-direction: column; align-items: flex-start; align-self: stretch; gap: 8px; margin-top: 8px; }
 .asked-compact .asked-reply { margin-top: 0; }
 .asked-more { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
-.asked-full { align-self: stretch; max-height: min(30vh, 24cqh, 320px); min-height: 72px; flex-shrink: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 10px; border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
+.asked-reply > .asked-full { align-self: stretch; flex-shrink: 1; min-height: 72px; overflow: auto; overscroll-behavior: contain; padding: 8px 10px; border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
 #sheet .asked .asked-full b, #sheet .asked .asked-full strong { display: inline; margin: 0; color: inherit; font-size: inherit; letter-spacing: normal; }
 .asked-note { margin: 0; color: var(--label-2); }
-.asked-form { display: flex; flex-direction: column; align-self: stretch; gap: 8px; }
+.asked-form { display: flex; flex-flow: row wrap; align-self: stretch; gap: 8px; }
+.asked-form > .asked-note { flex-basis: 100%; }
 .asked-quick { display: flex; gap: 8px; }
 .asked-quick .button { min-width: 64px; }
-.asked-row { display: flex; align-items: flex-end; gap: 8px; }
+.asked-row { display: flex; flex: 1 1 260px; align-items: flex-end; gap: 8px; }
 .asked-row textarea { flex: 1; min-width: 0; min-height: 32px; max-height: 120px; padding: 6px 10px; border: 0.5px solid var(--separator); border-radius: 8px; background: var(--surface); color: var(--label); font: inherit; resize: none; field-sizing: content; }
 @media (pointer: coarse) { .asked-row textarea { font-size: 16px; } .asked-quick .button, .asked-send { min-height: 36px; } }

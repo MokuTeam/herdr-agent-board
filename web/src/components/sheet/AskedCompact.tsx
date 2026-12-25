@@ -2,7 +2,7 @@
 // the button that waves it off always under it, and a tap on the text opens it whole (the same spring
 // the other folds use) and a second tap closes it. A short question that fits has nothing to open.
 // The whole banner is Sheet.tsx's `Asked` while the head is whole.
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import type { Item } from '../../../../src/core/types.ts'
 import { useCollapse } from '../../hooks/useCollapse.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
@@ -45,12 +45,10 @@ export function AskedCompact({
   item,
   disabled,
   onDismiss,
-  reply,
 }: {
   item: Item
   disabled: boolean
   onDismiss?: (() => void) | undefined
-  reply?: ReactNode
 }) {
   const t = useT()
   const asked = askedView(item, t)
@@ -100,7 +98,6 @@ export function AskedCompact({
       ) : (
         <div className="asked-text">{body}</div>
       )}
-      {reply}
       {asked.dismiss && (
         <button
           type="button"
