@@ -823,7 +823,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const svc = await import('../decisions.ts')
       const spec = parseAsk(before, after, on)
       // A node of an older board would not know the answer's line by its question (#1402).
-      if (call.own !== true || !nodeAnswers(id) || (spec.service === 'confirm' && !nodeConfirms(id))) delete spec.service
+      if (call.own !== true || !nodeAnswers(id) || (spec.service === 'confirm' && !nodeConfirms(id)))
+        delete spec.service
       const lane = who.lane || call.lane || null
       const r = svc.withDecisionsDb(db =>
         svc.askDecision(db, {

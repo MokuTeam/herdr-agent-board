@@ -608,3 +608,10 @@ test('confirm 1: --service-confirm needs named options, no default and a questio
   ])
     expect(() => parseAsk(words, [], on)).toThrow('--service-confirm needs')
 })
+
+test('the list shows the question as its answer quotes it: nothing invisible, no reversed text', () => {
+  const { app } = board()
+  const s = confirmer()
+  ask(confirmSpec('Release\u{202E} build\u{200B} 12?'))
+  expect(serviceQuestions(app, s.key)).toMatchObject([{ question: 'Release build 12?' }])
+})

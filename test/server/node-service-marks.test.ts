@@ -67,4 +67,21 @@ test("a node's ask in another session's name is never marked for services; its o
   const foreign = await asA('thread', 'ask', key, '--service-ok', 'Theirs?', '--session', B)
   expect(foreign.code, foreign.stderr).toBe(0)
   expect((await list()).filter(q => q.question === 'Theirs?')).toMatchObject([{ answerable: false, why: 'board_only' }])
+
+  // A confirmation: refused in another session's name, with the reason; its own goes through.
+  const release = ['--option', 'Release', '--option', 'No', '--service-confirm']
+  const refused = await asA('thread', 'ask', key, ...release, 'Release theirs?', '--session', B)
+  expect(refused.code).not.toBe(0)
+  expect(refused.stderr + refused.stdout).toContain('the session --session names did not ask it')
+  const card = await asA('ask', ...release, 'Release card?', '--session', B)
+  expect(card.code).not.toBe(0)
+  expect((await list()).map(q => q.question)).not.toContain('Release theirs?')
+  Object.assign(process.env, { APPDATA: pair.master.box.env.APPDATA, LOCALAPPDATA: pair.master.box.env.LOCALAPPDATA })
+  setAnswerGrant(added.service.key, true, Date.now(), true)
+  Object.assign(process.env, saved)
+  const own = await asA('thread', 'ask', key, ...release, 'Release mine?')
+  expect(own.code, own.stderr).toBe(0)
+  expect((await list()).filter(q => q.question === 'Release mine?')).toMatchObject([
+    { mark: 'confirm', answerable: true },
+  ])
 }, 90_000)

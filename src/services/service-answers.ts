@@ -130,6 +130,9 @@ export const serviceWords = (v: unknown): string =>
     .replace(/</g, '‹')
     .trim()
 
+/** A question as the line its answer gets will quote it: what the owner reads is what they confirm. */
+const shown = (question: string): string => serviceWords(oneLine(question, question.length))
+
 type Granted = OwnerService & { answersSince: number }
 
 /** A service's grant, read again on every call. */
@@ -197,10 +200,10 @@ export function serviceQuestions(app: ServiceAnswersApp, key: string): ServiceQu
         list.push({
           id: ask.id,
           session: ask.author.key,
-          name: ask.author.name,
+          name: serviceWords(ask.author.name),
           thread: head.key,
-          question: ask.text,
-          options: row?.options ?? [],
+          question: shown(ask.text),
+          options: (row?.options ?? []).map(serviceWords),
           recommend: row?.recommend ?? null,
           askedAt: ask.at,
           defaultAt: row && row.answeredAt === null ? row.defaultAt : null,
@@ -216,9 +219,9 @@ export function serviceQuestions(app: ServiceAnswersApp, key: string): ServiceQu
         list.push({
           id: row.id,
           session: row.session,
-          name: row.name,
-          question: row.question,
-          options: row.options,
+          name: serviceWords(row.name),
+          question: shown(row.question),
+          options: row.options.map(serviceWords),
           recommend: row.recommend,
           askedAt: row.askedAt,
           defaultAt: row.defaultAt,

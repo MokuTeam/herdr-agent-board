@@ -899,6 +899,11 @@ class Run {
         const flag = a.has(SERVICE_CONFIRM) ? 'confirm' : a.has(SERVICE_OK) ? 'ok' : undefined
         // Refused before anything is written.
         if (flag === 'confirm') checkConfirm(spec)
+        if (flag === 'confirm' && this.ctx.own && !(await this.ctx.own()))
+          throw new ThreadError(
+            'decisions',
+            "--service-confirm is for the session's own question: the session --session names did not ask it",
+          )
         const takes = !this.ctx.noServiceOk && !(flag === 'confirm' && this.ctx.noServiceConfirm)
         const mark = takes && (!this.ctx.own || (await this.ctx.own())) ? flag : undefined
         if (spec && mark) spec.service = mark
