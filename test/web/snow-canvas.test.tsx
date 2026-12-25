@@ -915,6 +915,62 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     expect(root.hasAttribute('data-snow-rest')).toBe(false)
   })
 
+  test('a tab left while the snow goes to its rest: back in it, no old picture lies over the page (#1636)', async () => {
+    win.localStorage.setItem(SNOW_FULL_KEY, '1')
+    const realNow = performance.now.bind(performance)
+    const tab = (hidden: boolean) => {
+      Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => hidden })
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+    }
+    try {
+      const { unmount } = await mount()
+      try {
+        const root = win.document.documentElement
+        const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        // Awake, the snow is there again as soon as the tab is.
+        tab(true)
+        expect(flakes?.hidden).toBe(true)
+        tab(false)
+        expect(flakes?.hidden).toBe(false)
+        await frames(720)
+        // Up to the first frame of the rest: the flakes are still fading out.
+        for (let i = 0; i < SLOW_AFTER && !root.dataset.snowRest; i++) await frames(1, 50)
+        expect(root.dataset.snowRest).toBe('1')
+        expect(flakes?.hidden).toBe(false)
+        tab(true)
+        tab(false)
+        win.dispatchEvent(new win.Event('pointermove'))
+        expect(pending.size).toBe(0)
+        expect(flakes?.hidden).toBe(true)
+        // The rest over, the snow is back.
+        performance.now = () => realNow() + 600_000
+        win.dispatchEvent(new win.Event('pointermove'))
+        expect(flakes?.hidden).toBe(false)
+        expect(pending.size).toBe(1)
+      } finally {
+        performance.now = realNow
+        await unmount()
+      }
+      // With reduced motion the flakes stand still and nothing would draw or show them again.
+      page.reducedMotion = true
+      const still = await mount()
+      try {
+        await frames(5)
+        const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        expect(flakes?.hidden).toBe(false)
+        tab(true)
+        tab(false)
+        expect(flakes?.hidden).toBe(false)
+      } finally {
+        page.reducedMotion = false
+        await still.unmount()
+      }
+    } finally {
+      Reflect.deleteProperty(win.document, 'hidden')
+      win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
+  })
+
   test('the full winter chosen in the settings: slow frames bring the rest and never the light winter (#1206)', async () => {
     win.localStorage.setItem(SNOW_FULL_KEY, '1')
     const root = win.document.documentElement
@@ -1073,6 +1129,18 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         expect(el?.style.overflow).toBe('hidden')
       }
       expect(win.document.querySelector<HTMLElement>('.snow-canvas')?.style.position).toBe('fixed')
+    } finally {
+      await unmount()
+    }
+  })
+
+  test('the layer over the window is shown as wide as it is drawn, the scroll bar with it (#1636)', async () => {
+    // 100% of a fixed layer ends at the scroll bar, window.innerWidth and 100vw do not.
+    const { unmount } = await mount()
+    try {
+      const overlay = win.document.querySelector<HTMLCanvasElement>('.snow-canvas')
+      expect(overlay?.width).toBe(win.innerWidth)
+      expect(overlay?.style.width).toBe('100vw')
     } finally {
       await unmount()
     }
