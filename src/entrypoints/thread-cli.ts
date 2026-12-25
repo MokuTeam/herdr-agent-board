@@ -583,6 +583,7 @@ async function forward(
     lane: ctx.lane,
     files,
     ...(self && { self }),
+    ...(sub === 'ask' && { own: !ctx.own || (await ctx.own()) }),
   }
   const answer = await (ctx.call ?? callBoard(ctx.cfg.port))(body)
   if (!answer) return fail('board', 'the board does not run on this computer: nothing was sent')

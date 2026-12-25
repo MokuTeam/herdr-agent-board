@@ -796,6 +796,8 @@ async function askOnNode(
     session: s.key,
     lane,
     files: [],
+    // Another session's was refused above.
+    own: true,
   })
   if (answer?.state === 'answered' && answer.code === 0 && answer.decision) {
     writeCard(s.key, { ask: spec.question, askSince: now, by: 'agent', decision: masterHeld(answer.decision) })
