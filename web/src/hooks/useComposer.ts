@@ -6,8 +6,9 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import type { SessionDetail } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
+import type { Asked } from '../models/asked.ts'
 import type { Attachment } from '../models/composer.ts'
-import { composerSession, type OutboxEntry } from '../models/composer-session.ts'
+import { type AnswerState, composerSession, type OutboxEntry } from '../models/composer-session.ts'
 import type { DetailValue } from '../models/detail-resource.ts'
 import { draftBook } from '../models/drafts.ts'
 import { quoteDraft } from '../models/todos.ts'
@@ -23,6 +24,10 @@ export interface OutboxControls {
   waiting(key: string | null): readonly OutboxEntry[]
   retry(id: string, anyway?: boolean): void
   edit(id: string): void
+  /** The open session's question answered from its block (#1633). */
+  say(text: string, asked: Asked): void
+  /** What became of the answer to it; null: none yet. */
+  answer(key: string, asked: Asked): AnswerState | null
   /** Counts their changes: the thread's foot is drawn anew. */
   version: number
   /** Counts the messages that went out to the open session: its thread goes to its foot. */
@@ -30,7 +35,15 @@ export interface OutboxControls {
 }
 
 /** No messages of the board's own (a sheet drawn without its composer's state). */
-export const NO_OUTBOX: OutboxControls = { waiting: () => [], retry() {}, edit() {}, version: 0, foot: 0 }
+export const NO_OUTBOX: OutboxControls = {
+  waiting: () => [],
+  retry() {},
+  edit() {},
+  say() {},
+  answer: () => null,
+  version: 0,
+  foot: 0,
+}
 
 export interface ComposerControls {
   text: string
@@ -147,6 +160,8 @@ export function useComposer(
       waiting: key => session.waiting(key, open, openDetail),
       retry: (id, anyway) => void session.retry(id, anyway),
       edit: session.edit,
+      say: (text, asked) => void session.say(text, asked),
+      answer: session.answer,
       version,
       foot,
     },

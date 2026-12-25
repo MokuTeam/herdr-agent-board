@@ -43,7 +43,7 @@ import {
   threadPlaceholder,
 } from '../../models/sheet.ts'
 import { reducedMotion } from '../../models/spring.ts'
-import { switchHeld } from '../../models/switch.ts'
+import { heldFor, switchHeld } from '../../models/switch.ts'
 import { termButton } from '../../models/terminal.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { useStore } from '../../state/store.ts'
@@ -57,6 +57,7 @@ import { CheckGlyph } from '../icons.tsx'
 import { plainWebLinks } from '../PlainWebLinks.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { AskedCompact } from './AskedCompact.tsx'
+import { AskedReply } from './AskedReply.tsx'
 import { Composer, type SessionButtons } from './Composer.tsx'
 import type { ScheduleActions } from './ScheduleRow.tsx'
 import { SheetHead } from './SheetHead.tsx'
@@ -359,6 +360,23 @@ export function SheetView(props: SheetViewProps) {
   )
   const hasForm = form !== null && form !== undefined && form !== false
   const asking = !hasForm && item?.column === 'me'
+  // The question a turn ended with is answered in its own block (#1633).
+  const reply =
+    asking && item?.attention === 'question' ? (
+      <AskedReply
+        key={item.key}
+        item={item}
+        conversation={detail.data?.conversation}
+        outbox={composer.outbox}
+        why={
+          missing
+            ? t('detail.missing')
+            : availability.blocked
+              ? availability.banner
+              : heldFor('message', availability.held)
+        }
+      />
+    ) : null
   return (
     <>
       <div className="sheet-question" id="sheet-question" hidden={!hasForm && !asking}>
@@ -367,9 +385,9 @@ export function SheetView(props: SheetViewProps) {
           : asking &&
             item &&
             (compact ? (
-              <AskedCompact item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} />
+              <AskedCompact item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} reply={reply} />
             ) : (
-              <Asked item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} />
+              <Asked item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} reply={reply} />
             ))}
         {/* Decisions (#487): the question's options, the default and Hold, under what it asks. */}
         {!hasForm && asking && item?.decision && <SheetDecision item={item} />}
@@ -544,13 +562,24 @@ function SheetDecision({ item }: { item: Item }) {
 }
 
 /** Under "Needs me" with no form to answer: why it stopped, what it asks, and the button that waves it off. */
-function Asked({ item, disabled, onDismiss }: { item: Item; disabled: boolean; onDismiss?: (() => void) | undefined }) {
+function Asked({
+  item,
+  disabled,
+  onDismiss,
+  reply,
+}: {
+  item: Item
+  disabled: boolean
+  onDismiss?: (() => void) | undefined
+  reply?: ReactNode
+}) {
   const t = useT()
   const asked = askedView(item, t)
   return (
     <div className="asked">
       <b>{asked.why}</b>
       {plainWebLinks(asked.text) ?? asked.text}
+      {reply}
       {asked.dismiss && (
         <button
           type="button"

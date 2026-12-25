@@ -6,6 +6,7 @@
 // draft stays stored until the session has the message, and one not sent stays at the foot with
 // Retry and Edit. The page's state and effects come in as `deps`.
 import type { Item, Translator } from '../../../src/core/types.ts'
+import { type Asked, askedKey } from './asked.ts'
 import { type Attachment, canSubmit, isUploading, sentText, uploadedPaths } from './composer.ts'
 import type { Draft, DraftBook } from './drafts.ts'
 import {
@@ -44,7 +45,12 @@ export interface OutboxEntry {
   anyway?: boolean | undefined
   /** When the session took it (0 until then). */
   sentAt: number
+  /** The question it answers from the panel's block (#1633): the board refuses it once that changed. */
+  asked?: Asked | undefined
 }
+
+/** What became of the answer to a question: on its way, taken, or not sent ('' when nothing said why). */
+export type AnswerState = { state: 'sending' | 'sent' } | { state: 'failed'; error: string }
 
 export interface ComposerPage {
   /** The open session's key, null once the sheet closed. */
@@ -94,6 +100,12 @@ export interface ComposerSession {
   opened(key: string | null, compose: boolean): void
   input(text: string): void
   send(): Promise<void>
+  /**
+   * The open session's question answered from its block (#1633): a message of its own, the box and
+   * its draft left as they are. One per question: a second while the first is here does nothing.
+   */
+  say(text: string, asked: Asked): Promise<void>
+  answer(key: string, asked: Asked): AnswerState | null
   discard(): void
   /**
    * The board's messages the thread of `key` shows at its foot now, the sheet open on `open` with
@@ -130,6 +142,8 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
   let open: string | null = null // the session open as of the last opening
   let onTheirWay: ReadonlySet<string> = new Set()
   const outbox = new Map<string, readonly OutboxEntry[]>() // session -> the board's messages its thread does not show yet
+  const answered = new Set<string>() // questions the session took an answer to, after its bubble is gone
+  const answerId = (key: string, asked: Asked): string => `${key}\n${askedKey(asked)}`
 
   function save(text: string): void {
     const key = open && identity
@@ -191,6 +205,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
           session: it.session ?? null,
           requestId: id,
           ...(anyway && { anyway: true }),
+          ...(entry.asked && { asked: entry.asked }),
         })
       : { ok: false, error: page.t('detail.missing') }
     mark(key, false)
@@ -200,6 +215,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     const onShow = openNow === key
     if (r.ok && it) {
       drafts.clear(draftKey(it), id)
+      if (entry.asked) answered.add(answerId(key, entry.asked))
       patch(key, id, { state: 'sent', sentAt: deps.now() })
       // A pane with no Claude session has no transcript to show it in.
       if (!it.session)
@@ -224,6 +240,13 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       if (!onShow) deps.toast(error, true)
     }
     deps.changed()
+  }
+
+  function answerOf(key: string, asked: Asked): AnswerState | null {
+    const of = answerId(key, asked)
+    const entry = entries(key).find(e => e.asked && answerId(key, e.asked) === of)
+    if (entry) return entry.state === 'failed' ? { state: 'failed', error: entry.error } : { state: entry.state }
+    return answered.has(of) ? { state: 'sent' } : null
   }
 
   return {
@@ -291,6 +314,31 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       deps.releaseFiles() // the bubble and "Edit" keep them
       return deliver(key, entry.id)
     },
+
+    async say(words, asked) {
+      const page = deps.page()
+      const key = page.open
+      const text = words.trim()
+      if (!page.canMutate || !key || !text || onTheirWay.has(key) || !page.item(key) || answerOf(key, asked)) return
+      const id = `answer-${deps.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+      const entry: OutboxEntry = {
+        id,
+        text,
+        files: [],
+        attached: [],
+        full: text,
+        key: sentKey(text, `${page.t('msg.files', { n: 0 })}:`),
+        after: newestAt(page.detail) || deps.now() - 60_000,
+        state: 'sending',
+        error: '',
+        sentAt: 0,
+        asked,
+      }
+      put(key, [...entries(key), entry])
+      return deliver(key, id)
+    },
+
+    answer: answerOf,
 
     discard() {
       if (open && onTheirWay.has(open)) return
