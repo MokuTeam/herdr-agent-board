@@ -15,6 +15,8 @@ export interface Pose {
   to: number
   /** The height of the first tree in it, px: how near one stands. */
   high: number
+  /** The size whose branches are there already: one can hang something on them. */
+  out: number
   /** How far a bough of ring `n` is open: 0 folded along the trunk, 1 where it stays, a little over on the way. */
   open(n: number, bough: number): number
   /** How much of the light green of new needles is left. */
@@ -87,6 +89,8 @@ export function growth(ground: Ground) {
 
   /** When ring number `i` of the show, from 0, lets go. */
   const lets = (i: number): number => CREAK + i * RING
+  /** When the first of its boughs is out. */
+  const outAt = (i: number): number => lets(i) + 420
 
   function sizeAt(ms: number, from: number, to: number): number {
     // Twice it tries, and gives way a little.
@@ -118,6 +122,7 @@ export function growth(ground: Ground) {
       size: sizeAt(ms, from, to),
       to,
       high: near * (ground.fits(to) / near) ** smooth((ms - back) / BACK),
+      out: from + Array.from({ length: rings }, (_, i) => outAt(i)).filter(at => ms >= at).length,
       open: (n, bough) => spring(ms - lets(n - from - 1) - 130 - ORDER.indexOf(bough) * 48, 4.4, 8.4),
       young: 1 - smooth((ms - back) / (end - back)),
       shade: smooth((ms - lets(0) - 700) / 900),
@@ -138,7 +143,7 @@ export function growth(ground: Ground) {
         if (!i) hop()
       }
       for (let bough = 0; bough < BOUGHS; bough++)
-        if (passed(lets(i) + 420 + ORDER.indexOf(bough) * 48)) puff(from + i + 1, bough, ms)
+        if (passed(outAt(i) + ORDER.indexOf(bough) * 48)) puff(from + i + 1, bough, ms)
     }
     if (passed(back - 1300)) {
       ground.say('out', to)

@@ -552,7 +552,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     el.addEventListener('keydown', e => {
       const by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
       if (by) {
-        const spot = branchAt(toy.x + (by[0] ?? 0) * 0.02, toy.y + (by[1] ?? 0) * 0.02, size)
+        const spot = branchAt(toy.x + (by[0] ?? 0) * 0.02, toy.y + (by[1] ?? 0) * 0.02, reach())
         if (spot) {
           ;[toy.x, toy.y] = [spot.x, spot.y]
           keep(toy)
@@ -657,7 +657,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     const speed = velocityOf(h.trail)
     toy.air.vx = speed.x
     toy.air.vy = speed.y
-    const spot = branchAt((toy.air.x - place.left) / place.w, (toy.air.y - place.top) / place.h, size)
+    const spot = branchAt((toy.air.x - place.left) / place.w, (toy.air.y - place.top) / place.h, reach())
     if (!spot) {
       const was = host.tree().hung.some(o => o.id === toy.id)
       // Let go over the box it goes in without a word.
@@ -743,7 +743,7 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     const spot = boxSpot(toy.id)
     toy.el.hidden = false
     toy.air = { ...spot, vx: 0, vy: -240, to: 'tree' }
-    hang(toy, freeSpot(host.tree().hung.map(placeOf), size))
+    hang(toy, freeSpot(host.tree().hung.map(placeOf), reach()))
     // The place in the box is gone, and the focus with it.
     if (document.activeElement === document.body || box.contains(document.activeElement))
       toy.el.focus({ preventScroll: true })
@@ -992,6 +992,9 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
 
   // ---------------------------------------------------------------- it grows
 
+  /** The size a hook goes by: while it grows, with the branches that are out already. */
+  const reach = (): number => pose?.out ?? size
+
   const rise = growth({
     scene,
     view,
@@ -1015,12 +1018,14 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
   function grows(what: 'hear' | 'out' | 'done', to: number): void {
     const next = GROWS[to]
     if (what !== 'done') say(t(`tree.grow.${what}`), 5000)
-    else say(next ? t('tree.grow.done', { next }) : t('tree.grow.top'), 9000)
+    // With enough on it for one more by now, that is still to come.
+    else if (growsTo(host.tree()) <= to) say(next ? t('tree.grow.done', { next }) : t('tree.grow.top'), 9000)
   }
 
-  /** Whatever is taken off later, it has grown: on every device, and once. */
+  /** Whatever is taken off later, it has grown: on every device, and once. Each ring is a line in her log. */
   function mark(to: number): void {
-    if (!isDone(host.tree(), grownId(to))) host.change({ op: 'tree-done', id: grownId(to), won: [] })
+    for (let n = 1; n <= to; n++)
+      if (!isDone(host.tree(), grownId(n))) host.change({ op: 'tree-done', id: grownId(n), won: [] })
   }
 
   /** That size from now on. */
@@ -1030,6 +1035,8 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
     if (parts) green = greenOf(parts, size)
     mark(to)
     measure()
+    // What was hung meanwhile may have earned one more.
+    if (growsTo(host.tree()) > size) wait.after(1500, grow)
   }
 
   /** It grows when there is enough on it, nothing in the hand, and somebody to see it. */
@@ -1047,10 +1054,13 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
       return
     }
     asking = true
-    body(to).then(
-      () => {
+    bodyOf(host.picture, to, dry).then(
+      next => {
         asking = false
-        if (gone || !shown || !parts) return
+        // Without the picture of the rings it stays as it is; the next time asks again.
+        if (gone || !shown || !next.rings) return
+        parts = next
+        green = greenOf(parts, size)
         if (host.still()) {
           settle(to)
           for (const el of [canvas, toys]) el.animate?.([{ opacity: 0.2 }, { opacity: 1 }], 500)
@@ -1063,7 +1073,6 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
         rise.start(size, to)
       },
       () => {
-        // Without the picture of the rings it stays as it is; the next time asks again.
         asking = false
       },
     )
@@ -1142,17 +1151,10 @@ export function stage(host: TreeHost, view: HTMLElement, box: HTMLElement, log: 
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
   observer?.observe(scene)
 
-  /** Asked for again before it grows: a tree without rings has no picture of them. */
-  async function body(most: number): Promise<void> {
-    const next = await bodyOf(host.picture, most, dry)
-    if (gone) return
-    parts = next
-    green = greenOf(next, size)
-  }
-  void Promise.all([host.picture('tree-toys.webp'), body(size)]).then(
-    ([toysSheet]) => {
+  void Promise.all([host.picture('tree-toys.webp'), bodyOf(host.picture, size, dry)]).then(
+    ([toysSheet, body]) => {
       if (gone) return
-      sheet = toysSheet
+      ;[sheet, parts, green] = [toysSheet, body, greenOf(body, size)]
       measure()
       wait.after(900, grow)
     },

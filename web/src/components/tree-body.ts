@@ -19,7 +19,7 @@ export interface Parts {
   crown: HTMLCanvasElement
   /** The trunk with its stand: the lower part of that frame. */
   stand: HTMLCanvasElement
-  /** The rings, one under the other; null while none is wanted. */
+  /** The rings, one under the other; null while none is wanted, or without their picture. */
   rings: Picture | null
 }
 
@@ -53,7 +53,7 @@ export function dried(from: Picture, dry: number): HTMLCanvasElement {
 }
 
 /** Wood is redder than it is green, and no needle is. */
-export function takeApart(whole: Picture, rings: Picture | null, dry = 0): Parts {
+export function takeApart(whole: Picture, rings: Picture | null, size: number, dry = 0): Parts {
   const crown = dried(whole, 0)
   const from = Math.floor(whole.height * STAND_FROM)
   const stand = canvasOf(whole.width, whole.height - from)
@@ -70,7 +70,7 @@ export function takeApart(whole: Picture, rings: Picture | null, dry = 0): Parts
     }
     a.putImageData(needles, 0, wooden)
     b.putImageData(wood, 0, wooden - from)
-    if (rings) {
+    if (size) {
       // It goes on up into the branches: the bark under them drawn out, in their shade.
       const [top, tall] = [Math.round(whole.height * BARK.from) - from, Math.round(whole.height * BARK.tall)]
       const trunk = canvasOf(stand.width, top + tall)
@@ -91,11 +91,17 @@ export function takeApart(whole: Picture, rings: Picture | null, dry = 0): Parts
 }
 
 /** Ring `n` of a first tree `high` px high whose picture begins at 0, 0. */
-export function paintRing(ctx: CanvasRenderingContext2D, { rings }: Parts, n: number, high: number): void {
-  if (!rings) return
+export function paintRing(ctx: CanvasRenderingContext2D, { rings, crown }: Parts, n: number, high: number): void {
   const { x, y, w, h } = ringBox(n)
-  const cell = rings.height / LARGEST
-  ctx.drawImage(rings, 0, (n - 1) * cell, rings.width, cell, x * high, y * high, w * high, h * high)
+  const to = [x * high, y * high, w * high, h * high] as const
+  if (rings) {
+    const cell = rings.height / LARGEST
+    ctx.drawImage(rings, 0, (n - 1) * cell, rings.width, cell, ...to)
+    return
+  }
+  // Without their picture: the lowest branches of the first tree once more, wider.
+  const first = ringBox(0)
+  ctx.drawImage(crown, 0, first.y * crown.height, crown.width, first.h * crown.height, ...to)
 }
 
 /** `size` may be on its way from one to the next. */

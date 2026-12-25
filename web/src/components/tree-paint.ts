@@ -36,7 +36,10 @@ export async function sheets(
   return { toys, more: second }
 }
 
-/** The body's pictures taken apart, as dry as it is; its rings are asked for only by a tree that has any. */
+/**
+ * The body's pictures taken apart, as dry as it is; its rings are asked for only by a tree that has any.
+ * Their picture missing, it is drawn without it (tree-body.ts).
+ */
 export async function bodyOf(
   get: (name: string) => Promise<HTMLImageElement>,
   size: number,
@@ -45,9 +48,9 @@ export async function bodyOf(
 ): Promise<Parts> {
   const [whole, rings] = await Promise.all([
     get(small ? 'tree-small.webp' : 'tree-big.webp'),
-    size ? get(small ? 'tree-rings-small.webp' : 'tree-rings.webp') : null,
+    size ? get(small ? 'tree-rings-small.webp' : 'tree-rings.webp').catch(() => null) : null,
   ])
-  return takeApart(whole, rings, dry)
+  return takeApart(whole, rings, size, dry)
 }
 
 /** On the small tree things hang larger than life, or they would be specks. */

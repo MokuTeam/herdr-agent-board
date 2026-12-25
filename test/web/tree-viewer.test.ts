@@ -3,7 +3,9 @@
 import { afterAll, afterEach, beforeAll, expect, setSystemTime, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { applyTree, emptyTree, type Tree, type TreeOp } from '../../src/core/winter-tree.ts'
+import { bodyOf } from '../../web/src/components/tree-paint.ts'
 import { RIDDLES } from '../../web/src/models/riddles.ts'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import {
   PARCELS,
   parcelId,
@@ -14,8 +16,9 @@ import {
   TOYS,
   tasksOpen,
 } from '../../web/src/models/tree.ts'
+import { GROWS, lowestOf, placeOf } from '../../web/src/models/tree-size.ts'
 import { type Ground, growth, type Pose } from '../../web/src/viewers/tree/grow.ts'
-import { say } from '../../web/src/viewers/tree/host.ts'
+import { type PageHost, say } from '../../web/src/viewers/tree/host.ts'
 import { parcelDate } from '../../web/src/viewers/tree/parcels.ts'
 import { mount, type TreeView } from '../../web/src/viewers/tree.ts'
 
@@ -81,9 +84,11 @@ const one = (selector: string): HTMLElement => {
   return el
 }
 const later = (ms = 20) => new Promise(r => setTimeout(r, ms))
+/** The real clock, whatever a test makes of the page's own. */
+const clock = performance.now.bind(performance)
 async function until(what: () => unknown, ms = 4000): Promise<void> {
-  for (const end = performance.now() + ms; !what(); await later(10))
-    if (performance.now() > end) throw new Error(`Waited in vain: ${room().textContent}`)
+  for (const end = clock() + ms; !what(); await later(10))
+    if (clock() > end) throw new Error(`Waited in vain: ${room().textContent}`)
 }
 const press = (key: string, over: KeyboardEventInit = {}) =>
   view?.key(new win.KeyboardEvent('keydown', { key, ...over }) as unknown as KeyboardEvent)
@@ -96,7 +101,7 @@ function change(op: TreeOp): void {
   for (const told of [...listeners]) told()
 }
 
-async function open(from: Partial<Tree> = {}): Promise<void> {
+async function open(from: Partial<Tree> = {}, over: Partial<PageHost> = {}): Promise<void> {
   tree = { ...emptyTree(), ...from }
   ops = []
   head = null
@@ -125,6 +130,7 @@ async function open(from: Partial<Tree> = {}): Promise<void> {
     letter: () => letter,
     refresh: () => refresh(),
     close: () => void closed++,
+    ...over,
   })
   // Its style sheet has come.
   win.document.head.querySelector('link')?.dispatchEvent(new win.Event('load'))
@@ -1039,7 +1045,8 @@ const crowd = FULL_TREE.map((id, i) => ({
 test('opened with a full tree it has grown: marked once, told once, and everything hangs where it hung (#1634)', async () => {
   await open({ hung: crowd, seen: 99 })
   await until(() => tree.done.length)
-  expect(ops).toEqual([{ op: 'tree-done', id: 'grown-2', won: [] }])
+  // Both rings, in their order: each is a line in the frog's log.
+  expect(ops).toEqual(['grown-1', 'grown-2'].map(id => ({ op: 'tree-done', id, won: [] })))
   await until(() => one('.tree-say').textContent)
   expect(one('.tree-say').textContent).toBe(t('tree.grow.done', { next: 26 }))
   expect(tree.hung).toEqual(crowd)
@@ -1070,11 +1077,136 @@ test('behind another tab it does not grow: it waits to be looked at (#1634)', as
     expect(ops).toEqual([])
     hide(false)
     await until(() => tree.done.length)
-    expect(tree.done).toMatchObject([{ id: 'grown-2' }])
+    expect(tree.done.map(d => d.id)).toEqual(['grown-1', 'grown-2'])
   } finally {
     Reflect.deleteProperty(win.document, 'hidden')
   }
 })
+
+const image = () => win.document.createElement('img') as unknown as HTMLImageElement
+
+test('without the picture of the branches it is a whole tree still, and does not grow until that comes (#1634)', async () => {
+  let missing = true
+  const picture = async (name: string) => {
+    if (missing && name.startsWith('tree-rings')) throw new Error(name)
+    return image()
+  }
+  for (const small of [false, true]) expect((await bodyOf(picture, 2, 0, small)).rings).toBeNull()
+  await open({ won: won('duck'), hung: crowd, seen: 99 }, { picture })
+  await later(1200)
+  expect(ops).toEqual([])
+  expect(one('.tree-say').textContent).not.toBe(t('tree.grow.done', { next: 26 }))
+  // The next change asks for it again.
+  missing = false
+  change({ op: 'tree-off', id: FULL_TREE.at(-1) ?? '' })
+  await until(() => tree.done.length)
+  expect(tree.done.map(d => d.id)).toEqual(['grown-1', 'grown-2'])
+})
+
+/**
+ * The window with its motion on, on a stage of 600 by 700 px. A frame comes when `play` is told to let so
+ * many ms go by, and the pauses are short.
+ */
+async function moving(from: Partial<Tree>, run: (play: (ms: number) => void) => Promise<void>): Promise<void> {
+  const [now, ask, cancel] = [performance.now, globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame]
+  const waiting = new Map<number, FrameRequestCallback>()
+  let [at, last] = [clock(), 0]
+  const sides = { clientWidth: 600, clientHeight: 700 }
+  try {
+    for (const [side, px] of Object.entries(sides))
+      Object.defineProperty(win.HTMLElement.prototype, side, { configurable: true, get: () => px })
+    win.HTMLElement.prototype.setPointerCapture = () => {}
+    performance.now = () => at
+    globalThis.requestAnimationFrame = fn => {
+      waiting.set(++last, fn)
+      return last
+    }
+    globalThis.cancelAnimationFrame = id => void waiting.delete(id)
+    await hurried(async () => {
+      await open(from, { still: () => false })
+      await until(() => one('.tree-view').classList.contains('grows'))
+      await run(ms => {
+        for (const end = at + ms; at < end; ) {
+          at += 25
+          const now = [...waiting.values()]
+          waiting.clear()
+          for (const frame of now) frame(at)
+        }
+      })
+    })
+  } finally {
+    view?.destroy()
+    view = undefined
+    stopAllSprings()
+    performance.now = now
+    globalThis.requestAnimationFrame = ask
+    globalThis.cancelAnimationFrame = cancel
+    for (const side of Object.keys(sides)) Reflect.deleteProperty(win.HTMLElement.prototype, side)
+  }
+}
+/** None of them bends a branch, so where one hangs tells where the tree is. */
+const light = FULL_TREE.filter(id => !TOYS[id]?.heavy)
+/** Far from each other, on the first tree. */
+const few = (n: number) =>
+  light
+    .slice(0, n)
+    .map((id, i) => ({ id, x: 0.35 + (i % 4) * 0.1, y: 0.4 + i * 0.025, at: i + 1, from: 'desktop' as const }))
+
+test('while it grows one can hang things on a branch that is out already (#1634)', () =>
+  moving({ won: won('mandarin'), hung: few(GROWS[0]), seen: 99 }, async play => {
+    const el = (id: string) => one(`.tree-toy[data-toy="${id}"]`)
+    const at = (id: string) => {
+      const [, x, y] = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(el(id).style.transform) ?? []
+      return { x: Number(x), y: Number(y) }
+    }
+    const [a, b] = few(2)
+    if (!a || !b) throw new Error('Nothing hangs there')
+    /** Where a place of the tree is on the stage at this moment, by two that hang there. */
+    const spot = (x: number, y: number) => {
+      const [p, q] = [at(a.id), at(b.id)]
+      return { x: p.x + ((x - a.x) * (q.x - p.x)) / (b.x - a.x), y: p.y + ((y - a.y) * (q.y - p.y)) / (b.y - a.y) }
+    }
+    const hand = (on: Element, name: string, { x, y }: { x: number; y: number }) =>
+      on.dispatchEvent(
+        Object.assign(new win.MouseEvent(name, { clientX: x, clientY: y, bubbles: true }), { pointerId: 1 }),
+      )
+    const drag = (on: Element, from: { x: number; y: number }, to: { x: number; y: number }) => {
+      hand(on, 'pointerdown', from)
+      hand(on, 'pointermove', { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 })
+      hand(on, 'pointermove', to)
+      hand(on, 'pointerup', to)
+    }
+    const y = lowestOf(1) - 0.02
+    const id = light[5] ?? ''
+    const hangs = (id: string) => tree.hung.filter(h => h.id === id).map(placeOf)[0]?.y ?? 0
+    play(3000)
+    expect(one('.tree-view').classList.contains('grows')).toBe(true)
+    ops = []
+    drag(el(id), at(id), spot(0.45, y))
+    drag(one('.tree-item'), { x: 590, y: 10 }, spot(0.6, y))
+    expect(ops.map(op => op.op)).toEqual(['tree-hang', 'tree-hang'])
+    for (const toy of [id, 'mandarin']) expect(hangs(toy)).toBeCloseTo(y, 1)
+    play(9000)
+    expect(tree.done.map(d => d.id)).toEqual(['grown-1'])
+    expect(tree.hung).toHaveLength(GROWS[0] + 1)
+    for (const toy of [id, 'mandarin']) expect(hangs(toy)).toBeCloseTo(y, 1)
+  }))
+
+test('hung while it grows, the sixteenth makes it grow once more (#1634)', () =>
+  moving({ won: won('mandarin'), hung: few(GROWS[1] - 1), seen: 99 }, async play => {
+    const grows = () => one('.tree-view').classList.contains('grows')
+    play(3000)
+    one('.tree-item').click()
+    expect(tree.hung).toHaveLength(GROWS[1])
+    play(9000)
+    expect([grows(), tree.done.map(d => d.id)]).toEqual([false, ['grown-1']])
+    // Not "next time at sixteen" with sixteen on it.
+    expect(one('.tree-say').textContent).not.toBe(t('tree.grow.done', { next: GROWS[1] }))
+    await until(grows)
+    play(12_000)
+    expect([grows(), tree.done.map(d => d.id)]).toEqual([false, ['grown-1', 'grown-2']])
+    expect(one('.tree-say').textContent).toBe(t('tree.grow.done', { next: GROWS[2] }))
+  }))
 
 test('the eighth decoration makes it grow, and three of them do not (#1634)', async () => {
   await open({ won: won('duck'), hung: crowd.filter(h => h.id !== 'duck').slice(0, 7), seen: 99 })
