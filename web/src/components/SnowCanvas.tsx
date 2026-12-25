@@ -735,7 +735,7 @@ export function SnowCanvas({
     const icicleElement = icicleCanvasRef.current
     const canvas = canvasRef.current
     if (!anchor || !heaps || !heapElement || !icicleLayer || !icicleElement || !canvas) return
-    const { canvas: viewport, ctx: overlay, emptySize: emptyViewport } = winterSurface(canvas)
+    const { canvas: viewport, ctx: overlay } = winterSurface(canvas)
     const { canvas: heapCanvas, ctx: heapCtx } = winterSurface(heapElement)
     const { canvas: icicleCanvas, ctx: icicleCtx, emptySize: emptyIce } = winterSurface(icicleElement)
     if (!overlay || !heapCtx) return
@@ -770,10 +770,15 @@ export function SnowCanvas({
     // Keep the full-screen backing store only while something flies through it.
     // A few grains can still be settling on the page long after the sky clears.
     const sizeOverlay = (needed: boolean) => {
-      const w = needed ? Math.max(1, Math.floor(world.width * dpr)) : emptyViewport
-      const h = needed ? Math.max(1, Math.floor(world.height * dpr)) : emptyViewport
-      if (viewport.width !== w) viewport.width = w
-      if (viewport.height !== h) viewport.height = h
+      const w = needed ? Math.max(1, Math.floor(world.width * dpr)) : 1
+      const h = needed ? Math.max(1, Math.floor(world.height * dpr)) : 1
+      if (viewport.width === w && viewport.height === h) return
+      viewport.width = w
+      viewport.height = h
+      // Chromium leaves a desynchronized canvas's last picture on the screen until something is drawn
+      // on it again, which at 0 × 0 nothing can be. Without this one clear pixel the ice of the last
+      // ride came back over the cards each time the mouse woke the layer (#1636).
+      if (!needed) ctx.clearRect(0, 0, 1, 1)
     }
     let staticFlakesDirty = reducedMotion
     const fastIcicles = isFastIcicles(typeof window !== 'undefined' ? window.location.search : '')
