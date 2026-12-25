@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { DICTATION_PATH } from '../../../../src/core/dictation.ts'
+import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { CrossIcon } from '../icons.tsx'
 import { startLiveAudio } from './live-audio.ts'
@@ -141,6 +142,7 @@ export function Dictation({
   }
 
   const busy = state === 'permission' || state === 'recording' || state === 'recognizing'
+  useHoldReload(busy)
   const label = t(state === 'recording' ? 'dictation.stop' : 'dictation.start')
   return (
     <span className="dictation" data-state={state}>

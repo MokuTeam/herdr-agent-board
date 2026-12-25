@@ -2,9 +2,19 @@
 // conversations as agy leaves them: closed, at work in another process, stopped at it. Every database
 // here is made in a temp folder.
 import { Database } from 'bun:sqlite'
-import { expect, onTestFinished, test } from 'bun:test'
+import { expect, onTestFinished, spyOn, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -254,11 +264,159 @@ test('a big conversation at work is copied for its card once in ten seconds, for
   expect(card()).toEqual({ ...first, quota: 'quota' })
 })
 
-test('a small one is read at every change', () => {
-  const { agy, card } = cardOf(agyHome())
-  expect(card().tasks).toBe(1)
+test('a small one is read at every change for the picker', () => {
+  const { agy, home } = cardOf(agyHome())
+  expect(home.turnOutcome(ID, 1, 'picker')).toBeUndefined()
+  quotaError(agy, 3)
+  expect(home.turnOutcome(ID, 1, 'picker')?.kind).toBe('quota')
+})
+
+/** What agy adds to its transcript. */
+const say = (h: { root: string }, ...lines: Record<string, unknown>[]) =>
+  appendFileSync(
+    join(h.root, 'brain', ID, '.system_generated', 'logs', 'transcript.jsonl'),
+    lines.map(l => `${JSON.stringify(l)}\n`).join(''),
+  )
+const started = (idx: number) => ({
+  step_index: idx,
+  type: 'GENERIC',
+  status: 'RUNNING',
+  created_at: new Date(AT + idx).toISOString(),
+  content: `Tool is running as a background task with task id: ${ID}/task-${idx}`,
+})
+const ended = (idx: number) => ({
+  step_index: idx + 1000,
+  type: 'SYSTEM_MESSAGE',
+  source: 'SYSTEM',
+  content: `<SYSTEM_MESSAGE>\nTask id "${ID}/task-${idx}" finished with result:\nok\n</SYSTEM_MESSAGE>`,
+})
+
+test('while a task runs the database is asked once in ten seconds, whatever its size; a new task and an end show at once (#717)', () => {
+  const h = agyHome()
+  const { agy, home, later } = cardOf(h)
+  const tasks = () => home.transcriptInfo(ID)?.bgTasks?.map(t => t.stepIndex) ?? []
+  const status = (idx: number, to: number) => agy.run('UPDATE steps SET status = ? WHERE idx = ?', [to, idx])
+  expect(tasks()).toEqual([2])
+  // The end is in the database only.
+  status(2, STEP_STATUS.DONE)
+  later(9_999)
+  expect(tasks()).toEqual([2])
+  later(1)
+  expect(tasks()).toEqual([])
+
+  agy.run('INSERT INTO steps (idx, step_type, status) VALUES (3, 132, 2), (4, 132, 2)')
+  say(h, started(3), started(4))
+  expect(tasks()).toEqual([3, 4])
+  say(h, ended(3))
+  expect(tasks()).toEqual([4])
+})
+
+test('a task at rest is not asked about again, one that waits is; an action asks about each (#717)', () => {
+  const h = agyHome()
+  const { agy, home, later } = cardOf(h)
+  const tasks = () => {
+    later(10_000)
+    return home.transcriptInfo(ID)?.bgTasks?.length ?? 0
+  }
+  const WAITING = 9
+  expect(tasks()).toBe(1)
+  task(agy, WAITING)
+  expect(tasks()).toBe(0)
+  task(agy, STEP_STATUS.RUNNING)
+  expect(tasks()).toBe(1)
   task(agy, STEP_STATUS.DONE)
-  expect(card().tasks).toBe(0)
+  expect(tasks()).toBe(0)
+  // agy never does this: it shows that the card does not read for a task it saw at rest.
+  task(agy, STEP_STATUS.RUNNING)
+  expect(tasks()).toBe(0)
+  expect(home.hasRunningBgTask(ID)).toBe(true)
+})
+
+test('the last prompt and answer stay on the card through a long turn, without reading back to them (#717)', () => {
+  const h = agyHome()
+  const { home } = cardOf(h)
+  const user = (idx: number, text: string) => ({
+    step_index: idx,
+    type: 'USER_INPUT',
+    content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>`,
+  })
+  const call = (idx: number) => ({
+    step_index: idx,
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    tool_calls: [{ name: 'view_file', args: { AbsolutePath: `"/work/${idx}.ts"` } }],
+  })
+  const result = (idx: number) => ({ step_index: idx, type: 'GENERIC', status: 'DONE', content: 'w'.repeat(1900) })
+  const work = (from: number, n: number) => Array.from({ length: n }, (_, i) => (i % 2 ? result : call)(from + i))
+  say(
+    h,
+    user(10, 'Read them all'),
+    { step_index: 11, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'I start.\n\nShall I fix them too?' },
+    ...work(12, 1000),
+  )
+  const shown = () => {
+    const info = home.transcriptInfo(ID)
+    return [info?.prompt, info?.lastText, info?.question, info?.replied, info?.tool?.detail]
+  }
+  const start = ['Read them all', 'I start.\n\nShall I fix them too?', 'Shall I fix them too?', false]
+  expect(shown()).toEqual([...start, '1010.ts'])
+
+  const parse = spyOn(JSON, 'parse')
+  onTestFinished(() => parse.mockRestore())
+  say(h, ...work(1012, 2))
+  expect(shown()).toEqual([...start, '1012.ts'])
+  // The last 256 KB are some 250 lines, 500 parses with the arguments in them; all 1000 lines are 2000.
+  expect(parse.mock.calls.length).toBeLessThan(700)
+  say(h, user(1014, 'Yes, fix them'))
+  expect(shown()).toEqual(['Yes, fix them', ...start.slice(1, 3), true, '1012.ts'])
+})
+
+test('a task that started long before the end of a transcript is found, a daemon as one, and the start is read once (#717)', () => {
+  const h = agyHome()
+  const { agy, home } = cardOf(h)
+  const file = join(h.root, 'brain', ID, '.system_generated', 'logs', 'transcript.jsonl')
+  const command = (more: Record<string, string>) => ({
+    name: 'run_command',
+    args: { CommandLine: '"node server.js"', ...more },
+  })
+  const answer = (idx: number) => ({
+    step_index: idx,
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    content: 'w'.repeat(990),
+  })
+  const calls = [command({ IsDaemon: 'true' }), command({ toolSummary: '"Load test"' })]
+  rmSync(file)
+  say(
+    h,
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nServe it\n</USER_REQUEST>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: calls },
+    started(2),
+    started(3),
+    ...Array.from({ length: 3000 }, (_, i) => answer(i + 4)),
+    { step_index: 3004, type: 'USER_INPUT', content: '<USER_REQUEST>\nAnd now?\n</USER_REQUEST>' },
+    answer(3005),
+  )
+  agy.run('INSERT INTO steps (idx, step_type, status) VALUES (3, 132, 2), (3005, 15, 3)')
+  const shown = () => {
+    const info = home.transcriptInfo(ID)
+    return [info?.bgTasks?.map(t => t.detail), info?.daemonBgTasks?.map(t => t.stepIndex), info?.prompt]
+  }
+  const parse = spyOn(JSON, 'parse')
+  onTestFinished(() => parse.mockRestore())
+  expect(shown()).toEqual([['Load test'], [2], 'And now?'])
+  expect(home.hasRunningBgTask(ID)).toBe(true)
+
+  // From here on a change costs the last 256 KB, some 250 lines of these; main read 2 MB of them.
+  parse.mockClear()
+  say(h, answer(3006))
+  expect(shown()).toEqual([['Load test'], [2], 'And now?'])
+  expect(parse.mock.calls.length).toBeLessThan(300)
+  // More than that at once: all of it is read.
+  say(h, started(3007), ...Array.from({ length: 600 }, (_, i) => answer(i + 3008)), ended(3))
+  agy.run('INSERT INTO steps (idx, step_type, status) VALUES (3007, 132, 2)')
+  const info = home.transcriptInfo(ID)
+  expect([info?.bgTasks, info?.daemonBgTasks].map(list => list?.map(t => t.stepIndex))).toEqual([[3007], [2]])
 })
 
 test('the parent of a fork is read once; a conversation without one is not copied to ask again, and asked when agy closed it', () => {

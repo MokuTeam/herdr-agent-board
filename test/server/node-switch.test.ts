@@ -2,7 +2,7 @@
 // the move to the node's own board switch, with a Claude profile as the node names it, and takes its
 // own threads, time and schedule along to the new key; a delivery the node refuses because the
 // session is being moved waits as for a session at work, and `board send --now` falls back to it.
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { createNodeStore } from '../../src/adapters/node-store.ts'
 import { deliverUrgent } from '../../src/adapters/send-urgent.ts'
 import type { Route, RouteContext } from '../../src/server/http.ts'
@@ -16,7 +16,7 @@ const NEW = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
 const MASTER_OLD = `@server-1:${OLD}`
 
 function proxyWith(
-  answer: (path: string, body: unknown) => Response,
+  answer: (path: string, body: unknown, init: RequestInit) => Response | Promise<Response>,
   state = 'online',
   card: Record<string, unknown> = { status: 'idle' },
 ) {
@@ -31,7 +31,7 @@ function proxyWith(
       asked.push({ path, body })
       // A link that drops while it carries the request: its fetch fails.
       try {
-        return Promise.resolve(answer(path, body))
+        return Promise.resolve(answer(path, body, init))
       } catch (err) {
         return Promise.reject(err)
       }
@@ -58,7 +58,13 @@ function proxyWith(
   return { proxy, asked, switched }
 }
 
-async function post(proxy: ReturnType<typeof createNodeProxy>, body: unknown, action = 'switch', key = MASTER_OLD) {
+async function post(
+  proxy: ReturnType<typeof createNodeProxy>,
+  body: unknown,
+  action = 'switch',
+  key = MASTER_OLD,
+  signal?: AbortSignal,
+) {
   const rawPath = `/api/session/${encodeURIComponent(key)}/${action}`
   const ctx = {
     rawPath,
@@ -69,7 +75,10 @@ async function post(proxy: ReturnType<typeof createNodeProxy>, body: unknown, ac
     rawBody: async () => body,
     body: async () => body,
   } as unknown as RouteContext
-  const res = (await proxy.route.handle(new Request(`http://127.0.0.1${rawPath}`, { method: 'POST' }), ctx)) as Response
+  const res = (await proxy.route.handle(
+    new Request(`http://127.0.0.1${rawPath}`, { method: 'POST', ...(signal && { signal }) }),
+    ctx,
+  )) as Response
   return { status: res.status, body: (await res.json()) as Record<string, unknown> }
 }
 
@@ -129,6 +138,52 @@ describe("board switch for a node's session", () => {
       body: { error: 'node-offline', device: 'server-1' },
     })
     expect([down.asked, down.switched]).toEqual([[], []])
+  })
+
+  describe('how long it is waited for (#1522)', () => {
+    afterEach(() => {
+      delete process.env.BOARD_SWITCH_RUN_MS
+    })
+    /** A node that never answers; what Bun's own limit was, and when the request was given up. */
+    const silent = () => {
+      const seen = { own: [] as unknown[], ended: 0 }
+      const { proxy } = proxyWith((_path, _body, init) => {
+        seen.own.push((init as BunFetchRequestInit).timeout)
+        return new Promise((_, no) =>
+          init.signal?.addEventListener('abort', () => {
+            seen.ended = Date.now()
+            no(init.signal?.reason)
+          }),
+        )
+      })
+      return { proxy, seen }
+    }
+
+    test("the node's 10 minutes and a little more: Bun's own limit, 5 without a byte, is off", async () => {
+      process.env.BOARD_SWITCH_RUN_MS = '200'
+      const { proxy, seen } = silent()
+      const from = Date.now()
+      const r = await post(proxy, { to: 'agy' })
+      expect(r).toEqual({ status: 503, body: { error: 'node-offline', device: 'server-1', deliveryUnknown: true } })
+      expect(seen.own).toEqual([false])
+      expect(seen.ended - from).toBeGreaterThanOrEqual(200)
+    })
+
+    test('a page or a command that goes away ends it at once; what answers fast keeps the limit it has', async () => {
+      const { proxy, seen } = silent()
+      const page = new AbortController()
+      const gone = post(proxy, { to: 'agy' }, 'switch', MASTER_OLD, page.signal)
+      await Bun.sleep(20)
+      expect(seen.ended).toBe(0)
+      page.abort()
+      expect((await gone).status).toBe(503)
+      const other = proxyWith((_path, _body, init) => {
+        seen.own.push((init as BunFetchRequestInit).timeout)
+        return Response.json({ ok: true })
+      })
+      await post(other.proxy, {}, 'rename')
+      expect(seen.own).toEqual([false, undefined])
+    })
   })
 
   test('a delivery refused because the session is being moved waits, as for one at work', async () => {

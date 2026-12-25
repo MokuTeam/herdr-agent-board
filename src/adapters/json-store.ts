@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname } from 'node:path'
+import { fileWritten } from './folder-records.ts'
 import { knobMs } from './pacing.ts'
 
 export type Guard<T> = (value: unknown) => value is T
@@ -108,6 +109,7 @@ export function renameWithRetry(from: string, to: string, rename: (a: string, b:
   for (let attempt = 1; ; attempt++) {
     try {
       rename(from, to)
+      fileWritten(to)
       return
     } catch (err) {
       const code = errorCode(err)
@@ -162,6 +164,7 @@ export function syncFolder(path: string): void {
 function unlinkIfThere(path: string): void {
   try {
     unlinkSync(path)
+    fileWritten(path)
   } catch (err) {
     if (errorCode(err) !== 'ENOENT') throw err
   }
@@ -212,6 +215,7 @@ export function createFile(path: string, text: string, mode?: number): boolean {
   }
   try {
     linkSync(tmp, path)
+    fileWritten(path)
     syncFolder(path)
     return true
   } catch (err) {
@@ -223,6 +227,7 @@ export function createFile(path: string, text: string, mode?: number): boolean {
   }
   try {
     writeSynced(path, text, mode, 'wx')
+    fileWritten(path)
     syncFolder(path)
     return true
   } catch (err) {

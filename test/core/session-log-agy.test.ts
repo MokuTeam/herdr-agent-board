@@ -54,6 +54,12 @@ const ids = {
 }
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7])
 const PNG_BLOB = blobName(PNG)
+/** The note that stands where an image was that is not carried. */
+const lost = (name: string, why: string, words: string) => ({
+  type: 'text' as const,
+  text: `[Image not carried over: ${name}, ${words}]`,
+  lost: { name, why },
+})
 /** Two 32x32 one-colour PNGs. */
 const MAGENTA = new Uint8Array(
   Buffer.from(
@@ -487,6 +493,56 @@ describe('import what agy wrote', () => {
     expect(res.upTo).toBe(stepWatermark(rows[10] as AgyStepRow))
   })
 
+  test('an error agy showed its model is a note in its words; one it told only the user is counted (#1174)', () => {
+    const rows = [
+      agyRow(0, STEP.PLANNER_RESPONSE, 7, [msg(20, [str(1, 'cut short')])]),
+      agyRow(1, STEP.ERROR_MESSAGE, 3, [
+        msg(24, [msg(3, [str(2, 'the call had no name'), str(6, 'stack')]), num(4, 1)]),
+      ]),
+      agyRow(2, STEP.ERROR_MESSAGE, 3, [msg(24, [msg(3, [str(2, 'quota'), num(7, 429)]), num(5, 1), num(6, 1)])]),
+      agyRow(3, STEP.ERROR_MESSAGE, 3, [msg(24, [msg(3, [str(6, 'no short text')]), num(4, 1)])]),
+    ]
+    const res = importAgy(SRC, rows, null)
+    expect(res.events.map(e => [e.origin.ref, e.kind])).toEqual([['1', 'note']])
+    expect(res.events[0]).toMatchObject({ text: 'Error: the call had no name', source: 'error_message' })
+    expect(res.left).toEqual({ 'step_status:15:7': 1, error_message: 2 })
+    // Written to agy and read back, it is the same note.
+    const again = importAgy(NEW, renderAgy(res.events, opts).rows, null)
+    expect(again.events.map(content)).toEqual(res.events.map(content))
+  })
+
+  test("a call taken to the background gives the notice agy's model saw, not the output the task ended with (#1174)", () => {
+    const task = (idx: number, status: number, fields: Field[], output: string, ...more: Field[]) =>
+      agyRow(
+        idx,
+        STEP.GENERIC,
+        status,
+        [msg(140, [msg(2, [str(1, output)])]), msg(148, fields), ...more],
+        [msg(4, agyCall)],
+      )
+    const [name, path] = [str(1, 'c-1/task-4'), str(2, '/a/brain/c-1/tasks/task-4.log')]
+    const rows = [
+      task(0, 3, [name, path, str(3, 'line 1'), str(4, 'ls')], 'line 1\nline 2\nexit 0'),
+      task(1, 3, [name, path], ''),
+      // Canceled later: the model still got the notice, and no error.
+      task(2, 6, [name, path], '', msg(31, [str(2, 'canceled')])),
+      // A shape the board has not seen: the output, as for any other call.
+      task(3, 3, [str(4, 'ls')], 'exit 0'),
+    ]
+    const res = importAgy(SRC, rows, null)
+    const notice =
+      'Tool is running as a background task with task id: c-1/task-4\nTask logs are available at: /a/brain/c-1/tasks/task-4.log'
+    const results = res.events.map(e => (e.kind === 'tool_result' ? [e.parts, e.error] : e.kind))
+    expect(results).toEqual([
+      [[{ type: 'text', text: `${notice}\nLog output:\nline 1` }], undefined],
+      [[{ type: 'text', text: notice }], undefined],
+      [[{ type: 'text', text: notice }], undefined],
+      [[{ type: 'text', text: 'exit 0' }], undefined],
+    ])
+    expect(res.left).toEqual({ background_task_output: 2 })
+    expect(unknownLeft(res.left)).toEqual([])
+  })
+
   test('a step not settled is counted and not read; the steps after it are, the watermark on the last settled one', () => {
     const user = agyRow(0, STEP.USER_INPUT, 3, [msg(19, [str(2, 'Run the build.')])])
     const cut = agyRow(1, STEP.PLANNER_RESPONSE, 2, [msg(20, [str(1, 'was cut off')])])
@@ -638,7 +694,7 @@ describe('import what agy wrote', () => {
       'assistant',
       [{ type: 'text', text: 'And these two?' }, img(TEAL), img(MAGENTA)],
       [img(TEAL)],
-      [{ type: 'text', text: 'Broken.' }],
+      [{ type: 'text', text: 'Broken.' }, lost('image', 'noFile', 'agy kept neither the image nor a file of it')],
     ])
     expect(res.events.every(isSessionEvent)).toBe(true)
     expect(res.blobs).toEqual(
@@ -647,35 +703,63 @@ describe('import what agy wrote', () => {
         [blobName(TEAL), TEAL],
       ]),
     )
-    expect(res.left).toEqual({ media_without_mime: 1, media_without_bytes: 1 })
+    expect(res.left).toEqual({ media_without_mime: 1 })
     // Nothing in it is unknown to the gate any more.
     expect(unknownLeft(res.left)).toEqual([])
   })
 
-  test("a tool result's media without bytes is counted, not an image part of no bytes", () => {
+  /** A tool result with a text and `media`, each the fields of a 140.2.4. */
+  const shown = (idx: number, text: string, ...media: Field[][]) =>
+    agyRow(idx, STEP.GENERIC, 3, [msg(140, [msg(2, [str(1, text), ...media.map(m => msg(4, m))])])], [msg(4, agyCall)])
+
+  test('media without bytes and without a file: a note in its place, also when only its source is named (25)', () => {
+    const source = str(25, 'file:///work/a%20b/plan.png')
     const rows = [
-      agyRow(
-        0,
-        STEP.GENERIC,
-        3,
-        [
-          msg(140, [
-            msg(2, [
-              str(1, 'two pictures'),
-              msg(4, [str(1, 'image/png')]),
-              msg(4, [str(1, 'image/png'), bytesField(2, new Uint8Array())]),
-            ]),
-          ]),
-        ],
-        [msg(4, agyCall)],
-      ),
+      shown(0, 'two pictures', [str(1, 'image/png')], [str(1, 'image/png'), bytesField(2, new Uint8Array()), source]),
     ]
-    const res = importAgy(SRC, rows, null)
+    const asked: string[] = []
+    const res = importAgy(SRC, rows, null, file => {
+      asked.push(file.uri)
+      return 'gone'
+    })
+    const why = 'agy kept neither the image nor a file of it'
     expect(res.events).toMatchObject([
-      { kind: 'tool_result', call: 'call_42', parts: [{ type: 'text', text: 'two pictures' }] },
+      {
+        kind: 'tool_result',
+        call: 'call_42',
+        parts: [{ type: 'text', text: 'two pictures' }, lost('image', 'noFile', why), lost('plan.png', 'noFile', why)],
+      },
     ])
+    expect(res.events.every(isSessionEvent)).toBe(true)
+    // The source may have changed since, and lies anywhere: it is not read in the image's stead.
+    expect(asked).toEqual([])
     expect(res.blobs.size).toBe(0)
-    expect(res.left).toEqual({ media_without_bytes: 2 })
+    expect(res.left).toEqual({})
+  })
+
+  test('images kept in files are read, the newest first, each into its own place; one that cannot be is a note there (#1475)', () => {
+    const kept = (n: number, ...more: Field[]) => [str(1, 'image/jpeg'), str(5, `/r/brain/x/m_${n}`), ...more]
+    const rows = [
+      agyRow(0, STEP.USER_INPUT, 3, [msg(19, [str(2, 'Look.'), msg(9, kept(1)), msg(9, kept(2, str(9, 'old.png')))])]),
+      shown(1, 'three', kept(3), [str(1, 'image/png'), bytesField(2, PNG)], kept(4)),
+      agyRow(2, STEP.USER_INPUT, 3, [msg(19, [msg(9, kept(2, str(9, 'only.png')))])]),
+    ]
+    const asked: string[] = []
+    const res = importAgy(SRC, rows, null, ({ uri }) => {
+      asked.push(uri.slice(-1))
+      return uri.endsWith('2') ? 'gone' : { mime: 'image/png', bytes: uri.endsWith('3') ? TEAL : MAGENTA }
+    })
+    expect(asked).toEqual(['2', '4', '3', '2', '1'])
+    const img = (bytes: Uint8Array) => ({ type: 'image' as const, mime: 'image/png', blob: blobName(bytes) })
+    expect(res.events.map(e => ('parts' in e ? e.parts : e.kind))).toEqual([
+      // The type is the file's own, not the step's.
+      [{ type: 'text', text: 'Look.' }, img(MAGENTA), lost('old.png', 'gone', 'its file is gone')],
+      [{ type: 'text', text: 'three' }, img(TEAL), img(PNG), img(MAGENTA)],
+      [lost('only.png', 'gone', 'its file is gone')],
+    ])
+    expect([...res.blobs.keys()].sort()).toEqual([blobName(PNG), blobName(TEAL), blobName(MAGENTA)].sort())
+    expect(res.left).toEqual({})
+    expect(unknownLeft(res.left)).toEqual([])
   })
 
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {

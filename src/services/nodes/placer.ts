@@ -34,14 +34,22 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { relative, sep } from 'node:path'
-import { branchPushed, checkoutFacts, checkoutIdentity, gitInfo, headCommit } from '../../adapters/git.ts'
+import {
+  branchPushed,
+  checkoutFacts,
+  checkoutIdentity,
+  checkoutSubdir,
+  gitInfo,
+  headCommit,
+} from '../../adapters/git.ts'
 import { createNodeQueue, type NodeQueue, type NodeSource, type QueueEntry } from '../../adapters/node-queue.ts'
 import { knobMs, pace } from '../../adapters/pacing.ts'
 import { ROOT } from '../../adapters/paths.ts'
+import { settleSpawn } from '../../adapters/spawn-ledger.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { checkBranch } from '../../core/launch/names.ts'
 import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { NODE_API } from '../../core/node-door.ts'
@@ -64,6 +72,7 @@ import {
   type Verdict,
 } from '../../core/placement.ts'
 import { everyMachineHas, laneLeaves, type Portable, portable, subdirTravels } from '../../core/portable.ts'
+import { spawnTrailOf } from '../../core/spawn-limits.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { Launches, LaunchPlacer } from '../launch/launches.ts'
 import type { LaunchRequest } from '../launch/request.ts'
@@ -183,14 +192,6 @@ interface Held {
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
-
-/** A folder below the checkout as a node names it: forward slashes, '' for the checkout itself. */
-function subdirOf(root: string, cwd: string): string | null {
-  const below = relative(root, cwd)
-  if (!below) return ''
-  if (below === '..' || below.startsWith(`..${sep}`)) return null
-  return below.split(sep).join('/')
-}
 
 export function createPlacer(o: PlacerOptions): Placer {
   const clock = o.clock ?? realClock
@@ -415,6 +416,7 @@ export function createPlacer(o: PlacerOptions): Placer {
       ...(l.exactSession && { exactSession: true as const }),
       ...(l.by && { by: l.by }),
       ...(l.trust && { trust: true as const }),
+      ...(l.spawned && { spawned: l.spawned }),
     }
   }
 
@@ -440,7 +442,23 @@ export function createPlacer(o: PlacerOptions): Placer {
     } catch (err) {
       o.log(`placer: the queue: ${messageOf(err)}`)
     }
+    linkCaller(h.l)
     timerFollows()
+  }
+
+  /**
+   * A session's start that is a node's now: its caller's entry here says which session it is there
+   * (#829), also after a wait in the queue. One a node's session asked for has no entry here.
+   */
+  function linkCaller(l: Launch): void {
+    const device = l.place?.device
+    // Another agent than Claude does not go by the id given: spawn-agent's line says its own.
+    if (!l.spawned || l.state !== 'done' || !device || !l.sessionGiven || l.agent !== CLAUDE_AGENT) return
+    try {
+      settleSpawn(l.spawned.id, { pane: nodeKey(device, l.sessionGiven), session: l.sessionGiven })
+    } catch (err) {
+      o.log(`placer: the limits' ledger: ${messageOf(err)}`)
+    }
   }
 
   async function runHere(h: Held, v: Extract<Verdict, { on: string }>): Promise<'ran' | 'turned'> {
@@ -549,8 +567,10 @@ export function createPlacer(o: PlacerOptions): Placer {
       ...(l.effort && { effort: l.effort }),
       message: l.message,
       workspace: l.workspaceLabel,
-      ...(l.remote === device && l.workspaceId && { workspaceId: l.workspaceId }),
-      ...(l.remote === device && l.newWorkspace && { newWorkspace: true }),
+      // Picked in the New session window among the node's own (#948). An agent's start and a verifier's (#675)
+      // mean the workspace of that name, or one made for it (#1471).
+      ...(l.remote === device && h.task.byHand && l.workspaceId && { workspaceId: l.workspaceId }),
+      ...(l.remote === device && h.task.byHand && l.newWorkspace && { newWorkspace: true }),
       // A node's own folder (#760) goes back to it as that folder, not as a clone of its repository.
       source:
         h.source?.kind === 'repo' && h.task.origin !== LOCAL && device === h.task.origin
@@ -560,6 +580,10 @@ export function createPlacer(o: PlacerOptions): Placer {
       ...(l.by && { by: l.by }),
       // spawn-agent --trust (#798): the node answers the folder-trust dialog for its folder.
       ...(l.trust && { trust: true }),
+      // The node's limits count on from here (#829); an older node does not read it.
+      ...(l.spawned && { spawned: l.spawned }),
+      // Its id here (#1574), by which the node's page shows it once; an older node does not read it.
+      asked: l.id,
     }
   }
 
@@ -688,7 +712,9 @@ export function createPlacer(o: PlacerOptions): Placer {
           headers: { 'content-type': 'application/json' },
           body,
           signal: AbortSignal.timeout(LAUNCH_ANSWER_MS),
-        })
+          // Bun's own limit, 5 minutes without a byte, would end it while the node still clones (#1481).
+          timeout: false,
+        } as RequestInit)
       } catch {
         continue
       }
@@ -978,7 +1004,7 @@ export function createPlacer(o: PlacerOptions): Placer {
     if (!laneLeaves(l.category, cfg.lanes)) return home({ ok: false, why: { kind: 'lane' } })
     const [facts, info] = await Promise.all([git.checkout(l.cwd), git.info(l.cwd)])
     const branch = info && info.branch !== 'HEAD' ? info.branch : ''
-    const subdir = facts ? subdirOf(facts.root, l.cwd) : null
+    const subdir = facts ? checkoutSubdir(facts.root, l.cwd) : null
     // A remote a node cannot clone (a folder of this computer) is no remote for this rule.
     const remote = facts?.remote?.address && subdir !== null ? facts.remote.url : null
     const worktree = l.worktree
@@ -1014,12 +1040,14 @@ export function createPlacer(o: PlacerOptions): Placer {
 
   function adopt(e: QueueEntry): void {
     const request = e.request as unknown as LaunchRequest
-    const l = newLaunch(request, o.items())
+    const l = newLaunch(request)
     l.id = e.id
     l.sessionGiven = e.session
     if (e.exactSession) l.exactSession = true
     if (e.by) l.by = e.by
     if (e.trust) l.trust = true
+    const spawned = spawnTrailOf(e.spawned)
+    if (spawned) l.spawned = spawned
     l.startedAt = e.at
     l.state = 'queued'
     l.step = 'placing'

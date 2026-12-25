@@ -4,6 +4,7 @@ import type {
   ArchiveDoneOf,
   ArchivedOne,
   ArchiveFailure,
+  ArchiveMissing,
   ArchiveOp,
   ArchiveRequest,
   PublicArchiveRecord,
@@ -19,7 +20,7 @@ import type { SlashCommand } from '../../../src/core/slash-commands.ts'
 import type { CardSpend, ChainSpendCover, SpendCounts } from '../../../src/core/spend.ts'
 import type { ConversationTurn } from '../../../src/core/transcript.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
-import { offlineAnswer } from '../models/devices.ts'
+import { farAnswer, offlineAnswer } from '../models/devices.ts'
 
 export type { BoardCategory, BoardLimits, BoardPayload, BoardProfile, Swatch } from '../../../src/core/payload.ts'
 
@@ -127,9 +128,9 @@ export class ApiError extends Error {
 
 /** The text a toast shows for a failed call, as the board words it. */
 export function errorText(err: unknown, t: Translator): string {
-  // An action on an offline device's card (#502): "server-1 is not reachable".
+  // An action on an offline device's card (#502): "server-1 is not reachable"; or one the way there refused (#1573).
   if (err instanceof ApiError)
-    return offlineAnswer(err.reply, t) ?? (err.message || t('err.status', { code: err.status }))
+    return farAnswer(err.reply, err.status, t) ?? (err.message || t('err.status', { code: err.status }))
   return t('err.offline', { why: err instanceof Error ? err.message : String(err) })
 }
 
@@ -296,13 +297,19 @@ export interface ArchiveListing {
   records: PublicArchiveRecord[]
   /** Absent from a board that did not say. */
   undoMs?: number
+  /** The machines whose archive is not in it (#1576); absent while every one's is. */
+  missing?: ArchiveMissing[]
 }
+
+const isArchiveMissing: Guard<ArchiveMissing> = (value): value is ArchiveMissing =>
+  isReply(value) && typeof value.device === 'string'
 
 const isArchiveListing: Guard<ArchiveListing> = (value): value is ArchiveListing =>
   isReply(value) &&
   Array.isArray(value.records) &&
   value.records.every(isArchiveRecord) &&
-  (value.undoMs === undefined || typeof value.undoMs === 'number')
+  (value.undoMs === undefined || typeof value.undoMs === 'number') &&
+  (value.missing === undefined || (Array.isArray(value.missing) && value.missing.every(isArchiveMissing)))
 
 /** A session a POST /api/archive did, by its op (src/core/archive.ts ArchiveDoneOf), or did not do. */
 const isNamed = (value: unknown): value is Reply & { key: string; name: string } =>
@@ -333,9 +340,9 @@ function archiveLists<O extends ArchiveOp>(op: O, reply: Reply): Pick<ArchiveRep
   }
 }
 
-/** GET /api/archive, uncached. */
-function archiveList(): Promise<ArchiveListing> {
-  return get('/api/archive', isArchiveListing, { cache: 'no-store' })
+/** GET /api/archive, uncached; `own`: this computer's part of it only. */
+function archiveList(own = false): Promise<ArchiveListing> {
+  return get(own ? '/api/archive?local=1' : '/api/archive', isArchiveListing, { cache: 'no-store' })
 }
 
 /**

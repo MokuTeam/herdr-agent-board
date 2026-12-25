@@ -22,7 +22,6 @@ import {
   hitTestFringe,
   hitTestIcicle,
   ICE_REVIEW_AGES_SEC,
-  ICICLES_KEY,
   type Icicle,
   type IcicleWorld,
   iceLevel,
@@ -49,7 +48,6 @@ import {
   PENDULUM_DAMPING,
   PUSH_SNAP_ANGLE,
   PUSH_WOBBLE_DAMPING,
-  resolveIciclesEnabled,
   SEAM_LEVEL,
   SEAM_REFREEZE_SEC,
   SHARD_MAX,
@@ -75,6 +73,7 @@ import {
   type SnowWorld,
   syncCards,
 } from '../../web/src/models/snow.ts'
+import { ICICLES_KEY, resolveIciclesEnabled } from '../../web/src/models/winter-choice.ts'
 
 function lcg(seed = 17): () => number {
   let s = seed >>> 0

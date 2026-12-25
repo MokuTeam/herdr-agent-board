@@ -17,7 +17,7 @@ import {
 } from '../core/self-update.ts'
 import { wakeConfig, wakeSwitch } from '../core/wake/config.ts'
 import type { AdoptResult, GitResult, StepResult } from '../services/self-update.ts'
-import { madeForMaster } from './codex-dedicated.ts'
+import { madeForMaster, sameFolder } from './codex-dedicated.ts'
 import { dedicatedCodexHome } from './codex-home.ts'
 import { configFile, readConfigFile } from './config-file.ts'
 import { ARCHIVE_COMMIT_FILE } from './git.ts'
@@ -250,6 +250,8 @@ export async function runInstaller(root: string): Promise<StepResult> {
   const said = [plain.detail]
   const dedicated = dedicatedCodexHome()
   for (const dir of harnessDirs({ codexHome: dedicated }).codex.filter(codexHasBoardHooks)) {
+    // The dedicated home in another spelling (`~/.codex/`): the plain install would take its hooks' names.
+    if (dedicated && dir !== dedicated && sameFolder(dir, dedicated)) continue
     const codex =
       dir === dedicated
         ? await install(['--codex', '--codex-home', dir, ...(madeForMaster(dir) ? ['--codex-master'] : [])])

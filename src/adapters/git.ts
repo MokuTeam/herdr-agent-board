@@ -1,11 +1,12 @@
 // Git, read-only: the checkout a folder is in, and a bounded view of its changes.
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { GIT_PLACE, type GitIdentity, identityOf } from '../core/git-access.ts'
 import { parseStatus } from '../core/git-status.ts'
 import { ARCHIVE_COMMIT_FILE } from '../core/node-texts.ts'
 import { repoAddress } from '../core/portable.ts'
+import { realOrNearest } from './own-files.ts'
 import { run } from './process.ts'
 
 export { ARCHIVE_COMMIT_FILE }
@@ -307,6 +308,20 @@ export async function checkoutFacts(dir: string): Promise<CheckoutFacts | null> 
     clean: !status.truncated && status.text.trim() === '',
     headPushed: !!pushed && pushed.commit === head,
   }
+}
+
+/**
+ * Where the folder `cwd` is below its checkout's `root`, with '/' between: '' for the root itself,
+ * null when it is not below it. Git gives the root's real path, and `cwd` may go through a symlink
+ * (every folder under /var or /tmp does on macOS): when it does not look below the root as written,
+ * the real paths of both say (#1124).
+ */
+export function checkoutSubdir(root: string, cwd: string): string | null {
+  const below = (from: string, to: string): string | null => {
+    const path = relative(from, to)
+    return path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path) ? null : path.split(sep).join('/')
+  }
+  return below(root, cwd) ?? below(realOrNearest(root), realOrNearest(cwd))
 }
 
 /**

@@ -728,7 +728,8 @@ export function masterRelayRoute(
 ): Route {
   return {
     method: 'ANY',
-    path: /^\/api\//,
+    // Files of another machine's uploads folder too (#1573).
+    path: /^\/(?:api|uploads)\//,
     async handle(req, ctx) {
       const res = await relay.relay(req, {
         rawPath: ctx.rawPath,
@@ -844,8 +845,9 @@ const SESSION = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
 
 /**
  * A session moved to or from another device (#616, services/move-out.ts, services/move-in.ts): the
- * source's pack, a file of it, the call-off and the finish; the target's check, a blob by its hash,
- * the commit, the settle and its start's state. The master carries the files between them.
+ * source's pack, a file of it, the call-off, the hold and the finish; the target's check, a blob by
+ * its hash, the commit, what came of it (#1529), the settle and its start's state. The master carries
+ * the files between them.
  */
 function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
   const text = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -856,7 +858,17 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       async handle(_req, ctx) {
         const body = await ctx.rawBody().catch(() => null)
         if (!isRecord(body)) return json(400, { ok: false, why: 'body' })
-        return json(200, await m.out.pack(text(body.key), text(body.from), body.dryRun === true))
+        const [move, to] = [text(body.move) || undefined, text(body.to) || undefined]
+        return json(200, await m.out.pack(text(body.key), text(body.from), body.dryRun === true, move, to))
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/node/move/out/abort',
+      async handle(_req, ctx) {
+        const body = await ctx.rawBody().catch(() => null)
+        const move = isRecord(body) ? text(body.move) : ''
+        return move ? json(200, await m.out.callOff(move)) : json(400, { ok: false, why: 'body' })
       },
     },
     {
@@ -875,10 +887,21 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
     },
     {
       method: 'POST',
-      path: new RegExp(`^/api/node/move/out/${SESSION}/finish$`),
+      path: new RegExp(`^/api/node/move/out/${SESSION}/hold$`),
       async handle(_req, ctx) {
         const body = await ctx.rawBody().catch(() => null)
-        return json(200, await m.out.finish(ctx.params[0] ?? '', isRecord(body) ? text(body.to) : ''))
+        const [move, to] = isRecord(body) ? [text(body.move), text(body.to)] : ['', '']
+        if (!move || !to) return json(400, { ok: false, why: 'body' })
+        return json(200, await m.out.hold(ctx.params[0] ?? '', move, to))
+      },
+    },
+    {
+      method: 'POST',
+      path: new RegExp(`^/api/node/move/out/${SESSION}/finish$`),
+      async handle(req, ctx) {
+        const body = await bigJson(req)
+        const { to, pack } = isRecord(body) ? body : {}
+        return json(200, await m.out.finish(ctx.params[0] ?? '', text(to), pack))
       },
     },
     {
@@ -899,7 +922,18 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       path: '/api/node/move/in/commit',
       async handle(req) {
         const body = await bigJson(req)
-        return json(200, await m.in.commit(isRecord(body) ? body.pack : undefined))
+        const { pack, move } = isRecord(body) ? body : {}
+        return json(200, await m.in.commit(pack, text(move) || undefined))
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/node/move/in/outcome',
+      async handle(_req, ctx) {
+        const body = await ctx.rawBody().catch(() => null)
+        const [move, session] = isRecord(body) ? [text(body.move), text(body.session)] : ['', '']
+        if (!move || !session) return json(400, { ok: false, why: 'body' })
+        return json(200, await m.in.outcome(move, session))
       },
     },
     {
@@ -907,7 +941,9 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       path: '/api/node/move/in/settle',
       async handle(req) {
         const body = await bigJson(req)
-        return json(200, m.in.settle(isRecord(body) ? body.pack : undefined))
+        const { pack, move, cancelled } = isRecord(body) ? body : {}
+        const off = Array.isArray(cancelled) ? cancelled.map(String) : []
+        return json(200, m.in.settle(pack, text(move) || undefined, off))
       },
     },
     {

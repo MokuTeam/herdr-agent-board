@@ -29,7 +29,7 @@ import { ARCHIVING_MS, boardUi, FLY_BACK_MS, initialUi } from '../../web/src/sta
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, item, payload, renderInBoard } from './support/board.tsx'
 import { bothBoards } from './support/board-scene.tsx'
-import { FakeServer, launchWorld, oldLaunch } from './support/launch-sides.tsx'
+import { FakeServer, launchWorld, oldLaunch, oldMarkup } from './support/launch-sides.tsx'
 import {
   addButtonTypes,
   canonical,
@@ -223,7 +223,7 @@ const RESTING: Archive = {
   tidyItems: () => [],
   canUndo: () => false,
   undo() {},
-  panel: { open: false, records: [], returning: new Set(), armed: null, query: '', opened: 0 },
+  panel: { open: false, records: [], missing: [], returning: new Set(), armed: null, query: '', opened: 0 },
   openPanel() {},
   closePanel() {},
   togglePanel() {},
@@ -361,11 +361,6 @@ describe('the launch card of a Return', () => {
       )
       try {
         const slots = launchSlots({ t, launcher: '', pressed: () => false }, () => false)
-        const oldMarkup = (html: unknown) => {
-          const nodes = parseHtml(String(html))
-          addButtonTypes(nodes)
-          return canonical(nodes)
-        }
         for (const l of LAUNCHES) {
           expect(canonical(reactMarkup(slots.card(placeholderOf(l))))).toBe(oldMarkup(call('cardHTML', { launch: l })))
           expect(canonical(reactMarkup(slots.note(l)))).toBe(oldMarkup(call('note', l)))

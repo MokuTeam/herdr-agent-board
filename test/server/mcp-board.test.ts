@@ -7,14 +7,16 @@
 //   a tool error.
 // - What is not this computer's own client is refused: another site's page, a GET, a body that
 //   does not say it is JSON.
-import { expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { expect, onTestFinished, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dayName } from '../../src/core/mokupilot-day.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { boardConfig, rpc, tool } from '../support/mcp-client.ts'
 import { type FakePane, showPanes } from '../support/node-pair.ts'
 import { type Sandbox, sandbox } from '../support/sandbox.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 const claude = (box: Sandbox, pane: string, session: string): FakePane => ({
   pane_id: pane,
@@ -60,6 +62,7 @@ test('initialize, the tools, and two sessions through one endpoint, each as itse
     'team',
     'spawn',
     'cal',
+    'move',
   ])
 
   // At once, one by its pane, one by its session key.
@@ -117,7 +120,7 @@ test("refused: another site's page, a GET, a body that is not JSON, a header tha
 
 // spawn as spawn-agent run in the caller's session: a tab in its pane's workspace (#813 review: no
 // workspace failed every start), in its profile (its card's Claude folder) unless it names one.
-test("spawn through /mcp: a new tab in the caller's workspace and profile", async () => {
+async function spawnBox(snapshot: Record<string, unknown> = {}) {
   const box = await sandbox()
   const home = box.env.HOME as string
   const work = join(home, '.claude-work')
@@ -130,7 +133,10 @@ test("spawn through /mcp: a new tab in the caller's workspace and profile", asyn
       result: {
         snapshot: { panes: [{ ...claude(box, 'p1', 'anna-1'), workspace_id: 'wA' }], tabs: [], workspaces: [] },
       },
+      ...snapshot,
     },
+    // The owner looks at another workspace.
+    'workspace list': { result: { workspaces: [{ workspace_id: 'wB', label: 'Beta', focused: true }] } },
     'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
     'tab rename': { result: null },
     'pane run': { result: null },
@@ -149,12 +155,36 @@ test("spawn through /mcp: a new tab in the caller's workspace and profile", asyn
   ]
   const { url } = await serveBoard(box, { language: 'en', profiles }, { BOARD_TEST_PACE: '0.02' })
   boardConfig(box, url, { profiles })
+  const spawn = (
+    more: Record<string, unknown> = {},
+    as: Record<string, string> = { 'x-board-pane': 'p1', 'x-board-workspace': 'wA' },
+  ) => tool(url, 'spawn', { name: 'Acme invoices', cwd: project, brief: 'start', ...more }, as)
+  const created = () => box.calls().find(c => c[0] === 'tab' && c[1] === 'create')
+  return { box, project, work, spawn, created }
+}
 
-  const r = await tool(url, 'spawn', { name: 'Acme invoices', cwd: project, brief: 'start' }, { 'x-board-pane': 'p1' })
+/** A file whose making lets the fake herdr answer the board's first look. */
+function herdrGate(): string {
+  const gate = join(mkdtempSync(join(tmpdir(), 'mcp-gate-')), 'open')
+  onTestFinished(() => rmSync(join(gate, '..'), { recursive: true, force: true }))
+  return gate
+}
+
+test("spawn through /mcp: a new tab in the caller's workspace and profile, also before the board has read herdr (#1552)", async () => {
+  // herdr answers the board's first look only once the start was asked for.
+  const gate = herdrGate()
+  const { box, project, work, spawn, created } = await spawnBox({ waitFor: gate })
+  const asked = spawn()
+  await Bun.sleep(200)
+  expect(created()).toBeUndefined()
+  writeFileSync(gate, '')
+  const r = await asked
   expect(r, r.text).toMatchObject({ error: false })
   expect(r.text).toContain('pane=wA:p9')
-  const created = box.calls().find(c => c[0] === 'tab' && c[1] === 'create')
-  expect(created).toEqual([
+  // Counted for the session in the pane, as a start from its own shell is (#829).
+  const { entries } = JSON.parse(readFileSync(join(stateFolder(box), 'spawns.json'), 'utf8'))
+  expect(entries.map((e: { by: unknown }) => e.by)).toEqual([{ session: 'anna-1', pane: 'p1' }])
+  expect(created()).toEqual([
     'tab',
     'create',
     '--workspace',
@@ -167,6 +197,30 @@ test("spawn through /mcp: a new tab in the caller's workspace and profile", asyn
     `CLAUDE_CONFIG_DIR=${work}`,
     '--no-focus',
   ])
+}, 60_000)
+
+test('spawn through /mcp by a session key before the board has read herdr: in the workspace of its pane, not the one looked at (#1552)', async () => {
+  const gate = herdrGate()
+  const { work, spawn, created } = await spawnBox({ waitFor: gate })
+  // Its card says the profile at once, but not where it runs.
+  const asked = spawn({}, { 'x-board-session': 'anna-1' })
+  await Bun.sleep(200)
+  writeFileSync(gate, '')
+  const r = await asked
+  expect(r, r.text).toMatchObject({ error: false })
+  expect(created()?.slice(2, 4)).toEqual(['--workspace', 'wA'])
+  expect(created()).toContain(`CLAUDE_CONFIG_DIR=${work}`)
+}, 60_000)
+
+test('spawn through /mcp while herdr does not answer the board: refused with the reason, never in another profile; one that names its profile goes on (#1552)', async () => {
+  const { work, spawn, created } = await spawnBox({ error: 'no answer' })
+  const r = await spawn()
+  expect(r.error).toBe(true)
+  expect(r.text).toContain('the profile this session runs in is not known: nothing was started')
+  expect(created()).toBeUndefined()
+  const named = await spawn({ profile: 'work' })
+  expect(named, named.text).toMatchObject({ error: false })
+  expect(created()).toContain(`CLAUDE_CONFIG_DIR=${work}`)
 }, 60_000)
 
 test('spawn through /mcp from a headless MokuPilot day session: without device, device local, workspace-only, and fallback workspace', async () => {

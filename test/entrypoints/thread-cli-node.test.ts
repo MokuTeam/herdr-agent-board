@@ -542,13 +542,13 @@ test('on a node, board thread open stays here: the board window and the thread i
   expect(nothingWritten()).toBe(true)
 })
 
-test("on a node, board thread open says what the board said when it could not, and wants the thread's full key", async () => {
+test("on a node, board thread open fails with what the board said when it could not (#1575), and wants the thread's full key", async () => {
   isolatedHome()
   const failed = await run(['open', 'atlas-12'], {
     over: { openBoard: async () => ({ ok: false, error: 'The board is not running' }) },
   })
   expect(failed).toMatchObject({
-    code: 0,
+    code: 1,
     out: ['The board is not running · atlas-12 · http://127.0.0.1:12422/#thread=atlas-12'],
   })
   expect(failed.calls).toEqual([])

@@ -68,7 +68,6 @@ import { useTerminalKeys } from './hooks/useTerminalKeys.ts'
 import { useThreadLinks } from './hooks/useThreadLinks.ts'
 import { linkThreadsSheet, useThreadsContext } from './hooks/useThreads.tsx'
 import { useTodos } from './hooks/useTodos.ts'
-import { useToolbarMenu } from './hooks/useToolbarMore.ts'
 import { useT } from './i18n/I18nProvider.tsx'
 import { linkDecisionsSheet } from './models/decisions.ts'
 import { pageLayers, withLayerAfter } from './models/lifecycle.ts'
@@ -141,7 +140,7 @@ export function App() {
   }
   // Settings → Profiles…, with more than one profile folder found.
   const [profiles, setProfiles] = useState(false)
-  // Settings → Sleep and wake…, while the payload carries wake's state line; the toolbar's note opens it too.
+  // Settings → Sleep and wake…, while the payload carries wake's state line; the Status popover's note opens it too.
   const [wake, setWake] = useState(false)
   // Settings → Phones…, while the remote mode is on; a phone that asks to pair opens it.
   const [phones, setPhones] = usePhonesPanel()
@@ -348,8 +347,6 @@ export function App() {
   const todos = useTodos(menus.menu)
   // The lanes control and the profile switch folded into pills: their choices as menus.
   const picks = useSegmentPicks(menus.menu)
-  // What left the toolbar's row at a narrow width: its More menu.
-  const more = useToolbarMenu(menus.menu)
   const terminalKeys = useTerminalKeys(menus)
   useOmarchyTheme(data?.omarchy)
   const closeSettingsChild = (child: SettingsChild) => {
@@ -539,7 +536,6 @@ export function App() {
           onWake={() => setWake(true)}
           settings={settings}
           picks={picks}
-          more={more}
           onTodos={() => setTodosOpen(!todosOpen)}
           {...(threads && { onThreads: () => threads.setShown(!threads.shown) })}
           {...(decisionsOn && { onDecisions: () => setDecisionsOpen(!decisionsOpen) })}

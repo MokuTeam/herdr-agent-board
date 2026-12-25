@@ -30,6 +30,11 @@ export interface ConnectionOptions {
    * too: right after an update, that is how a new board most likely looks to the old page.
    */
   reload?: () => void
+  /**
+   * Asked at each board of another version: true, and the page stays as it is and takes that board
+   * like any other (#451, something in the page is not sent yet).
+   */
+  held?: () => boolean
   data: (value: BoardMessage) => void
   connected: (value: boolean) => void
 }
@@ -44,19 +49,21 @@ export function boardConnection({
   snapshot,
   readable = () => true,
   reload,
+  held = () => false,
   data,
   connected,
 }: ConnectionOptions) {
   let epoch = 0
   let stream: BoardStream | null = null
   let controller: AbortController | null = null
-  // The version of the board before, through every resume (the old page's state.version).
+  // The version of the board before, through every resume (the old page's state.version); while the
+  // page is held, still the one it was loaded with, so that every next board asks again.
   let version: string | null = null
-  /** Whether `value` is of another version than the board before it: then the page reloads. */
+  /** Whether `value` is of another version than the board before it: then the page reloads, unless it is held. */
   function updated(value: BoardMessage): boolean {
     if (!reload) return false
     const next = typeof value.version === 'string' ? value.version : null
-    if (version && next && next !== version) return true
+    if (version && next && next !== version) return !held()
     version = next
     return false
   }

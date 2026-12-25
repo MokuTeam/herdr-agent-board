@@ -7,6 +7,7 @@
 // lists it (core/node-door.ts). A browser's Origin must be the board's own, and the body must say it
 // is JSON, which a page of another site cannot send without a CORS preflight this server never
 // grants. Who calls comes from X-Board-Pane or X-Board-Session, read on every request.
+import { within } from '../../adapters/folders.ts'
 import { authenticateOwnerService } from '../../adapters/owner-services.ts'
 import { isOwnerServiceKey, OWNER_SERVICE_HEADER } from '../../core/owner-services.ts'
 import type { Caller, HttpMcp } from '../../entrypoints/mcp-http.ts'
@@ -30,11 +31,13 @@ export const isLoopback = (peer: string): boolean =>
 const rpcError = (status: number, message: string): Response =>
   json(status, { jsonrpc: '2.0', id: null, error: { code: -32600, message } })
 
+type CallerRef = { pane?: string; session?: string; workspace?: string }
+
 /**
  * The session the board knows by this pane, key or workspace: its key, folder, Claude folder, and
  * pane when it runs on this computer.
  */
-export type FindCaller = (ref: { pane?: string; session?: string; workspace?: string }) => {
+export type FindCaller = (ref: CallerRef) => {
   pane?: string
   session?: string
   agent?: string
@@ -54,15 +57,18 @@ export function callerOf(req: Request, find: FindCaller): Caller | null | string
   if (workspace !== undefined && !WORKSPACE.test(workspace)) return 'X-Board-Workspace is not a herdr workspace id'
   if (pane === undefined && session === undefined && workspace === undefined) return null
   // When X-Board-Pane is present, ignore X-Board-Session so a stale inherited id never pins an earlier conversation (#630).
-  const effectiveSession = pane ? undefined : session
-  const known = find({
-    ...(pane && { pane }),
-    ...(effectiveSession && { session: effectiveSession }),
-    ...(!pane && !effectiveSession && workspace && { workspace }),
-  })
-  const ownPane = pane ?? known?.pane
-  const ownSession = effectiveSession ?? known?.session
-  const ownWorkspace = workspace ?? known?.workspace
+  return callerBy({ ...(pane ? { pane } : session && { session }), ...(workspace && { workspace }) }, find)
+}
+
+/** The session by its key, else by its pane, by its workspace only with neither. */
+const lookup = ({ pane, session, workspace }: CallerRef, find: FindCaller): ReturnType<FindCaller> =>
+  find(session ? { session } : pane ? { pane } : workspace ? { workspace } : {})
+
+function callerBy(ref: CallerRef, find: FindCaller): Caller {
+  const known = lookup(ref, find)
+  const ownPane = ref.pane ?? known?.pane
+  const ownSession = ref.session ?? known?.session
+  const ownWorkspace = ref.workspace ?? known?.workspace
   return {
     ...(ownPane && { pane: ownPane }),
     ...(ownSession && { session: ownSession }),
@@ -72,6 +78,25 @@ export function callerOf(req: Request, find: FindCaller): Caller | null | string
     ...(known?.configDir && { configDir: known.configDir }),
     ...(ownWorkspace && { workspace: ownWorkspace }),
   }
+}
+
+/** How long a start waits for the board to read herdr before it is refused. */
+const READ_MS = 20_000
+
+/**
+ * The caller of a start, for a board whose herdr data is too old to know it, as right after the board
+ * started (an update does that): read again first, since its profile comes from there, and without it
+ * the new session would run in another Claude account (#1552). A caller named by its key is known by its
+ * card alone, without a folder or a pane: herdr says those, and so where the tab opens. For a caller the
+ * board has read, and any on a board that is up to date, herdr is not asked. Null when it did not answer
+ * in `ms` and nothing is known of the caller.
+ */
+export async function readCaller(
+  caller: Caller,
+  o: { find: FindCaller; stale: () => boolean; refresh: () => Promise<void>; ms?: number },
+): Promise<Caller | null> {
+  if (o.stale() && !lookup(caller, o.find)?.cwd) await within(o.refresh(), o.ms ?? READ_MS)
+  return o.stale() && !lookup(caller, o.find) ? null : callerBy(caller, o.find)
 }
 
 // A removed or unknown token gets the same file denial as a valid token without that grant.

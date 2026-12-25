@@ -2,10 +2,10 @@
 // temp repositories with a local bare repository as the remote: no network, no fetch.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { branchPushed, checkoutFacts, checkoutIdentity } from '../../src/adapters/git.ts'
+import { dirname, join } from 'node:path'
+import { branchPushed, checkoutFacts, checkoutIdentity, checkoutSubdir } from '../../src/adapters/git.ts'
 
 // Each test runs a dozen git commands; on a busy Windows machine one takes a few hundred ms.
 const GIT_MS = 30_000
@@ -84,6 +84,33 @@ function record(dir: string, branch: string, remote = 'origin') {
   git(dir, ['config', `branch.${branch}.remote`, remote])
   git(dir, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`])
 }
+
+describe('checkoutSubdir', () => {
+  test(
+    'a folder reached through a symlink is below the root git gives, which is the real path (#1124)',
+    async () => {
+      const { dir } = cloned()
+      const link = join(temp('board-link-'), 'work')
+      symlinkSync(dir, link, 'junction') // a junction on win32, a plain link elsewhere
+      const deep = join(link, 'sub', 'deep')
+      mkdirSync(deep, { recursive: true })
+      const root = (await checkoutFacts(deep))?.root ?? ''
+      expect(checkoutSubdir(root, deep)).toBe('sub/deep')
+      expect(checkoutSubdir(root, link)).toBe('')
+      expect(checkoutSubdir(root, dirname(link))).toBeNull()
+    },
+    GIT_MS,
+  )
+
+  test('no symlink: as the paths are written, there or not', () => {
+    const root = join(tmpdir(), 'no-such-checkout')
+    expect(checkoutSubdir(root, root)).toBe('')
+    expect(checkoutSubdir(root, join(root, 'web', 'src'))).toBe('web/src')
+    expect(checkoutSubdir(root, join(root, '..cache'))).toBe('..cache')
+    expect(checkoutSubdir(root, `${root}-2`)).toBeNull()
+    expect(checkoutSubdir(root, dirname(root))).toBeNull()
+  })
+})
 
 describe('checkoutFacts', () => {
   test(

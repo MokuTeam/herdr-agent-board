@@ -136,13 +136,15 @@ try {
     }
   } else if (mode === 'report') {
     // herdr takes a resume command only once it sees Claude in the pane, and only with a seq newer
-    // than its own hook's report: try again for a while.
+    // than its own hook's report: try again for a while. That hook counts nanoseconds in its sh
+    // (Linux, macOS), milliseconds in its PowerShell, so the seq does too (#1534).
     const session = process.argv[3]
     const args = /^[0-9a-f-]{36}$/i.test(session ?? '') && resumeArgs(cfg.wakeCommand, session)
     for (const delay of args ? [1, 2, 3, 5, 8] : []) {
       await new Promise(r => setTimeout(r, delay * 1000))
       try {
-        const report = ['pane', 'report-agent-session', process.env.HERDR_PANE_ID, '--source', 'herdr:claude', '--agent', 'claude', '--seq', String(Date.now()), '--agent-session-id', session, '--', ...args]
+        const seq = process.platform === 'win32' ? Date.now() : Date.now() * 1_000_000
+        const report = ['pane', 'report-agent-session', process.env.HERDR_PANE_ID, '--source', 'herdr:claude', '--agent', 'claude', '--seq', String(seq), '--agent-session-id', session, '--', ...args]
         execFileSync(process.env.HERDR_BIN_PATH || 'herdr', report, { stdio: 'ignore', timeout: 10_000, windowsHide: true })
         break
       } catch {}

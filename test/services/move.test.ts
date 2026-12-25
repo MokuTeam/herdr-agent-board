@@ -12,7 +12,7 @@ import { moveAsleep } from '../../src/services/move.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { isolatedHome } from '../support/env.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { inTerminal, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(30_000)
 
@@ -200,7 +200,7 @@ test('board move: an asleep session goes to Work with its conversation and trust
   fakeClaudeOn(bin)
   const log = join(box.dir, 'claude.json')
   const proc = Bun.spawn(
-    [process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', SID, '--profile', 'default'],
+    [process.execPath, ...inTerminal, join(root, 'src/entrypoints/cli.ts'), 'resume', SID, '--profile', 'default'],
     {
       cwd: w.cwd,
       env: { ...box.env, PATH: `${bin}${delimiter}${box.env.PATH}`, FAKE_CLAUDE_LOG: log },

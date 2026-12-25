@@ -22,8 +22,8 @@ import {
   seasonSettings,
   type TeamPlace,
 } from '../models/seasons.ts'
-import { SNOW_KEY } from '../models/snow.ts'
 import { offersTeam } from '../models/team.ts'
+import { SNOW_KEY } from '../models/winter-choice.ts'
 import { useBoardContext } from './BoardProvider.tsx'
 import { storage } from './storage.ts'
 

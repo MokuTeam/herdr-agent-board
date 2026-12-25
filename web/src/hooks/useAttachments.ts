@@ -7,6 +7,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import { type Attachment, previewsAsImage, screenshotName } from '../models/composer.ts'
 import { remotePage } from '../models/remote-page.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
+import { useHoldReload } from './useHoldReload.ts'
 import { useLatest } from './useLatest.ts'
 
 export interface AttachmentsApi {
@@ -32,6 +33,7 @@ export function useAttachments(sessionKey?: string | null): AttachmentsApi {
   // The list as of now, for uploads that finish later.
   const current = useRef(list)
   const seq = useRef(0)
+  useHoldReload(list.length > 0)
 
   const [controls] = useState(() => {
     const commit = (next: readonly Attachment[]) => {

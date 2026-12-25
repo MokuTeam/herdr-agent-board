@@ -1,21 +1,17 @@
 // The snow layers and the page (#1058): the heaps are laid out in the page and scroll with it, so a
 // normal scroll never measures or asks for a frame. A tall board moves its pixel buffers in strips.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { act, useRef } from 'react'
 import { applyWinter, type Snowman, type Winter, type WinterOp } from '../../src/core/winter.ts'
-import { coldLevel, ICICLES_KEY, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
-import {
-  FLAKE_VARIANTS,
-  IDLE_TIMEOUT_MS,
-  LIGHT_AFTER,
-  SLOW_AFTER,
-  SNOW_FULL_KEY,
-  SNOW_KEY,
-} from '../../web/src/models/snow.ts'
+import { coldLevel, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
+import { IDLE_TIMEOUT_MS, LIGHT_AFTER, SLOW_AFTER } from '../../web/src/models/season-pace.ts'
+import { defaults, SEASONS_KEY } from '../../web/src/models/seasons.ts'
+import { FLAKE_VARIANTS } from '../../web/src/models/snow.ts'
 import { figureOf } from '../../web/src/models/snowman.ts'
+import { ICICLES_KEY, SNOW_FULL_KEY, SNOW_KEY } from '../../web/src/models/winter-choice.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { resetWinter } from '../../web/src/state/winter.ts'
 import { board, item, payload } from './support/board.tsx'
@@ -431,6 +427,160 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(win.document.querySelectorAll('.snowman').length).toBe(0)
     } finally {
       await unmount()
+      kept.done()
+    }
+  })
+
+  const eggs = (kept: { ops: WinterOp[] }) => kept.ops.flatMap(op => (op.op === 'tree-done' ? [op.id] : []))
+  const keyOn = (el: Element, key: string) =>
+    act(async () => void el.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })))
+
+  test('the frog is stroked to and fro, by hand or with the arrows; a hand passing by is no stroke, and she is not sent to work (#1495)', async () => {
+    const kept = winterBoard()
+    const { settle, unmount } = await mount(0)
+    try {
+      await frames(400)
+      const frog = win.document.querySelector('.snow-frog') as HTMLElement
+      const over = (xs: number[], buttons = 0) =>
+        act(async () => {
+          for (const x of xs) point('pointermove', frog, x, FLOOR, { buttons })
+        })
+      await over([900, 910, 920, 930, 940, 950])
+      await over([948, 951, 949, 950])
+      expect(eggs(kept)).toEqual([])
+      await over([930, 910, 930, 950, 930, 910, 930, 950], 1)
+      await settle()
+      expect([eggs(kept), frog.dataset.mood]).toEqual([['egg-pet'], 'purr'])
+      // A mouse's stroke ends as a click, and that is part of it.
+      await act(async () => void point('click', frog, 950, FLOOR))
+      expect(frog.dataset.clearing).toBeUndefined()
+      // A finger's ends without one, and the first tap after it is a tap.
+      const press = (type: string, x: number) =>
+        act(
+          async () => void point(type, frog, x, FLOOR, { pointerType: 'touch', buttons: type === 'pointerup' ? 0 : 1 }),
+        )
+      await frames(400)
+      await press('pointerdown', 950)
+      for (const x of [930, 910, 930, 950, 930, 910, 930, 950]) await press('pointermove', x)
+      await press('pointerup', 950)
+      await frames(400)
+      expect(pending.size).toBe(0)
+      await press('pointerdown', 950)
+      await press('pointerup', 950)
+      await act(async () => void point('click', frog, 950, FLOOR))
+      expect(frog.dataset.clearing).toBe('1')
+      await frames(400)
+      kept.ops.length = 0
+      resetWinter()
+      kept.winter = { built: 0, snowmen: [] }
+      for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'ArrowLeft']) await keyOn(frog, key)
+      await settle()
+      expect(eggs(kept)).toEqual(['egg-pet'])
+    } finally {
+      await unmount()
+      kept.done()
+    }
+  })
+
+  test('a snowman sneezes at the third press on his nose, and stands the other way after a while alone (#1495)', async () => {
+    const man: Snowman = { id: 'man-one', x: 0.5, r: [26, 20, 15], look: 'senior', n: 1, at: 1, melt: 0 }
+    const kept = winterBoard([man])
+    const { settle, unmount } = await mount(0)
+    const realNow = performance.now.bind(performance)
+    let hidden = false
+    Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => hidden })
+    const away = async (ms: number) => {
+      hidden = true
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+      const from = performance.now()
+      performance.now = () => Math.max(realNow(), from + ms)
+      hidden = false
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+      performance.now = realNow
+      await settle()
+    }
+    try {
+      await settle()
+      await frames(400)
+      const frog = win.document.querySelector('.snow-frog') as HTMLElement
+      const track = win.document.querySelector('.snow-frog-track') as HTMLElement
+      const el = win.document.querySelector('.snowman') as HTMLElement
+      await keyOn(frog, 'ArrowUp')
+      await keyOn(frog, 'ArrowUp')
+      expect([eggs(kept), el.dataset.sneeze]).toEqual([[], undefined])
+      await keyOn(frog, 'ArrowUp')
+      expect([eggs(kept), el.dataset.sneeze]).toEqual([['egg-nose'], '1'])
+      // A glance at another tab is no while.
+      await away(3000)
+      expect(track.dataset.turned).toBeUndefined()
+      await away(25_000)
+      expect([track.dataset.turned, eggs(kept)]).toEqual(['1', ['egg-nose']])
+      await keyOn(frog, 'ArrowUp')
+      expect([track.dataset.turned, eggs(kept)]).toEqual([undefined, ['egg-nose', 'egg-turned']])
+      await frames(400)
+      expect(pending.size).toBe(0)
+      expect(kept.winter.snowmen).toEqual([man])
+    } finally {
+      performance.now = realNow
+      Reflect.deleteProperty(win.document, 'hidden')
+      await unmount()
+      kept.done()
+    }
+  })
+
+  test('a snowman the board keeps stands there when the snow comes late to the page, and after it was off and on (#1460)', async () => {
+    const { createRoot } = await import('react-dom/client')
+    const { SeasonLayer } = await import('../../web/src/components/SeasonLayer.tsx')
+    const { I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx')
+    const { winterPart } = await import('../../web/src/parts.ts')
+    const { SeasonProvider } = await import('../../web/src/state/SeasonProvider.tsx')
+    const { setSnowEnabled } = await import('../../web/src/state/snow.ts')
+    const scene = await import('../../web/src/parts/winter.ts')
+    const was = winterPart.module.get()
+    winterPart.module.set(null)
+    const load = spyOn(winterPart, 'load').mockImplementation(async () => null)
+    const kept = winterBoard([{ id: 'man-one', x: 0.5, r: [26, 20, 15], look: 'senior', n: 1, at: 1, melt: 0 }])
+    win.localStorage.setItem(SEASONS_KEY, JSON.stringify({ ...defaults, choice: 'winter' }))
+    win.localStorage.setItem(SNOW_KEY, '1')
+    clock = performance.now()
+    pending.clear()
+    const root = createRoot(win.document.getElementById('snow') as HTMLElement)
+    const settle = (ms = 5) => act(async () => new Promise<void>(r => setTimeout(r, ms)))
+    const men = () =>
+      Array.from(win.document.querySelectorAll<HTMLElement>('.snowman'), el => [el.dataset.man, el.dataset.fresh])
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board()}>
+              <SeasonProvider>
+                <SeasonLayer />
+              </SeasonProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        ),
+      )
+      // The cards come in first.
+      await settle(600)
+      expect([load.mock.calls.length, men()]).toEqual([1, []])
+      await act(async () => winterPart.module.set(scene))
+      await settle()
+      await frames(60)
+      expect(men()).toEqual([['man-one', undefined]])
+      await act(async () => setSnowEnabled(false))
+      await frames(120)
+      await settle()
+      expect(men()).toEqual([])
+      await act(async () => setSnowEnabled(true))
+      await settle()
+      expect(men()).toEqual([['man-one', undefined]])
+      expect(kept.ops).toEqual([])
+    } finally {
+      await act(async () => root.unmount())
+      load.mockRestore()
+      winterPart.module.set(was)
+      win.localStorage.removeItem(SEASONS_KEY)
+      win.localStorage.setItem(SNOW_KEY, '1')
       kept.done()
     }
   })
@@ -936,7 +1086,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     })
     page.phone = true
     try {
-      const { setIciclesEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+      const { setIciclesEnabled } = await import('../../web/src/state/snow.ts')
       const { unmount, render, settle } = await mount(0, 16)
       try {
         await frames(80)
@@ -994,7 +1144,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     try {
       const { settle, unmount } = await mount()
       try {
-        const { setSnowFull } = await import('../../web/src/components/SnowCanvas.tsx')
+        const { setSnowFull } = await import('../../web/src/state/snow.ts')
         const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
         const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles > canvas')
         expect(root.getAttribute('data-snow-light')).toBe('1')
@@ -1405,7 +1555,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   })
 
   test('the frog-on-snowblower button mounts only with snow on, sits outside aria-hidden, and drives to clear on click (#1088)', async () => {
-    const { setSnowEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+    const { setSnowEnabled } = await import('../../web/src/state/snow.ts')
     const { settle, unmount } = await mount()
     try {
       const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
@@ -1953,7 +2103,8 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       win.localStorage.setItem(SNOW_KEY, '1')
       win.localStorage.setItem(ICICLES_KEY, '1')
       const { createRoot } = await import('react-dom/client')
-      const { SnowCanvas, setIciclesEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+      const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
+      const { setIciclesEnabled } = await import('../../web/src/state/snow.ts')
       const host = win.document.getElementById('snow')
       if (!host) throw new Error('missing #snow host')
       const root = createRoot(host)

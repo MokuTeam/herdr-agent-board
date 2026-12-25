@@ -6,8 +6,9 @@
 // The table names the master-owned paths, one group at a time (T1: threads; T4a, #780: time,
 // calendar, journal, presence, their settings and the categories; T4b, #786: Team, Devices and its
 // setup forms, starts, moves to a device, and bulk requests that name another machine's session). A node also passes up
-// a request that names another machine's session (`/api/session/@<device>:<key>/...`), which the
-// master hands to its own node proxy.
+// a request that names another machine's session (`/api/session/@<device>:<key>/...`), its terminal
+// (`/api/term/@<device>:<key>/...`, #830), the view of its browser tabs (`/api/browser/@<device>:<key>/...`,
+// #1605) or a start there (`/api/launch/@<device>:<id>/...`, #1574), which the master hands to its own node proxy.
 //
 // Only the master dials (the door), so a request rides a stream the master holds open on the node's
 // door, as the MokuPilot bridge does (#700):
@@ -15,7 +16,8 @@
 //                   `event: close` { id }   the caller went away
 //   master -> node  POST /api/node/master-relay/res/<id>     { status, headers, body?, more? }
 //                   POST /api/node/master-relay/stream/<id>  { data?, done?, error? }   when `more`
-//                   GET  /api/node/master-relay/req/<id>/body                         a large body
+//                   GET  /api/node/master-relay/req/<id>/body                         a large body, or a
+//                   terminal's (#830) or a browser view's: 404 once its caller gave up, so it is not typed late
 // Bodies and chunks are base64, so any bytes cross. Each side reads the other's messages field by
 // field.
 //
@@ -28,6 +30,7 @@
 // - a session: the caller named one of the node's own sessions (`X-Board-Session`), as the uplink's
 //   `board` calls do (#508). It reads (threads, any machine's session) but never writes: an HTTP
 //   write is recorded as the owner's, and a session writes with `board thread` and `board send`.
+//   Another machine's terminal is not for it at all, its screen too (#830), nor is its browser (#1605).
 // - the owner: the node's own page or a sessionless terminal, held to what the owner may do from
 //   away (server/streams.ts remoteRefusal): nothing on the master's screen, and of the panels kept
 //   for the master's own computer (localOnly) only the settings of the features it runs for the
@@ -36,12 +39,15 @@
 // Settings → The whole board (#887) asks for the master's own settings under `/api/master/`
 // (MASTER_SCOPE): the owner's only, those paths only, the passkey's window on the node's own page.
 import { MASTER_SCOPE_PREFIX } from './node-key.ts'
-import { keyedPath } from './node-proxy.ts'
-import { nodeKey, parseNodeKey } from './nodes.ts'
+import { deviceKey, keyedPath, nodePath, nodeQuery, staysPath } from './node-proxy.ts'
+import { keyForNode, nodeKey, parseNodeKey } from './nodes.ts'
+import { isOwnerServiceKey } from './owner-services.ts'
 import { hasUnprintable } from './team.ts'
-import { MAX_UPLOAD, TEAM_FILE_PATH, THREAD_FILE_PATH } from './upload-name.ts'
+import { MAX_UPLOAD, TEAM_FILE_PATH, THREAD_FILE_PATH, UPLOAD_FILE_PATH } from './upload-name.ts'
 
-const TEAM_UPLOAD_PATH = '/api/team/upload'
+const UPLOAD_PATHS: ReadonlySet<string> = new Set(['/api/team/upload', '/api/upload'])
+/** A file's bytes by its path, for the page that has the board's file token. */
+const FS_BYTES = /^\/api\/fs\/(?:raw|download)$/
 
 export type RelayMethod = 'GET' | 'POST'
 
@@ -65,9 +71,14 @@ export interface RelayEntry {
   noPage?: true
   /**
    * Relayed only when the body says so (#786, relayBodyWants): `device`, a move to another device;
-   * `foreign`, a bulk request that names another machine's session. Any other body stays here.
+   * `foreign`, a request that names another machine's session. Any other body stays here. `key` (#1573):
+   * only when the query's `key` names another machine's session.
    */
-  when?: 'device' | 'foreign'
+  when?: 'device' | 'foreign' | 'key'
+  /** The owner's only, a GET too (#1573): never a node session's. */
+  ownerOnly?: true
+  /** It takes the file token of the board it is asked on (#1573): the node's stays there, the master puts its own. */
+  token?: true
   /** Longer head wait (ms) for entries whose master work takes minutes (device moves, #990). */
   headMs?: number
 }
@@ -122,7 +133,18 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'moves', method: 'POST', path: /^\/api\/move$/, when: 'device', headMs: RELAY_MOVE_HEAD_MS },
   { group: 'moves', method: 'POST', path: /^\/api\/sleep$/, when: 'foreign' },
   { group: 'moves', method: 'POST', path: /^\/api\/archive$/, when: 'foreign' },
+  { group: 'archive', method: 'GET', path: /^\/api\/archive$/ },
   { group: 'moves', method: 'POST', path: /^\/api\/schedule$/, when: 'foreign' },
+  // What another machine's session has beside its own path (#1573), the owner's only: its tasks, its
+  // files, a file sent with a message, its secret form (the node knows by its cards whose that is).
+  // `open` acts on a screen, so the master refuses it: this computer's own copy of the path is not opened.
+  { group: 'card', method: 'POST', path: /^\/api\/todos$/, when: 'foreign' },
+  { group: 'card', method: 'POST', path: /^\/api\/fs\/(?:stat|preview|html|open)$/, when: 'foreign' },
+  { group: 'card', method: 'GET', path: FS_BYTES, when: 'key', ownerOnly: true, token: true, stream: true },
+  { group: 'card', method: 'GET', path: /^\/api\/fs\/html$/, when: 'key', ownerOnly: true, stream: true },
+  { group: 'card', method: 'GET', path: UPLOAD_FILE_PATH, when: 'key', ownerOnly: true, stream: true },
+  { group: 'card', method: 'POST', path: /^\/api\/upload$/, when: 'key', headMs: RELAY_MOVE_HEAD_MS },
+  { group: 'secret', method: 'POST', path: /^\/api\/secret\/[0-9a-f]{12}$/ },
   { group: 'payload', method: 'GET', path: /^\/api\/board-slices$/, relayOnly: true },
   { group: 'cli', method: 'POST', path: /^\/api\/node-cli$/, relayOnly: true },
   { group: 'reveal', method: 'POST', path: /^\/api\/node-reveal$/, relayOnly: true },
@@ -202,13 +224,29 @@ export function masterScopeBody(innerPath: string, body: string): boolean {
 /** The decisions' path (#781), whose session keys the master reads as the node's own (relayedDecisions). */
 export const DECISIONS_PATH = '/api/decisions'
 
+/** The owner's agent switches (#216), whose bodies and answers name sessions (#1579). */
+export const TEAM_AGENTS_PATH = '/api/team/agents'
+
+/**
+ * Whether a relayed write changes what the slices show at once (#784, #1574): a question, a start, a
+ * schedule entry, a card's task or secret form (#1573), the mark of a Team master (#1579).
+ */
+export const relayedChange = (rawPath: string): boolean =>
+  rawPath === DECISIONS_PATH ||
+  rawPath === '/api/schedule' ||
+  rawPath === '/api/todos' ||
+  rawPath === TEAM_AGENTS_PATH ||
+  /^\/api\/(?:launch|secret)(?:\/|$)/.test(rawPath)
+
 /**
  * A key as the node's page names it, as the master names it (#781): the node's own session's bare
- * key gets the device's prefix; one with a prefix already (another machine's) stays. Null: not a key.
+ * key gets the device's prefix, the master's own (`@<selfId>:<key>` there, #904) loses its (#1569);
+ * any other machine's stays. Null: not a key.
  */
-export function relayedSessionKey(key: string, device: string): string | null {
+export function relayedSessionKey(key: string, device: string, selfId = ''): string | null {
   if (!key || key.length > 1024 || hasUnprintable(key)) return null
-  if (parseNodeKey(key)) return key
+  const at = parseNodeKey(key)
+  if (at) return at.device === selfId ? at.key : key
   try {
     return nodeKey(device, key)
   } catch {
@@ -226,23 +264,106 @@ export function relayedDecisions(
   url: URL,
   body: unknown,
   device: string,
+  selfId = '',
 ): { url: URL; body: unknown } | null {
   if (method === 'GET') {
     const session = url.searchParams.get('session')
     if (session === null) return { url, body }
-    const key = relayedSessionKey(session, device)
+    const key = relayedSessionKey(session, device, selfId)
     if (!key) return null
     const next = new URL(url)
     next.searchParams.set('session', key)
     return { url: next, body }
   }
   if (!isObject(body) || typeof body.key !== 'string') return { url, body }
-  const key = relayedSessionKey(body.key, device)
+  const key = relayedSessionKey(body.key, device, selfId)
   return key ? { url, body: { ...body, key } } : null
+}
+
+/** The threads' paths whose bodies and answers name sessions (#1569): the list and one thread, not its files or the stream. */
+export const relayThreadsPath = (rawPath: string): boolean =>
+  /^\/api\/threads(?:\/[^/]+)?$/.test(rawPath) && rawPath !== '/api/threads/events'
+
+/**
+ * A thread write from node `device`'s page as the master runs it (#1569): the session it is handed to
+ * (`to` of a new one, `assignee`) as the master names it. Every other field as it came.
+ */
+export function masterThreadBody(body: unknown, device: string, selfId: string): unknown {
+  return namedForMaster(body, ['to', 'assignee'], device, selfId)
+}
+
+/** A body from node `device`'s page, the sessions (`{ key }`) in these `fields` as the master names them. */
+function namedForMaster(body: unknown, fields: readonly string[], device: string, selfId: string): unknown {
+  if (!isObject(body)) return body
+  const out = { ...body }
+  for (const field of fields) {
+    const at = out[field]
+    if (!isObject(at) || typeof at.key !== 'string' || isOwnerServiceKey(at.key)) continue
+    out[field] = { ...at, key: relayedSessionKey(at.key, device, selfId) ?? at.key }
+  }
+  return out
+}
+
+/**
+ * The master's answer about threads as node `device`'s page names its sessions (#1569): the node's own
+ * by their bare keys, the master's own under its id, as its cards there have them (#904): who a thread
+ * is handed to, who wrote what, the sessions of a case.
+ */
+export function threadsAnswerForNode(raw: unknown, device: string, selfId: string): unknown {
+  const named = (key: unknown): unknown => {
+    if (typeof key !== 'string' || isOwnerServiceKey(key)) return key
+    const at = parseNodeKey(key)
+    if (at) return at.device === device ? at.key : key
+    try {
+      return nodeKey(selfId, key)
+    } catch {
+      return key // A key no machine's prefix can carry, or a master that knows no id of its own.
+    }
+  }
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk)
+    if (!isObject(v)) return v
+    const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]))
+    return v.kind === 'session' ? { ...out, key: named(v.key) } : out
+  }
+  const out = walk(raw)
+  if (!isObject(out) || !isObject(out.case) || !Array.isArray(out.case.sessions)) return out
+  const sessions = out.case.sessions.map(s => (isObject(s) ? { ...s, key: named(s.key) } : s))
+  return { ...out, case: { ...out.case, sessions } }
+}
+
+/**
+ * A change of the agent switches from node `device`'s page as the master runs it (#1579): the session
+ * marked as a master, shared under a name or made the listener as the master names it. Every other field
+ * as it came.
+ */
+export function masterAgentsBody(body: unknown, device: string, selfId: string): unknown {
+  return namedForMaster(body, ['master', 'publishAlias', 'listener'], device, selfId)
+}
+
+/**
+ * The master's answer about the agent switches as node `device`'s page names its sessions (#1579): the
+ * listener and each session teammates can address, by the names its cards have (#904).
+ */
+export function agentsAnswerForNode(raw: unknown, device: string, selfId: string): unknown {
+  if (!isObject(raw)) return raw
+  const named = (at: unknown): unknown =>
+    isObject(at) && typeof at.key === 'string' && !isOwnerServiceKey(at.key)
+      ? { ...at, key: keyForNode(at.key, device, selfId) ?? at.key }
+      : at
+  return {
+    ...raw,
+    ...(isObject(raw.listener) && { listener: named(raw.listener) }),
+    ...(Array.isArray(raw.exposed) && {
+      exposed: raw.exposed.map(e => (isObject(e) ? { ...e, session: named(e.session) } : e)),
+    }),
+  }
 }
 
 /** The relay-only paths (RelayEntry.relayOnly), as the master answers them. */
 export const BOARD_SLICES_PATH = '/api/board-slices'
+/** Its query while a page is open on the node (#1605): the master looks for browser tabs then, as for a page of its own. */
+export const SLICES_PAGE = '?page=1'
 export const NODE_CLI_PATH = '/api/node-cli'
 /**
  * A reveal on a node whose page went to its master (#841): a notification's session or
@@ -322,6 +443,10 @@ export function ownerCliOf(raw: unknown): OwnerCli | null {
   return { cmd, argv: argv as string[], ...(typeof lane === 'string' && { lane }) }
 }
 
+/** Whether a request takes the master's file token in place of the node's, which stayed there (#1573). */
+export const relayTokened = (method: string, rawPath: string): boolean =>
+  RELAY_TABLE.some(e => e.token === true && e.method === method && e.path.test(rawPath))
+
 /** Whether a path is one of the table's (#780). */
 export const relayTablePath = (method: string, rawPath: string): boolean =>
   RELAY_TABLE.some(e => e.method === method && e.path.test(rawPath))
@@ -343,8 +468,27 @@ export const RELAY_OWNER_SETTINGS: ReadonlySet<string> = new Set([
 export const relayOwnerSetting = (method: string, rawPath: string, who: RelayWho | undefined): boolean =>
   who?.kind === 'owner' && RELAY_OWNER_SETTINGS.has(rawPath) && relayTablePath(method, rawPath)
 
-/** What a request is to the relay: a path of the table, or another machine's session. */
-export type RelayMatch = { kind: 'table'; entry: RelayEntry } | { kind: 'keyed'; device: string }
+/**
+ * What a request is to a terminal (#830) or the view of a browser tab (#1605): its screen as a stream, the
+ * list of the tabs, or one that acts there (opens, closes, types, clicks).
+ */
+export type RelayTerm = 'stream' | 'tabs' | 'write'
+
+/** What a request is to the relay: a path of the table, or another machine's session; `term`: its terminal, or its `browser`. */
+export type RelayMatch =
+  | { kind: 'table'; entry: RelayEntry }
+  | { kind: 'keyed'; device: string; term?: RelayTerm; browser?: true }
+
+/** What goes up of a terminal's or a browser view's requests, as a node's door takes them (core/node-door.ts): never `focus`. */
+function termRest(area: string | undefined, method: string, rest: string): RelayTerm | null {
+  if (area === 'browser') {
+    if (method === 'GET') return rest === '/stream' ? 'stream' : rest === '/tabs' ? 'tabs' : null
+    return method === 'POST' && rest === '/input' ? 'write' : null
+  }
+  if (area !== 'term') return null
+  if (method === 'GET') return /^\/(?:agent|shell)\/stream$/.test(rest) ? 'stream' : null
+  return method === 'POST' && /^\/(?:agent|shell)\/(?:open|close|input)$/.test(rest) ? 'write' : null
+}
 
 /**
  * The relay's reading of a request (its path as it came, no query), or null when it is not the
@@ -356,8 +500,15 @@ export function relayMatch(method: string, rawPath: string, skip: (device: strin
   const entry = RELAY_TABLE.find(e => e.method === method && e.path.test(rawPath))
   if (entry) return { kind: 'table', entry }
   const keyed = keyedPath(rawPath)
-  if (keyed?.area !== 'session' || skip(keyed.device)) return null
-  return { kind: 'keyed', device: keyed.device }
+  if (!keyed || skip(keyed.device)) return null
+  if (keyed.area === 'session') return { kind: 'keyed', device: keyed.device }
+  // The buttons of a start on another machine (#1574), as its own page's: core/node-door.ts.
+  if (keyed.area === 'launch')
+    return method === 'POST' && /^\/(?:dismiss|trust|close)$/.test(keyed.rest)
+      ? { kind: 'keyed', device: keyed.device }
+      : null
+  const term = termRest(keyed.area, method, keyed.rest)
+  return term && { kind: 'keyed', device: keyed.device, term, ...(keyed.area === 'browser' && { browser: true }) }
 }
 
 /** The request headers that go up: what the master's routes read. Never a cookie, Origin or Authorization. */
@@ -365,20 +516,30 @@ export const RELAY_REQUEST_HEADERS: readonly string[] = [
   'content-type',
   'accept',
   'last-event-id',
+  'range',
   'x-board',
   'x-filename',
+  'x-unpack',
+  'x-sha256',
   // The MokuTab bridge's client line for the store's log (#860); never its token.
   'x-ns-store-client',
+  // The order of a terminal's keys sent ahead of each other's answers (#830), said back in the answer.
+  'x-term-order',
+  'x-browser-order',
 ]
 
 /** The answer headers that come back. */
 export const RELAY_ANSWER_HEADERS: readonly string[] = [
   'content-type',
   'content-disposition',
+  'content-range',
+  'accept-ranges',
   'content-security-policy',
   'cache-control',
   'x-content-type-options',
   'retry-after',
+  'x-term-order',
+  'x-browser-order',
 ]
 
 /** The header a caller names the session it is with. */
@@ -392,7 +553,7 @@ export const RELAY_INLINE_BYTES = 64 * 1024
 export const RELAY_BODY_MAX = 1024 * 1024
 
 export const relayBodyMax = (method: string, raw: string): number =>
-  method === 'POST' && raw === TEAM_UPLOAD_PATH ? MAX_UPLOAD : RELAY_BODY_MAX
+  method === 'POST' && UPLOAD_PATHS.has(raw) ? MAX_UPLOAD : RELAY_BODY_MAX
 /** The largest answer that is not a stream. */
 export const RELAY_ANSWER_MAX = 4 * 1024 * 1024
 /** The largest stream chunk, before base64. */
@@ -405,6 +566,9 @@ export const RELAY_ERRORS = {
   owner: 'master-relay-owner',
   session: 'master-relay-session',
   sessionWrite: 'master-relay-session-write',
+  sessionTerm: 'master-relay-session-terminal',
+  sessionBrowser: 'master-relay-session-browser',
+  sessionFile: 'master-relay-session-file',
   remote: 'master-relay-remote',
   path: 'master-relay-path',
   loop: 'master-relay-loop',
@@ -424,6 +588,9 @@ export const RELAY_MESSAGES: Readonly<Record<string, string>> = {
     "The master's owner turned off requests from this computer (nodes.devices.<id>.owner: false in the master's config.json).",
   [RELAY_ERRORS.session]: 'The session named in X-Board-Session is not a session of this computer.',
   [RELAY_ERRORS.sessionWrite]: 'A session reads through the relay but does not write: use board thread in the session.',
+  [RELAY_ERRORS.sessionTerm]: "Another machine's terminal opens from the board's page only, not for a session.",
+  [RELAY_ERRORS.sessionBrowser]: "Another machine's browser opens from the board's page only, not for a session.",
+  [RELAY_ERRORS.sessionFile]: "Another machine's files open from the board's page only, not for a session.",
   [RELAY_ERRORS.remote]: "This is served by the master board: open it on this computer's own page or on the master.",
   [RELAY_ERRORS.path]: 'The master does not take this path from a node.',
   [RELAY_ERRORS.loop]: "A node's own session is not asked through its master.",
@@ -459,6 +626,8 @@ export interface RelayRequest {
   hasBody?: true
   /** A fetched body's SHA-256 (hex): what the master checks it by and keys a write with. */
   bodySha?: string
+  /** When the node sent it, by its own clock: told for a terminal's keys and a browser tab's input, never done late (#1605). */
+  at?: number
 }
 
 export interface RelayHead {
@@ -521,11 +690,11 @@ function whoOf(raw: unknown): RelayWho | null {
 /** A request as it came on the stream, or null. */
 export function relayRequestOf(raw: unknown): RelayRequest | null {
   if (!isObject(raw)) return null
-  const { id, method, path, headers, who, idem, body, hasBody, bodySha } = raw
+  const { id, method, path, headers, who, idem, body, hasBody, bodySha, at } = raw
   if (!isRelayId(id) || (method !== 'GET' && method !== 'POST')) return null
   if (
     typeof path !== 'string' ||
-    !path.startsWith('/api/') ||
+    !(path.startsWith('/api/') || UPLOAD_FILE_PATH.test(rawPathOf(path))) ||
     path.length > RELAY_PATH_MAX ||
     /[\s\0#]/.test(path) ||
     !plainPath(rawPathOf(path))
@@ -540,6 +709,7 @@ export function relayRequestOf(raw: unknown): RelayRequest | null {
   if (body !== undefined && hasBody) return null
   if (hasBody !== true ? bodySha !== undefined : typeof bodySha !== 'string' || !/^[0-9a-f]{64}$/.test(bodySha))
     return null
+  if (at !== undefined && !Number.isSafeInteger(at)) return null
   return {
     id,
     method,
@@ -549,6 +719,7 @@ export function relayRequestOf(raw: unknown): RelayRequest | null {
     ...(idem !== undefined && { idem }),
     ...(body !== undefined && { body }),
     ...(hasBody === true && { hasBody: true as const, bodySha: bodySha as string }),
+    ...(at !== undefined && { at: at as number }),
   }
 }
 
@@ -583,13 +754,39 @@ export function relayChunkOf(raw: unknown): RelayChunk | null {
   }
 }
 
-/** The path without its query, as the table tests it. */
+/** A session, its terminal or its browser, the master's own by the bare key masterPath leaves too. */
+const ONE_SESSION = /^\/api\/(session|term|browser)\/([^/]+)(\/.*)?$/
+
+/** A Windows file from its drive on, each name one that Windows keeps as it is: none of dots, none that ends in a dot or a space. */
+const WINDOWS_FILE = /^[A-Za-z]:(?:\\[^\\/:*?"<>|]*[^\\/:*?"<>|. ])+$/
+
 /**
- * Whether a path (as it came, no query) is dispatched as it reads: no backslash, no "." or ".."
- * segment in any spelling, nothing a URL parser would fold into another path. The master holds a
- * node's path to the table only once it is plain, so the path it checks is the path it runs.
+ * Whether a key's segment names a pi session of a Windows computer, whose key is its file (#1485): the
+ * one key with backslashes. In the one spelling the page and nodePath write it, with every one encoded.
+ */
+function windowsPi(segment: string): boolean {
+  try {
+    const key = decodeURIComponent(segment)
+    const file = parseNodeKey(key)?.key ?? key
+    return (
+      encodeURIComponent(key) === segment && /\.jsonl$/i.test(file) && WINDOWS_FILE.test(file) && !hasUnprintable(file)
+    )
+  } catch {
+    // A broken escape, or half of a character pair, which has no encoding.
+    return false
+  }
+}
+
+/**
+ * Whether a path (as it came, no query) is dispatched as it reads: no backslash but in the key of a
+ * Windows pi session, no "." or ".." segment in any spelling, nothing a URL parser would fold into
+ * another path. The master holds a node's path to the table only once it is plain, so the path it
+ * checks is the path it runs.
  */
 export function plainPath(raw: string): boolean {
+  const one = ONE_SESSION.exec(raw)
+  // Such a key is looked at by itself, the rest of its path as every other.
+  if (one && windowsPi(one[2] ?? '')) return staysPath(raw) && plainPath(`/api/${one[1]}/key${one[3] ?? ''}`)
   if (raw.includes('\\') || /%5c/i.test(raw)) return false
   // A letter, digit or -._~ spelled as %XX reads as another path to a string route
   // (`/api/threads/%65vents` is `/api/threads/events`): one spelling only.
@@ -604,27 +801,43 @@ export function plainPath(raw: string): boolean {
     }
     if (word === '.' || word === '..') return false
   }
-  try {
-    return new URL(`http://relay.invalid${raw}`).pathname === raw
-  } catch {
-    return false
-  }
+  return staysPath(raw)
 }
 
+/** The path without its query, as the table tests it. */
 export const rawPathOf = (path: string): string => {
   const q = path.indexOf('?')
   return q < 0 ? path : path.slice(0, q)
 }
 
+/** The other machine's session a query names by its `key` (#1573), or null. */
+export const queryKey = (search: string): { device: string; key: string } | null =>
+  deviceKey(new URLSearchParams(search).get('key'))
+
 /**
  * The path the master runs for a keyed request: a key of the master's own device loses its
  * prefix (the master knows its own sessions by their bare keys); any other stays for the node proxy.
+ * One in the query (#1573) goes whole: the master's routes read its own files by their paths alone.
  */
 export function masterPath(path: string, selfId: string): string {
+  if (!selfId) return path
   const raw = rawPathOf(path)
+  const search = path.slice(raw.length)
   const keyed = keyedPath(raw)
-  if (!keyed || !selfId || keyed.device !== selfId) return path
-  return `/api/${keyed.area}/${encodeURIComponent(keyed.key)}${keyed.rest}${path.slice(raw.length)}`
+  if (keyed) return keyed.device === selfId ? `${nodePath(keyed)}${search}` : path
+  const named = RELAY_TABLE.some(e => e.when === 'key' && e.path.test(raw)) ? queryKey(search) : null
+  return named?.device === selfId ? `${raw}${nodeQuery(new URLSearchParams(search), ['key'])}` : path
+}
+
+/**
+ * Whether the master runs a relayed request at this path (no query), masterPath's: the last look before
+ * its routes. `term`: what the relay matched it as; a terminal's or a browser's path is for that alone.
+ */
+export function relayRuns(method: string, rawPath: string, term?: RelayTerm): boolean {
+  if (!plainPath(rawPath)) return false
+  const one = ONE_SESSION.exec(rawPath)
+  if (term || (one && one[1] !== 'session')) return !!term && termRest(one?.[1], method, one?.[3] ?? '') === term
+  return one !== null || relayMatch(method, rawPath, () => false) !== null
 }
 
 // ---------------------------------------------------------------- T4b (#786)
@@ -636,16 +849,21 @@ export const BULK_FIELD: Readonly<Record<string, 'targets' | 'keys'>> = {
   '/api/archive': 'keys',
 }
 
+/** The routes whose JSON body names its one session by `key` (#1573): its tasks, and its files (RELAY_TABLE). */
+export const relayCardBody = (path: string): boolean =>
+  path === '/api/todos' || /^\/api\/fs\/(?:stat|preview|html|open)$/.test(path)
+
 /**
  * Whether a body-gated entry (RelayEntry.when) goes up for this body (#786): a move to a device
- * other than this computer (`local`) or of another machine's session here, or a bulk request
+ * other than this computer (`local`) or of another machine's session here, or a request
  * naming a session of another machine than `self`. Anything else, a body that is no JSON object too, stays with this board's own route.
  */
 export function relayBodyWants(when: 'device' | 'foreign', path: string, body: unknown, self: string): boolean {
   if (!isObject(body)) return false
-  if (path === '/api/schedule') {
-    const ref = body.op === 'cancel-all' ? body.key : body.id
-    const at = typeof ref === 'string' ? parseNodeKey(ref) : null
+  if (path === '/api/schedule' || relayCardBody(path)) {
+    // Tasks' board-wide setting is this board's own (Settings), whatever else the body has.
+    if (path === '/api/todos' && body.op === 'settings') return false
+    const at = deviceKey(path === '/api/schedule' && body.op !== 'cancel-all' ? body.id : body.key)
     return !!at && at.device !== self
   }
   const field = BULK_FIELD[path]
@@ -724,6 +942,12 @@ export function masterScheduleBody(body: unknown, selfId: string): unknown {
   const at = typeof body[field] === 'string' ? parseNodeKey(body[field] as string) : null
   if (!at || at.device !== selfId) return body
   return { ...body, [field]: at.key }
+}
+
+/** A body of relayCardBody's routes as the master runs it (#1573): a key of its own loses its prefix. */
+export function masterCardBody(body: unknown, selfId: string): unknown {
+  const at = isObject(body) ? deviceKey(body.key) : null
+  return at && at.device === selfId ? { ...(body as object), key: at.key } : body
 }
 
 /**

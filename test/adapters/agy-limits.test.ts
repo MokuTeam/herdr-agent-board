@@ -170,7 +170,13 @@ describe('agy-statusline entrypoint & installAgySettings', () => {
         }),
       },
     } as unknown as Deps
-    const launches = { decorate: <T>(x: T) => x, list: () => [], observe: () => {} } as unknown as Launches
+    const launches = {
+      decorate: <T>(x: T) => x,
+      list: () => [],
+      shown: () => [],
+      took: () => false,
+      observe: () => {},
+    } as unknown as Launches
     const now = Date.now()
     const deviceWith = (
       id: string,

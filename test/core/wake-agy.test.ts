@@ -8,6 +8,7 @@ import { inputDraft } from '../../src/core/dialogs/input-box.ts'
 import {
   type AgySleeper,
   type AgySnapshot,
+  agyReportArgs,
   agyResumeArgv,
   agySleeperPane,
   agySleepingOf,
@@ -23,6 +24,48 @@ import {
 const ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
 const ID2 = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
 const RULE = '─'.repeat(50)
+
+describe('agyReportArgs (#1525)', () => {
+  const at = 1_760_000_000_123
+  const seqOn = (platform: string): string | undefined => agyReportArgs('w1:p2', ID, null, at, platform)[8]
+
+  test("the seq is in the unit herdr's own agy hook counts in: nanoseconds in its sh, milliseconds in its PowerShell", () => {
+    expect(seqOn('linux')).toBe('1760000000123000000')
+    expect(seqOn('darwin')).toBe('1760000000123000000')
+    expect(seqOn('win32')).toBe('1760000000123')
+  })
+
+  test("herdr takes the hook's next report after the board's, on each platform", () => {
+    // herdr drops a report whose seq is not greater than the last one's. The hook's, a millisecond later.
+    const next = { linux: 1_760_000_000_124_000_000n, darwin: 1_760_000_000_124_000_000n, win32: 1_760_000_000_124n }
+    for (const [platform, hook] of Object.entries(next)) expect(hook).toBeGreaterThan(BigInt(seqOn(platform) ?? 0))
+  })
+
+  test('the rest as before: the source, the agent, the conversation, and its transcript when there is one', () => {
+    const args = [
+      'pane',
+      'report-agent-session',
+      'w1:p2',
+      '--source',
+      'herdr:antigravity_cli',
+      '--agent',
+      'agy',
+      '--seq',
+    ]
+    expect(agyReportArgs('w1:p2', ID, null, at, 'linux')).toEqual([
+      ...args,
+      '1760000000123000000',
+      '--agent-session-id',
+      ID,
+    ])
+    expect(agyReportArgs('w1:p2', ID, '/home/me/a b.jsonl', at, 'linux').slice(9)).toEqual([
+      '--agent-session-id',
+      ID,
+      '--agent-session-path',
+      '/home/me/a b.jsonl',
+    ])
+  })
+})
 
 describe('agyDraft', () => {
   const auto = 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'

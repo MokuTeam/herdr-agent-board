@@ -8,6 +8,7 @@ import type { Translator } from '../../src/core/types.ts'
 import { useLatest } from './hooks/useLatest.ts'
 import { useT } from './i18n/I18nProvider.tsx'
 import { bring, ownBuild, type PartMissing, partFiles, wholeLanguage, whyMissing } from './i18n/texts.ts'
+import { unsent } from './models/unsent.ts'
 import type { Board } from './state/BoardProvider.tsx'
 import { Store, useStore } from './state/store.ts'
 
@@ -19,8 +20,10 @@ const MISSING_MS = 15_000
 /** Says that a part of the page or a language did not come, with a reload as the way out. */
 export function sayMissing(why: PartMissing, t: Translator, toast: Board['toast']): void {
   // What is typed in a message box is kept as it is typed (models/drafts.ts): a reload loses none of it.
+  // Files and the rest a page waits for (models/unsent.ts) it does lose, and the note says that.
+  const updated = unsent() ? 'error.partUpdatedUnsent' : 'error.partUpdated'
   const action = { label: t('error.reload'), run: () => location.reload() }
-  toast(t(why === 'updated' ? 'error.partUpdated' : 'error.partOffline'), true, { action, ms: MISSING_MS })
+  toast(t(why === 'updated' ? updated : 'error.partOffline'), true, { action, ms: MISSING_MS })
 }
 
 export class Part<M> {
@@ -62,6 +65,9 @@ export class Part<M> {
 export const settingsPart = new Part(partFiles('settings'), () => import('./parts/settings.ts'))
 /** The other side panels, and the owner's confirmation window, which shares its words with Team. */
 export const panelsPart = new Part(partFiles('panels'), () => import('./parts/panels.ts'))
+/** The winter, and the other seasons with the sky (#1460): never ahead, only where one is on (components/SeasonLayer.tsx). */
+export const winterPart = new Part(partFiles('winter'), () => import('./parts/winter.ts'))
+export const seasonsPart = new Part(partFiles('seasons'), () => import('./parts/seasons.ts'))
 
 /** The part while the page has it; `wanted` loads it, and `onMissing` hears when it did not come. */
 export function usePart<M>(part: Part<M>, wanted: boolean, onMissing: (why: PartMissing) => void): M | null {

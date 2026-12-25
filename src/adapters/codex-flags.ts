@@ -1,8 +1,10 @@
 // Codex's TUI, started with no config override, joins the shared background server (the app-server
 // daemon): the session runs in that process, with its env, not the pane's. herdr's hook then finds
 // no HERDR_PANE_ID (the pane never learns the session's id), the board's hooks and `board` in the
-// agent's tools do not know the pane, and CODEX_HOME of the tab is ignored. `--no-daemon` runs the
-// session in the TUI's own process, with the pane's env (any `-c` override does the same).
+// agent's tools do not know the pane, and a node's variables do not arrive. (CODEX_HOME of the tab was
+// ignored too; 0.178.0 runs a server for each home.) `--no-daemon` runs the session in the TUI's own
+// process, with the pane's env, and any `-c` override does the same: for a new, a resumed and a forked
+// session alike (tried with 0.178.0, #1591).
 import { runTree } from './process.ts'
 
 const found = new Map<string, Promise<boolean>>()

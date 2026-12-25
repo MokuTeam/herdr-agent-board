@@ -398,7 +398,7 @@ describe('the child', () => {
       const dir = join(root, 'src', 'entrypoints')
       mkdirSync(dir, { recursive: true })
       const print =
-        "console.log([process.env.HERDR_PANE_ID, process.env.HERDR_WORKSPACE_ID, process.env.CLAUDE_CONFIG_DIR, process.argv.slice(2).join(' ')].join('|'))"
+        "console.log([process.env.HERDR_PANE_ID, process.env.HERDR_WORKSPACE_ID, process.env.CLAUDE_CONFIG_DIR, process.argv.slice(2).join(' ')].join('|'), ...(process.env.BOARD_MCP_CALLER > '1' ? [process.env.BOARD_MCP_CALLER] : []))"
       writeFileSync(join(dir, 'cli.ts'), print)
       writeFileSync(join(dir, 'spawn-agent.ts'), print)
       const asked: string[] = []
@@ -407,16 +407,17 @@ describe('the child', () => {
         env: () => ({ PATH: process.env.PATH, HERDR_WORKSPACE_ID: 'board-own', CLAUDE_CONFIG_DIR: '/board' }),
         cwd: root,
         exists: () => false,
-        workspaceOf: async pane => {
+        paneOf: async pane => {
           asked.push(pane)
-          return pane === 'p1' ? 'wA' : undefined
+          if (pane === 'p3') return { workspace: 'wA', session: 'anna-1' }
+          return pane === 'p1' ? { workspace: 'wA' } : {}
         },
         fallbackWorkspace: async c => (c.session === 'day-1' ? 'w12' : undefined),
       })
       const spawn = { program: 'spawn-agent' as const, argv: ['--name', 'cleo'] }
       const caller = { pane: 'p1', configDir: '/home/anna/.claude-work' }
       expect((await run(spawn, caller)).out).toEqual(['p1|wA|/home/anna/.claude-work|--name cleo'])
-      // Pane caller prefers live workspaceOf(pane) over a stale header workspace, falling back only when undefined.
+      // Pane caller prefers the live workspace of its pane over a stale header workspace, falling back only when undefined.
       expect((await run(spawn, { pane: 'p1', workspace: 'w0' })).out).toEqual(['p1|wA||--name cleo'])
       expect((await run(spawn, { pane: 'p2', workspace: 'w0' })).out).toEqual(['p2|w0||--name cleo'])
       expect((await run({ program: 'board', argv: ['agents'] }, caller)).out).toEqual([
@@ -428,6 +429,32 @@ describe('the child', () => {
       expect((await run(spawn, { session: 'ben-1' })).out).toEqual(['|||--name cleo'])
       expect((await run(spawn, null)).out).toEqual(['|||--name cleo'])
       expect(asked).toEqual(['p1', 'p1', 'p2'])
+      // The session herdr shows in the pane goes along for spawn-agent's limits (#829), for no other command.
+      expect((await run(spawn, { pane: 'p3' })).out).toEqual(['p3|wA||--name cleo anna-1'])
+      expect((await run({ program: 'board', argv: ['agents'] }, { pane: 'p3' })).out).toEqual(['p3|||agents'])
+      expect(asked).toHaveLength(4)
+
+      // The caller is read again for spawn only (#1552); one nobody knows goes on only with a profile named.
+      const reads: unknown[] = []
+      const early = childRunner({
+        root,
+        env: () => ({ PATH: process.env.PATH }),
+        cwd: root,
+        exists: () => false,
+        readCaller: async c => {
+          reads.push(c)
+          return c.pane === 'p1' ? { ...c, configDir: '/home/anna/.claude-work' } : null
+        },
+      })
+      expect((await early(spawn, { pane: 'p1' })).out).toEqual(['p1||/home/anna/.claude-work|--name cleo'])
+      const refused = await early(spawn, { pane: 'p2' })
+      expect([refused.code, refused.out]).toEqual([1, []])
+      expect(refused.err[0]).toContain('nothing was started')
+      const named = { ...spawn, argv: [...spawn.argv, '--profile', 'work'] }
+      expect((await early(named, { pane: 'p2' })).out).toEqual(['p2|||--name cleo --profile work'])
+      expect((await early({ program: 'board', argv: ['agents'] }, { pane: 'p2' })).out).toEqual(['p2|||agents'])
+      expect((await early(spawn, null)).out).toEqual(['|||--name cleo'])
+      expect(reads).toEqual([{ pane: 'p1' }, { pane: 'p2' }, { pane: 'p2' }])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

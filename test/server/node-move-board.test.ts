@@ -16,6 +16,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import type { Item } from '../../src/core/types.ts'
+import { serveBoard } from '../support/board-server.ts'
 import { nodePair, type Pair } from '../support/node-pair.ts'
 import type { Sandbox } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
@@ -84,10 +85,15 @@ const entryFile = (box: Sandbox, id: string): string => join(stateFolder(box), '
 const cardOf = (box: Sandbox): Record<string, unknown> => JSON.parse(readFileSync(join(box.cards, `${S}.json`), 'utf8'))
 const calls = (box: Sandbox): string[] => box.calls().map(a => a.join(' '))
 
-/** A fake herdr-wake that lists S asleep, its pane closed, while `asleep()` says so. */
-async function fakeWake(cwd: () => string, asleep: () => boolean): Promise<{ url: string; close(): void }> {
+/** A fake herdr-wake that lists S asleep, its pane closed, while `asleep()` says so; `wakes`: what a board asked it to wake. */
+async function fakeWake(
+  cwd: () => string,
+  asleep: () => boolean,
+): Promise<{ url: string; wakes: string[]; close(): void }> {
+  const wakes: string[] = []
   const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
+    if (req.method === 'POST' && req.url?.startsWith('/wake')) wakes.push(req.url)
     const s = {
       session: S,
       pane: '',
@@ -99,11 +105,14 @@ async function fakeWake(cwd: () => string, asleep: () => boolean): Promise<{ url
     res.end(JSON.stringify(req.url?.startsWith('/sleeping') ? (asleep() ? [s] : []) : {}))
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() }
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, wakes, close: () => server.close() }
 }
 
-/** herdr ready to resume `session` in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9. */
-function resumable(box: Sandbox, cwd: string, session = S): void {
+/**
+ * herdr ready to resume `session` in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9;
+ * `tabs` false: it makes no tab. `up` false: Claude is not up in it yet.
+ */
+function resumable(box: Sandbox, cwd: string, session = S, tabs = true, up = true): void {
   const fresh = {
     pane_id: 'wP:p9',
     tab_id: 'wP:t9',
@@ -118,9 +127,13 @@ function resumable(box: Sandbox, cwd: string, session = S): void {
   box.state({
     'api snapshot': { result: { snapshot: { panes: [shell], tabs: [], workspaces } } },
     'workspace list': { result: { workspaces } },
-    'tab create': { result: { tab: { tab_id: 'wP:t9' }, root_pane: { pane_id: 'wP:p9', terminal_id: 'term-9' } } },
+    ...(tabs && {
+      'tab create': { result: { tab: { tab_id: 'wP:t9' }, root_pane: { pane_id: 'wP:p9', terminal_id: 'term-9' } } },
+    }),
     'pane run': { result: null },
-    'pane get': { seq: [{ result: { pane: { ...fresh, agent: null } } }, { result: { pane: fresh } }] },
+    'pane get': {
+      seq: [{ result: { pane: { ...fresh, agent: null } } }, ...(up ? [{ result: { pane: fresh } }] : [])],
+    },
     'pane list': { result: { panes: [shell] } },
     // Claude's empty input box: a resume that herdr calls idle waits for it (#1295).
     'pane read': { text: `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}` },
@@ -150,6 +163,33 @@ const post = async (url: string, body: unknown): Promise<{ status: number; body:
 }
 const items = async (url: string): Promise<Item[]> =>
   ((await (await fetch(`${url}/api/board`)).json()) as { items: Item[] }).items
+
+/**
+ * The pair ready for a move: its nodes linked, S read by the master. A board says `ready` once it listens,
+ * and refuses a move (409) until its first look at herdr is done, which a busy machine ends after the link is up.
+ */
+async function readyToMove(pair: Pair): Promise<void> {
+  for (const n of pair.nodes) await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+  await waitFor(
+    async () => (await items(pair.master.url)).some(i => i.key === S && i.sleeping),
+    () => {},
+  )
+}
+
+/** A move whose master is stopped under it. One that is answered is not under way: said at once, not waited for. */
+const moveCutOff = (url: string): Promise<void> =>
+  post(url, { targets: [S], device: 'server-1' }).then(
+    r => {
+      throw new Error(`the move is not under way: ${JSON.stringify(r.body)}`)
+    },
+    () => {},
+  )
+
+/** Whether the board has noted that a move's reminder went in there: right after its file, and it stays once that fired. */
+const tookReminder = (box: Sandbox): boolean => {
+  const dir = join(stateFolder(box), 'moves-in')
+  return existsSync(dir) && readdirSync(dir).some(f => readFileSync(join(dir, f), 'utf8').includes('"abc123"'))
+}
 
 /** The master's checkout of feature-x, S's conversation run in it, its card, and a reminder. */
 function masterSession(box: Sandbox): string {
@@ -184,9 +224,18 @@ function masterSession(box: Sandbox): string {
   return cwd
 }
 
-async function pairWithSession(o: { nodeEnv?: (id: string) => Record<string, string> } = {}): Promise<{
+async function pairWithSession(
+  o: {
+    nodeEnv?: (id: string) => Record<string, string>
+    masterCfg?: Record<string, unknown>
+    startWaitMs?: number
+  } = {},
+): Promise<{
   pair: Pair
   cwd: string
+  /** What each board asked its herdr-wake to wake. */
+  masterWakes: string[]
+  nodeWakes: string[]
   nodeAsleep: (on: boolean) => void
   close(): void
 }> {
@@ -206,7 +255,7 @@ async function pairWithSession(o: { nodeEnv?: (id: string) => Record<string, str
     masterSetup: box => {
       masterCwd = masterSession(box)
     },
-    masterCfg: { wakeUrl: masterWake.url },
+    masterCfg: { wakeUrl: masterWake.url, ...o.masterCfg },
     masterPanes: () => [],
     nodeCfg: () => ({ wakeUrl: nodeWake.url }),
     ...(o.nodeEnv && { nodeEnv: o.nodeEnv }),
@@ -214,12 +263,15 @@ async function pairWithSession(o: { nodeEnv?: (id: string) => Record<string, str
       mkdirSync(join(home(box), '.claude'), { recursive: true })
       writeFileSync(join(home(box), '.claude', '.credentials.json'), '{}')
     },
-    masterEnv: { BOARD_MOVE_START_WAIT_MS: '20000' },
+    masterEnv: { BOARD_MOVE_START_WAIT_MS: String(o.startWaitMs ?? 20_000) },
   })
   nodeCwd = join(pair.nodes[0]?.box.dir ?? '', 'example.com', 'anna', 'atlas-feature-x', 'web')
+  await readyToMove(pair)
   return {
     pair,
     cwd: masterCwd,
+    masterWakes: masterWake.wakes,
+    nodeWakes: nodeWake.wakes,
     nodeAsleep: on => {
       onNode = on
     },
@@ -235,7 +287,6 @@ test('board move --device takes a sleeping session in a clean pushed checkout to
   try {
     const node = pair.nodes[0]
     if (!node) throw new Error('no node')
-    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
     const sub = join(cwd, 'web')
     const nodeWorktree = join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x')
     resumable(node.box, join(nodeWorktree, 'web'))
@@ -282,6 +333,29 @@ test('board move --device takes a sleeping session in a clean pushed checkout to
       () => node.proc.send('refresh'),
     )
     resumable(pair.master.box, sub)
+    // The answer to its pack is lost on the way: refused, and called off there, so it can be moved again (#1482).
+    // So is a move whose file did not come, with a call-off that the node did not hear at first (#1523).
+    for (const cut of ['/api/node/move/out', `/api/node/move/out/${S}/file/`]) {
+      let calls = 0
+      let calledOff = false
+      node.proxy.intercept = async (_method, path, forward) => {
+        const off = path === '/api/node/move/out/abort'
+        if (!off && (cut.endsWith('/') ? !path.startsWith(cut) : path !== cut)) return null
+        if (off && ++calls === 1) return new Response('', { status: 502 })
+        const answer = await forward()
+        if (off) calledOff = true
+        return off ? answer : new Response('', { status: 502 })
+      }
+      const lost = await post(pair.master.url, { targets: [`@server-1:${S}`], device: 'local' })
+      expect((lost.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'refused' })
+      await waitFor(
+        async () => calledOff,
+        () => {},
+      )
+      node.proxy.intercept = null
+      // The master drops the move once it has read the answer.
+      await Bun.sleep(200)
+    }
     const back = await post(pair.master.url, { targets: [`@server-1:${S}`], device: 'local' })
     expect(back.status).toBe(200)
     const r = (back.body.results as Record<string, unknown>[])[0]
@@ -296,12 +370,362 @@ test('board move --device takes a sleeping session in a clean pushed checkout to
   }
 }, 90_000)
 
+test('a master that stops while the files go frees its session once it is back: held till then, the next reminder wakes it (#1529)', async () => {
+  const { pair, masterWakes, close } = await pairWithSession({ masterCfg: { scheduleTickSec: 0.2 } })
+  let answer = (): void => {}
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    const answered = new Promise<void>(done => (answer = done))
+    let copying = false
+    node.proxy.intercept = async (_method, path) => {
+      if (!path.includes('/move/in/blob/')) return null
+      copying = true
+      await answered
+      return new Response('', { status: 502 })
+    }
+    const cut = moveCutOff(pair.master.url)
+    await waitFor(
+      async () => copying,
+      () => {},
+    )
+    const reminder = JSON.parse(readFileSync(entryFile(pair.master.box, 'abc123'), 'utf8'))
+    writeFileSync(entryFile(pair.master.box, 'abc123'), JSON.stringify({ ...reminder, next: Date.now() - 1000 }))
+    await Bun.sleep(1000)
+    expect(masterWakes).toEqual([])
+    // It waits as for a session asleep, and says so.
+    expect(JSON.parse(readFileSync(entryFile(pair.master.box, 'abc123'), 'utf8'))).toMatchObject({ why: 'asleep' })
+    pair.master.proc.kill()
+    await Promise.all([pair.master.proc.exited, cut])
+    await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    await waitFor(
+      async () => masterWakes.length > 0,
+      () => {},
+    )
+    expect(cardOf(pair.master.box).leaving).toBeUndefined()
+  } finally {
+    answer()
+    await close()
+  }
+}, 60_000)
+
+test('a master that stops with the commit under way keeps its session asleep from the start: a reminder due after the restart does not wake it (#1529)', async () => {
+  const { pair, cwd, masterWakes, close } = await pairWithSession({ masterCfg: { scheduleTickSec: 0.2 } })
+  let answer = (): void => {}
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'))
+    resumable(pair.master.box, join(cwd, 'web'))
+    const resumes = (box: Sandbox): number => calls(box).filter(c => c.includes(`--resume ${S}`)).length
+    // The node starts the session; the master stops before it hears that, and what came of it takes its time.
+    const answered = new Promise<void>(done => (answer = done))
+    node.proxy.intercept = async (_method, path, forward) => {
+      if (!/\/move\/in\/(commit|outcome)$/.test(path)) return null
+      const r = await forward()
+      await answered
+      return r
+    }
+    const cut = moveCutOff(pair.master.url)
+    await waitFor(
+      async () => resumes(node.box) === 1,
+      () => {},
+    )
+    pair.master.proc.kill()
+    await Promise.all([pair.master.proc.exited, cut])
+    const reminder = JSON.parse(readFileSync(entryFile(pair.master.box, 'abc123'), 'utf8'))
+    writeFileSync(entryFile(pair.master.box, 'abc123'), JSON.stringify({ ...reminder, next: Date.now() - 1000 }))
+
+    const back = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    await Bun.sleep(3000)
+    expect(masterWakes).toEqual([])
+    expect([resumes(pair.master.box), existsSync(entryFile(pair.master.box, 'abc123'))]).toEqual([0, true])
+    await waitFor(
+      async () => (await items(back.url)).some(i => i.key === S && i.column === 'ext'),
+      () => back.proc.send('refresh'),
+    )
+    answer()
+    await waitFor(
+      async () => !!cardOf(pair.master.box).moved,
+      () => {},
+    )
+    expect([resumes(node.box), resumes(pair.master.box), masterWakes]).toEqual([1, 0, []])
+    // The source is finished first, then the reminder goes there.
+    await waitFor(
+      async () => tookReminder(node.box),
+      () => {},
+    )
+  } finally {
+    answer()
+    await close()
+  }
+}, 60_000)
+
+test('a commit whose answer is lost never runs the session on both boards: asleep on the master, its card saying why, until the node tells, also after a restart of the master (#1529)', async () => {
+  // Whoever waits here waits 0.6 s at most, if its wait counts.
+  const { pair, cwd, nodeAsleep, masterWakes, nodeWakes, close } = await pairWithSession({
+    masterCfg: { scheduleTickSec: 0.2, scheduleWaitMin: 0.01 },
+  })
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'))
+    resumable(pair.master.box, join(cwd, 'web'))
+    const resumes = (box: Sandbox): number => calls(box).filter(c => c.includes(`--resume ${S}`)).length
+    // The node takes the commit and starts the session; neither that nor what came of it is heard.
+    let deaf = true
+    node.proxy.intercept = async (_method, path, forward) => {
+      if (!deaf || !/\/move\/in\/(commit|outcome)$/.test(path)) return null
+      await forward()
+      return new Response('', { status: 502 })
+    }
+    const lost = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((lost.body.results as Record<string, unknown>[])[0]).toMatchObject({
+      result: 'refused',
+      why: expect.stringContaining('it may run there, so it stays asleep on local until server-1 says'),
+    })
+    await waitFor(
+      async () => resumes(node.box) === 1,
+      () => {},
+    )
+    const here = (await items(pair.master.url)).find(i => i.key === S)
+    expect(here).toMatchObject({ sleeping: true, column: 'ext', wait: expect.stringContaining('Look at server-1') })
+
+    // Nothing but its owner wakes it here: a reminder that is due waits, a message is refused.
+    const reminder = JSON.parse(readFileSync(entryFile(pair.master.box, 'abc123'), 'utf8'))
+    writeFileSync(entryFile(pair.master.box, 'abc123'), JSON.stringify({ ...reminder, next: Date.now() - 1000 }))
+    const said = await fetch(`${pair.master.url}/api/session/${S}/message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      body: JSON.stringify({ text: 'hi', session: S, requestId: 'r1' }),
+    })
+    expect(await said.json()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('may run there already'),
+    })
+    await Bun.sleep(1500)
+    expect(masterWakes).toEqual([])
+    expect([resumes(pair.master.box), existsSync(entryFile(pair.master.box, 'abc123'))]).toEqual([0, true])
+
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const back = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    await waitFor(
+      async () => (await items(back.url)).some(i => i.key === S && i.column === 'ext'),
+      () => back.proc.send('refresh'),
+    )
+    deaf = false
+    await waitFor(
+      async () => !!cardOf(pair.master.box).moved,
+      () => {},
+    )
+    expect(cardOf(pair.master.box)).toMatchObject({ moved: { to: 'server-1', cwd: join(cwd, 'web') } })
+    // Its reminder goes right after the card's mark is written.
+    await waitFor(
+      async () => tookReminder(node.box) && !existsSync(entryFile(pair.master.box, 'abc123')),
+      () => {},
+    )
+    expect([resumes(node.box), resumes(pair.master.box)]).toEqual([1, 0])
+
+    // Back again, and the node's answer to the last step is lost: it is asked until it is heard.
+    nodeAsleep(true)
+    await waitFor(
+      async () => (await items(back.url)).some(i => i.key === `@server-1:${S}` && i.sleeping),
+      () => node.proc.send('refresh'),
+    )
+    let finishes = 0
+    let held = (): void => {}
+    const first = new Promise<void>(done => (held = done))
+    node.proxy.intercept = async (_method, path, forward) => {
+      if (!path.endsWith('/finish') || ++finishes > 2) return null
+      if (finishes === 1) await first
+      if (finishes === 2) await forward()
+      return new Response('', { status: 502 })
+    }
+    const returned = post(back.url, { targets: [`@server-1:${S}`], device: 'local' })
+    await waitFor(
+      async () => finishes === 1,
+      () => {},
+    )
+    // It runs on the master now and sleeps on the node: a reminder this board holds for it there waits, however long.
+    const due = { ...reminder, id: 'def456', key: `@server-1:${S}`, text: 'look at it', next: Date.now() - 1000 }
+    writeFileSync(entryFile(pair.master.box, 'def456'), JSON.stringify(due))
+    await Bun.sleep(2000)
+    expect(JSON.parse(readFileSync(entryFile(pair.master.box, 'def456'), 'utf8'))).toMatchObject({ why: 'asleep' })
+    held()
+    const home = await returned
+    const r = (home.body.results as Record<string, unknown>[])[0]
+    expect(r).toMatchObject({
+      result: 'moved',
+      notes: expect.arrayContaining([expect.stringContaining('do not wake it there')]),
+    })
+    await waitFor(
+      async () => finishes > 2,
+      () => {},
+    )
+    expect(cardOf(node.box).moved).toMatchObject({ to: 'laptop' })
+    await Bun.sleep(1000)
+    expect([finishes, nodeWakes]).toEqual([3, []])
+  } finally {
+    close()
+  }
+}, 90_000)
+
+test('a session whose start failed on the node goes on here, however long the node is not heard, also over a restart of the master (#1582)', async () => {
+  const { pair, close } = await pairWithSession({ startWaitMs: 300 })
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'), S, false)
+    // The node takes the commit, and nothing of how the start goes is heard.
+    let deaf = true
+    let asked = 0
+    node.proxy.intercept = async (_method, path) => {
+      if (!/\/move\/in\/(launch\/.*|outcome)$/.test(path)) return null
+      asked++
+      return deaf ? new Response('', { status: 502 }) : null
+    }
+    const moved = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((moved.body.results as Record<string, unknown>[])[0]).toMatchObject({
+      result: 'refused',
+      why: expect.stringContaining('its start on server-1 has not come up yet: it may run there'),
+    })
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const before = asked
+    await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    await waitFor(
+      async () => asked > before + 2,
+      () => {},
+    )
+    expect(cardOf(pair.master.box)).toMatchObject({ leaving: { to: 'server-1' } })
+    expect([cardOf(pair.master.box).moved, existsSync(entryFile(pair.master.box, 'abc123'))]).toEqual([undefined, true])
+    deaf = false
+    const records = join(stateFolder(pair.master.box), 'open-moves')
+    await waitFor(
+      async () => !readdirSync(records).length,
+      () => {},
+    )
+    expect([cardOf(pair.master.box).moved, cardOf(pair.master.box).leaving]).toEqual([undefined, undefined])
+    expect([existsSync(entryFile(pair.master.box, 'abc123')), existsSync(entryFile(node.box, 'abc123'))]).toEqual([
+      true,
+      false,
+    ])
+  } finally {
+    close()
+  }
+}, 60_000)
+
+test('while its start waits on the node the source card is not archived, and a start waved off there is seen to its end all the same: its reminder goes there (#1582)', async () => {
+  const { pair, close } = await pairWithSession({ startWaitMs: 300 })
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    const there = join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web')
+    resumable(node.box, there, S, true, false)
+    const moved = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((moved.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'refused' })
+    const ask = (url: string, body: unknown): Promise<Response> =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(body),
+      })
+    const archived = await ask(`${pair.master.url}/api/archive`, { op: 'archive', keys: [S] })
+    expect(await archived.json()).toMatchObject({ ok: false, failed: [{ key: S, why: 'archive.why.leaving' }] })
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(true)
+    // The page knows it too: no Archive on its card, and a tidy-up leaves it.
+    await waitFor(
+      async () => (await items(pair.master.url)).some(i => i.key === S && i.movingTo === 'server-1'),
+      () => pair.master.proc.send('refresh'),
+    )
+
+    const shown = (await (await fetch(`${node.url}/api/board`)).json()) as { launches: { id: string }[] }
+    expect(shown.launches.length).toBe(1)
+    expect((await ask(`${node.url}/api/launch/${shown.launches[0]?.id}/dismiss`, {})).status).toBe(200)
+    await Bun.sleep(500)
+    expect(cardOf(pair.master.box).moved).toBeUndefined()
+    resumable(node.box, there)
+    await waitFor(
+      async () => !!cardOf(pair.master.box).moved && tookReminder(node.box),
+      () => {},
+    )
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(false)
+  } finally {
+    close()
+  }
+}, 60_000)
+
+test("a session's reminder that the node did not take, or did not say so, is asked for until it has: gone from the master at once, it fires on the node only and once, also over a restart of the master (#1541)", async () => {
+  const { pair, masterWakes, close } = await pairWithSession({ masterCfg: { scheduleTickSec: 0.2 } })
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'))
+    const [here, there] = [entryFile(pair.master.box, 'abc123'), entryFile(node.box, 'abc123')]
+    let mode: 'cut' | 'deaf' | 'open' = 'cut'
+    let asked = 0
+    node.proxy.intercept = async (_method, path, forward) => {
+      if (!path.endsWith('/move/in/settle')) return null
+      asked++
+      if (mode === 'open') return null
+      if (mode === 'deaf') await forward()
+      return new Response('', { status: 502 })
+    }
+    const moved = await post(pair.master.url, { targets: [S], device: 'server-1' })
+    expect((moved.body.results as Record<string, unknown>[])[0]).toMatchObject({
+      result: 'moved',
+      notes: expect.arrayContaining([expect.stringContaining('have not arrived on server-1 yet')]),
+    })
+    // The session is gone from the master, and its reminder with it: it is only in the move's record.
+    expect(cardOf(pair.master.box).moved).toMatchObject({ to: 'server-1' })
+    expect([existsSync(here), existsSync(there)]).toEqual([false, false])
+    const records = join(stateFolder(pair.master.box), 'open-moves')
+    const kept = readdirSync(records).map(f => JSON.parse(readFileSync(join(records, f), 'utf8')))
+    expect(kept).toMatchObject([{ state: 'finish', finished: true, pack: { entries: [{ id: 'abc123' }] } }])
+
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    mode = 'deaf'
+    await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    await waitFor(
+      async () => tookReminder(node.box),
+      () => {},
+    )
+    // It fires there while the master still does not know that it arrived.
+    rmSync(there, { force: true })
+    const before = asked
+    await waitFor(
+      async () => asked > before + 1,
+      () => {},
+    )
+    mode = 'open'
+    await waitFor(
+      async () => !readdirSync(records).length,
+      () => {},
+    )
+    await Bun.sleep(500)
+    expect([existsSync(there), existsSync(here), masterWakes]).toEqual([false, false, []])
+
+    // One it has by now that was cancelled at the source is taken out again (#1582).
+    writeFileSync(there, JSON.stringify({ id: 'abc123', key: S, text: 'check the map', next: Date.now() + 86_400_000 }))
+    const { pack, move } = kept[0] as { pack: Record<string, unknown>; move: string }
+    const settled = await fetch(`http://127.0.0.1:${node.proxy.port}/api/node/move/in/settle`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${node.token}`, 'x-board': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ pack: { ...pack, entries: [] }, move, cancelled: ['abc123'] }),
+    })
+    expect([await settled.json(), existsSync(there)]).toMatchObject([{ ok: true }, false])
+  } finally {
+    await close()
+  }
+}, 60_000)
+
 test('while a session is on its way to a device, the board tells board switch so (#1169); not before, and not once that move ended', async () => {
   const { pair, close } = await pairWithSession()
   try {
     const node = pair.nodes[0]
     if (!node) throw new Error('no node')
-    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
     resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'))
     // What board switch asks once its record is there, before it touches the session.
     const leaving = async (): Promise<unknown> => {
@@ -335,7 +759,6 @@ test('a branch not pushed is refused with the reason: nothing put to sleep, copi
   try {
     const node = pair.nodes[0]
     if (!node) throw new Error('no node')
-    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
     git(cwd, 'commit', '--quiet', '--allow-empty', '-m', 'local only')
     const r = await post(pair.master.url, { targets: [S], device: 'server-1' })
     expect(r.status).toBe(200)
@@ -368,7 +791,6 @@ test('uncommitted changes are listed first, go with the session, and come back; 
   try {
     const node = pair.nodes[0]
     if (!node) throw new Error('no node')
-    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
     const sub = join(cwd, 'web')
     // Changed, untracked, deleted; and an ignored folder that must stay here.
     writeFileSync(join(cwd, 'README.md'), 'atlas, changed\n')
@@ -447,7 +869,6 @@ test('the session commits and pushes there: the move back takes the commit, and 
   try {
     const node = pair.nodes[0]
     if (!node) throw new Error('no node')
-    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
     const sub = join(cwd, 'web')
     writeFileSync(join(cwd, 'README.md'), 'atlas, changed\n')
     writeFileSync(join(cwd, 'notes.md'), 'a note\n')
@@ -484,7 +905,6 @@ test('board move --device from a node waits past default relay headMs and recove
     try {
       const node = pair.nodes[0]
       if (!node) throw new Error('no node')
-      await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
       const sub = join(cwd, 'web')
       const nodeWorktree = join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x')
       resumable(node.box, join(nodeWorktree, 'web'))
@@ -524,7 +944,6 @@ test('board move --device from a node waits past default relay headMs and recove
     try {
       const node = pair.nodes[0]
       if (!node) throw new Error('no node')
-      await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
       const sub = join(cwd, 'web')
       const nodeWorktree = join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x')
       resumable(node.box, join(nodeWorktree, 'web'))
@@ -893,8 +1312,7 @@ test('device move re-keys master-held schedule entries and watches across master
     node1Web = join(n1Worktree, 'web')
     node2Web = join(n2Worktree, 'web')
 
-    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
-    await pair.waitDevice('server-2', d => d.link?.state === 'online', 10_000)
+    await readyToMove(pair)
 
     mkdirSync(dirname(configPath(pair.master.box)), { recursive: true })
     writeFileSync(

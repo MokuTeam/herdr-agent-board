@@ -113,6 +113,8 @@ describe('lines', () => {
       { ...base, kind: 'thinking' },
       { ...base, parts: [{ type: 'text' }] },
       { ...base, parts: [{ type: 'image', mime: 'image/png', blob: 'abc' }] },
+      { ...base, parts: [{ type: 'text', text: 'x', lost: { name: 'a.png' } }] },
+      { ...base, parts: [{ type: 'text', text: 'x', lost: 'gone' }] },
       { ...base, parts: 'text' },
       { ...events[1], calls: [{ id: '', name: 'x', input: 1 }] },
       { ...events[1], calls: [{ id: 'a', name: 'x' }] },
@@ -143,6 +145,17 @@ describe('the model view', () => {
   test('the last summary, then every event after its upTo: the preserved ones and those after it', () => {
     const log = [user('1', 'a'), user('2', 'b'), user('3', 'kept'), summary('s', 'claude:s1:2'), user('4', 'after')]
     expect(ids(modelView(log))).toEqual(['claude:s1:s', 'claude:s1:3', 'claude:s1:4'])
+  })
+
+  test('what the harness showed ahead of the last summary leads the view; an event of it that is none is refused (#1502)', () => {
+    const shown = { ...user('s', 'first task'), id: 'claude:s1:s#1' }
+    const s = { ...summary('s', 'claude:s1:1'), before: [shown] } as SessionEvent
+    const log = [user('1', 'a'), user('2', 'kept'), s, user('3', 'after')]
+    expect(ids(modelView(log))).toEqual(['claude:s1:s#1', 'claude:s1:s', 'claude:s1:2', 'claude:s1:3'])
+    expect(ids(modelView([...log, summary('t')]))).toEqual(['claude:s1:t'])
+    expect(readEventLines(eventLine(s))).toEqual({ events: [s], bad: 0 })
+    expect(isSessionEvent({ ...s, before: [{ ...shown, id: 'claude:s1:9' }] })).toBe(false)
+    expect(isSessionEvent({ ...s, before: shown })).toBe(false)
   })
 
   test('a summary without upTo, or with one not in the log, covers every event before it', () => {

@@ -13,6 +13,7 @@ import { t } from '../core/lang.ts'
 import { inPane } from '../core/links.ts'
 import { lostAccessLine, lostAccessSignature } from '../core/lost-access.ts'
 import { parseNodeKey } from '../core/nodes.ts'
+import { isRunningDay } from '../core/running-day.ts'
 import type { Card, Item } from '../core/types.ts'
 
 export const lostAccessFile = (): string => join(stateDir(), 'lost-access.json')
@@ -155,7 +156,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
           }
 
           const notified = new Set<string>()
-          const day = items.find(i => i.day && i.key !== item.key && !i.lostAccess)
+          const day = items.find(i => isRunningDay(i) && i.key !== item.key && !i.lostAccess)
           if (day) {
             try {
               deliverToSession(day, msg, now, from)

@@ -5,10 +5,12 @@ import {
   codexChoiceDialog,
   codexComposerUp,
   codexDraft,
+  codexHooksMenu,
   codexKeyedDialog,
   codexUpdateDialog,
   startupDialogTitle,
 } from '../../src/core/dialogs/codex-input.ts'
+import { hooksQuestion } from '../support/codex-hooks.ts'
 
 // Codex 0.169's composer in an `herdr agent read --ansi` capture: a bold "›", the placeholder dim.
 const footer = '\x1b[22m \x1b[2mGPT-6.1-Sol default · ~/work\x1b[0m\n \x1b[2m? for shortcuts\x1b[0m'
@@ -127,4 +129,23 @@ test('the other pickers with that hint are dialogs, and not the update question 
     expect(codexUpdateDialog(composer)).toBe(false)
     expect(codexKeyedDialog(composer)).toBe(false)
   }
+})
+
+test("Codex's startup question about hooks has a name of its own on the card (#1565)", () => {
+  // As drawn, with the mark on each option, and wrapped at 40 columns as in Codex's own snapshot.
+  const narrow = hooksQuestion(2, 3)
+    .replace('sandbox after', 'sandbox\n  after')
+    .replace("(hooks won't", "(hooks\n     won't")
+  for (const shown of [hooksQuestion(3), hooksQuestion(1, 2).replaceAll('\n', '\r\n'), narrow]) {
+    expect(codexHooksMenu(shown)).toBe(true)
+    expect(startupDialogTitle(shown, 'codex')).toBe('Codex hooks review')
+  }
+  for (const other of [
+    '',
+    // The list its first option opens, another picker, and a conversation that quotes the question.
+    '  2 hooks need review before they can run\n  t trust all · enter review · esc close',
+    hooksQuestion(2).replace('Hooks need review', 'Select a model'),
+    `${hooksQuestion(3)}\n\n› Ask Codex to do anything\n  GPT-6.1-Sol default · ~/work`,
+  ])
+    expect(codexHooksMenu(other)).toBe(false)
 })

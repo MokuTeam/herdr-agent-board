@@ -56,6 +56,10 @@ export const dryness = (now: number): number => {
 export interface Toy {
   /** Its cell in the sprite sheet. */
   cell: number
+  /** In the second sheet (#1495), which is asked for only by a tree that has something of it. */
+  more?: true
+  /** In no sheet: it is drawn from how it was made (Tree.made). */
+  drawn?: true
   /** Where its ring is, a share of the cell's width; the ring is at the top. */
   hook: number
   /** Its height, a share of the tree's. */
@@ -67,7 +71,7 @@ export interface Toy {
   rest?: number
 }
 
-/** The sprite sheet: square cells in rows of six. */
+/** Either sprite sheet: square cells in rows of six. */
 export const SHEET = { cols: 6, rows: 5, cell: 160 } as const
 
 export const TOYS: Record<string, Toy> = {
@@ -96,10 +100,48 @@ export const TOYS: Record<string, Toy> = {
   final: { cell: 29, hook: 0.5, size: 0.098 },
   feature: { cell: 13, hook: 0.5, size: 0.108 },
   cactus: { cell: 22, hook: 0.499, size: 0.1 },
+  mandarin: { cell: 0, more: true, hook: 0.498, size: 0.112 },
+  cat: { cell: 3, more: true, hook: 0.419, size: 0.112 },
+  candy: { cell: 5, more: true, hook: 0.504, size: 0.108 },
+  globe: { cell: 6, more: true, hook: 0.501, size: 0.142, weight: 1.5 },
+  receipt: { cell: 7, more: true, hook: 0.5, size: 0.1 },
+  mitten: { cell: 8, more: true, hook: 0.488, size: 0.104 },
+  house: { cell: 9, more: true, hook: 0.498, size: 0.118, weight: 1.3 },
+  walnut: { cell: 12, more: true, hook: 0.501, size: 0.088 },
+  sparkler: { cell: 14, more: true, hook: 0.505, size: 0.13 },
+  nutcracker: { cell: 15, more: true, hook: 0.502, size: 0.13, weight: 1.3 },
+  radio: { cell: 17, more: true, hook: 0.505, size: 0.106, weight: 1.4 },
+  icicle: { cell: 18, more: true, hook: 0.502, size: 0.128 },
+  astronaut: { cell: 19, more: true, hook: 0.494, size: 0.122, weight: 3 },
+  'mitten-2': { cell: 25, more: true, hook: 0.512, size: 0.104 },
+  button: { cell: 20, more: true, hook: 0.506, size: 0.09 },
+  hedgehog: { cell: 21, more: true, hook: 0.509, size: 0.1 },
+  mustard: { cell: 23, more: true, hook: 0.492, size: 0.1 },
+  sledge: { cell: 24, more: true, hook: 0.501, size: 0.108 },
+  flake: { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
+  'flake-2': { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
+  'flake-3': { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
+  // shortcut: room for two that were cut on two devices at once (applyTree gives them their names); a third
+  // such one would be kept and not shown, add it here if that is ever seen.
+  'flake-4': { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
+  'flake-5': { cell: 0, drawn: true, hook: 0.5, size: 0.112 },
 }
+/** So many paper snowflakes are cut before it asks which one goes. */
+export const FLAKES = ['flake', 'flake-2', 'flake-3'] as const
 
-/** Other pictures in the sheet. */
+/** Other pictures in the first sheet. */
 export const CELLS = { flakyRed: 2, bug: 12, bugHat: 13, star: 26, box: 27, bulb: 28 } as const
+/** And in the second. */
+export const MORE_CELLS = {
+  peeled: 1,
+  peel: 2,
+  paw: 4,
+  sunny: 10,
+  rainy: 11,
+  nutOpen: 13,
+  cracks: 16,
+  curled: 22,
+} as const
 
 export interface Quest {
   id: string
@@ -109,7 +151,7 @@ export interface Quest {
   day: number
 }
 
-/** Three are open from the first day, the others on 17, 20 and 23 December. */
+/** Three are open from the first day, the others on 17, 20, 23, 25, 26 and 28 December and on 3 January. */
 export const QUESTS: readonly Quest[] = [
   { id: 'permits', won: ['carrot', 'context'], day: 1 },
   { id: 'merge', won: ['both'], day: 1 },
@@ -117,6 +159,11 @@ export const QUESTS: readonly Quest[] = [
   { id: 'bisect', won: ['bulb'], day: 3 },
   { id: 'history', won: ['final'], day: 6 },
   { id: 'hunt', won: ['feature'], day: 9 },
+  { id: 'flake', won: ['flake'], day: 11 },
+  // Played on the tree itself (viewers/tree/chime.ts).
+  { id: 'chime', won: [], day: 12 },
+  { id: 'fridge', won: ['mustard'], day: 14 },
+  { id: 'hill', won: ['sledge'], day: 20 },
 ]
 
 /** The riddles' decorations in the order the riddles come (models/riddles.ts), one a day from 15 to 31 December. */
@@ -146,14 +193,28 @@ export const riddleId = (toy: string): string => `r-${toy}`
 /** How many riddles are open: one more each day, and all of the missed ones for who comes late. */
 export const riddlesOpen = (now: number): number => Math.max(1, Math.min(RIDDLE_TOYS.length, treeDay(now)))
 
+/**
+ * The suitcase from the top of the cupboard (#1495): a parcel for each day from 22 December to
+ * 14 January, so that who opens it on the first day has three. A parcel's name among the tasks is its day's.
+ */
+export const PARCELS = 24
+export const PARCEL_DAY = 8
+export const parcelId = (n: number): string => `day-${PARCEL_DAY + n}`
+/** How many have been found by now, those of the missed days too. */
+export const parcelsOpen = (now: number): number => Math.max(0, Math.min(PARCELS, treeDay(now) - PARCEL_DAY + 1))
+
 /** The quests open by now; before the tree's first day (switched on early) those of that day. */
 export const questsOpen = (now: number): Quest[] => QUESTS.filter(q => q.day <= Math.max(1, treeDay(now)))
 
 export const isDone = (tree: Tree, id: string): boolean => tree.done.some(d => d.id === id)
 
-/** The tasks open today, in order: the quests, then the riddles. */
+/** The tasks open today, in order: the quests, the riddles, then the parcels. */
 export function tasksOpen(now: number): string[] {
-  return [...questsOpen(now).map(q => q.id), ...RIDDLE_TOYS.slice(0, riddlesOpen(now)).map(riddleId)]
+  return [
+    ...questsOpen(now).map(q => q.id),
+    ...RIDDLE_TOYS.slice(0, riddlesOpen(now)).map(riddleId),
+    ...Array.from({ length: parcelsOpen(now) }, (_, n) => parcelId(n)),
+  ]
 }
 
 /** How much there is to see by now: the open tasks, and the star once it is open. */
@@ -163,6 +224,11 @@ export const openCount = (tree: Tree, now: number): number =>
 /** Something opened since the tree was last looked at. */
 export const hasNews = (tree: Tree, now: number): boolean =>
   openCount(tree, now) > tree.seen && (starReady(tree) || tasksOpen(now).some(id => !isDone(tree, id)))
+
+/** The night of the old New Year: from eleven on 13 January to one o'clock. */
+export const oldNewYear = (day: Date): boolean =>
+  day.getMonth() === 0 &&
+  ((day.getDate() === 13 && day.getHours() === 23) || (day.getDate() === 14 && day.getHours() === 0))
 
 /** The garland is there once it is untangled, and lights only with its semicolon in place. */
 export const garlandHangs = (tree: Tree): boolean => isDone(tree, 'merge')

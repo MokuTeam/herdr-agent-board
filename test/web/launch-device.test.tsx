@@ -174,6 +174,11 @@ describe('launch-device model (#948)', () => {
       deviceStart({ item: WIN_ITEM }, { devices, filterDevice: 'local', remembered: 'local', browserOs: 'linux' }),
     ).toBe('win-laptop')
 
+    // A master's start on a node's page is the master's by `device`, and goes where it was sent (#1574).
+    const sent = { ...retry, device: 'local', place: { device: 'win-laptop' } }
+    expect(deviceStart({ retry: sent }, { devices, browserOs: 'linux' })).toBe('win-laptop')
+    expect(deviceStart({ retry: { ...retry, place: {} } }, { devices, browserOs: 'linux' })).toBe('win-laptop')
+
     // 2. Active board device filter
     expect(deviceStart({}, { devices, filterDevice: 'win-laptop', remembered: 'local', browserOs: 'linux' })).toBe(
       'win-laptop',

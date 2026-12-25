@@ -1,8 +1,9 @@
 // The tree as a picture (#1415): its body with what hangs on it, at any size. The small tree on the
 // floor is this and nothing more.
-import type { Tree } from '../../../src/core/winter-tree.ts'
+import type { HungToy, Tree } from '../../../src/core/winter-tree.ts'
 import { CELLS, contextOf, SHEET, STAR, TOYS } from '../models/tree.ts'
 import { besideApp } from './files/viewers.ts'
+import { flakePicture } from './flake-paint.ts'
 
 /**
  * A picture the board serves beside app.js. Nobody keeps it: unpacked it is megabytes, needed for the
@@ -15,6 +16,23 @@ export const picture = (name: string): Promise<HTMLImageElement> =>
     el.onerror = () => failed(new Error(name))
     el.src = besideApp(name)
   })
+
+/** What hangs on the tree, as pictures: the first sheet, and the second where it is asked for. */
+export interface Sheets {
+  toys: HTMLImageElement
+  more: HTMLImageElement | null
+}
+
+/** The sheets for what hangs there. The second one missing leaves out only what is in it. */
+export async function sheets(
+  get: (name: string) => Promise<HTMLImageElement>,
+  hung: readonly Pick<HungToy, 'id'>[],
+  size: '' | '-small' = '',
+): Promise<Sheets> {
+  const more = hung.some(h => TOYS[h.id]?.more) ? get(`tree-more${size}.webp`).catch(() => null) : null
+  const [toys, second] = await Promise.all([get(`tree-toys${size}.webp`), more])
+  return { toys, more: second }
+}
 
 /** The needles go brown, the light and the shade in them stay; only over what is drawn there already. */
 export function dryOver(
@@ -40,8 +58,8 @@ const LARGER = 1.45
 export function paintTree(
   ctx: CanvasRenderingContext2D,
   body: CanvasImageSource,
-  toys: HTMLImageElement,
-  { hung, star }: Pick<Tree, 'hung' | 'star'>,
+  { toys, more }: Sheets,
+  { hung, star, made }: Pick<Tree, 'hung' | 'star' | 'made'>,
   width: number,
   height: number,
   { larger = LARGER, dry = 0, garland }: { larger?: number; dry?: number; garland?: () => void } = {},
@@ -51,22 +69,26 @@ export function paintTree(
   if (dry) dryOver(ctx, body, width, height, dry)
   garland?.()
   const context = contextOf(hung).size
-  // The sheet comes in two sizes: tree-toys.webp, and tree-toys-small.webp for the floor.
-  const cell = toys.width / SHEET.cols
   for (const { id, x, y } of [...hung].sort((a, b) => a.y - b.y)) {
     const toy = TOYS[id]
-    if (!toy) continue
+    if (!toy || (toy.more && !more)) continue
     const size = toy.size * height * larger * (id === 'context' ? context : 1)
     ctx.save()
     ctx.translate(x * width, (y + (toy.heavy ?? 0)) * height)
     ctx.rotate(((toy.rest ?? 0) * Math.PI) / 180)
-    picked(toy.cell, -toy.hook * size, 0, size)
+    if (toy.drawn) {
+      const how = made.find(m => m.id === id)?.how
+      ctx.drawImage(flakePicture(how, Math.ceil(size)), -toy.hook * size, 0, size, size)
+    } else picked(toy.cell, -toy.hook * size, 0, size, toy.more && more)
     ctx.restore()
   }
   if (star)
     picked(CELLS.star, (width - STAR.size * height) / 2, -STAR.size * height * (1 - STAR.over), STAR.size * height)
 
-  function picked(n: number, x: number, y: number, size: number): void {
-    ctx.drawImage(toys, (n % SHEET.cols) * cell, Math.floor(n / SHEET.cols) * cell, cell, cell, x, y, size, size)
+  // A sheet comes in two sizes: as it is, and small for the floor.
+  function picked(n: number, x: number, y: number, size: number, sheet?: HTMLImageElement | null): void {
+    const from = sheet || toys
+    const cell = from.width / SHEET.cols
+    ctx.drawImage(from, (n % SHEET.cols) * cell, Math.floor(n / SHEET.cols) * cell, cell, cell, x, y, size, size)
   }
 }

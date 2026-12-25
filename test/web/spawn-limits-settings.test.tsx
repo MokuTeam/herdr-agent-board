@@ -8,6 +8,7 @@ import { STRINGS } from '../../src/core/i18n/strings.ts'
 import type { BoardPayload } from '../../src/core/payload.ts'
 import { SPAWN_DEFAULTS } from '../../src/core/spawn-limits.ts'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload } from './support/board.tsx'
@@ -110,6 +111,8 @@ describe('SettingsPanel Board & Agents: agent starts (#815)', () => {
   })
 
   afterAll(() => {
+    // The springs' loop is shared with the files after this one (#1176).
+    stopAllSprings()
     for (const [k, d] of saved) {
       if (d) Object.defineProperty(g, k, d)
       else delete g[k]

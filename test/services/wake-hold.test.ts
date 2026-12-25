@@ -6,6 +6,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { writeCard } from '../../src/adapters/cards.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
 import { createMoveRecord, listMoveRecords, type MoveRecord } from '../../src/adapters/switch-records.ts'
@@ -21,7 +22,7 @@ import type { AgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { withPane } from '../../src/services/wake/pane-ops.ts'
 import type { TabOps } from '../../src/services/wake/tabs.ts'
-import { createTelegram, MOVING as MOVING_NOTE } from '../../src/services/wake/telegram.ts'
+import { AWAY, createTelegram, MOVING as MOVING_NOTE } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
@@ -721,6 +722,68 @@ test('a hold taken while the reaper puts an earlier pane of its round to sleep: 
   expect(exits(w.io)).toEqual(['w1:p1'])
   expect(touched(w.io).filter(c => c.includes('w1:p2'))).toEqual([])
   expect(engine.held('w1:p2')).toBe(true)
+})
+
+test('asleep for a move to another device, which may run it by now (#1529): wake brings it up by nothing, its pane there or closed; a message from Telegram waits; let go of, woken as any', async () => {
+  const at = Date.now() - 60 * MINUTE
+  const w = world({
+    panes: [{ pane_id: 'w1:p1', tab_id: 't1', workspace_id: 'w1', cwd: PROJECT }],
+    sessions: {
+      'w1:p1': { session: SID, name: 'Billing', cwd: PROJECT, seen_at: at, slept_at: at },
+      [SID2]: {
+        session: SID2,
+        name: 'Notes',
+        cwd: PROJECT,
+        seen_at: at,
+        slept_at: at,
+        freed: { pane: 'w1:p2', workspace: 'w1', workspaceLabel: 'Main', topic: 'Notes', at },
+      },
+    },
+  })
+  const opened: string[] = []
+  const tabs: TabOps = {
+    newTab: async (_ws, _cwd, label) => {
+      opened.push(label ?? '')
+      throw new Error('no new tab in this test')
+    },
+    newWorkspace: async () => {
+      throw new Error('no new workspace in this test')
+    },
+    exists: () => true,
+    home: w.dir,
+  }
+  const engine = createWakeEngine({ ...w.deps, tabs })
+  const telegram = createTelegram({
+    engine,
+    herdr: w.io,
+    target: () => null,
+    machine: 'TESTBOX',
+    pollTimeoutSec: () => 25,
+    log: () => {},
+  })
+  const item: RouteItem = {
+    id: 1,
+    key: PROJECT,
+    topic: 'Billing',
+    text: 'check the bill',
+    meta: { message_id: '41' },
+    queued_at: new Date().toISOString(),
+  }
+  for (const key of [SID, SID2]) writeCard(key, { leaving: { move: 'move-1', at, to: 'server-1' } })
+  const away = { ok: false, error: expect.stringContaining('may run there already') }
+  for (const target of ['w1:p1', SID, 'Billing', SID2, 'Notes']) expect(await engine.wake(target)).toMatchObject(away)
+  expect(await engine.wakePane('w1:p1')).toMatchObject({ ...away, why: 'away' })
+  expect(await telegram.route([item])).toEqual(AWAY)
+  expect([touched(w.io), opened]).toEqual([[], []])
+  for (const key of [SID, SID2]) writeCard(key, { leaving: '' })
+  await telegram.route([item])
+  await engine.wake(SID2).catch(() => null)
+  expect(
+    touched(w.io)
+      .filter(c => c[1] === 'run')
+      .map(c => c[3]),
+  ).toEqual([expect.stringContaining(`board resume ${SID}`)])
+  expect(opened.length).toBe(1)
 })
 
 test('the Telegram router waits while a move holds the pane: nothing typed, retried later', async () => {

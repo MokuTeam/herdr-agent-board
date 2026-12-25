@@ -191,6 +191,20 @@ test('a refusal is said, what was typed stays for another try, and the Bitwarden
   await act(async () => root.unmount())
 })
 
+test("a form of another computer's session that did not get there says why in plain words (#1573)", async () => {
+  const { root } = await mount([view()], () =>
+    Response.json({ ok: false, error: 'node-master-offline', message: 'The master is away' }, { status: 503 }),
+  )
+  const inputs = qa('form.secret input')
+  await setValue(inputs[1] as HTMLInputElement, 'pw-3')
+  await setValue(inputs[2] as HTMLInputElement, 'a-session')
+  await click(q('button[type="submit"]'))
+  expect(q('form.secret [role="alert"]')?.textContent).toBe(
+    'The shared board is not reachable from this computer now: try again once it is back',
+  )
+  await act(async () => root.unmount())
+})
+
 test('Decline answers without values; a request whose sink is gone offers Decline only', async () => {
   const { sent, toasts, root } = await mount([view({ problem: 'The sink “vault” is no longer in config.json' })], () =>
     Response.json({ ok: true }),

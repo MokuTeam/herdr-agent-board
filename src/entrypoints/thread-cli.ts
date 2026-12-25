@@ -501,7 +501,8 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
  * there is none (services/web-open.ts), and the thread shown in it: the node's board tells the
  * master's page there (#841). The master is not asked to open anything: it would raise its own window
  * (core/node-uplink.ts NOT_FROM_NODE). A session's or not; the key in full, as the lane's bare
- * numbers live on the master. What it prints is what `open` prints on a board without `node`.
+ * numbers live on the master. What it prints is what `open` prints on a board without `node`; when
+ * nothing was opened it fails (#1575).
  */
 async function openOnNode(
   args: readonly string[],
@@ -521,7 +522,7 @@ async function openOnNode(
   const r = ctx.openBoard ? await ctx.openBoard(key) : { ok: false as const, error: 'cannot open the board' }
   if (json) out(JSON.stringify({ ok: r.ok, key, url, ...(!r.ok && { message: r.error }) }))
   else out(r.ok ? `ok · ${key} · ${url}` : `${r.error} · ${key} · ${url}`)
-  return 0
+  return r.ok ? 0 : 1
 }
 
 /**

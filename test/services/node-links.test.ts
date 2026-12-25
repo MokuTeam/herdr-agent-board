@@ -58,6 +58,7 @@ function recorder() {
       id: device.id,
       fetch: async () => new Response(''),
       status: async () => null,
+      nodeNow: () => null,
       state: () => state,
       payload: () => null,
       view: () => ({
@@ -259,6 +260,7 @@ test('onChange: a payload or a state change of any link, and a link that goes, n
       id: device.id,
       fetch: async () => new Response(''),
       status: async () => null,
+      nodeNow: () => null,
       state: () => state,
       payload: () => null,
       view: () => ({

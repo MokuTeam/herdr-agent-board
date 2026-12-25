@@ -2,7 +2,9 @@
 // checks when it is due or asked, fetches, and fast-forwards its checkout. Everything the old code
 // needs is done before the merge: when package.json or bun.lock changed they are checked out from
 // the upstream first and bun install runs while the old code still runs, so no .ts file changes and
-// nothing restarts half installed. A pending record is written, then the merge. The merge rewrites
+// nothing restarts half installed, and the new commit's page is built (pageOrInstall): one that does
+// not build would leave the board with none to serve, so it stays on the commit it runs (#1554) and
+// the next check tries what is there then. A pending record is written, then the merge. The merge rewrites
 // files under src: run.ts restarts the board and wake-run.ts restarts wake, as on any code change
 // (one code file is touched too, for a pull that changes only the page or the dependencies). The new
 // board finishes the pending record at its start (resume): the installer when its inputs changed,
@@ -17,7 +19,9 @@
 // owner is told, as of a device that stays behind. A call that was never ended ends by itself: its run
 // closes 5 minutes after MokuPilot went, and after 4 hours in any case (services/node/pilot-call.ts).
 // A call whose agent runs on a node does not hold it: the node keeps the run and what it says, and
-// MokuPilot comes back to it once this board is up.
+// MokuPilot comes back to it once this board is up. A session's move between devices goes through this
+// board from its first step to its last, so it holds the update the same way (#1467). What would begin
+// between the last look and the restart is refused, and the person is told so (restarts, #1468).
 import {
   afterFetch,
   autoUpdateConfig,
@@ -28,6 +32,7 @@ import {
   type FailReason,
   firstLines,
   type HeldUpdate,
+  isHeld,
   lockChanges,
   notDone,
   type PendingUpdate,
@@ -73,10 +78,14 @@ export interface SelfUpdateDeps {
   canRestart: boolean
   /** A restart would hurt now (a launch in flight): what holds it, or null. */
   busy(): string | null
-  /** A MokuPilot call's agent runs under this board. */
+  /** A MokuPilot call's agent runs under this board, or one is being started. */
   inCall(): boolean
+  /** A session moves between devices: the board carries it (services/nodes/move-device.ts). */
+  inMove(): boolean
   /** bun install in the plugin's folder (the lockfile as it is). */
   install(): Promise<StepResult>
+  /** Whether the page of `commit` builds, its files not taken yet (adapters/plugin-update.ts pageBuildsAt). */
+  pageBuilds(commit: string): Promise<StepResult>
   /** entrypoints/install.ts of the code now in the folder. */
   installer(): Promise<StepResult>
   /** A dated copy of each shown profile's settings.json: the files written. */
@@ -91,7 +100,7 @@ export interface SelfUpdateDeps {
   wakeBack(since: number): Promise<boolean>
   load(): UpdateState
   save(state: UpdateState): void
-  /** Tells the owner that calls have held the update for `ms`. */
+  /** Tells the owner that calls or moves have held the update for `ms`. */
   tellBehind(ms: number): void
   /** One line in the board's log (web.log). */
   log(text: string): void
@@ -105,7 +114,7 @@ export type CheckResult = UpdateRecord & { restarting?: true }
 export interface CheckAsk {
   /** By hand (board update, Check now), not by the schedule. */
   byHand?: boolean
-  /** A call does not hold it (`--force`). */
+  /** Neither a call nor a move holds it (`--force`). */
   force?: boolean
   /** Who asked, in the log's words (server/routes/asked-by.ts). */
   by?: string
@@ -120,13 +129,35 @@ export interface SelfUpdate {
   tick(): Promise<CheckResult | null>
   /** A check runs now. */
   running(): boolean
+  /** Past the last look at what holds it: the board restarts in a moment, and what starts now is cut (#1468). */
+  restarts(): boolean
 }
 
 const FETCH_MS = 120_000
 
+/**
+ * The new commit's page, built before the update goes on. Packages that are not installed here (a
+ * checkout without node_modules, a pull by hand that added one) fail it as a broken commit does, and
+ * the server may well run without them: `install`, given when this update has installed nothing yet,
+ * runs once, and the page is built again.
+ */
+export async function pageOrInstall(
+  build: () => Promise<StepResult>,
+  install: (() => Promise<StepResult>) | null,
+  log: (text: string) => void,
+): Promise<StepResult> {
+  const page = await build()
+  if (page.ok || !install) return page
+  log(`the new page does not build (${firstLines(page.detail, 1)}): bun install, then once more`)
+  const r = await install()
+  if (!r.ok) return { ok: false, detail: `${firstLines(page.detail, 2)}\nbun install: ${firstLines(r.detail, 2)}` }
+  return build()
+}
+
 export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
   let running = false
-  /** The update a call holds, as the state file has it once `resume` read it. */
+  let restarts = false
+  /** The update a call or a move holds, as the state file has it once `resume` read it. */
   let held: HeldUpdate | null = null
   const startedAt = d.now()
 
@@ -266,9 +297,9 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       d.log(`self-update: skipped (${reason})${more.detail ? `: ${firstLines(more.detail, 1)}` : ''}${asked}`)
       return record(r)
     }
-    const waitForCall = (more: Partial<UpdateRecord>): UpdateRecord => {
+    const waitFor = (reason: 'call' | 'move', more: Partial<UpdateRecord>): UpdateRecord => {
       hold({ since: held?.since ?? at, byHand, ...(by && { by }), ...(held?.told && { told: true }) })
-      return skip('call', more)
+      return skip(reason, more)
     }
     // A node takes its master's commit: nothing of git is asked.
     if (d.node()) return skip('node')
@@ -333,8 +364,12 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
     const plan = planFor(changed)
     const holds = d.busy()
     if (holds) return skip('busy', { branch: b, commit: from, detail: holds })
-    const cutsCall = (): boolean => plan.restart && !force && d.inCall()
-    if (cutsCall()) return waitForCall({ branch: b, commit: from })
+    const cuts = (): 'call' | 'move' | null => {
+      if (!plan.restart || force) return null
+      return d.inCall() ? 'call' : d.inMove() ? 'move' : null
+    }
+    const holder = cuts()
+    if (holder) return waitFor(holder, { branch: b, commit: from })
     let locks: string[] = []
     if (plan.install) {
       const ns = await d.git(['diff', '--name-status', from, to, '--', 'package.json', 'bun.lock', 'packages'])
@@ -375,15 +410,29 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
           await putBack(locks, true)
           return failed('install', firstLines(r.detail))
         }
-        // a session start or a call that began while bun install ran would be cut short by the restart
-        const late = d.busy()
-        if (late || cutsCall()) {
-          await putBack(locks, true)
-          return late
-            ? skip('busy', { branch: b, commit: from, detail: late })
-            : waitForCall({ branch: b, commit: from })
+      }
+      if (plan.restart) {
+        const page = await pageOrInstall(
+          () => d.pageBuilds(to),
+          installed ? null : () => d.install(),
+          text => d.log(`self-update: ${text}`),
+        )
+        if (!page.ok) {
+          if (plan.install) await putBack(locks, true)
+          return failed('page', firstLines(page.detail))
         }
       }
+      // A session start, a call or a move that began meanwhile would be cut short by the restart. The
+      // last look: from here on each of them is told that the board is being updated (restarts, #1479).
+      const late = d.busy()
+      const cut = late ? null : cuts()
+      if (late || cut) {
+        if (plan.install) await putBack(locks, true)
+        return cut
+          ? waitFor(cut, { branch: b, commit: from })
+          : skip('busy', { branch: b, commit: from, detail: late ?? '' })
+      }
+      restarts = plan.restart
       // Written before the merge, the clock from now: the board may be gone a moment after it.
       const p: PendingUpdate = {
         at: d.now(),
@@ -402,6 +451,8 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       })
       const merged = await d.git(['merge', '--ff-only', '--quiet', to])
       if (!merged.ok) {
+        // No restart comes: what starts while the dependencies go back is not refused.
+        restarts = false
         update(s => {
           delete s.pending
         })
@@ -415,6 +466,7 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       return { ...base, outcome: 'updated', commit: to, restarting: true }
     } catch (err) {
       // a step that threw (a state file that could not be written): the lock files go back
+      restarts = false
       if (!d.load().pending && d.load().installing) await putBack(locks, installed).catch(() => {})
       throw err
     }
@@ -422,20 +474,25 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
 
   const api: SelfUpdate = {
     running: () => running,
+    restarts: () => restarts,
     async check(o = {}) {
-      if (running) return { at: d.now(), outcome: 'skipped', reason: 'running' }
+      // Merged already, the board on its way out: a second check would only say that it does not restart.
+      if (running || restarts) return { at: d.now(), outcome: 'skipped', reason: 'running' }
       running = true
+      let restarting = false
       try {
         const r = await check(o)
-        if (r.reason !== 'call' && r.reason !== 'busy' && r.reason !== 'fetch') hold(null)
+        restarting = r.restarting === true
+        if (!isHeld(r.reason) && r.reason !== 'busy' && r.reason !== 'fetch') hold(null)
         return r
       } finally {
         running = false
+        restarts = restarting
       }
     },
     async resume() {
       const kept = d.load().held
-      // The call ended with the board before this one: the time starts again.
+      // What held it ended with the board before this one: the time starts again.
       if (kept && !held) hold({ ...kept, since: d.now() })
       if (running) return null
       running = true
@@ -453,17 +510,17 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
     async tick() {
       if (running) return null
       const cfg = autoUpdateConfig(d.config())
-      // One asked for goes after the call with the schedule off too.
+      // One asked for goes after what held it with the schedule off too.
       if (held && (cfg.on || held.byHand)) {
         const now = d.now()
         const last = d.load().last
-        const later = last?.reason !== 'call' && now - (last?.at ?? 0) < BUSY_RETRY_MS
-        if (!d.inCall() && !d.busy() && !later)
+        const later = !isHeld(last?.reason) && now - (last?.at ?? 0) < BUSY_RETRY_MS
+        if (!d.inCall() && !d.inMove() && !d.busy() && !later)
           return api.check({ byHand: held.byHand, ...(held.by && { by: held.by }) })
         const waits = now - held.since
         if (!held.told && waits >= BEHIND_MS) {
           hold({ ...held, told: true })
-          d.log(`self-update: calls have held it for ${Math.floor(waits / 60_000)} min: the owner is told`)
+          d.log(`self-update: calls or moves have held it for ${Math.floor(waits / 60_000)} min: the owner is told`)
           d.tellBehind(waits)
         }
         return null

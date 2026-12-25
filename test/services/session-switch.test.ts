@@ -7,7 +7,16 @@ import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { newAgyIds, readAgyStepRows, writeAgyConversation } from '../../src/adapters/agy-conversation.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
@@ -40,13 +49,13 @@ import {
   wakeForgetFile,
   wakeSessionsFile,
 } from '../../src/adapters/wake-files.ts'
-import { decodeStep, encodeStep, STEP, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
+import { type AgyStepRow, decodeStep, encodeStep, STEP, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
 import { profileSet } from '../../src/core/profiles.ts'
-import { messageField, messageOf, stringField, varintField } from '../../src/core/protobuf.ts'
+import { bytesField, type Field, messageField, messageOf, stringField, varintField } from '../../src/core/protobuf.ts'
 import { markKey, type SessionEvent } from '../../src/core/session-log.ts'
-import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
+import { agyViewSize, importAgy, renderAgy } from '../../src/core/session-log-agy.ts'
 import { importClaude } from '../../src/core/session-log-claude.ts'
 import { movesOnBoard } from '../../src/core/session-switch.ts'
 import { TURN_RESUME_KIND } from '../../src/core/turn-resume.ts'
@@ -669,6 +678,369 @@ describe('a move that goes through', () => {
     const target = readFileSync(claudeSessionFile(w.claudeDir, PROJECT, out.session), 'utf8')
     expect(target).toContain('Continue the fixture')
     expect(target).not.toContain('Synthetic error')
+  })
+
+  /**
+   * An agy conversation of AGY whose tool looked at `images`, each the fields of its 140.2.4 after the type,
+   * with no bytes in the step, as agy 1.6.4 writes one; and the files of those that have one.
+   */
+  const imagesSource = (w: World, images: { fields: Field[]; file?: string; bytes?: Uint8Array }[]): void => {
+    const ids = { ...newAgyIds(), cascade: AGY }
+    const base = (ref: number) => ({
+      id: `agy:${AGY}:${ref}`,
+      at: new Date(Date.UTC(2026, 11, 4, 9, 1, ref)).toISOString(),
+      origin: { provider: 'agy', session: AGY, ref: String(ref) },
+    })
+    const render = renderAgy(
+      [
+        ...agyEvents(AGY),
+        {
+          ...base(2),
+          kind: 'assistant',
+          text: '',
+          calls: images.map((_, i) => ({ id: `call_${i}`, name: 'read_file', input: { n: i } })),
+        },
+        ...images.map((_, i) => ({
+          ...base(3 + i),
+          kind: 'tool_result' as const,
+          call: `call_${i}`,
+          parts: [{ type: 'text' as const, text: `picture ${i}` }],
+        })),
+      ],
+      { ...ids, blob: () => undefined },
+    )
+    images.forEach(({ fields }, i) => {
+      const step = decodeStep(render.rows[3 + i] as AgyStepRow)
+      const media = messageField(4, [stringField(1, 'image/png'), bytesField(2, new Uint8Array()), ...fields])
+      const result = [...(messageOf(messageOf(step.payload ?? [], 140) ?? [], 2) ?? []), media]
+      step.payload?.splice(-1, 1, messageField(140, [messageField(2, result)]))
+      render.rows[3 + i] = encodeStep(step)
+    })
+    const written = writeAgyConversation(w.agyRoot, ids, render, { cwd: PROJECT })
+    if (!written.ok) throw new Error(written.error)
+    for (const { file, bytes } of images)
+      if (file && bytes) {
+        mkdirSync(join(file, '..'), { recursive: true })
+        writeFileSync(file, bytes)
+      }
+  }
+  /** An image of its own size for agy's brain folder: its file, its bytes and the fields that name it. */
+  const keptImage = (w: World, name: string, width: number): { bytes: Uint8Array; file: string; fields: Field[] } => {
+    const bytes = pngHeader(width, 480)
+    const file = join(w.agyRoot, 'brain', AGY, '.tempmediaStorage', `media_${width}.png`)
+    const said = [varintField(2, bytes.length), varintField(3, width), varintField(4, 480)]
+    return {
+      bytes,
+      file,
+      fields: [stringField(5, file), stringField(9, name), varintField(16, 3), messageField(23, said)],
+    }
+  }
+  const claudeText = (w: World, session: string): string =>
+    readFileSync(claudeSessionFile(w.claudeDir, PROJECT, session), 'utf8')
+
+  test('agy to Claude, images kept in files: carried from there; one that is gone is named, with a note in its place (#1475)', async () => {
+    const w = world('agy', AGY)
+    const [plan, old] = [keptImage(w, 'план 50%.png', 640), keptImage(w, 'old.png', 641)]
+    imagesSource(w, [plan, { fields: old.fields }, { fields: [stringField(25, 'file:///work/source.png')] }])
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    const item = (name: string, step: number, why: string) =>
+      t('switch.imageLost', { name, step, why: t(`switch.image.${why}`) })
+    const list = [item('old.png', 4, 'gone'), item('source.png', 5, 'noFile')].join('; ')
+    expect(out.text.split('\n')).toContain(t('switch.imagesLost', { count: 2, list }))
+    expect(out.left).toEqual({})
+    const written = claudeText(w, out.session)
+    expect(written).toContain(Buffer.from(plan.bytes).toString('base64'))
+    expect(written).not.toContain(Buffer.from(old.bytes).toString('base64'))
+    expect(written).toContain('[Image not carried over: old.png, its file is gone]')
+    expect(written).toContain('[Image not carried over: source.png, agy kept neither the image nor a file of it]')
+  })
+
+  test('a move names what its target gets another way: a background task of agy, a PDF and a loaded tool of Claude Code (#1174)', async () => {
+    const w = world('agy', AGY)
+    imagesSource(w, [{ fields: [] }])
+    const dbPath = join(w.agyRoot, 'conversations', `${AGY}.db`)
+    const step = decodeStep(readAgyStepRows(dbPath).at(-1) as AgyStepRow)
+    const task = [stringField(1, 't-1'), stringField(2, '/logs/t-1.log'), stringField(3, 'started')]
+    const { step_payload } = encodeStep({ ...step, payload: [...(step.payload ?? []), messageField(148, task)] })
+    const db = new Database(dbPath)
+    db.query('UPDATE steps SET step_payload = ? WHERE idx = ?').run(step_payload, step.idx)
+    db.close()
+    const back = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!back.ok) throw new Error(back.error)
+    expect(back.text).toContain('background_task_output 1')
+    expect(claudeText(w, back.session)).toContain('Tool is running as a background task with task id: t-1')
+    expect(claudeText(w, back.session)).not.toContain('picture 0')
+
+    const c = world('claude', SID)
+    const call = { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'plan.pdf' } }
+    const pdf = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } }
+    const content = [pdf, { type: 'tool_reference', tool_name: 'WebFetch' }]
+    claudeSource(c, [
+      ...CLAUDE_LINES,
+      rec('a3', 'a2', {
+        type: 'assistant',
+        message: { id: 'm3', type: 'message', role: 'assistant', model: 'claude-x', content: [call] },
+      }),
+      user('u3', 'a3', [{ type: 'tool_result', tool_use_id: 'toolu_1', content }]),
+    ])
+    const out = await switchSession(c.ports, { item: c.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain('tool_result:document 1, tool_result:tool_reference 1')
+    const steps = JSON.stringify(
+      importAgy(out.session, readAgyStepRows(join(c.agyRoot, 'conversations', `${out.session}.db`)), null).events,
+    )
+    expect(steps).toContain('[Document not carried over: application/pdf]')
+    expect(steps).toContain('[Tool definition not carried over: WebFetch]')
+  })
+
+  test('Claude Code to agy right after a compaction: the answer says what stood ahead of the summary did not go; once the file holds it, it goes (#1502)', async () => {
+    const REMINDER = '<system-reminder>\nThis conversation was compacted.\n</system-reminder>'
+    const compacted = [
+      ...CLAUDE_LINES,
+      rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+      rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+    ]
+    const content = [REMINDER, 'Посчитай 50% от счёта', 'What we did.'].map(text => ({ type: 'text', text }))
+    const asked = [
+      JSON.stringify({ type: 'api-request-blob', hash: 'h1', message: { role: 'user', content } }),
+      JSON.stringify({ type: 'api-request', id: 'q1', tail: ['h1'], querySource: 'repl_main_thread' }),
+      asst('a3', 's1', 'm3', 'Going on.'),
+    ]
+    const moved = async (lines: string[]) => {
+      const w = world('claude', SID)
+      claudeSource(w, lines)
+      const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+      if (!out.ok) throw new Error(out.error)
+      const rows = readAgyStepRows(join(w.agyRoot, 'conversations', `${out.session}.db`))
+      return { text: out.text, steps: JSON.stringify(importAgy(out.session, rows, null).events) }
+    }
+    const now = await moved(compacted)
+    expect(now.text).toContain('kept_before_summary 1')
+    expect(now.steps).not.toContain('Посчитай')
+    const later = await moved([...compacted, ...asked])
+    expect(later.text).not.toContain('kept_before_summary')
+    expect(later.steps.indexOf('Посчитай')).toBeGreaterThan(0)
+    expect(later.steps.indexOf('Посчитай')).toBeLessThan(later.steps.indexOf('What we did.'))
+  })
+
+  test('a move after one that was undone looks again for what stood ahead of the summary: not there, named again; there now, carried, and in the log of a board from before too (#1502)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('claude', SID)
+      const compacted = [
+        ...CLAUDE_LINES,
+        rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+        rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+      ]
+      const reminder = '<system-reminder>\nThis conversation was compacted.\n</system-reminder>'
+      const content = [reminder, 'Посчитай 50% от счёта', 'What we did.'].map(text => ({ type: 'text', text }))
+      const asked = [
+        JSON.stringify({ type: 'api-request-blob', hash: 'h1', message: { role: 'user', content } }),
+        JSON.stringify({ type: 'api-request', id: 'q1', tail: ['h1'], querySource: 'repl_main_thread' }),
+        asst('a3', 's1', 'm3', 'Going on.'),
+      ]
+      const go = (starts: boolean, ports: Partial<SwitchPorts> = {}) => {
+        w.starts = starts
+        Object.assign(w.pane, { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } })
+        w.io.busy.add('w1:p1')
+        return switchSession(
+          { ...w.ports, ...ports },
+          { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} },
+        )
+      }
+      const log = `claude-${SID}`
+      const summary = () => readSessionLog(log).events.filter(e => e.kind === 'summary')
+      claudeSource(w, compacted)
+      expect((await go(false)).ok).toBe(false)
+      expect(summary()).toHaveLength(1)
+      expect(summary()[0]).not.toHaveProperty('before')
+      const ids = readSessionLog(log).events.map(e => e.id)
+      const events = join(sessionLogDir(log), 'events.jsonl')
+      const [bare, head] = [readFileSync(events, 'utf8'), readFileSync(join(sessionLogDir(log), 'head.json'), 'utf8')]
+
+      // The source went on, and the file holds its first request: undone again, and the log has it from now on.
+      claudeSource(w, [...compacted, ...asked])
+      const size = (l: SessionEvent[]) => agyViewSize(l, () => undefined).bytes
+      expect((await go(false)).ok).toBe(false)
+      const mended = readSessionLog(log)
+      expect(mended.bad).toBe(0)
+      expect(mended.events.map(e => e.id)).toEqual([...ids, `claude:${SID}:a3`])
+      expect(summary()[0]).toMatchObject({
+        before: [
+          {
+            kind: 'user',
+            parts: [
+              { type: 'text', text: reminder },
+              { type: 'text', text: 'Посчитай 50% от счёта' },
+            ],
+          },
+        ],
+      })
+
+      // The log as a board from before left it. What is found counts for the limit of agy's view before anything is kept.
+      const putBack = () => {
+        writeFileSync(events, bare)
+        writeFileSync(join(sessionLogDir(log), 'head.json'), head)
+      }
+      putBack()
+      const cut = await go(true, { agyViewLimit: size(mended.events) - 1 })
+      expect(cut.ok ? null : cut.allowCut).toBe(true)
+      expect(readFileSync(events, 'utf8')).toBe(bare)
+      const out = await go(true, { agyViewLimit: size(mended.events) })
+      if (!out.ok) throw new Error(out.error)
+      expect(out.text).not.toContain('kept_before_summary')
+      expect(readSessionLog(log).events).toEqual(mended.events)
+      const rows = readAgyStepRows(join(w.agyRoot, 'conversations', `${out.session}.db`))
+      const steps = JSON.stringify(importAgy(out.session, rows, null).events)
+      expect(steps.split('Посчитай')).toHaveLength(2)
+      expect(steps.indexOf('Посчитай')).toBeLessThan(steps.indexOf('What we did.'))
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('a move after one that was undone, the file still without what stood ahead of the summary: the answer names it again, once (#1502)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('claude', SID)
+      claudeSource(w, [
+        ...CLAUDE_LINES,
+        rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+        rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+      ])
+      const go = () => switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+      w.starts = false
+      expect((await go()).ok).toBe(false)
+      w.starts = true
+      Object.assign(w.pane, { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } })
+      w.io.busy.add('w1:p1')
+      const out = await go()
+      if (!out.ok) throw new Error(out.error)
+      expect(out.left.kept_before_summary).toBe(1)
+      expect(out.text).toContain('kept_before_summary 1')
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('every image carried: nothing said of images; many lost: ten named and how many more', async () => {
+    const w = world('agy', AGY)
+    imagesSource(w, [keptImage(w, 'a.png', 640)])
+    const all = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!all.ok) throw new Error(all.error)
+    expect(all.text).not.toContain('a.png')
+
+    const many = world('agy', AGY)
+    imagesSource(
+      many,
+      Array.from({ length: 12 }, (_, i) => ({
+        fields: [stringField(5, join(many.agyRoot, 'brain', AGY, `lost-${i}.png`))],
+      })),
+    )
+    const out = await switchSession(many.ports, {
+      item: many.item(),
+      to: { agent: 'claude' },
+      trust: false,
+      caller: {},
+    })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain('lost-9.png')
+    expect(out.text).not.toContain('lost-10.png')
+    expect(out.text).toContain(t('switch.imagesMore', { n: 2 }))
+  })
+
+  test('a file a step names outside the brain folder is not read: its bytes are in neither the log nor the target', async () => {
+    const w = world('agy', AGY)
+    const secret = join(w.dir, 'photo.png')
+    writeFileSync(secret, pngHeader(1234, 777))
+    imagesSource(w, [{ fields: [stringField(5, secret)] }])
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain(t('switch.image.place'))
+    expect(claudeText(w, out.session)).not.toContain(Buffer.from(pngHeader(1234, 777)).toString('base64'))
+    const blobs = join(sessionLogDir(`agy-${AGY}`), 'blobs')
+    expect(existsSync(blobs) ? readdirSync(blobs) : []).toEqual([])
+  })
+
+  test('a move after one that was undone reads the lost images again: one readable now is carried, one still gone is named, no step is in the log twice (#1491)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('agy', AGY)
+      const [kept, locked] = [keptImage(w, 'kept.png', 640), keptImage(w, 'locked.png', 641)]
+      const [away, old] = [keptImage(w, 'away.png', 642), keptImage(w, 'old.png', 643)]
+      imagesSource(w, [kept, locked, { fields: away.fields }, { fields: old.fields }])
+      // Windows and root read it all the same: carried by the first move there, and in the target either way.
+      chmodSync(locked.file, 0)
+      const go = () => switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+      w.starts = false
+      expect((await go()).ok).toBe(false)
+      const log = `agy-${AGY}`
+      const readTo = markKey('agy', AGY)
+      const [first, mark] = [readSessionLog(log), readSessionHead(log)?.marks[readTo]]
+
+      chmodSync(locked.file, 0o600)
+      writeFileSync(away.file, away.bytes)
+      // In the log since the first move: its file is not needed again.
+      rmSync(kept.file)
+      w.starts = true
+      Object.assign(w.pane, { agent: 'agy', agent_status: 'idle', agent_session: { value: AGY } })
+      w.io.busy.add('w1:p1')
+      const out = await go()
+      if (!out.ok) throw new Error(out.error)
+      const list = t('switch.imageLost', { name: 'old.png', step: 6, why: t('switch.image.gone') })
+      expect(out.text.split('\n')).toContain(t('switch.imagesLost', { count: 1, list }))
+      const written = claudeText(w, out.session)
+      for (const { bytes } of [kept, locked, away]) expect(written).toContain(Buffer.from(bytes).toString('base64'))
+      expect(written.split('[Image not carried over: ')).toHaveLength(2)
+      const second = readSessionLog(log)
+      expect(second.bad).toBe(0)
+      expect(second.events.map(e => e.id)).toEqual(first.events.map(e => e.id))
+      expect(readSessionHead(log)?.marks[readTo]).toBe(mark as string)
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('a move kept as it is names the lost images too: the target slow, the commit refused, a throw once its line was typed (#1491)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const kept = async (setUp: (w: World) => void) => {
+        const w = world('agy', AGY)
+        imagesSource(w, [{ fields: keptImage(w, 'old.png', 641).fields }])
+        setUp(w)
+        return switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+      }
+      const list = t('switch.imageLost', { name: 'old.png', step: 3, why: t('switch.image.gone') })
+      const answer = (error: string) => ({
+        ok: false as const,
+        kept: true as const,
+        error: `${error}\n${t('switch.imagesLost', { count: 1, list })}`,
+      })
+      const params = { name: NAME, target: 'Claude Code (default)', pane: 'w1:p1', why: 'x' }
+      const slow = await kept(w => {
+        w.starts = false
+        w.io.on(
+          a => a[0] === 'pane' && a[1] === 'run',
+          () => {
+            w.io.busy.add('w1:p1')
+          },
+        )
+      })
+      expect(slow).toEqual(answer(t('switch.err.slowKept', params)))
+      const refused = await kept(w => {
+        w.ports.commit = async () => ({ ok: false, error: 'x' })
+      })
+      expect(refused).toEqual(answer(t('switch.err.commit', params)))
+      const thrown = await kept(w => {
+        w.io.run = async () => {
+          throw new Error('herdr is away')
+        }
+      })
+      expect(thrown).toEqual(answer('herdr is away'))
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
   })
 
   test('agy quota menu in the live pane explains how to retry the switch', async () => {

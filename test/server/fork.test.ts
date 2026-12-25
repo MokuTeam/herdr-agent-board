@@ -5,15 +5,17 @@
 import { Database } from 'bun:sqlite'
 import { expect, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { unusedPort } from '../support/board-server.ts'
+import { codexHome, hooksQuestion, trustIn } from '../support/codex-hooks.ts'
 import { nodePair } from '../support/node-pair.ts'
 import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { codexTrustScreen } from '../support/trust-screen.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const CODEX_FORK = 'b9d417d7-9b02-4e83-9dba-ec64536ae951'
@@ -207,7 +209,10 @@ test('Codex Fork uses its own launcher and new identity, keeps the source and ac
   expect(await b.payload()).toMatchObject({ fork: false, codexFork: true })
   expect(await settled(b, r.body.id)).toMatchObject({ state: 'done', fork: S })
   const start = box.calls().find(c => c[0] === 'agent' && c[1] === 'start')
-  expect(start?.slice(3)).toEqual(['--kind', 'codex', '--pane', 'wP:p9', '--timeout', '120000', '--', 'fork', S])
+  expect(start?.slice(3)).toEqual([
+    ...['--kind', 'codex', '--pane', 'wP:p9', '--timeout', '120000'],
+    ...['--', '-c', 'check_for_update_on_startup=false', 'fork', S],
+  ])
   expect(box.calls()).toContainEqual([
     'tab',
     'create',
@@ -225,6 +230,54 @@ test('Codex Fork uses its own launcher and new identity, keeps the source and ac
   expect(cardOf(box, CODEX_FORK)?.profileWant).toBeUndefined()
   expect(readFileSync(join(box.cards, `${S}.json`), 'utf8')).toBe(before)
 }, 30_000)
+
+// Codex looks the session it forks up in CODEX_HOME. A fork from the usual home with no env file: the test above.
+for (const [what, dedicated, envFile] of [
+  [
+    '#1591: a Codex fork gets the variables of the node’s env file and the home of its session, not the file’s',
+    false,
+    true,
+  ],
+  ['#1591: so does a Codex fork from codexHome', true, true],
+  ['#1598: a Codex fork from codexHome gets that home without an env file too', true, false],
+] as const)
+  test(what, async () => {
+    const box = await sandbox()
+    const dir = codexProject(box)
+    // This Codex takes --no-daemon: without it the fork would run in the shared server, with the server's env.
+    const [bin, help] =
+      process.platform === 'win32' ? ['codex.cmd', '@echo --no-daemon'] : ['codex', '#!/bin/sh\necho --no-daemon']
+    writeFileSync(join(box.dir, 'bin', bin), `${help}\n`, { mode: 0o755 })
+    herdrWith(box, dir, 'codex')
+    let home = join(box.env.USERPROFILE as string, '.codex')
+    if (dedicated) {
+      const own = join(box.dir, 'herdr codex 100%')
+      renameSync(home, own)
+      home = own
+      mkdirSync(dirname(configFile(box)), { recursive: true })
+      writeFileSync(configFile(box), JSON.stringify({ codexHome: home }))
+    }
+    codexHome(home)
+    if (envFile) {
+      const env = join(stateFolder(box), 'node', 'env')
+      mkdirSync(env, { recursive: true })
+      writeFileSync(join(env, 'default.env'), "CODEX_HOME=/elsewhere\nMCP_DOCS_AUTHORIZATION='Bearer c4n4ry x'\n")
+    }
+    const b = await board(box)
+    const r = await b.post(`/api/session/${S}/fork`, { name: 'Fork', message: '' })
+    expect(r.status).toBe(200)
+    expect(await settled(b, r.body.id)).toMatchObject({ state: 'done', fork: S })
+    const tab = box.calls().find(c => c[0] === 'tab' && c[1] === 'create') ?? []
+    expect(tab.filter((_, i) => tab[i - 1] === '--env').sort()).toEqual([
+      `CODEX_HOME=${home}`,
+      ...(envFile ? ['MCP_DOCS_AUTHORIZATION=Bearer c4n4ry x'] : []),
+    ])
+    const start = box.calls().find(c => c[0] === 'agent' && c[1] === 'start')
+    const options = ['--no-daemon', '-c', 'check_for_update_on_startup=false']
+    expect(start?.slice(-6)).toEqual(['--', ...options, 'fork', S])
+    // The board's own hooks are trusted in the home the fork runs in.
+    expect(Object.keys(trustIn(home))).toHaveLength(3)
+  }, 30_000)
 
 test('a Codex fork without a first message runs no turn and waits for a delayed session identity', async () => {
   const box = await sandbox()
@@ -331,6 +384,9 @@ test('#1407: a Codex fork that stops at a dialog names it on its card while it w
   // herdr can call it idle at the next dialog; another folder than the source's is only named.
   at('idle', codexTrustScreen(dir))
   await waits('Codex folder trust dialog')
+  // Hooks that are not the board's are the owner's to trust (#1565).
+  at('idle', hooksQuestion(2))
+  await waits('Codex hooks review')
   expect(calls(box).some(c => /^(pane send-keys|agent prompt)/.test(c))).toBe(false)
   at('idle', '› ', CODEX_FORK)
   expect(await settled(b, body.id)).toMatchObject({ state: 'done' })

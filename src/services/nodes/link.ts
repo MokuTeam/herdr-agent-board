@@ -27,7 +27,8 @@ import { createPinnedFetch, isCertError, type PinnedFetch } from '../../adapters
 import type { PidRecord, SshChild } from '../../adapters/ssh.ts'
 import { applyBoardPatch } from '../../core/board-patch.ts'
 import { takeEvents } from '../../core/event-stream.ts'
-import { MASTER_BOARD_URL_HEADER, NODE_API } from '../../core/node-door.ts'
+import { MASTER_BOARD_URL_HEADER, NODE_API, TERM_SENT_HEADER } from '../../core/node-door.ts'
+import { staysPath } from '../../core/node-proxy.ts'
 import {
   type DeviceConfig,
   type DeviceView,
@@ -109,6 +110,8 @@ export interface Link {
   fetch(path: string, init?: RequestInit): Promise<Response>
   /** The node's status now, within 1.5 s; null when it could not be had. */
   status(): Promise<NodeStatus | null>
+  /** The node's clock now, or null while nothing says it. */
+  nodeNow(): number | null
   state(): LinkStatus
   /** The node's last payload, kept when it goes offline; null before the first. */
   payload(): BoardPayload | null
@@ -132,6 +135,9 @@ export const DEAD_MS = 90_000
 export const STATUS_MS = 30_000
 /** The status within this long (6.3). A deadline, never paced. */
 export const ASK_MS = 1500
+/** How many statuses the node's clock is read from, and how many missed in a row make it unknown. */
+const CLOCKS_KEPT = 5
+const STATUS_MISSED_MOST = 3
 /** Hello within this long: the first request through a fresh ssh channel may take a while. */
 const HELLO_MS = 5000
 /** A stream that lasted this long (paced): the backoff starts over when it ends. */
@@ -157,6 +163,9 @@ const offline = (): Response =>
     status: 503,
     headers: { 'content-type': 'application/json' },
   })
+
+const badPath = (): Response =>
+  new Response(JSON.stringify({ error: 'path' }), { status: 400, headers: { 'content-type': 'application/json' } })
 
 /** What a pipe's open() gives: the door's base URL (and the Host it checks, plus TLS pinning for relay), or why not. */
 type Opened =
@@ -383,6 +392,12 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   let payload: BoardPayload | null = null
   let payloadAt: number | null = null
   let nodeStatus: NodeStatus | null = null
+  /**
+   * The node's clock less this one's, as its last statuses say it: each read its `at` somewhere between the
+   * call and the answer, so the difference is in between these two. The narrowest says it best.
+   */
+  let clocks: { least: number; most: number }[] = []
+  let statusMissed = 0
   /** The door, once its hello said it is this device's; null before, while refused, and when the pipe fails. */
   let door: Door | null = null
   let pinnedClient: {
@@ -521,6 +536,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     const o = door
     const token = deps.token()
     if (!o || !token || status.state === 'refused') return null
+    const asked = clock.now()
     try {
       const res = await call(
         o,
@@ -530,13 +546,28 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       )
       const got = res.ok ? nodeStatusOf(await res.json()) : null
       if (!res.ok) await res.body?.cancel()
-      if (got) nodeStatus = got
+      if (got) {
+        nodeStatus = got
+        clockSaid(got.at - clock.now(), got.at - asked)
+      }
       tellStatus(got)
       return got
     } catch (err) {
       if (o.tls && isCertError(err)) refuseCert()
       return null
     }
+  }
+
+  function clockSaid(least: number, most: number): void {
+    // One it cannot agree with is from before a clock was set, however narrow; so are all, set during this call.
+    const agree = least > most ? [] : [...clocks.filter(c => c.least <= most && least <= c.most), { least, most }]
+    clocks = agree.slice(-CLOCKS_KEPT)
+  }
+
+  function nodeNow(): number | null {
+    if (!clocks.length) return null
+    const best = clocks.reduce((a, b) => (b.most - b.least <= a.most - a.least ? b : a))
+    return Math.floor(clock.now() + (best.least + best.most) / 2)
   }
 
   /** The listeners hear a status only when its shown figures moved; one that throws stops nothing. */
@@ -560,8 +591,16 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   }
   function statusOn(): void {
     statusOff()
+    // A new stream learns the node's clock anew. Until it is up the old one holds: a link that stands still
+    // is dropped too, and what is sent into it is what comes late.
+    clocks = []
+    statusMissed = 0
     void askStatus()
-    statusTimer = clock.setInterval(() => void askStatus(), cfg.statusMs)
+    statusTimer = clock.setInterval(async () => {
+      if (await askStatus()) statusMissed = 0
+      // Only while the stream goes on: a clock set meanwhile would refuse every key. One silent too stands still.
+      else if (clock.now() - lastByte < cfg.statusMs && ++statusMissed >= STATUS_MISSED_MOST) clocks = []
+    }, cfg.statusMs)
   }
 
   /** Every byte counts as the node being there. */
@@ -764,16 +803,24 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     id: device.id,
     async fetch(path, init) {
       if (!path.startsWith('/')) throw new Error(`a path from the door's root: ${JSON.stringify(path)}`)
+      // What is asked is the path as it was built, never another one a URL makes of it.
+      if (!staysPath(path.split('?', 1)[0] ?? '')) return badPath()
       const o = door
       if (!o || closed || status.state === 'refused') return offline()
+      const headers = new Headers(init?.headers)
+      // A terminal's request that the link holds up is not done long after (#1500), nor is a click in a browser
+      // tab (#1605): the node is told when it left.
+      const sent = init?.method === 'POST' && /^\/api\/(?:term|browser)\//.test(path) ? nodeNow() : null
+      if (sent !== null) headers.set(TERM_SENT_HEADER, String(sent))
       try {
-        return await call(o, path, init ?? {}, deps.token())
+        return await call(o, path, { ...init, headers }, deps.token())
       } catch (err) {
         if (o.tls && isCertError(err)) refuseCert()
         throw err
       }
     },
     status: askStatus,
+    nodeNow,
     state: () => ({ ...status }),
     payload: () => payload,
     view() {

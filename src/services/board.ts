@@ -6,8 +6,8 @@ import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { quotaOnPane } from '../adapters/agy-quota.ts'
-import { allCards, rewriteCard, writeCard } from '../adapters/cards.ts'
-import type { ClaudeHome } from '../adapters/claude-home.ts'
+import { allCards, readCard, rewriteCard, writeCard } from '../adapters/cards.ts'
+import { type ClaudeHome, runsInTerminal } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
 import { commandLineSession, herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -51,6 +51,7 @@ import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
 import { MAX_DAY_FROM } from '../core/mokupilot-day.ts'
+import { heldMove } from '../core/move-device.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
@@ -80,6 +81,7 @@ import { archivedFiles, getArchived, hides, isArchived, settleReturned } from '.
 import { expireCallWaitsOnCard } from './call-start.ts'
 import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
+import { letGo, moveSays } from './switch-held.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
 const paneTime = (value: unknown): number | null => {
@@ -181,6 +183,8 @@ function pinOf(key: string, status: AgentStatus, card: Card): Pin | '' {
   if (!pin || !PINS.has(pin)) return ''
   const save = (patch: Partial<Card>): void => {
     try {
+      // One set since the cards were read stays.
+      if (readCard(key)?.pinAt !== card.pinAt) return
       writeCard(key, patch)
     } catch {}
   }
@@ -651,6 +655,10 @@ export interface CollectOptions {
   startupDialogs?: boolean
   /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
   moves?: readonly MoveView[] | null
+  /** How herdr is asked, for the web board (adapters/herdr-socket.ts createSnapshots); its CLI without. */
+  snapshot?: typeof snapshot
+  /** How the cards are read, for the web board (adapters/cards.ts shownCards); every file looked at without. */
+  cards?: typeof allCards
 }
 
 /**
@@ -668,13 +676,16 @@ export async function collect(
     observed,
     startupDialogs = false,
     moves,
+    snapshot: ask = snapshot,
+    cards: readCards = allCards,
   }: CollectOptions = {},
 ): Promise<Item[]> {
   const { cfg } = deps
   const isNode = nodeConfig(cfg.node) !== null
   // The model rule (#429): null while config.json has none, and then nothing below reads it.
   const models = modelsConfig(cfg.models)
-  const [snap, asleep] = await Promise.all([snapshot(), deps.wake.sleepers()])
+  const asked = Date.now()
+  const [native, asleep] = await Promise.all([ask(), deps.wake.sleepers()])
   // The registries of every profile, hidden ones too (their running sessions keep their names and
   // titles), and of the folder the board's own env points to.
   const profiles = deps.profiles()
@@ -682,7 +693,8 @@ export async function collect(
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
-  const cards = allCards()
+  const snap = deps.panes?.own(native, live, asked) ?? native
+  const cards = readCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)
   const now = Date.now()
@@ -714,7 +726,7 @@ export async function collect(
       const st = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
       const footerCount =
         st !== 'blocked' && st !== 'working' && !runningSubagent && !info?.bgTasks?.length && deps.agyFooter
-          ? deps.agyFooter.peek(p.pane_id, p.terminal_id ?? '', now, onBgChange)
+          ? deps.agyFooter.peek(p.pane_id, p.terminal_id ?? '', now, onBgChange, info?.activity)
           : null
       agyMeta.set(p.pane_id, { session, info, runningSubagent, footerCount })
     }
@@ -732,6 +744,17 @@ export async function collect(
   }
   const callWaitTtl = knobMs('BOARD_CALL_WAIT_TTL_MS', CALL_WAIT_TTL_MS)
 
+  /**
+   * Whether a Claude session herdr names in a pane does not run in it (#1496): it ended right after its
+   * start hooks, or it is a `claude -p`. By its own profile's registry; false when that is none the
+   * board can find (CLAUDE_CONFIG_DIR in a folder it does not know), as it may well run then.
+   */
+  const startedOnly = (base: Base, card: Card): boolean => {
+    if (base.agent !== 'claude' || !base.pane || !base.session || base.sleeping) return false
+    const hit = live.get(base.session)
+    const { home } = recordsOf(deps, card, base.session, base.cwd, hit, searched)
+    return !!home && !runsInTerminal(hit?.session ?? home.liveSessions().get(base.session))
+  }
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
   const add = (
@@ -749,7 +772,7 @@ export async function collect(
       // MokuPilot going on in it for a call (#326) is no return: it shows while the call lasts.
       if (record && !call) {
         try {
-          settleReturned(base, scheduleZone(cfg.time))
+          settleReturned(base, scheduleZone(cfg.time), startedOnly(base, rawSaved))
         } catch {} // its record is locked: the next refresh settles it
       }
     }
@@ -764,12 +787,15 @@ export async function collect(
     // One that stays awake carries the mark in `movedTo` (#642) so the master drops it by the mark.
     let moved = movedOf(saved)
     if (base.sleeping && moved) return
+    // Asleep for a move that waits for its target's word (#1529), or that could not wake it again (#1541).
+    const says = moveSays(saved)
     const pin = pinOf(base.key, base.status, saved)
     const hit = base.session ? live.get(base.session) : undefined
     // A MokuPilot day session (#331) has no hook to report its profile either: the folder whose
     // registry runs it.
     const card: Card = {
       ...saved,
+      ...(base.sleeping && says),
       pin,
       ...(call && !saved.profileDir && { profileDir: call.configDir || join(homedir(), '.claude') }),
       ...(base.day && !saved.profileDir && hit && { profileDir: hit.home.root }),
@@ -891,9 +917,18 @@ export async function collect(
     const itemActivity = info.activity ?? base.activity ?? 0
     // Resumed locally since the move (#642): clear the stale mark so it stays a normal local card.
     if (!base.sleeping && moved && moved.at !== null && Math.max(base.since ?? 0, itemActivity) > moved.at) {
+      const { at } = moved
       moved = null
       try {
-        writeCard(base.key, { moved: '' })
+        // Moved again since the cards were read: that mark stays.
+        if (movedOf(readCard(base.key) ?? {})?.at === at) writeCard(base.key, { moved: '' })
+      } catch {} // its record is locked: the next refresh clears it
+    }
+    // Its owner woke it here: nothing holds it any more. One said to be asleep still is up again.
+    const held = heldMove(saved)
+    if (!base.sleeping && (held ? Math.max(base.since ?? 0, itemActivity) > held.at : says && base.pane)) {
+      try {
+        if (heldMove(readCard(base.key))?.at === held?.at) letGo(base.key)
       } catch {} // its record is locked: the next refresh clears it
     }
     const agyParent =
@@ -908,6 +943,7 @@ export async function collect(
     items.push({
       ...base,
       ...(moved && { movedTo: moved.to, ...(moved.at !== null && { movedAt: moved.at }) }),
+      ...(held && base.sleeping && { movingTo: held.to }),
       // A name given on the board beats the one herdr and Claude know it by; autoName is theirs.
       name,
       autoName,
@@ -984,16 +1020,25 @@ export async function collect(
 
   // MokuPilot's day session (#331), while its Claude process runs. The pane MokuPilot runs in is
   // where herdr sees it; typing there reaches MokuPilot's console, not the session, so that pane's
-  // card is the day's, with no pane: its messages go to the day's inbox.
+  // card is the day's, with no pane: its messages go to the day's inbox. A day that is `away` (#1498)
+  // keeps its card, process or not, and says that it does not run; one that herdr names in a pane of
+  // its own (the owner's terminal day) is that pane's session meanwhile.
   const day = daySessionHere(cfg)
   const dayReg = day?.provider === 'claude' ? live.get(day.session)?.session : undefined
-  const dayActive = day?.provider === 'claude' ? !!dayReg : day?.provider === CODEX_AGENT
+  const dayProcess = day?.provider === 'claude' ? !!dayReg : day?.provider === CODEX_AGENT
+  const dayActive = dayProcess || !!day?.away
+  const dayNamed = day && cards.get(day.session)?.dayName
+  if (day && dayReg?.name && dayReg.name !== dayNamed) {
+    try {
+      writeCard(day.session, { dayName: dayReg.name })
+    } catch {} // its card is locked: the next refresh writes it
+  }
   const sameSessionId = (a: string | null | undefined, b: string | null | undefined): boolean =>
     !!a && !!b && a.toLowerCase() === b.toLowerCase()
   const dayPane = (p: (typeof snap.panes)[number], session: string | null): boolean =>
     day?.provider === 'claude' &&
-    dayActive &&
-    (sameSessionId(session, day.session) || (!session && !!day.pane && p.pane_id === day.pane))
+    dayProcess &&
+    ((!day.away && sameSessionId(session, day.session)) || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
   // A node says what its day follows on from (#1358): its master has the threads, not the day folder.
   const dayFrom = isNode && day && dayActive ? dayPredecessors(day.session)?.slice(-MAX_DAY_FROM) : null
@@ -1036,7 +1081,7 @@ export async function collect(
     const s = asleepByPane.get(p.pane_id)
     const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
     // MokuPilot's own console holds no dialog of Claude's: no look at it, here or by `observed` (#1364).
-    if (dayActive && !waking && day?.pane && p.pane_id === day.pane) {
+    if (dayProcess && !waking && day?.pane && p.pane_id === day.pane) {
       startupResume.set(p.pane_id, null)
       continue
     }
@@ -1168,33 +1213,35 @@ export async function collect(
         agent: CODEX_AGENT,
         name: day.name || day.session.slice(0, 8),
         cwd: day.cwd || deps.codex.sessionMeta?.(day.session)?.cwd || '',
-        status: working ? 'working' : 'idle',
+        status: working && !day.away ? 'working' : 'idle',
         sleeping: false,
         focused: false,
         activity: Math.max(saved?.lastPromptAt ?? 0, saved?.lastStopAt ?? 0, saved?.updatedAt ?? 0),
-        alive: true,
+        alive: !day.away,
         since: null,
         pipe: '',
         day: true,
+        ...(day.away && { dayAway: true as const }),
         ...(dayFrom && { dayFrom }),
       })
-    } else if (dayReg) {
+    } else {
       add({
         key: day.session,
         session: day.session,
         pane: null,
         workspace: dayWorkspace,
         agent: 'claude',
-        name: dayReg.name || day.session.slice(0, 8),
-        cwd: dayReg.cwd ?? '',
-        status: dayReg.status === 'busy' ? 'working' : 'idle',
+        name: dayReg?.name || dayNamed || (!dayReg && day.name) || day.session.slice(0, 8),
+        cwd: dayReg ? (dayReg.cwd ?? '') : day.cwd,
+        status: dayReg?.status === 'busy' && !day.away ? 'working' : 'idle',
         sleeping: false,
         focused: false,
-        activity: numberOf(dayReg.statusUpdatedAt) ?? 0,
-        alive: true,
-        since: numberOf(dayReg.startedAt) ?? null,
-        pipe: typeof dayReg.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
+        activity: numberOf(dayReg?.statusUpdatedAt) ?? 0,
+        alive: !!dayReg,
+        since: numberOf(dayReg?.startedAt) ?? null,
+        pipe: typeof dayReg?.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
         day: true,
+        ...(day.away && { dayAway: true as const }),
         ...(dayFrom && { dayFrom }),
       })
     }

@@ -9,6 +9,7 @@ import {
   getReceipt,
   reportHash,
   reportIdentity,
+  reportReceiptJson,
 } from '../../adapters/call-receipts.ts'
 import { type CardPatch, readCard, writeCard } from '../../adapters/cards.ts'
 import { windowsChildTranscript } from '../../adapters/claude-windows-transcript.ts'
@@ -48,6 +49,7 @@ import { scheduleZone } from '../../core/when.ts'
 import { callBoard } from '../../entrypoints/node-call.ts'
 import {
   checkWake,
+  continuationHeld,
   explicitSleepSession,
   focus,
   NAMED_POLL_MS,
@@ -79,7 +81,7 @@ import { forkSession } from '../../services/launch/fork.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
 import { sessionSpend } from '../../services/spend.ts'
-import { movingRefusal } from '../../services/switch-held.ts'
+import { movingRefusal, ownerWakes } from '../../services/switch-held.ts'
 import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
 import { hasThreadWait } from '../../services/thread-stop.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
@@ -123,6 +125,8 @@ export interface SessionApp {
   rekeyCardState?(from: string, to: string, name: string): { threads: number; time: number }
   /** Open thread keys assigned to `key`, included in the handoff brief (#634). */
   openThreads?(key: string): string[]
+  /** The handoffs under way (services/handoff.ts). */
+  handoffs?: HandoffApp['handoffs']
 }
 
 const changed = (item: Item): Result => ({ ok: false, error: t('err.sessionChanged', { name: item.name }) })
@@ -317,6 +321,10 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       deps.log(`message ${item.name}: not typed, the session is not in that pane any more`)
       return changed(item)
     }
+    // As the scheduler holds a session of its own (#1397): the master asks again, and by `held` ends it as its own.
+    const held = continued ? continuationHeld(deps, fresh) : null
+    if (held)
+      return { ok: false, busy: true, ...(held !== 'busy' && { held }), error: t('err.working', { name: item.name }) }
     const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
     // The send says how it went in the log, whichever way (#1327); only what it was, never the words.
     const sent = await send(deps, fresh, text, {
@@ -585,6 +593,9 @@ async function moving(item: Item): Promise<Result | null> {
   return error ? { ok: false, code: 'moving', error, why: 'session is being moved to the other agent' } : null
 }
 
+/** The conversation a `--status` asks of: an earlier one of the MokuPilot day by its own id (#1537), else the card's. */
+const askedOf = (b: Body, session: string): string => (typeof b.session === 'string' ? b.session : session)
+
 /** `body`: its fields, taken only by the actions that read them (as main's did, so a null body fails only there). */
 async function act(
   app: SessionApp,
@@ -604,6 +615,7 @@ async function act(
     const held = await moving(item)
     if (held) return held
   }
+  if (item.sleeping && (action === 'focus' || action === 'wake')) ownerWakes(item.key)
   switch (action) {
     case 'focus':
       return focus(deps, item, { raise: deps.cfg.raiseTerminal !== false })
@@ -675,6 +687,7 @@ async function act(
               refresh: app.refresh,
               rekeyCardState: app.rekeyCardState,
               openThreads: app.openThreads,
+              handoffs: app.handoffs,
             },
             item,
             await body(),
@@ -686,12 +699,13 @@ async function act(
       if (b.status === true) {
         const callId = typeof b.callId === 'string' ? b.callId : ''
         if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        const of = askedOf(b, session)
         try {
-          callStartIdentity(session, callId)
+          callStartIdentity(of, callId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, callId, 'start')
+        const receipt = getReceipt(of, callId, 'start')
         if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
         return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
       }
@@ -723,12 +737,13 @@ async function act(
       if (b.status === true) {
         const callId = typeof b.callId === 'string' ? b.callId : ''
         if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        const of = askedOf(b, session)
         try {
-          callEndIdentity(session, callId)
+          callEndIdentity(of, callId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, callId, 'end')
+        const receipt = getReceipt(of, callId, 'end')
         if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
         return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
       }
@@ -763,23 +778,15 @@ async function act(
       if (b.status === true) {
         const reportId = typeof b.reportId === 'string' ? b.reportId : ''
         if (!reportId) return { ok: false, code: 'file', error: '--status requires --report-id' }
+        const of = askedOf(b, session)
         try {
-          reportIdentity(session, reportId)
+          reportIdentity(of, reportId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, reportId)
+        const receipt = getReceipt(of, reportId)
         if (!receipt) return { ok: false, error: 'no receipt for this session and report-id' }
-        return {
-          ok: true,
-          receipt: {
-            reportId: receipt.reportId,
-            session: receipt.session,
-            entryId: receipt.entryId,
-            state: receipt.state,
-            reused: false,
-          },
-        }
+        return { ok: true, receipt: reportReceiptJson(receipt) }
       }
       const parsed = parseReportRequest({
         session,
@@ -821,13 +828,7 @@ async function act(
             ok: true,
             id: receipt.entryId,
             name: item.name,
-            receipt: {
-              reportId: receipt.reportId,
-              session: receipt.session,
-              entryId: receipt.entryId,
-              state: receipt.state,
-              reused: !!receipt.reused,
-            },
+            receipt: reportReceiptJson(receipt),
           }
         }
         const entry = addEntry(fields)
@@ -844,12 +845,25 @@ async function act(
 
 const gone = () => json(404, { error: t('err.gone') })
 
+/** What a MokuPilot call says to the session it is a fork of. */
+const CALL_ACTIONS: ReadonlySet<string> = new Set(['callstart', 'callend', 'callreport'])
+
 export function sessionRoutes(app: SessionApp): Route[] {
+  /**
+   * The session a path names. What a call says to a conversation this node's MokuPilot day had before is the
+   * day's, under that conversation's id (#1544): its receipt is there, and it goes on from there (#1537).
+   */
+  const named = (key = '', what = ''): Item | undefined => {
+    const item = app.find(key)
+    if (item || !CALL_ACTIONS.has(what)) return item
+    const day = app.items().find(i => i.day && i.dayFrom?.includes(key))
+    return day && { ...day, session: key }
+  }
   /** The handler with the session its path names; gone by now answers as gone before. */
   const withItem =
     (handle: (item: Item, ...rest: Parameters<Handler>) => Promise<Response>): Handler =>
     (req, ctx) => {
-      const item = app.find(ctx.params[0] ?? '')
+      const item = named(ctx.params[0], ctx.params[1])
       return item ? handle(item, req, ctx) : gone()
     }
   const action = withItem(async (item, req, ctx) => {
@@ -876,7 +890,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     {
       method: 'ANY',
       path: /^\/api\/session\/([^/]+)(?:\/(\w+))?$/,
-      handle: (_req, ctx) => (app.find(ctx.params[0] ?? '') ? undefined : gone()),
+      handle: (_req, ctx) => (named(ctx.params[0], ctx.params[1]) ? undefined : gone()),
     },
     {
       method: 'GET',

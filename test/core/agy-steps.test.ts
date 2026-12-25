@@ -305,6 +305,63 @@ describe('readStep', () => {
     expect(view.content).toEqual({ kind: 'user', text: '', left: [], media: [{ mime: 'image/png', bytes: PNG }] })
   })
 
+  test('an image a tool read from a file names it (140.2.4.9, 25), and one only in a file says where (5, 16): all known (#1339, #1475)', () => {
+    const viewed = (more: Field[], bytes: Uint8Array) =>
+      nativeRow(2, STEP.GENERIC, 3, nativeMeta(2, 2, [msg(4, call)]), [
+        msg(140, [
+          msg(2, [
+            str(1, 'Showing binary file of type image/png'),
+            msg(4, [
+              str(1, 'image/png'),
+              ...more,
+              msg(23, [num(2, PNG.length), num(3, 640), num(4, 480)]),
+              str(25, 'file:///work/a%20b/plan.png'),
+              bytesField(2, bytes),
+            ]),
+          ]),
+        ]),
+      ])
+    const inline = viewed([str(9, 'plan.png')], PNG)
+    expect(encodeStep(decodeStep(inline))).toEqual(inline)
+    const view = readStep(decodeStep(inline))
+    expect(view.unknown).toEqual([])
+    expect(view.content).toMatchObject({ kind: 'tool', media: [{ mime: 'image/png', bytes: PNG }] })
+
+    // agy 1.6.4: the image is not in the step, which says where agy keeps it, how long it is and what it was.
+    const byPath = viewed([str(5, '/home/u/media/m_1.png'), str(9, 'plan.png'), num(16, 3)], new Uint8Array())
+    expect(encodeStep(decodeStep(byPath))).toEqual(byPath)
+    const kept = readStep(decodeStep(byPath))
+    expect(kept.unknown).toEqual([])
+    const file = { uri: '/home/u/media/m_1.png', name: 'plan.png', size: PNG.length }
+    expect(kept.content).toMatchObject({ media: [{ mime: 'image/png', bytes: new Uint8Array(), file }] })
+    // The wire type the codec has not seen is still named.
+    const odd = viewed([str(5, '/home/u/media/m_1.png'), str(16, 'high')], new Uint8Array())
+    expect(readStep(decodeStep(odd)).unknown).toEqual(['132:140.2.4.16/w2'])
+  })
+
+  test("a user's image without bytes says the same (19.9.5, 9, 16, 25), and what to call it is one short line", () => {
+    const media = (...fields: Field[]) => {
+      const row = nativeRow(0, STEP.USER_INPUT, 3, nativeMeta(0, 4), [
+        msg(19, [msg(9, [str(1, 'image/png'), ...fields])]),
+      ])
+      const { content, unknown } = readStep(decodeStep(row))
+      expect(unknown).toEqual([])
+      return content.kind === 'user' ? content.media[0]?.file : null
+    }
+    expect(media(str(5, 'file:///b/up%201.png'), num(16, 2), msg(23, [num(2, 9), num(3, 4), num(4, 5)]))).toEqual({
+      uri: 'file:///b/up%201.png',
+      name: 'up 1.png',
+      size: 9,
+    })
+    expect(media(str(5, '/b/m.png'), str(25, 'file:///work/%D1%81%D1%85%D0%B5%D0%BC%D0%B0%2050%25.png'))?.name).toBe(
+      'схема 50%.png',
+    )
+    expect(media(str(5, 'C:\\b\\shot.png'))?.name).toBe('shot.png')
+    expect(media(str(9, 'a\u001b[31m\nb\u202ec.png'))).toEqual({ uri: '', name: 'a [31m b c.png', size: null })
+    expect(media(str(9, 'x'.repeat(300)))?.name).toHaveLength(80)
+    expect(media()).toEqual({ uri: '', name: 'image', size: null })
+  })
+
   test('fields outside the known map are named, the known ones are not', () => {
     expect(views.slice(0, 8).flatMap(v => v.unknown)).toEqual([])
     expect(views[8]?.unknown).toEqual(['15:200', '15:20.7.9', '15:20.99', '15:20.1/w0'])

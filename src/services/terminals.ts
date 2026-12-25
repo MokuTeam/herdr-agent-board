@@ -31,7 +31,13 @@ const FURNITURE_MS = 10_000
 // request older than LATE_MS starts no call more. Together they stay under the page's own limit
 // (8 s, hooks/useTerminal.ts): once it gave up on a request, nothing of it is typed any more.
 const CALL_MS = 3000
-const LATE_MS = 4000
+export const LATE_MS = 4000
+const PAGE_MS = 8000
+// The same for a request sent from another machine's page, whose way here took a while: its first call
+// starts within LATE_MS of when it was sent. The rest go on as here, LATE_MS from when it came, while the
+// answer can be back before the page gives up: its way back is taken to be as long as the way here was, but
+// for a link that only stood still a call may start up to SENT_MS after it was sent.
+const SENT_MS = 5000
 // How long a shell identity or agent-pane session check stays valid across a burst of keys.
 const CHECK_TTL_MS = 3000
 const MAX_ORDER_STATES = 512
@@ -170,7 +176,8 @@ export interface Terminals {
   input(
     pane: string,
     steps: unknown,
-    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal },
+    /** `since`: when it was sent, before it came here (another machine's page); now unless given. */
+    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal; since?: number },
   ): Promise<TermResult>
   watch(pane: string, opts: { shell?: boolean; key?: string | null }, send: (msg: TermMessage) => void): () => void
   timingEnabled(): boolean
@@ -573,7 +580,7 @@ export function createTerminals({
   async function input(
     pane: string,
     steps: unknown,
-    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal },
+    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal; since?: number },
   ): Promise<TermResult> {
     const trace = opts?.trace
     const order = opts?.order
@@ -616,6 +623,8 @@ export function createTerminals({
     }
 
     const received = now()
+    const since = opts?.since ?? received
+    const last = Math.max(SENT_MS, PAGE_MS - (received - since))
     if (state && order) {
       if (state.failed || order.seq < state.next || state.waiting.has(order.seq)) {
         if (trace) logTrace(pane, trace, 'term.err.late')
@@ -670,16 +679,18 @@ export function createTerminals({
       }
       try {
         let via: 'socket' | 'cli' = sock ? 'socket' : 'cli'
-        for (const c of calls) {
-          if (opts?.signal?.aborted || now() - received > LATE_MS)
-            throw Object.assign(new Error('late'), { code: 'late' })
+        for (const [i, c] of calls.entries()) {
+          const at = now()
+          if (opts?.signal?.aborted || at - received > LATE_MS || at - since > (i ? last : LATE_MS))
+            throw Object.assign(new Error('late'), { code: i ? 'part' : 'late' })
+          const ms = Math.min(CALL_MS, PAGE_MS - (at - since))
           if (sock && via === 'socket') {
             try {
               // Send each step as its own RPC so herdr never reorders text vs keys inside one call.
               await sock.call(
                 'pane.send_input',
                 c.keys ? { pane_id: pane, keys: c.keys } : { pane_id: pane, text: c.text },
-                CALL_MS,
+                ms,
               )
               continue
             } catch (err) {
@@ -688,8 +699,8 @@ export function createTerminals({
               via = 'cli'
             }
           }
-          if (c.keys) await herdr(['pane', 'send-keys', pane, ...c.keys], CALL_MS)
-          else await herdr(['pane', 'send-text', pane, c.text], CALL_MS)
+          if (c.keys) await herdr(['pane', 'send-keys', pane, ...c.keys], ms)
+          else await herdr(['pane', 'send-text', pane, c.text], ms)
         }
         if (trace) trace.via = via
       } finally {
@@ -707,7 +718,13 @@ export function createTerminals({
         }
         return {
           ok: false,
-          error: paneGone(err) ? 'term.err.gone' : codeOf(err) === 'late' ? 'term.err.late' : 'term.err.herdr',
+          error: paneGone(err)
+            ? 'term.err.gone'
+            : codeOf(err) === 'late'
+              ? 'term.err.late'
+              : codeOf(err) === 'part'
+                ? 'term.err.part'
+                : 'term.err.herdr',
           why: paneGone(err) ? '' : String(codeOf(err) || 'no answer'),
         }
       },

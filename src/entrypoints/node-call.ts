@@ -54,6 +54,13 @@ const AGENTS_WAIT_MS = 15_000
 /** spawn-agent's start (#760): the master follows it up to SPAWN_FOLLOW_MAX_SEC, the node's board waits past that. */
 const SPAWN_WAIT_MS = (SPAWN_FOLLOW_MAX_SEC + 40) * 1000
 
+/**
+ * No answer came in time. `board agents` is a read with a list of its own to fall back to: for it the
+ * board's computer is away (#1613). Any other command says so in `line`: it may have run.
+ */
+const unanswered = (cmd: string, line: string): NodeCallAnswer =>
+  cmd === 'agents' ? { state: 'unreachable' } : { state: 'answered', code: 1, out: [], err: [line] }
+
 /** Nothing listens on the port: the call never reached a board. */
 export const refusedConnection = (err: unknown): boolean =>
   err instanceof Error &&
@@ -80,7 +87,7 @@ export const callBoard =
     } catch (err) {
       // The board took the call and never answered: it may be kept there, so this is no "not sent".
       if (err instanceof Error && err.name === 'TimeoutError')
-        return { state: 'answered', code: 1, out: [], err: ['the board on this computer did not answer in time'] }
+        return unanswered(body.cmd, 'the board on this computer did not answer in time')
       // spawn-agent's start (#760): a board that took it and dropped the line may have sent it on.
       if (body.cmd === 'spawn' && !refusedConnection(err))
         return {
@@ -130,18 +137,16 @@ export const callBoardAsOwner =
         }
       // The relay keys every call as a write: an answer that never came may or may not have run.
       if (reply.error === RELAY_ERRORS.unknown || reply.error === RELAY_ERRORS.timeout)
-        return {
-          state: 'answered',
-          code: 1,
-          out: [],
-          err: ["the board's computer did not answer in time: for a change, check before running it again"],
-        }
+        return unanswered(
+          body.cmd,
+          "the board's computer did not answer in time: for a change, check before running it again",
+        )
       const why =
         typeof reply.message === 'string' ? reply.message : `the board on this computer answered HTTP ${res.status}`
       return { state: 'answered', code: 1, out: [], err: [why] }
     } catch (err) {
       if (err instanceof Error && err.name === 'TimeoutError')
-        return { state: 'answered', code: 1, out: [], err: ['the board on this computer did not answer in time'] }
+        return unanswered(body.cmd, 'the board on this computer did not answer in time')
       return null
     }
   }

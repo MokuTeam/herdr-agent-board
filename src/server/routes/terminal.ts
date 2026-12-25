@@ -5,9 +5,11 @@
 import { herdr } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { t } from '../../core/lang.ts'
+import { TERM_SENT_HEADER } from '../../core/node-door.ts'
 import type { Config, Item, Vars } from '../../core/types.ts'
 import { raiseTerminal } from '../../integrations/terminal-window.ts'
 import {
+  LATE_MS,
   type TermInputOrder,
   type Terminals,
   type TermMessage,
@@ -41,6 +43,28 @@ const ORDER_HEADER = /^([A-Za-z0-9_-]{1,64}):([1-9]\d{0,8})$/
 function orderOf(req: Request): TermInputOrder | undefined {
   const m = ORDER_HEADER.exec(req.headers.get('x-term-order') ?? '')
   return m?.[1] ? { client: m[1], seq: Number(m[2]) } : undefined
+}
+
+// A request the link from the master brought this much later than it was sent was held up there. Its
+// page may have given up meanwhile, which comes right behind it: looked for this long first.
+const HELD_MS = 500
+const GONE_MS = 300
+
+/** When the master sent it, by this computer's clock; null for this board's own page and an older master. */
+export function sentAt(req: Request): number | null {
+  const sent = req.headers.get(TERM_SENT_HEADER) ?? ''
+  return /^\d{1,16}$/.test(sent) ? Math.min(Number(sent), Date.now()) : null
+}
+
+/** Whether a request held up on the link is too late to be done: its caller is gone, or may be after `most` ms. */
+export async function tooLate(req: Request, sent: number, most = LATE_MS): Promise<boolean> {
+  const held = Date.now() - sent
+  if (held > HELD_MS && held <= most && !req.signal.aborted)
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, GONE_MS)
+      req.signal.addEventListener('abort', () => resolve(), { once: true })
+    })
+  return held > most || (held > HELD_MS && req.signal.aborted)
 }
 
 /** The screen, then line diffs, as Server-Sent Events; `watch` starts the reads and returns their stop. */
@@ -130,6 +154,7 @@ export function terminalRoute(app: TerminalApp): Route {
     op: string,
     body: unknown,
     wantTiming: boolean,
+    sent: number | null,
   ): Promise<TermResult> {
     const fail = (key: string, vars: Vars = {}): TermResult => ({
       ok: false,
@@ -153,6 +178,7 @@ export function terminalRoute(app: TerminalApp): Route {
         const r = await terminals.input(p.pane, fields.steps, {
           ...(trace && { trace }),
           ...(order && { order }),
+          ...(sent !== null && { since: sent }),
           signal: req.signal,
         })
         return r.ok ? r : fail(r.error, { why: r.why ?? '' })
@@ -201,7 +227,12 @@ export function terminalRoute(app: TerminalApp): Route {
       if (refused) return refused
       const wantTiming = ctx.url.searchParams.get('timing') === '1' || terminals.timingEnabled()
       const reqOrder = op === 'input' ? orderOf(req) : undefined
-      const r = await action(req, item, target, op, await ctx.rawBody(), wantTiming)
+      const body = await ctx.rawBody()
+      const sent = sentAt(req)
+      const r =
+        sent !== null && (await tooLate(req, sent))
+          ? { ok: false, error: t('term.err.held') }
+          : await action(req, item, target, op, body, wantTiming, sent)
       const res = json(r.ok ? 200 : 409, r)
       if (reqOrder) res.headers.set('x-term-order', `${reqOrder.client}:${reqOrder.seq}`)
       return res

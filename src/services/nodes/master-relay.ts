@@ -14,12 +14,14 @@
 // Made by server/app.ts only once `nodes` is configured.
 import { createHash } from 'node:crypto'
 import { pace } from '../../adapters/pacing.ts'
+import { letsGo } from '../../core/browser-view.ts'
 import { takeEvents } from '../../core/event-stream.ts'
 import { FLAGS_EVERY_MS } from '../../core/master-flags.ts'
 import {
   isRelayId,
   masterPath,
   plainPath,
+  queryKey,
   RELAY_ANSWER_HEADERS,
   RELAY_ANSWER_MAX,
   RELAY_CHUNK_MAX,
@@ -27,6 +29,7 @@ import {
   RELAY_REQUEST_HEADERS,
   type RelayHead,
   type RelayRequest,
+  type RelayTerm,
   type RelayWho,
   rawPathOf,
   relayBodyMax,
@@ -34,7 +37,6 @@ import {
   relayMatch,
   relayRequestOf,
 } from '../../core/master-relay.ts'
-import { TEAM_FILE_PATH, THREAD_FILE_PATH } from '../../core/upload-name.ts'
 import type { Link } from './link.ts'
 import type { NodeLinks } from './links.ts'
 
@@ -55,12 +57,14 @@ export interface MasterRelayRunnerOptions {
   ownerAllowed(device: string): boolean
   /** `key` is a session of `device` this board knows (its card in the nodes' part). */
   sessionKnown(device: string, key: string): boolean
-  /** The request run against this board's own routes; `device` asked it, as `who`. */
-  replay(req: Request, o: { device: string; who: RelayWho }): Promise<Response>
+  /** The request run against this board's own routes; `device` asked it, as `who`; `term`: a terminal's (#830). */
+  replay(req: Request, o: { device: string; who: RelayWho; term?: RelayTerm }): Promise<Response>
   maxInflightPerDevice?: number
   maxStreamsPerDevice?: number
   /** How many writes' answers are remembered per device. */
   ledgerMax?: number
+  /** How long a terminal's keys, or a browser tab's input, may take to come from the node (tests set it). */
+  termBodyMs?: number
   /**
    * This board's feature flags for its nodes (#775, services/nodes/master-flags.ts): posted to a
    * node's door when its stream opens, and again when they change.
@@ -83,6 +87,23 @@ const DEFAULT_MAX_INFLIGHT = 32
 const DEFAULT_MAX_STREAMS = 16
 /** As the uplink's ledger (core/node-uplink.ts UPLINK_SEEN_MAX). */
 const DEFAULT_LEDGER_MAX = 500
+/** As the terminal itself takes a request for (services/terminals.ts LATE_MS): what comes later is not typed. */
+const TERM_BODY_MS = 4000
+/** One held up that is done all the same waits this long first: that its page gave up may come right behind it. */
+const GONE_MS = 300
+
+/** A request the relay's rules took: the path it runs at, and what it is to a terminal or a browser view. */
+interface Checked {
+  path: string
+  term?: RelayTerm
+  /** `term` is of a browser view. */
+  browser?: true
+  /** Its answer goes back as it comes (RelayEntry.stream): events, or a file's bytes. */
+  stream?: true
+}
+
+/** Why endDevice stopped a run: its node's page is told a stream ended, which no close of its own did. */
+const ENDED = 'ended here'
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -104,6 +125,20 @@ function answerHeadersOf(res: Response): Record<string, string> {
     if (v !== null) out[name] = v
   }
   return out
+}
+
+/** How long a request is on its way from the node: by the node's clock where both sides say it, else since `asked`, for its body. */
+function heldFor(link: Link, { at }: RelayRequest, asked: number): number {
+  const now = at === undefined ? null : link.nodeNow()
+  return Math.max(Date.now() - asked, at !== undefined && now !== null ? now - at : 0)
+}
+
+function jsonOf(body: Uint8Array | null): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(body ?? undefined))
+  } catch {
+    return null
+  }
 }
 
 /** The answer's body, at most `max` bytes; null when larger. */
@@ -177,7 +212,7 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     for (const [k, ac] of [...running]) {
       if (!k.startsWith(prefix)) continue
       running.delete(k)
-      ac.abort()
+      ac.abort(ENDED)
     }
   }
 
@@ -227,7 +262,7 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     post(link, `/api/node/master-relay/res/${id}`, head, signal)
 
   /** The request as this board's routes take it, or the refusal. */
-  function check(device: string, req: RelayRequest): { path: string } | Recorded {
+  function check(device: string, req: RelayRequest): Checked | Recorded {
     // The device first: one turned off asks nothing here, whoever it says it is.
     if (!o.ownerAllowed(device)) return failure(403, RELAY_ERRORS.owner)
     // The path held to the table is the path that runs: a plain one only (core/master-relay.ts plainPath).
@@ -235,14 +270,24 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     if (!plainPath(raw)) return failure(400, RELAY_ERRORS.path)
     const match = relayMatch(req.method, raw, () => false)
     if (!match) return failure(404, RELAY_ERRORS.path)
-    if (match.kind === 'keyed' && match.device === device) return failure(400, RELAY_ERRORS.loop)
+    const entry = match.kind === 'table' ? match.entry : undefined
+    const named = entry?.when === 'key' ? queryKey(req.path.slice(raw.length)) : undefined
+    if (named === null) return failure(400, RELAY_ERRORS.path)
+    if ((match.kind === 'keyed' ? match.device : named?.device) === device) return failure(400, RELAY_ERRORS.loop)
     if (req.who.kind === 'session') {
+      if (match.kind === 'keyed' && match.term)
+        return failure(403, match.browser ? RELAY_ERRORS.sessionBrowser : RELAY_ERRORS.sessionTerm)
+      if (entry?.ownerOnly) return failure(403, RELAY_ERRORS.sessionFile)
       if (req.method !== 'GET') return failure(403, RELAY_ERRORS.sessionWrite)
       if (!o.sessionKnown(device, req.who.key)) return failure(403, RELAY_ERRORS.session)
     }
     const path = masterPath(req.path, o.selfId())
     if (!plainPath(rawPathOf(path))) return failure(400, RELAY_ERRORS.path)
-    return { path }
+    return {
+      path,
+      ...(match.kind === 'keyed' && match.term && { term: match.term, ...(match.browser && { browser: true }) }),
+      ...(entry?.stream && { stream: true }),
+    }
   }
 
   /**
@@ -306,10 +351,19 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     device: string,
     link: Link,
     req: RelayRequest,
-    path: string,
+    { path, term, browser, stream }: Checked,
     ac: AbortController,
+    linkSignal: AbortSignal,
   ): Promise<Recorded | null> {
+    const asked = Date.now()
     const body = await bodyOf(link, req, ac.signal)
+    // Its caller was there when the node gave it, and may have given up while it was held up on the way.
+    if (term === 'write' && heldFor(link, req, asked) > (o.termBodyMs ?? TERM_BODY_MS)) {
+      // What lets go is done all the same, as on the link to the tab's own node (server/routes/browser.ts).
+      if (!browser || !letsGo(jsonOf(body))) return failure(504, RELAY_ERRORS.timeout)
+      await sleep(GONE_MS, ac.signal)
+      if (ac.signal.aborted) return null
+    }
     const headers = new Headers()
     for (const name of RELAY_REQUEST_HEADERS) {
       const v = req.headers[name]
@@ -322,12 +376,10 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
       ...(body && body.byteLength > 0 && { body }),
       signal: ac.signal,
     })
-    const res = await o.replay(request, { device, who: req.who })
+    const res = await o.replay(request, { device, who: req.who, ...(term && { term }) })
     const head = answerHeadersOf(res)
     const type = (res.headers.get('content-type') ?? '').toLowerCase()
-    const raw = rawPathOf(path)
-    const file = req.method === 'GET' && res.ok && (TEAM_FILE_PATH.test(raw) || THREAD_FILE_PATH.test(raw))
-    if ((!file && !type.startsWith('text/event-stream')) || !res.body) {
+    if ((!(stream && res.ok) && !type.startsWith('text/event-stream')) || !res.body) {
       const bytes = await bytesUpTo(res, RELAY_ANSWER_MAX)
       if (!bytes) return failure(502, RELAY_ERRORS.tooBig)
       return {
@@ -356,7 +408,19 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
           }
         }
       }
-      if (!ac.signal.aborted) await post(link, `/api/node/master-relay/stream/${req.id}`, { done: true }, ac.signal)
+      if (!ac.signal.aborted || ac.signal.reason === ENDED) {
+        // A file that ends here before its end is not a whole one.
+        const cut = ac.signal.aborted && !type.startsWith('text/event-stream')
+        const last = cut ? { error: ENDED } : { done: true }
+        await post(link, `/api/node/master-relay/stream/${req.id}`, last, linkSignal)
+      }
+    } catch (err) {
+      // What it reads from broke off (the link to the node that has the file, say): the caller's stream ends, told so.
+      if (!ac.signal.aborted) {
+        o.log(`node ${device}: master relay ${req.method} ${rawPathOf(req.path)}: ${messageOf(err)}`)
+        const error = messageOf(err).slice(0, 1024)
+        await post(link, `/api/node/master-relay/stream/${req.id}`, { error }, linkSignal)
+      }
     } finally {
       ac.signal.removeEventListener('abort', stop)
       await reader.cancel().catch(() => {})
@@ -377,7 +441,7 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
         return
       }
       const once = (): Promise<Recorded | null> =>
-        run(device, link, req, ok.path, ac).catch(err => {
+        run(device, link, req, ok, ac, linkSignal).catch(err => {
           if (ac.signal.aborted) return null
           o.log(`node ${device}: master relay ${req.method} ${rawPathOf(req.path)}: ${messageOf(err)}`)
           return {
@@ -386,8 +450,9 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
             body: Buffer.from(JSON.stringify({ ok: false, error: messageOf(err) })).toString('base64'),
           }
         })
+      // A terminal's keys are never sent twice, and as many would push other writes' answers out.
       const recorded =
-        req.method !== 'GET' && req.idem
+        req.method !== 'GET' && req.idem && !ok.term
           ? await remembered(device, req.idem, printOf(req, ok.path), once)
           : await once()
       if (recorded && !ac.signal.aborted) await postHead(link, req.id, recorded, ac.signal)
@@ -399,7 +464,7 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
 
   function schedule(device: string, link: Link, req: RelayRequest, signal: AbortSignal): void {
     const stream = req.method === 'GET' && relayMatch('GET', rawPathOf(req.path), () => false)
-    const isStream = !!stream && stream.kind === 'table' && stream.entry.stream === true
+    const isStream = !!stream && (stream.kind === 'table' ? stream.entry.stream === true : stream.term === 'stream')
     const counts = isStream ? streams : inflight
     if ((counts.get(device) ?? 0) >= (isStream ? maxStreams : maxInflight)) {
       void postHead(link, req.id, failure(429, RELAY_ERRORS.busy), signal)

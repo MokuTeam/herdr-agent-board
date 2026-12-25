@@ -7,7 +7,7 @@ import { projectFolderName } from '../../src/core/resume.ts'
 import { profileEnv } from '../../src/services/launch/launcher.ts'
 import { serveBoard, sharedSandbox } from '../support/board-server.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { inTerminal, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -15,6 +15,8 @@ const CLI = join(root, 'src', 'entrypoints', 'cli.ts')
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
+// A resumed Claude is ready once its input box is on the screen (#1295).
+const EMPTY_INPUT = `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}`
 const STATE = {
   'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
   'tab rename': { result: null },
@@ -23,7 +25,7 @@ const STATE = {
   'agent list': { result: { agents: [{ pane_id: 'wA:p9' }] } },
   'agent rename': { result: null },
   'agent prompt': { result: null },
-  'pane read': { text: 'Session renamed to: Test' },
+  'pane read': { text: `Session renamed to: Test\n${EMPTY_INPUT}` },
   'pane send-keys': { result: null },
 }
 
@@ -211,7 +213,7 @@ describe('CLAUDE_CODE_AUTO_COMPACT_WINDOW at launch and resume', () => {
       seedTranscript(box, cwd, SID)
       seedCard(box, SID, card)
       fakeClaudeOn(bin)
-      const proc = Bun.spawn([process.execPath, CLI, 'resume', SID], {
+      const proc = Bun.spawn([process.execPath, ...inTerminal, CLI, 'resume', SID], {
         cwd,
         env: {
           ...box.env,

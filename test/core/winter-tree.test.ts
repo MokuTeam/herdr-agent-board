@@ -90,10 +90,51 @@ describe('reading', () => {
       ],
       hung: [good as Tree['hung'][number]],
       done: [],
+      made: [],
       seen: 0,
       star: 0,
       later: '',
     })
+  })
+
+  test('what was made by hand is kept by its name, the last word of it counts, and it has an end (#1495)', () => {
+    const made = (id: string, how: string): TreeOp => ({ op: 'tree-made', id, how })
+    const w = all([made('flake', 'a'), made('letter', 'Hello'), made('flake', 'b'), made('flake', 'b')])
+    expect(tree(w).made).toEqual([
+      { id: 'letter', how: 'Hello', at: 101 },
+      { id: 'flake', how: 'b', at: 102 },
+    ])
+    expect(winterFrom(JSON.parse(JSON.stringify(w)))).toEqual(w)
+    expect(winterOpOf(made('flake', 'x'.repeat(2000)))).toEqual(made('flake', 'x'.repeat(2000)))
+    expect(winterOpOf(made('flake', 'x'.repeat(2001)))).toBeNull()
+    expect(winterOpOf({ op: 'tree-made', id: 'flake', how: 7 })).toBeNull()
+    expect(tree(all(Array.from({ length: 30 }, (_, i) => made(`flake-${i}`, 'a')))).made).toHaveLength(20)
+    expect(tree(winterFrom({ tree: { made: [{ id: 'flake' }, 'x', { id: 'letter', how: 'Hi' }] } })).made).toEqual([
+      { id: 'letter', how: 'Hi', at: 0 },
+    ])
+  })
+
+  test('made on two devices at once under one name, both stay; what the hand saw there it replaces (#1495)', () => {
+    const made = (id: string, how: string, over: string): TreeOp => ({ op: 'tree-made', id, how, over })
+    const named = (...ops: TreeOp[]) => tree(all(ops)).made.map(m => [m.id, m.how])
+    expect(named(made('flake', 'a', ''), made('flake', 'b', ''))).toEqual([
+      ['flake', 'a'],
+      ['flake-2', 'b'],
+    ])
+    // The next free name, whichever was asked for; and the same op once more is still the same flake.
+    const both = [made('flake', 'a', ''), made('flake-2', 'b', ''), made('flake-2', 'c', ''), made('flake-2', 'c', '')]
+    expect(named(...both)).toEqual([
+      ['flake', 'a'],
+      ['flake-2', 'b'],
+      ['flake-3', 'c'],
+    ])
+    // Two that both take the place of the same one: it goes, they stay.
+    expect(named(made('letter', 'old', ''), made('letter', 'mine', 'old'), made('letter', 'hers', 'old'))).toEqual([
+      ['letter', 'mine'],
+      ['letter-2', 'hers'],
+    ])
+    expect(winterOpOf(made('letter', 'new', 'old'))).toEqual(made('letter', 'new', 'old'))
+    expect(winterOpOf({ ...made('letter', 'new', ''), over: 7 })).toEqual({ op: 'tree-made', id: 'letter', how: 'new' })
   })
 
   test('the star and the word about the dry tree are read back, nonsense in their place is none', () => {

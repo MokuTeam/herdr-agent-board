@@ -200,6 +200,31 @@ test("a node's relayed call while the shared board is away reads as one plain li
   )
 })
 
+test("what refused a request on its way to another computer's session is said in plain words, never as a code (#1573)", async () => {
+  const words = async (status: number, body: Record<string, unknown>): Promise<string> => {
+    answer(status, JSON.stringify(body))
+    return errorText(await api.post('/api/todos', {}).catch((err: unknown) => err), t)
+  }
+  const said = { ok: false, message: 'The relay says so' }
+  expect(await words(404, { ...said, error: 'master-relay-path' })).toBe(
+    'The shared board is too old to do this from this computer: update it, or do it on its own page',
+  )
+  expect(await words(502, { ...said, error: 'master-relay-unknown' })).toBe(
+    'The link to the shared board went before its answer: look whether it was done before you try again',
+  )
+  expect(await words(403, { ...said, error: 'master-relay-owner' })).toBe(
+    'The shared board takes no requests from this computer: its owner turned them off',
+  )
+  expect(await words(403, { ...said, error: 'master-relay-remote' })).toBe(
+    "This session is on another computer: do this on the shared board's own page",
+  )
+  // One without words of its own here has the relay's, not its code.
+  expect(await words(400, { ...said, error: 'master-relay-path' })).toBe('The relay says so')
+  // The routes' own words stay as they are.
+  expect(await words(404, { ok: false, error: 'No such task' })).toBe('No such task')
+  expect(await words(404, { ok: false, error: 'constructor' })).toBe('constructor')
+})
+
 test('GET checks the answer with the guard; the board snapshot is uncached and comes as it is, for the connection to check', async () => {
   const calls = answer(200, JSON.stringify(payload()))
   expect((await api.board()).version).toBe('v1')

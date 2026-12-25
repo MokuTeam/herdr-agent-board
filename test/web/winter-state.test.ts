@@ -2,7 +2,7 @@
 // as an op of its own, and comes back with what others did.
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { applyWinter, emptyWinter, type Winter, type WinterOp } from '../../src/core/winter.ts'
-import { changeWinter, peekWinter, readWinter, resetWinter } from '../../web/src/state/winter.ts'
+import { changeWinter, lastLetter, peekWinter, readWinter, resetWinter } from '../../web/src/state/winter.ts'
 
 const man = (id: string): WinterOp => ({ op: 'snowman', id, x: 0.4, r: [24, 18, 13], look: 'classic' })
 const ids = (w: Winter) => w.snowmen.map(s => s.id)
@@ -12,6 +12,7 @@ let board = emptyWinter()
 let status = 200
 let down = false
 let posts = 0
+let letter: unknown
 const real = globalThis.fetch
 
 beforeEach(() => {
@@ -19,13 +20,14 @@ beforeEach(() => {
   status = 200
   down = false
   posts = 0
+  letter = undefined
   resetWinter()
   globalThis.fetch = (async (_path: string, init?: RequestInit) => {
     if (init?.body) posts++
     if (down) throw new TypeError('no connection')
     if (status !== 200) return Response.json({ error: 'no' }, { status })
     if (init?.body) board = applyWinter(board, JSON.parse(String(init.body)) as WinterOp, Date.now())
-    return Response.json({ ok: true, winter: board })
+    return Response.json({ ok: true, winter: board, letter })
   }) as unknown as typeof fetch
 })
 afterEach(() => {
@@ -165,4 +167,28 @@ test('hung and earned while the board was away: all of it goes with the next rea
   down = false
   await readWinter()
   expect(board.tree).toMatchObject({ won: [{ id: 'both' }], hung: [{ id: 'both', from: 'phone' }] })
+})
+
+test("last winter's letter comes with the winter; a board of the version before sends none (#1495)", async () => {
+  await readWinter()
+  expect(lastLetter.get()).toBe('')
+  resetWinter()
+  letter = 'The blue box'
+  await readWinter()
+  expect(lastLetter.get()).toBe('The blue box')
+  resetWinter()
+  letter = { no: 'text' }
+  await readWinter()
+  expect(lastLetter.get()).toBe('')
+})
+
+test('made on a page that has not heard of the one made elsewhere: the board keeps both, and the page has both (#1495)', async () => {
+  board = applyWinter(board, { op: 'tree-made', id: 'flake', how: 'theirs' }, 1)
+  changeWinter({ op: 'tree-made', id: 'flake', how: 'mine', over: '' })
+  await settle()
+  for (const w of [board, peekWinter()])
+    expect(w.tree?.made.map(m => [m.id, m.how])).toEqual([
+      ['flake', 'theirs'],
+      ['flake-2', 'mine'],
+    ])
 })

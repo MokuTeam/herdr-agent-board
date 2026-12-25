@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { besidePlugin, holdsGit, removeTree, swapIn, writeTree } from '../../src/adapters/plugin-update.ts'
 import { createNodeUpdate, type NodeUpdateDeps } from '../../src/services/node/update.ts'
+import { BREAKS, BUILDS, putPage } from '../support/plugin-page.ts'
 import { type PluginRepo, pluginRepo, tarOf } from '../support/plugin-tar.ts'
 
 let dir: string
@@ -74,7 +75,8 @@ function make(over: Partial<NodeUpdateDeps> = {}, archive = false) {
 
 /** The plugin folder as a clone of the plugin's repository, its main branch at commit A. */
 function cloneAtA(): void {
-  g(dir, 'clone', '-q', repo.dir, root)
+  // In the clone's own settings: the update's git reads them, and Windows has autocrlf on for the system.
+  g(dir, 'clone', '-q', '-c', 'core.autocrlf=false', repo.dir, root)
   g(root, 'reset', '-q', '--hard', repo.a)
 }
 
@@ -201,6 +203,56 @@ describe('a node whose plugin is a git checkout updates it in place by git', () 
     expect(g(root, 'status', '--porcelain')).toBe('')
     expect(restarts).toEqual([])
     expect(update.busy()).toBe(false)
+  })
+
+  test('a commit whose page does not build: refused with why, lock files back; the next that builds goes in (#1554)', async () => {
+    const commit = (core: string, version: string): string => {
+      putPage(repo.dir, core)
+      writeFileSync(join(repo.dir, 'package.json'), `{ "name": "scratch-plugin", "version": "${version}" }\n`)
+      g(repo.dir, 'add', '-A')
+      g(repo.dir, 'commit', '-q', '-m', version)
+      return g(repo.dir, 'rev-parse', 'HEAD')
+    }
+    const broken = commit(BREAKS, '0.2.0')
+    cloneAtA()
+    const { update, restarts, logs } = make()
+    const no = await send(update, broken)
+    expect(no).toMatchObject({ status: 500, body: { ok: false, error: 'page' } })
+    expect(no.body.detail).toContain('win32')
+    expect(logs.join('\n')).toContain('is refused (page): web bundle:')
+    checkoutAtA()
+    expect(g(root, 'status', '--porcelain')).toBe('')
+    expect(existsSync(join(root, '.page-check'))).toBe(false)
+    expect(restarts).toEqual([])
+    expect(update.busy()).toBe(false)
+
+    const fixed = commit(BUILDS, '0.3.0')
+    expect((await send(update, fixed)).status).toBe(200)
+    expect(g(root, 'rev-parse', 'HEAD')).toBe(fixed)
+    expect(existsSync(join(root, '.page-check'))).toBe(false)
+    expect(restarts).toEqual([root])
+  })
+
+  test('a checkout without the packages takes the next commit: installed once for it (#1554)', async () => {
+    putPage(repo.dir, "export { core } from 'a-package'\n")
+    g(repo.dir, 'add', '-A')
+    g(repo.dir, 'commit', '-q', '-m', 'A page that needs a package')
+    const next = g(repo.dir, 'rev-parse', 'HEAD')
+    cloneAtA()
+    let installs = 0
+    const { update, restarts, logs } = make({
+      installCheckout: async () => {
+        const to = join(root, 'node_modules', 'a-package')
+        mkdirSync(to, { recursive: true })
+        writeFileSync(join(to, 'index.js'), BUILDS)
+        installs++
+        return { ok: true, detail: '' }
+      },
+    })
+    expect((await send(update, next)).status).toBe(200)
+    expect(g(root, 'rev-parse', 'HEAD')).toBe(next)
+    expect([installs, restarts]).toEqual([1, [root]])
+    expect(logs.join('\n')).toContain('Could not resolve: "a-package"')
   })
 
   test('on Windows a checkout goes the same way: no copy, no record, no guard', async () => {

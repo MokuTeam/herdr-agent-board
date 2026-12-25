@@ -87,6 +87,8 @@ export interface NodeUpdaterOptions {
   inCall?: (id: string) => boolean
   /** A session is on the move to or from the device (services/nodes/move-device.ts). */
   inMove?: (id: string) => boolean
+  /** How many handoffs the device makes for this board now (server/routes/node-proxy.ts). */
+  handoffs?: (id: string) => number
   /** Where a device's stretch behind this board is kept: this board may restart many times in it. */
   store: Pick<DeviceStore, 'behind' | 'setBehind' | 'asked' | 'setAsked'>
   /** Tells the owner that a device has been behind for `ms`. */
@@ -187,7 +189,9 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ commit, sha256: archive.sha256 }),
         signal: AbortSignal.timeout(UPDATE_MS),
-      })
+        // Bun's own limit, 5 minutes without a byte, would end the node's work before UPDATE_MS does (#1481).
+        timeout: false,
+      } as RequestInit)
       const a = await answerOf(res)
       if (!res.ok || a.ok !== true)
         return fail(id, commit, words(a, res.status), typeof a.detail === 'string' ? a.detail : undefined)
@@ -219,13 +223,21 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
    * What holds the device's update: its own sessions in a turn, as this board shows them (nodePart
    * leaves out the other machines' its payload has too), the starts on their way there (a clone or a
    * bundle the board's restart would cut), a call and a move. The node counts the calls it runs, for
-   * one this board has no grant of: another master's. Asked for, only a call and a move hold it.
+   * one this board has no grant of: another master's. A handoff this board forwards is a start from
+   * its first moment, though the status, asked every 30 s, counts it later or never (#1499), and so
+   * is one the node makes itself, which its payload shows at once (#1510): the same start may be in
+   * all three, so the most of them, not their sum. Asked for, only a call and a move hold it.
    */
   function waitOf(id: string, asked: boolean): UpdateWait | null {
     const link = o.links.link(id)
-    const busy = asked ? [] : (nodePart(link?.payload(), null)?.items ?? []).filter(i => i.status === 'working')
+    const part = asked ? null : nodePart(link?.payload(), null)
+    const busy = (part?.items ?? []).filter(i => i.status === 'working')
+    // One at the trust question with no workspace is a pane the node did not start (#805): nobody may ever answer it.
+    const shown = (part?.launches ?? []).filter(l =>
+      l.state === 'trust' ? l.workspaceId : l.state !== 'done' && l.state !== 'failed',
+    ).length
     const status = link?.view().status
-    const starts = asked ? 0 : (status?.launches ?? 0)
+    const starts = asked ? 0 : Math.max(status?.launches ?? 0, shown, o.handoffs?.(id) ?? 0)
     const call = !!status?.calls || o.inCall?.(id) === true
     const move = o.inMove?.(id) === true
     if (!busy.length && starts <= 0 && !call && !move) return null

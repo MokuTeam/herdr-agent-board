@@ -206,6 +206,29 @@ export function offlineAnswer(reply: { error?: unknown; device?: unknown }, t: T
   return id ? t('node.offline', { name: titles.get(id) || id }) : t('node.offlineAny')
 }
 
+/** The refusals on the way to another computer's session (#1573): the relay's (core/master-relay.ts), the node proxy's. */
+const FAR_REFUSED: Readonly<Record<string, string>> = {
+  'master-relay-timeout': 'term.err.noAnswer',
+  'master-relay-unknown': 'node.card.unsure',
+  'master-relay-owner': 'term.err.masterOff',
+  'master-relay-remote': 'node.card.hereOnly',
+  'node-api': 'term.err.nodeApi',
+}
+
+/** The words for a request about another computer's session that did not get there; null for any other answer. */
+export function farAnswer(
+  reply: { error?: unknown; device?: unknown; message?: unknown },
+  status: number,
+  t: Translator,
+): string | null {
+  const code = typeof reply.error === 'string' ? reply.error : ''
+  // An old master answers 404; 400 is the path itself, which no update changes.
+  if (code === 'master-relay-path' && status === 404) return t('node.card.masterOld')
+  if (Object.hasOwn(FAR_REFUSED, code)) return t(FAR_REFUSED[code] ?? '')
+  if (code.startsWith('master-relay-') && typeof reply.message === 'string' && reply.message) return reply.message
+  return offlineAnswer(reply, t)
+}
+
 // ---------------------------------------------------------------- Settings, Devices (#510)
 
 /** What the panel shows beside the devices, from `GET /api/nodes` (core/nodes.ts NodesPanelSettings). */
@@ -342,6 +365,7 @@ const UPDATE_CODES: ReadonlySet<string> = new Set([
   'token',
   'update',
   'loads',
+  'page',
   'node',
   'git',
   'git-dirty',
@@ -424,7 +448,7 @@ function heldForDevice(
 ): DeviceRow['held'] {
   if (d.kind === null) return null
   const matched = (schedules ?? []).filter(
-    e => !e.device && e.why === NODE_OFFLINE_WHY && parseNodeKey(e.key)?.device === d.id,
+    e => e.device !== d.id && e.why === NODE_OFFLINE_WHY && parseNodeKey(e.key)?.device === d.id,
   )
   const count = Math.max(d.held ?? 0, matched.length)
   if (count <= 0) return null

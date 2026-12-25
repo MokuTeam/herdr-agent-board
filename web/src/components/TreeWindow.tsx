@@ -10,15 +10,17 @@ import { useModalFocus } from '../hooks/useModalFocus.ts'
 import { measureFrom } from '../hooks/useQuickLook.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { FROM_BELOW, type GrowFrom, paintWindow } from '../models/grow.ts'
+import { forecastKey } from '../models/seasons.ts'
 import { reducedMotion, Spring } from '../models/spring.ts'
+import { useSeasons } from '../state/SeasonProvider.tsx'
 import { useStore } from '../state/store.ts'
 import { closeTree, slowSnow, type TreeWindowState, treeGone, treeShine, treeTask, treeWindow } from '../state/tree.ts'
-import { changeWinter, peekWinter, readWinter, watchWinter } from '../state/winter.ts'
+import { changeWinter, lastLetter, peekWinter, readWinter, watchWinter } from '../state/winter.ts'
 import type { mount as treeMount } from '../viewers/tree.ts'
+import { FrogFigure } from './FrogFigure.tsx'
 import { FileIcon } from './files/FileChip.tsx'
 import { besideApp, loadViewer } from './files/viewers.ts'
 import { ringBells } from './SleighBells.tsx'
-import { FrogFigure } from './SnowFrog.tsx'
 import { picture } from './tree-paint.ts'
 
 type TreeView = ReturnType<typeof treeMount>
@@ -45,7 +47,9 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
   const [tries, setTries] = useState(0)
   const task = useStore(treeTask)
   const focus = useModalFocus(refs.layer, refs.win)
-  const latest = useLatest({ focus, state })
+  const { settings, forecasts } = useSeasons()
+  const weather = settings.weather ? forecasts.get(forecastKey(settings.home)) : null
+  const latest = useLatest({ focus, state, weather })
 
   const [motion] = useState(
     () =>
@@ -101,6 +105,7 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
           tree: () => peekWinter().tree ?? emptyTree(),
           change: changeWinter,
           watch: watchWinter,
+          refresh: () => void readWinter(),
           frog: () => {
             const one = frog.current?.querySelector('svg')?.cloneNode(true) as SVGSVGElement | undefined
             // Off her machine (tree.css), dressed for the occasion, and as large as the picture allows.
@@ -118,6 +123,12 @@ function OpenWindow({ state }: { state: TreeWindowState }) {
           },
           close: closeTree,
           still: () => reducedMotion.matches,
+          letter: () => lastLetter.get(),
+          weather() {
+            const { weather } = latest.current
+            const wet = ['snow', 'rain', 'storm'].includes(weather?.sky ?? '')
+            return weather ? { t: weather.temperature, wet } : null
+          },
         })
       },
       () => {

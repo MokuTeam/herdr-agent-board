@@ -28,7 +28,13 @@ describe('createBoardState housekeeping payload (#682)', () => {
           }),
         },
       } as unknown as Deps
-      const launches = { decorate: <T>(x: T) => x, list: () => [], observe: () => {} } as unknown as Launches
+      const launches = {
+        decorate: <T>(x: T) => x,
+        list: () => [],
+        shown: () => [],
+        took: () => false,
+        observe: () => {},
+      } as unknown as Launches
       const state = createBoardState({ deps, launches, version: () => '1', push: () => {} })
 
       state.publish()

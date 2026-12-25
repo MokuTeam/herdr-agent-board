@@ -27,6 +27,8 @@ export interface ArchiveCandidate {
   /** The user keeps it in sight: a tidy-up leaves it be (by hand it goes as any other). */
   favorite?: boolean
   projectMaster?: boolean
+  /** The device a move takes it to, while the move holds it here (#1582). */
+  movingTo?: string | undefined
 }
 
 /** What the archive's rules read of a schedule entry (a ScheduleEntry is one). */
@@ -51,6 +53,8 @@ export function archiveBlock(
 ): string {
   if (!it || it.launchOnly || it.launch) return 'archive.why.starting'
   if (it.projectMaster === true) return 'archive.why.projectMaster'
+  // Its reminders would go into the archive, and the move would take them for cancelled.
+  if (it.movingTo) return 'archive.why.leaving'
   // Claude, Antigravity and Codex sessions can be taken off the board; without a session id
   // (a pane-only session) the pane closes and the card goes, with no way to bring it back.
   if (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') return 'archive.why.notClaude'
@@ -255,6 +259,8 @@ export interface PublicArchiveRecord extends ArchiveFacts {
   parked?: ParkedEntry[]
   /** A Return of it is on its way. */
   returning: boolean
+  /** The machine it is on (#1576), its key prefixed with it; none for this computer's own. */
+  device?: string
 }
 
 /** A held entry as the page lists it, due when `due` says. */
@@ -303,11 +309,27 @@ export interface ArchiveLogEntry {
   [extra: string]: unknown
 }
 
-/** GET /api/archive: every record, newest first, and how long a session keeps its pane for Return. */
+/** A machine whose archive is not in the list: it did not answer, its board is too old to be asked (`old`), or what it said was no archive (`unread`). */
+export interface ArchiveMissing {
+  device: string
+  old?: true
+  unread?: true
+}
+
+/**
+ * GET /api/archive: every record, newest first, and how long a session keeps its pane for Return. On
+ * a board with nodes, every machine's (#1576), with the machines that did not give theirs, if any;
+ * `?local=1`: this computer's only.
+ */
 export interface ArchiveList {
   records: PublicArchiveRecord[]
   undoMs: number
+  missing?: ArchiveMissing[]
 }
+
+/** Records of several machines as one list, newest first. */
+export const newestFirst = <R extends Pick<PublicArchiveRecord, 'archivedAt'>>(records: readonly R[]): R[] =>
+  [...records].sort((a, b) => b.archivedAt - a.archivedAt)
 
 export type ArchiveOp = 'archive' | 'return' | 'remove'
 

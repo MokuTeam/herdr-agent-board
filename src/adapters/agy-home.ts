@@ -84,8 +84,13 @@ interface CardFacts {
   cascade: string
   /** The data of its last parent reference: a fork has one. */
   parentRef: unknown
-  /** The indices of the steps at work: `status === 2`, verified on live `step_type = 132` background steps. */
-  running: Set<number>
+  /**
+   * The steps not at rest (done, canceled or failed), by index, with their status. RUNNING is at work,
+   * verified on live `step_type = 132` background steps; the others can be yet (agy's WAITING, 9).
+   */
+  unsettled: Map<number, number>
+  /** The index of the last step; -1 without one. */
+  last: number
   /** The last step when it is an error. */
   error: AgyStepRow | null
   /** The index of the last prompt; -1 without one. */
@@ -105,9 +110,15 @@ function cardFactsOf(db: Database): CardFacts {
   return {
     cascade: all<{ cascade_id: string }>('SELECT cascade_id FROM trajectory_meta LIMIT 1')[0]?.cascade_id ?? '',
     parentRef: all<{ data: unknown }>('SELECT data FROM parent_references ORDER BY idx DESC LIMIT 1')[0]?.data,
-    running: new Set(
-      all<{ idx: number }>('SELECT idx FROM steps WHERE status = ?', STEP_STATUS.RUNNING).map(row => row.idx),
+    unsettled: new Map(
+      all<{ idx: number; status: number }>(
+        'SELECT idx, status FROM steps WHERE status NOT IN (?, ?, ?)',
+        STEP_STATUS.DONE,
+        STEP_STATUS.CANCELED,
+        STEP_STATUS.ERROR,
+      ).map(row => [row.idx, row.status]),
     ),
+    last: all<{ n: number | null }>('SELECT MAX(idx) AS n FROM steps')[0]?.n ?? -1,
     error:
       all<AgyStepRow>(
         `SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE step_type = ? AND idx = (SELECT MAX(idx) FROM steps)`,
@@ -170,11 +181,22 @@ export function defaultAgyRoot(env: Record<string, string | undefined> = process
   return env.ANTIGRAVITY_APP_DATA_DIR || join(home, '.gemini', 'antigravity-cli')
 }
 
+/** The end of a transcript as it was last read. */
+interface Tail {
+  mtimeMs: number
+  size: number
+  info: TranscriptInfo
+  /** Whether `info` has every background task at work, one that started before the window too. */
+  whole: boolean
+}
+
 export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHome {
-  const tailCache = new Map<string, { mtimeMs: number; size: number; info: TranscriptInfo }>()
+  const tailCache = new Map<string, Tail>()
   /** Each database as it was when it was last read, and when that was; no stamp: the read failed. */
   const lastRead = new Map<string, { stamp: string; at: number }>()
   const factsByDb = new Map<string, CardFacts>()
+  /** The tasks of a transcript its database showed at rest, by the database: they stay so. */
+  const settledByDb = new Map<string, Set<string>>()
   const summaries = new Map<string, SummaryRow>()
   const childrenByParent = new Map<string, SummaryRow[]>()
 
@@ -321,12 +343,30 @@ export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHom
    * Cross-check running transcript background tasks against the steps at work in
    * `conversations/<id>.db`. Fails closed: drops tasks whose step is missing, lacks a valid
    * `stepIndex` or has any other status, and all of them when the database was never read.
+   *
+   * The transcript says when a task starts and nearly always when it ends, so for a card the database is
+   * read for a task it does not have yet, and then once in COPY_EVERY_MS at most while one is at work,
+   * whatever its size. A task found at rest is not asked about again (`fresh`: all of them are).
    */
-  function filterLiveBgTasks(session: string, tasks: readonly RunningBgTask[], fresh: boolean): RunningBgTask[] {
-    if (!tasks.some(t => typeof t.stepIndex === 'number')) return []
-    const dbPath = convDbPath(session)
-    const running = dbPath && cardFacts(dbPath, fresh)?.running
-    return running ? tasks.filter(t => typeof t.stepIndex === 'number' && running.has(t.stepIndex)) : []
+  function liveBgTasks(dbPath: string | null, tasks: readonly RunningBgTask[], fresh: boolean): Set<RunningBgTask> {
+    if (!dbPath) return new Set()
+    const keyOf = (t: RunningBgTask) => `${t.id} ${t.startedAt}`
+    const settled = fresh ? undefined : settledByDb.get(dbPath)
+    const asked = tasks.flatMap(task =>
+      typeof task.stepIndex === 'number' && !settled?.has(keyOf(task)) ? [{ task, idx: task.stepIndex }] : [],
+    )
+    if (!asked.length) return new Set()
+    const known = factsByDb.get(dbPath)
+    const last = lastRead.get(dbPath)
+    const due =
+      !known || !last?.stamp || Math.abs(clock() - last.at) >= COPY_EVERY_MS || asked.some(t => t.idx > known.last)
+    const facts = fresh || due ? cardFacts(dbPath, fresh) : known
+    if (!facts) return new Set()
+    if (facts !== known) {
+      const rest = asked.filter(t => t.idx <= facts.last && !facts.unsettled.has(t.idx)).map(t => keyOf(t.task))
+      settledByDb.set(dbPath, new Set([...tasks.map(keyOf).filter(key => settled?.has(key)), ...rest]))
+    }
+    return new Set(asked.filter(t => facts.unsettled.get(t.idx) === STEP_STATUS.RUNNING).map(t => t.task))
   }
 
   function transcriptFile(session: string): string {
@@ -449,19 +489,44 @@ export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHom
     return false
   }
 
-  function readTailInfo(file: string, st: { mtimeMs: number; size: number }): TranscriptInfo {
+  function readTailInfo(file: string, st: { mtimeMs: number; size: number }): Tail {
     const hit = tailCache.get(file)
-    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.info
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit
+    // The same transcript, longer: what the last read gave is known, and each window takes in all that is new.
+    const last = hit && st.size >= hit.size ? hit : undefined
+    const grown = last ? st.size - last.size : 0
     let info: TranscriptInfo = {}
-    for (const bytes of CARD_WINDOWS) {
-      info = parseAgyTail(readTail(file, st.size, bytes).split('\n'))
-      if ((info.prompt && info.lastText && !info.bgTasks?.length && !info.daemonBgTasks?.length) || bytes >= st.size)
-        break
+    let whole = false
+    for (const window of CARD_WINDOWS) {
+      const bytes = window + grown
+      info = parseAgyTail(readTail(file, st.size, bytes).split('\n'), last?.info)
+      whole = bytes >= st.size
+      if ((info.prompt && info.lastText) || whole) break
     }
-    if (!info.prompt && hit?.info.prompt && st.size >= hit.size) info.prompt = hit.info.prompt
     info.activity = st.mtimeMs
-    tailCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, info })
-    return info
+    const tail = { mtimeMs: st.mtimeMs, size: st.size, info, whole: whole || !!last?.whole }
+    tailCache.set(file, tail)
+    return tail
+  }
+
+  /**
+   * The card's tail of a conversation. The first look at a long transcript reads its end only, where a task
+   * that started long before is not. So when the database has a step at work then, the transcript is read
+   * from its start, once: from there on its tasks are known (readTailInfo).
+   */
+  function tailWithTasks(file: string, st: { mtimeMs: number; size: number }, dbPath: string | null, fresh: boolean) {
+    const tail = readTailInfo(file, st)
+    const facts = tail.whole || !dbPath ? undefined : cardFacts(dbPath, fresh)
+    if (facts) {
+      // shortcut: read and parsed in one go on the event loop (the longest of 383 real ones is 7 MB, most are
+      // under 1 MB); read it in parts when they grow far past that.
+      if (facts.unsettled.size) {
+        const all = parseAgyTail(readTail(file, st.size, st.size).split('\n'))
+        tail.info = { ...all, activity: st.mtimeMs }
+      }
+      tail.whole = true
+    }
+    return tail.info
   }
 
   const transcriptInfo = (session: string | null): TranscriptInfo | null => infoOf(session, false)
@@ -486,12 +551,14 @@ export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHom
       }
     }
     try {
-      const info = readTailInfo(file, st)
+      const dbPath = convDbPath(session)
+      const info = tailWithTasks(file, st, dbPath, fresh)
       let next = info
       if (info.bgTasks?.length || info.daemonBgTasks?.length) {
-        const liveBg = info.bgTasks?.length ? filterLiveBgTasks(session, info.bgTasks, fresh) : []
-        const liveDaemon = info.daemonBgTasks?.length ? filterLiveBgTasks(session, info.daemonBgTasks, fresh) : []
-        const { bgTasks: _droppedBg, daemonBgTasks: _droppedDaemon, ...rest } = info
+        const { bgTasks = [], daemonBgTasks = [], ...rest } = info
+        const live = liveBgTasks(dbPath, [...bgTasks, ...daemonBgTasks], fresh)
+        const liveBg = bgTasks.filter(t => live.has(t))
+        const liveDaemon = daemonBgTasks.filter(t => live.has(t))
         next = {
           ...rest,
           ...(liveBg.length > 0 && { bgTasks: liveBg }),
@@ -536,7 +603,7 @@ export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHom
     const helpers: Helper[] = kids.map(row => {
       const path = transcriptFile(row.conversation_id)
       const st = statOf(path)
-      const tail = st?.isFile() ? readTailInfo(path, st) : null
+      const tail = st?.isFile() ? readTailInfo(path, st).info : null
       const status = row.killed ? 'stopped' : row.status === 'CASCADE_RUN_STATUS_RUNNING' ? 'running' : 'done'
       const activity = st?.mtimeMs ?? parseTimestamp(row.last_modified_time)
       return {
@@ -659,9 +726,16 @@ export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHom
 
 export interface AgyFooterTracker {
   check(pane: string, terminal: string, now?: number): Promise<number | null>
-  /** Synchronous read of cached footer task count; refreshes stale entries in the background without blocking collect(). */
-  peek(pane: string, terminal: string, now?: number, onChange?: () => void): number | null
+  /**
+   * Synchronous read of cached footer task count; refreshes stale entries in the background without blocking collect().
+   * `changedAt`: when the pane's transcript last changed (ms). A footer read well after that with no task
+   * on it is not read again until the transcript changes; without it, every pollMs.
+   */
+  peek(pane: string, terminal: string, now?: number, onChange?: () => void, changedAt?: number | null): number | null
 }
+
+/** A pane the board has not asked about for this many polls is gone: its footer is forgotten. */
+const KEPT_POLLS = 20
 
 /**
  * Throttled per-pane tracker for Antigravity CLI's footer task indicator (`N task(s)`), falling
@@ -672,7 +746,8 @@ export function createAgyFooterTracker(
     herdrText(['agent', 'read', pane, '--source', 'recent', '--lines', '12', '--ansi'], 3_000).catch(() => null),
   pollMs = 15_000,
 ): AgyFooterTracker {
-  const cache = new Map<string, { at: number; count: number }>()
+  /** `seen`: whether the screen had a footer to read; `asked`: when the board last asked. */
+  const cache = new Map<string, { at: number; count: number; seen: boolean; asked: number }>()
   const inFlight = new Set<string>()
   async function check(pane: string, terminal: string, now = Date.now()): Promise<number | null> {
     const key = `${pane}|${terminal}`
@@ -681,16 +756,19 @@ export function createAgyFooterTracker(
     const screen = await readScreen(pane).catch(() => null)
     const raw = screen === null ? null : agyFooterTasks(screen)
     const count = raw !== null && raw > 0 ? raw : 0
-    cache.set(key, { at: now, count })
+    for (const [k, entry] of cache) if (now - entry.asked > KEPT_POLLS * pollMs) cache.delete(k)
+    cache.set(key, { at: now, count, seen: raw !== null, asked: now })
     return count > 0 ? count : null
   }
   return {
     check,
-    peek(pane, terminal, now = Date.now(), onChange) {
+    peek(pane, terminal, now = Date.now(), onChange, changedAt) {
       const key = `${pane}|${terminal}`
       const hit = cache.get(key)
+      if (hit) hit.asked = now
       const prevCount = hit?.count ?? 0
-      if ((!hit || now - hit.at >= pollMs) && !inFlight.has(key)) {
+      const settled = hit?.seen && !hit.count && !!changedAt && hit.at - changedAt >= pollMs
+      if ((!hit || (now - hit.at >= pollMs && !settled)) && !inFlight.has(key)) {
         inFlight.add(key)
         void check(pane, terminal, now).then(
           res => {

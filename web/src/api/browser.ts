@@ -8,6 +8,7 @@ import {
   parseBridgeEvent,
 } from '../../../src/core/browser-view.ts'
 import type { Translator } from '../../../src/core/types.ts'
+import { farAnswer } from '../models/devices.ts'
 import { STREAM_CLOSED } from './terminal.ts'
 
 export interface BrowserTabsResult {
@@ -16,6 +17,8 @@ export interface BrowserTabsResult {
   tabs: BrowserTab[]
   supported: boolean
   error?: string | undefined
+  /** It did not get to the computer the session runs on (#1605): `error` says why. */
+  far?: true
 }
 
 export interface BrowserStreamParams {
@@ -70,6 +73,8 @@ export function browserApi(t: () => Translator): BrowserApi {
         const res = await fetch(`/api/browser/${encodeURIComponent(key)}/tabs?t=${encodeURIComponent(token)}`)
         const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
         if (!res.ok) {
+          const far = body && farAnswer(body, res.status, t())
+          if (far) return { ok: false, status: res.status, tabs: [], supported: false, error: far, far: true }
           return {
             ok: false,
             status: res.status,
@@ -148,12 +153,17 @@ export function browserApi(t: () => Translator): BrowserApi {
         })
         const raw: unknown = await res.json().catch(() => null)
         const rec = isRecord(raw) ? raw : {}
+        // Held up on the link for too long, and nothing was done: the computer of the tab says so by its code, the
+        // shared board, on the way there, by this answer (#1605). To the page they are the same.
+        const late = rec.code === 'late' || (res.status === 504 && rec.error === 'master-relay-timeout')
+        const code = late ? 'late' : rec.code
+        const error = late ? t()('term.err.held') : (!res.ok && farAnswer(rec, res.status, t())) || rec.error
         return {
           ok: res.ok && rec.ok !== false,
           status: res.status,
           ...(rec.holder === 'agent' || rec.holder === 'person' ? { holder: rec.holder } : {}),
-          ...(typeof rec.code === 'string' && { code: rec.code }),
-          ...(typeof rec.error === 'string' && { error: rec.error }),
+          ...(typeof code === 'string' && { code }),
+          ...(typeof error === 'string' && { error }),
         }
       } catch (err) {
         return {

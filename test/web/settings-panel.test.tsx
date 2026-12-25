@@ -15,6 +15,7 @@ import type { MenuItem } from '../../web/src/models/menu-model.ts'
 import { offersProfiles } from '../../web/src/models/profiles.ts'
 import { keepAuth } from '../../web/src/models/remote-page.ts'
 import { featuresNow, offersMokupilot, settingsMenu, threadsNow } from '../../web/src/models/settings-menu.ts'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { offersTeam } from '../../web/src/models/team.ts'
 import { isWakeView } from '../../web/src/models/wake.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
@@ -152,9 +153,9 @@ describe('SettingsPanel static rendering (#651)', () => {
       if (!sysTab) throw new Error('expected System tab')
       expect(findAll([sysTab], el => hasClass(el, 'set-tab-dot'))).toHaveLength(1)
       // Display section renders inline theme/look/cardText/panel controls and Sleepers + Snow + Icicles +
-      // Full winter effects + Sleigh bells + weather and holidays switches.
+      // Full winter effects + Sleigh bells + New Year tree + weather and holidays switches.
       expect(findAll([panel], el => hasClass(el, 'set-seg')).length).toBeGreaterThanOrEqual(4)
-      expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(7)
+      expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(8)
       // Zero em or en dashes anywhere in the rendered text.
       const fullText = textOf(panel)
       expect(fullText).not.toContain('\u2014')
@@ -218,6 +219,8 @@ describe('SettingsPanel interactive navigation (#651)', () => {
   })
 
   afterAll(() => {
+    // The springs' loop is shared with the files after this one (#1176).
+    stopAllSprings()
     for (const [k, d] of saved) {
       if (d) Object.defineProperty(g, k, d)
       else delete g[k]

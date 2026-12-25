@@ -270,7 +270,7 @@ export async function nodeBoard(
  * `panes`: a node's fake herdr's panes by its id, `masterPanes` the master's (none unless given);
  * `nodeCfg`: more of a node's config by its id; `masterSetup`: done to the master's sandbox before
  * its board starts (a login written to its state folder, say), `nodeSetup` to a node's; `deviceCfg`: more of a device's entry in
- * the master's `nodes.devices` by its id; `nodeEnv`: more of a node's env by its id.
+ * the master's `nodes.devices` by its id (another way to its door, say); `nodeEnv`: more of a node's env by its id.
  */
 export async function nodePair(
   o: {
@@ -282,7 +282,7 @@ export async function nodePair(
     masterPanes?: (box: Sandbox) => FakePane[]
     nodeCfg?: (id: string, box: Sandbox) => Record<string, unknown>
     masterSetup?: (box: Sandbox) => void | Promise<void>
-    deviceCfg?: (id: string) => Record<string, unknown>
+    deviceCfg?: (id: string, node: PairNode) => Record<string, unknown>
     /** More of the master's `nodes` section (order, lanes, whenFull, devices beside the nodes' own). */
     nodesCfg?: Record<string, unknown>
     /** More of the master's env than the nodes'. */
@@ -316,7 +316,7 @@ export async function nodePair(
   const devices = Object.fromEntries(
     nodes.map(n => [
       n.id,
-      { link: { kind: 'direct', url: `http://127.0.0.1:${n.proxy.port}` }, ...o.deviceCfg?.(n.id) },
+      { link: { kind: 'direct', url: `http://127.0.0.1:${n.proxy.port}` }, ...o.deviceCfg?.(n.id, n) },
     ]),
   )
   const { devices: moreDevices, ...moreNodes } = o.nodesCfg ?? {}

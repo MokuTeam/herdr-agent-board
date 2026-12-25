@@ -826,6 +826,53 @@ describe('browserViewEngine + BrowserViewWindow', () => {
     }
   }, 15_000)
 
+  test('a view that did not get to the other computer says why (#1605)', async () => {
+    const origFetch = globalThis.fetch
+    const api = browserApi(() => t)
+    const answers = (status: number, body: object): void => {
+      globalThis.fetch = (async () => Response.json(body, { status })) as unknown as typeof fetch
+    }
+    try {
+      for (const [status, body, words] of [
+        [404, { error: 'master-relay-path' }, 'The shared board is too old to do this'],
+        [503, { error: 'node-master-offline' }, 'shared board'],
+        [503, { error: 'node-offline', device: 'server-2' }, 'server-2 is not reachable'],
+      ] as const) {
+        answers(status, body)
+        const tabs = await api.fetchTabs('@server-2:s1', 'tok')
+        expect(tabs).toMatchObject({ ok: false, status, far: true, error: expect.stringContaining(words) })
+        const sent = await api.sendInput('@server-2:s1', { session: 's1', profile: 'work', tab_id: 1, type: 'take' })
+        expect(sent).toMatchObject({ ok: false, status, error: expect.stringContaining(words) })
+      }
+      // The shared board had it too late: nothing was done, as when the computer of the tab says so.
+      answers(504, { error: 'master-relay-timeout' })
+      expect((await api.fetchTabs('@server-2:s1', 'tok')).error).toContain('No answer in time')
+      const move = { session: 's1', profile: 'work', tab_id: 1, type: 'text', text: 'x' } as const
+      const late = { ok: false, code: 'late', error: t('term.err.held') }
+      expect(await api.sendInput('@server-2:s1', move)).toEqual({ ...late, status: 504 })
+      answers(409, late)
+      expect(await api.sendInput('@server-2:s1', move)).toEqual({ ...late, status: 409 })
+      // What came of this one nobody knows.
+      answers(504, { error: 'master-relay-unknown' })
+      expect((await api.sendInput('@server-2:s1', move)).code).toBeUndefined()
+      // The board's own words stay as they came, a session that is gone too.
+      answers(404, { error: 'The session is no longer on the board' })
+      expect(await api.fetchTabs('s1', 'tok')).toEqual({
+        ok: false,
+        status: 404,
+        tabs: [],
+        supported: false,
+        error: 'The session is no longer on the board',
+      })
+      answers(409, { ok: false, code: 'not_held', error: 'Take over control before sending input' })
+      expect(await api.sendInput('s1', { session: 's1', profile: 'work', tab_id: 1, type: 'text', text: 'x' })).toEqual(
+        { ok: false, status: 409, code: 'not_held', error: 'Take over control before sending input' },
+      )
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
   test('BrowserLog renders newest-first entries in sheet, and detailStamp tracks holder', async () => {
     const baseItem = item({ key: 's1', name: 'One' })
     const noBrowser = detailStamp(baseItem)
@@ -1295,11 +1342,11 @@ describe('browserViewEngine + BrowserViewWindow', () => {
       fast() {
         held = null
       },
-      async answerUp() {
+      async answerUp(r: BrowserInputResult = { ok: true, status: 200 }) {
         held = null
         await act(async () => {
-          answer({ ok: true, status: 200 })
-          await new Promise(r => setTimeout(r, 10))
+          answer(r)
+          await new Promise(done => setTimeout(done, 10))
         })
       },
     }
@@ -1463,6 +1510,137 @@ describe('browserViewEngine + BrowserViewWindow', () => {
       expect(rig.inputs.slice(before + 2).map(told)).toEqual(['left up 640,400', 'Control up', 'release'])
     } finally {
       await rig.dispose()
+    }
+  })
+
+  const LATE: BrowserInputResult = { ok: false, status: 409, code: 'late', error: t('term.err.held') }
+  type HeldRig = Awaited<ReturnType<typeof heldRig>>
+  const press = (rig: HeldRig, type: 'keydown' | 'keyup', key: string, init: KeyboardEventInit = {}) =>
+    rig.engine.refs.input.current?.dispatchEvent(
+      new dom.window.KeyboardEvent(type, { key, code: key, bubbles: true, cancelable: true, ...init }),
+    )
+  const stillHeld = (rig: HeldRig, toasts = 1) => {
+    expect([rig.engine.view.get().holder, rig.streams.map(s => s.closed)]).toEqual(['person', [false]])
+    expect(rig.toasts).toEqual(Array(toasts).fill({ text: t('term.err.held'), error: true }))
+  }
+
+  test('a move that comes too late (#1605): what is down on the tab goes up, what waited is dropped, the tab stays held', async () => {
+    // Let go while the link stood still, or held on all the while.
+    for (const letGo of [true, false]) {
+      const rig = await heldRig([makeTab({ tab_id: 11 })])
+      try {
+        await rig.holdButtons(0)
+        press(rig, 'keydown', 'ShiftLeft', { altKey: true })
+        await pause()
+        rig.slow('mouse', 'move')
+        rig.engine.onPointerMove({ clientX: 10, clientY: 10 })
+        await pause()
+        const before = rig.inputs.length
+        const sent = () => rig.inputs.slice(before).map(told)
+        const letGoNow = () => {
+          rig.engine.onPointerUp({ clientX: 100, clientY: 50, button: 0, pointerId: 1 })
+          press(rig, 'keyup', 'ShiftLeft')
+        }
+        if (letGo) letGoNow()
+        // On a picture that stood still: a click, a key with its text, a turn of the wheel, a move.
+        rig.engine.onPointerDown({ clientX: 50, clientY: 50, button: 2, pointerId: 3 })
+        rig.engine.onPointerUp({ clientX: 50, clientY: 50, button: 2, pointerId: 3 })
+        press(rig, 'keydown', 'Enter')
+        press(rig, 'keyup', 'Enter')
+        rig.engine.onWheel({ clientX: 50, clientY: 50, deltaX: 0, deltaY: 1 })
+        rig.engine.onPointerMove({ clientX: 60, clientY: 60 })
+        await pause()
+        expect(sent()).toEqual([])
+        await rig.answerUp(LATE)
+        const ups = letGo ? ['left up 200,100', 'ShiftLeft up'] : ['left up 640,400', 'ShiftLeft up']
+        expect([letGo, sent()]).toEqual([letGo, ups])
+        stillHeld(rig)
+
+        // Held on: neither its repeats nor the letting go after that say anything to the tab.
+        if (!letGo) {
+          press(rig, 'keydown', 'ShiftLeft', { altKey: true, repeat: true })
+          letGoNow()
+          await pause()
+          expect(sent()).toEqual(ups)
+        }
+
+        // The link is well again: the next click is one, and Hand back has nothing more to lift.
+        rig.engine.onPointerDown({ clientX: 320, clientY: 200, button: 0, pointerId: 1 })
+        rig.engine.onPointerUp({ clientX: 320, clientY: 200, button: 0, pointerId: 1 })
+        await pause()
+        await act(async () => rig.engine.handBack())
+        expect(sent()).toEqual([...ups, 'left down 640,400', 'left up 640,400', 'release'])
+        expect(rig.toasts).toHaveLength(1)
+      } finally {
+        await rig.dispose()
+      }
+    }
+  })
+
+  test('a button or a key whose own down came too late is not let go: it never was down there (#1605)', async () => {
+    const rig = await heldRig([makeTab({ tab_id: 11 })])
+    try {
+      await rig.holdButtons()
+      const before = rig.inputs.length
+      const sent = () => rig.inputs.slice(before).map(told)
+      rig.slow('mouse', 'down')
+      rig.engine.onPointerDown({ clientX: 320, clientY: 200, button: 0, pointerId: 1 })
+      await pause()
+      rig.engine.onPointerUp({ clientX: 320, clientY: 200, button: 0, pointerId: 1 })
+      await rig.answerUp(LATE)
+      rig.slow('key', 'down')
+      press(rig, 'keydown', 'Enter')
+      await pause()
+      await rig.answerUp(LATE)
+      press(rig, 'keyup', 'Enter')
+      await pause()
+      expect(sent()).toEqual(['left down 640,400', 'Enter down'])
+      // Told once, not for each.
+      stillHeld(rig)
+
+      // One that is down already and only repeats is.
+      press(rig, 'keydown', 'Home')
+      await pause()
+      rig.slow('key', 'down')
+      press(rig, 'keydown', 'Home', { repeat: true })
+      await pause()
+      await rig.answerUp({ ...LATE, status: 504 })
+      expect(sent().slice(2)).toEqual(['Home down', 'Home down', 'Home up'])
+      stillHeld(rig, 2)
+      await act(async () => rig.engine.close())
+      await pause()
+      expect(sent().slice(5)).toEqual(['release'])
+    } finally {
+      await rig.dispose()
+    }
+  })
+
+  test('a key-up or a mouse-up that was refused goes again before the tab is given back (#1605)', async () => {
+    const LET_GO: [string, (rig: HeldRig) => unknown][] = [
+      ['hand back', rig => rig.engine.handBack()],
+      ['close', rig => rig.engine.close()],
+    ]
+    for (const [how, leave] of LET_GO) {
+      const rig = await heldRig([makeTab({ tab_id: 11 })])
+      try {
+        await rig.holdButtons(0)
+        press(rig, 'keydown', 'Home')
+        await pause()
+        rig.slow('key', 'up')
+        press(rig, 'keyup', 'Home')
+        await pause()
+        await rig.answerUp({ ok: false, status: 503 })
+        rig.slow('mouse', 'up')
+        rig.engine.onPointerUp({ clientX: 320, clientY: 200, button: 0, pointerId: 1 })
+        await pause()
+        await rig.answerUp({ ok: false, status: 503 })
+        const before = rig.inputs.length
+        await act(async () => void (await leave(rig)))
+        await pause()
+        expect([how, rig.inputs.slice(before).map(told)]).toEqual([how, ['left up 640,400', 'Home up', 'release']])
+      } finally {
+        await rig.dispose()
+      }
     }
   })
 

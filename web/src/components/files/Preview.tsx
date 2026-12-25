@@ -143,7 +143,7 @@ export function Preview({
         return (
           <iframe
             className="ql-frame ql-html"
-            src={htmlUrl(htmlTicket)}
+            src={htmlUrl(htmlTicket, sessionKey)}
             sandbox="allow-scripts allow-popups"
             referrerPolicy="no-referrer"
             title={d.name ?? ''}

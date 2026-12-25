@@ -2,7 +2,7 @@
 // header after the segments before it, a GIF's logical screen, a WebP's first chunk, null for
 // anything else. Every file here is hand-made.
 import { describe, expect, test } from 'bun:test'
-import { imageSize } from '../../src/core/image-size.ts'
+import { imageMime, imageSize } from '../../src/core/image-size.ts'
 import {
   APP0,
   APP1,
@@ -23,6 +23,15 @@ const FRAMES: [number, number][] = [
   [300, 200],
   [2000, 1000],
 ]
+
+test('the type of an image by its own bytes; none for another format or a header that does not read (#1475)', () => {
+  expect(
+    [pngHeader(2, 2), jpegHeader(2, 2), gifHeader(2, 2), webpLossy(2, 2), webpLossless(2, 2)].map(b => imageMime(b)),
+  ).toEqual(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/webp'])
+  const text = new TextEncoder().encode('ssh-ed25519 AAAA')
+  for (const b of [bmpHeader(2, 2), pngHeader(2, 2).subarray(0, 20), text, new Uint8Array()])
+    expect(imageMime(b)).toBeNull()
+})
 
 describe('the size in an image header', () => {
   test("a PNG's IHDR", () => {

@@ -66,6 +66,9 @@ describe('paths, either separator', () => {
     expect(rawUrl('/a/x.png', 'tok', 'local-session')).toBe('/api/fs/raw?path=%2Fa%2Fx.png&t=tok')
     expect(htmlUrl('abc+1/2')).toBe('/api/fs/html?ticket=abc%2B1%2F2')
     expect(htmlUrl('t1')).not.toContain('tok')
+    // Another machine's page names its session (#1573): a node's own page sends the frame after it.
+    expect(htmlUrl('t1', '@win-node:s 1')).toBe('/api/fs/html?ticket=t1&key=%40win-node%3As%201')
+    expect(htmlUrl('t1', 'local-session')).toBe('/api/fs/html?ticket=t1')
   })
 
   test('a file name', () => {

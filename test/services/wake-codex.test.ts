@@ -9,6 +9,7 @@ import { profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import { wakeAgy } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
+import { hooksQuestion } from '../support/codex-hooks.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { enterSandbox, sandbox } from '../support/sandbox.ts'
@@ -165,6 +166,60 @@ test('reaper times only idle Codex and preserves a draft, focus and recent activ
   w.clock.now += 120_000
   await engine.reapRound()
   expect(await engine.sleepingAll()).toMatchObject([{ agent: 'codex', session: ID }])
+})
+
+test('--reap-dry names a Codex pane as due exactly when the next round puts it to sleep, and says why not otherwise (#1617)', async () => {
+  const MIN = 60_000
+  type World = ReturnType<typeof world>
+  const cases: [string, (w: World, engine: ReturnType<typeof createWakeEngine>) => void][] = [
+    ['idle 2 min', () => {}],
+    ['idle 1 min', w => (w.clock.now -= 1)],
+    ['focused', w => (w.pane.focused = true)],
+    ['herdr says working', w => (w.pane.agent_status = 'working')],
+    ['excluded', w => (w.deps.settings = () => reaping({ exclude: [label] }))],
+    ['excluded', w => (w.deps.settings = () => reaping({ exclude: ['workspace'] }))],
+    ['held for move', (_, engine) => engine.hold(PANE, ID)],
+    ['archived', w => (w.deps.archived = () => new Set([ID]))],
+    ['cannot wake: ', w => (w.deps.boardOnPath = () => false)],
+    ['cannot wake: ', w => (w.deps.codex.hasConversation = () => false)],
+  ]
+  const reaping = (more: object = {}) =>
+    wakeConfig({ enabled: true, reaper: { enabled: true, idleMinutes: 2, ...more } })
+  for (const [reason, change] of cases) {
+    const w = world()
+    const engine = createWakeEngine(w.deps)
+    await engine.reapRound()
+    w.clock.now += 2 * MIN
+    change(w, engine)
+    const plan = await engine.plan()
+    expect(plan).toMatchObject([
+      { pane: PANE, name: label, workspace: 'Workspace', reason: expect.stringContaining(reason) },
+    ])
+    expect(w.io.calls.filter(a => a[0] !== 'api')).toEqual([])
+    await engine.reapRound()
+    const slept = (await engine.sleepingAll()).length === 1
+    expect([reason, plan[0]?.sleep]).toEqual([reason, slept])
+    expect(slept).toBe(reason === 'idle 2 min')
+  }
+})
+
+test('--reap-dry in a process that has not watched the pane counts a Codex idle from its last write (#1617)', async () => {
+  const w = world()
+  const verdict = async (lastActivity?: () => number | null) => {
+    if (lastActivity) w.deps.codex.lastActivity = lastActivity
+    return (await createWakeEngine({ ...w.deps, readOnly: true }).plan())[0]
+  }
+  expect(await verdict()).toMatchObject({ sleep: false, reason: 'idle time unknown' })
+  expect(await verdict(() => null)).toMatchObject({ sleep: false, reason: 'idle time unknown' })
+  expect(await verdict(() => w.clock.now - 60_000)).toMatchObject({ sleep: false, reason: 'idle 1 min', waiting: true })
+  expect(await verdict(() => w.clock.now - 300_000)).toMatchObject({
+    sleep: true,
+    session: ID,
+    cwd,
+    reason: 'idle 5 min',
+  })
+  w.pane.agent_session = null
+  expect(await verdict()).toMatchObject({ sleep: false, reason: 'no conversation id' })
 })
 
 test.each(['claude', 'agy', 'pi', undefined])('skips Codex reaper calls for pane kind %p', async kind => {
@@ -512,6 +567,107 @@ test('#1296 pre-existing locked pane opens no second tab, closes nothing, and lo
   expect(w.log).toContain(`${label} (codex) did not wake: this conversation is open in another app`)
 })
 
+/** Codex 0.178.0's lock screen under the conversation, as a pane 120 columns wide shows it. */
+const LOCKED = [
+  '› rename the invoices',
+  '',
+  '• Done.',
+  '',
+  '  🔒  This conversation is open in another app                                                             r to retry',
+  '      Close it there and press R to continue here.',
+  '',
+  '   r retry   f fork   ←/esc command center   ^c/q exit   ^t transcript',
+].join('\n')
+const typedIn = (calls: string[][]) => calls.filter(a => a[0] !== 'api' && /^(?:send|run|prompt)/.test(a[1] ?? ''))
+
+for (const asleep of [true, false])
+  for (const status of ['idle', 'blocked'])
+    test(`#1622 a wake of a Codex left on its lock screen presses r once and looks again (${asleep ? 'asleep for wake' : 'up already'}, herdr calls it ${status})`, async () => {
+      for (const held of [false, true]) {
+        const w = world()
+        if (asleep) expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+        Object.assign(w.pane, { agent: 'codex', agent_session: { value: ID }, agent_status: status })
+        w.io.screens[PANE] = LOCKED
+        w.io.on(
+          a => a[1] === 'send-keys',
+          () => {
+            if (held) return
+            w.io.screens[PANE] = '› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol low · /work/Acme · Helper'
+            w.pane.agent_status = 'idle'
+          },
+        )
+        w.io.calls.length = 0
+        const answer = await createWakeEngine(w.deps).wake(ID)
+        expect(answer).toMatchObject(
+          held ? { ok: false, error: 'this conversation is open in another app' } : { ok: true, pane: PANE },
+        )
+        expect(typedIn(w.io.calls)).toEqual([['pane', 'send-keys', PANE, 'r']])
+        expect(w.tabs).toEqual([])
+        expect(w.io.calls.some(c => c[1] === 'close')).toBe(false)
+        if (asleep) expect(ID in JSON.parse(readFileSync(w.file, 'utf8'))).toBe(held)
+      }
+    })
+
+test('#1622 no key goes to a Codex that is up on any other screen', async () => {
+  const update = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+  const quoted = `• It said "This conversation is open in another app", "Close it there and press R to continue here."\n\n› \x1b[2mAsk Codex\x1b[0m\n\n  GPT-6.1-Sol low · /work/Acme · Helper`
+  for (const shown of [update, hooksQuestion(3), quoted])
+    for (const status of ['idle', 'blocked'] as const) {
+      const w = world()
+      expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+      Object.assign(w.pane, { agent: 'codex', agent_session: { value: ID }, agent_status: status })
+      w.io.screens[PANE] = shown
+      w.io.calls.length = 0
+      await createWakeEngine(w.deps).wake(ID)
+      expect(typedIn(w.io.calls)).toEqual([])
+    }
+})
+
+test('#1622 no key goes into a draft that quotes the lock screen, nor on that screen without its hints', async () => {
+  const quoted = [
+    '› The wake stops at this screen:',
+    '  This conversation is open in another app',
+    '  Close it there and press R to continue here.',
+    '  Can you look why it stays',
+    '  there when the session is',
+    '  free again?',
+    '',
+    '  GPT-6.1-Sol low · /work/Acme · Helper',
+  ].join('\n')
+  for (const shown of [quoted, LOCKED.split('\n').slice(0, -1).join('\n')])
+    for (const asleep of [true, false]) {
+      const w = world()
+      if (asleep) expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+      Object.assign(w.pane, { agent: 'codex', agent_session: { value: ID }, agent_status: 'idle' })
+      w.io.screens[PANE] = shown
+      w.io.calls.length = 0
+      expect(await createWakeEngine(w.deps).wake(ID)).toMatchObject({
+        ok: false,
+        error: 'this conversation is open in another app',
+      })
+      expect(typedIn(w.io.calls)).toEqual([])
+    }
+})
+
+test('#1622 a screen that comes back empty after r is still locked for a wake', async () => {
+  const w = world()
+  expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+  Object.assign(w.pane, { agent: 'codex', agent_session: { value: ID }, agent_status: 'idle' })
+  w.io.screens[PANE] = LOCKED
+  w.io.on(
+    a => a[1] === 'send-keys',
+    () => {
+      w.io.screens[PANE] = ''
+    },
+  )
+  w.io.calls.length = 0
+  expect(await createWakeEngine(w.deps).wake(ID)).toMatchObject({
+    ok: false,
+    error: 'this conversation is open in another app',
+  })
+  expect(typedIn(w.io.calls)).toEqual([['pane', 'send-keys', PANE, 'r']])
+})
+
 test('#1296 start-gate afterWait checks lock screen when pane comes up during wait', async () => {
   const w = world()
   expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
@@ -603,4 +759,24 @@ test.each(['timeout', 'blocked'] as const)('#1296 logs Codex wake failure for %s
   const expected = why === 'blocked' ? 'it waits for an answer in its terminal' : 'it did not start in time'
   expect(await createWakeEngine(w.deps).wake(ID)).toEqual({ ok: false, error: expected })
   expect(w.log).toContain(`${label} (codex) did not wake: ${expected}`)
+})
+
+test('a Codex that wakes to the question about its hooks waits for the owner: no key goes there, whatever herdr calls it (#1565)', async () => {
+  for (const status of ['idle', 'blocked'] as const) {
+    const w = world()
+    const engine = createWakeEngine(w.deps)
+    expect(await engine.sleep(ID)).toMatchObject({ ok: true })
+    let asked = -1
+    w.io.on(
+      a => a[1] === 'run' && a[3] === LINE,
+      () => {
+        w.pane.agent_status = status
+        w.io.screens[PANE] = hooksQuestion(3)
+        asked = w.io.calls.length
+      },
+    )
+    expect(await engine.wake(ID)).toEqual({ ok: false, error: 'it waits for an answer in its terminal' })
+    expect(asked).toBeGreaterThan(0)
+    expect(w.io.calls.slice(asked).filter(a => /^send/.test(a[1] ?? ''))).toEqual([])
+  }
 })

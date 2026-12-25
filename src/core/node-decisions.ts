@@ -3,7 +3,9 @@
 // went by default with the payload's other master-run parts (GET /api/board-slices, core/board-slices.ts):
 // only the node's own sessions, their keys as the node names them. The node shows a question its
 // master holds as the master has it (Hold, when the default goes), and only while both agree it is
-// open: its card still carries it and the master still lists it. No I/O.
+// open: its card still carries it and the master still lists it. Beside them, in a part of their own
+// that an older node does not read (#1574), the other machines' questions as the master's queue has
+// them, so the node's queue is the master's. No I/O.
 import {
   type CardDecision,
   cardDecisionOf,
@@ -13,7 +15,7 @@ import {
   heldByMaster,
   orderQueue,
 } from './decisions.ts'
-import { parseNodeKey } from './nodes.ts'
+import { keyForNode, parseNodeKey } from './nodes.ts'
 import { hasUnprintable } from './team.ts'
 import type { Card, Item } from './types.ts'
 
@@ -37,6 +39,22 @@ export function decisionsForNode(p: DecisionsPayload, device: string): Decisions
     if (key) defaulted.push({ ...d, key })
   }
   return { items, defaulted, defaults: p.defaults }
+}
+
+/**
+ * The rest of the master's queue and of what went by default, for node `device`'s page (#1574): the
+ * master's own sessions' (`master`, its id) and the other nodes', named as that page's cards are
+ * (core/board-slices.ts itemsForNode). Null when there is none.
+ */
+export function otherDecisionsForNode(p: DecisionsPayload, device: string, master: string): DecisionsPayload | null {
+  const others = <T extends { key: string }>(rows: readonly T[]): T[] =>
+    rows.flatMap(r => {
+      const key = parseNodeKey(r.key)?.device === device ? null : keyForNode(r.key, device, master)
+      return key ? [{ ...r, key }] : []
+    })
+  const items = others(p.items)
+  const defaulted = others(p.defaulted)
+  return items.length || defaulted.length ? { items, defaulted, defaults: p.defaults } : null
 }
 
 // What a node takes from its master's answer: at most this many rows, and characters in a field.
@@ -127,12 +145,14 @@ const plainRow = (r: DecisionView): DecisionView => ({
  * decision of the node's own database (asked before #781) shows as a plain ask: the page's answers
  * go to the master, the session's terminal still closes it here. What went by default is the master's.
  * `cards`: this computer's cards, which say whose a decision is (core/decisions.ts masterHeld).
+ * `others`: the other machines' questions (#1574, otherDecisionsForNode), in the queue as the master has them.
  */
 export function withMasterDecisions<T extends Pick<Item, 'key' | 'decision'>>(
   items: readonly T[],
   own: DecisionsPayload | null,
   master: DecisionsPayload,
   cards: ReadonlyMap<string, Card>,
+  others?: DecisionsPayload | null,
 ): { items: T[]; decisions: DecisionsPayload | null } {
   const carried = new Map<string, { id: string; master: boolean }>()
   for (const [key, card] of cards) {
@@ -158,7 +178,14 @@ export function withMasterDecisions<T extends Pick<Item, 'key' | 'decision'>>(
   })
   return {
     items: shown,
-    decisions: { ...own, items: orderQueue([...mine, ...open.values()]), defaulted: master.defaulted },
+    decisions: {
+      ...own,
+      items: orderQueue([...mine, ...open.values(), ...(others?.items ?? [])]),
+      // The newest first, as the master's board has them.
+      defaulted: others?.defaulted.length
+        ? [...master.defaulted, ...others.defaulted].sort((a, b) => b.at - a.at)
+        : master.defaulted,
+    },
   }
 }
 

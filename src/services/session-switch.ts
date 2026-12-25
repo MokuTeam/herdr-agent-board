@@ -22,6 +22,7 @@ import {
   removeAgyWriteLeftovers,
   writeAgyConversation,
 } from '../adapters/agy-conversation.ts'
+import { agyImageReader } from '../adapters/agy-images.ts'
 import { readCard, updateCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { type FileLinesOptions, fileLines } from '../adapters/file-lines.ts'
@@ -34,6 +35,7 @@ import { processStamp } from '../adapters/port-owner.ts'
 import { addEntry, listEntries, listWatches, updateEntry, updateWatch } from '../adapters/schedule-store.ts'
 import {
   appendSessionLog,
+  mendSessionLog,
   putSessionBlobs,
   readSessionBlob,
   readSessionHead,
@@ -87,7 +89,10 @@ import {
   type EventOf,
   type ImportResult,
   type LogHead,
+  lostImages,
   markKey,
+  mendedBy,
+  modelView,
   RewoundError,
   type SessionEvent,
 } from '../core/session-log.ts'
@@ -278,6 +283,23 @@ const leftText = (left: Readonly<Record<string, number>>): string =>
   Object.entries(left)
     .map(([k, n]) => `${k} ${n}`)
     .join(', ')
+/** How many images that were not carried the answer names; each has its note in the conversation. */
+const LOST_SHOWN = 10
+/**
+ * The images of the source session that the target shows a note for, in words (Part.lost). Taken from the
+ * log, not from the reads: a move tried again reads only what is new and what was lost (readLostAgain).
+ */
+function lostText(events: readonly SessionEvent[], source: string): string | null {
+  const lost = modelView(events).flatMap(e =>
+    e.origin.session === source ? lostImages(e).map(l => ({ ...l, step: e.origin.ref })) : [],
+  )
+  if (!lost.length) return null
+  const list = lost
+    .slice(0, LOST_SHOWN)
+    .map(({ name, why, step }) => t('switch.imageLost', { name, step, why: t(`switch.image.${why}`) }))
+  if (lost.length > LOST_SHOWN) list.push(t('switch.imagesMore', { n: lost.length - LOST_SHOWN }))
+  return t('switch.imagesLost', { count: lost.length, list: list.join('; ') })
+}
 const sameId = (a: string | null | undefined, b: string): boolean => !!a && a.toLowerCase() === b.toLowerCase()
 /** A log id the store takes: the card's, or one made from the session the log starts with. */
 const logIdOf = (card: Card | null, side: MoveSide): string =>
@@ -294,19 +316,24 @@ type Read = ImportResult | { refuse: string; params?: Record<string, unknown> }
 /**
  * The source's records after `after`, as events. The importers are synchronous and read here, in
  * the command's process (SwitchPorts.reading); never in the web board's. A Claude Code file is read
- * twice, not held.
+ * twice, not held. `bare`: bareSummary.
  */
-function readSource(src: Source, after: string | null, p: Pick<SwitchPorts, 'agyVersion' | 'reading'>): Read {
+function readSource(
+  src: Source,
+  after: string | null,
+  p: Pick<SwitchPorts, 'agyRoot' | 'agyVersion' | 'reading'>,
+  bare: string | null = null,
+): Read {
   try {
     if (src.side.agent === CLAUDE_AGENT)
-      return importClaude(() => fileLines(src.file, p.reading), { session: src.side.session, after })
+      return importClaude(() => fileLines(src.file, p.reading), { session: src.side.session, after, bare })
     // shortcut: every step row is read, the watermark's included, to check it is unchanged; rows
     // from the watermark on once the codec gives its index (#1120).
     const rows = readAgyStepRows(src.file)
     // A step still running (a background task, a subagent): what it does would not travel.
     const running = rows.find(r => r.status === STEP_STATUS.RUNNING)
     if (running) return { refuse: 'switch.err.agyRunning', params: { step: running.idx, type: running.step_type } }
-    const got = importAgy(src.side.session, rows, after)
+    const got = importAgy(src.side.session, rows, after, agyImageReader(p.agyRoot))
     const gate = agyGate({ version: p.agyVersion(), fingerprint: readAgyFingerprint(src.file), left: got.left })
     if (!gate.ok) return { refuse: 'switch.err.agyGate', params: { reasons: gate.reasons.join('; ') } }
     return got
@@ -317,9 +344,21 @@ function readSource(src: Source, after: string | null, p: Pick<SwitchPorts, 'agy
   }
 }
 
+/**
+ * The log's last summary, when Claude Code wrote it in this source and the log has nothing of what stood ahead
+ * of it (#1502): an undone move read it before the file held that, or a board from before did not look. It is
+ * before the mark, so no later read gives it. Null when there is no such summary.
+ */
+function bareSummary(events: readonly SessionEvent[], side: MoveSide): string | null {
+  const last = events.findLast((e): e is EventOf<'summary'> => e.kind === 'summary')
+  const its = last?.origin.provider === CLAUDE_AGENT && last.origin.session === side.session
+  return side.agent === CLAUDE_AGENT && its && !last.before ? last.id : null
+}
+
 /** What an import gave, kept in the log: its images, its events, and the head's mark of the source. */
 function keepRead(log: string, side: MoveSide, got: ImportResult, after: string | null): string | null {
   putSessionBlobs(log, got.blobs)
+  if (got.mended) mendSessionLog(log, [got.mended])
   appendSessionLog(log, got.events)
   const upTo = got.upTo ?? after
   if (upTo !== null)
@@ -328,6 +367,28 @@ function keepRead(log: string, side: MoveSide, got: ImportResult, after: string 
       marks: { ...cur?.marks, [markKey(side.agent, side.session)]: upTo },
     }))
   return upTo
+}
+
+/**
+ * The images an undone move of the source could not carry, read again (#1491): their steps are in the log,
+ * before the mark, so no later read gives them. The conversation is read whole, as a first move reads it, so
+ * the limit for all images takes the newest first here too; what was lost gets its place in the log.
+ * shortcut: an image the log carries stays when a newer one, readable only now, would have taken its room in
+ * that limit, so all together may pass it by the size of those read now; count what the log carries once
+ * conversations come near the limit (the largest seen holds 7.2 MB of its 12).
+ */
+function readLostAgain(log: string, src: Source, p: Pick<SwitchPorts, 'agyRoot'>): void {
+  if (src.side.agent !== AGY_AGENT) return
+  const { session } = src.side
+  const lost = readSessionLog(log).events.filter(e => e.origin.session === session && lostImages(e).length)
+  if (!lost.length) return
+  const again = importAgy(session, readAgyStepRows(src.file), null, agyImageReader(p.agyRoot))
+  putSessionBlobs(log, again.blobs)
+  const ids = new Set(lost.map(e => e.id))
+  mendSessionLog(
+    log,
+    again.events.filter(e => ids.has(e.id)),
+  )
 }
 
 const sideOf = (s: MoveSide): CardMove['source'] => ({
@@ -536,6 +597,14 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     return moveRecordUnreadable(it.key) ? no('switch.err.unreadable', { how: giveUpHow(rec) }) : no('switch.err.moving')
   const left: Record<string, number> = {}
   let held = false
+  /** The images the target shows a note for, in words, once its files are written. */
+  let lost: string | null = null
+  /** The answer of a move kept as it is: it may still end as done, and then nobody names them. */
+  const keptWith = (error: string): SwitchResult => ({
+    ok: false,
+    kept: true,
+    error: [error, ...(lost ? [lost] : [])].join('\n'),
+  })
   try {
     // A move of the card to another device: asked once the record is there, which that move looks for
     // after its own mark, so of two begun at once one sees the other (#1169). One that ended since the
@@ -545,8 +614,9 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       dropMoveRecord(it.key)
       return no(leaving === null ? 'switch.err.webDown' : 'switch.err.leaving')
     }
+    const logged = readSessionLog(log).events
     // Read the source while it still runs, idle: what refuses a move refuses it before it is touched.
-    const first = readSource(src, after, p)
+    const first = readSource(src, after, p, bareSummary(logged, source))
     if ('refuse' in first) {
       dropMoveRecord(it.key)
       return no(first.refuse, first.params)
@@ -563,7 +633,8 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     // Tool results agy shows its model cut after their first 48 KiB (it tells the model so): said, never refused.
     let toolsCut = 0
     if (r.to.agent === AGY_AGENT) {
-      const kept = readSessionLog(log).events
+      const { mended } = first
+      const kept = mended ? logged.map(e => (e.id === mended.id ? mendedBy(e, mended) : e)) : logged
       const have = new Set(kept.map(e => e.id))
       // The images of what was just read are not in the log yet: they come from the read.
       const view = agyViewSize(
@@ -586,6 +657,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       }
       if (size > limit) cut = { size, limit }
     }
+    readLostAgain(log, src, p)
     const mark = keepRead(log, source, first, after)
     addLeft(left, first.left)
 
@@ -653,6 +725,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
         no(slept ? 'switch.err.writeAsleep' : 'switch.err.write', { target: targetName(target), why: written.error }),
         rec,
       )
+    lost = written.lost
 
     if (slept) {
       // Woken after all by a wake under way as the move began: undone, with nothing typed.
@@ -701,7 +774,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
               : null
       if (keep) {
         p.log(`switch ${name}: ${target.agent} did not come up in ${pane} in time; the move stays open`)
-        return { ok: false, kept: true, error: t(keep, { name, target: targetName(target), pane }) }
+        return keptWith(t(keep, { name, target: targetName(target), pane }))
       }
       return fail(
         (await undo(p, held ? wake.wake : null, rec, true)).notes,
@@ -721,7 +794,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
         saveMoveRecord(rec)
       }
       const error = t(why, { ...paramsOf(rec), why: done.error })
-      return { ok: false, kept: true, error: done.forGood ? withWayOut(error, rec) : error }
+      return keptWith(done.forGood ? withWayOut(error, rec) : error)
     }
     if (done.unforgotten !== undefined) {
       // Said now, on the card too, as the looks say it from here on (keptFor: once, while it is the same).
@@ -742,6 +815,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       ...(done.unforgotten !== undefined
         ? [t(UNFORGOTTEN, { name, target: targetName(target), why: done.unforgotten })]
         : []),
+      ...(lost ? [lost] : []),
       ...(Object.keys(left).length ? [t('switch.left', { list: leftText(left) })] : []),
       ...(cut ? [t('switch.cut', cut)] : []),
       ...(toolsCut ? [t('switch.toolsCut', { count: toolsCut })] : []),
@@ -756,11 +830,11 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       dropMoveRecord(it.key)
     } else if (rec.phase !== 'starting' && rec.phase !== 'committing')
       await undo(p, held ? wake.wake : null, rec, true).catch(e => p.log(`switch ${name}: undo: ${messageOf(e)}`))
-    const kept = rec.phase === 'starting' || rec.phase === 'committing'
+    if (rec.phase === 'starting' || rec.phase === 'committing') return keptWith(messageOf(err))
     return {
       ok: false,
       error: messageOf(err),
-      ...(kept ? { kept: true as const } : rec.phase !== 'checked' && began(rec) && { begun: true as const }),
+      ...(rec.phase !== 'checked' && began(rec) && { begun: true as const }),
     }
   }
 }
@@ -908,7 +982,7 @@ function writeTarget(
   p: SwitchPorts,
   rec: MoveRecord,
   left: Record<string, number>,
-): { ok: true; back?: ReturnType<typeof modelBack> } | { ok: false; error: string } {
+): { ok: true; back?: ReturnType<typeof modelBack>; lost: string | null } | { ok: false; error: string } {
   const { events } = readSessionLog(rec.log)
   const blob = (sha: string) => readSessionBlob(rec.log, sha)
   const target = rec.target
@@ -961,7 +1035,7 @@ function writeTarget(
     rec.written = { agy: w, upTo: render.upTo }
   }
   step(rec, 'written')
-  return { ok: true, ...(back && { back }) }
+  return { ok: true, ...(back && { back }), lost: lostText(events, rec.source.session) }
 }
 
 /** Whether a model wrote `e`: agy's, or one Claude Code names. A line Claude Code made up ("No response requested.") names none. */

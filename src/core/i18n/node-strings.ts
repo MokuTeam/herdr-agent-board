@@ -302,6 +302,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.upd.unpack': 'the device could not unpack the new copy; the old one stays',
     'node.dev.upd.install': 'bun install failed on the device (it needs the network); the old copy stays',
     'node.dev.upd.loads': 'the new copy does not load on the device; the old one stays',
+    'node.dev.upd.page': 'the page of the new version does not build; the old version stays',
     'node.dev.upd.swap': 'the device could not put the new copy in place; the old one stays',
     'node.dev.upd.not-back': 'it did not come back on the new version within 3 minutes',
     'node.dev.upd.timeout': 'the device did not answer in time',
@@ -555,8 +556,10 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.handover.step.commit': 'Committing role switch',
     'node.handover.step.rollback': 'Rolling back',
     // Node local board opens master's board (#744)
-    'node.banner.text': 'This is node {id}. The shared board is on master {name}',
-    'node.banner.offline': "master is unreachable, showing only this machine's sessions",
+    'node.banner.text': 'This is {here}. The shared board is on {name}',
+    'node.banner.offline':
+      "{name} is not reachable now: the other machines' sessions are as of {when}, changes to them have to wait",
+    'node.banner.offlineNone': "{name} is not reachable now: the other machines' sessions will show once it is back",
     'node.banner.open': 'Open shared board',
     // A node's master-owned features (#775)
     'node.masterOwned': 'Set on the master {name}',
@@ -578,11 +581,23 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.scope.later':
       "The master's Remote access, Phones and Backup are not reachable from a node yet: open them on the master.",
     'node.scope.spawnHere': "Changed on the master's own computer only.",
+    // A session put to sleep for a move whose target has not answered (#1529)
+    'node.move.unsure':
+      'Moving to {to}, which has not said whether it runs there. The board asks until it does. Look at {to}: if it does not run there, wake it here',
+    // One whose move is off (#1541)
+    'node.move.unwoken': 'Its move to another device is off, but it could not be woken again: wake it by hand',
+    'node.move.held': '“{name}” is moving to {to} and may run there already: it is not woken here until {to} answers',
     // A relayed call while the shared board is away (#780)
     'node.err.masterOffline': 'The shared board is not reachable from this computer now: try again once it is back',
     // An older master that does not know what this node asks (#846)
     'node.err.masterOld':
       'The shared board is too old to open a thread from this computer: update it, or open it there',
+    // What the relay said of another machine's card (#1573)
+    'node.card.masterOld':
+      'The shared board is too old to do this from this computer: update it, or do it on its own page',
+    'node.card.unsure':
+      'The link to the shared board went before its answer: look whether it was done before you try again',
+    'node.card.hereOnly': "This session is on another computer: do this on the shared board's own page",
   },
   ru: {
     'fnSync.doctor': 'Функции MokuTab синхронизируются между вашими машинами',
@@ -890,6 +905,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.upd.unpack': 'устройство не смогло распаковать новую копию; старая осталась',
     'node.dev.upd.install': 'bun install на устройстве не прошёл (ему нужна сеть); старая копия осталась',
     'node.dev.upd.loads': 'новая копия не загружается на устройстве; старая осталась',
+    'node.dev.upd.page': 'страница новой версии не собирается; осталась старая версия',
     'node.dev.upd.swap': 'устройство не смогло поставить новую копию на место; старая осталась',
     'node.dev.upd.not-back': 'за 3 минуты оно не вернулось на новой версии',
     'node.dev.upd.timeout': 'устройство не ответило вовремя',
@@ -1148,8 +1164,10 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.handover.step.commit': 'Переключение ролей',
     'node.handover.step.rollback': 'Откат изменений',
     // Node local board opens master's board (#744)
-    'node.banner.text': 'Это нода {id}. Общая доска на мастере {name}',
-    'node.banner.offline': 'мастер недоступен, показаны только сессии этой машины',
+    'node.banner.text': 'Это {here}. Общая доска на {name}',
+    'node.banner.offline':
+      '{name} сейчас не на связи: сессии других машин показаны на {when}, изменения в них подождут',
+    'node.banner.offlineNone': '{name} сейчас не на связи: сессии других машин появятся, когда связь вернётся',
     'node.banner.open': 'Открыть общую доску',
     // A node's master-owned features (#775)
     'node.masterOwned': 'Настраивается на голове {name}',
@@ -1170,10 +1188,21 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Профили, Сон и пробуждение, MokuPilot, Уборка узла и Проверка настройки относятся к одному компьютеру и работают с его экраном и файлами: открывайте их на странице этого компьютера.',
     'node.scope.later': 'Удалённый доступ, Телефоны и Бэкап головы с узла пока недоступны: откройте их на голове.',
     'node.scope.spawnHere': 'Меняется только на самом компьютере головы.',
+    // A session put to sleep for a move whose target has not answered (#1529)
+    'node.move.unsure':
+      'Переносится на {to}, но {to} не ответил, запустилась ли она там. Доска спрашивает, пока не ответит. Посмотрите на {to}: если она там не идёт, разбудите её здесь',
+    // One whose move is off (#1541)
+    'node.move.unwoken': 'Перенос на другое устройство не состоялся, но разбудить её снова не вышло: разбудите её сами',
+    'node.move.held': '«{name}» переносится на {to} и, возможно, уже идёт там: здесь её не будят, пока {to} не ответит',
     // A relayed call while the shared board is away (#780)
     'node.err.masterOffline': 'Общая доска сейчас недоступна с этого компьютера: повторите, когда она вернётся',
     // An older master that does not know what this node asks (#846)
     'node.err.masterOld':
       'Общая доска слишком старая, чтобы открыть тред с этого компьютера: обновите её или откройте тред там',
+    // What the relay said of another machine's card (#1573)
+    'node.card.masterOld':
+      'Общая доска слишком старая, чтобы сделать это с этого компьютера: обновите её или сделайте это на её странице',
+    'node.card.unsure': 'Связь с общей доской пропала до её ответа: проверьте, сделано ли это, прежде чем повторять',
+    'node.card.hereOnly': 'Эта сессия на другом компьютере: сделайте это на странице самой общей доски',
   },
 }

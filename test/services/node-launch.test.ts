@@ -512,6 +512,43 @@ test('a start with trust gives the node’s own pipeline the option; with none o
   assert.equal('trust' in ((calls[0]?.[0] ?? {}) as object), false)
 })
 
+test('how deep a session’s start is goes to the node’s own pipeline (#829); none or a wrong one starts it as before', async () => {
+  const root = tmp()
+  const calls: unknown[][] = []
+  const { deps } = nodeWith(root, {
+    start: async (...args: unknown[]): Promise<StartResult> => {
+      calls.push(args)
+      return { ok: true, id: String(args[1]) }
+    },
+  })
+  const launch = createNodeLaunch(deps)
+  const source = { kind: 'path', cwd: root, worktree: null }
+  const spawned = { id: OTHER, depth: 2, root: '@laptop:atlas-sid' }
+  assert.equal((await launch.answer(repoBody({ source, spawned }))).status, 202)
+  assert.deepEqual(calls[0]?.[2], { spawned })
+  assert.equal((await launch.answer(repoBody({ id: OTHER, source, spawned: { depth: -1 } }))).status, 202)
+  assert.equal(calls[1]?.length, 2)
+  assert.deepEqual(launchRequestOf(repoBody({ spawned: 'x' })), launchRequestOf(repoBody()))
+})
+
+test('the start the master made it from goes to the node’s own pipeline (#1574); none or a wrong one starts it as before', async () => {
+  const root = tmp()
+  const calls: unknown[][] = []
+  const { deps } = nodeWith(root, {
+    start: async (...args: unknown[]): Promise<StartResult> => {
+      calls.push(args)
+      return { ok: true, id: String(args[1]) }
+    },
+  })
+  const launch = createNodeLaunch(deps)
+  const source = { kind: 'path', cwd: root, worktree: null }
+  assert.equal((await launch.answer(repoBody({ source, asked: 'ab12cd34' }))).status, 202)
+  assert.deepEqual(calls[0]?.[2], { asked: 'ab12cd34' })
+  assert.equal((await launch.answer(repoBody({ id: OTHER, source, asked: '../x' }))).status, 202)
+  assert.equal(calls[1]?.length, 2)
+  assert.deepEqual(launchRequestOf(repoBody({ asked: 7 })), launchRequestOf(repoBody()))
+})
+
 test('an owner service start carries its attribution into the node launch pipeline', async () => {
   const root = tmp()
   const calls: unknown[][] = []

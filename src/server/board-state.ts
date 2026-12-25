@@ -4,7 +4,7 @@ import { existsSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { readArchiveLog } from '../adapters/archive-store.ts'
-import { allCards } from '../adapters/cards.ts'
+import { shownCards } from '../adapters/cards.ts'
 import { readUsageFile } from '../adapters/claude-home.ts'
 import { createCodexLimits } from '../adapters/codex-limits.ts'
 import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
@@ -19,7 +19,13 @@ import { readStartTickets, startGateDir } from '../adapters/start-gate.ts'
 import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
-import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slices.ts'
+import {
+  type BoardSlices,
+  lanesWithMaster,
+  type NodeSlicesView,
+  slicesOf,
+  withTeamMasters,
+} from '../core/board-slices.ts'
 import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
 import { categoryInfo, colorHex, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
@@ -74,7 +80,7 @@ import type { WorkdeskPayload } from '../core/workdesk.ts'
 import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
 import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
-import { collect } from '../services/board.ts'
+import { type CollectOptions, collect } from '../services/board.ts'
 import type { BrowserViewService } from '../services/browser-view.ts'
 import type { Deps } from '../services/deps.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
@@ -98,6 +104,8 @@ export interface BoardState {
   shownItems(): readonly Item[]
   /** The latest payload's lanes (#923, for a node's page). */
   shownCategories(): readonly BoardCategory[]
+  /** The latest payload's starts and schedule entries (#1574, for a node's page). */
+  shownWork(): Pick<BoardPayload, 'launches' | 'schedules'>
   items(): Item[]
   observation(): BoardObservation | null
   find(key: string): Item | undefined
@@ -169,6 +177,8 @@ interface Options {
   nodeDecisions?: (items: readonly Item[]) => Item[]
   workdesk?: () => WorkdeskPayload | null
   workdeskDialog?: () => DialogStatus | null
+  /** How a refresh asks herdr (CollectOptions). */
+  snapshot?: NonNullable<CollectOptions['snapshot']>
   observeSessions?: NonNullable<Parameters<typeof collect>[1]>['observed']
   /** The away journal (#489, services/journal.ts): fed each refresh's items; its part of the payload, null while off. */
   journal?: { observe(items: readonly Item[]): void; view(): JournalPayload | null }
@@ -202,7 +212,7 @@ interface Options {
    * A node's master-run parts of the payload (time, calendar, journal, presence) as its master last
    * gave them (#780); null elsewhere. They stand for the node's own, which its config.json no longer has.
    */
-  masterSlices?: () => Partial<BoardPayload> | null
+  masterSlices?: () => NodeSlicesView | null
   /**
    * A node's decisions as its master holds them (#784, core/node-decisions.ts withMasterDecisions):
    * its own cards' and its queue; null elsewhere, and on a node before its master gave them.
@@ -386,6 +396,7 @@ export function createBoardState({
   nodeDecisions: decideNodes,
   workdesk,
   workdeskDialog,
+  snapshot,
   observeSessions,
   observeFailure,
   nodes,
@@ -497,7 +508,7 @@ export function createBoardState({
     const fromMaster = masterDecisions?.() ?? null
     const list = fromMaster ? fromMaster.items(mine) : mine
     // The owner's Team directory marks node cards in the master's card store.
-    const teamCards = others && teamConfig(cfg.team) ? allCards() : null
+    const teamCards = others && teamConfig(cfg.team) ? shownCards() : null
     // Another device's cards carry their tasks only while this board's config turns them on, as its own.
     const theirs = nodeDecisions(
       others?.items.map(endInTime).map(({ todos: own, ...rest }) => {
@@ -571,7 +582,16 @@ export function createBoardState({
     const agyLimits = pickAgyLimits([localAgy, ...remoteAgy])
     const codexLimits = readCodexLimits(items)
     const held = others ? heldByDevice(schedules) : null
-    const { items: relayedItems, categories: relayedLanes, ...fromSlices } = masterSlices?.() ?? {}
+    const {
+      items: relayedItems,
+      categories: relayedLanes,
+      launches: relayedLaunches,
+      schedules: relayedEntries,
+      teamMasters,
+      ...fromSlices
+    } = masterSlices?.() ?? {}
+    // With Team on at a node's master, its own cards show the marks the master has of them (#1579).
+    const cards = teamMasters ? withTeamMasters(combined, teamMasters) : combined
     // This board's own lanes (#923): its config's and its own cards', not those only another device's
     // cards bring; its row in `devices` carries them, and a node's payload for its master.
     const ownLanes =
@@ -611,14 +631,23 @@ export function createBoardState({
       limits: own?.limits ?? null,
       ...(agyLimits !== undefined && { agyLimits }),
       ...(codexLimits.length > 0 && { codexLimits }),
-      items: combined,
-      launches: others ? [...launches.shown(), ...others.launches] : launches.shown(),
+      items: cards,
+      // On a node its master's and the other nodes' too (#1574): one its master sent here is its own by now.
+      launches: [
+        ...launches.shown(),
+        ...(others?.launches ?? []),
+        ...(relayedLaunches ?? []).filter(l => !launches.took(l.id)),
+      ],
       // A node's page draws its master's lanes, then its own the master does not have (#923).
       categories: relayedLanes?.length ? lanesWithMaster(relayedLanes, categories) : categories,
       ...(relayedLanes?.length && { ownLanes }),
       swatches: SWATCHES,
       columns: COLUMNS.map(({ id, title }) => ({ id, title })),
-      schedules: others ? [...schedules, ...others.schedules] : schedules,
+      // Everything the panel groups by day, in one order, the soonest first (#1596): the entries and the
+      // watches of this board, on a master its nodes', on a node its master's and the other nodes' (#1574).
+      schedules: [...schedules, ...(others?.schedules ?? []), ...(relayedEntries ?? [])].sort(
+        (a, b) => a.next - b.next,
+      ),
       scheduleLog: readLog(20),
       // terminal: whether the board offers one (config `terminal`); shells: sessions it opened one for.
       terminal: terminalOn(cfg),
@@ -719,17 +748,19 @@ export function createBoardState({
       // The master's time, calendar, journal and presence: only on a node whose master gave them (#780).
       ...fromSlices,
       // The other machines' sessions beside this computer's (#904): only on a node whose master gave them.
-      ...(relayedItems?.length ? { items: [...combined, ...relayedItems.map(endInTime)] } : {}),
+      ...(relayedItems?.length ? { items: [...cards, ...relayedItems.map(endInTime)] } : {}),
     }
   }
 
   // GET always answers with the latest payload. Live clients get it again only when the board
   // changed (stale included): a refresh time that moves every few seconds alone is no news.
-  let sent = ''
+  let sent = { rest: '', schedules: '' }
   let lastSlices: BoardSlices = {}
   let lastItems: readonly Item[] = []
   let lastCategories: readonly BoardCategory[] = []
   let lastDecisions: DecisionsPayload | null = null
+  let lastWork: Pick<BoardPayload, 'launches' | 'schedules'> = { launches: [], schedules: [] }
+  const schedulesText = listText()
   function publish(): void {
     // Turned off in config.json: no pane stays on show.
     if (!terminalOn(cfg)) terminals?.stopAll()
@@ -739,11 +770,14 @@ export function createBoardState({
     lastItems = next.items
     lastCategories = next.categories
     lastDecisions = next.decisions ?? null
-    const key = JSON.stringify(next)
+    lastWork = { launches: next.launches, schedules: next.schedules }
+    const { schedules: list, ...others } = next
+    const rest = JSON.stringify(others)
+    const schedules = schedulesText(list)
     // The same with the refresh's time as its last field: made from the text, not from every card again.
-    payload = `${key.slice(0, -1)},"lastSuccessfulRefreshAt":${JSON.stringify(lastSuccessfulRefreshAt)}}`
-    if (key === sent) return
-    sent = key
+    payload = `${rest.slice(0, -1)},"schedules":${schedules},"lastSuccessfulRefreshAt":${JSON.stringify(lastSuccessfulRefreshAt)}}`
+    if (rest === sent.rest && schedules === sent.schedules) return
+    sent = { rest, schedules }
     push(payload)
   }
 
@@ -862,6 +896,8 @@ export function createBoardState({
           observeResumeLarge(snap, local, live, startupResume)
         },
         ...(moving && moving.length > 0 && { moves: moving }),
+        ...(snapshot && { snapshot }),
+        cards: shownCards,
       })
       // How a move asked here ended (#1119): on its card for ten minutes.
       const ends = switchEnds?.()
@@ -915,6 +951,7 @@ export function createBoardState({
     slices: () => lastSlices,
     shownItems: () => lastItems,
     shownCategories: () => lastCategories,
+    shownWork: () => lastWork,
     decisions: () => lastDecisions,
     items: () => items,
     observation: () => (lastSuccessfulRefreshAt && !isStale() ? { items, observedAt: lastSuccessfulRefreshAt } : null),
@@ -944,6 +981,25 @@ export function createBoardState({
         void notify('Agent board: remote admin audit write failed', msg).catch(() => {})
       }
     },
+  }
+}
+
+/**
+ * JSON.stringify for a list that seldom changes, made again only when a field of an entry did (#1463):
+ * the schedule, with whole briefs in it, is most of the payload's text. A field that is an object
+ * counts as changed unless it is the very same one: what is inside a stored record nobody writes
+ * into (adapters/folder-records.ts).
+ */
+export function listText(): (list: readonly object[]) => string {
+  let had: [string, unknown][][] = []
+  let text = '[]'
+  return list => {
+    const now = list.map(entry => Object.entries(entry))
+    const same = (a: [string, unknown][], b: [string, unknown][] | undefined): boolean =>
+      a.length === b?.length && a.every(([key, value], i) => b[i]?.[0] === key && b[i]?.[1] === value)
+    if (now.length !== had.length || !now.every((entry, i) => same(entry, had[i]))) text = JSON.stringify(list)
+    had = now
+    return text
   }
 }
 

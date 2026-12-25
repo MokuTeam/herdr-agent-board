@@ -165,6 +165,38 @@ describe('Codex spend parser', () => {
     expect(res.byDay['2026-11-22']?.total).toBe(2100)
     expect(res.byDay['2026-11-23']?.total).toBe(1490)
   })
+
+  test('a session that goes between a Codex with cache writes and one without counts each request once (#688)', () => {
+    const usage = (input: number, cached: number, written: number | null, output: number) => ({
+      input_tokens: input,
+      cached_input_tokens: cached,
+      ...(written !== null && { cache_write_input_tokens: written }),
+      output_tokens: output,
+    })
+    const ev = (total: object, last: object) =>
+      line({
+        timestamp: '2026-11-23T12:00:00Z',
+        type: 'event_msg',
+        payload: { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } },
+      })
+    const first = ev(usage(1000, 400, 300, 100), usage(1000, 400, 300, 100))
+    const counts = { input: 300, output: 100, cacheRead: 400, cacheWrite: 300, total: 1100, responses: 1 }
+    // The older one resumes with the same totals and knows no writes; the newer one repeats its own.
+    const older = ev(usage(1000, 400, null, 100), usage(1000, 400, null, 100))
+    expect(parseCodexSpend([first, older], { zone: 'UTC' }).total).toEqual(counts)
+    expect(parseCodexSpend([first, older, first], { zone: 'UTC' }).total).toEqual(counts)
+    // Its own request has the writes in the input; back in the newer one they start again from nothing.
+    const next = ev(usage(1500, 700, null, 120), usage(500, 300, null, 20))
+    const back = ev(usage(1700, 800, 50, 130), usage(200, 100, 50, 10))
+    expect(parseCodexSpend([first, older, next, back], { zone: 'UTC' }).total).toEqual({
+      input: 550,
+      output: 130,
+      cacheRead: 800,
+      cacheWrite: 350,
+      total: 1830,
+      responses: 3,
+    })
+  })
 })
 
 describe('pi spend parser', () => {

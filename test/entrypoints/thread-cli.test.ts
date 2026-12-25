@@ -14,11 +14,12 @@ import { addEntry, askSleep, listEntries, removeEntry } from '../../src/adapters
 import { appendEntry, findThread, threadsRev } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { MAX_PER_SESSION, promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
-import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
+import { EVENT_FROM, NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import { parseArgs, type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import {
   CONTINUATION_KIND,
+  CONTINUATION_NOTICE,
   continuationPrompt,
   continuationReady,
   recoverContinuations,
@@ -1566,18 +1567,19 @@ test('--lane lane/sub is its lane while sub-lanes are on (#1251): threads stay p
   expect(parseArgs('new', ['--lane', 'atlas', 'a/b'], false, { subLanes: true }).words).toEqual(['a/b'])
 })
 
+const CLAUDE_WORKER = { findSession: async () => worker, sessionAgent: async () => 'claude' }
+
 /** A local Claude Code assignee with --continue on, its turns run through the real hook. */
 async function claudeThread() {
   const { dir, run, json } = setUp({ threads: { cases: true } })
   mkdirSync(configDir(), { recursive: true })
   writeFileSync(join(configDir(), 'config.json'), JSON.stringify({ threads: { cases: true } }))
-  const claude = { findSession: async () => worker, sessionAgent: async () => 'claude' }
-  expect((await run(master, ['new', '--to', 'worker', '--continue', 'Send 100'], claude)).code).toBe(0)
-  const hook = async (event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan') => {
+  expect((await run(master, ['new', '--to', 'worker', '--continue', 'Send 100'], CLAUDE_WORKER)).code).toBe(0)
+  const hook = async (event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan', source?: string) => {
     const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/hook.ts')], {
       env: { ...process.env, HERDR_PANE_ID: 'w1:p2', PI_CODING_AGENT: '' },
       stdin: new TextEncoder().encode(
-        JSON.stringify({ hook_event_name: event, session_id: worker.key, cwd: dir, prompt }),
+        JSON.stringify({ hook_event_name: event, session_id: worker.key, cwd: dir, prompt, source }),
       ),
       stdout: 'ignore',
       stderr: 'inherit',
@@ -1651,8 +1653,199 @@ test('Claude Code continuation: one per checkpoint, its prompt is the receipt, t
   expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
 })
 
+const TASK_ENDED = '<task-notification>\n<status>completed</status>\n</task-notification>'
+const POLLED = '<event kind="repl-eval" at="2026-12-24T10:00:00.000Z" eval="1">\n<result>green</result>\n</event>'
+const NEWS = '[board reminder from threads] atlas-1 doing: Looked, go on. More: board thread changes'
+
+// The turns a session gets without anybody typing, while its continuation is held for a background task (#1397).
+test.each([
+  ['a background task ends', TASK_ENDED, undefined],
+  ['a Monitor reports', '<task-notification>\n<event>build green</event>\n</task-notification>', undefined],
+  ["Code Mode's output", POLLED, 'poll_event'],
+  ["Code Mode's output without its source", POLLED, undefined],
+  ['thread news', NEWS, undefined],
+  ['two tasks and thread news in one prompt', `${TASK_ENDED}\n${TASK_ENDED}\n${NEWS}`, undefined],
+] as const)(
+  'Claude Code continuation held: %s, exactly one goes out in the end (#1397)',
+  async (_what, prompt, source) => {
+    const { hook, checkpoint, row, queued, deliver } = await claudeThread()
+    await hook('UserPromptSubmit')
+    await checkpoint('9 checked, the build runs')
+    await hook('Stop')
+    const [held] = queued()
+    assert.ok(held)
+
+    // Its turn saves nothing new: the held one stays, and the creator hears of the turn as of any other.
+    await hook('UserPromptSubmit', prompt, source)
+    expect(row()?.phase).toBe('queued')
+    await hook('Stop')
+    expect(row()).toEqual({ phase: 'queued', depth: 1, agent: 'claude' })
+    expect(queued().map(e => e.id)).toEqual([held.id])
+    expect(listEntries().filter(e => e.key === master.key && e.by === 'thread-stop')).toHaveLength(1)
+
+    // The next one's checkpoint takes its place, whether or not the scheduler has looked in between. The limit
+    // counts only what was typed.
+    await hook('UserPromptSubmit', prompt, source)
+    await checkpoint('the build is green')
+    await hook('Stop')
+    expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
+    await hook('UserPromptSubmit', prompt, source)
+    await checkpoint('the build is green, 10 checked')
+    await hook('Stop')
+    expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
+    expect(retireContinuation(held)).toBe(true)
+    await hook('UserPromptSubmit', deliver())
+    expect(row()).toEqual({ phase: 'started', depth: 1, agent: 'claude' })
+    expect(queued()).toHaveLength(0)
+  },
+)
+
+test.each([
+  ['the owner', 'stop for a moment'],
+  ['another session', '[board reminder from Lead; answer with board send "Lead" "<your answer>"] stop for a moment'],
+  ['another session, in one prompt with thread news', `${NEWS}\n[board reminder from Lead] stop for a moment`],
+  ['the owner, by a reminder', '[board reminder] stop for a moment'],
+  ['the owner, after a task notification', `${TASK_ENDED}\nstop for a moment`],
+  ['the owner, between two', `${TASK_ENDED}\nstop for a moment\n${TASK_ENDED}`],
+  ["the owner, after Code Mode's output", '<event kind="repl-eval" nonce="ab12">green</event>\nstop for a moment'],
+  ['the owner, under a quoted line of the threads', `${NEWS}\nstop for a moment`],
+  ['the owner, an image alone', ''],
+] as const)('Claude Code continuation held: what %s sends disarms it (#1397)', async (_who, prompt) => {
+  const { hook, checkpoint, row, queued } = await claudeThread()
+  await hook('UserPromptSubmit')
+  await checkpoint('9 checked, the build runs')
+  await hook('Stop')
+  const [held] = queued()
+  assert.ok(held)
+  await hook('UserPromptSubmit', prompt)
+  expect(row()?.phase).toBe('cancelled')
+  await hook('Stop')
+  expect(retireContinuation(held)).toBe(true)
+  expect(queued()).toHaveLength(0)
+})
+
+test('Claude Code continuation held: a line of the threads on its way leaves it, one of another session does not (#1397)', async () => {
+  const { hook, checkpoint, queued } = await claudeThread()
+  await hook('UserPromptSubmit')
+  await checkpoint('9 checked, the build runs')
+  await hook('Stop')
+  const [held] = queued()
+  assert.ok(held)
+  const line = { key: worker.key, next: Date.now(), idle: true }
+  addEntry({ ...line, text: 'atlas-2 done: Counted', by: 'threads', from: { ...EVENT_FROM } })
+  expect(continuationReady(held, listEntries())).toBe(true)
+  addEntry({ ...line, text: 'stop for a moment', from: { key: master.key, name: master.name } })
+  expect(continuationReady(held, listEntries())).toBe(false)
+})
+
+test.each([
+  ['the creator', master],
+  ['the owner', { kind: 'owner' } as const],
+])(
+  'Claude Code continuation held: a word of %s in its thread disarms it, one in another thread does not (#1397)',
+  async (_who, by) => {
+    const { run, hook, checkpoint, row, queued } = await claudeThread()
+    expect((await run(master, ['new', '--to', 'worker', 'Count 50'], CLAUDE_WORKER)).code).toBe(0)
+    /** Its turn on the board's line about that word, which the scheduler has typed. */
+    const hears = async (thread: string) => {
+      for (const e of listEntries()) if (e.key === worker.key && e.by === 'threads') removeEntry(e.id)
+      await hook('UserPromptSubmit', `[board reminder from threads] ${thread} +1. More: board thread changes`)
+      await hook('Stop')
+    }
+    await hook('UserPromptSubmit')
+    await checkpoint('9 checked, the build runs')
+    await hook('Stop')
+    const [held] = queued()
+    assert.ok(held)
+    expect((await run(by, ['post', 'atlas-2', 'Stop, do not continue'])).code).toBe(0)
+    await hears('atlas-2')
+    expect(continuationReady(held, listEntries())).toBe(true)
+
+    expect((await run(by, ['post', 'atlas-1', 'Stop, do not continue'])).code).toBe(0)
+    await hears('atlas-1')
+    expect(continuationReady(held, listEntries())).toBe(false)
+    expect(row()?.phase).toBe('cancelled')
+    expect(retireContinuation(held)).toBe(true)
+    expect(queued()).toHaveLength(0)
+
+    // Its next checkpoint was saved with that heard, and counts from 1.
+    await hook('UserPromptSubmit')
+    await checkpoint('stopped, 9 checked')
+    await hook('Stop')
+    expect(queued()).toHaveLength(1)
+    expect(row()).toEqual({ phase: 'queued', depth: 1, agent: 'claude' })
+  },
+)
+
+test("Claude Code continuation held: another thread's checkpoint takes its place, one goes out in the end (#1397)", async () => {
+  const { run, hook, checkpoint, queued, deliver } = await claudeThread()
+  expect((await run(master, ['new', '--to', 'worker', '--continue', 'Count 50'], CLAUDE_WORKER)).code).toBe(0)
+  const save = async (thread: string, text: string) =>
+    expect((await run(worker, ['post', thread, '--state', text])).code).toBe(0)
+  const phases = () => {
+    const db = openDb({ create: false })
+    assert.ok(db)
+    try {
+      const rows = db.db
+        .query('SELECT key, phase, depth FROM thread_continuations c JOIN threads t ON t.id = c.thread ORDER BY key')
+        .all() as { key: string; phase: string; depth: number }[]
+      return rows.map(r => `${r.key} ${r.phase} ${r.depth}`)
+    } finally {
+      db.close()
+    }
+  }
+  await hook('UserPromptSubmit')
+  await checkpoint('9 checked, the build runs')
+  await hook('Stop')
+  const [first] = queued()
+  assert.ok(first)
+  await hook('UserPromptSubmit', TASK_ENDED)
+  await save('atlas-2', '5 counted')
+  await hook('Stop')
+  expect(phases()).toEqual(['atlas-1 cancelled 1', 'atlas-2 pending 1'])
+  // The first one's entry is still there when the scheduler looks.
+  const [, second] = queued()
+  assert.ok(second)
+  expect(continuationReady(second, listEntries())).toBe(true)
+  expect(continuationReady(first, listEntries())).toBe(false)
+  expect(retireContinuation(first)).toBe(true)
+
+  // Both saved in one turn, and somebody wrote in the older one's thread since: the newest checkpoint's goes.
+  await hook('UserPromptSubmit', TASK_ENDED)
+  await checkpoint('the build is green')
+  await save('atlas-2', '9 counted')
+  await hook('Stop')
+  expect(phases()).toEqual(['atlas-1 cancelled 1', 'atlas-2 pending 1'])
+  expect(retireContinuation(second)).toBe(true)
+  await hook('UserPromptSubmit', TASK_ENDED)
+  await save('atlas-2', '12 counted')
+  await checkpoint('the build is green, 10 checked')
+  expect((await run(master, ['post', 'atlas-2', 'Looked'])).code).toBe(0)
+  await hook('Stop')
+  expect(phases()).toEqual(['atlas-1 pending 1', 'atlas-2 cancelled 1'])
+  const prompt = deliver()
+  expect(prompt).toContain('atlas-1 checkpoint')
+  await hook('UserPromptSubmit', prompt)
+  expect(phases()).toEqual(['atlas-1 started 1', 'atlas-2 cancelled 1'])
+  expect(queued()).toHaveLength(0)
+})
+
+test("Code Mode's output within a turn keeps its checkpoint, and is no turn of a thread without --continue (#1397)", async () => {
+  const { run, hook, checkpoint, row } = await claudeThread()
+  await hook('UserPromptSubmit')
+  await checkpoint('9 checked')
+  await hook('UserPromptSubmit', POLLED, 'poll_event')
+  await hook('Stop')
+  expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
+
+  expect((await run(master, ['set', 'atlas-1', '--continue', 'off'])).code).toBe(0)
+  await hook('UserPromptSubmit', POLLED, 'poll_event')
+  await hook('Stop')
+  expect(listEntries().filter(e => e.by === 'thread-stop')).toHaveLength(0)
+})
+
 test('Claude Code continuation stops at 20 in a row, with one line in the thread', async () => {
-  const { json, hook, checkpoint, row, queued, deliver } = await claudeThread()
+  const { run, json, hook, checkpoint, row, queued, deliver } = await claudeThread()
   await hook('UserPromptSubmit')
   for (let pass = 1; pass <= 20; pass++) {
     await checkpoint(`pass ${pass}`)
@@ -1660,12 +1853,37 @@ test('Claude Code continuation stops at 20 in a row, with one line in the thread
     await hook('UserPromptSubmit', deliver())
   }
   expect(row()).toEqual({ phase: 'started', depth: 20, agent: 'claude' })
-  await checkpoint('pass 21')
+  const notices = async () =>
+    (await json(master, ['show', 'atlas-1', '--last', '100'])).entries.filter((e: { text: string }) =>
+      e.text.includes('20 consecutive continuations'),
+    ).length
+  const told = () => listEntries().filter(e => e.kind === CONTINUATION_NOTICE)
+  // Its own turns go on (a background task reports back): the limit is said once, not at each checkpoint (#1397).
+  for (let pass = 21; pass <= 23; pass++) {
+    await checkpoint(`pass ${pass}`)
+    await hook('Stop')
+    expect(row()?.phase).toBe('cancelled')
+    expect(queued()).toHaveLength(0)
+    expect(await notices()).toBe(1)
+    // The creator's line went out after the first one.
+    expect(told()).toHaveLength(pass === 21 ? 1 : 0)
+    for (const e of told()) removeEntry(e.id)
+    await hook('UserPromptSubmit')
+  }
+
+  // Somebody writes in the thread: a new count, whose limit is said again.
+  expect((await run(master, ['post', 'atlas-1', '--summary', 'Looked, go on'])).code).toBe(0)
+  await checkpoint('pass 24')
   await hook('Stop')
-  expect(row()).toEqual({ phase: 'cancelled', depth: 20, agent: 'claude' })
-  expect(queued()).toHaveLength(0)
-  const shown = await json(master, ['show', 'atlas-1'])
-  expect(shown.entries.filter((e: { text: string }) => e.text.includes('20 consecutive continuations'))).toHaveLength(1)
+  expect(row()).toEqual({ phase: 'pending', depth: 1, agent: 'claude' })
+  const db = openDb({ create: false })
+  assert.ok(db)
+  db.db.exec("UPDATE thread_continuations SET depth = 20, phase = 'started', prompt = 'typed'")
+  db.close()
+  await hook('UserPromptSubmit')
+  await checkpoint('pass 25')
+  await hook('Stop')
+  expect(await notices()).toBe(2)
 }, 60_000)
 
 test.each(['owner stop', 'ask', 'off', 'off after reserving', 'codex turn'] as const)(

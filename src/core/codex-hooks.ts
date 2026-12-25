@@ -61,17 +61,38 @@ export function planCodexHooks(
 
 const eventKeys = { SessionStart: 'session_start', UserPromptSubmit: 'user_prompt_submit', Stop: 'stop' }
 
-/** Codex 0.178 hook_hash and version_for_toml: one normalized handler, recursively sorted JSON.
- * Only the exact commands we installed, never a wrapper, matcher or commandWindows override. */
+/**
+ * The command of herdr's Codex hook in the Codex home `dir`, as herdr writes it there (herdr 0.9.5,
+ * src/integration/command.rs hook_command): bash and its .sh, on Windows PowerShell and its .ps1.
+ */
+export function herdrCodexCommand(dir: string, win: boolean): string {
+  const base = /\/$/.test(dir) || (win && dir.endsWith('\\')) ? dir : dir + (win ? '\\' : '/')
+  return win
+    ? `powershell -NoProfile -ExecutionPolicy Bypass -File "${base}herdr-agent-state.ps1" session`
+    : `bash '${`${base}herdr-agent-state.sh`.replaceAll("'", `'"'"'`)}' session`
+}
+
+export interface OwnCodexHooks {
+  /** Codex's hash of each hook of the board and herdr, by its key under `hooks.state` (one a file in `files`). */
+  hashes: Map<string, string>
+  /** Hashes that say something else than the hook beside them: of these hooks at another place, or before the marker. */
+  former: Set<string>
+  herdrTrusted: boolean
+}
+
+/** Codex's hook_hash and version_for_toml (the same in 0.178 and 0.180): one normalized handler, recursively
+ * sorted JSON. Only the exact commands we installed, never a wrapper, matcher or commandWindows override.
+ * `files`: hooks.json by each path Codex may know it by. */
 export function codexHookHashes(
   settings: unknown,
-  file: string,
+  files: readonly string[],
   script: string,
-  herdrCommand: string | null,
-): { hashes: Map<string, string>; herdrTrusted: boolean } {
+  herdrCommands: readonly string[],
+): OwnCodexHooks {
   const hashes = new Map<string, string>()
+  const former = new Set<string>()
   let herdrTrusted = false
-  if (!isRecord(settings) || !isRecord(settings.hooks)) return { hashes, herdrTrusted }
+  if (!isRecord(settings) || !isRecord(settings.hooks)) return { hashes, former, herdrTrusted }
   for (const event of BOARD_EVENTS) {
     const groups = settings.hooks[event]
     if (!Array.isArray(groups)) continue
@@ -80,18 +101,48 @@ export function codexHookHashes(
       for (const [j, hook] of group.hooks.entries()) {
         if (!isRecord(hook) || typeof hook.command !== 'string') continue
         const command = hook.command
-        if (command !== boardCommand(script) && !(event === 'SessionStart' && command === herdrCommand)) continue
+        const herdrs = event === 'SessionStart' && herdrCommands.includes(command)
+        if (command !== boardCommand(script) && !herdrs) continue
         const status = typeof hook.statusMessage === 'string' ? { statusMessage: hook.statusMessage } : {}
         const handler = { command, ...status, timeout: 10, type: 'command' }
         if (!isDeepStrictEqual(hook, handler)) continue
         const eventName = eventKeys[event]
-        const json = JSON.stringify({ event_name: eventName, hooks: [{ async: false, ...handler }] })
-        hashes.set(`${file}:${eventName}:${i}:${j}`, `sha256:${createHash('sha256').update(json).digest('hex')}`)
-        if (command === herdrCommand) herdrTrusted = true
+        const hashOf = (h: typeof handler): string => {
+          const json = JSON.stringify({ event_name: eventName, hooks: [{ async: false, ...h }] })
+          return `sha256:${createHash('sha256').update(json).digest('hex')}`
+        }
+        for (const file of files) hashes.set(`${file}:${eventName}:${i}:${j}`, hashOf(handler))
+        former.add(hashOf(handler))
+        if (herdrs) herdrTrusted = true
+        else former.add(hashOf({ ...handler, command: command.slice(0, -MARKER.length - 1) }))
       }
     }
   }
-  return { hashes, herdrTrusted }
+  return { hashes, former, herdrTrusted }
+}
+
+/**
+ * The hooks of ours config.toml has no hash for, or a former one, with the hash each needs. Any other hash may be
+ * Codex's own for the same hook, counted in a way we do not know: it stays. `before`: our hashes before an
+ * install, whose changed hooks get the new hash whatever stands there.
+ */
+export function untrustedCodexHooks(
+  own: OwnCodexHooks,
+  config: string,
+  before?: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const parsed = Bun.TOML.parse(config)
+  const hooks = isRecord(parsed) && isRecord(parsed.hooks) ? parsed.hooks : {}
+  const state = isRecord(hooks.state) ? hooks.state : {}
+  const missing = new Map<string, string>()
+  for (const [key, hash] of own.hashes) {
+    const entry = state[key]
+    const there = isRecord(entry) ? entry.trusted_hash : undefined
+    if (there === hash) continue
+    if (typeof there !== 'string' || own.former.has(there) || (before && before.get(key) !== hash))
+      missing.set(key, hash)
+  }
+  return missing
 }
 
 /**

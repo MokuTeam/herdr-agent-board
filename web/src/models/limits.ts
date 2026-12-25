@@ -179,8 +179,8 @@ export interface ProfileUsage {
 }
 
 /**
- * Each shown profile's usage, in the list's order; null with fewer than two shown, where the pill
- * and the popover show the board's own usage, as before profiles.
+ * Each shown profile's usage, in the list's order; null with fewer than two shown, where the Status
+ * button shows the board's own usage, as before profiles.
  */
 export function profileUsage(
   profiles: BoardProfile[] | undefined,
@@ -230,7 +230,7 @@ export function agyWindowLabel(w: AgyLimitReading, t: Translator): string {
   return label.replace(/\b5h\b/gi, () => t('limits.5h')).replace(/\b7d\b/gi, () => t('limits.7d'))
 }
 
-/** The pill's color for a window: red from 90 %, orange from 70 %. */
+/** The Status button's color for a window: red from 90 %, orange from 70 %. */
 export const heat = (usedPercentage: number): 'hot' | 'warm' | '' =>
   usedPercentage >= 90 ? 'hot' : usedPercentage >= 70 ? 'warm' : ''
 

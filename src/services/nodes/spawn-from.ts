@@ -19,7 +19,7 @@ import { pause } from '../../adapters/pacing.ts'
 import { laneFor, resolveSpawnLane, resolveSpawnSub } from '../../core/categories.ts'
 import { parentProfile } from '../../core/item-profile.ts'
 import { t } from '../../core/lang.ts'
-import { type Followed, outcomeOf } from '../../core/launch/spawn-board.ts'
+import { type Followed, idLooks, makesOwnId, nodeLine, outcomeOf, ownIdOf } from '../../core/launch/spawn-board.ts'
 import { SPAWN_FOLLOW_MAX_SEC, SPAWN_NOT_STARTED, spawnCallOf } from '../../core/launch/spawn-node.ts'
 import type { UplinkCall, UplinkResult } from '../../core/node-uplink.ts'
 import { LOCAL, nodesConfig } from '../../core/nodes.ts'
@@ -181,6 +181,7 @@ export async function spawnFrom(
       ...(req.newFolder && pin && pin !== LOCAL && { remote: pin }),
       ...(req.facts !== null && { origin: { device, facts: req.facts, ...(nodeProfile && { nodeProfile: true }) } }),
       ...(req.trust && { trust: true }),
+      ...(req.spawned && { spawned: req.spawned }),
     })
   } catch (err) {
     return failed(
@@ -213,24 +214,47 @@ export async function spawnFrom(
         return notStarted(r.error)
       }
       if (r.kind === 'here') {
-        const sid = f.session ?? ''
+        const sid = makesOwnId(r.agent) ? await ownId(r, idLooks(r.agent, req.message), deadline, d) : (f.session ?? '')
         return {
           code: 0,
           out: [
-            `pane=@${self}:${r.pane} name=${req.name} agent=${await d.herdrName(r.pane)} device=${self} session=${sid}`,
+            `pane=@${self}:${r.pane} name=${req.name} agent=${await d.herdrName(r.pane)} device=${self}${sid === null ? '' : ` session=${sid}`}`,
           ],
           err: [],
         }
       }
-      f = { ...f, device: r.device, seen: r.seen, ...(r.looks && { looks: r.looks }) }
+      f = {
+        ...f,
+        device: r.device,
+        seen: r.seen,
+        ...(r.looks && { looks: r.looks }),
+        ...(r.nameless && { nameless: r.nameless }),
+      }
     }
     await pause(1000)
   }
+  // It runs there, only its id did not come in time (#1560).
+  if (f.device && f.nameless) return { code: 0, out: [nodeLine(f.device, f.nameless.pane, null, f.name)], err: [] }
   return failed(
     f.device
       ? `the start went to ${f.device} and did not show there within ${secs} s: see its card on the board`
       : `the board did not finish the start within ${secs} s: see its card on the board`,
   )
+}
+
+/** The id a session started on this computer gave itself (#1560), waited for as on a node; null when none came. */
+async function ownId(
+  l: { agent: string; pane: string },
+  most: number,
+  deadline: number,
+  d: SpawnFromDeps,
+): Promise<string | null> {
+  for (let looks = 1; ; looks++) {
+    const items = (await d.payload())?.items
+    const id = ownIdOf(Array.isArray(items) ? (items as Item[]) : [], null, l)
+    if (id || looks >= most || Date.now() >= deadline) return id
+    await pause(1000)
+  }
 }
 
 /** Whether the board's launch failed in placement, before anything ran: a refusal or a full queue. */

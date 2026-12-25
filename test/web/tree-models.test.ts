@@ -3,7 +3,11 @@
 import { describe, expect, test } from 'bun:test'
 import { STRINGS } from '../../src/core/i18n/strings.ts'
 import { TREE_STRINGS } from '../../src/core/i18n/tree-strings.ts'
-import { emptyTree, type Tree } from '../../src/core/winter-tree.ts'
+import { emptyTree, MAX_HOW, type Tree } from '../../src/core/winter-tree.ts'
+import { FULL, LAST_S, RATE, record, STEPS, speedOf, strikesAt, TURN_S, wav } from '../../web/src/models/chime.ts'
+import { type Cut, FLAKE_NAMES, flakeFrom, flakeText, holds, nameOf, SNIPS } from '../../web/src/models/flake.ts'
+import { allIn, DISHES, inTheWay, MUSTARD } from '../../web/src/models/fridge.ts'
+import { HEAP, HEAPS, ride } from '../../web/src/models/hill.ts'
 import { choices, judge, plain, RIDDLES } from '../../web/src/models/riddles.ts'
 import { crossings, LEVELS, squashed, type Tangle, tangle, type Wire } from '../../web/src/models/tangle.ts'
 import {
@@ -11,12 +15,17 @@ import {
   contextOf,
   dryness,
   edgeAt,
+  FLAKES,
   freeSpot,
   garland,
   garlandHangs,
   garlandLit,
   hasNews,
+  MORE_CELLS,
   openCount,
+  PARCEL_DAY,
+  PARCELS,
+  parcelsOpen,
   QUESTS,
   questsOpen,
   RIDDLE_TOYS,
@@ -32,6 +41,8 @@ import {
 } from '../../web/src/models/tree.ts'
 import { atRest, sagAt, stepSwing, swing } from '../../web/src/models/tree-swing.ts'
 import { say } from '../../web/src/viewers/tree/host.ts'
+import { givenBy, PACKED } from '../../web/src/viewers/tree/parcels.ts'
+import { rags } from '../../web/src/viewers/tree/rags.ts'
 
 const on = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h).getTime()
 const hung = (id: string, at = 1) => ({ id, x: 0.5, y: 0.5, at, from: 'desktop' as const })
@@ -78,7 +89,10 @@ describe('its days', () => {
       expect(n).toBeGreaterThanOrEqual(was)
       was = n
     }
-    expect(open(on(2026, 12, 23))).toBe(QUESTS.length)
+    // The six of the first round by Christmas, one more now and then until the holidays are over.
+    expect(open(on(2026, 12, 23))).toBe(6)
+    expect(QUESTS.length).toBeGreaterThan(6)
+    expect(open(on(2027, 1, 14))).toBe(QUESTS.length)
   })
 
   test('its time over, a tree with something on it waits for a word, and one nobody touched just goes', () => {
@@ -282,19 +296,29 @@ describe('the riddles', () => {
 })
 
 test('every decoration has its picture and its words, in both languages', () => {
-  const cells = Object.values(TOYS).map(t => t.cell)
-  expect(new Set(cells).size).toBe(cells.length)
-  expect(Math.max(...cells)).toBeLessThan(SHEET.cols * SHEET.rows)
+  for (const more of [undefined, true]) {
+    const cells = Object.values(TOYS).flatMap(t => (t.more === more && !t.drawn ? [t.cell] : []))
+    if (more) cells.push(...Object.values(MORE_CELLS))
+    expect(new Set(cells).size).toBe(cells.length)
+    expect(Math.max(...cells)).toBeLessThan(SHEET.cols * SHEET.rows)
+  }
   // The last one is for whoever lets the dry tree stand.
-  const given = [...QUESTS.flatMap(q => q.won), ...RIDDLE_TOYS, 'cactus']
+  const given = [...QUESTS.flatMap(q => q.won), ...RIDDLE_TOYS, ...PACKED.flatMap((_, n) => givenBy(n)), 'cactus']
+  // One flake is won, the others are only cut, the last two of them on two devices at once.
+  const flakes = [...FLAKES, 'flake-4', 'flake-5']
+  given.push(...flakes.filter(id => !given.includes(id)))
   expect(new Set(given).size).toBe(given.length)
   expect(Object.keys(TOYS).sort()).toEqual([...given].sort())
   const wanted = [
     ...given.flatMap(id => [`tree.toy.${id}`, `tree.toy.${id}.story`]),
-    ...[...QUESTS.map(q => q.id), 'stay'].map(id => `tree.quest.${id}`),
+    ...[...QUESTS.map(q => q.id), 'stay', ...flakes.slice(1).map(id => `cut-${id}`)].map(id => `tree.quest.${id}`),
     ...QUESTS.map(q => `tree.quest.${q.id}.note`),
     ...RIDDLES.flatMap(r => ['q', 'hint', 'yes', 'pick'].map(k => `tree.r.${r.toy}.${k}`)),
     ...RIDDLES.filter(r => r.near).map(r => `tree.r.${r.toy}.near`),
+    ...PACKED.flatMap((what, n) => [
+      ...['feel', 'head', 'sub'].map(k => `tree.day.${PARCEL_DAY + n}.${k}`),
+      ...(typeof what === 'number' ? [`tree.post.${what}`] : []),
+    ]),
   ]
   for (const lang of ['en', 'ru'] as const) expect(wanted.filter(k => !(k in TREE_STRINGS[lang]))).toEqual([])
 })
@@ -305,6 +329,173 @@ test("the window's words: the same ones in both languages, with the same values,
   const values = (text: unknown) => [...new Set(String(text).match(/\{\w+\}/g) ?? [])].sort()
   for (const key of Object.keys(en)) expect([key, values(ru[key])]).toEqual([key, values(en[key])])
   for (const table of Object.values(STRINGS)) expect(Object.keys(en).filter(key => key in table)).toEqual([])
+})
+
+test('the suitcase: one on 22 December, one more each day, and who comes in March finds them all (#1495)', () => {
+  const day = (m: number, d: number) => parcelsOpen(on(m > 6 ? 2026 : 2027, m, d))
+  expect([day(12, 14), day(12, 21), day(12, 22), day(12, 24), day(12, 31)]).toEqual([0, 0, 1, 3, 10])
+  expect([day(1, 1), day(1, 14), day(3, 2)]).toEqual([11, PARCELS, PARCELS])
+  expect(PACKED).toHaveLength(PARCELS)
+})
+
+test('there is something new on every day until 14 January, and nothing of it closes (#1495)', () => {
+  const things = (m: number, d: number) => {
+    const at = on(m > 6 ? 2026 : 2027, m, d)
+    return parcelsOpen(at) + questsOpen(at).length + riddlesOpen(at)
+  }
+  const days = [
+    ...Array.from({ length: 8 }, (_, i) => [12, 24 + i]),
+    ...Array.from({ length: 14 }, (_, i) => [1, 1 + i]),
+  ]
+  let was = things(12, 23)
+  for (const [m = 1, d = 1] of days) {
+    const n = things(m, d)
+    expect([m, d, n > was]).toEqual([m, d, true])
+    was = n
+  }
+  expect(things(3, 2)).toBe(was)
+})
+
+describe('a paper snowflake (#1495)', () => {
+  test('its cuts are kept as text and read again as they were; what is no flake is still one', () => {
+    const cuts = SNIPS.slice(0, 4)
+    const text = flakeText(cuts)
+    expect(text.length).toBeLessThanOrEqual(MAX_HOW)
+    expect(flakeFrom(text)).toEqual(cuts as Cut[])
+    for (const broken of [undefined, '', 'cuts', '12345', '{"a":1}', '9'.repeat(5000)])
+      expect(flakeFrom(broken).length).toBeGreaterThan(0)
+    // More than the file takes is not cut any more.
+    const long: Cut[] = Array.from({ length: 40 }, () => Array.from({ length: 30 }, (_, i) => [i, 50] as const))
+    expect(flakeText(long)).toBe('')
+  })
+
+  test('every snip leaves a flake, all of them together too, and one can be cut to pieces', () => {
+    for (const s of SNIPS) expect(holds([s])).toBe(true)
+    expect(holds(SNIPS)).toBe(true)
+    const all: Cut = [
+      [0, 0],
+      [99, 0],
+      [99, 99],
+      [0, 99],
+    ]
+    expect(holds([all])).toBe(false)
+  })
+
+  test('the same flake has the same name everywhere', () => {
+    const names = new Set(Array.from({ length: 200 }, (_, i) => nameOf(`2099${1000 + i}`)))
+    expect(names.size).toBe(FLAKE_NAMES)
+    expect(Math.max(...names)).toBe(FLAKE_NAMES - 1)
+    expect(nameOf('209924943138')).toBe(nameOf('209924943138'))
+  })
+})
+
+test('the fridge: it all goes in around the mustard, which stays where it is (#1495)', () => {
+  const packed = new Map<string, readonly [number, number]>()
+  // The picture of the dishes is a way to do it.
+  for (const dish of DISHES) {
+    expect([dish.id, allIn(packed), inTheWay(packed, dish, ...dish.at)]).toEqual([dish.id, false, []])
+    packed.set(dish.id, dish.at)
+  }
+  expect(allIn(packed)).toBe(true)
+  const [pot, cake] = DISHES
+  if (!pot || !cake) throw new Error('No dishes')
+  expect(inTheWay(new Map(), pot, MUSTARD.col - 1, MUSTARD.row - 1)).toEqual(['mustard'])
+  expect(inTheWay(new Map([[cake.id, [0, 0] as const]]), pot, 1, 1)).toEqual([cake.id])
+  expect(inTheWay(new Map(), pot, 3, 0)).toEqual(['wall'])
+  // A dish is not in its own way.
+  expect(inTheWay(new Map([[pot.id, [0, 0] as const]]), pot, 1, 0)).toEqual([])
+})
+
+describe('the snow hill (#1495)', () => {
+  const heaps = HEAPS.map(h => h.y)
+  const with1 = (i: number, y: number) => heaps.map((h, n) => (n === i ? y : h))
+
+  test('as it is it ends in the stream; one heap moved, either of two, gets her to the tea', () => {
+    expect(ride(heaps).end).toBe('stream')
+    for (const y of [24, 27, 30]) expect([y, ride(with1(3, y)).end]).toEqual([y, 'tea'])
+    for (const y of [4, 7, 10]) expect([y, ride(with1(2, y)).end]).toEqual([y, 'tea'])
+  })
+
+  test('every ride ends, on the page, within twenty seconds, and the same way twice', () => {
+    let s = 7
+    const random = () => {
+      s = (s * 1664525 + 1013904223) % 4294967296
+      return s / 4294967296
+    }
+    const ends = new Set<string>()
+    for (let n = 0; n < 400; n++) {
+      const hill = HEAPS.map(() => HEAP.min + random() * (HEAP.max - HEAP.min))
+      const { path, end } = ride(hill)
+      ends.add(end)
+      expect(path.length > 0 && path.length <= 20 * 60).toBe(true)
+      expect(path.every(p => Number.isFinite(p.x + p.y + p.angle))).toBe(true)
+      expect(ride(hill).end).toBe(end)
+    }
+    expect(ends.size).toBeGreaterThan(2)
+  })
+})
+
+describe('the music box (#1495)', () => {
+  const tune = (toys: ReturnType<typeof hung>[], turn = 0) =>
+    Array.from({ length: STEPS }, (_, n) => strikesAt(toys, turn, n).map(s => `${s.id} ${s.freq.toFixed(1)}`)).flat()
+  const tree = ['duck', 'cat', 'bulb', 'walnut'].map((id, i) => ({ ...hung(id), x: 0.2 + i * 0.2, y: 0.3 + i * 0.15 }))
+
+  test('each thing that hangs is heard, higher up is higher, and hung in another place it is another tune', () => {
+    for (const { id } of tree) expect(tune(tree).some(s => s.startsWith(`${id} `))).toBe(true)
+    expect(tune(tree)).toEqual(tune(structuredClone(tree)))
+    const moved = tree.map(t => (t.id === 'bulb' ? { ...t, x: 0.35, y: 0.2 } : t))
+    expect(tune(moved)).not.toEqual(tune(tree))
+    const at = (y: number) => strikesAt([{ ...hung('bulb'), y }], 0, 8).find(s => s.id === 'bulb')?.freq ?? 0
+    expect(at(0.1)).toBeGreaterThan(at(0.8))
+    // What a newer version hung there rings as well.
+    expect(tune([hung('train-from-2031')]).some(s => s.startsWith('train-from-2031 '))).toBe(true)
+  })
+
+  test('the spring slows down at its end, and is down in a minute at the most', () => {
+    expect(speedOf(FULL) * TURN_S).toBe(1)
+    expect(speedOf(0.2)).toBeLessThan(speedOf(2))
+    let [left, s] = [FULL, 0]
+    for (; left > 0; s += 0.1) left -= speedOf(left) * 0.1
+    expect(s).toBeLessThan(60)
+  })
+
+  test('saved it is a sound file of that length which does not clip', () => {
+    const samples = record(tree, 2)
+    expect(samples.length / RATE).toBeGreaterThan(2 * TURN_S + 5 * LAST_S)
+    let top = 0
+    for (const v of samples) top = Math.max(top, Math.abs(v))
+    expect(top > 0.1 && top <= 1).toBe(true)
+    const bytes = wav(samples)
+    const text = (from: number) => String.fromCharCode(...bytes.subarray(from, from + 4))
+    expect([text(0), text(8), text(36), bytes.length]).toEqual(['RIFF', 'WAVE', 'data', 44 + samples.length * 2])
+    const head = new DataView(bytes.buffer)
+    expect([head.getUint32(4, true), head.getUint32(24, true), head.getUint32(40, true)]).toEqual([
+      bytes.length - 8,
+      RATE,
+      samples.length * 2,
+    ])
+  })
+})
+
+test('a torn sheet: every point of it is in exactly one piece, however it tears (#1495)', () => {
+  for (const random of [() => 0, () => 0.5, () => 0.99, Math.random]) {
+    const pieces = rags(9, random).map(shape =>
+      [...shape.matchAll(/(-?[\d.]+)% (-?[\d.]+)%/g)].map(([, x, y]) => [Number(x) / 100, Number(y) / 100] as const),
+    )
+    expect(pieces).toHaveLength(9)
+    const within = (shape: (readonly [number, number])[], x: number, y: number) =>
+      shape.reduce((odd, [ax, ay], i) => {
+        const [bx, by] = shape[(i + 1) % shape.length] ?? [0, 0]
+        return ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax ? !odd : odd
+      }, false)
+    let missed = 0
+    for (let i = 0; i < 400; i++) {
+      const [x, y] = [((i % 20) + 0.5) / 20, (Math.floor(i / 20) + 0.5) / 20]
+      if (pieces.filter(p => within(p, x, y)).length !== 1) missed++
+    }
+    // The teeth of a tear: a point on one may be a hair to either side.
+    expect(missed).toBeLessThan(12)
+  }
 })
 
 describe('the tangled garland', () => {

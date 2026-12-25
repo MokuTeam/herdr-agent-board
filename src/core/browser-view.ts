@@ -97,6 +97,11 @@ export type BrowserInputMessage =
     }
   | { type: 'text'; text: string }
 
+/** Whether an input only lets go: the tab given back, a button or a key that comes up. */
+export function letsGo(input: unknown): boolean {
+  return isRecord(input) && (input.type === 'release' || input.event === 'up')
+}
+
 export interface BrowserStreamParams {
   profile: string
   tab_id: number

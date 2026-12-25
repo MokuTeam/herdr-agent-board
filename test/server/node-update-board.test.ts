@@ -10,10 +10,11 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { ROOT } from '../../src/adapters/paths.ts'
 import { besidePlugin, readPending, writeTree } from '../../src/adapters/plugin-update.ts'
+import { SPAWN_NOT_STARTED, spawnCallArgv } from '../../src/core/launch/spawn-node.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { readTar } from '../../src/core/tar.ts'
 import { serveBoard } from '../support/board-server.ts'
-import { nodeBoard, nodePair, PAIR_ENV } from '../support/node-pair.ts'
+import { type FakePane, nodeBoard, nodePair, PAIR_ENV, showPanes } from '../support/node-pair.ts'
 import { gitDir, type PluginRepo, pluginRepo } from '../support/plugin-tar.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
@@ -138,6 +139,37 @@ describe('a node updates to its master’s commit', () => {
     expect(keys).toContain('@server-1:s-server-1')
   }, 120_000)
 
+  test('a call to a node whose update is on its way waits for the node and starts on it, back on the new commit (#1468)', async () => {
+    const dir = await scratch()
+    const repo = pluginRepo(join(dir, 'repo'))
+    const root = join(dir, 'node', 'agent-board')
+    nodePlugin(repo, root)
+    const session = '11111111-2222-3333-4444-555555555555'
+    const nodeEnv = { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux', CLAUDE_BIN: callAgent(dir) }
+    const pair = await nodePair({
+      env: nodeEnv,
+      masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
+      panes: (_id, box) => talked(box, session),
+    })
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    const ended = await Promise.race([node.proc.exited, Bun.sleep(60_000).then(() => null)])
+    expect(ended?.code).toBe(75)
+    // the node is away: MokuPilot on the master asks for a call with its session
+    const opened = postJson(`${pair.master.url}${CALL_DOOR}/open`, { 'x-board': '1' }, { session, device: 'server-1' })
+    expect(await Promise.race([opened, Bun.sleep(500).then(() => 'waits')])).toBe('waits')
+    await serveBoard(
+      node.box,
+      { language: 'en', node: { id: node.id, port: node.doorPort, workRoot: node.box.dir } },
+      { ...PAIR_ENV, ...nodeEnv },
+    )
+    const call = await opened
+    expect(call).toMatchObject({ ok: true, locality: 'remote', device: 'server-1' })
+    const run = await postJson(`${call.url}/start`, { authorization: `Bearer ${call.token}` }, { fork: true })
+    expect(run).toMatchObject({ ok: true })
+    expect((await pair.waitDevice('server-1', d => d.sameCommit === true)).status?.commit).toBe(repo.b)
+  }, 120_000)
+
   test("a master at work itself: its own sessions, on the node's page too, do not hold the node's update (#1454)", async () => {
     const dir = await scratch()
     const repo = pluginRepo(join(dir, 'repo'))
@@ -252,7 +284,7 @@ describe('a node updates to its master’s commit', () => {
       expect(logs()).toContain(`nodes: updating server-1 to ${to} (asked by the command line, server-1${forced})`)
     }, 90_000)
 
-  test("the master's own update waits for a call whose agent it runs, not for one on a node (#1024)", async () => {
+  test("the master's own update waits for a call whose agent it runs, not for one on a node, and for a session's move (#1024, #1467)", async () => {
     const dir = await scratch()
     const repo = pluginRepo(join(dir, 'repo'))
     const git = (...args: string[]) =>
@@ -289,15 +321,183 @@ describe('a node updates to its master’s commit', () => {
     ])
     expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.a)
     await postJson(`${node.url}${own.path}/end`, own.auth, {})
-    const asked = await postJson(`${pair.master.url}/api/self-update`, { 'x-board': '1' }, { op: 'check', by: 'page' })
+    // the node's session moves here: the node takes its time to pack it
+    const packed = Promise.withResolvers<void>()
+    node.proxy.intercept = async (_method, path) => {
+      if (path !== '/api/node/move/out') return null
+      await packed.promise
+      return Response.json({ ok: false, error: 'at work' }, { status: 409 })
+    }
+    const page = { 'x-board': '1' }
+    const move = postJson(`${pair.master.url}/api/move`, page, { targets: [`@server-1:${there}`], device: 'local' })
+    await until(() => node.proxy.requests.some(q => q.endsWith('/api/node/move/out')), 10_000)
+    const check = () => postJson(`${pair.master.url}/api/self-update`, page, { op: 'check', by: 'page' })
+    expect((await check()).result).toMatchObject({ outcome: 'skipped', reason: 'move' })
+    packed.resolve()
+    await move
+    // the node hands its session off: its threads and time move here once it has answered (#1499)
+    const started = Promise.withResolvers<void>()
+    node.proxy.intercept = async (_method, path) => {
+      if (!path.endsWith('/handoff')) return null
+      if (handoffs() === 1) await started.promise
+      return Response.json({ ok: false, error: 'at work' }, { status: 409 })
+    }
+    const handOff = () =>
+      postJson(`${pair.master.url}/api/session/${encodeURIComponent(`@server-1:${there}`)}/handoff`, page, {
+        to: 'agy',
+      })
+    const handoffs = () => node.proxy.requests.filter(q => q.endsWith('/handoff')).length
+    const handoff = handOff()
+    await until(() => handoffs() === 1, 10_000)
+    // a second request for the same session, which the node refuses at once, does not end the first one's hold
+    expect(await handOff()).toMatchObject({ error: 'at work' })
+    expect((await check()).result).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+    started.resolve()
+    expect(await handoff).toMatchObject({ error: 'at work' })
+    const asked = await check()
     expect(asked.result).toMatchObject({ outcome: 'updated', restarting: true })
     expect(git('-C', mine, 'rev-parse', 'HEAD')).toBe(repo.b)
+    // until it is gone, a call to its session is told so, not started and cut (#1468)
+    const late = await fetch(`${node.url}${CALL_DOOR}/open`, {
+      method: 'POST',
+      headers: page,
+      body: JSON.stringify({ session: here, device: 'laptop' }),
+    })
+    expect([late.status, await late.json()]).toEqual([
+      503,
+      { ok: false, error: 'laptop is being updated, and a call would be cut off: try again in a minute' },
+    ])
+    // and so is a session start: from the page, by an agent here, and one the node's session asks for (#1479)
+    const why = 'The board is being updated, and a start would be cut off: try again in a minute'
+    const start = {
+      name: 'Late',
+      cwd: pair.master.box.dir,
+      category: 'other',
+      workspace: { create: 'Late' },
+      message: '',
+    }
+    for (const body of [start, { ...start, byHand: false }])
+      expect(await postJson(`${pair.master.url}/api/launch`, page, body)).toMatchObject({ ok: false, error: why })
+    const facts = { checkout: null, identity: null, localPath: null }
+    const call = { name: 'Late', cwd: node.box.dir, message: '', timeoutSec: 5, workspace: 'Late', facts }
+    const spawn = { cmd: 'spawn', argv: spawnCallArgv(call), session: there, lane: null, files: [] }
+    const answer = await postJson(`${node.url}/api/node/call`, page, spawn)
+    expect(answer).toMatchObject({ state: 'answered', code: SPAWN_NOT_STARTED, err: [why] })
+    const board = (await (await fetch(`${pair.master.url}/api/board`)).json()) as { launches: unknown[] }
+    expect(board.launches).toEqual([])
+    // a handoff on the node too, which is not asked (#1499)
+    expect(await handOff()).toEqual({ ok: false, error: why } as never)
+    expect(handoffs()).toBe(2)
     const logs = pair.master.proc.messages.flatMap(m => (m as { log?: string }).log ?? [])
     expect(logs).toContain('self-update: skipped (call) (asked by the command line, this computer)')
     expect(
       logs.filter(l => l.startsWith('self-update: main ') && l.endsWith('(asked by the page, this computer)')),
     ).toHaveLength(1)
   }, 90_000)
+
+  test("a handoff the node makes for the master holds the node's update, though its last status counts no start (#1499)", async () => {
+    const dir = await scratch()
+    const repo = pluginRepo(join(dir, 'repo'))
+    const root = join(dir, 'node', 'agent-board')
+    nodePlugin(repo, root)
+    const session = '11111111-2222-3333-4444-555555555555'
+    const pane = (box: Sandbox, agent_status: 'working' | 'idle'): FakePane[] => [
+      { pane_id: 'p1', agent: 'claude', agent_session: { value: session }, agent_status, cwd: box.dir },
+    ]
+    const pair = await nodePair({
+      env: { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux' },
+      masterEnv: { BOARD_TEST_PLUGIN_ROOT: repo.dir, PATH: [dirname(process.execPath), gitDir()].join(delimiter) },
+      panes: (_id, box) => pane(box, 'working'),
+    })
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.updateWaits?.turns === 1, 10_000)
+    // the node takes its time for it, and its status goes on saying no start
+    const started = Promise.withResolvers<void>()
+    node.proxy.intercept = async (method, path) => {
+      if (method === 'POST' && path === '/api/node/update') return Response.json({ error: 'install' }, { status: 500 })
+      if (!path.endsWith('/handoff')) return null
+      await started.promise
+      return Response.json({ ok: false, error: 'at work' }, { status: 409 })
+    }
+    const handoff = postJson(
+      `${pair.master.url}/api/session/${encodeURIComponent(`@server-1:${session}`)}/handoff`,
+      { 'x-board': '1' },
+      { to: 'agy' },
+    )
+    await until(() => node.proxy.requests.some(q => q.endsWith('/handoff')), 10_000)
+    // the last turn there ends
+    showPanes(node.box, pane(node.box, 'idle'))
+    const waits = await pair.waitDevice('server-1', d => d.updateWaits?.turns !== 1, 10_000)
+    expect(waits).toMatchObject({ updateWaits: { turns: 0, starts: 1 }, status: { launches: 0 } })
+    expect(node.proxy.requests.filter(r => r.includes('/api/node/update'))).toEqual([])
+    started.resolve()
+    expect(await handoff).toMatchObject({ error: 'at work' })
+    await pair.waitDevice('server-1', d => d.update?.state === 'failed', 10_000)
+  }, 60_000)
+
+  test('a start on the node itself holds its update, one that failed does not; while the update is on its way no handoff is forwarded there (#1510)', async () => {
+    const dir = await scratch()
+    const repo = pluginRepo(join(dir, 'repo'))
+    const root = join(dir, 'node', 'agent-board')
+    nodePlugin(repo, root)
+    const session = '11111111-2222-3333-4444-555555555555'
+    const gate = join(dir, 'gate')
+    const at = (box: Sandbox, agent_status: string) => talked(box, session).map(p => ({ ...p, agent_status }))
+    const show = (box: Sandbox, status: string): void =>
+      box.state({
+        'api snapshot': { result: { snapshot: { panes: at(box, status), tabs: [], workspaces: [] } } },
+        'workspace list': { result: { workspaces: [] } },
+        // herdr takes its time for the start, then has no room for it
+        'workspace create': { waitFor: gate, error: 'no room' },
+      })
+    const pair = await nodePair({
+      env: { BOARD_TEST_PLUGIN_ROOT: root, BOARD_TEST_PLATFORM: 'linux' },
+      masterEnv: {
+        BOARD_TEST_PLUGIN_ROOT: repo.dir,
+        PATH: [dirname(process.execPath), gitDir()].join(delimiter),
+        // the status is asked once, as the link comes up
+        BOARD_NODE_STATUS_MS: '600000',
+      },
+      panes: (_id, box) => at(box, 'working'),
+    })
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    await pair.waitDevice('server-1', d => d.updateWaits?.turns === 1, 10_000)
+    show(node.box, 'working')
+    const updated = Promise.withResolvers<void>()
+    const asked = (what: string) => node.proxy.requests.filter(q => q.endsWith(what)).length
+    node.proxy.intercept = async (method, path) => {
+      if (path.endsWith('/handoff')) return Response.json({ ok: false, error: 'at work' }, { status: 409 })
+      if (method !== 'POST' || path !== '/api/node/update') return null
+      await updated.promise
+      return Response.json({ error: 'install' }, { status: 500 })
+    }
+    const page = { 'x-board': '1' }
+    expect(await postJson(`${node.url}/api/session/${session}/fork`, page, {})).toMatchObject({ ok: true })
+    // the last turn there ends, and the status the master has counts no start yet
+    show(node.box, 'idle')
+    const waits = await pair.waitDevice('server-1', d => d.updateWaits?.turns !== 1, 10_000)
+    expect(waits).toMatchObject({ updateWaits: { turns: 0, starts: 1 }, status: { launches: 0 } })
+    expect(asked('/api/node/update/blob')).toBe(0)
+    // the start fails: it stays on the node's page, and the update goes
+    writeFileSync(gate, '')
+    await until(() => asked('/api/node/update') === 1, 10_000)
+    const failed = (await (await fetch(`${node.url}/api/board`)).json()) as { launches: { state: string }[] }
+    expect(failed.launches).toMatchObject([{ state: 'failed' }])
+    const handOff = () =>
+      postJson(`${pair.master.url}/api/session/${encodeURIComponent(`@server-1:${session}`)}/handoff`, page, {
+        to: 'agy',
+      })
+    expect(await handOff()).toEqual({
+      ok: false,
+      error: 'server-1 is being updated, and a start would be cut off: try again in a minute',
+    } as never)
+    expect(asked('/handoff')).toBe(0)
+    updated.resolve()
+    await pair.waitDevice('server-1', d => d.update?.state === 'failed', 10_000)
+    expect(await handOff()).toMatchObject({ error: 'at work' })
+  }, 60_000)
 
   test('asked by `board nodes update`: a node on this commit is current; one whose update fails says so on its row', async () => {
     const dir = await scratch()
@@ -419,11 +619,13 @@ describe('a node on Windows', () => {
 
   test('the guard puts the new copy in place; the board that comes back on the new commit settles it', async () => {
     const { repo, root, pair, node, env, pending, stamp } = await windowsPair('60000')
-    await until(() => stamp() === `${repo.b}\n`, 30_000)
+    // The stamp is the last file of the copy, but not the guard's last step: it removes `.new` and
+    // writes this phase after it (#1458).
+    await until(() => readPending(pending)?.phase === 'applied', 30_000)
+    expect(stamp()).toBe(`${repo.b}\n`)
     expect(text(root, 'src', 'b.ts')).toBe('export const B = true\n')
     expect(text(besidePlugin(root).old, '.archive-commit')).toBe(`${repo.a}\n`)
     expect(existsSync(besidePlugin(root).fresh)).toBe(false)
-    expect(readPending(pending)?.phase).toBe('applied')
     // run.ts ends the board on the code change and starts it again from the plugin's folder: here the test does
     node.proc.kill()
     await node.proc.exited
@@ -446,8 +648,9 @@ describe('a node on Windows', () => {
     await until(() => stamp() === `${repo.a}\n`, 30_000)
     expect(existsSync(join(root, 'src', 'b.ts'))).toBe(false)
     expect(existsSync(join(root, 'src', 'entrypoints', 'node-update-guard.ts'))).toBe(true)
-    await until(() => !existsSync(pending), 10_000)
-    expect(existsSync(`${pending}.alive`)).toBe(false)
+    // the guard's last step, after its log line (#1458)
+    await until(() => !existsSync(`${pending}.alive`), 10_000)
+    expect(existsSync(pending)).toBe(false)
     expect(readFileSync(weblog, 'utf8')).toContain('is back in place')
     node.proc.kill()
   }, 120_000)

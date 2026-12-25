@@ -163,7 +163,7 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
       pane: str(i.pane) || null,
       cwd: str(i.cwd),
       sleeping: !noPane && i.sleeping === true,
-      status: noPane ? 'no-pane' : str(i.status),
+      status: noPane ? 'no-pane' : i.dayAway === true ? 'away' : str(i.status),
       day: i.day === true,
       activity: Math.max(num(i.activity), num(i.lastAt)),
       movedTo: str(i.movedTo) || null,
@@ -242,7 +242,15 @@ export function agentViewsOf(
  */
 export function formatAgentLines(
   targets: readonly Target[],
-  o: { selfKey?: string; offline?: ReadonlySet<string>; own?: string; maxSleeping?: number; now?: number } = {},
+  o: {
+    selfKey?: string
+    offline?: ReadonlySet<string>
+    own?: string
+    maxSleeping?: number
+    now?: number
+    /** A message is not kept for a machine that is not reachable: a node whose master is away (#1578). */
+    unkept?: boolean
+  } = {},
 ): string[] {
   const live = targets.filter(t => !t.sleeping)
   const asleep = targets.filter(t => t.sleeping).sort((a, b) => b.activity - a.activity)
@@ -254,14 +262,14 @@ export function formatAgentLines(
     return [
       labelOf(t),
       t.agent ?? '',
-      t.device ? `node ${t.device}` : hasRemote && o.own ? o.own : '',
+      t.device ?? (hasRemote && o.own ? o.own : ''),
       t.status === 'no-pane' ? noPaneLabel : t.sleeping ? 'asleep' : t.status || 'live',
       o.selfKey && t.key === o.selfKey ? '(this session)' : '',
       stuck ? 'background task may be stuck' : '',
       t.device && o.offline?.has(t.device)
-        ? t.status === 'no-pane'
-          ? 'node offline now'
-          : 'node offline now: goes out once it is back'
+        ? t.status === 'no-pane' || o.unkept
+          ? 'not reachable now'
+          : 'not reachable now: goes out once it is back'
         : '',
     ]
       .filter(Boolean)
@@ -580,6 +588,23 @@ export function ownDeviceOf(payload: unknown): string {
   const devices = isRecord(payload) && Array.isArray(payload.devices) ? payload.devices : []
   const local = devices.find(d => isRecord(d) && d.id === 'local')
   return isRecord(local) && isRecord(local.status) ? str(local.status.id) : ''
+}
+
+/**
+ * The computer with the shared board as a node's payload names it (#1578), '' when it names none, and
+ * when the other machines' sessions in it were last heard; null while it has none of theirs.
+ * `ownNodes`: this computer is a node and has nodes itself, whose sessions the payload has (#1613).
+ */
+export function mainComputerOf(payload: unknown): { name: string; heardAt: number | null; ownNodes: boolean } {
+  const p = isRecord(payload) ? payload : {}
+  const id = isRecord(p.relayedDevices) ? str(p.relayedDevices.master) : ''
+  const devices = Array.isArray(p.devices) ? p.devices : []
+  const row = id ? devices.find(d => isRecord(d) && d.id === id) : null
+  return {
+    name: id || (isRecord(p.nodeMaster) ? str(p.nodeMaster.name) : ''),
+    heardAt: isRecord(row) && isRecord(row.link) ? num(row.link.heardAt) || null : null,
+    ownNodes: !id && devices.some(d => isRecord(d) && d.id !== 'local'),
+  }
 }
 
 /** The devices of a payload whose link is not online now. */

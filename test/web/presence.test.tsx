@@ -1,16 +1,14 @@
-// The page's side of presence (#172): the toolbar switch (shown only while the payload carries
-// `presence`), what a press sends, detection's offer in mode 'suggest', and Settings → Presence,
-// which turns it on and off and sets the mode and the minutes.
+// The page's side of presence (#172): what the Status button and its popover show of it (only while
+// the payload carries `presence`; drawn in status-popover.test.tsx), what a press sends, detection's
+// offer in mode 'suggest', and Settings → Presence, which turns it on and off and sets the mode and
+// the minutes.
 import { expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { PresenceView } from '../../src/core/presence.ts'
-import { PresenceSwitch } from '../../web/src/components/PresenceSwitch.tsx'
 import { choosePresence } from '../../web/src/hooks/useSettingsMenu.ts'
 import type { MenuEntry, MenuItem } from '../../web/src/models/menu-model.ts'
 import { isPresenceView, presenceBody, presenceSwitch } from '../../web/src/models/presence.ts'
 import { type SettingsNow, settingPicked, settingsMenu } from '../../web/src/models/settings-menu.ts'
-import { board, payload, renderInBoard } from './support/board.tsx'
-import { findAll } from './support/markup.ts'
 
 const t = translator('en')
 const view = (fields: Partial<PresenceView> = {}): PresenceView => ({
@@ -24,37 +22,17 @@ const view = (fields: Partial<PresenceView> = {}): PresenceView => ({
   ...fields,
 })
 
-test('the switch: none while presence is off; says the state, a press flips it', () => {
+test('none while presence is off; the state it says and what detection offers', () => {
   expect(presenceSwitch(undefined, t)).toBeNull()
   expect(presenceSwitch({ state: 'away' }, t)).toBeNull()
   expect(isPresenceView(view())).toBe(true)
-  expect(presenceSwitch(view(), t)).toEqual({
-    state: 'here',
-    label: 'At the computer',
-    hint: expect.any(String),
-    next: 'away',
-    offer: null,
-  })
-  expect(presenceSwitch(view({ state: 'away' }), t)).toMatchObject({ label: 'Away', next: 'here', offer: null })
+  expect(presenceSwitch(view(), t)).toEqual({ state: 'here', label: 'At the computer', offer: null })
+  expect(presenceSwitch(view({ state: 'away' }), t)).toEqual({ state: 'away', label: 'Away', offer: null })
   // Mode 'suggest': the offer, unless it offers what already is.
   expect(presenceSwitch(view({ hint: 'away' }), t)?.offer).toEqual({ text: expect.any(String), state: 'away' })
   expect(presenceSwitch(view({ state: 'away', hint: 'away' }), t)?.offer).toBeNull()
   expect(presenceBody('away', false)).toEqual({ state: 'away', from: 'web' })
   expect(presenceBody('here', true)).toEqual({ state: 'here', from: 'phone' })
-})
-
-test('the toolbar shows nothing new on a board without presence', () => {
-  const ids = (nodes: ReturnType<typeof renderInBoard>) =>
-    findAll(nodes, el => /^presence-/.test(el.attrs.get('id') ?? '')).map(el => el.attrs.get('id'))
-  expect(ids(renderInBoard(<PresenceSwitch />, board({ data: payload() })))).toEqual([])
-  expect(ids(renderInBoard(<PresenceSwitch />, board({ data: null })))).toEqual([])
-  const away = renderInBoard(<PresenceSwitch />, board({ data: payload({ presence: view({ state: 'away' }) }) }))
-  expect(ids(away)).toEqual(['presence-switch'])
-  const sw = findAll(away, el => el.attrs.get('id') === 'presence-switch')[0]
-  expect(sw?.attrs.get('data-state')).toBe('away')
-  expect(sw?.attrs.get('aria-pressed')).toBe('true')
-  const offered = renderInBoard(<PresenceSwitch />, board({ data: payload({ presence: view({ hint: 'away' }) }) }))
-  expect(ids(offered)).toEqual(['presence-switch', 'presence-offer'])
 })
 
 const now: SettingsNow = {
@@ -134,30 +112,15 @@ test('choosePresence saves the setting, or says why not', async () => {
   expect(toasts).toHaveLength(2)
 })
 
-test('on a call (#276): the switch says so and a press ends it where it started; the phone button only where MokuPilot runs', () => {
+test('on a call (#276): it says so; by hand it is offered only where MokuPilot runs', () => {
   expect(presenceSwitch(view({ state: 'call', before: 'away' }), t)).toEqual({
     state: 'call',
     label: 'On a call',
-    hint: expect.stringMatching(/when the call is over/),
-    next: 'away',
     offer: null,
   })
-  expect(presenceSwitch(view({ state: 'call' }), t)?.next).toBe('here')
-  expect(presenceSwitch(view({ calls: true }), t)?.call).toMatch(/^On a call/)
+  expect(presenceSwitch(view({ calls: true }), t)?.call).toBe(true)
   expect(presenceSwitch(view({ state: 'call', calls: true }), t)).not.toHaveProperty('call')
   expect(presenceSwitch(view(), t)).not.toHaveProperty('call')
   expect(presenceBody('call', false)).toEqual({ state: 'call', from: 'web' })
-
-  const ids = (data: Partial<PresenceView>) =>
-    findAll(renderInBoard(<PresenceSwitch />, board({ data: payload({ presence: view(data) }) })), el =>
-      /^presence-/.test(el.attrs.get('id') ?? ''),
-    ).map(el => [el.attrs.get('id'), el.attrs.get('data-state'), el.attrs.get('aria-pressed')])
-  expect(ids({})).toEqual([['presence-switch', 'here', 'false']])
-  expect(ids({ calls: true })).toEqual([
-    ['presence-switch', 'here', 'false'],
-    ['presence-call', undefined, undefined],
-  ])
-  expect(ids({ state: 'call', calls: true })).toEqual([['presence-switch', 'call', 'true']])
-  expect(ids({ state: 'call' })).toEqual([['presence-switch', 'call', 'true']])
   expect(translator('ru')('presence.call')).toBe('На звонке')
 })

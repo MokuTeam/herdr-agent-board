@@ -16,17 +16,18 @@ import {
   paneTerminals,
   snapshot,
 } from '../adapters/herdr.ts'
-import { reportToDay, runningDay } from '../adapters/mokupilot-day.ts'
+import { currentDay, reportToDay } from '../adapters/mokupilot-day.ts'
 import { pause } from '../adapters/pacing.ts'
 import { possibleProfilePanes, provenProfilePanes } from '../adapters/profile-panes.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
+import { listEntries } from '../adapters/schedule-store.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { peekAgySleepers, peekPiSleepers, peekWakeSessions, wakeCodexFile, wakeLog } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { canSendNowAgent } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
-import { claudeTurnStopped } from '../core/board.ts'
-import { CODEX_AGENT, codexInputReady, isCodexItem, isCodexSession } from '../core/codex.ts'
+import { attentionOf, claudeTurnStopped } from '../core/board.ts'
+import { CODEX_AGENT, codexInputReady, codexOpenElsewhere, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
 import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
 import { choiceDialog, inputDraft, stripAnsi } from '../core/dialogs/input-box.ts'
@@ -34,6 +35,7 @@ import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
+import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { sameDir } from '../core/launch/names.ts'
 import { boardNotice } from '../core/notices.ts'
 import { isPiItem, PI_AGENT, piTurnOver } from '../core/pi.ts'
@@ -52,13 +54,15 @@ import { wakeConfig } from '../core/wake/config.ts'
 import type { FreedPlace } from '../core/wake/freed.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
 import { canWake, plainProfile } from '../core/wake/rules.ts'
+import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
 import { herdrWakeAnswers, type SleepProvider } from '../integrations/herdr-wake.ts'
 import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
+import { awayRefusal } from './switch-held.ts'
 import { cancelTeachDialog } from './teach-dialog.ts'
-import { defaultAgyOps, wakeAgy } from './wake/agy.ts'
+import { defaultAgyOps, retryCodexLock, wakeAgy } from './wake/agy.ts'
 import { defaultCodexOps } from './wake/codex.ts'
 import { followFiles } from './wake/follow.ts'
 import { PROFILE_NOT_PLAIN, type WakeOutcome, wakeInPane } from './wake/pane-ops.ts'
@@ -91,6 +95,8 @@ export type ActionResult =
       wakeBusy?: boolean
       herdrDown?: boolean
       wakeFailed?: true
+      /** Held asleep for a move to another device (#1529): a reminder waits, uncounted, until that is over. */
+      asleep?: true
       unsupported?: boolean
       deliveryUnknown?: true
       /** Another Codex is in the pane of the one it was for (`codexRun`, #1342): nothing typed, now or later. */
@@ -475,6 +481,8 @@ export async function checkWake(
  */
 export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): Promise<ActionResult> {
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
+  const away = awayRefusal(item)
+  if (away) return { ok: false, error: away, busy: true, asleep: true }
   // Address-bound reminders use the board's local SID-based resume. The HTTP router also
   // accepts pane and name aliases, which must not resolve an exact SID to another sleeper.
   if (exactSid && item.agent === 'claude') {
@@ -572,9 +580,8 @@ export async function readyToSleep(
     if (!agent || agent.session !== (item.session ?? null)) return { ok: false, why: 'gone' }
     if (agent.status === 'blocked') return { ok: false, why: 'dialog' }
     if (agent.status === 'working') return { ok: false, why: 'busy' }
-    const reg = item.session ? deps.homes.forDir(dir).liveSessions().get(item.session)?.status : undefined
-    if (reg === 'busy') return { ok: false, why: 'busy' }
-    if (reg === 'shell') return { ok: false, why: 'tasks' }
+    const working = claudeAtWork(deps, item.session, dir)
+    if (working) return { ok: false, why: working }
     const draft = inputDraft(
       await herdrText(['agent', 'read', item.pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'], 10_000),
     )
@@ -583,6 +590,42 @@ export async function readyToSleep(
   } catch (err) {
     return { ok: false, why: t('err.restart.herdr', { why: messageOf(err) }) }
   }
+}
+
+/** What Claude's own registry in `dir` says a session is at: 'busy' a turn, 'tasks' a background command or a Monitor. */
+function claudeAtWork(deps: Deps, session: string | null | undefined, dir: string): 'busy' | 'tasks' | null {
+  const status = session ? deps.homes.forDir(dir).liveSessions().get(session)?.status : undefined
+  return status === 'busy' ? 'busy' : status === 'shell' ? 'tasks' : null
+}
+
+/** Why a continuation is not typed now (continuationHeld): it waits for the end of that, but `asleep` ends it. */
+export type ContinuationHold = 'asleep' | 'sleep' | 'busy' | 'tasks' | 'question'
+
+const HOLDS: ReadonlySet<unknown> = new Set<ContinuationHold>(['asleep', 'sleep', 'tasks', 'question'])
+/** A node's word for one, but `busy`: that is a session at work, as an older node says of every one. */
+export const isHold = (v: unknown): v is ContinuationHold => HOLDS.has(v)
+
+/**
+ * Why a session whose turn is over does not get its thread's continuation (#1397), null when it does.
+ * Somebody else put it to sleep (`asleep`: not at all) or asked for that (`sleep`: once it is taken back).
+ * For Claude Code also: its registry says it is at work, as readyToSleep asks (a background command that
+ * ends starts a turn itself), or its last words are a question its card shows (core/board.ts
+ * attentionOf), until it is answered or taken off the card.
+ */
+export function continuationHeld(deps: Deps, item: Item): ContinuationHold | null {
+  const card = readCard(item.key)
+  if (card?.putToSleep) return 'asleep'
+  // Its own, or a move (`moveTo`), which wakes it again: neither holds it.
+  if (listEntries().some(e => e.kind === 'sleep' && e.key === item.key && e.self !== true && e.moveTo === undefined))
+    return 'sleep'
+  if (item.agent !== CLAUDE_AGENT) return null
+  const dir = itemProfile(item, deps.profiles().list)?.dir ?? item.profileFolder
+  const working = dir && !item.sleeping ? claudeAtWork(deps, item.session, dir) : null
+  if (working) return working
+  // Not the item's own `attention`: herdr can still say it works (`promptFree`).
+  const home = deps.homes.forDir(item.claudeRoot ?? deps.claude.root)
+  const info = home.transcriptInfo(item.transcript ?? null)
+  return attentionOf('idle', card, info) === 'question' ? 'question' : null
 }
 
 /** Recheck the standard sleep gates after an explicit dialog cancellation. */
@@ -596,7 +639,14 @@ export async function readyForExplicitSleep(deps: Deps, item: Item): ReturnType<
   return again
 }
 
+/** The card's Sleep: the owner's, so nothing a thread had ready for the session wakes it again (#1397). */
 export async function explicitSleepSession(deps: Deps, item: Item): Promise<ActionResult> {
+  const slept = await sleepAsked(deps, item)
+  if (slept.ok) markPutToSleep(deps.cfg, item.key)
+  return slept
+}
+
+async function sleepAsked(deps: Deps, item: Item): Promise<ActionResult> {
   if (item.agent !== 'claude' || item.sleeping || !item.pane || !item.session || item.status === 'working')
     return sleepSession(deps, item)
   if (wakeOffByKey(deps.cfg)) {
@@ -833,9 +883,11 @@ async function sendAnyway(pane: string, kind: string, text: string, name: string
  * this session's.
  */
 function toDay(item: Item, text: string): ActionResult {
-  const day = runningDay()
+  const day = currentDay()
   if (!day || !item.session || day.session.toLowerCase() !== item.session.toLowerCase())
     return { ok: false, error: t('err.dayOver', { name: item.name }) }
+  // Its heartbeat stopped (#1498), maybe since the last refresh: an entry waits for it, none is given up.
+  if (day.away) return { ok: false, busy: true, error: t('err.dayAway', { name: item.name }) }
   try {
     reportToDay(day.folder, boardNotice(text) ? 'agent board' : 'the user, on the agent board', text)
     return { ok: true }
@@ -843,6 +895,9 @@ function toDay(item: Item, text: string): ActionResult {
     return { ok: false, error: t('err.send', { name: item.name, why: messageOf(err) }) }
   }
 }
+
+/** How long a message from the page waits, in all, for a Codex to leave its lock screen (#1622). */
+const LOCK_WAIT_MS = 5000
 
 /** How often, and how many times, the box is looked at after a message that names a picture was typed. */
 const ENTER_EVERY_MS = 500
@@ -1002,7 +1057,17 @@ export async function send(
     // must say which Codex it is for (#1342).
     if (!expectedSession && !codexRun) return { ok: false, error: t('err.codexDeliveryUnavailable') }
   }
+  /** Whether herdr names a session in the pane that is not the one which runs there (#1496, pane-keeper.ts). */
+  const misnamed = (agent: HerdrAgent | null): boolean => {
+    if (!pane || agent?.kind !== CLAUDE_AGENT || !agent.session) return false
+    return !!deps.panes?.holder(pane, agent.session, () => {
+      const { inheritedDir, list } = deps.profiles()
+      return deps.homes.liveSessions([inheritedDir, ...list.map(p => p.dir)])
+    })
+  }
   const refused = (agent: HerdrAgent | null): Extract<ActionResult, { ok: false }> | null => {
+    // Until herdr has been put right nothing is typed there: it waits as for a session at work.
+    if (misnamed(agent)) return { ...changed(), busy: true }
     const actualSession =
       agent?.kind === AGY_AGENT && agent.session && agent.session !== expectedSession
         ? (deps.agy.rootSession(agent.session, true) ?? agent.session)
@@ -1032,6 +1097,23 @@ export async function send(
       return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
     return null
   }
+  let lockSeen = false
+  /**
+   * Codex's "open in another app" screen takes single keys (`f` makes a fork), so no message goes in there
+   * (#1622): the key that looks again is pressed, as a wake does. The refusal while the session is held, null once
+   * the screen is another. A scheduled message does not wait for that: it is marked as typed meanwhile, which a
+   * board that restarts goes by, and its next try finds the session up.
+   */
+  const pastLock = async (at: string): Promise<ActionResult | null> => {
+    lockSeen = true
+    if (probe || boundTerminal !== undefined || !expectedSession) return inDialog()
+    const again = await retryCodexLock(defaultCodexOps(cliWakeHerdr, deps.codex), at, expectedSession, {
+      timeoutMs: guardDraft ? 0 : LOCK_WAIT_MS,
+      sleep: pause,
+    })
+    return !again || again.ok ? null : { ...inDialog(), error: t('err.wake', { name: item.name, why: again.error }) }
+  }
+  const codexScreen = (at: string) => herdrText(['agent', 'read', at, '--source', 'visible', '--ansi'], 10_000)
   let pane = item.pane
   if (item.sleeping && probe) return { ok: false, busy: true, error: t('err.sessionChanged', { name: item.name }) }
   if (item.sleeping) {
@@ -1049,11 +1131,18 @@ export async function send(
     // own `blocked` is not asked: it stands for some seconds after a startup dialog is answered (#1367).
     const waking = item.sleeping || woken || item.unnamed
     const named = waking && !isPiItem(item)
-    const agent = named ? await namedAgent(pane, expectedSession) : await agentGet(pane)
+    let agent = named ? await namedAgent(pane, expectedSession) : await agentGet(pane)
     // In a startup dialog (#1252): the session is the card's, herdr only does not name it yet.
     if (named && expectedSession && agent && !agent.session && agent.status === 'blocked') return inDialog()
     // Recheck after wake too: the pane may now host a different session.
-    const before = refused(agent)
+    let before = refused(agent)
+    // herdr may call Codex's lock screen `blocked` too.
+    if (before?.dialog && agent?.kind === CODEX_AGENT && codexOpenElsewhere(await codexScreen(pane).catch(() => ''))) {
+      const held = await pastLock(pane)
+      if (held) return held
+      agent = await agentGet(pane)
+      before = refused(agent)
+    }
     const kind = agent?.kind === 'claude' || agent?.kind === PI_AGENT || agent?.kind === AGY_AGENT ? agent.kind : null
     if (before?.dialog && look && kind && boundTerminal === undefined && !probe) {
       // Only an empty input box with no dialog over it: text in the box may be a frame the board
@@ -1141,7 +1230,14 @@ export async function send(
     // text: only a scheduled message looks for one. It waits and looks again, so a draft that reads like
     // an option may count as a dialog there. Any other message is refused for good: codexKeyedDialog.
     if (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT) {
-      const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
+      let screen = await codexScreen(pane)
+      if (codexOpenElsewhere(screen)) {
+        const held = await pastLock(pane)
+        if (held) return held
+        screen = await codexScreen(pane)
+      }
+      // Back on that screen, or on one that cannot be seen: nothing goes in.
+      if (lockSeen && (!stripAnsi(screen).trim() || codexOpenElsewhere(screen))) return inDialog()
       if (guardDraft ? codexChoiceDialog(screen) : codexKeyedDialog(screen)) return { ...inDialog(), draft: false }
       if (guardDraft && codexDraft(screen))
         return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }

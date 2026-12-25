@@ -2,11 +2,13 @@ import { expect, test } from 'bun:test'
 import { claudeProgram } from '../../src/core/launch/spawn-args.ts'
 import type { Profile } from '../../src/core/profiles.ts'
 import {
+  giveBackArgs,
   herdrWakeResumes,
   parseResume,
   projectFolderName,
   type ResumeFacts,
   reportArgs,
+  reportSeq,
   resumeCommand,
   resumeDir,
   resumePlan,
@@ -127,6 +129,27 @@ test('the report: herdr’s own Claude source, a newer seq, the session, then th
     '--profile',
     'work',
   ])
+})
+
+test("#1511 a report's seq: the unit herdr's own hook counts in there, greater than what a pane holds in either unit", () => {
+  const at = 1_760_000_000_123
+  expect(reportSeq(at, 'win32')).toBe(at)
+  for (const platform of ['linux', 'darwin']) {
+    expect(String(reportSeq(at, platform))).toBe('1760000000123000000')
+    // The hook's own (time.time_ns()) a moment before, and one the board made in milliseconds.
+    for (const last of [1_760_000_000_122_999_999n, 1_760_000_000_122n])
+      expect(BigInt(reportSeq(at, platform))).toBeGreaterThan(last)
+    // A session that started since keeps the pane.
+    expect(BigInt(reportSeq(at, platform))).toBeLessThan(1_760_000_000_124_000_000n)
+  }
+})
+
+test("#1496 a pane given back: a start by resume, in the unit herdr's own hook counts its seq in there", () => {
+  const at = 1_760_000_000_123
+  const more = ['--agent-session-id', SID, '--session-start-source', 'resume']
+  expect(giveBackArgs('w1:p2', SID, at, 'linux').slice(7)).toEqual(['--seq', '1760000000123000000', ...more])
+  expect(giveBackArgs('w1:p2', SID, at, 'darwin').slice(7)).toEqual(['--seq', '1760000000123000000', ...more])
+  expect(giveBackArgs('w1:p2', SID, at, 'win32').slice(7)).toEqual(['--seq', '1760000000123', ...more])
 })
 
 const wakeHook = (path: string) => ({

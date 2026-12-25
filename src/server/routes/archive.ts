@@ -4,7 +4,7 @@
 // wait with a session (#295): one dropped for good, or moved to a session on the board, as
 // `board unschedule <id>` and `board schedule --move <id> --session <s>` do.
 import { readArchiveLog } from '../../adapters/archive-store.ts'
-import { publicRecord } from '../../core/archive.ts'
+import { type ArchiveList, newestFirst, publicRecord } from '../../core/archive.ts'
 import { translator } from '../../core/i18n/translator.ts'
 import { t } from '../../core/lang.ts'
 import type { Item } from '../../core/types.ts'
@@ -26,12 +26,16 @@ import {
   undoMs,
 } from '../../services/archive.ts'
 import type { Deps } from '../../services/deps.ts'
+import { nodeArchives } from '../../services/nodes/archive.ts'
+import type { SpendNodesSource } from '../../services/spend.ts'
 import { json, type Route } from '../http.ts'
 
 export interface ArchiveApp extends ReturnApp {
   deps: Deps
   find(key: string): Item | undefined
   refresh(): void
+  /** The nodes whose archives the list has too (#1576); null on a board without any. */
+  nodes?(): SpendNodesSource | null
 }
 
 const OPS: ReadonlySet<unknown> = new Set(['archive', 'return', 'remove'])
@@ -45,10 +49,10 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
     {
       method: 'GET',
       path: '/api/archive',
-      handle: () => {
+      async handle(_req, ctx) {
         const now = Date.now()
         const zone = scheduleZone(deps.cfg.time)
-        return json(200, {
+        const own: ArchiveList = {
           records: listArchive().map(r =>
             publicRecord(r, {
               returning: !!r.returning && returningOn(app.launches, r.returning),
@@ -56,6 +60,14 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
             }),
           ),
           undoMs: undoMs(deps.cfg),
+        }
+        const nodes = ctx.url.searchParams.get('local') === '1' ? null : (app.nodes?.() ?? null)
+        if (!nodes) return json(200, own)
+        const { records, missing } = await nodeArchives(nodes, ctx.relayFrom)
+        return json(200, {
+          ...own,
+          records: newestFirst([...own.records, ...records]),
+          ...(missing.length && { missing }),
         })
       },
     },

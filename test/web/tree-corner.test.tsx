@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { applyWinter, emptyWinter, type Winter, type WinterOp } from '../../src/core/winter.ts'
+import { loadViewer } from '../../web/src/components/files/viewers.ts'
 import { MIDNIGHT_KEY, toMidnight } from '../../web/src/components/midnight.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TreeCorner } from '../../web/src/components/TreeCorner.tsx'
@@ -27,6 +28,7 @@ import {
   treeWindow,
 } from '../../web/src/state/tree.ts'
 import { changeWinter, resetWinter } from '../../web/src/state/winter.ts'
+import { mount as midnight } from '../../web/src/viewers/midnight.ts'
 import { board, payload } from './support/board.tsx'
 
 const dom = new JSDOM('<!doctype html><body><div id="page"></div></body>', {
@@ -92,6 +94,7 @@ afterEach(async () => {
   root = undefined
   stopAllSprings()
   treeWindow.set(null)
+  resetWinter()
   win.localStorage.clear()
   setSystemTime()
 })
@@ -364,4 +367,40 @@ test('it waits while somebody types, while the tab is out of view and while a wi
   await show(strikes)
   expect(seen()).toBe('2027')
   layer.remove()
+})
+
+test('the dusk of midnight is behind the cards in either theme, and what stands on the bare page keeps its ground (#1495)', async () => {
+  const css = await Bun.file(new URL('../../web/styles/snow.css', import.meta.url)).text()
+  const rule = css.match(/^\.midnight-dusk \{([^}]*)\}/m)?.[1] ?? ''
+  expect(Number(rule.match(/z-index: (-?\d+)/)?.[1])).toBeLessThan(0)
+  expect(css).toMatch(/:root\[data-dusk\][^{]*\.lane-head[^{]*\{ background: var\(--bg\); \}/)
+  const root_ = win.document.documentElement
+  const show = midnight({ by: null, line: 'New year', still: false })
+  expect([win.document.querySelectorAll('.midnight-dusk').length, root_.dataset.dusk]).toEqual([1, '1'])
+  show.destroy()
+  expect([win.document.querySelectorAll('.midnight-dusk').length, root_.dataset.dusk]).toEqual([0, undefined])
+  // With reduced motion there is only the line.
+  const calm = midnight({ by: null, line: 'New year', still: true })
+  expect([win.document.querySelectorAll('.midnight-dusk').length, root_.dataset.dusk]).toEqual([0, undefined])
+  calm.destroy()
+})
+
+test('the small tree is painted anew when what hangs there was made anew, and not for a letter (#1495)', async () => {
+  status = 200
+  let painted = 0
+  await loadViewer('small-tree', async () => ({ paint: async () => void painted++ }))
+  await show(DEC, [
+    { op: 'tree-made', id: 'flake', how: 'first' },
+    { op: 'tree-hang', id: 'flake', x: 0.5, y: 0.5, from: 'desktop' },
+  ])
+  const after = async (op: WinterOp) => {
+    painted = 0
+    await act(async () => {
+      changeWinter(op)
+      await new Promise(r => setTimeout(r, 20))
+    })
+    return painted
+  }
+  expect(await after({ op: 'tree-made', id: 'flake', how: 'second', over: 'first' })).toBe(1)
+  expect(await after({ op: 'tree-made', id: 'letter', how: 'Hello', over: '' })).toBe(0)
 })
