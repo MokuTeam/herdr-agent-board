@@ -945,7 +945,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(layer?.dataset.frost).toBe('1')
       expect(seen.puts).toBeGreaterThan(0)
       expect(overlay?.hidden).toBe(true)
-      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+      expect([overlay?.width, overlay?.height]).toEqual([1, 1])
       expect(pending.size).toBe(0)
       const painted = seen.paints
       for (const e of ['wheel', 'keydown', 'focus', 'touchmove']) win.dispatchEvent(new win.Event(e))
@@ -956,14 +956,14 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       await frames(30)
       expect(layer?.dataset.frost).toBeUndefined()
       expect(overlay?.hidden).toBe(false)
-      expect(overlay?.width).toBeGreaterThan(0)
+      expect(overlay?.width).toBeGreaterThan(1)
       expect(seen.paints).toBeGreaterThan(painted)
       await render(0)
       await frames(240)
       expect(win.document.querySelector('.snow-heaps canvas')).toBe(heaps)
       expect(pending.size).toBe(0)
       expect(overlay?.hidden).toBe(true)
-      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+      expect([overlay?.width, overlay?.height]).toEqual([1, 1])
       // No new snowfall is needed to send out the snowblower.
       const button = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
       button?.click()
@@ -973,9 +973,46 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(button?.dataset.clearing).toBeUndefined()
       expect(pending.size).toBe(0)
       expect(overlay?.hidden).toBe(true)
-      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+      expect([overlay?.width, overlay?.height]).toEqual([1, 1])
     } finally {
       await unmount()
+    }
+  })
+
+  test('the mouse over a dry winter brings back no picture the layer over the window held before (#1636)', async () => {
+    // As Chromium does it with a desynchronized canvas: a new size alone changes nothing on the screen,
+    // the last picture stays until something is drawn on a canvas that has pixels.
+    const proto = win.HTMLCanvasElement.prototype
+    const get = proto.getContext
+    let onScreen = [0, 0]
+    proto.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
+      const ctx = Reflect.apply(get, this, args)
+      if (!this.classList.contains('snow-canvas')) return ctx
+      return new Proxy(ctx as object, {
+        get: (target, key) => {
+          if (key === 'clearRect' && this.width && this.height) onScreen = [this.width, this.height]
+          return Reflect.get(target, key)
+        },
+      })
+    } as typeof get
+    try {
+      const { render, unmount } = await mount(1, 16)
+      try {
+        await frames(30)
+        expect(onScreen[0]).toBeGreaterThan(1)
+        await render(0)
+        await frames(240)
+        const overlay = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        expect(overlay?.hidden).toBe(true)
+        const boardEl = win.document.getElementById('board') as HTMLElement
+        for (const x of [600, 620]) point('pointermove', boardEl, x, 500)
+        expect(overlay?.hidden).toBe(false)
+        expect(onScreen).toEqual([1, 1])
+      } finally {
+        await unmount()
+      }
+    } finally {
+      proto.getContext = get
     }
   })
 
@@ -1001,15 +1038,16 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         mutations.disconnect()
         expect(changed.length).toBe(0)
         expect(counts.frames).toBe(before)
-        expect(overlay.width).toBe(0)
+        expect(overlay.width).toBe(1)
         await render(1)
         await frames(20)
-        expect(overlay.width).toBeGreaterThan(0)
+        expect(overlay.width).toBeGreaterThan(1)
         const painted = seen.paints
         await render(0)
         await frames(600)
-        expect(overlay.width).toBe(0)
-        expect(seen.paints).toBe(painted)
+        expect(overlay.width).toBe(1)
+        // Only the one that takes the last picture off the screen (#1636).
+        expect(seen.paints).toBe(painted + 1)
         expect(pending.size).toBe(0)
       } finally {
         await unmount()
