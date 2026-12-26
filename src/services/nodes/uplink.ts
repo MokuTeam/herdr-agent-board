@@ -607,8 +607,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     switch (call.cmd) {
       case 'answer-check': {
         const who = sessionOf(id, call.session)
-        const { confirmStands } = await import('../service-answers.ts')
-        const stands = !!who && confirmStands(who.key, call.argv)
+        const { confirmPermits } = await import('../service-answers.ts')
+        const stands = !!who && confirmPermits(who.key, call.argv)
         return { code: stands ? 0 : 1, out: [], err: [] }
       }
       case 'send': {

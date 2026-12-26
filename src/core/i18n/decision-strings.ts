@@ -33,6 +33,8 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.byService': 'you, through a service',
     'svc.through': 'The owner through service {name}: {text}',
     'svc.lost': 'The answer through service {name} was not delivered and is not in force.',
+    'svc.maybe':
+      'It is not known whether the answer through service {name} arrived: look at the session before confirming again.',
     'svc.confirmed':
       'The owner answered your request for confirmation through service {name}: {text}. It holds once and only for what this question names; it was not typed in this terminal.',
     'svc.only': '(This answers only that question and confirms nothing else.)',
@@ -81,6 +83,7 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.byService': 'вы, через сервис',
     'svc.through': 'Владелец через сервис {name}: {text}',
     'svc.lost': 'Ответ через сервис {name} не доставлен и не действует.',
+    'svc.maybe': 'Неизвестно, дошёл ли ответ через сервис {name}: прежде чем подтверждать снова, посмотрите сессию.',
     'svc.confirmed':
       'Владелец ответил на запрос подтверждения через сервис {name}: {text}. Действует один раз и только на то, что названо в этом вопросе; в этом терминале это не набрано.',
     'svc.only': '(Это ответ только на тот вопрос: ничего другого он не подтверждает.)',

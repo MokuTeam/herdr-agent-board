@@ -1844,7 +1844,7 @@ export async function startServer({
     text: string,
     keep = true,
     check?: AnswerCheck,
-  ): Promise<{ ok: true } | { ok: false; error: string; closed?: true }> {
+  ): Promise<{ ok: true } | { ok: false; error: string; closed?: true; notTyped?: true }> {
     const { t } = await import('../core/lang.ts')
     // During a move to the other agent (#1117), kept for the session the card ends up with.
     return tellAfterMove(
@@ -1870,7 +1870,13 @@ export async function startServer({
         // An answer waits behind unsent text, as a scheduled message does: Enter would send both as one.
         const r = await send(deps, item, text, check && { draft: true, stillOpen: check.allowed })
         if (r.ok || r.unsent) return { ok: true }
-        return { ok: false, error: String(r.error ?? ''), ...(r.closed && { closed: true }) }
+        const notTyped = r.busy || r.closed
+        return {
+          ok: false,
+          error: String(r.error ?? ''),
+          ...(r.closed && { closed: true }),
+          ...(notTyped && { notTyped }),
+        }
       },
       keep,
     )

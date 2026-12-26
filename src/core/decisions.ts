@@ -76,6 +76,8 @@ export const SERVICE_CONFIRM = '--service-confirm'
 export const isServiceFlag = (w: string): boolean => w === SERVICE_OK || w === SERVICE_CONFIRM
 /** A confirmation's question is quoted whole in the line its session gets: it has to fit there. */
 export const CONFIRM_MAX = 1000
+export const PI_NO_CONFIRM =
+  'a pi session that does not run Claude cannot ask for a confirmation: the board does not see what you type there'
 
 /** A confirmation is answered by one of named options, never by itself and never cut. */
 export function checkConfirm(spec: AskSpec | null): void {

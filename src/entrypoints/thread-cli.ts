@@ -49,6 +49,7 @@ import {
   checkConfirm,
   type DecisionsConfig,
   isServiceFlag,
+  PI_NO_CONFIRM,
   type ReservedDecision,
   SERVICE_CONFIRM,
   SERVICE_OK,
@@ -488,6 +489,11 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     // `open` stays here (#849): it raises this computer's board window, as a notification clicked does,
     // and the node's board passes the reveal on to the master's page in it (#841).
     if (nodeConfig(ctx.cfg.node) && sub === 'open') return await openOnNode(args, ctx, out, json)
+    // Looked at where the session runs, so on a node before the command leaves it (#1647).
+    if (sub === 'ask' && args.includes(SERVICE_CONFIRM) && ctx.actor.kind === 'session') {
+      const { piUnheard } = await import('../services/service-answers.ts')
+      if (piUnheard(ctx.actor.key)) throw new ThreadError('decisions', PI_NO_CONFIRM)
+    }
     if (nodeConfig(ctx.cfg.node)) return await forward(sub, args, ctx, out, json)
     const a = parseArgs(sub, args, !!cfg?.cases, {
       decisions: !!ctx.decisions,

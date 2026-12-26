@@ -243,6 +243,7 @@ import {
   isServiceFlag,
   masterHeld,
   orderQueue,
+  PI_NO_CONFIRM,
   SERVICE_CONFIRM,
 } from '../core/decisions.ts'
 import { switchedOff } from '../core/feature-switch.ts'
@@ -2432,6 +2433,8 @@ async function main(): Promise<void> {
       // Nor does a closed profile's session (#1642) ask for one.
       if (closed && flagWords.includes(SERVICE_CONFIRM))
         throw new Error('a session of a closed profile cannot ask for a confirmation')
+      if (flagWords.includes(SERVICE_CONFIRM) && (await import('../services/service-answers.ts')).piUnheard(s.key))
+        throw new Error(PI_NO_CONFIRM)
       // A confirmation nothing could carry is refused, not asked as if it were marked (#1402).
       if (flagWords.includes(SERVICE_CONFIRM) && (!decisionsOn || !flagWords.includes('--option'))) checkConfirm(null)
       if (s.device) {

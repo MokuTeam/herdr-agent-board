@@ -29,6 +29,11 @@ export interface ServiceAnswer {
    */
   confirm?: { session: string; result: string; thread?: string }
   sent?: true
+  /**
+   * A confirmation a board said may be typed: that process, while the try is under way; 0 once it ended
+   * with nobody knowing whether the line arrived. Gone where it is known that nothing was typed.
+   */
+  tried?: number
   /** The line its session has not had yet: a repeat of the answer delivers it. */
   pending?: { session: string; name: string; line: string; thread?: string; result?: string }
 }
@@ -118,8 +123,13 @@ export const noteAnswer = (id: string, answer: ServiceAnswer): void =>
     s.done[id] = answer
   })
 
-/** The confirmations that wait in the schedule, or did when the board last looked. */
+/**
+ * The confirmations that wait in the schedule, or did when the board last looked, and those a board was
+ * stopped in the middle of typing: nothing else looks at them again.
+ */
 export const waitingConfirms = (): { id: string; queued: string; session: string }[] =>
   Object.entries(read().done).flatMap(([id, d]) =>
-    d.confirm && d.queued && !d.sent && !d.lost ? [{ id, queued: d.queued, session: d.confirm.session }] : [],
+    d.confirm && !d.sent && !d.lost && (d.queued || (d.pending && d.tried !== undefined))
+      ? [{ id, queued: d.queued ?? '', session: d.confirm.session }]
+      : [],
   )

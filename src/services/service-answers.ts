@@ -7,6 +7,7 @@
 // in the terminal, withdrawn or replaced: not any more), and the line names it: a hook clears that
 // question and no other. A confirmation (--service-confirm) needs a further grant and is answered by
 // an option only.
+import { existsSync, readFileSync } from 'node:fs'
 import { readCard, updateCard, writeCard } from '../adapters/cards.ts'
 import { loadConfig } from '../adapters/config-file.ts'
 import type { BoardDb } from '../adapters/db.ts'
@@ -51,7 +52,9 @@ import {
 import { t } from '../core/lang.ts'
 import { parseNodeKey } from '../core/nodes.ts'
 import { isOwnerServiceKey, type OwnerService, ownerServiceBy } from '../core/owner-services.ts'
+import { isPiSessionFile, piProvider } from '../core/pi.ts'
 import type { PresenceState } from '../core/presence.ts'
+import { CODEX_DELIVERY_UNKNOWN } from '../core/schedule-rules.ts'
 import { secretHit } from '../core/team-agents.ts'
 import type { Config } from '../core/types.ts'
 import { oneLine, sharedOf, type ThreadEntry, type ThreadHead, threadsConfig } from '../core/work-threads.ts'
@@ -140,6 +143,8 @@ const ERRORS = {
   long: `the answer has more than ${ANSWER_MAX} characters`,
   option: 'no such option',
   undelivered: 'the answer did not reach the session: its question was closed there meanwhile',
+  unknown:
+    'it is not known whether the line arrived: the question is not open again, look at the session before asking',
   pick: 'that question has options: answer with option (its number), not with text',
 } as const
 type Code = keyof typeof ERRORS
@@ -532,6 +537,10 @@ export function confirmStands(session: string, ids: readonly string[]): boolean 
     ids.every(id => {
       const a = serviceAnswer(id)
       if (a?.confirm?.session !== session || a.lost || a.sent) return false
+      // Tried by a board that is gone, or ended unknown: never typed a second time.
+      if (a.tried !== undefined && a.tried !== process.pid) return false
+      // pi may have gone over to a model the board does not hear the owner on.
+      if (piUnheard(session)) return false
       const since = grantOf(a.service)?.confirmsSince
       if (since === undefined || a.at < since || Date.now() - a.at > confirmTtlMs()) return false
       const entry = a.queued ? getEntry(a.queued) : null
@@ -539,6 +548,37 @@ export function confirmStands(session: string, ids: readonly string[]): boolean 
       return inPlace && !saidSince(session, id, a)
     })
   )
+}
+
+/**
+ * A pi session that does not run Claude (#1647): the board does not see what the owner types there, so
+ * a "no" in the terminal would not stop a confirmation. A node's file is not on this computer: the
+ * node's own board looks.
+ */
+export function piUnheard(key: string): boolean {
+  if (!isPiSessionFile(key as unknown)) return key.startsWith('pane-') && !!process.env.PI_CODING_AGENT
+  if (!existsSync(key)) return false
+  return !piProvider(readFileSync(key, 'utf8').split('\n')).startsWith('claude-bridge')
+}
+
+/** `confirmStands`, and the yes is noted: from here on the line may be in the session. */
+export function confirmPermits(session: string, ids: readonly string[]): boolean {
+  if (!confirmStands(session, ids)) return false
+  noteTried(ids, process.pid)
+  return true
+}
+
+/** Whether a line of these may be in its session without anyone having noted it. */
+export const maybeTyped = (ids: readonly string[]): boolean => ids.some(id => serviceAnswer(id)?.tried !== undefined)
+
+/** How a try ended: nothing typed (undefined), or nobody knows (0). */
+export function noteTried(ids: readonly string[], tried: number | undefined): void {
+  for (const id of ids) {
+    const a = serviceAnswer(id)
+    if (!a?.confirm || a.tried === tried) continue
+    const { tried: _, ...rest } = a
+    noteAnswer(id, { ...rest, ...(tried !== undefined && { tried }) })
+  }
 }
 
 function unmark(session: string, ids: readonly string[]): void {
@@ -565,18 +605,20 @@ export function confirmSent(ids: readonly string[]): void {
  * by whatever way: taken out and recorded as not delivered and not in force. The question goes back to
  * the owner only where the session has neither moved on nor gone elsewhere.
  */
-export function settleConfirms(): void {
+export function settleConfirms(underway: (session: string) => boolean = () => false): void {
   const lost = new Map<string, { ids: string[]; reopen: boolean }>()
   for (const { id, queued, session } of waitingConfirms()) {
-    if (confirmStands(session, [id])) continue
+    if (sending.has(id) || underway(session) || confirmStands(session, [id])) continue
     const a = serviceAnswer(id)
-    const entry = getEntry(queued)
+    const entry = queued ? getEntry(queued) : null
+    // Looked for in Codex's rollout: that look says whether it arrived.
+    if (entry?.why === CODEX_DELIVERY_UNKNOWN) continue
     const reopen = !!a && !(entry && (entry.key !== session || entry.movedFrom)) && !saidSince(session, id, a)
     const one = lost.get(queued) ?? { ids: [], reopen }
     lost.set(queued, { ids: [...one.ids, id], reopen: one.reopen && reopen })
   }
   for (const [queued, { ids, reopen }] of lost) {
-    removeEntry(queued, 'cancelled')
+    if (queued) removeEntry(queued, 'cancelled')
     lostAnswer(ids, reopen)
   }
 }
@@ -609,8 +651,15 @@ async function deliver(
     }
     const takes = () => app.takes(session, confirm ? 'confirm' : 'ok')
     const allowed = () =>
-      confirm ? confirmStands(session, ids) : granted() && !!serviceAnswer(ids[0] as string)?.pending
+      confirm ? confirmPermits(session, ids) : granted() && !!serviceAnswer(ids[0] as string)?.pending
     const check = { asked: [...ids], allowed }
+    const unknown = (): AnswerResult => {
+      noteTried(ids, 0)
+      lostAnswer(ids)
+      return { ok: false, code: 'undelivered', error: ERRORS.unknown }
+    }
+    // A board was stopped while typing this one: it is not typed again.
+    if (confirm && maybeTyped(ids)) return unknown()
     // A node's line is the schedule's from the start: every try of it has one request id, so the node
     // knows a repeat of a send whose reply was lost.
     const told = !takes()
@@ -619,6 +668,10 @@ async function deliver(
         ? { ok: false as const, error: 'queued' }
         : await app.tell(session, typed, check).catch(err => ({ ok: false as const, error: String(err) }))
     app.changed()
+    if (!told.ok && confirm && maybeTyped(ids)) {
+      if (!('notTyped' in told && told.notTyped)) return unknown()
+      noteTried(ids, undefined)
+    }
     if (!told.ok && 'closed' in told && told.closed && granted()) {
       lostAnswer(ids, !takes())
       return { ok: false, code: 'undelivered', error: ERRORS.undelivered }
@@ -644,6 +697,7 @@ async function deliver(
       const { pending, ...rest } = done
       noteAnswer(id, { ...rest, ...(queued && { queued }) })
     }
+    if (told.ok && confirm) confirmSent(ids)
     return told.ok ? { ok: true, told: true } : { ok: true, told: false, queued: true }
   } finally {
     for (const id of ids) sending.delete(id)
@@ -692,6 +746,9 @@ export async function answerForOwner(
  * question was not closed where the session runs either, so it is the owner's again.
  */
 export function lostAnswer(ids: readonly string[], reopen = false): void {
+  // A confirmation that may have arrived is not said to be void, and not asked again: it would be
+  // confirmed twice.
+  const maybe = maybeTyped(ids)
   let first: ServiceAnswer | undefined
   for (const id of ids) {
     const done = serviceAnswer(id)
@@ -700,15 +757,15 @@ export function lostAnswer(ids: readonly string[], reopen = false): void {
     noteAnswer(id, { ...rest, lost: true })
     if (done.confirm) unmark(done.confirm.session, [id])
     const service = ownerServices().find(s => s.key === done.service) ?? null
-    auditAnswer(service, { id }, { refused: 'undelivered' })
+    auditAnswer(service, { id }, { refused: maybe ? 'unknown' : 'undelivered' })
     first ??= done
   }
-  if (first) voidRecords(first, ids, reopen)
+  if (first) voidRecords(first, ids, reopen && !maybe, maybe)
 }
 
-function voidRecords(done: ServiceAnswer, ids: readonly string[], reopen: boolean): void {
+function voidRecords(done: ServiceAnswer, ids: readonly string[], reopen: boolean, maybe: boolean): void {
   const name = ownerServices().find(s => s.key === done.service)?.name ?? done.service
-  const words = t('svc.lost', { name })
+  const words = t(maybe ? 'svc.maybe' : 'svc.lost', { name })
   // A thread was answered, so threads were on: a config that says nothing now still gets the note.
   const threads = threadsConfig(loadConfig().threads || true)
   const now = Date.now()

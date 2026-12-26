@@ -2,7 +2,9 @@
 // against its functions with a stand-in send. State in a temp folder.
 
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { getArchived } from '../../src/adapters/archive-store.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
 import { getDecision } from '../../src/adapters/decision-store.ts'
@@ -14,7 +16,7 @@ import {
 } from '../../src/adapters/owner-services.ts'
 import { teamAuditFile } from '../../src/adapters/paths.ts'
 import { listEntries, updateEntry } from '../../src/adapters/schedule-store.ts'
-import { noteAsk } from '../../src/adapters/service-answers.ts'
+import { noteAsk, serviceAnswer } from '../../src/adapters/service-answers.ts'
 import { entriesOf, getThread } from '../../src/adapters/work-thread-store.ts'
 import { type AskSpec, answeredQuestions, parseAsk } from '../../src/core/decisions.ts'
 import { useLanguage } from '../../src/core/lang.ts'
@@ -32,6 +34,8 @@ import {
   answerForOwner,
   confirmStands,
   dropWaiting,
+  noteTried,
+  piUnheard,
   type ServiceAnswersApp,
   serviceQuestions,
   serviceWords,
@@ -889,4 +893,68 @@ test('confirm: a line never waits in the archive', async () => {
 test('confirm: a move to another device leaves the line here', async () => {
   const { entry } = await waitingConfirm()
   expect(entriesToCarry([entry], ANNA)).toEqual([])
+})
+
+const unknownWords =
+  'It is not known whether the answer through service Trip arrived: look at the session before confirming again.'
+
+test('confirm: a try nobody knows the end of is never typed again, said as unknown and not asked again', async () => {
+  const { d } = await waitingConfirm()
+  // As a board stopped between the typing and the note of it leaves it.
+  noteTried([d.id], process.pid + 1)
+  expect(confirmStands(ANNA, [d.id])).toBe(false)
+  settleConfirms()
+  expect(listEntries().filter(e => e.asked)).toEqual([])
+  expect(row(d.id)?.answer).toBe(unknownWords)
+  expect(readCard(ANNA)?.ask ?? '').toBe('')
+})
+
+test('confirm: the same when the grant is taken away after such a try', async () => {
+  const { d } = await waitingConfirm()
+  noteTried([d.id], 0)
+  const trip = ownerServices()[0]?.key as string
+  setAnswerGrant(trip, false)
+  dropWaiting(trip)
+  expect(row(d.id)?.answer).toBe(unknownWords)
+  expect(readCard(ANNA)?.ask ?? '').toBe('')
+})
+
+test('confirm: a line a Codex may have, or a lost link, is unknown at once; typed at once it is noted sent', async () => {
+  for (const notTyped of [false, undefined]) {
+    const { app } = board(async (_to, _line, check) => {
+      expect(check?.allowed()).toBe(true)
+      return notTyped === false ? { ok: false, error: 'delivery unknown' } : { ok: true }
+    })
+    const trip = confirmer()
+    const d = ask(confirmSpec())
+    const out = await answerForOwner(app, trip, { session: ANNA, id: d.id, option: 1 })
+    expect(listEntries().filter(e => e.asked)).toEqual([])
+    if (notTyped === false) {
+      expect(out).toMatchObject({ ok: false, code: 'undelivered' })
+      expect(row(d.id)?.answer).toBe(unknownWords)
+    } else {
+      expect(out).toMatchObject({ ok: true, told: true })
+      expect(serviceAnswer(d.id)?.sent).toBe(true)
+      expect(readCard(ANNA)?.confirming ?? []).not.toContain(d.id)
+    }
+    expect(readCard(ANNA)?.ask ?? '').toBe('')
+  }
+})
+
+test('confirm: a pi session that does not run Claude is unheard, its bridge to Claude is not', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-'))
+  const session = (provider: string) => {
+    const path = join(dir, `2026-12-26_${provider}.jsonl`)
+    const lines = [
+      { type: 'session', id: 's', cwd: dir },
+      { type: 'model_change', id: 'a', parentId: null, provider, modelId: 'm' },
+    ]
+    writeFileSync(path, lines.map(l => JSON.stringify(l)).join('\n'))
+    return path
+  }
+  expect(piUnheard(session('openai'))).toBe(true)
+  expect(piUnheard(session('claude-bridge'))).toBe(false)
+  expect(piUnheard(session('claude-bridge-work'))).toBe(false)
+  expect(piUnheard(ANNA)).toBe(false)
+  rmSync(dir, { recursive: true, force: true })
 })

@@ -304,8 +304,11 @@ again. Right before it is typed the board looks again: the grant is there, the s
 anything else or finished, and you have not written in its terminal. A node asks your board and looks
 at its own card; where it cannot ask, nothing is typed. A pending confirmation does not follow the
 session elsewhere: a move to another device, `/clear`, a handoff, a switch of agent or the archive end
-it. A line that did not get there is recorded as not delivered and not in force. A session of a closed
-profile cannot ask for one.
+it. A line that did not get there is recorded as not delivered and not in force. Where nobody can tell
+(a Codex that did not show it, a node's link lost after sending, a board stopped while typing), it is
+not typed again, the question is not opened again, and the record says to look at the session first.
+A session of a closed profile cannot ask for one, nor a pi session on a provider other than
+pi-claude-bridge: the board does not see what you type there.
 
 One rare case can type a line twice: a node's board restarted after typing it and before its reply
 reached your board forgets the request id, and the next try types it again. It is still the one

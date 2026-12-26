@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { addOwnerService, setAnswerGrant } from '../../src/adapters/owner-services.ts'
 import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { serviceAnswer } from '../../src/adapters/service-answers.ts'
 import { tool } from '../support/mcp-client.ts'
 import { nodePair, type PairNode } from '../support/node-pair.ts'
 import { type Sandbox, until } from '../support/sandbox.ts'
@@ -198,6 +199,32 @@ for (const where of ['here', 'on a node'] as const)
       await Bun.sleep(1000)
       expect(s.typed(w.box, 'Delete it?')).toEqual([])
     }, 120_000)
+
+const UNKNOWN = 'It is not known whether the answer through service Trip arrived'
+
+for (const after of ['the next try gets through', 'no later try does'] as const)
+  test(`a node's reply lost after it typed a confirmation, and ${after}: never typed twice nor called void`, async () => {
+    const s = await setup(after === 'no later try does' ? { BOARD_CONFIRM_TTL_MS: '8000' } : {})
+    await s.ready()
+    await s.onNode('ask', ...OPTIONS, 'Ship it?')
+    const q = await s.open('Ship it?')
+    let lost = 0
+    s.node.proxy.intercept = async (method, path, forward) => {
+      if (method !== 'POST' || !path.endsWith('/message') || (lost && after === 'the next try gets through'))
+        return null
+      if (lost++) return new Response('', { status: 502 })
+      await forward()
+      return new Response('', { status: 502 })
+    }
+    expect(await s.call({ op: 'answer', session: q.session, id: q.id, option: 1 })).toMatchObject({ ok: true })
+    const settled = () => s.atMaster(() => serviceAnswer(q.id))
+    await until(() => settled()?.sent === true || settled()?.lost === true, 40_000)
+    await Bun.sleep(1500)
+    expect(s.typed(s.node.box, 'Ship it?')).toHaveLength(1)
+    const records = await closed(s)
+    expect(records).not.toContain(LOST)
+    expect(records.includes(UNKNOWN)).toBe(after === 'no later try does')
+  }, 120_000)
 
 test('a confirmation that waited too long is not typed', async () => {
   const s = await setup({ BOARD_CONFIRM_TTL_MS: '4000' })
