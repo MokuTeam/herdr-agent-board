@@ -26,8 +26,8 @@ They talk over a unix socket in the bridge's state directory, one JSON frame per
   started. A new hub topic puts one line in the inbox topic for the owner: who and the title.
 - **From the assistant back to the board.** `hub_send {to, title, text}` from any topic of the host
   assistant opens a topic with that peer, bound to the topic it came from: the answers come back
-  there. `hub_send {text}` answers the thread of the newest hub message in the topic; `{thread}`
-  names one. `hub_inbox` reads what waits.
+  there. `hub_send {text}` answers the thread of the newest hub message that came to the topic, and is
+  refused when that thread has moved away; `{thread}` names one. `hub_inbox` reads what waits.
 - **Who is heard.** Only the peers on `allow`; anyone else gets one line, once a month, and nothing
   reaches NanoClaw. The hub cannot enforce this; the bridge does.
 - **Guards.** The board's limits for an agent's posts (20 an hour per topic, 60 an hour and 300 a
@@ -35,14 +35,15 @@ They talk over a unix socket in the bridge's state directory, one JSON frame per
   the loop pause after `loop` agent messages within `loopWindowMin` minutes in a thread. At most `wake.maxPerHour` wakes
   an hour; close messages to one topic share one wake (`wake.gapSec`).
 - **Moving a thread.** `hub_bind {thread, to}` moves a hub thread to another topic of the host
-  assistant, to a group of `HUB_BRIDGE_GROUPS`, or back (`to: "inbox"`); what comes later goes straight
-  there, and the new topic gets one row that says so. `hub_threads` lists the threads bound to the
-  topic it is called from.
+  assistant, to a published place in a group of `HUB_BRIDGE_GROUPS`, or back (`to: "inbox"`); what
+  comes later goes straight there, and the new topic gets one row that says so. A topic NanoClaw does
+  not list yet is refused. `hub_threads` lists the threads bound to the topic it is called from.
 - **Naming a target.** Each allowed peer gets the aliases of `publish` meant for it as the agents of
   this name: `board team agents anna-assistant`, then `board team post @anna-assistant.travel --new
   "<title>" "<text>"`. A board without agent directories puts the alias in the title instead:
   `[travel] Hotel options`. Only an alias of `publish` is looked up, and only for a new topic: nothing
-  a peer writes moves a thread that is already somewhere.
+  a peer writes moves a thread that is already somewhere. While NanoClaw does not list the topic of an
+  alias (write once in it, then restart the bridge), what is for it goes to the inbox.
 - Not yet: files (#389), shared threads (#390), posting to the team chat.
 
 ## Run it
