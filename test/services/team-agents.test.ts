@@ -44,13 +44,15 @@ function memSchedule(): NoticeSchedule & { entries: (NoticeEntry & { text: strin
         text: e.text,
         teamThread: e.teamThread,
         teamCount: e.teamCount,
+        next: e.next,
         ...(e.name && { name: e.name }),
       }),
-    update: (id, text, count) => {
+    update: (id, text, count, next) => {
       const e = entries.find(x => x.id === id)
       if (!e) return false
       e.text = text
       e.teamCount = count
+      if (next !== undefined) e.next = next
       return true
     },
   }
@@ -351,6 +353,77 @@ describe('the router, on (#216)', () => {
     agentsOn(w.P.pub)
     for (let i = 0; i < 12; i++) await deliver(w, w.P, `m${i}`, { thread: { id: crypto.randomUUID(), title: `t${i}` } })
     expect(w.schedule.entries).toHaveLength(10)
+  })
+
+  describe('channelGapMin: what a busy channel says to others waits (#1674)', () => {
+    const MIN = 60_000
+    /** A channel `sess-acme` handles; `said` delivers to it and gives the one notice there is, if any. */
+    async function channel(team: Record<string, unknown>, others: 'both' | 'anna' = 'both') {
+      const w = await world(team)
+      agentsOn(w.P.pub, ['acme'])
+      agentsOn(w.Q.pub, ['acme'])
+      const members = [w.me, w.P.pub, ...(others === 'both' ? [w.Q.pub] : [])].sort()
+      const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members }
+      const key = `team/${ch.id}`
+      changeAgents(x => {
+        x.peers[key] = { on: true, lanes: ['acme'] }
+      })
+      const said = async (text: string, body: Partial<Message['body']> = {}) => {
+        await deliver(w, w.P, text, { via: 'agent', thread: ch, post: crypto.randomUUID(), ...body })
+        expect(w.schedule.entries.length).toBeLessThanOrEqual(1)
+        const e = w.schedule.entries[0]
+        return e && { key: e.key, count: e.teamCount, inMin: ((e.next ?? 0) - w.s.clock.now() - w.shift.ms) / MIN }
+      }
+      // Nobody handles it yet: the listener hears at once.
+      expect(await said('start')).toEqual({ key: 'sess-listener', count: 1, inMin: 0 })
+      expect(w.router.assign(key, { key: 'sess-acme', name: 'acme-work' })).toEqual({ ok: true })
+      w.schedule.entries.length = 0
+      return { w, ch, said }
+    }
+    const ON = { agentLimits: { channelGapMin: 60 } }
+
+    test('one notice in an hour for what is said to others; a mention of this board takes it along at once', async () => {
+      const { w, said } = await channel(ON)
+      expect(await said('ben, look')).toEqual({ key: 'sess-acme', count: 1, inMin: 60 })
+      w.shift.ms = 20 * MIN
+      expect(await said('ben@me.example, and @meadow.x')).toEqual({ key: 'sess-acme', count: 2, inMin: 40 })
+      expect(await said('done; @Me, your turn')).toEqual({ key: 'sess-acme', count: 3, inMin: 0 })
+      // The next one for it keeps the usual gap; what is for others starts a wait of its own.
+      w.schedule.entries.length = 0
+      w.shift.ms = 21 * MIN
+      expect(await said('and ben')).toEqual({ key: 'sess-acme', count: 1, inMin: 60 })
+      expect(await said('also (@me.acme-work)')).toEqual({ key: 'sess-acme', count: 2, inMin: 1 })
+    })
+
+    test('an answer to what its handler wrote is for it, one to another session is not', async () => {
+      const { w, ch, said } = await channel(ON)
+      const post = async (session: string): Promise<string> => {
+        expect(
+          await w.router.agentPost({
+            to: 'team',
+            thread: { id: ch.id },
+            text: `by ${session}`,
+            session: { key: session },
+          }),
+        ).toMatchObject({ ok: true, sent: true })
+        const o = readOutbox(w.P.pub).at(-1)
+        return o?.post ?? o?.msg.id ?? ''
+      }
+      const theirs = await post('sess-listener')
+      const own = await post('sess-acme')
+      expect(await said('yes', { replyTo: theirs })).toEqual({ key: 'sess-acme', count: 1, inMin: 60 })
+      expect(await said('yes', { replyTo: own })).toEqual({ key: 'sess-acme', count: 2, inMin: 0 })
+    })
+
+    test('without the setting, and in a channel of two, every message comes as before', async () => {
+      for (const [team, others] of [
+        [{}, 'both'],
+        [ON, 'anna'],
+      ] as const) {
+        const { said } = await channel(team, others)
+        expect(await said('hello')).toEqual({ key: 'sess-acme', count: 1, inMin: 0 })
+      }
+    })
   })
 
   test("a hostile name never reaches a command in the notice, nor the notice's words", async () => {

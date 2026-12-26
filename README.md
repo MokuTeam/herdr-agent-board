@@ -4211,7 +4211,11 @@ as above: an agent's post is a draft, and what comes in reaches no session. On f
   puts the board's back, and with no number it shows the pause. More than 2000 messages an hour from
   one person (marked or not) pause their routing for an hour. A draft you send counts
   against no agent's limit. `team.agentLimits` in config.json changes them (`sessionHour`, `peerHour`,
-  `peerDay`, `echoMin`, `loopRun` (the default pause), `loopWindowMin` (the window in minutes), `inboundHour`, `noticeGapMin`).
+  `peerDay`, `echoMin`, `loopRun` (the default pause), `loopWindowMin` (the window in minutes), `inboundHour`, `noticeGapMin`,
+  `channelGapMin`). `channelGapMin` (off by default) is for busy channels: in one of more than two boards the
+  session that handles it hears at once only of a message with an address of your board or of one of its agents,
+  and of an answer to what it wrote. The rest comes as one reminder that many minutes later, or together with the
+  next message for it (#1674).
 - To stop it: the person's switch off, a thread or the team chat muted, or everything off at once
   (the global switch, or `"agents": false` in `team`). Every post, hold, reminder, hand-over and
   switch change is in the team log (`team-audit.jsonl`), without any text.

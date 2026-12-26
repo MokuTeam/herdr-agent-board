@@ -101,13 +101,15 @@ export interface NoticeEntry {
   teamThread?: unknown
   teamCount?: unknown
   claim?: unknown
+  /** When it goes out. */
+  next?: number
 }
 
 export interface NoticeSchedule {
   list(): NoticeEntry[]
   add(entry: { key: string; name?: string; text: string; next: number; teamThread: string; teamCount: number }): void
-  /** Changes a pending notice's text and count; false when it is gone or on its way. */
-  update(id: string, text: string, count: number): boolean
+  /** Changes a pending notice's text and count, and when it goes with `next`; false when it is gone or on its way. */
+  update(id: string, text: string, count: number, next?: number): boolean
 }
 
 export type AgentPostResult =
@@ -459,6 +461,24 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     const space = byAlias(m.head, world)
     const hit = !space || !m.tail ? space : (byHandle(m.tail, world) ?? byAlias(m.tail, world))
     return { word: m.written, hit: open(hit, world) }
+  }
+
+  /**
+   * Whether a channel's message is for `session`, which handles it (#1674): it has an address of this board or of
+   * an agent of it anywhere in it, or answers what that session wrote. True when its text is not to be found.
+   */
+  function meantFor(session: string, e: InboundEvent): boolean {
+    const said = readAllInbox()[e.from]?.find(i => i.id === e.id)
+    if (e.at || !said) return true
+    const words = [mentionWord(team.view()?.me.name ?? ''), ...Object.values(readDirectoryState().aliases)]
+    if (addressesIn(said.text).some(a => words.some(w => w.toLowerCase() === a.who))) return true
+    const { replyTo } = said
+    return (
+      !!replyTo &&
+      Object.values(readAllOutbox())
+        .flat()
+        .some(o => (o.post ?? o.msg.id) === replyTo && !!o.session && resolveRef(o.session).key === session)
+    )
   }
 
   function tellAddressed(
@@ -887,7 +907,9 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       // the MCP (`team` wait), which finds them by their unread count. Nothing goes in the schedule.
       if (known.some(i => i.key === target.key && i.service)) return
       const base = { who, agent: e.via === 'agent', ref, team: isTeam, route: !handler }
-      notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t)
+      const later = limits().channelGapMin
+      const waits = later > 0 && !!handler && (rec?.members?.length ?? 0) > 2 && !meantFor(target.key, e)
+      notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t, false, waits ? later : 0)
     },
 
     ownerAddressed(thread, id, address) {
@@ -1121,7 +1143,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
    * One notice per session and thread at a time: a pending one counts the new message instead,
    * and the next waits out the gap after the last. `text` is given the count. An addressed notice
    * (`named`, #875) keeps its words while it waits: a plain message after it only adds to its count,
-   * so the message to answer is not lost.
+   * so the message to answer is not lost. With `later` (#1674) a new one goes out that many minutes from now;
+   * a message that does not wait takes a pending one along, at the time it would have gone itself.
    */
   function notify(
     target: SessionRef,
@@ -1129,6 +1152,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     text: string | ((count: number) => string),
     t: number,
     named = false,
+    later = 0,
   ): void {
     target = resolveRef(target)
     const mark = `${target.key}\n${thread}`
@@ -1143,9 +1167,14 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         mine.find(e => e.teamThread === thread && e.key === target.key) ?? mine.find(e => e.teamThread === thread)
       const said = named ? undefined : namedNotice.get(mark)
       const words = (n: number): string => (said ? said(n) : typeof text === 'string' ? text : text(n))
+      const next = Math.max(t, (lastNotice.get(mark) ?? 0) + limits().noticeGapMin * 60_000)
       if (pending) {
         const n = (typeof pending.teamCount === 'number' ? pending.teamCount : 1) + 1
-        if (schedule.update(pending.id, words(n), n)) return
+        const sooner = limits().channelGapMin > 0 && !later && (pending.next ?? 0) > next
+        if (schedule.update(pending.id, words(n), n, sooner ? next : undefined)) {
+          if (sooner) lastNotice.set(mark, next)
+          return
+        }
       }
       // A new notice: a plain one says only what it says.
       if (!named) namedNotice.delete(mark)
@@ -1156,14 +1185,12 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         audit('notice_dropped', null, { thread, session: target.key })
         return
       }
-      const gap = limits().noticeGapMin * 60_000
-      const next = Math.max(t, (lastNotice.get(mark) ?? 0) + gap)
-      lastNotice.set(mark, next)
+      if (!later) lastNotice.set(mark, next)
       schedule.add({
         key: target.key,
         ...(target.name && { name: target.name }),
         text: plain(1),
-        next,
+        next: later ? t + later * 60_000 : next,
         teamThread: thread,
         teamCount: 1,
       })
@@ -1193,6 +1220,8 @@ export const noticeSchedule: NoticeSchedule = {
       teamThread: e.teamThread,
       teamCount: e.teamCount,
     }),
-  update: (id, text, count) =>
-    !!updateEntry(id, entry => (entry.claim ? undefined : { ...entry, text, teamCount: count })),
+  update: (id, text, count, next) =>
+    !!updateEntry(id, entry =>
+      entry.claim ? undefined : { ...entry, text, teamCount: count, ...(next !== undefined && { at: next, next }) },
+    ),
 }
