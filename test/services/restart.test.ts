@@ -4,10 +4,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { dirname, join } from 'node:path'
+import { askRestart, askSleep } from '../../src/adapters/schedule-store.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import { WAKE_SHIPPED } from '../../src/core/wake/config.ts'
 import { unusedPort } from '../support/board-server.ts'
+import { isolatedHome } from '../support/env.ts'
+import { limitScreen } from '../support/limit-screen.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
@@ -385,6 +388,48 @@ test.skipIf(process.platform === 'win32')(
     assert.deepEqual(renames(box), [['agent', 'rename', 'p1', 'ben-notes']])
   },
 )
+
+test("a restart a session asked for waits for the usage limit; the user's does not", async () => {
+  const box = await sandbox()
+  herdrWith(box, 'idle', { 'agent read': { text: limitScreen() } })
+  const wake = await fakeWake(box)
+  config(box, { wakeUrl: wake.url })
+  const asked = await agentCli(box, ['restart'], { HERDR_PANE_ID: 'p1' })
+  assert.equal(asked.code, 0, asked.out)
+  await scheduler(box, { wakeUrl: wake.url })
+  const only = (): Stored | null => read(box, String(entries(box)[0]).replace('.json', ''))
+  await until(() => only()?.why === 'limit')
+  assert.deepEqual(wake.calls(), [])
+
+  // One an older version wrote says who asked by `from`; the user's carries neither.
+  const user = await sandbox()
+  herdrWith(user, 'idle', { 'agent read': { text: limitScreen() } })
+  const userWake = await fakeWake(user)
+  put(user, { id: 'eeee01', from: { key: 's2', name: 'Master' } })
+  put(user, { id: 'eeee02', by: 'user', key: 's9', pane: 'p9' })
+  await scheduler(user, { wakeUrl: userWake.url })
+  await until(() => read(user, 'eeee01')?.why === 'limit')
+  assert.deepEqual(userWake.calls(), [])
+  rmSync(join(dirOf(user), 'eeee01.json'))
+  put(user, { id: 'eeee03', by: 'user' })
+  await until(() => userWake.calls().includes('/sleep'))
+})
+
+test("the user asking again takes the usage limit's hold off a restart or a sleep a session asked for", () => {
+  const home = isolatedHome()
+  const before = process.env.LOCALAPPDATA
+  process.env.LOCALAPPDATA = home
+  onTestFinished(() => {
+    process.env.LOCALAPPDATA = before
+  })
+  const agent = { key: 'k1', by: 'agent', keepLimit: true }
+  for (const ask of [askRestart, askSleep]) {
+    assert.equal(ask(agent).entry.keepLimit, true)
+    assert.equal(ask({ key: 'k1', by: 'user' }).entry.keepLimit, false)
+    // A session asking over the user's does not hold theirs.
+    assert.equal(ask(agent).entry.keepLimit, false)
+  }
+})
 
 test('a turn, the user’s draft and background tasks hold a restart back, without counting as tries', async () => {
   const box = await sandbox()

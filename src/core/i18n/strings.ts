@@ -360,6 +360,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'The message is typed into {name}, but its screen did not show it in the input box, so it was not sent. Check it in herdr',
     'err.working': '{name} is working',
     'err.draft': '{name} has unsent text in its input box',
+    'err.limitWait': '{name} waits for its usage limit to reset: only your own message goes in now',
     'err.enterLost':
       'The message is typed into {name}, but Enter did not send it: it stays in the input box, press Enter there',
     'err.sessionChanged': '{name}: another session is in that pane now, refresh the board',
@@ -865,6 +866,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
     'sched.dayAway': 'Waits: MokuPilot is not running',
+    'sched.limitWait': 'Waits: the usage limit',
     'sched.codexDeliveryUnknown': 'Delivery unconfirmed. Check the Codex conversation before resending.',
     'sched.mode.onTime': 'On time',
     'sched.mode.idle': 'When free',
@@ -1264,6 +1266,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Сообщение напечатано в {name}, но на экране его не видно в поле ввода, поэтому оно не отправлено. Проверь в herdr',
     'err.working': '{name} сейчас работает',
     'err.draft': '{name}: в поле ввода недописанный текст',
+    'err.limitWait': '{name} ждёт сброса лимита: сейчас введётся только ваше сообщение',
     'err.enterLost':
       'Сообщение напечатано в {name}, но Enter его не отправил: оно осталось в поле ввода, нажми там Enter',
     'err.sessionChanged': '{name}: в панели теперь другая сессия, обнови доску',
@@ -1777,6 +1780,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',
     'sched.dayAway': 'Ждёт: MokuPilot не запущен',
+    'sched.limitWait': 'Ждёт: сброса лимита',
     'sched.codexDeliveryUnknown': 'Доставка не подтверждена. Проверь диалог Codex перед повторной отправкой.',
     'sched.mode.onTime': 'Вовремя',
     'sched.mode.idle': 'Когда свободна',
