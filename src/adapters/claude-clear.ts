@@ -4,20 +4,22 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { UUID_RE } from '../core/call-start.ts'
 import { sameDir } from '../core/launch/names.ts'
+import {
+  type ClaudeClearMove,
+  existsText,
+  isMove,
+  isSid,
+  movePath,
+  movesDir,
+  readClearMove,
+} from './claude-clear-moves.ts'
 import { agentGet } from './herdr.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 import { run } from './process.ts'
 
 type End = { from: string; terminal: string; profile: string; caller: string; at: number }
-export type ClaudeClearMove = { from: string; to: string; profile: string; at: number }
-
-const movesDir = (): string => join(stateDir(), 'claude-clear', 'ready')
-const movePath = (to: string): string => join(movesDir(), `${to}.json`)
-const existsText = (v: unknown): v is string => typeof v === 'string' && v.length > 0
-const isSid = (v: unknown): v is string => existsText(v) && UUID_RE.test(v)
 const isEnd = (v: unknown): v is End =>
   isRecord(v) &&
   isSid(v.from) &&
@@ -26,19 +28,6 @@ const isEnd = (v: unknown): v is End =>
   existsText(v.caller) &&
   typeof v.at === 'number' &&
   Number.isFinite(v.at)
-const isMove = (v: unknown): v is ClaudeClearMove =>
-  isRecord(v) &&
-  isSid(v.from) &&
-  isSid(v.to) &&
-  v.from !== v.to &&
-  existsText(v.profile) &&
-  typeof v.at === 'number' &&
-  Number.isFinite(v.at)
-
-export function readClearMove(to: string): ClaudeClearMove | null {
-  const move = isSid(to) ? readJson(movePath(to), isMove) : null
-  return move?.to === to ? move : null
-}
 
 export function clearMoves(): ClaudeClearMove[] {
   const dir = movesDir()

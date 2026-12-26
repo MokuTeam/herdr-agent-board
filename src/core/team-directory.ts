@@ -250,6 +250,23 @@ export function leadingMention(text: string): { who: string; code: string; rest:
   return { who: m[1] as string, code: m[2] as string, rest: text.slice(m[0].length).replace(/^[\s,:;]+/, '') }
 }
 
+// Read as leadingMention reads one, anywhere in a text: a word of its own, in brackets too, with a
+// full stop after it only where the text goes on with a space or ends.
+const ADDRESS = new RegExp(
+  `(?<=(?:^|\\s)[(\\[]*)@([^\\s.@]{1,43})\\.([a-z0-9][a-z0-9-]{0,${MAX_CODE - 1}})(?=$|[\\s,:;!?)\\]]|\\.(?:\\s|$))`,
+  'gu',
+)
+
+/** The codes of the addresses `@name.code` a text writes (the name in any case, the code as is). */
+export const addressCodes = (text: string, name: string): string[] =>
+  [...text.matchAll(ADDRESS)].flatMap(m => (m[1]?.toLowerCase() === name.toLowerCase() ? [m[2] as string] : []))
+
+/** `text` with the address `@name.code`, wherever addressCodes finds it, replaced by a space. */
+export const withoutAddress = (text: string, name: string, code: string): string =>
+  text.replace(ADDRESS, (all, who: string, c: string) =>
+    c === code && who.toLowerCase() === name.toLowerCase() ? ' ' : all,
+  )
+
 /** The peer a mention's name stands for: by its name without spaces (any case), or its id; null when none or several. */
 export function peerOfWord<T extends { peer: string; name: string }>(word: string, roster: readonly T[]): T | null {
   const byId = roster.filter(p => p.peer === word)
