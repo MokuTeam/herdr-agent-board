@@ -926,7 +926,8 @@ class Run {
           ? await this.ctx.setAsk?.(
               w.head.waitingOn,
               spec ? { spec, thread: { id: w.head.id, key: w.head.key, ask: w.entry.id }, reserved } : undefined,
-              w.entry.id,
+              // Only where a service may answer (#1402): else the card is written as it was.
+              anyAnswerGrant() ? w.entry.id : undefined,
             )
           : undefined
         // A service may answer it only when marked (#1402); the decision, when there is one, is noted with it.
