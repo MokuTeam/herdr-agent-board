@@ -116,7 +116,7 @@ export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--
 board thread post <key> [--status next|doing|waiting|owner|done|dropped] [--summary "<line>"] [--waiting "<on what>"]
                         [--file <path>]... [--link <url>]... [--reply <entry>] [--notify <session>]... [--private] [--settle] ["<text>"]
 board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]... [--notify <session>]...
-board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on) [--service-ok]
+board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on)
 board thread set <key> [--title "<t>"] [--assignee <session|none>] [--lane <id>] [--parent <key|none>]
 board thread show <key> [--last <n>] [--since <n>] [--full]
 board thread list [--mine | --lane <id> | --all] [--status <s>] [--done]
@@ -166,7 +166,7 @@ board thread brief <key>                       the case for a fresh session: sta
 const usageText = (cfg: ThreadsConfig | null): string =>
   [
     // `--service-ok` (#1402) only where some owner service holds the answer grant.
-    anyAnswerGrant() ? THREAD_USAGE : THREAD_USAGE.replace(' [--service-ok]', ''),
+    anyAnswerGrant() ? THREAD_USAGE.replace('(the flags: decisions on)', '$& [--service-ok]') : THREAD_USAGE,
     ...(cfg?.cases ? [CASES_USAGE] : []),
     ...(cfg?.verify ? [VERIFY_USAGE] : []),
   ].join('\n')

@@ -241,7 +241,7 @@ A granted service sees one more tool on `/mcp`, `owner_questions`; its token is 
   (its number) or `text`; where the question has options, only `option`. Only the question named is
   answered, and only while its session's card still shows it: one answered (also in the terminal),
   withdrawn or replaced, or with another question asked since, is refused and listed with
-  `why: "gone"`. The same answer again says `repeated` and writes nothing; while the session has not had
+  `why: "gone"`. The question is matched by its id, never by its words. The same answer again says `repeated` and writes nothing; while the session has not had
   the line, the repeat delivers it. `told: false, queued: true` means the session did not take the
   line yet; the schedule types it later.
 
@@ -253,6 +253,13 @@ with that tag. A repeat after a failure types nothing once the session has asked
 run `board done` with a result or closed the thread: the service is told so. The line says that it
 answers only that question and confirms nothing else. Taking the grant away or revoking the service
 takes back a line that still waits in the schedule.
+
+**Looked at again right before typing.** An answer that waits or is being typed is not typed once the
+grant is gone, and a default is not typed once a service has answered its question. A node types a
+service's answer only while its own card still shows that question: one answered in the node's
+terminal, which this board had not heard of yet, gets `code: "undelivered"` (on a queued answer, on
+the next repeat), and the Team audit log says so. This board's record then still names the service's
+answer. A grant taken away while a node is waking its session does not stop the line already sent to it.
 
 **Only the asking session's own.** A question asked in another session's name (`--session`), here or on a
 node, is never marked.

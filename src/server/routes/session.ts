@@ -298,7 +298,9 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item) && !item.day
   const free = agy || claude || (verifyDelivery && (continued || body.idleOnly === true))
   // A master's answer through an owner service (#1402): typed only while this card still shows the question.
-  const asked = Array.isArray(body.asked) ? body.asked.filter((id): id is string => typeof id === 'string') : null
+  const answerTo = Array.isArray(body.answerTo)
+    ? body.answerTo.filter((id): id is string => typeof id === 'string')
+    : null
   const payload = [
     body.session ?? null,
     body.text,
@@ -344,7 +346,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       anyway,
       verifyDelivery,
       free,
-      ...(asked && { stillOpen: () => cardShows(readCard(item.key), asked) }),
+      ...(answerTo && { stillOpen: () => cardShows(readCard(item.key), answerTo) }),
       ...(typeof body.codexRun === 'string' && { codexRun: body.codexRun }),
       ...(draft && { draft: true }),
       ...(agy

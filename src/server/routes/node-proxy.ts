@@ -869,7 +869,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           session: item.session ?? null,
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
-          ...(o.asked && { asked: o.asked }),
+          ...(o.asked && { answerTo: o.asked }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
           ...(verifyDelivery && o.codexRun && { codexRun: o.codexRun }),
           ...(o.continuationBudgetMs !== undefined && {
