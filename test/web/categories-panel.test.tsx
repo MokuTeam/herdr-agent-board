@@ -659,9 +659,14 @@ describe('a lane’s usual profile', () => {
     const on = reactBody({ categories, teamRev: 1 })
     expect(boxes(on)).toHaveLength(1)
     expect(boxes([rowOf(on, 'video')])).toHaveLength(1)
-    // A node's page: no box, a line that says where it is set.
-    const node = reactBody({ categories, teamRev: 1, nodeMaster: { name: 'main-board' } })
-    expect(boxes(node).map(el => el.tag)).toEqual(['p'])
+    // A node's page: the same box for the main board's lanes, none for a lane only the node has.
+    const node = reactBody({
+      categories: [...categories, cat({ id: 'mine', title: 'Mine', nodeOnly: true })],
+      teamRev: 1,
+      nodeMaster: { name: 'main-board' },
+    })
+    expect(boxes(node)).toHaveLength(1)
+    expect(boxes([rowOf(node, 'video')])).toHaveLength(1)
   })
 
   test('an agent’s lane has no usual profile; one shown profile: no field at all', () => {

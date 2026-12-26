@@ -37,6 +37,8 @@ export interface BoardCategory {
   profile?: string
   /** Its name is marked an everyday word (#1676). */
   plainName?: true
+  /** On a node's page that draws its master's lanes: one only the node has. */
+  nodeOnly?: true
   /**
    * Its sub-lanes (#1251), only while sub-lanes are on and it has any: the configured ones in their
    * order, then those only cards name.

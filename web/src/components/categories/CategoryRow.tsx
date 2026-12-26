@@ -51,8 +51,6 @@ export interface CategoryRowProps {
   folders: FolderSources
   /** While Team is on: the row offers to mark its name an everyday word (#1676). */
   team?: boolean | undefined
-  /** On a node's page: the main board's name, where that mark is set. */
-  main?: string | undefined
   /** While sub-lanes are on (#1251): sessions in a sub-lane of it now; none given: no sub-lanes shown. */
   subCount?: ((sub: string) => number) | undefined
 }
@@ -188,7 +186,6 @@ export interface CategoryRowViewProps {
   /** What its usual profile can be; null: no such field, as before profiles. */
   profiles: { id: string; title: string }[] | null
   team?: boolean | undefined
-  main?: string | undefined
   onSwatch?: () => void
   on?: RowHandlers
   rowRef?: Ref<HTMLDivElement>
@@ -333,11 +330,8 @@ export function CategoryRowView(props: CategoryRowViewProps) {
           </select>
         </label>
       )}
-      {props.team && c.configured && c.id !== 'personal' && c.id !== 'other' && props.main !== undefined && (
-        // A node's page shows this computer's lanes, and Team reads the main board's: no box here.
-        <p className="cat-plain">{t('cat.plainNameMain', { name: props.main })}</p>
-      )}
-      {props.team && c.configured && c.id !== 'personal' && c.id !== 'other' && props.main === undefined && (
+      {props.team && c.configured && !c.nodeOnly && c.id !== 'personal' && c.id !== 'other' && (
+        // On a node's page too: its lanes are the main board's, whose Team reads the mark.
         <label className="cat-plain">
           <input
             type="checkbox"
