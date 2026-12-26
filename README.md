@@ -663,6 +663,9 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   `scheduleWaitMin`, and the reaper and the memory guard do not put the session to sleep.
   Neither does another session's `board sleep`, `restart` or `archive`: a queued sleep or restart
   waits for the line to go, a direct one says the session waits for its limit. Your own still work.
+  A limit that resets early leaves that line up: what was held is typed once another running
+  session of the same profile and model on that computer has been answered for a turn begun after
+  the last refusal. With no such session it goes when Claude continues by itself.
 - Files, folders and links in the thread. A path an agent writes (absolute, `~/...`, a
   `herdr-reveal:` or `file:` link, or relative to the session's folder in `code`, with an
   optional `:line`) becomes a chip once the board finds it on disk; file tool calls in the
