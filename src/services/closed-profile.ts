@@ -17,6 +17,7 @@ import { type ClosedView, closedCaller, hasClosedProfile } from '../core/closed-
 import { isOwnerServiceKey } from '../core/owner-services.ts'
 import type { Profile } from '../core/profiles.ts'
 import type { Config } from '../core/types.ts'
+import { paneInfo } from './launch/spawn-agent.ts'
 
 /**
  * Set by the board's MCP server on the commands it runs (entrypoints/mcp-http.ts): the agent the
@@ -89,6 +90,9 @@ interface PaneFacts {
   session?: string | null
 }
 
+/** The session herdr says runs in a pane, as either of its readings has it. */
+const paneSession = (p: PaneFacts | undefined): string | null | undefined => p?.agent_session?.value || p?.session
+
 export interface ClosedProbe {
   cfg: Pick<Config, 'categories'>
   cwd: string
@@ -99,18 +103,24 @@ export interface ClosedProbe {
   paneOf?: (pane: string) => Promise<PaneFacts | undefined>
 }
 
-/** The closed caller's view; null for everyone else. */
+/**
+ * The closed caller's view; null for everyone else. Which session it is, one place says (#1642):
+ * the registry of the closed profile it descends from. The env counts only where it agrees; a
+ * command run by the board's MCP server is named by that server.
+ */
 export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
   if (!hasClosedProfile(readConfigFile())) return null
   const env = o.env ?? process.env
   const profiles = loadProfiles()
   const pane = env.HERDR_PANE_ID
-  let key = o.session || env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || ''
+  const said = o.session || env.CLAUDE_CODE_SESSION_ID || ''
+  let key = said || env.CODEX_THREAD_ID || ''
   let paneAgent = ''
+  const paneOf = async () => (pane ? await (o.paneOf ?? paneInfo)(pane).catch(() => undefined) : undefined)
   if (!key && pane) {
-    const p = await o.paneOf?.(pane).catch(() => undefined)
+    const p = await paneOf()
     paneAgent = p?.agent ?? ''
-    if (paneAgent) key = p?.agent_session?.value || p?.session || `pane-${pane}`
+    if (paneAgent) key = paneSession(p) || `pane-${pane}`
   }
   const via = env[VIA_MCP]
   const viaMcp = !!via
@@ -122,9 +132,9 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
         ? 'pi'
         : [via === '1' ? '' : via, paneAgent].find(a => a && a !== 'claude') || null
   const from = await ancestors(profiles).catch(() => [])
-  // What a closed profile's own registry names is who this is, whatever the env or a flag says.
   const shutDirs = new Set(profiles.filter(p => p.closed === true).map(p => p.dir))
-  const registered = from.find(a => a.session && shutDirs.has(a.dir))?.session
+  const shutFrom = from.filter(a => shutDirs.has(a.dir))
+  const registered = shutFrom[0]?.session ?? ''
   if (registered) key = registered
   const card = key ? readCard(key) : null
   const closed = closedCaller({
@@ -140,5 +150,30 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
   })
   if (!closed) return null
   const lane = (typeof card?.category === 'string' && card.category) || categoryFor(o.cfg as Config, o.cwd) || null
-  return { self: key, profile: closed.profile, lane }
+  const view: ClosedView = { self: key, profile: closed.profile, lane }
+  // Under the server the processes are the server's own: they name nobody, unless a closed one.
+  if (viaMcp && !shutFrom.length) return { ...view, relayed: true, pane: true }
+  // Another session named than the one it is: by the env, or by a hook's input once that has a card.
+  const another = !!said && said !== registered && (!o.session || !!readCard(said))
+  if (!registered || another) view.stranger = true
+  else if (o.session) view.self = o.session
+  if (!view.stranger && pane) {
+    const there = paneSession(await paneOf())
+    if (there === view.self) view.pane = true
+    else if (there) view.foreignPane = true
+  }
+  return view
+}
+
+/**
+ * The env of a closed caller, made to name it and nobody else: every command then takes its own
+ * session from here. What herdr does not confirm is dropped.
+ */
+export function adoptSelf(view: ClosedView, env: Record<string, string | undefined> = process.env): void {
+  if (view.relayed) return
+  env.CLAUDE_CODE_SESSION_ID = view.self
+  delete env.CODEX_THREAD_ID
+  delete env.ANTIGRAVITY_CONVERSATION_ID
+  delete env.PI_CODING_AGENT
+  if (!view.pane) delete env.HERDR_PANE_ID
 }

@@ -8,6 +8,14 @@ import type { Card, Config, Item } from './types.ts'
 
 /** The closed caller: its own key ('' when not known), profile (null: not known) and lane. */
 export interface ClosedView {
+  /** The processes it came from do not say which session this is, or say another than it names. */
+  stranger?: boolean
+  /** herdr reports another session in the pane its env names. */
+  foreignPane?: boolean
+  /** The pane its env names is its own, as herdr says. */
+  pane?: boolean
+  /** It runs under the board's MCP server, which says who calls. */
+  relayed?: boolean
   self: string
   profile: string | null
   lane: string | null

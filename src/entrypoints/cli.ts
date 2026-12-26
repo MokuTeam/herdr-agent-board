@@ -162,6 +162,7 @@
 //                            changes devices (#696)
 // --session <id|name|pane> targets another session's card (for coordinating sessions).
 
+import '../services/held-folders.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
@@ -183,7 +184,7 @@ import {
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
-import { peekReply, spendReply } from '../adapters/closed-store.ts'
+import { claimReply, peekReply, releaseReply, spendReply } from '../adapters/closed-store.ts'
 import { codexStartArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
@@ -319,7 +320,7 @@ import {
   findCardCallWaitByCallId,
   formatCallStartReceiptJson,
 } from '../services/call-start.ts'
-import { closedView } from '../services/closed-profile.ts'
+import { adoptSelf, closedView } from '../services/closed-profile.ts'
 import { threadsView, veiledEntry } from '../services/closed-veil.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { type MoveOutcome, moveMany } from '../services/move.ts'
@@ -719,6 +720,8 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
   if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
   if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
   if (cmd === 'presence' && words.length > 0) throw refused()
+  // A watch's command is the board's to run, outside this session's permissions: not for it.
+  if (cmd === 'wait' && flagWords.includes('--probe')) throw refused()
   if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
     const id = words[0].toLowerCase()
     const own = (await resolveSession()).key
@@ -1067,12 +1070,19 @@ async function boardProfiles(): Promise<ProfileSet> {
 async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof sendOnce> {
   const word = args[0].trim()
   const answering = closed && peekReply(word, closed.self) !== null
-  const r = await sendOnce(...args)
-  if (!answering) return r
+  if (!answering) return sendOnce(...args)
+  // One send at a time goes by an address.
+  if (!claimReply(word))
+    return { code: 1, out: [], err: ['board send: not sent: this address is being answered already'] }
+  const r = await sendOnce(...args).catch(err => {
+    releaseReply(word)
+    throw err
+  })
   if (r.code === 0) {
     spendReply(word)
     return r
   }
+  releaseReply(word)
   // What the board says of itself names nobody; anything else may, and is not repeated.
   const own = r.err.filter(l => l.startsWith('the board '))
   const err = 'board send: not sent: check the text and the files; the address still works'
@@ -1868,7 +1878,13 @@ async function main(): Promise<void> {
   }
 
   closed = await closedView({ cfg, cwd: process.cwd(), paneOf })
-  if (closed && (await closedCommand(closed))) return
+  if (closed) {
+    // Who calls is the board's to tell: another's id or pane in the env opens nothing.
+    if (closed.stranger || closed.foreignPane)
+      throw new Error(`board ${cmd}: not available to sessions of this profile`)
+    adoptSelf(closed)
+    if (await closedCommand(closed)) return
+  }
 
   if (cmd === 'cats') {
     if (await tryNodeRead('cats', "note: the board's computer is not reachable; showing this node's categories only"))
