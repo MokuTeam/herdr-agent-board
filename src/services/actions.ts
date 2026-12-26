@@ -603,6 +603,33 @@ export async function readyToSleep(
   }
 }
 
+/**
+ * Whether the account takes work again although `item` still shows its wait for the usage limit (an
+ * early reset leaves that line up until Claude's own time). Said by another session of the same profile
+ * and model on this computer: a real reply to a turn begun after the latest refusal any of them got.
+ * A limit can be one model's, so another model's reply says nothing; a subagent's and a `<synthetic>`
+ * line are not the session's model (core/transcript.ts).
+ */
+function limitOver(deps: Deps, item: Item): boolean {
+  const dir = itemProfile(item, deps.profiles().list)?.dir ?? item.profileFolder
+  if (!dir || !item.session) return false
+  const home = deps.homes.forDir(dir)
+  const mine = home.transcriptInfo(item.transcript ?? home.transcriptPath(item.session, item.cwd ?? ''))
+  if (mine?.lostAccess?.kind !== 'limit' || !mine.model) return false
+  let refused = mine.lostAccess.at
+  let answered = 0
+  for (const [id, s] of home.liveSessions()) {
+    const info = id === item.session ? null : home.transcriptInfo(home.transcriptPath(id, s.cwd ?? ''))
+    if (info?.model !== mine.model) continue
+    if (info.lostAccess?.kind === 'limit') refused = Math.max(refused, info.lostAccess.at)
+    else if (!info.lostAccess) {
+      const asked = readCard(id)?.lastPromptAt ?? 0
+      if (asked && (info.modelAt ?? 0) > asked) answered = Math.max(answered, asked)
+    }
+  }
+  return answered > refused
+}
+
 /** What Claude's own registry in `dir` says a session is at: 'busy' a turn, 'tasks' a background command or a Monitor. */
 function claudeAtWork(deps: Deps, session: string | null | undefined, dir: string): 'busy' | 'tasks' | null {
   const status = session ? deps.homes.forDir(dir).liveSessions().get(session)?.status : undefined
@@ -1196,8 +1223,9 @@ export async function send(
       // also refuse a draft: Enter would send both it and the reminder.
       const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
       const draft = inputDraft(screen)
-      // Typed now it would only hit the limit again. What the user sends themselves goes in all the same.
-      if ((guardDraft || holdAtLimit) && limitWait(screen))
+      // Typed now it would only hit the limit again, unless it has reset early (limitOver). What the
+      // user sends themselves goes in all the same.
+      if ((guardDraft || holdAtLimit) && limitWait(screen) && !limitOver(deps, item))
         return { ok: false, busy: true, limit: true, error: t('err.limitWait', { name: item.name }) }
       if (draft === null || (guardDraft && draft !== '')) {
         return {
