@@ -43,6 +43,11 @@ export interface AgentLimits {
   inboundHour: number
   /** At most one notice per thread to a session this often, in minutes. */
   noticeGapMin: number
+  /**
+   * Channels of more than two boards (#1674): what is not for the session that handles one waits this many
+   * minutes and comes as one notice. 0: it comes as any other message.
+   */
+  channelGapMin: number
 }
 
 export const DEFAULT_LIMITS: AgentLimits = {
@@ -54,6 +59,7 @@ export const DEFAULT_LIMITS: AgentLimits = {
   loopWindowMin: 10,
   inboundHour: 2000,
   noticeGapMin: 2,
+  channelGapMin: 0,
 }
 
 /** config.json's `team.agentLimits` over the defaults: whole numbers of 1 or more only. */

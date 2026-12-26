@@ -99,6 +99,7 @@ test('limits: whole numbers of 1 or more from config.json, the defaults for anyt
     inboundHour: 2000,
     loopRun: 20,
     loopWindowMin: 10,
+    channelGapMin: 0,
   })
 })
 
