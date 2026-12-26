@@ -4,8 +4,11 @@
 // or render of a conversation. A move asked on the page runs as a `board switch` child of this
 // process (POST /api/session/<key>/switch), never in it: its reads and renders of a session file can
 // take a gigabyte.
+
 import { join } from 'node:path'
+import { readConfigFile } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { hasClosedProfile } from '../../core/closed-view.ts'
 import { t } from '../../core/lang.ts'
 import { LEN } from '../../core/node-items.ts'
 import { parseSwitchTarget } from '../../core/session-switch.ts'
@@ -197,6 +200,8 @@ export function switchRoutes(app: SwitchApp): Route[] {
           ...(model ? ['--model', model] : []),
           ...(body.trust === true ? ['--trust'] : []),
           ...(body.allowCut === true ? ['--allow-cut'] : []),
+          // The page warned of a closed profile before asking (#1642).
+          ...(hasClosedProfile(readConfigFile()) ? ['--into-closed'] : []),
           '--json',
           '--session',
           item.key,

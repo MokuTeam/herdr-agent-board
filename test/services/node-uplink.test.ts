@@ -689,10 +689,10 @@ describe("the master's side", () => {
       item(W, 'Worker', 'work', { closed: true }),
       item(X, 'zq7markname', 'default', { category: 'zq7marklane' }),
     ]
-    const run = async (session: string, argv: string[], closed = true): Promise<UplinkResult> => {
+    const run = async (session: string, argv: string[], closed = true, cmd = 'thread'): Promise<UplinkResult> => {
       const id = `t-${Math.random().toString(16).slice(2, 10)}`
       const posted: UplinkResult[] = []
-      const call = { id, cmd: 'thread', argv, session, lane: null, ...(closed && { closed }) }
+      const call = { id, cmd, argv, session, lane: null, ...(closed && { closed }) }
       const link = standIn((path, init) => {
         if (path === '/api/node/uplink') return streamOf([call], init.signal)
         posted.push(JSON.parse(String(init.body)))
@@ -734,6 +734,17 @@ describe("the master's side", () => {
     expect(text).toContain('no thread "atlas-1"')
     expect(text).not.toContain('zq7mark')
     expect(text).not.toContain(X)
+    // An older node says nothing of closed and prints what it is sent: an answer to a sender that is
+    // gone names nobody, and the address is there to try again.
+    const { newReply } = await import('../../src/adapters/closed-store.ts')
+    const token = newReply(`@server-1:${M}`, '@server-1:zq7mark-gone')
+    for (const words of ['hello', 'again']) {
+      const lost = await run(M, [token, words], false, 'send')
+      expect(lost.code).toBe(1)
+      const said = [...lost.out, ...lost.err].join()
+      expect(said).not.toContain('zq7mark')
+      expect(said).toContain('the address still works')
+    }
   })
 
   test('#1126 board send --now from a node delivers urgently when possible and falls back to queue otherwise', async () => {

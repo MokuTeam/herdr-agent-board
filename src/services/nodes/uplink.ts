@@ -28,7 +28,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
-import { isReply, peekReply, spendReply } from '../../adapters/closed-store.ts'
+import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../../adapters/closed-store.ts'
 import { readConfigFile } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
@@ -600,11 +600,23 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     if (shut && !closedMay(call)) return refused(`board ${said(call.cmd)}: not available to sessions of this profile`)
     switch (call.cmd) {
       case 'send': {
-        const sent = await sendFrom(id, call, shut)
-        // An address is used up only by an answer that was taken (#1642).
+        // An answer to an address (#1642): one send at a time goes by it, and only one that was taken
+        // uses it up.
         const word = call.argv.find(isReply)
-        if (word && sent?.code === 0) spendReply(word)
-        return sent
+        const mine = word !== undefined && peekReply(word, nodeKey(id, call.session)) !== null
+        if (!mine) return sendFrom(id, call, shut)
+        if (!claimReply(word)) return failed('board send: not sent: this address is being answered already')
+        let sent: UplinkResult | null = null
+        try {
+          sent = await sendFrom(id, call, shut)
+        } finally {
+          if (sent?.code === 0) spendReply(word)
+          else releaseReply(word)
+        }
+        // What went wrong may name who the address answers, and an older node would print it as it is.
+        return sent && sent.code !== 0
+          ? failed('board send: not sent: check the text and the files; the address still works')
+          : sent
       }
       case 'agents':
         return agentsFrom(id, call)

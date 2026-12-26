@@ -1106,7 +1106,7 @@ and the sessions of its own profile (the brief, ListAgents, `board cats`, `list`
 Every other command is refused for it, and so are another profile, lane or computer. Turn it on in
 Settings, Profiles; with it on, each card's tooltip and the page's search know the code a closed
 session is told. Moving a conversation into a closed profile (move, fork, handoff, switch) asks
-first: it goes there whole.
+first: it goes there whole. `board move`, `handoff` and `switch` take `--into-closed` for that.
 
 - **Paired computers.** Set it on the computer whose profile it is. A closed session on a node works
   by the same rules through the main board: the threads of its lane, messages to its own profile,
@@ -1115,17 +1115,22 @@ first: it goes there whole.
   is named in Settings as not yet holding it.
 
 The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
-from the profile folder a parent process is registered in (not on Windows). With a closed profile
-present, a Claude session whose profile it cannot tell counts as closed. Codex, agy and pi are
-unaffected.
+from the profile folder a parent process is registered in. Which session a closed caller is, the
+parents say alone (that registry): a session id or `HERDR_PANE_ID` in the env counts only where it
+agrees, and a caller the parents do not name is refused (on Windows that was not checked). With a
+closed profile present, a Claude session whose profile it cannot tell counts as closed. Codex, agy
+and pi are unaffected.
 
-It filters what the board hands out, and no more. A session with a shell can still read the board's
-config and state folders and other profiles' transcripts on disk, call the board's loopback port by
-hand (the board cannot tell who calls), ask `herdr` itself (`herdr pane list` and `pane read` show
-every session and its screen), change config.json, move the board's folders for a command of its own
-(`APPDATA`, `LOCALAPPDATA`, `HOME`), or run a command with its environment and ancestry hidden from
-the board (on Windows parents are not looked at). To close that, deny the profile those paths and the port in its
-Claude permissions or sandbox.
+A closed session cannot move the board's folders: with a closed profile in the usual place
+(`~/.config`, `~/.local/state` of the home the system has for you), its `APPDATA`,
+`LOCALAPPDATA`, `HERDR_BOARD_CARDS_DIR` and `HOME` are not read (not on Windows).
+
+It filters what the board hands out, and no more. It holds an agent's ordinary work, any `board`
+command, and a borrowed id, flag or variable. A session with a shell that means to can still read the
+board's config and state folders and other profiles' transcripts on disk, change config.json, call the
+board's loopback port by hand (the board cannot tell who calls), ask `herdr` itself (`herdr pane
+list` and `pane read` show every session and its screen), or run a command cut off from its parents.
+To close that, deny the profile those paths and the port in its Claude permissions or sandbox.
 
 ## pi
 

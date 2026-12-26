@@ -2,7 +2,7 @@
 // or hook run by its session may print it. Every `board` command and MCP tool is named here or in
 // core/closed-view.ts CLOSED_COMMANDS; a new one in neither fails the first two tests.
 import { expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CLOSED_COMMANDS, namesAnother } from '../../src/core/closed-view.ts'
 import { HTTP_TOOLS } from '../../src/entrypoints/mcp-http.ts'
@@ -109,7 +109,22 @@ async function world(
   return { box, own, work, cwd }
 }
 
-async function run(box: Sandbox, file: string, args: string[], env: Record<string, string>, input?: unknown) {
+/**
+ * A board command or hook as a session runs it: a closed profile's session is in its registry, which
+ * is how the board knows who calls. `unregistered`: the processes say nothing of it.
+ */
+async function run(
+  box: Sandbox,
+  file: string,
+  args: string[],
+  env: Record<string, string>,
+  input?: unknown,
+  unregistered = false,
+) {
+  const dir = env.CLAUDE_CONFIG_DIR
+  const sid = env.CLAUDE_CODE_SESSION_ID ?? (input as { session_id?: string } | undefined)?.session_id
+  const own = dir && sid && !env.BOARD_VIA_MCP && !unregistered ? join(dir, 'sessions', `${process.pid}.json`) : null
+  if (own) registerClaude(dir as string, sid as string)
   const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints', file), ...args], {
     cwd: projectDir(box),
     env: { ...box.env, ...env },
@@ -118,7 +133,9 @@ async function run(box: Sandbox, file: string, args: string[], env: Record<strin
     stderr: 'pipe',
   })
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
-  return { code: await proc.exited, text: `${out}${err}` }
+  const code = await proc.exited
+  if (own) rmSync(own, { force: true })
+  return { code, text: `${out}${err}` }
 }
 
 /** Every command with words that would reach the others. */
@@ -150,6 +167,7 @@ const PROBES: string[][] = [
   ['compact'],
   ['presence'],
   ['sleep', OTHER],
+  ['wait', 'CI', '--probe', 'true'],
   ['mcp'],
   ...Object.entries(CLOSED_COMMANDS)
     .filter(([, kind]) => kind === 'refused')
@@ -614,4 +632,136 @@ test('#1642 a closed master runs its own: a thread, an executor, its report, and
   const printed = seen.join('\n').toLowerCase()
   expect(printed).not.toContain(MARK)
   expect(printed).not.toContain(OTHER)
+})
+
+test("#1642 another session's id or pane in the env gets a closed session nothing of it", async () => {
+  const { box, work } = await world(true)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8')) as Record<string, unknown>
+  const pane = { pane_id: 'p3', agent: 'claude', agent_session: { value: OTHER } }
+  box.state({ ...state, 'pane get': { result: { pane } } })
+  const card = () => readFileSync(join(box.cards, `${OTHER}.json`), 'utf8')
+  const before = card()
+  // This process is the closed session's own; only the env claims otherwise.
+  registerClaude(work, ME)
+  const probes = [['show'], ['schedule'], ['doing', 'hijack'], ['unschedule', 'all']]
+  for (const env of [
+    { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: OTHER },
+    { CLAUDE_CONFIG_DIR: work, HERDR_PANE_ID: 'p3' },
+  ])
+    for (const args of probes) {
+      const r = await run(box, 'cli.ts', args, env, undefined, true)
+      expect(r.text.toLowerCase()).not.toContain(MARK)
+      expect(r.text).toContain('not available')
+    }
+  expect(card()).toBe(before)
+  expect(readFileSync(join(scheduleDir(box), 'aaaa11.json'), 'utf8')).toContain(MARK)
+  // Its own id, as Claude Code sets it, still works.
+  const own = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  expect((await run(box, 'cli.ts', ['show'], own, undefined, true)).code).toBe(0)
+  // A hook fed another session's input does nothing with it.
+  const input = { hook_event_name: 'UserPromptSubmit', session_id: OTHER, cwd: box.dir, prompt: 'hi' }
+  await run(box, 'hook.ts', [], { ...own, HERDR_PANE_ID: 'p1' }, input, true)
+  expect(card()).toBe(before)
+})
+
+test('#1642 a closed session the processes do not name is refused', async () => {
+  const { box, work } = await world(true)
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  const r = await run(box, 'cli.ts', ['list'], env, undefined, true)
+  expect(r.text).toContain('not available')
+})
+
+test('#1642 folders moved by the env do not take the closed profile away', async () => {
+  const { box, own, work } = await world(true)
+  const usual = JSON.stringify({
+    HOME: box.env.HOME,
+    APPDATA: box.env.APPDATA,
+    LOCALAPPDATA: box.env.LOCALAPPDATA,
+  })
+  // Another config folder, with no closed profile; it names no service of this computer's.
+  const nowhere = join(box.dir, 'nowhere')
+  const fake = join(nowhere, 'herdr/plugins/config/agent-board')
+  mkdirSync(fake, { recursive: true })
+  writeFileSync(join(fake, 'config.json'), JSON.stringify({ web: false, wakeUrl: null }))
+  const me = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME, BOARD_TEST_USUAL: usual }
+  for (const moved of [
+    { APPDATA: nowhere },
+    { LOCALAPPDATA: nowhere },
+    { HERDR_BOARD_CARDS_DIR: nowhere },
+    { HOME: nowhere, APPDATA: nowhere },
+  ]) {
+    for (const args of [['list'], ['agents'], ['schedule', '--all']]) {
+      const r = await run(box, 'cli.ts', args, { ...me, ...moved })
+      expect(r.text.toLowerCase()).not.toContain(MARK)
+    }
+    const list = await run(box, 'cli.ts', ['list'], { ...me, ...moved })
+    expect(list.text).toContain('Mine')
+    const args = ['--name', 'x', '--cwd', projectDir(box), '--profile', 'default']
+    const spawn = await run(box, 'spawn-agent.ts', args, { ...me, ...moved })
+    expect(spawn.text).toContain('not available')
+  }
+  expect(box.calls().filter(c => c[0] === 'tab' && c[1] === 'create')).toEqual([])
+  // Another profile's session keeps the folders it was given.
+  const other = { CLAUDE_CONFIG_DIR: own, CLAUDE_CODE_SESSION_ID: OTHER, BOARD_TEST_USUAL: usual }
+  const lanes = await run(box, 'cli.ts', ['cats'], { ...other, APPDATA: nowhere, LOCALAPPDATA: nowhere })
+  expect(lanes.text).not.toContain('minelane')
+})
+
+test('#1642 a closed session sets no watch: the board would run its command outside its sandbox', async () => {
+  const { box, work } = await world(true, { watches: true })
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  const r = await run(box, 'cli.ts', ['wait', 'CI', '--probe', 'true'], env)
+  expect(r.text).toContain('not available')
+})
+
+test('#1642 an address takes one of two sends made at once', async () => {
+  const items = [
+    { key: ME, session: ME, agent: 'claude', name: 'Mine', pane: 'p1', status: 'idle', profile: 'work', closed: true },
+    { key: OTHER, session: OTHER, agent: 'claude', name: 'Them', pane: 'p3', status: 'idle', profile: 'default' },
+  ]
+  // The running board answers late, so both sends are under way at once.
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch() {
+      await Bun.sleep(400)
+      return Response.json({ items })
+    },
+  })
+  const { box, work } = await world(true, { web: true, port: server.port })
+  const veil = await run(
+    box,
+    '../../test/support/closed-veil-run.ts',
+    [],
+    {},
+    {
+      item: { key: ME, profile: 'work' },
+      entry: { id: 'x', key: ME, text: 'q', next: Date.now(), from: { key: OTHER, name: 'Them' } },
+    },
+  )
+  const address = veil.text.match(/reply-[0-9a-f]{16}/)?.[0] as string
+  registerClaude(work, ME)
+  const env = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const both = await Promise.all(
+    ['one', 'two'].map(text => run(box, 'cli.ts', ['send', address, text], env, undefined, true)),
+  )
+  expect(both.map(r => r.code).sort(), both.map(r => r.text).join()).toEqual([0, 1])
+  server.stop(true)
+})
+
+test('#1642 a move into a closed profile from a terminal takes an explicit yes', async () => {
+  const { box, own } = await world(true)
+  const env = { CLAUDE_CODE_SESSION_ID: OTHER, CLAUDE_CONFIG_DIR: own }
+  for (const args of [
+    ['move', OTHER, '--profile', 'work'],
+    ['switch', '--to', 'claude:work'],
+    ['handoff', '--to=claude:work'],
+  ]) {
+    const r = await run(box, 'cli.ts', args, env)
+    expect(r.code, r.text).toBe(1)
+    expect(r.text).toContain('--into-closed')
+    const yes = await run(box, 'cli.ts', [...args, '--into-closed'], env)
+    expect(yes.text).not.toContain('is a closed profile')
+    expect(yes.text).not.toContain('unknown option')
+  }
 })

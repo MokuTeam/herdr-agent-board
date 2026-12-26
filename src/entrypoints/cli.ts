@@ -162,6 +162,7 @@
 //                            changes devices (#696)
 // --session <id|name|pane> targets another session's card (for coordinating sessions).
 
+import '../services/held-folders.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
@@ -183,13 +184,14 @@ import {
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
-import { isReply, peekReply, spendReply } from '../adapters/closed-store.ts'
+import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../adapters/closed-store.ts'
 import { codexStartArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
   configFile,
   editCategories,
   loadConfig,
+  readConfigFile,
   setRemoteOn,
   setRemoteOwnerAdmin,
   setTunnelOn,
@@ -205,6 +207,7 @@ import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
 import { execHere } from '../adapters/process.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
+import { loadProfiles } from '../adapters/profiles.ts'
 import {
   addEntry,
   askRestart,
@@ -229,7 +232,7 @@ import {
   parseHarnessFlag,
 } from '../core/call-start.ts'
 import { categoryFor, categoryInfo, itemLane, laneFor, subLanesIn } from '../core/categories.ts'
-import { CLOSED_COMMANDS, type ClosedView, ownLanes, visibleItems } from '../core/closed-view.ts'
+import { CLOSED_COMMANDS, type ClosedView, hasClosedProfile, ownLanes, visibleItems } from '../core/closed-view.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import {
   cardDecisionOf,
@@ -318,7 +321,7 @@ import {
   findCardCallWaitByCallId,
   formatCallStartReceiptJson,
 } from '../services/call-start.ts'
-import { closedView } from '../services/closed-profile.ts'
+import { adoptSelf, closedView } from '../services/closed-profile.ts'
 import { threadsView, veiledEntry } from '../services/closed-veil.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { type MoveOutcome, moveMany } from '../services/move.ts'
@@ -410,6 +413,10 @@ if (pi >= 0) {
   piSessionFile = args[pi + 1] ?? ''
   args.splice(pi, 2)
 }
+// move, handoff, switch: the owner's or a session's yes to a conversation going into a closed profile (#1642).
+const ci = ['move', 'handoff', 'switch'].includes(args[0] ?? '') ? args.indexOf('--into-closed') : -1
+const intoClosed = ci >= 0
+if (intoClosed) args.splice(ci, 1)
 // `board -- x` is no command, as before: not the bare `board`.
 const [cmd = dashes < 0 ? 'show' : '--', ...flagWords] = args
 /** The command's words, the `--` kept for the parsers that read it themselves (thread, time, cal). */
@@ -728,6 +735,8 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
     }
   }
   if (cmd === 'presence' && words.length > 0) throw refused()
+  // A watch's command is the board's to run, outside this session's permissions: not for it.
+  if (cmd === 'wait' && flagWords.includes('--probe')) throw refused()
   if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
     const id = words[0].toLowerCase()
     const own = (await resolveSession()).key
@@ -1076,12 +1085,19 @@ async function boardProfiles(): Promise<ProfileSet> {
 async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof sendOnce> {
   const word = args[0].trim()
   const answering = closed && peekReply(word, closed.self) !== null
-  const r = await sendOnce(...args)
-  if (!answering) return r
+  if (!answering) return sendOnce(...args)
+  // One send at a time goes by an address.
+  if (!claimReply(word))
+    return { code: 1, out: [], err: ['board send: not sent: this address is being answered already'] }
+  const r = await sendOnce(...args).catch(err => {
+    releaseReply(word)
+    throw err
+  })
   if (r.code === 0) {
     spendReply(word)
     return r
   }
+  releaseReply(word)
   // What the board says of itself names nobody; anything else may, and is not repeated.
   const own = r.err.filter(l => l.startsWith('the board '))
   const err = 'board send: not sent: check the text and the files; the address still works'
@@ -1886,7 +1902,13 @@ async function main(): Promise<void> {
   }
 
   closed = await closedView({ cfg, cwd: process.cwd(), paneOf })
-  if (closed && (await closedCommand(closed))) return
+  if (closed) {
+    // Who calls is the board's to tell: another's id or pane in the env opens nothing.
+    if (closed.stranger || closed.foreignPane)
+      throw new Error(`board ${cmd}: not available to sessions of this profile`)
+    adoptSelf(closed)
+    if (await closedCommand(closed)) return
+  }
 
   if (cmd === 'cats') {
     if (await tryNodeRead('cats', "note: the board's computer is not reachable; showing this node's categories only"))
@@ -2162,6 +2184,7 @@ async function main(): Promise<void> {
   if (cmd === 'db') return dbCmd()
   if (cmd === 'archive') return archive()
   if (cmd === 'sleep') return sleep()
+  if (!intoClosed) warnIntoClosed()
   if (cmd === 'move') return move()
   if (cmd === 'fork') return fork()
   if (cmd === 'handoff') return handoff()
@@ -4039,6 +4062,23 @@ function matchLocalMoveTarget(
     if (byName.length > 1) return { kind: 'local', resolved: unwrapped }
   }
   return null
+}
+
+/**
+ * A conversation moved into a closed profile (#1642) goes there whole, and that account gets all
+ * that is already in it: from a terminal it takes `--into-closed`, as the page asks before.
+ */
+function warnIntoClosed(): void {
+  const flag = cmd === 'move' ? '--profile' : cmd === 'handoff' || cmd === 'switch' ? '--to' : null
+  if (!flag || !hasClosedProfile(readConfigFile())) return
+  const at = words.findIndex(w => w === flag || w.startsWith(`${flag}=`))
+  const word = at < 0 ? '' : words[at] === flag ? (words[at + 1] ?? '') : (words[at]?.slice(flag.length + 1) ?? '')
+  const id = (cmd === 'move' ? word : (/^claude:(.*)$/i.exec(word)?.[1] ?? '')).trim().toLowerCase()
+  const into = loadProfiles().find(p => p.closed === true && [p.id, p.title].some(v => v.toLowerCase() === id))
+  if (into)
+    throw new Error(
+      `board ${cmd}: "${into.title}" is a closed profile: the whole conversation goes there, with everything already in it. Add --into-closed to do it.`,
+    )
 }
 
 async function move(): Promise<void> {

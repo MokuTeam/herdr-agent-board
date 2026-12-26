@@ -58,6 +58,7 @@
 //
 // --thread <key> (case files, #488, services/launch/case-start.ts) starts a fresh session from the
 // case's brief, always on this computer, and gives it the thread; the line ends in " thread=<key>".
+import '../services/held-folders.ts'
 import { homedir } from 'node:os'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
@@ -83,7 +84,7 @@ import type { SpawnParty, SpawnTrail } from '../core/spawn-limits.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import type { Config } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
-import { closedStart, closedView, takeStart } from '../services/closed-profile.ts'
+import { adoptSelf, closedStart, closedView, takeStart } from '../services/closed-profile.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
 import { paneInfo, spawnAgent } from '../services/launch/spawn-agent.ts'
 import type { SpawnGate } from '../services/launch/spawn-gate.ts'
@@ -278,6 +279,8 @@ try {
     // the owner's. Only a start the board marked itself is let past; a variable set by hand marks nothing.
     const boards = (launcherChild || ownerStart) && (!hasClosedProfile(readConfigFile()) || takeStart(startMark))
     const shut = boards ? null : await closedView({ cfg, cwd: process.cwd(), paneOf: paneInfo })
+    if (shut?.stranger || shut?.foreignPane) throw new Error('not available to sessions of this profile')
+    if (shut) adoptSelf(shut)
     const own = shut && closedStart(o, shut)
     // A session's start passes its limits first (#815), wherever it then runs.
     const gate = await gateOf(own ?? o, cfg)

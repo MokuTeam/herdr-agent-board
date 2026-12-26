@@ -34,10 +34,14 @@ interface Reply {
   from: string
   to: string
   at: number
+  /** A send is going by it now. */
+  taken?: number
 }
 type Replies = Record<string, Reply>
 
 const REPLY = /^reply-[0-9a-f]{16}$/
+/** A send that has said nothing for this long is gone, and its address free again. */
+const TAKEN_MS = 120_000
 /** The most addresses kept; the oldest unused go first. */
 const KEPT = 500
 
@@ -55,7 +59,7 @@ export function newReply(from: string, to: string): string {
       // The same pair keeps its unused address: a line listed or delivered again mints no other.
       const old = Object.entries(seen ?? {}).find(([, r]) => r.from === from && r.to === to)
       if (old) kept = old[0]
-      const rows = Object.entries({ ...seen, [kept]: { from, to, at: Date.now() } })
+      const rows = Object.entries({ ...seen, [kept]: { ...seen?.[kept], from, to, at: Date.now() } })
       return Object.fromEntries(rows.sort((a, b) => b[1].at - a[1].at).slice(0, KEPT))
     },
     isReplies,
@@ -70,6 +74,38 @@ export function peekReply(token: string, from: string): string | null {
   const seen = readJson(repliesFile(), isReplies)
   const hit = seen && Object.hasOwn(seen, token) ? seen[token] : undefined
   return hit?.from === from ? hit.to : null
+}
+
+/** Takes `token` for one send, under the file's lock; false while another send has it. */
+export function claimReply(token: string): boolean {
+  let claimed = false
+  updateJson(
+    repliesFile(),
+    seen => {
+      const hit = seen && Object.hasOwn(seen, token) ? seen[token] : undefined
+      if (!seen || !hit || (hit.taken && Date.now() - hit.taken < TAKEN_MS)) return undefined
+      claimed = true
+      return { ...seen, [token]: { ...hit, taken: Date.now() } }
+    },
+    isReplies,
+    { mode: 0o600 },
+  )
+  return claimed
+}
+
+/** The send did not go: `token` is there to try again. */
+export function releaseReply(token: string): void {
+  updateJson(
+    repliesFile(),
+    seen => {
+      const hit = seen && Object.hasOwn(seen, token) ? seen[token] : undefined
+      if (!seen || !hit) return undefined
+      const { taken: _, ...free } = hit
+      return { ...seen, [token]: free }
+    },
+    isReplies,
+    { mode: 0o600 },
+  )
 }
 
 /** `token` is used up: only once what it sent was taken. */
