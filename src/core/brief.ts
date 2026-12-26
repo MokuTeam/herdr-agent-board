@@ -22,6 +22,8 @@ export interface BriefOptions {
   mcp?: boolean
   /** Session ID to match against the local Workdesk executor allowlist. */
   workdeskSession?: string
+  /** An owner service holds the answer grant (#1402): agents hear of `--service-ok`. */
+  services?: boolean
   /** Whether Team is enabled on this board (or its master, on a node). */
   team?: boolean
   /** Session id for the CLI fallback line (`board --session <id> <command>`), when the shell may lack pane env. */
@@ -149,6 +151,7 @@ export function brief(
       workdesk && workdeskQuestion,
       longWait,
       !workdesk && full && decisions && decisionsBrief(decisions, true),
+      !workdesk && opts.services && serviceBrief,
       full && watches && watchesBrief(true),
       `- schedule: op \`remind\` (when: in 30m, in 2h, at 15:30, tomorrow 9:00, fri 17:00, 2026-10-20 14:00; text: instruction to yourself; idle: true to wait until free), \`every\` (5-field cron, >=5m), \`list\`, \`unschedule\` (id). Fires as "[board reminder] <text>"${agent === 'Claude' ? ', waking if asleep' : ''}.`,
       reminder,
@@ -181,6 +184,7 @@ export function brief(
       '- board ask "<the question, short>": before ending a turn that needs the user\'s answer or decision (approve a draft, pick an option, give data). Puts the card under "needs the user"; cleared by itself when the user replies.',
     workdesk && workdeskQuestion,
     !workdesk && full && decisions && decisionsBrief(decisions),
+    !workdesk && opts.services && serviceBrief,
     '- board wait "<who/what>": before ending a turn blocked on something outside this chat (client reply, CI, another session, a date). The card stays in "waiting" until you run doing or done.',
     longWait,
     full && watches && watchesBrief(),
@@ -199,6 +203,9 @@ export function brief(
     .filter(Boolean)
     .join('\n')
 }
+
+const serviceBrief =
+  '  An owner service can answer only a question you ask with --service-ok (MCP: service_ok); never mark money, logins and access, deletion, releases or messages to other people.'
 
 /** How to ask with options, a recommendation and a default (#487), while decisions are on. */
 export function decisionsBrief(cfg: DecisionsConfig, mcp = false): string {

@@ -96,6 +96,7 @@ const publicOf = (c: OutboxCall): UplinkCall => ({
   ...(c.self && { self: c.self }),
   ...(c.claimed !== undefined && { claimed: c.claimed }),
   ...(c.closed && { closed: true as const }),
+  ...(c.own !== undefined && { own: c.own }),
 })
 
 export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
@@ -182,13 +183,14 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
   async function call(raw: unknown): Promise<{ status: number; body: unknown }> {
     if (closed) return { status: 503, body: { error: 'node' } }
     if (!isObject(raw)) return bad('body')
-    const { id: given, cmd, argv, session, lane, files, self, claimed, closed: shut } = raw
+    const { id: given, cmd, argv, session, lane, files, self, claimed, closed: shut, own } = raw
     if (!isText(cmd) || !Array.isArray(argv) || !argv.every(isText) || !isText(session)) return bad('call')
     if (lane !== null && lane !== undefined && !isText(lane)) return bad('lane')
     if (files !== undefined && (!Array.isArray(files) || !files.every(isText))) return bad('files')
     if (given !== undefined && !isCallId(given)) return bad('id')
     if (claimed !== undefined && typeof claimed !== 'boolean') return bad('claimed')
     if (shut !== undefined && typeof shut !== 'boolean') return bad('closed')
+    if (own !== undefined && typeof own !== 'boolean') return bad('own')
     let validatedSelf: UplinkSelf | undefined
     if (self !== undefined) {
       if ((cmd !== 'thread' && cmd !== 'threads') || argv[0] !== 'verdict') return bad('self')
@@ -280,6 +282,7 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
         ...(validatedSelf && { self: validatedSelf }),
         ...(claimed !== undefined && { claimed }),
         ...(shut === true && { closed: true }),
+        ...(own !== undefined && { own }),
         keep,
         at: Math.max(Date.now(), lastQueuedAt + 1),
       }

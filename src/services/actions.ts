@@ -101,6 +101,8 @@ export type ActionResult =
       deliveryUnknown?: true
       /** Another Codex is in the pane of the one it was for (`codexRun`, #1342): nothing typed, now or later. */
       replaced?: true
+      /** What it was to answer is not open any more (`stillOpen`, #1402): nothing typed, now or later. */
+      closed?: true
     }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -1012,6 +1014,7 @@ export async function send(
     canContinueAgy,
     requireAgent,
     codexRun,
+    stillOpen,
   }: {
     free?: boolean
     draft?: boolean
@@ -1027,6 +1030,8 @@ export async function send(
     requireAgent?: string
     /** With `verifyDelivery`, for a Codex with no session id yet: which one the message is for (#1342). */
     codexRun?: string | undefined
+    /** Asked again right before typing: false, and nothing goes in (#1402). */
+    stillOpen?: (() => boolean) | undefined
   } = {},
 ): Promise<ActionResult> {
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
@@ -1043,7 +1048,8 @@ export async function send(
     error: t('err.blocked', { name: item.name }),
   })
   if (boundTerminal !== undefined && (!item.session || !item.pane || item.day || item.sleeping)) return changed()
-  if (item?.day) return toDay(item, text)
+  const closed = (): ActionResult => ({ ok: false, closed: true, error: t('svc.undelivered') })
+  if (item?.day) return stillOpen && !stillOpen() ? closed() : toDay(item, text)
   // Being moved to the other agent (#1117): nothing typed, it waits as for a session at work.
   if (item?.key && switchUnderWay(item.key))
     return { ok: false, error: t('switch.moving', { name: item.name }), busy: true }
@@ -1251,8 +1257,11 @@ export async function send(
       if (fresh?.kind !== agent?.kind) return changed()
     }
     if (probe) return { ok: true }
-    if (verifyDelivery && isCodexItem(item))
-      return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery, codexRun)
+    if (stillOpen && !stillOpen()) return closed()
+    if (verifyDelivery && isCodexItem(item)) {
+      const permit = stillOpen ? () => stillOpen() && (permitCodexDelivery?.() ?? true) : permitCodexDelivery
+      return await submitCodexReminder(deps, item, pane, text, free, permit, codexRun)
+    }
     if (permitAgyDelivery) {
       const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
       if (draft !== '')
@@ -1271,6 +1280,7 @@ export async function send(
     // A thread's continuation typed into Claude Code (Codex's asks inside submitCodexReminder): its
     // consent is read again after the screen reads above.
     if (permitCodexDelivery && !permitCodexDelivery()) return changed()
+    if (stillOpen && !stillOpen()) return closed()
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true

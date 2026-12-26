@@ -11,6 +11,7 @@ import { isAttachmentThread, isOwnerServiceKey, localAttachmentScope } from '../
 import { validName } from '../../core/team.ts'
 import type { OwnerAction } from '../../core/team-confirm.ts'
 import { localAttachment } from '../../services/local-attachment-read.ts'
+import { dropWaiting } from '../../services/service-answers.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import { json, type Route } from '../http.ts'
 import { isLoopback } from './mcp.ts'
@@ -39,6 +40,8 @@ export function ownerServicesRoutes(
         const raw = await ctx.rawBody()
         if (!isRecord(raw)) return json(400, { ok: false, error: 'body' })
         if (raw.op === 'revoke' && typeof raw.key === 'string') {
+          // While the service still has its name: what it did not deliver is noted under it.
+          dropWaiting(raw.key)
           if (!revokeOwnerService(raw.key)) return json(404, { ok: false, error: 'service' })
           changed()
           return json(200, { ok: true })
@@ -66,6 +69,11 @@ export function ownerServicesRoutes(
           const error = ownerServiceNameError(ownerServices(), name)
           if (error) return json(400, { ok: false, error })
           action = { kind: 'owner-service-add', name }
+        } else if ((raw.op === 'answer-grant' || raw.op === 'answer-remove') && isOwnerServiceKey(raw.key)) {
+          // Both ways behind the passkey (#1402).
+          if (!confirm.hasPasskey()) return json(403, { ok: false, error: 'passkey' })
+          if (!ownerServices().some(s => s.key === raw.key)) return json(404, { ok: false, error: 'service' })
+          action = { kind: 'owner-service-answers', key: raw.key, allow: raw.op === 'answer-grant' }
         } else if (raw.op === 'local-attachment-grant' && isOwnerServiceKey(raw.key) && scope) {
           if (!confirm.hasPasskey()) return json(403, { ok: false, error: 'passkey' })
           if (!localThreadsOn() || !ownerServices().some(s => s.key === raw.key))

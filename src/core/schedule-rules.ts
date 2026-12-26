@@ -1,7 +1,9 @@
 // The rules of the schedule that need no files: what an entry may hold, what the session is told
 // when one is due, and which session an entry is for. Storage is src/adapters/schedule-store.ts, sending is
 // src/services/scheduler.ts.
+
 import { CALL_END_KIND, CALL_START_KIND, CALL_START_UPDATE_KIND } from './call-start.ts'
+import { DECISIONS_FROM, SERVICE_TAG } from './decisions.ts'
 import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
 import { CALL_NOTE, CALL_START_NOTE } from './notices.ts'
@@ -104,6 +106,8 @@ export type ScheduleEntry = {
    * It goes into that one only; its key alone, the pane's, would fit whichever Codex is there later.
    */
   codexRun?: string
+  /** An owner service's answer (#1402): the ids of the question it answers. */
+  asked?: string[]
   /**
    * A thread's line for a session that goes by its pane (#1446): the terminal the pane held. It goes into
    * no other one, and to the session's id once it has one (services/pane-threads.ts).
@@ -187,6 +191,10 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
     return entry.text
   }
   if (entry.kind === 'restart') return restartPrompt(entry)
+  // An owner service's answer that waited (#1402): under its own tag, which names its question.
+  // `by` as well: a session can give its own entry that `from`.
+  const decided = entry.by === 'decisions' && entry.from?.key === DECISIONS_FROM.key
+  if (decided && entry.text.startsWith('answer to question ')) return `${SERVICE_TAG} ${entry.text}`
   const notes: string[] = []
   if (entry.cron) {
     const runs = countRuns(entry.cron, entry.next, now)

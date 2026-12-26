@@ -26,6 +26,8 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { type BoardDb, DbError, openDb } from '../adapters/db.ts'
+import { anyAnswerGrant } from '../adapters/owner-services.ts'
+import { noteAsk } from '../adapters/service-answers.ts'
 import {
   childrenOf,
   entriesOf,
@@ -46,7 +48,9 @@ import {
   type CardDecision,
   type DecisionsConfig,
   type ReservedDecision,
+  SERVICE_OK,
 } from '../core/decisions.ts'
+import { t } from '../core/lang.ts'
 import { OWNER_THREAD_SUBS } from '../core/master-relay.ts'
 import { hasDecisionFlags, KEPT_SUBS, type UplinkSettled } from '../core/node-uplink.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
@@ -161,7 +165,12 @@ board thread brief <key>                       the case for a fresh session: sta
 
 /** The usage, with the case files' lines while they are on. */
 const usageText = (cfg: ThreadsConfig | null): string =>
-  [THREAD_USAGE, ...(cfg?.cases ? [CASES_USAGE] : []), ...(cfg?.verify ? [VERIFY_USAGE] : [])].join('\n')
+  [
+    // `--service-ok` (#1402) only where some owner service holds the answer grant.
+    anyAnswerGrant() ? THREAD_USAGE.replace('(the flags: decisions on)', '$& [--service-ok]') : THREAD_USAGE,
+    ...(cfg?.cases ? [CASES_USAGE] : []),
+    ...(cfg?.verify ? [VERIFY_USAGE] : []),
+  ].join('\n')
 
 /** The flags each command takes: with a value, and bare. `--json` and `--help` go with every one. */
 const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
@@ -197,6 +206,7 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
       i++
       continue
     }
+    if ((cut < 0 || i < cut) && a === SERVICE_OK) continue
     out.push(a)
   }
   return out
@@ -286,7 +296,7 @@ export function parseArgs(
       const v = o.subLanes && a === '--lane' ? splitLane(given).lane : given
       values.set(a, [...(values.get(a) ?? []), v])
       i++
-    } else if (known.bare.includes(a) || EVERY.includes(a)) bare.add(a)
+    } else if (known.bare.includes(a) || EVERY.includes(a) || (sub === 'ask' && a === SERVICE_OK)) bare.add(a)
     else if (a.startsWith('--') && flags) throw unknownFlag(sub, a)
     else words.push(a)
   }
@@ -307,6 +317,8 @@ export interface ThreadAskSettled {
 export interface ThreadCmdContext {
   /** Set for a session of a closed profile (#1642): what of the threads it may read and write. */
   closed?: ThreadsView | undefined
+  /** A node of an older board (#1402): its --service-ok does not count. */
+  noServiceOk?: boolean
   /** `node`: this board is a node, and every command goes to its master (#508). */
   cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes' | 'subLanes'>
   /** Who runs it: the session (its card key and name), or the owner outside one. */
@@ -336,6 +348,8 @@ export interface ThreadCmdContext {
       thread: { id: string; key: string; ask?: string }
       reserved?: ReservedDecision | undefined
     },
+    /** The thread ask's entry id: the card keeps it with a plain question (#1402). */
+    entry?: string,
   ) => unknown
   /**
    * Decisions (#487): the question's id and default taken before the thread's question is written
@@ -611,6 +625,7 @@ async function forward(
     ...(self && { self }),
     // The master holds the threads, so it is the one to hold a closed session to its own (#1642).
     ...(ctx.closed && { closed: true }),
+    ...(sub === 'ask' && { own: !ctx.own || (await ctx.own()) }),
   }
   const answer = await (ctx.call ?? callBoard(ctx.cfg.port))(body)
   if (!answer) return fail('board', 'the board does not run on this computer: nothing was sent')
@@ -627,7 +642,7 @@ async function forward(
       .trim()
     if (!question) return
     if (answered && ctx.setNodeAsk) ctx.setNodeAsk(question, answered)
-    else ctx.setAsk?.(question)
+    else ctx.setAsk?.(question, undefined, answer.state === 'answered' ? answer.ask : undefined)
   }
   if (answer.state === 'answered') {
     for (const line of answer.out) out(line)
@@ -958,6 +973,10 @@ class Run {
         const spec = decisions
           ? askSpec(question, a.all('--option'), a.one('--recommend'), a.one('--default-after'), decisions)
           : null
+        // Nor on a question asked for another session, with --session.
+        const marked = a.has(SERVICE_OK) && !this.ctx.noServiceOk
+        const serviceOk = marked && (!this.ctx.own || (await this.ctx.own()))
+        if (spec) spec.serviceOk = serviceOk
         const head = this.thread(key)
         const session = this.ctx.actor.kind === 'session'
         // Options and a default only on the session's own question: its default would be typed in as
@@ -982,9 +1001,20 @@ class Run {
           ? await this.ctx.setAsk?.(
               w.head.waitingOn,
               spec ? { spec, thread: { id: w.head.id, key: w.head.key, ask: w.entry.id }, reserved } : undefined,
+              // Only where a service may answer (#1402): else the card is written as it was.
+              anyAnswerGrant() ? w.entry.id : undefined,
             )
           : undefined
-        return this.wrote(w, typeof extra === 'string' && extra ? [extra] : [])
+        // A service may answer it only when marked (#1402); the decision, when there is one, is noted with it.
+        let hint = false
+        try {
+          const granted = session && noteAsk([w.entry.id], serviceOk, w.entry.at)
+          hint = granted && !serviceOk && !this.ctx.noServiceOk
+        } catch {}
+        return this.wrote(w, [
+          ...(typeof extra === 'string' && extra ? [extra] : []),
+          ...(hint ? [`note: ${t('svc.marked')}`] : []),
+        ])
       }
       case 'set': {
         const head = this.thread(a.words[0])

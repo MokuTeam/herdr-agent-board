@@ -29,6 +29,7 @@ import { categoryInfo, laneFor } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
 import {
+  askEntryOf,
   type CardDecision,
   cardDecisionOf,
   type DecisionAnswer,
@@ -982,6 +983,7 @@ export async function collect(
       question: askedText(attention, card, told, tool, lostLine, startupDialog),
       ...(isNode && attention !== 'ask' && (card.ask || base.status === 'working') && { nodeAsk: card.ask || '' }),
       askSince: attention === 'ask' ? (card.askSince ?? null) : attention === 'access' ? lostAccess?.at || null : null,
+      ...(isNode && askEntryOf(card) && { askEntry: askEntryOf(card) as string }),
       activity: info.activity ?? base.activity ?? 0,
       column: columnOf(base.status, card, told),
       pin, // the column the user dragged it to, or ''

@@ -40,11 +40,21 @@ export interface NodeCall {
   claimed?: boolean
   /** The session is of a closed profile (#1642). */
   closed?: boolean
+  /** For an ask (#1402): false when --session named another session than the one running it. */
+  own?: boolean
 }
 
 /** What the node's board answered (services/node/uplink.ts CallAnswer); null when it did not. */
 export type NodeCallAnswer =
-  | { state: 'answered'; code: number; out: string[]; err: string[]; decision?: CardDecision; settled?: UplinkSettled }
+  | {
+      state: 'answered'
+      code: number
+      out: string[]
+      err: string[]
+      decision?: CardDecision
+      settled?: UplinkSettled
+      ask?: string
+    }
   | { state: 'kept'; id: string }
   | { state: 'unreachable' }
   | null

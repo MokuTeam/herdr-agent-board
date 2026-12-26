@@ -69,6 +69,8 @@ export interface Card {
   result?: string
   ask?: string
   askSince?: number
+  /** The thread ask entry that plain question is (#1402); it holds only while `since` is the card's askSince. */
+  askEntry?: { id: string; since: number }
   pin?: Pin | ''
   pinAt?: number | ''
   /** Dragged during a turn (the web board writes 1). */
@@ -517,6 +519,8 @@ export interface Item {
   question?: string
   /** A node's own ask when hidden by the column (#1344). While working, '' means cleared. */
   nodeAsk?: string
+  /** A node card's askEntry, while it holds (#1402). */
+  askEntry?: string
   askSince?: number | null
   activity?: number
   pin?: Pin | ''
