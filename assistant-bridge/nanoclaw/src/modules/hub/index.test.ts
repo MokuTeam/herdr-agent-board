@@ -2,6 +2,7 @@
 // session sits at which place, and which containers get the hub tools. The module reads its env at
 // import, so the env is stubbed first and the module is imported dynamically.
 import fs from 'fs';
+import path from 'path';
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../container-runner.js', () => ({
@@ -30,6 +31,8 @@ import {
   initTestDb,
   runMigrations,
 } from '../../db/index.js';
+import { ensureContainerConfig, updateContainerConfigScalars } from '../../db/container-configs.js';
+import { sessionDir } from '../../session-manager.js';
 import type { AgentGroup, Session } from '../../types.js';
 
 type HubIndex = typeof import('./index.js');
@@ -161,6 +164,56 @@ describe('sessionPlace', () => {
     expect(hub.sessionPlace(session('ag-host', 'mg-dead', null))).toBeNull();
     wire('ag-dead', 'mg-dead-2', 'telegram:-100444', 1, '2026-06-01T00:00:00.000Z');
     expect(hub.sessionPlace(session('ag-dead', 'mg-dead-2', null))).toBeNull();
+  });
+});
+
+describe('files', () => {
+  const file = { path: path.join(TEST_DIR, 'm1-quote.pdf'), name: 'quote.pdf' };
+  const seenAt = async () => {
+    fs.writeFileSync(file.path, 'hello');
+    const took = await hub.host.takeFile('host:telegram:111', file);
+    return 'path' in took ? took.path : took.why;
+  };
+  const copies = () => {
+    const found = fs.readdirSync(TEST_DIR, { recursive: true }) as string[];
+    return found.filter((f) => f.endsWith(path.join('inbox', 'hub', 'm1-quote.pdf')));
+  };
+
+  it('a received file is copied into the session, and named as its agent sees it', async () => {
+    expect(await seenAt()).toBe('/workspace/inbox/hub/m1-quote.pdf');
+    expect(copies()).toHaveLength(1);
+    ensureContainerConfig('ag-host');
+    updateContainerConfigScalars('ag-host', { runtime: 'host' });
+    expect(await seenAt()).toBe(path.join(TEST_DIR, copies()[0]));
+    expect(copies()).toHaveLength(1);
+    expect(await hub.host.takeFile('host:telegram:999', file)).toHaveProperty('why');
+  });
+
+  it('a sent file goes to the bridge as a copy of its own, deleted once it is answered', async () => {
+    const s = session('ag-host', 'mg-host', null);
+    const outbox = path.join(sessionDir(s.agent_group_id, s.id), 'outbox');
+    fs.mkdirSync(outbox, { recursive: true });
+    fs.writeFileSync(path.join(outbox, 'plan.md'), 'plan');
+    const calls: { file?: { path: string; name: string } }[] = [];
+    const to = {
+      call: vi.fn(async (_at: string, _op: string, args: object) => {
+        calls.push(args);
+        const { file } = args as { file?: { path: string } };
+        return { ok: true, text: file ? fs.readFileSync(file.path, 'utf8') : 'no file' };
+      }),
+    };
+    const send = (args: Record<string, unknown>) => hub.sendWithFile(to, 'host:telegram:111', args, s);
+
+    expect((await send({ text: 'see', file: '/workspace/outbox/plan.md' })).text).toBe('plan');
+    const copy = calls[0].file;
+    expect(copy?.name).toBe('plan.md');
+    expect(copy?.path.startsWith(path.join(TEST_DIR, 'hub-files') + path.sep)).toBe(true);
+    expect(fs.existsSync(copy?.path ?? '')).toBe(false);
+    expect((await send({ text: 'see' })).text).toBe('no file');
+
+    expect((await send({ text: 'see', file: '/etc/hostname' })).text).toContain('not sent: there is no such file');
+    expect((await send({ text: 'see', file: { path: '/etc/hostname', name: 'x' } })).ok).toBe(false);
+    expect(calls).toHaveLength(2);
   });
 });
 

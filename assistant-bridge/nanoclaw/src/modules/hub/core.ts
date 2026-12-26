@@ -16,6 +16,7 @@ import {
   BRIDGE_PROTOCOL,
   type BridgeFrame,
   encodeFrame,
+  type HandedFile,
   type Location,
   type ModuleFrame,
   parseBridgeFrame,
@@ -45,6 +46,11 @@ export interface HubHost {
   wake(at: Location): void | Promise<void>;
   /** Sends a line as the bot into the location's Telegram topic. Throws when it could not. */
   notify(at: Location, text: string): Promise<void>;
+  /**
+   * Copies a received file into the location's session and returns its path as that session's agent
+   * sees it, or why it could not.
+   */
+  takeFile(at: Location, file: HandedFile): Promise<{ path: string } | { why: string }>;
   log(level: 'info' | 'warn' | 'error', msg: string, extra?: Record<string, unknown>): void;
 }
 
@@ -119,7 +125,7 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
   let retry: unknown;
   let chain: Promise<void> = Promise.resolve();
   let seq = 0;
-  const pending = new Map<string, { resolve: (a: CallAnswer) => void; timer: unknown }>();
+  const pending = new Map<string, { from: Location; resolve: (a: CallAnswer) => void; timer: unknown }>();
   const readyWaiters = new Set<(ok: boolean) => void>();
   const notices: string[] = [];
 
@@ -224,7 +230,8 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
         return;
       }
       case 'deliver': {
-        const outcome = await host.write(f.at, { id: f.id, text: f.text, trigger: f.trigger });
+        const text = await withOwnFiles(f.at, f.text, f.files);
+        const outcome = await host.write(f.at, { id: f.id, text, trigger: f.trigger });
         if (outcome === 'unknown')
           host.log('warn', 'hub: no session for that place; the message is dropped', { at: f.at });
         else if (outcome === 'written' && f.trigger === 1) await host.wake(f.at);
@@ -252,7 +259,7 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
         if (!p) return;
         pending.delete(f.req);
         timers.clearTimeout(p.timer);
-        p.resolve({ ok: f.ok, text: f.text });
+        p.resolve({ ok: f.ok, text: await withOwnFiles(p.from, f.text, f.files) });
         return;
       }
     }
@@ -271,6 +278,23 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
     });
   }
 
+  /**
+   * The bridge's text names each received file by the bridge's own path, which a container cannot
+   * open: each file is copied into the session and the text names the copy.
+   */
+  async function withOwnFiles(at: Location, text: string, files: HandedFile[] = []): Promise<string> {
+    let out = text;
+    for (const file of files) {
+      const took = await host.takeFile(at, file).catch((err: unknown) => ({ why: String(err) }));
+      if ('why' in took) host.log('warn', 'hub: a received file did not reach the session', { at, why: took.why });
+      out =
+        'path' in took
+          ? out.split(file.path).join(took.path)
+          : out.split(`saved at ${file.path}`).join(`not received: ${took.why}`);
+    }
+    return out;
+  }
+
   async function call(from: Location, op: HubOp, args: HubArgs): Promise<CallAnswer> {
     if (stopped) return { ok: false, text: 'not sent: the hub module is stopped' };
     const req = `r${Date.now().toString(36)}-${++seq}`;
@@ -282,6 +306,9 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
     // An older bridge drops the frame unread, and the tool would wait out the whole timeout.
     if (!FIRST_OPS.includes(op) && !features.includes(op))
       return { ok: false, text: 'not done: the hub bridge is older than this tool; it has to be updated first' };
+    // An older bridge would send the words and lose the file.
+    if (frame.op === 'send' && frame.args.file && !features.includes('files'))
+      return { ok: false, text: 'not sent: the hub bridge does not take files yet; send the text without it' };
     return new Promise((resolve) => {
       const timer = timers.setTimeout(() => {
         pending.delete(req);
@@ -290,7 +317,7 @@ export function startHubCore(opts: CoreOptions): HubCore | null {
           text: `no answer from the hub bridge in ${Math.round(callMs / 1000)} s; look with hub_inbox before you send again`,
         });
       }, callMs);
-      pending.set(req, { resolve, timer });
+      pending.set(req, { from, resolve, timer });
       if (!send(frame)) {
         pending.delete(req);
         timers.clearTimeout(timer);

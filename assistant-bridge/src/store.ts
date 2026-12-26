@@ -2,7 +2,8 @@
 // reads a clock: every write is told the time, so tests keep their own. Message text lives in
 // `messages` for KEEP_DAYS at most and KEEP_PER_THREAD per thread (prune); the log never has it.
 import { Database } from 'bun:sqlite'
-import type { Location } from './protocol.ts'
+import type { FileRef } from '../../src/core/team.ts'
+import type { HandedFile, Location } from './protocol.ts'
 
 /** The host assistant's hub topic, whichever topic that is: a thread bound nowhere else is read there. */
 export const INBOX: Location = 'host:inbox'
@@ -41,7 +42,19 @@ export interface Thread {
   lastAt: number
 }
 
-export type MessageState = 'batched' | 'delivered' | 'read' | 'dropped' | 'held' | 'sent'
+/** `fetching`: its file is still on the hub (#389); it is routed once that is settled. */
+export type MessageState = 'batched' | 'delivered' | 'read' | 'dropped' | 'held' | 'sent' | 'fetching'
+
+/** A message's file and what came of it: `path` when its bytes are here, `why` when they never will be. */
+export interface MessageFile {
+  /** In: how to fetch and open it. */
+  ref?: FileRef
+  /** Unknown until its metadata is opened. */
+  name?: string
+  size?: number
+  path?: string
+  why?: string
+}
 export interface StoredMessage {
   id: string
   thread: string
@@ -57,9 +70,11 @@ export interface StoredMessage {
   at: number
   state: MessageState
   location: Location | null
+  file?: MessageFile
 }
 
-export type OutState = 'queued' | 'delivered' | 'acked' | 'expired' | 'refused'
+/** `uploading`: it waits for its file to be on the hub, and is not sent before (#389). */
+export type OutState = 'uploading' | 'queued' | 'delivered' | 'acked' | 'expired' | 'refused'
 export interface OutItem {
   id: string
   to: string
@@ -80,6 +95,22 @@ export interface Directory {
   misses: number
 }
 
+/** A sealed file on its way to the hub, and the message in the outbox that waits for it. */
+export interface UploadRow {
+  blob: string
+  msg: string
+  to: string
+  hash: string
+  /** The sealed bytes. */
+  path: string
+}
+
+/** A trusted peer's box key: the first one it showed; a different one later is `changed` until the peer is trusted again. */
+export interface BoxPin {
+  key: string
+  status: 'trusted' | 'changed'
+}
+
 export type JobKind = 'deliver' | 'schedule' | 'notice'
 /** Something for the module, sent until it confirms. */
 export interface Job {
@@ -92,6 +123,8 @@ export interface Job {
   due: number
   createdAt: number
   confirmedAt: number | null
+  /** The files `text` names by their path. */
+  files?: HandedFile[]
   /** The message a deliver job brings, so a thread that moves takes it along. */
   message?: string | null
 }
@@ -114,8 +147,16 @@ CREATE TABLE IF NOT EXISTS refusals (peer TEXT PRIMARY KEY, at INTEGER NOT NULL)
 CREATE TABLE IF NOT EXISTS told (what TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS directories (peer TEXT PRIMARY KEY, mark TEXT NOT NULL, id TEXT NOT NULL,
   state TEXT NOT NULL, at INTEGER NOT NULL, misses INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS uploads (blob TEXT PRIMARY KEY, msg TEXT NOT NULL, to_peer TEXT NOT NULL, hash TEXT NOT NULL, path TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS boxes (peer TEXT PRIMARY KEY, key TEXT NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS arrivals (message TEXT NOT NULL, location TEXT NOT NULL, PRIMARY KEY (message, location));
 `
+/** Columns newer than their table: added to a store made before them. */
+const ADDED = [
+  { table: 'messages', column: 'file' },
+  { table: 'jobs', column: 'files' },
+  { table: 'jobs', column: 'message' },
+]
 
 type Row = Record<string, string | number | null>
 
@@ -147,6 +188,7 @@ const toMessage = (r: Row): StoredMessage => ({
   at: Number(r.at),
   state: String(r.state) as MessageState,
   location: r.location === null ? null : (String(r.location) as Location),
+  ...(typeof r.file === 'string' ? { file: JSON.parse(r.file) as MessageFile } : {}),
 })
 
 const toJob = (r: Row): Job => ({
@@ -158,6 +200,7 @@ const toJob = (r: Row): Job => ({
   due: Number(r.due),
   createdAt: Number(r.created_at),
   confirmedAt: r.confirmed_at === null ? null : Number(r.confirmed_at),
+  ...(typeof r.files === 'string' ? { files: JSON.parse(r.files) as HandedFile[] } : {}),
   message: r.message == null ? null : String(r.message),
 })
 
@@ -188,7 +231,8 @@ export function openStore(path: string) {
         `INSERT INTO arrivals (message, location) SELECT id, location FROM messages
          WHERE dir = 'in' AND location IS NOT NULL AND state IN ('delivered', 'read', 'batched')`,
       )
-    if (!columns('jobs').includes('message')) db.exec('ALTER TABLE jobs ADD COLUMN message TEXT')
+    for (const { table, column } of ADDED)
+      if (!columns(table).includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`)
   })()
 
   const all = (sql: string, ...args: (string | number | null)[]): Row[] => db.query(sql).all(...args) as Row[]
@@ -270,7 +314,7 @@ export function openStore(path: string) {
         }
         run('UPDATE threads SET location = ? WHERE key = ?', location === INBOX ? null : location, key)
         run(
-          `UPDATE messages SET location = ? WHERE thread = ? AND dir = 'in' AND state IN ('held', 'batched', 'delivered', 'read')`,
+          `UPDATE messages SET location = ? WHERE thread = ? AND dir = 'in' AND state IN ('held', 'fetching', 'batched', 'delivered', 'read')`,
           location,
           key,
         )
@@ -302,8 +346,8 @@ export function openStore(path: string) {
     },
     addMessage: (m: StoredMessage): boolean =>
       run(
-        `INSERT OR IGNORE INTO messages (id, thread, dir, peer, name, via, agent, text, reply_to, ts, at, state, location)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO messages (id, thread, dir, peer, name, via, agent, text, reply_to, ts, at, state, location, file)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         m.id,
         m.thread,
         m.dir,
@@ -317,9 +361,12 @@ export function openStore(path: string) {
         m.at,
         m.state,
         m.location,
+        m.file ? JSON.stringify(m.file) : null,
       ) > 0,
     setState: (id: string, state: MessageState): void =>
       void run('UPDATE messages SET state = ? WHERE id = ?', state, id),
+    setFile: (id: string, file: MessageFile): void =>
+      void run('UPDATE messages SET file = ? WHERE id = ?', JSON.stringify(file), id),
     /** Messages in one of the states for a location (all locations when null), oldest first. */
     byState: (states: MessageState[], location: Location | null): StoredMessage[] => {
       const marks = states.map(() => '?').join(', ')
@@ -417,10 +464,42 @@ export function openStore(path: string) {
     setOut: (id: string, state: OutState, at: number): void =>
       void run('UPDATE outbox SET state = ?, at = ? WHERE id = ?', state, at, id),
 
+    // ---- files (#389)
+    addUpload: (u: UploadRow): void =>
+      void run(
+        'INSERT INTO uploads (blob, msg, to_peer, hash, path) VALUES (?, ?, ?, ?, ?)',
+        u.blob,
+        u.msg,
+        u.to,
+        u.hash,
+        u.path,
+      ),
+    uploads: (): UploadRow[] =>
+      all('SELECT * FROM uploads ORDER BY rowid').map(r => ({
+        blob: String(r.blob),
+        msg: String(r.msg),
+        to: String(r.to_peer),
+        hash: String(r.hash),
+        path: String(r.path),
+      })),
+    endUpload: (blob: string): void => void run('DELETE FROM uploads WHERE blob = ?', blob),
+    box: (peer: string): BoxPin | null => {
+      const r = one('SELECT * FROM boxes WHERE peer = ?', peer)
+      return r ? { key: String(r.key), status: r.status === 'trusted' ? 'trusted' : 'changed' } : null
+    },
+    /** Takes a peer's box key: pins the first; true when it is not the pinned one. */
+    seeBox: (peer: string, key: string): boolean => {
+      run(`INSERT OR IGNORE INTO boxes (peer, key, status) VALUES (?, ?, 'trusted')`, peer, key)
+      return (
+        run(`UPDATE boxes SET status = 'changed' WHERE peer = ? AND key <> ? AND status = 'trusted'`, peer, key) > 0
+      )
+    },
+    unbox: (peer: string): void => void run('DELETE FROM boxes WHERE peer = ?', peer),
+
     // ---- jobs for the module
     addJob: (j: Omit<Job, 'confirmedAt'>): boolean =>
       run(
-        `INSERT OR IGNORE INTO jobs (id, kind, location, trigger, text, due, created_at, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO jobs (id, kind, location, trigger, text, due, created_at, files, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         j.id,
         j.kind,
         j.location,
@@ -428,6 +507,7 @@ export function openStore(path: string) {
         j.text,
         j.due,
         j.createdAt,
+        j.files?.length ? JSON.stringify(j.files) : null,
         j.message ?? null,
       ) > 0,
     openJobs: (): Job[] => all('SELECT * FROM jobs WHERE confirmed_at IS NULL ORDER BY created_at, rowid').map(toJob),
@@ -504,7 +584,7 @@ export function openStore(path: string) {
     prune: (now: number): void => {
       const old = now - KEEP_DAYS * DAY
       db.transaction(() => {
-        run(`DELETE FROM messages WHERE at < ? AND state NOT IN ('batched', 'held')`, old)
+        run(`DELETE FROM messages WHERE at < ? AND state NOT IN ('batched', 'held', 'fetching')`, old)
         run(
           `DELETE FROM messages WHERE id IN (
              SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY thread ORDER BY at DESC) AS n FROM messages) WHERE n > ?)`,
@@ -522,7 +602,9 @@ export function openStore(path: string) {
         out[String(r.state)] = Number(r.n)
       out.threads = Number(one('SELECT COUNT(*) AS n FROM threads')?.n ?? 0)
       out.jobsOpen = Number(one('SELECT COUNT(*) AS n FROM jobs WHERE confirmed_at IS NULL')?.n ?? 0)
-      out.outboxOpen = Number(one(`SELECT COUNT(*) AS n FROM outbox WHERE state IN ('queued', 'delivered')`)?.n ?? 0)
+      out.outboxOpen = Number(
+        one(`SELECT COUNT(*) AS n FROM outbox WHERE state IN ('uploading', 'queued', 'delivered')`)?.n ?? 0,
+      )
       return out
     },
   }

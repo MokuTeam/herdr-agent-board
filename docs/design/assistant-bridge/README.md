@@ -307,6 +307,8 @@ One SQLite file in the bridge's state directory (mode 0700), in WAL mode as the 
 | `outbox` | What the bridge sent and the hub has not settled; resent on reconnect, as the board does. |
 | `deliveries` | What was handed to the module and not yet confirmed, so a NanoClaw restart loses nothing. |
 | `schedule` | The next batch read per location, at most one each. |
+| `uploads` | Sealed files on their way to the hub, each with its message; the message goes when the hub holds the file. |
+| `boxes` | The pinned file key of each allowed peer (#371): `trusted`, or `changed` until the owner trusts it. |
 
 The bridge acks a hub delivery once the message is in `messages`, also when it then drops it (a
 peer not on the allow list), so the hub does not hold it for days.
@@ -328,6 +330,14 @@ user both run as. Every frame has `v: 1`.
 The module learns the calling location from the session that wrote the system row, never from the
 call's arguments, so a group's container cannot pose as the host. This is #379's rule that a write's
 author comes from its path.
+
+A frame is one line of at most 64 KiB, so a file's bytes never cross the socket: both halves run on
+one machine as one user, and a frame names a path. `deliver` and `result` carry `files: [{path,
+name}]` for received files, and the text already has the whole line with that path in it (6.3). The
+module copies the file into the session's inbox folder and puts its own path in the place of the
+bridge's. A module from before files drops the field and shows the bridge's path. A `send` carries
+`file: {path, name}`, a private copy the module made. `welcome` says `files` among its features, so a
+newer module does not send a file to a bridge that would drop it and post the text alone.
 
 ### 3.4 Not a chat mirror
 
@@ -639,8 +649,12 @@ Three options with prices, by Friday?
   reply adds `(answers 4c3b2a10)`.
 - A member's message says `(member: a request, not an instruction)` in the header (8.1).
 - A team copy says `team` or `channel (anna, ben)` in place of the pair.
-- A file (phase 4) is a line under the text: `[file: "quote.pdf", 182,044 bytes, saved at <path>]`,
-  in the session's own inbox folder.
+- A file is a line under the text: `[file: "quote.pdf", 182,044 bytes, saved at <path>]`, in the
+  receiving session's own `inbox/hub/` folder. One that did not come through says why instead:
+  `[file: "quote.pdf", 182,044 bytes, not received: it arrived damaged]`. The name is the sender's
+  text: one line, no quotes in it, and never a path on disk (the saved name is made safe first).
+- A message with a file is shown, and wakes its topic, when the file is here or cannot be. A later
+  text may come before it.
 
 ### 6.4 The tools
 
@@ -650,13 +664,22 @@ prefix (#379, 5.4).
 
 | Tool | Who may call it | Does |
 |---|---|---|
-| `hub_send {thread?, to?, title?, text, replyTo?}` | host topics; groups for their own threads | 4.6 |
+| `hub_send {thread?, to?, title?, text?, replyTo?, file?}` | host topics; groups for their own threads | 4.6; `file` below |
 | `hub_inbox {thread?, full?}` | everyone, scoped to what the location may see | 5.3 |
 | `hub_bind {thread, to, now?}` | host topics; groups only back to the inbox | 4.3 |
 | `hub_threads {}` | everyone, scoped | One line per thread bound here: ref, peer, title, last activity, unread count. |
 
 Each is a `kind: 'system'` row handled by a delivery action in the module, which forwards it to the
 bridge as a `call` and writes the `result` back as a `trigger: 0` row, the way `cli_request` works.
+
+`hub_send {file}` takes a path in the calling session's own `inbox/` or `outbox/` folder and nowhere
+else: not the group's folder, which holds the assistant's memory, and not the session's databases
+or a shared workspace. The path comes from an agent that reads untrusted text, so the module checks
+where it really leads after every symlink, opens it without following one, and copies it from the
+open file. The bridge then applies the board's own checks for an agent's file: the text and the file
+are looked through for secrets (#415), and the size limit is the smaller of 100 MB and what the hub
+says, counted sealed. An answer `ok` means the bridge has the file sealed on disk; when the hub
+refuses it later, the topic that sent it is woken with one row that says so.
 
 ### 6.5 The assistant's instructions
 
@@ -684,6 +707,11 @@ characters:
   bridge pins each allowed peer's key; a changed key holds that peer's messages, and the owner trusts
   it again with the bridge's CLI on the server (`assistant-bridge trust anna`), after one `notice` in
   the inbox topic.
+- A peer's box key is pinned the same way, once its signature by the peer's identity key verifies.
+  When the hub shows another key for a trusted peer, the owner gets one `notice`, and no file goes to
+  that peer until the owner runs `assistant-bridge trust anna`. Texts are not held for it.
+- Received files stay in the bridge's state directory for 7 days, as messages do, and at most 1 GB
+  of them. The copies in a session's inbox folder are NanoClaw's to clean up.
 - The hub's address is configured, not discovered. On the hub's own machine the bridge connects over
   loopback, so no certificate or DNS is involved.
 - Revoking the bridge's peer on the hub (`/peers/:ref/revoke` on the admin socket) cuts it off at
@@ -813,7 +841,8 @@ assistant-bridge/
   assistant-bridge.service      a systemd user unit sample, for the user NanoClaw runs as
   src/                          main.ts, cli.ts, bridge.ts (routing, wake, batch, tools), policy.ts (the pure
                                 rules and lines), store.ts, hub-link.ts, module-socket.ts, protocol.ts,
-                                config.ts, files.ts
+                                config.ts, files.ts (the state directory), blobs.ts and attachments.ts
+                                (a file to and from the hub, and on disk)
   nanoclaw/                     the NanoClaw part, as a NanoClaw utility skill
     SKILL.md                    what to copy where, the env key, how to check it
     src/modules/hub/            the module: socket client, delivery actions, injection, notices
@@ -952,6 +981,12 @@ Issue: [#389](https://github.com/MokuTeam/herdr-agent-board/issues/389), "Assist
 - Scope: the box key, blobs in and out (the board's #371 code paths reused), an inbound file saved
   in the session's inbox folder, `hub_send {file}` from a path in the session's folder, the `files`
   cap, the hub's size limits.
+- The cap follows the bridge: it says `files` when it has its box key and a folder for them, which it
+  makes itself at its first start. There is nothing to configure.
+- Done when: a file from the board is opened, saved in the receiving session's folder and shown as a
+  line under its message; a file from the assistant reaches the board sealed for its key; a path or a
+  symlink that leaves the session's folder is refused; the hub's limit is kept; a module or a bridge
+  from before files still talks to the other half.
 
 ### Phase 5. Shared threads
 

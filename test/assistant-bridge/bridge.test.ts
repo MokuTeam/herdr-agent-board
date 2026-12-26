@@ -2,96 +2,16 @@
 // its own fake clock, and a fake NanoClaw module on the bridge's unix socket. The socket path is
 // short and under the system temp: Windows refuses AF_UNIX paths past about 100 characters.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { connect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type Bridge, type BridgeStatus, createBridge } from '../../assistant-bridge/src/bridge.ts'
 import { type BridgeConfig, parseConfig } from '../../assistant-bridge/src/config.ts'
-import {
-  type BridgeFrame,
-  encodeFrame,
-  type ModuleFrame,
-  parseBridgeFrame,
-  takeLines,
-} from '../../assistant-bridge/src/protocol.ts'
 import { openStore, type Store } from '../../assistant-bridge/src/store.ts'
 import type { Envelope, KeyPair, Message } from '../../src/core/team.ts'
 import { ackOf, type Client, fakeClock, type Harness, keys, msgOf, question, startHarness } from '../hub/harness.ts'
+import { FakeModule, INBOX_ID, TOPICS, TRAVEL_ID, until } from './harness.ts'
 
-const INBOX_ID = 'telegram:100:7'
-const TRAVEL_ID = 'telegram:100:9'
-const TOPICS = [
-  { id: INBOX_ID, name: 'hub' },
-  { id: TRAVEL_ID, name: 'travel' },
-]
 const BOARD_CAPS = ['threads', 'channels', 'replies', 'reactions']
-
-class FakeModule {
-  frames: BridgeFrame[] = []
-  private sock: Socket
-  private rest = ''
-  private waiters: Array<() => void> = []
-  ready: Promise<void>
-  constructor(path: string) {
-    this.sock = connect(path)
-    this.sock.setEncoding('utf8')
-    this.ready = new Promise((res, rej) => {
-      this.sock.once('connect', () => res())
-      this.sock.once('error', rej)
-    })
-    this.sock.on('data', (chunk: string) => {
-      const got = takeLines(this.rest, chunk)
-      if (!got) return
-      this.rest = got.rest
-      for (const l of got.lines) {
-        const f = parseBridgeFrame(l)
-        if (f) this.frames.push(f)
-      }
-      for (const w of this.waiters.splice(0)) w()
-    })
-  }
-  send(f: ModuleFrame): void {
-    this.sock.write(encodeFrame(f))
-  }
-  async take<T extends BridgeFrame['t']>(t: T, ms = 3000): Promise<Extract<BridgeFrame, { t: T }>> {
-    const deadline = Date.now() + ms
-    for (;;) {
-      const i = this.frames.findIndex(f => f.t === t)
-      if (i >= 0) return this.frames.splice(i, 1)[0] as Extract<BridgeFrame, { t: T }>
-      const left = deadline - Date.now()
-      if (left <= 0) throw new Error(`no ${t} frame; have ${this.frames.map(f => f.t).join(',') || 'none'}`)
-      await new Promise<void>(res => {
-        this.waiters.push(res)
-        setTimeout(res, left)
-      })
-    }
-  }
-  /** Lets what is in flight arrive, then gives the frames of a type not yet taken. */
-  async none<T extends BridgeFrame['t']>(t: T, ms = 150): Promise<Extract<BridgeFrame, { t: T }>[]> {
-    await new Promise(r => setTimeout(r, ms))
-    return this.frames.filter(f => f.t === t) as Extract<BridgeFrame, { t: T }>[]
-  }
-  async hello(topics = TOPICS): Promise<void> {
-    await this.ready
-    this.send({ t: 'hello', v: 1, topics })
-    await this.take('welcome')
-  }
-  async call(
-    from: string,
-    op: 'send' | 'inbox' | 'bind' | 'threads',
-    args: Record<string, unknown>,
-  ): Promise<{ ok: boolean; text: string }> {
-    const req = crypto.randomUUID()
-    this.send({ t: 'call', req, from, op, args } as ModuleFrame)
-    for (;;) {
-      const r = await this.take('result')
-      if (r.req === req) return { ok: r.ok, text: r.text }
-    }
-  }
-  close(): void {
-    this.sock.destroy()
-  }
-}
 
 interface World {
   h: Harness
@@ -120,14 +40,6 @@ afterEach(async () => {
   world.h.stop()
   world = null
 })
-
-const until = async (ok: () => boolean, ms = 3000): Promise<void> => {
-  const deadline = Date.now() + ms
-  while (!ok()) {
-    if (Date.now() > deadline) throw new Error('timed out')
-    await new Promise(r => setTimeout(r, 5))
-  }
-}
 
 async function setup(over: Record<string, unknown> = {}, benCaps = BOARD_CAPS): Promise<World> {
   const h = await startHarness()

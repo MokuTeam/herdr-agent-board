@@ -122,6 +122,7 @@ function fakeHost(over: Partial<HubHost> = {}) {
     notify: async (at, text) => {
       notices.push({ at, text });
     },
+    takeFile: async () => ({ why: 'this host keeps no files' }),
     log: (level, msg) => {
       logs.push(`${level} ${msg}`);
     },
@@ -366,6 +367,87 @@ describe('the NanoClaw hub module', () => {
     expect((await b.take('confirm')).id).toBe('m1');
     expect(h.rows.get('m1')?.text).toBe('hi');
     expect(h.logs.some((l) => l.startsWith('error hub: a frame from the bridge failed'))).toBe(true);
+  });
+
+  test('a received file is copied into the session, and the text names the copy', async () => {
+    const b = await fakeBridge();
+    const taken: unknown[] = [];
+    const { host, rows } = fakeHost({
+      takeFile: async (at, file) => {
+        taken.push({ at, file });
+        return { path: `/workspace/inbox/hub/${file.name}` };
+      },
+    });
+    const core = start(b.path, host);
+    await until(() => core.connected());
+    const files = [{ path: '/state/files/in/m1-quote.pdf', name: 'quote.pdf' }];
+    b.send({
+      t: 'deliver',
+      id: 'm1',
+      at: INBOX,
+      trigger: 1,
+      text: 'see this\n[file: "quote.pdf", 5 bytes, saved at /state/files/in/m1-quote.pdf]',
+      files,
+    });
+    await b.take('confirm');
+    expect(taken).toEqual([{ at: INBOX, file: files[0] }]);
+    expect(rows.get('m1')?.text).toBe(
+      'see this\n[file: "quote.pdf", 5 bytes, saved at /workspace/inbox/hub/quote.pdf]',
+    );
+  });
+
+  test('a file that cannot be copied says why, and the message still arrives', async () => {
+    const b = await fakeBridge();
+    const { host, rows } = fakeHost({ takeFile: async () => ({ why: 'the disk is full' }) });
+    const core = start(b.path, host);
+    await until(() => core.connected());
+    b.send({
+      t: 'deliver',
+      id: 'm1',
+      at: INBOX,
+      trigger: 1,
+      text: 'see this\n[file: "a.txt", 5 bytes, saved at /state/files/in/m1-a.txt]',
+      files: [{ path: '/state/files/in/m1-a.txt', name: 'a.txt' }],
+    });
+    await b.take('confirm');
+    expect(rows.get('m1')?.text).toBe('see this\n[file: "a.txt", 5 bytes, not received: the disk is full]');
+  });
+
+  test('files in an answer of hub_inbox go to the session that asked', async () => {
+    const b = await fakeBridge();
+    const { host } = fakeHost({
+      takeFile: async (at, file) => ({ path: `/sessions/${at}/${file.name}` }),
+    });
+    const core = start(b.path, host);
+    await until(() => core.connected());
+    const answer = core.call(INBOX, 'inbox', {});
+    const call = await b.take('call');
+    b.send({
+      t: 'result',
+      req: call.req,
+      ok: true,
+      text: '[file: "a.txt", 5 bytes, saved at /state/files/in/m1-a.txt]',
+      files: [{ path: '/state/files/in/m1-a.txt', name: 'a.txt' }],
+    });
+    expect((await answer).text).toBe(`[file: "a.txt", 5 bytes, saved at /sessions/${INBOX}/a.txt]`);
+  });
+
+  test('a file is not sent through a bridge that would lose it', async () => {
+    const b = await fakeBridge({ features: ['bind', 'threads'] });
+    const { host } = fakeHost();
+    const core = start(b.path, host);
+    const file = { path: '/data/hub-files/x/file', name: 'a.txt' };
+    const answer = await core.call(INBOX, 'send', { text: 'here', file });
+    expect(answer.ok).toBe(false);
+    expect(answer.text).toContain('does not take files yet');
+    expect(b.frames.filter((f) => f.t === 'call')).toEqual([]);
+
+    const newer = await fakeBridge({ features: ['bind', 'threads', 'files'] });
+    const sent = start(newer.path, host).call(INBOX, 'send', { text: 'here', file });
+    const call = await newer.take('call');
+    expect(call.args).toEqual({ text: 'here', file });
+    newer.send({ t: 'result', req: call.req, ok: true, text: 'ok' });
+    expect((await sent).ok).toBe(true);
   });
 
   test('stop ends it: no reconnect, and a call is answered at once', async () => {

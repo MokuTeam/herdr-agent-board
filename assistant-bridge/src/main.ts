@@ -5,7 +5,7 @@
 // makes the key and joins the hub first.
 
 import { createBridge } from './bridge.ts'
-import { DEFAULT_DIR, ensureDir, paths, readConfig, readKey, statusWriter } from './files.ts'
+import { DEFAULT_DIR, ensureBoxKey, ensureDir, paths, readConfig, readKey, statusWriter } from './files.ts'
 import { openStore } from './store.ts'
 
 const USAGE = 'usage: bun assistant-bridge/src/main.ts [--dir D]'
@@ -41,6 +41,8 @@ const bridge = createBridge({
   log,
   version: '1',
   onStatus: statusWriter(paths(dir).status),
+  box: await ensureBoxKey(dir),
+  files: paths(dir).files,
 })
 
 process.on('SIGHUP', () => {

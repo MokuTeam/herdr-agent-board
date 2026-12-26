@@ -12,6 +12,7 @@
 import { getOutboundDb, openInboundDb } from '../db/connection.js';
 import { markCompleted } from '../db/messages-in.js';
 import { writeMessageOut } from '../db/messages-out.js';
+import { WORKSPACE } from '../paths.js';
 import { registerTools } from './server.js';
 import type { McpToolDefinition } from './types.js';
 
@@ -100,15 +101,21 @@ export const hubSend: McpToolDefinition = {
         title: { type: 'string', description: 'Title of a new topic (1 to 80 characters), with to' },
         text: { type: 'string', description: 'The message, up to 4000 characters. No secrets.' },
         replyTo: { type: 'string', description: 'The msg ref from a hub header, to answer that message in particular' },
+        file: {
+          type: 'string',
+          description:
+            `Path of one file to send with the message. It has to be in this session's own folder: copy it to ` +
+            `${WORKSPACE}/outbox/ first, or name one from ${WORKSPACE}/inbox/. The other side sees its name.`,
+        },
       },
-      required: ['text'],
+      required: [],
     },
   },
   async handler(args) {
     const text = str(args.text);
-    if (!text) return line('text is required', true);
-    const out: Record<string, unknown> = { text };
-    for (const k of ['thread', 'to', 'title', 'replyTo']) {
+    if (!text && !str(args.file)) return line('text or file is required', true);
+    const out: Record<string, unknown> = { text: text ?? '' };
+    for (const k of ['thread', 'to', 'title', 'replyTo', 'file']) {
       const v = str(args[k]);
       if (v) out[k] = v;
     }

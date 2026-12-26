@@ -23,11 +23,16 @@
  * `group:<agent group id>/<thread id>` for one of its topics. The bridge decides what may go there
  * (its config's publish entries); this module only refuses groups it was not told about.
  */
+import { randomUUID } from 'crypto';
+import { rm } from 'fs/promises';
+import path from 'path';
 import type { ChannelAdapter } from '../../channels/adapter.js';
 import { getChannelAdapter, registerChannelAdapter } from '../../channels/channel-registry.js';
+import { DATA_DIR } from '../../config.js';
 import { wakeContainer } from '../../container-runner.js';
 import { registerContainerEnv } from '../../container-env.js';
 import { getAgentGroup, getAgentGroupByFolder } from '../../db/agent-groups.js';
+import { getContainerConfig } from '../../db/container-configs.js';
 import { getDb, hasTable } from '../../db/connection.js';
 import { getMessagingGroupAgentByPair, getMessagingGroupsByAgentGroup } from '../../db/messaging-groups.js';
 import { insertMessage } from '../../db/session-db.js';
@@ -35,10 +40,11 @@ import { registerDeliveryAction } from '../../delivery.js';
 import { readEnvFile } from '../../env.js';
 import { log } from '../../log.js';
 import { effectiveSessionModeFor } from '../../router.js';
-import { openInboundDb, resolveSession, writeSessionMessage } from '../../session-manager.js';
+import { openInboundDb, resolveSession, sessionDir, writeSessionMessage } from '../../session-manager.js';
 import type { MessagingGroup, Session } from '../../types.js';
 import { type CallAnswer, type HubCore, type HubHost, type HubRow, startHubCore, type WriteOutcome } from './core.js';
-import type { BindArgs, InboxArgs, Location, SendArgs, Topic } from './protocol.js';
+import { copyOwn, takeInto } from './files.js';
+import type { BindArgs, HandedFile, InboxArgs, Location, SendArgs, Topic } from './protocol.js';
 
 const ENV_KEYS = ['HUB_BRIDGE_SOCKET', 'HUB_BRIDGE_HOST_GROUP', 'HUB_BRIDGE_HOST_CHAT', 'HUB_BRIDGE_GROUPS'];
 const fileEnv = readEnvFile(ENV_KEYS);
@@ -51,6 +57,9 @@ const groupFolders = new Set(
     .map((f) => f.trim())
     .filter((f) => f !== '' && f !== hostFolder),
 );
+
+/** Copies of files on their way to the bridge; no agent's folder, each deleted once it is answered. */
+const OUT_DIR = path.join(DATA_DIR, 'hub-files');
 
 let core: HubCore | null = null;
 
@@ -129,7 +138,12 @@ function sessionFor(chat: HubChat, threadId: string | null): Session {
   return resolveSession(chat.agentGroupId, chat.mg.id, threadId, mode).session;
 }
 
-const host: HubHost = {
+/** The session's folder as its agent sees it: the real one on the host, the mount in a container. */
+function folderSeen(agentGroupId: string, dir: string): string {
+  return getContainerConfig(agentGroupId)?.runtime === 'host' ? dir : '/workspace';
+}
+
+export const host: HubHost = {
   topics(): Topic[] {
     const chat = hostChat();
     if (!chat) return [];
@@ -141,6 +155,15 @@ const host: HubHost = {
       for (const r of rows) topics.push(r.name ? { id: r.thread_id, name: r.name } : { id: r.thread_id });
     }
     return topics;
+  },
+
+  async takeFile(at: Location, file: HandedFile) {
+    const place = placeOf(at);
+    if (!place) return { why: 'there is no session for it' };
+    const { agentGroupId } = place.chat;
+    const dir = sessionDir(agentGroupId, sessionFor(place.chat, place.threadId).id);
+    const took = await takeInto(dir, file);
+    return 'why' in took ? took : { path: path.join(folderSeen(agentGroupId, dir), took.rel) };
   },
 
   write(at: Location, row: HubRow): WriteOutcome {
@@ -205,6 +228,25 @@ export function sessionPlace(session: Session): Location | null {
   return null;
 }
 
+/** `hub_send`: a file the agent names by its path is copied out of its session for the bridge to read. */
+export async function sendWithFile(
+  to: Pick<HubCore, 'call'>,
+  at: Location,
+  { file, ...args }: Record<string, unknown>,
+  session: Session,
+): Promise<CallAnswer> {
+  if (file === undefined) return to.call(at, 'send', args as unknown as SendArgs);
+  if (typeof file !== 'string') return { ok: false, text: 'not sent: file is the path of a file' };
+  const dir = path.join(OUT_DIR, randomUUID());
+  try {
+    const copy = await copyOwn(sessionDir(session.agent_group_id, session.id), file, dir);
+    if ('why' in copy) return { ok: false, text: `not sent: ${copy.why}` };
+    return await to.call(at, 'send', { ...(args as unknown as SendArgs), file: copy });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 /** A hub tool's request from an agent, answered by the bridge. Only sessions in the chats this module serves may ask. */
 async function answer(content: Record<string, unknown>, session: Session): Promise<CallAnswer> {
   if (!core) return { ok: false, text: 'not sent: the hub bridge is off' };
@@ -212,7 +254,7 @@ async function answer(content: Record<string, unknown>, session: Session): Promi
   if (!at)
     return { ok: false, text: "not sent: hub tools work only in the host assistant's topics and the hub's groups" };
   const args = content.args && typeof content.args === 'object' ? (content.args as Record<string, unknown>) : {};
-  if (content.op === 'send') return core.call(at, 'send', args as unknown as SendArgs);
+  if (content.op === 'send') return sendWithFile(core, at, args, session);
   if (content.op === 'inbox') return core.call(at, 'inbox', args as InboxArgs);
   if (content.op === 'bind') return core.call(at, 'bind', args as unknown as BindArgs);
   if (content.op === 'threads') return core.call(at, 'threads', {});
@@ -225,6 +267,8 @@ function hubAdapter(): ChannelAdapter {
     channelType: 'hub',
     supportsThreads: false,
     async setup(): Promise<void> {
+      // Copies a stop left behind: whoever waited for them is gone.
+      await rm(OUT_DIR, { recursive: true, force: true });
       core = startHubCore({ socketPath, host });
       log.info('hub: module started', { hostGroup: hostFolder || '(not set)', groups: [...groupFolders] });
     },
