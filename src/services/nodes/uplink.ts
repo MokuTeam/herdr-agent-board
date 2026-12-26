@@ -221,7 +221,9 @@ function fit(r: UplinkResult): UplinkResult {
   const err = cut(r.err)
   const decision = r.decision ? { decision: r.decision } : {}
   const settled = r.settled ? { settled: r.settled } : {}
-  if (!out.dropped && !err.dropped) return { code: r.code, out: out.kept, err: err.kept, ...decision, ...settled }
+  const ask = r.ask ? { ask: r.ask } : {}
+  if (!out.dropped && !err.dropped)
+    return { code: r.code, out: out.kept, err: err.kept, ...decision, ...settled, ...ask }
   const more = out.dropped + err.dropped
   return {
     code: r.code,
@@ -229,6 +231,7 @@ function fit(r: UplinkResult): UplinkResult {
     err: [...err.kept, `${more} more lines left out: too long to send to the node`],
     ...decision,
     ...settled,
+    ...ask,
   }
 }
 
@@ -691,6 +694,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       // Decisions (#781): a node session's own question with options is held here, for its prefixed key.
       const decided = sub === 'ask' ? await threadDecisions(key, name, lane) : null
       let settledCard = null as UplinkSettled | null
+      let asked: string | undefined
       const settleCtx: Partial<ThreadCmdContext> =
         sub === 'post' || sub === 'done'
           ? {
@@ -722,6 +726,13 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         own: async () => call.own !== false,
         ...((call.own !== true || !nodeAnswers(id)) && { noServiceOk: true }),
         ...settleCtx,
+        // The ask's entry id, which the node's card keeps with a plain question (#1402).
+        ...(sub === 'ask' && {
+          setAsk: (question, d, entry) => {
+            asked = entry
+            return decided?.ctx.setAsk?.(question, d, entry)
+          },
+        }),
         findSession: word => findSession(word, id),
         findNotify: async word => findNotify(word),
         sessionAgent: async key => {
@@ -752,6 +763,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         err,
         ...(decision && { decision }),
         ...(code === 0 && settledCard ? { settled: settledCard } : {}),
+        ...(code === 0 && asked ? { ask: asked } : {}),
       }
     } catch (err) {
       return failed(messageOf(err))

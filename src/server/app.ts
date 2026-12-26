@@ -314,6 +314,7 @@ import { startScheduler } from '../services/scheduler.ts'
 import { auditBundle, giveSecret } from '../services/secrets.ts'
 import { createSelfUpdate } from '../services/self-update.ts'
 import { createServerSetup } from '../services/server-setup.ts'
+import type { AnswerCheck } from '../services/service-answers.ts'
 import {
   boardWakeOf,
   commitRecorded,
@@ -1835,12 +1836,14 @@ export async function startServer({
   }
   lookAtSwitches()
 
-  // Types an answer into the session that asked: the Decisions page, and an owner service (#1402).
+  // Types an answer into the session that asked: the Decisions page, and an owner service (#1402),
+  // whose answer `check` lets in only while its question and its grant still stand.
   async function tellSession(
     key: string,
     text: string,
     keep = true,
-  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    check?: AnswerCheck,
+  ): Promise<{ ok: true } | { ok: false; error: string; closed?: true }> {
     const { t } = await import('../core/lang.ts')
     // During a move to the other agent (#1117), kept for the session the card ends up with.
     return tellAfterMove(
@@ -1850,15 +1853,23 @@ export async function startServer({
         // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
         if (parseNodeKey(key)) {
           if (!nodeProxy) return { ok: false, error: t('err.gone') }
-          const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-          return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+          if (check && !check.allowed()) return { ok: false, error: t('svc.undelivered'), closed: true }
+          const r = await nodeProxy.send(key, text, {
+            requestId: randomUUID(),
+            idle: false,
+            noWake: false,
+            ...(check && { asked: check.asked }),
+          })
+          if (r.ok || r.unsent) return { ok: true }
+          return { ok: false, error: r.error, moving: r.moving === true, ...(r.closed && { closed: true }) }
         }
         const { collect } = await import('../services/board.ts')
         const { send } = await import('../services/actions.ts')
         const item = (await collect(deps)).find(i => i.key === key)
         if (!item) return { ok: false, error: t('err.gone') }
-        const r = await send(deps, item, text)
-        return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+        const r = await send(deps, item, text, check && { stillOpen: check.allowed })
+        if (r.ok || r.unsent) return { ok: true }
+        return { ok: false, error: String(r.error ?? ''), ...(r.closed && { closed: true }) }
       },
       keep,
     )
@@ -2190,7 +2201,7 @@ export async function startServer({
         // An owner service's read of the open questions and its answer to one (#1402).
         answers: {
           cfg,
-          tell: (key, line) => tellSession(resolveSessionKey(key), line, false),
+          tell: (key, line, check) => tellSession(resolveSessionKey(key), line, false, check),
           nodeCard: key => {
             const resolved = resolveSessionKey(key)
             const node = parseNodeKey(resolved)
@@ -2198,9 +2209,8 @@ export async function startServer({
             if (nodeLinks?.link(node.device)?.state().state !== 'online') return {}
             const item = allItems().find(i => i.key === resolved)
             if (!item) return {}
-            // As the node's card has it: its ask shows as the question, or beside the column that hides it.
-            const { decision, decisionAnswer } = item
-            return { ask: item.attention === 'ask' ? item.question : item.nodeAsk, decision, decisionAnswer }
+            const { decision, decisionAnswer, askEntry } = item
+            return { decision, decisionAnswer, askEntry }
           },
           // A node's hook knows a named answer only from the board version that says so (#1402).
           takes: key => {

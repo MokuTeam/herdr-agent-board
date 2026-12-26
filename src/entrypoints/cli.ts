@@ -198,7 +198,7 @@ import { agentGet, asSnapshot, type HerdrPane, herdr, paneProcesses, snapshot } 
 import { isRecord, readJson } from '../adapters/json-store.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
 import { runningCodexDay } from '../adapters/mokupilot-day.ts'
-import { ownerServices } from '../adapters/owner-services.ts'
+import { anyAnswerGrant, ownerServices } from '../adapters/owner-services.ts'
 import { contextDir } from '../adapters/paths.ts'
 import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
@@ -340,7 +340,9 @@ const WATCH_FLAGS = '[--probe "<command>" [--every 10m] [--timeout 20s] [--silen
  * lane/sub while sub-lanes are on (#1251), else as before.
  */
 const usageText = (): string => {
-  const usage = watchesConfig(gate.watches) ? USAGE.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : USAGE
+  // `--service-ok` (#1402) only where some owner service holds the answer grant.
+  const all = anyAnswerGrant() ? USAGE : USAGE.replace(' [--service-ok]', '')
+  const usage = watchesConfig(gate.watches) ? all.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : all
   return subLanesOn(gate) ? usage.replace('[cat <id> ["<Title>"]', '[cat <id>[/<sub>] ["<Title>"]') : usage
 }
 
@@ -5494,11 +5496,18 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       const item = (await sessions()).find(i => i.key === word || i.session === word)
       return item ? itemParty(item) : null
     },
-    setAsk: async (question, decision) => {
+    setAsk: async (question, decision, entry) => {
       if (!key) return undefined
       // Decisions (#487): the question's options and default with it, while config.json turns them on.
       if (!decision || !decisionsConfig(c.decisions)) {
-        writeCard(key, { ask: question, askSince: Date.now(), by: 'agent', decision: '' })
+        const since = Date.now()
+        writeCard(key, {
+          ask: question,
+          askSince: since,
+          by: 'agent',
+          decision: '',
+          ...(entry && { askEntry: { id: entry, since } }),
+        })
         return undefined
       }
       const { askThreadDecision } = await import('./decisions-cli.ts')

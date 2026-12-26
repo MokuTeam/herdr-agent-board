@@ -450,6 +450,7 @@ const ITEM: Record<string, Check> = {
   tool: orNull(tool),
   question: str(LEN.text),
   nodeAsk: str(LEN.text),
+  askEntry: str(LEN.text),
   askSince: orNull(num),
   activity: num,
   pin: oneOf('', 'me', 'ext', 'done', 'idle'),

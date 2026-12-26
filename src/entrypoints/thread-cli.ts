@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { type BoardDb, DbError, openDb } from '../adapters/db.ts'
+import { anyAnswerGrant } from '../adapters/owner-services.ts'
 import { noteAsk } from '../adapters/service-answers.ts'
 import {
   childrenOf,
@@ -163,7 +164,12 @@ board thread brief <key>                       the case for a fresh session: sta
 
 /** The usage, with the case files' lines while they are on. */
 const usageText = (cfg: ThreadsConfig | null): string =>
-  [THREAD_USAGE, ...(cfg?.cases ? [CASES_USAGE] : []), ...(cfg?.verify ? [VERIFY_USAGE] : [])].join('\n')
+  [
+    // `--service-ok` (#1402) only where some owner service holds the answer grant.
+    anyAnswerGrant() ? THREAD_USAGE : THREAD_USAGE.replace(' [--service-ok]', ''),
+    ...(cfg?.cases ? [CASES_USAGE] : []),
+    ...(cfg?.verify ? [VERIFY_USAGE] : []),
+  ].join('\n')
 
 /** The flags each command takes: with a value, and bare. `--json` and `--help` go with every one. */
 const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
@@ -339,6 +345,8 @@ export interface ThreadCmdContext {
       thread: { id: string; key: string; ask?: string }
       reserved?: ReservedDecision | undefined
     },
+    /** The thread ask's entry id: the card keeps it with a plain question (#1402). */
+    entry?: string,
   ) => unknown
   /**
    * Decisions (#487): the question's id and default taken before the thread's question is written
@@ -600,7 +608,7 @@ async function forward(
       .trim()
     if (!question) return
     if (answered && ctx.setNodeAsk) ctx.setNodeAsk(question, answered)
-    else ctx.setAsk?.(question)
+    else ctx.setAsk?.(question, undefined, answer.state === 'answered' ? answer.ask : undefined)
   }
   if (answer.state === 'answered') {
     for (const line of answer.out) out(line)
@@ -918,6 +926,7 @@ class Run {
           ? await this.ctx.setAsk?.(
               w.head.waitingOn,
               spec ? { spec, thread: { id: w.head.id, key: w.head.key, ask: w.entry.id }, reserved } : undefined,
+              w.entry.id,
             )
           : undefined
         // A service may answer it only when marked (#1402); the decision, when there is one, is noted with it.

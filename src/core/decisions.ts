@@ -313,17 +313,27 @@ export const serviceWords = (v: unknown): string =>
 /** A question as an owner service's line quotes it. */
 export const quotedAsk = (question: string): string => serviceWords([...question].slice(0, 200).join(''))
 
-/**
- * Whether an owner service's line answers this plain thread question (#1402): it has no decision id
- * on the card, so the line's own quote names it (a node's card, which its master cannot take it off).
- */
-export function answersAsk(prompt: unknown, ask: unknown): boolean {
-  const line = String(prompt ?? '').trim()
-  if (typeof ask !== 'string' || !ask || !ANSWERS.test(line)) return false
-  return line
-    .replace(ANSWERS, '')
-    .replace(/^thread [\w-]+: /, '')
-    .startsWith(`«${quotedAsk(ask.replace(/\s+/g, ' ').trim())}» — `)
+/** The thread ask entry a card's plain question was written for; another question since, none. */
+export function askEntryOf(
+  card: { ask?: unknown; askSince?: unknown; askEntry?: unknown; decision?: unknown } | null | undefined,
+): string | undefined {
+  const of = card?.askEntry as { id?: unknown; since?: unknown } | undefined
+  return card?.ask && card.decision === undefined && of?.since === card.askSince && typeof of?.id === 'string'
+    ? of.id
+    : undefined
+}
+
+/** Whether the card still shows one of these questions, by id: a decision's, or a plain thread ask's entry. */
+export function cardShows(
+  card:
+    | { ask?: unknown; askSince?: unknown; askEntry?: unknown; decision?: unknown; decisionAnswer?: unknown }
+    | null
+    | undefined,
+  ids: readonly string[],
+): boolean {
+  const id = cardDecisionOf(card?.decision)?.id
+  if (card?.ask && id && decisionAnswerOf(card.decisionAnswer)?.id !== id && ids.includes(id)) return true
+  return ids.includes(askEntryOf(card) ?? '')
 }
 
 /** A card's decision as kept, when it reads as one. */

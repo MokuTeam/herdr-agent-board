@@ -20,7 +20,7 @@ function configure(box: Sandbox, cfg: Record<string, unknown>): void {
 test("a node's ask in another session's name is never marked for services; its own is", async () => {
   const pair = await nodePair({
     count: 1,
-    masterCfg: { threads: true, decisions: true },
+    masterCfg: { threads: true, decisions: true, scheduleTickSec: 0.2 },
     masterPanes: () => [],
     panes: (_id, box) =>
       [A, B].map((value, i) => ({
@@ -70,8 +70,10 @@ test("a node's ask in another session's name is never marked for services; its o
   await until(async () => {
     const own = await asA('thread', 'ask', key, '--service-ok', 'Mine?')
     expect(own.code, own.stderr).toBe(0)
-    return (await list()).some(q => q.question === 'Mine?' && q.answerable)
+    return (await list()).some(q => q.question === 'Mine?' && q.why !== 'old_node')
   }, 15_000)
+  // Its card here follows the node's a moment later.
+  await untilOpen('Mine?')
 
   const foreign = await asA('thread', 'ask', key, '--service-ok', 'Theirs?', '--session', B)
   expect(foreign.code, foreign.stderr).toBe(0)
@@ -100,19 +102,59 @@ test("a node's ask in another session's name is never marked for services; its o
   expect(JSON.parse(got.text)).toMatchObject({ ok: true })
   const typed = () => node.box.calls().find(c => c.join(' ').includes('[board reminder: owner service]'))
   await until(() => typed() !== undefined, 15_000)
-  const hook = Bun.spawn([process.execPath, join(import.meta.dir, '../../src/entrypoints/hook.ts')], {
-    env: { ...node.box.env, HERDR_PANE_ID: 'p1' },
-    stdin: new TextEncoder().encode(
-      JSON.stringify({
-        hook_event_name: 'UserPromptSubmit',
-        session_id: A,
-        cwd: node.box.dir,
-        prompt: typed()?.at(-1),
-      }),
-    ),
-    stdout: 'ignore',
-    stderr: 'inherit',
-  })
-  expect(await hook.exited).toBe(0)
+  // A prompt typed into the session on the node: the owner's, or the service's line.
+  const prompt = async (text: string) => {
+    const hook = Bun.spawn([process.execPath, join(import.meta.dir, '../../src/entrypoints/hook.ts')], {
+      env: { ...node.box.env, HERDR_PANE_ID: 'p1' },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: A, cwd: node.box.dir, prompt: text }),
+      ),
+      stdout: 'ignore',
+      stderr: 'inherit',
+    })
+    expect(await hook.exited).toBe(0)
+  }
+  await prompt(typed()?.at(-1) as string)
   expect(card().ask ?? '').toBe('')
-}, 90_000)
+
+  const answer = async (thread: string, id: string) =>
+    JSON.parse(
+      (
+        await tool(
+          pair.master.url,
+          'owner_questions',
+          { op: 'answer', thread, id, text: 'Delete' },
+          { 'x-board-owner-service': added.token },
+        )
+      ).text,
+    ) as { ok: boolean; code?: string; queued?: boolean }
+  const newThread = async (title: string) => {
+    const out = await asA('thread', 'new', '--lane', 'atlas', title)
+    return /atlas-\d+/.exec(out.stdout)?.[0] as string
+  }
+  const typedWith = (words: string) => node.box.calls().filter(c => c.includes('prompt') && c.join(' ').includes(words))
+
+  // Two open threads with the same words: the first was answered in the terminal, the second asks anew.
+  const rows = await newThread('Rows')
+  await asA('thread', 'ask', rows, '--service-ok', 'Delete the rows?')
+  const first = await untilOpen('Delete the rows?')
+  await prompt('Keep them')
+  await asA('thread', 'ask', await newThread('More rows'), 'Delete the rows?')
+  await new Promise(r => setTimeout(r, 1000))
+  expect(await answer(rows, first.id)).toMatchObject({ ok: false, code: 'gone' })
+  expect(card().ask).toBe('Delete the rows?')
+  expect(typedWith('Delete the rows?')).toEqual([])
+
+  // Answered in the node's terminal while the master cannot hear of it: the node does not type the
+  // service's answer, and the service is told that it did not arrive.
+  const table = await newThread('Table')
+  await asA('thread', 'ask', table, '--service-ok', 'Drop the table?')
+  const last = await untilOpen('Drop the table?')
+  await node.proxy.cut('silent')
+  await prompt('Keep it')
+  expect(card().ask ?? '').toBe('')
+  expect(await answer(table, last.id)).toMatchObject({ ok: true, queued: true })
+  node.proxy.restore()
+  await until(async () => (await answer(table, last.id)).code === 'undelivered', 30_000)
+  expect(typedWith('Drop the table?')).toEqual([])
+}, 120_000)

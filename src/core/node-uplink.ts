@@ -228,6 +228,8 @@ export interface UplinkResult {
   decision?: CardDecision
   /** A thread ask settled on the master (#844): the node clears its own card copy when matching. */
   settled?: UplinkSettled
+  /** A thread ask's entry id (#1402): the node's card keeps it with its plain question. */
+  ask?: string
 }
 
 /** The most options, and characters in one, a decision from the master carries. */
@@ -320,7 +322,15 @@ export function uplinkResultOf(raw: unknown): UplinkResult | null {
   // A decision that does not read as one is left out: the result itself still holds (#781).
   const decision = raw.decision === undefined ? null : linkDecisionOf(raw.decision)
   const settled = raw.settled === undefined ? null : linkSettledOf(raw.settled)
-  return { code: code as number, out, err, ...(decision && { decision }), ...(settled && { settled }) }
+  const ask = isText(raw.ask, 64) && !hasUnprintable(raw.ask) ? raw.ask : undefined
+  return {
+    code: code as number,
+    out,
+    err,
+    ...(decision && { decision }),
+    ...(settled && { settled }),
+    ...(ask && { ask }),
+  }
 }
 
 /** A file too large for an uplink call, in the words a local command uses. */

@@ -106,6 +106,8 @@ export type ScheduleEntry = {
    * It goes into that one only; its key alone, the pane's, would fit whichever Codex is there later.
    */
   codexRun?: string
+  /** An owner service's answer (#1402): the ids of the question it answers. */
+  asked?: string[]
   /**
    * A thread's line for a session that goes by its pane (#1446): the terminal the pane held. It goes into
    * no other one, and to the session's id once it has one (services/pane-threads.ts).

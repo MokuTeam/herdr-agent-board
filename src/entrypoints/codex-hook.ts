@@ -13,7 +13,7 @@ import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
-import { answeredQuestions, answersAsk, cardDecisionOf } from '../core/decisions.ts'
+import { answeredQuestions, askEntryOf, cardDecisionOf } from '../core/decisions.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { isNotice } from '../core/notices.ts'
 import { teamConfig } from '../core/team.ts'
@@ -73,9 +73,8 @@ async function main(): Promise<void> {
   if (event === 'UserPromptSubmit' && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     // An owner service's answer (#1402) is a board line that clears the question it names, on a node.
-    const named =
-      answeredQuestions(input.prompt).includes(cardDecisionOf(card.decision)?.id ?? '') ||
-      (card.decision === undefined && answersAsk(input.prompt, card.ask))
+    const ids = answeredQuestions(input.prompt)
+    const named = ids.includes(cardDecisionOf(card.decision)?.id ?? '') || ids.includes(askEntryOf(card) ?? '')
     if (!isNotice(input.prompt) || named)
       Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }

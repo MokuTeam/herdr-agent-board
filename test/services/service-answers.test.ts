@@ -91,7 +91,9 @@ function threadAsk(question = 'Ship it?', serviceOk = true) {
     const made = newThread(ctx(db), { lane: 'atlas', title: 'Release' })
     const asked = askOwner(ctx(db), made.head, question)
     noteAsk([asked.entry.id], serviceOk, Date.now())
-    writeCard(ANNA, { ask: asked.head.waitingOn, askSince: Date.now(), by: 'agent' })
+    const since = Date.now()
+    const askEntry = { id: asked.entry.id, since }
+    writeCard(ANNA, { ask: asked.head.waitingOn, askSince: since, by: 'agent', askEntry })
     return { thread: made.head.key, id: asked.entry.id, head: made.head.id }
   })
 }
@@ -594,4 +596,54 @@ test("3: a question asked for another session's card is never marked", () => {
   const s = service()
   askCommand({ defaults: true }, { key: ANNA, lane: null, own: false }, ['Merge?', '--service-ok'], [], Date.now())
   expect(serviceQuestions(app, s.key)).toMatchObject([{ answerable: false, why: 'board_only' }])
+})
+
+test('a plain thread question is named by its id: the same words asked again are another one', async () => {
+  const again: ((question: string) => unknown)[] = [
+    question => threadAsk(question, false),
+    question => writeCard(ANNA, { ask: question, askSince: Date.now() + 1, by: 'agent' }),
+  ]
+  for (const ask of again) {
+    const { app, told } = board()
+    const s = service()
+    const t = threadAsk('Delete the rows?')
+    writeCard(ANNA, { ask: '', askSince: '', decision: '' })
+    ask('Delete the rows?')
+    expect(serviceQuestions(app, s.key)?.find(q => q.id === t.id)).toMatchObject({ answerable: false, why: 'gone' })
+    expect(await answerForOwner(app, s, { thread: t.thread, id: t.id, text: 'Delete' })).toMatchObject({ code: 'gone' })
+    expect(readCard(ANNA)?.ask).toBe('Delete the rows?')
+    expect(told).toEqual([])
+  }
+})
+
+test('the grant taken away while the send is under way: its last look says no', async () => {
+  const typed: string[] = []
+  const lastLook: boolean[] = []
+  const s = { key: '' }
+  const { app } = board(async (_session, line, check) => {
+    setAnswerGrant(s.key, false)
+    dropWaiting(s.key)
+    lastLook.push(check.allowed())
+    if (!lastLook[0]) return { ok: false, error: 'closed', closed: true }
+    typed.push(line)
+    return { ok: true }
+  })
+  s.key = service().key
+  const d = ask()
+  const answered = await answerForOwner(app, ownerServices()[0] as never, { session: ANNA, id: d.id, option: 1 })
+  expect(answered).toEqual({ ok: true, told: false })
+  expect(lastLook).toEqual([false])
+  expect(typed).toEqual([])
+  expect(listEntries()).toEqual([])
+})
+
+test('a question closed where the session runs: the service and the log say the answer did not arrive', async () => {
+  const { app } = board(async () => ({ ok: false, error: 'closed', closed: true }))
+  const s = service()
+  const d = ask()
+  const req = { session: ANNA, id: d.id, option: 1 }
+  expect(await answerForOwner(app, s, req)).toMatchObject({ ok: false, code: 'undelivered' })
+  expect(await answerForOwner(app, s, req)).toMatchObject({ ok: false, code: 'undelivered' })
+  expect(audit()).toContainEqual(expect.objectContaining({ op: 'answer-refused', reason: 'undelivered', id: d.id }))
+  expect(listEntries()).toEqual([])
 })

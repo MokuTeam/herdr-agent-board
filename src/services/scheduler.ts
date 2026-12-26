@@ -74,6 +74,7 @@ import {
   removeEntry,
   updateEntry,
 } from '../adapters/schedule-store.ts'
+import { serviceAnswer } from '../adapters/service-answers.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
@@ -136,6 +137,7 @@ import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
 import type { Link } from './nodes/link.ts'
+import { lostAnswer } from './service-answers.ts'
 import { endStretch, type Picked, sentBy, tellGivenUp, tellStuck } from './stuck-sessions.ts'
 import { awayRefusal } from './switch-held.ts'
 import {
@@ -259,6 +261,8 @@ export type RemoteSent =
       unsent?: true
       /** The node woke it for this and it did not come back, or a dialog is all there is of it (#1389). */
       wakeFailed?: true
+      /** What it was to answer is not open there any more (#1402): nothing typed. */
+      closed?: true
       beforeSend?: true
       /** Why the node holds a continuation (#1397, continuationHeld), busy too. An older node says only that. */
       held?: ContinuationHold
@@ -298,6 +302,8 @@ export interface RemoteDelivery {
       continuationBudgetMs?: number
       continuationAgent?: ContinuationAgent
       codexRun?: string
+      /** The questions an owner service's answer is for (#1402): the node types it only while its card shows one. */
+      asked?: string[]
     },
   ): Promise<RemoteSent>
 }
@@ -917,7 +923,12 @@ export function startScheduler({
           const typed = verifyDelivery && !continuation && !entry.receipt ? codexTyped(text, item.session, at) : null
           if (typed && !holdCodexDelivery(entry, now, typed)) return
           let permitted = true
+          // An owner service's answer (#1402) goes only while it still waits here; a default, only while no
+          // service has answered its question. Both asked right before typing.
+          const stale = (e: ScheduleEntry): boolean =>
+            e.asked ? !getEntry(e.id) : typeof e.decision === 'string' && !!serviceAnswer(e.decision)
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
+            ...(batch.some(e => e.asked || e.decision !== undefined) && { stillOpen: () => !batch.some(stale) }),
             free: !!entry.idle,
             draft: true,
             verifyDelivery,
@@ -934,6 +945,16 @@ export function startScheduler({
             woken: !!item.sleeping,
           })
           if (!permitted) return cancelContinuation(entry)
+          if (!r.ok && r.closed) {
+            for (const e of batch) {
+              if (!stale(e)) hold(e, now)
+              else {
+                removeEntry(e.id, 'cancelled')
+                logRun(record(e, Date.now(), 'cancelled', 'answered'))
+              }
+            }
+            return
+          }
           if (typed && (r.ok || r.unsent)) typedAgain(entry, typed)
           if (!r.ok) stuck = sendSays(r, item)
         } catch (err) {
@@ -1168,8 +1189,16 @@ export function startScheduler({
       ...(entry.kind === 'telegram' && { draft: true }),
       verifyDelivery: true,
       ...(entry.codexRun && { codexRun: entry.codexRun }),
+      ...(entry.asked && { asked: entry.asked }),
     })
     if (codex && (r.ok || r.unsent)) typedAgain(entry, typed)
+    // The node shows that question as closed: the answer is not typed there, now or later (#1402).
+    if (!r.ok && r.closed) {
+      removeEntry(entry.id, 'cancelled')
+      logRun(record(entry, now, 'cancelled', 'answered'))
+      lostAnswer(entry.asked ?? [])
+      return true
+    }
     if (r.ok) {
       sent(entry)
       return true

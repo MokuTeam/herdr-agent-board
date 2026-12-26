@@ -869,6 +869,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           session: item.session ?? null,
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
+          ...(o.asked && { asked: o.asked }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
           ...(verifyDelivery && o.codexRun && { codexRun: o.codexRun }),
           ...(o.continuationBudgetMs !== undefined && {
@@ -914,6 +915,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         // Held asleep there for a move to another device (#1529).
         ...(a.asleep === true && { asleep: true }),
         ...(a.replaced === true && { replaced: true }),
+        ...(a.closed === true && { closed: true }),
         ...(o.continuationBudgetMs !== undefined && isHold(a.held) && { held: a.held }),
         // Being moved to the other agent there (#1117): it waits as for a session at work.
         ...(a.code === 'moving' && { busy: true, moving: true }),

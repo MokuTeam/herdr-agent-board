@@ -30,6 +30,7 @@ import { entriesOf, getThread, listThreads, threadByKey } from '../adapters/work
 import {
   answeredQuestions,
   answerLine,
+  askEntryOf,
   type CardDecision,
   cardDecisionOf,
   DECISIONS_FROM,
@@ -42,14 +43,7 @@ import {
 import { t } from '../core/lang.ts'
 import { isOwnerServiceKey, type OwnerService, ownerServiceBy } from '../core/owner-services.ts'
 import type { Config } from '../core/types.ts'
-import {
-  oneLine,
-  sharedOf,
-  type ThreadEntry,
-  type ThreadHead,
-  threadsConfig,
-  WAITING_MAX,
-} from '../core/work-threads.ts'
+import { oneLine, sharedOf, type ThreadEntry, type ThreadHead, threadsConfig } from '../core/work-threads.ts'
 import { answeringOf } from './decisions.ts'
 import { answerAsk, openAsk, withThreadsDb } from './work-threads.ts'
 
@@ -62,9 +56,13 @@ export interface ServiceAnswersApp {
   /** Whether the session's board takes a named answer: this one does, a node of an older one not. */
   takes(session: string): boolean
   /** A node session's card as its node shows it now; null for this board's own. */
-  nodeCard(session: string): { ask?: unknown; decision?: unknown; decisionAnswer?: unknown } | null
+  nodeCard(session: string): { decision?: unknown; decisionAnswer?: unknown; askEntry?: unknown } | null
   /** Types `line` into the session, waking it (the board's send). */
-  tell(session: string, line: string): Promise<{ ok: true } | { ok: false; error: string }>
+  tell(
+    session: string,
+    line: string,
+    check: AnswerCheck,
+  ): Promise<{ ok: true } | { ok: false; error: string; closed?: true }>
   /** The board's payload goes out again. */
   changed(): void
   now?: () => number
@@ -99,6 +97,12 @@ export interface AnswerRequest {
 
 type Why = 'board_only' | 'gone' | 'shared' | 'old_node'
 
+/** What an answer's line must pass right before it is typed: the grant, and on a node the question. */
+export interface AnswerCheck {
+  asked: string[]
+  allowed: () => boolean
+}
+
 export type AnswerResult =
   | { ok: true; repeated?: true; told?: boolean; queued?: boolean }
   | { ok: false; code: string; error: string }
@@ -116,6 +120,7 @@ const ERRORS = {
   closed: 'the thread waits for Confirm or Keep open on the board',
   long: `the answer has more than ${ANSWER_MAX} characters`,
   option: 'no such option',
+  undelivered: 'the answer did not reach the session: its question was closed there meanwhile',
   pick: 'that question has options: answer with option (its number), not with text',
 } as const
 type Code = keyof typeof ERRORS
@@ -178,26 +183,24 @@ function decisionOfAsk(db: BoardDb, head: ThreadHead, ask: ThreadEntry): Decisio
 
 /**
  * Whether the session's card still shows this very question: by its decision's id, or for a plain
- * one by its words. A node's also as the node shows it: the copy here follows an answer typed there
- * only later.
+ * one by its thread entry's, never by the words; a card without an id is refused. A node's also as
+ * the node shows it: the copy here follows an answer typed there only later.
  */
-function stillAsked(app: ServiceAnswersApp, session: string, q: { decision: string } | { question: string }): boolean {
-  const shows = (card: ReturnType<ServiceAnswersApp['nodeCard']>): boolean => {
-    if (!card?.ask) return false
-    if ('question' in q)
-      return card.decision === undefined && oneLine(card.ask, WAITING_MAX) === oneLine(q.question, WAITING_MAX)
-    return cardDecisionOf(card.decision)?.id === q.decision && decisionAnswerOf(card.decisionAnswer)?.id !== q.decision
-  }
+function stillAsked(app: ServiceAnswersApp, session: string, q: { decision: string } | { entry: string }): boolean {
   const node = app.nodeCard(session)
-  if (!node) return shows(readCard(session))
-  // A node's decision has its copy here; its plain question only the node's own card.
-  return shows(node) && (!('decision' in q) || shows(readCard(session)))
+  if ('entry' in q)
+    return node ? node.askEntry === q.entry && node.decision === undefined : askEntryOf(readCard(session)) === q.entry
+  const decided = (card: ReturnType<ServiceAnswersApp['nodeCard']> | ReturnType<typeof readCard>): boolean =>
+    cardDecisionOf(card?.decision)?.id === q.decision && decisionAnswerOf(card?.decisionAnswer)?.id !== q.decision
+  const card = readCard(session)
+  // A node's decision has its copy here as well.
+  return !!card?.ask && decided(card) && (!node || decided(node))
 }
 
 /** A thread's open ask still waiting: with options by its open decision, else by the card's words. */
 function threadStillAsked(app: ServiceAnswersApp, db: BoardDb, head: ThreadHead, ask: ThreadEntry): boolean {
   if (!decisionOfAsk(db, head, ask))
-    return stillAsked(app, ask.author.kind === 'session' ? ask.author.key : '', { question: ask.text })
+    return stillAsked(app, ask.author.kind === 'session' ? ask.author.key : '', { entry: ask.id })
   return linked(db, head.id, ask.id).some(r => stillAsked(app, r.session, { decision: r.id }))
 }
 
@@ -323,6 +326,7 @@ function repeated(
   if (!done) return null
   if (done.service !== service.key || done.hash !== answerHash(words(req, done.options ?? options)))
     throw new Refusal('answered')
+  if (done.lost) throw new Refusal('undelivered')
   // Taken under a grant the owner has since taken away: it does not go under a new one.
   if (done.pending && done.at < service.answersSince) throw new Refusal('stale')
   if (done.pending && !sending.has(id) && movedOn(db, done.pending, id, done.at)) throw new Refusal('stale')
@@ -422,11 +426,10 @@ function claim(
     for (const r of decisions) if (answeringOf(readCard(r.session), now)) throw new Refusal('busy')
     const written = answerAsk({ db, cfg: threads, actor: { kind: 'owner' }, now }, head, signed(text))
     for (const r of decisions) takeOff(db, r, signed(text), now)
-    // A plain `board thread ask`: the card's ask is the thread's waitingOn, with no decision.
-    const question = oneLine(open.text, WAITING_MAX)
+    // A plain `board thread ask`: the card's ask with no decision, written for that entry.
     updateCard(open.author.key, c => {
-      if (!c || c.ask !== question || c.decision !== undefined) return undefined
-      const { ask: _, askSince, ...rest } = c
+      if (!c || askEntryOf(c) !== open.id) return undefined
+      const { ask: _, askSince, askEntry, ...rest } = c
       return rest
     })
     const to = { session: open.author.key, name: open.author.name, thread: head.id }
@@ -473,14 +476,23 @@ async function deliver(
   for (const id of ids) sending.add(id)
   try {
     const typed = `${SERVICE_TAG} ${line}`
-    const told = await app.tell(session, typed).catch(err => ({ ok: false as const, error: String(err) }))
+    // Taken back with the grant while the send wakes the session or reads its screen: not typed.
+    const check = { asked: [...ids], allowed: () => !!serviceAnswer(ids[0] as string)?.pending }
+    const told = app.takes(session)
+      ? await app.tell(session, typed, check).catch(err => ({ ok: false as const, error: String(err) }))
+      : { ok: false as const, error: ERRORS.old_node, closed: true as const }
     app.changed()
+    if (!told.ok && 'closed' in told && told.closed && check.allowed()) {
+      lostAnswer(ids)
+      return { ok: false, code: 'undelivered', error: ERRORS.undelivered }
+    }
     let queued: string | undefined
     if (!told.ok) {
       // The grant taken away while the send was trying: nothing waits to be typed.
       if (!grantOf(service)) return { ok: true, told: false }
       try {
-        const entry = { key: session, name, text: line, at: now, next: now, from: { ...DECISIONS_FROM } }
+        const from = { ...DECISIONS_FROM }
+        const entry = { key: session, name, text: line, at: now, next: now, from, asked: check.asked }
         queued = addEntry({ ...entry, by: 'decisions' }, { overCap: true }).id
       } catch {
         return { ok: true, told: false }
@@ -533,6 +545,18 @@ export async function answerForOwner(
   for (const entry of claimed.defaults) if (entry) removeEntry(entry, 'cancelled')
   app.changed()
   return deliver(app, claimed.ids, claimed, now, claimed.service)
+}
+
+/** An answer that was taken and never typed: its question was closed where the session runs. */
+export function lostAnswer(ids: readonly string[]): void {
+  for (const id of ids) {
+    const done = serviceAnswer(id)
+    if (!done) continue
+    const { pending: _, queued: _q, ...rest } = done
+    noteAnswer(id, { ...rest, lost: true })
+    const service = ownerServices().find(s => s.key === done.service) ?? null
+    auditAnswer(service, { id }, { refused: 'undelivered' })
+  }
 }
 
 /** The grant taken away or the service revoked: its answers not typed yet do not go. */

@@ -44,7 +44,15 @@ export interface NodeCall {
 
 /** What the node's board answered (services/node/uplink.ts CallAnswer); null when it did not. */
 export type NodeCallAnswer =
-  | { state: 'answered'; code: number; out: string[]; err: string[]; decision?: CardDecision; settled?: UplinkSettled }
+  | {
+      state: 'answered'
+      code: number
+      out: string[]
+      err: string[]
+      decision?: CardDecision
+      settled?: UplinkSettled
+      ask?: string
+    }
   | { state: 'kept'; id: string }
   | { state: 'unreachable' }
   | null

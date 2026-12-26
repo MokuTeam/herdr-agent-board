@@ -1830,10 +1830,10 @@ export function switchMaster(cfg: { node?: unknown }): string | null {
 export async function tellAfterMove(
   key: string,
   text: string,
-  tell: () => Promise<{ ok: true } | { ok: false; error: string; moving?: boolean }>,
+  tell: () => Promise<{ ok: true } | { ok: false; error: string; moving?: boolean; closed?: true }>,
   /** false: the caller queues the line itself, under its own sender (#1402). */
   keep = true,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true } | { ok: false; error: string; closed?: true }> {
   const queue = (): { ok: true } | { ok: false; error: string } => {
     if (!keep) return { ok: false, error: 'moving' }
     addEntry({ key, text, next: Date.now() })
@@ -1842,7 +1842,7 @@ export async function tellAfterMove(
   if (switchUnderWay(key)) return queue()
   const r = await tell()
   if (r.ok) return r
-  return r.moving ? queue() : { ok: false, error: r.error }
+  return r.moving ? queue() : { ok: false, error: r.error, ...(r.closed && { closed: true }) }
 }
 
 /** The board's own wake, when that is what `w` is (services/deps.ts Deps.wake); null otherwise. */

@@ -16,6 +16,8 @@ export interface ServiceAnswer {
   at: number
   /** The question's options then: a repeat by number reads them, when the question is gone. */
   options?: string[]
+  /** Its question was closed where the session runs before the line was typed: it never is. */
+  lost?: true
   /** The schedule entry its line waits in, to take it back with the grant. */
   queued?: string
   /** The line its session has not had yet: a repeat of the answer delivers it. */

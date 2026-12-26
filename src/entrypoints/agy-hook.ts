@@ -19,7 +19,7 @@ import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { BRIEF_VERSION, brief, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
 import { CONTINUATION_HEADER } from '../core/codex.ts'
-import { answeredQuestions, answersAsk, cardDecisionOf, decisionsConfig } from '../core/decisions.ts'
+import { answeredQuestions, askEntryOf, cardDecisionOf, decisionsConfig } from '../core/decisions.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import { isNotice } from '../core/notices.ts'
@@ -150,9 +150,8 @@ async function main(): Promise<void> {
   if (isNewTurn && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     // An owner service's answer (#1402) is a board line that clears the question it names, on a node.
-    const named =
-      answeredQuestions(input.lastUserInput).includes(cardDecisionOf(card?.decision)?.id ?? '') ||
-      (card?.decision === undefined && answersAsk(input.lastUserInput, card?.ask))
+    const ids = answeredQuestions(input.lastUserInput)
+    const named = ids.includes(cardDecisionOf(card?.decision)?.id ?? '') || ids.includes(askEntryOf(card) ?? '')
     if (!isNotice(input.lastUserInput) || named)
       Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }
