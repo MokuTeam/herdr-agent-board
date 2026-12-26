@@ -1,20 +1,59 @@
 // What the board writes into a closed session (#1642): the schedule's lines, and the threads it
 // reads. Others' names become a code; a message from outside keeps its text and gets an address
 // that answers once; a notice the board composed of others' words is not repeated.
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { readCard } from '../adapters/cards.ts'
 import { codeOf, newReply } from '../adapters/closed-store.ts'
-import { readConfigFile } from '../adapters/config-file.ts'
+import { readProfilesConfig } from '../adapters/config-file.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
 import { type ClosedView, hasClosedProfile } from '../core/closed-view.ts'
-import { sessionProfile } from '../core/profiles.ts'
+import { DECISIONS_FROM } from '../core/decisions.ts'
+import { type Profile, sessionProfile } from '../core/profiles.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
-import type { ThreadEntry, ThreadHead } from '../core/work-threads.ts'
+import { EVENT_FROM, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
 
-/** A session's profile by its card; null when the card does not say one. */
-function profileOfKey(key: string): string | null {
+/** The names in a folder; none when it cannot be read. */
+function namesIn(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+  } catch {
+    return []
+  }
+}
+
+function registeredIn(file: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(file, 'utf8')) as { sessionId?: unknown }).sessionId
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The profile of a session whose card says none that is listed: the one whose registry of running
+ * sessions names it, else the one whose transcripts hold it; a closed one of them before an open
+ * one. Null: nothing says.
+ */
+function foundProfile(key: string, profiles: readonly Profile[]): string | null {
+  if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(key)) return null
+  let held = profiles.filter(p =>
+    namesIn(join(p.dir, 'sessions')).some(f => f.endsWith('.json') && registeredIn(join(p.dir, 'sessions', f)) === key),
+  )
+  if (!held.length)
+    held = profiles.filter(p =>
+      namesIn(join(p.dir, 'projects')).some(d => existsSync(join(p.dir, 'projects', d, `${key}.jsonl`))),
+    )
+  return (held.find(p => p.closed) ?? held[0])?.id ?? null
+}
+
+/** A session's profile by its card, else where Claude keeps it; null when neither says one. */
+export function profileOfKey(key: string): string | null {
   const card = readCard(key)
-  return card?.profileDir || card?.profile ? (sessionProfile(card, loadProfiles()).profile ?? null) : null
+  const profiles = loadProfiles()
+  const onCard = card?.profileDir || card?.profile ? sessionProfile(card, profiles).profile : null
+  return onCard ?? foundProfile(key, profiles)
 }
 
 type Recipient = Pick<Item, 'key' | 'profile' | 'agent' | 'device' | 'closed'>
@@ -24,15 +63,41 @@ export function closedRecipient(item: Recipient | null | undefined): { key: stri
   if (!item || (item.agent && item.agent !== 'claude')) return null
   // Another computer's session: its own computer says whether it is closed.
   if (item.device) return item.closed ? { key: item.key, profile: item.profile ?? null } : null
-  if (!hasClosedProfile(readConfigFile())) return null
+  if (!hasClosedProfile(readProfilesConfig())) return null
   const profile = item.profile ?? profileOfKey(item.key)
   const list = loadProfiles()
   const open = profile !== null && list.some(p => p.id === profile && p.closed !== true)
   return open ? null : { key: item.key, profile }
 }
 
-/** Kinds of line the board itself composes, out of what others wrote or are called. */
-const NOTICES: ReadonlySet<string> = new Set(['threads', 'threads-carried', 'asks', 'team'])
+/**
+ * Every kind of line the board types into a session (an entry's `by`), and what a closed one gets of
+ * it. 'as-is': the words of the session itself, of its owner or of the board to it alone; a message
+ * from another session is still signed with a code. 'notice': the board composed it out of what
+ * others wrote or are called, so one line without names stands for it. A kind that is not here is a
+ * notice, and the test that walks the sources fails until it is named.
+ */
+export const LINE_KINDS: Readonly<Record<string, 'as-is' | 'notice'>> = {
+  agent: 'as-is',
+  user: 'as-is',
+  board: 'as-is',
+  decisions: 'as-is',
+  'thread-stop': 'as-is',
+  workdesk: 'as-is',
+  mokupilot: 'as-is',
+  telegram: 'as-is',
+  threads: 'notice',
+  'threads-carried': 'notice',
+  'threads-notify': 'notice',
+  asks: 'notice',
+  team: 'notice',
+  'lost-access': 'notice',
+  housekeeping: 'notice',
+  'ns-sessions': 'notice',
+}
+
+/** Who a line is from when the board itself is: no session to hide, and no address to answer. */
+const BOARD_SENDERS: ReadonlySet<string> = new Set(['watch', DECISIONS_FROM.key, EVENT_FROM.key])
 
 /**
  * `entry` as it may be typed into `item`'s session, or listed to it. For anyone but a closed
@@ -41,16 +106,16 @@ const NOTICES: ReadonlySet<string> = new Set(['threads', 'threads-carried', 'ask
 export function veiledEntry(entry: ScheduleEntry, item: Recipient | null | undefined): ScheduleEntry {
   const to = closedRecipient(item)
   if (!to) return entry
-  if (entry.alert || NOTICES.has(String(entry.by))) {
+  const kind = entry.by === undefined ? 'as-is' : Object.hasOwn(LINE_KINDS, entry.by) ? LINE_KINDS[entry.by] : 'notice'
+  if (entry.alert || kind !== 'as-is') {
     const { from: _, fromProfile: __, replyTo: ___, ...rest } = entry
-    const text =
-      entry.by === 'threads' || entry.by === 'threads-carried'
-        ? 'Threads of yours changed. More: board thread changes'
-        : 'A board notice about other sessions, not shown to this profile.'
+    const text = String(entry.by).startsWith('threads')
+      ? 'Threads of yours changed. More: board thread changes'
+      : 'A board notice about other sessions, not shown to this profile.'
     return { ...rest, text }
   }
   const from = entry.from
-  if (!from || from.key === to.key || from.key === 'watch') return entry
+  if (!from || from.key === to.key || BOARD_SENDERS.has(from.key)) return entry
   if (!item?.device && to.profile !== null && profileOfKey(from.key) === to.profile) return entry
   const { fromProfile: _, fromDevice: __, movedFrom: ___, replyTo: ____, ...rest } = entry
   return {
@@ -59,6 +124,20 @@ export function veiledEntry(entry: ScheduleEntry, item: Recipient | null | undef
     replyBy: 'board',
     replyTo: newReply(to.key, from.key),
   }
+}
+
+/**
+ * A thread's continuation as it may be typed into `item`'s session: who authorized it named by a
+ * code, and the case read with `thread show`, as `brief` names other sessions and is not for it.
+ */
+export function veiledContinuation(entry: ScheduleEntry, item: Recipient | null | undefined): ScheduleEntry {
+  const to = closedRecipient(item)
+  if (!to) return entry
+  const text = entry.text.replace('Read board thread brief ', 'Read board thread show ')
+  const from = entry.from
+  const own =
+    !from || from.key === to.key || (!item?.device && to.profile !== null && profileOfKey(from.key) === to.profile)
+  return { ...entry, text, ...(!own && { from: { key: from.key, name: `the board (${codeOf(from.key)})` } }) }
 }
 
 /**
@@ -71,7 +150,7 @@ export function outdatedCloses(
   mapping: Readonly<Record<string, string>>,
 ): ((profile: string | null | undefined) => boolean) | null {
   if (status?.closedRule) return null
-  const raw = readConfigFile()
+  const raw = readProfilesConfig()
   if (!raw || !hasClosedProfile(raw)) return null
   const list = raw.profiles as { id?: string; closed?: boolean }[]
   const shut = new Set(list.filter(p => p.closed === true && p.id).map(p => mapping[p.id as string] ?? p.id))

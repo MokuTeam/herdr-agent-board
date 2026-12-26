@@ -765,3 +765,153 @@ test('#1642 a move into a closed profile from a terminal takes an explicit yes',
     expect(yes.text).not.toContain('unknown option')
   }
 })
+
+test('#1642 a config.json that stops reading keeps a closed profile closed until it reads again', async () => {
+  const { box, work } = await world(true)
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  expect((await run(box, 'cli.ts', ['list'], env)).code).toBe(0)
+  const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  const good = readFileSync(config, 'utf8')
+  writeFileSync(config, `${good.slice(0, -1)},}`)
+  const broken = await run(box, 'cli.ts', ['list'], env)
+  expect(broken.code, broken.text).toBe(1)
+  expect(broken.text).not.toContain(MARK)
+  writeFileSync(config, good)
+  expect((await run(box, 'cli.ts', ['list'], env)).code).toBe(0)
+})
+
+test('#1642 show of another session of its profile leaves out a lane not its own', async () => {
+  const { box, work } = await world(true)
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  const r = await run(box, 'cli.ts', ['show', '--session', MATE], env)
+  expect(r.code, r.text).toBe(0)
+  expect(r.text).toContain('Mate')
+  expect(r.text).not.toContain(MARK)
+})
+
+test('#1642 start marks nobody took are removed when the board starts', async () => {
+  const { box } = await world(true)
+  const script = `const { mintStart } = await import('${root}/src/services/closed-profile.ts')
+    const { removeLeftoverMessages } = await import('${root}/src/services/launch/launcher.ts')
+    const { launchDir } = await import('${root}/src/adapters/paths.ts')
+    mintStart(); removeLeftoverMessages()
+    console.log((await import('node:fs')).readdirSync(launchDir()).length)`
+  const proc = Bun.spawn([process.execPath, '-e', script], { env: box.env, stdout: 'pipe' })
+  expect((await new Response(proc.stdout).text()).trim()).toBe('0')
+})
+
+test('#1642 the home of a Linux user is read from the passwd file', async () => {
+  const { passwdHome } = await import('../../src/services/held-folders.ts')
+  const text = '# comment\nroot:x:0:0:root:/root:/bin/sh\nann:x:1001:1001::/srv/ann:/bin/bash\n'
+  expect(passwdHome(text, 1001)).toBe('/srv/ann')
+  expect(passwdHome(text, 7)).toBe('')
+})
+
+/** The line a session gets for an entry, as the scheduler makes it, in the sandbox's own state. */
+const typed = async (box: Sandbox, item: object, entry: object, continuation = false) =>
+  (
+    await run(
+      box,
+      '../../test/support/closed-veil-run.ts',
+      [],
+      {},
+      { item, entry: { id: 'x', next: Date.now(), ...entry }, continuation },
+    )
+  ).text
+
+test('#1642 a line about others reaches a closed session without their names; the board’s own stays', async () => {
+  const { box } = await world(true)
+  const item = { key: ME, profile: 'work' }
+  const from = { key: OTHER, name: `${MARK}name` }
+  for (const by of ['lost-access', 'threads-notify', 'ns-sessions', 'housekeeping', 'a-new-kind']) {
+    const line = await typed(box, item, { key: ME, text: `${MARK}name lost access`, by, from })
+    expect(line, by).not.toContain(MARK)
+  }
+  const answer = await typed(box, item, {
+    key: ME,
+    text: 'no answer in 2h: going by the recommended one',
+    by: 'decisions',
+    from: { key: 'decisions', name: 'decisions' },
+  })
+  expect(answer).toContain('recommended one')
+  expect(answer).not.toContain('reply-')
+  const next = await typed(
+    box,
+    item,
+    { key: ME, text: 'atlas-1 checkpoint rev 2. Read board thread brief atlas-1 and continue.', from },
+    true,
+  )
+  expect(next).toContain('board thread show atlas-1')
+  expect(next).toMatch(/Authorized by the board \(S-[0-9a-z]{5}\)/)
+  expect(next).not.toContain(MARK)
+})
+
+test('#1642 a session with no profile on its card is told by where Claude keeps it, and its address works', async () => {
+  const items: object[] = []
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ items }) })
+  const { box, own } = await world(true, { web: true, port: server.port })
+  const X = '5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d'
+  items.push(
+    { key: X, session: X, agent: 'claude', name: 'Plain', pane: 'p9', status: 'idle' },
+    { key: OTHER, session: OTHER, agent: 'claude', name: 'Them', pane: 'p3', status: 'idle', profile: 'default' },
+  )
+  const entry = { key: X, text: 'q', from: { key: OTHER, name: 'Them' } }
+  // Nothing says the profile: taken as closed, so the sender is a code, and the address answers.
+  const unknown = await typed(box, { key: X }, entry)
+  const address = unknown.match(/reply-[0-9a-f]{16}/)?.[0] as string
+  expect(address).toBeDefined()
+  const sent = await run(box, 'cli.ts', ['send', address, 'yes'], {
+    CLAUDE_CONFIG_DIR: own,
+    CLAUDE_CODE_SESSION_ID: X,
+  })
+  expect(sent.code, sent.text).toBe(0)
+  // Its transcript is in the open profile: an ordinary session.
+  mkdirSync(join(own, 'projects', 'p'), { recursive: true })
+  writeFileSync(join(own, 'projects', 'p', `${X}.jsonl`), '')
+  expect(await typed(box, { key: X }, entry)).toContain('Them')
+  server.stop(true)
+})
+
+test('#1642 an address answers from the session it was given to alone, whatever --session says', async () => {
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: () =>
+      Response.json({
+        items: [ME, MATE].map(key => ({ key, session: key, agent: 'claude', name: key.slice(0, 2), profile: 'work' })),
+      }),
+  })
+  const { box, work } = await world(true, { web: true, port: server.port })
+  const address = (
+    await typed(box, { key: ME, profile: 'work' }, { key: ME, text: 'q', from: { key: OTHER, name: 'x' } })
+  ).match(/reply-[0-9a-f]{16}/)?.[0] as string
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  // The sender is gone: what the refusal says names nobody.
+  for (const extra of [[], ['--session', MATE]]) {
+    const r = await run(box, 'cli.ts', ['send', address, 'hi', ...extra], env)
+    expect(r.code, r.text).toBe(1)
+    expect(r.text).not.toContain(OTHER)
+  }
+  server.stop(true)
+})
+
+test('#1642 unschedule says no name that schedule hides', async () => {
+  const { box, work } = await world(true)
+  mkdirSync(scheduleDir(box), { recursive: true })
+  writeFileSync(
+    join(scheduleDir(box), 'bbbb22.json'),
+    JSON.stringify({
+      id: 'bbbb22',
+      key: ME,
+      text: `${MARK}name did it`,
+      next: Date.now() + 3_600_000,
+      by: 'lost-access',
+    }),
+  )
+  const r = await run(box, 'cli.ts', ['unschedule', 'bbbb22'], {
+    CLAUDE_CONFIG_DIR: work,
+    CLAUDE_CODE_SESSION_ID: ME,
+  })
+  expect(r.code, r.text).toBe(0)
+  expect(r.text).not.toContain(MARK)
+})

@@ -61,7 +61,7 @@
 import '../services/held-folders.ts'
 import { homedir } from 'node:os'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
-import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
+import { loadConfig, readProfilesConfig } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
@@ -277,7 +277,7 @@ try {
     const cfg = loadConfig()
     // A closed profile's session starts executors of its own alone (#1642); the board's own starts are
     // the owner's. Only a start the board marked itself is let past; a variable set by hand marks nothing.
-    const boards = (launcherChild || ownerStart) && (!hasClosedProfile(readConfigFile()) || takeStart(startMark))
+    const boards = (launcherChild || ownerStart) && (!hasClosedProfile(readProfilesConfig()) || takeStart(startMark))
     const shut = boards ? null : await closedView({ cfg, cwd: process.cwd(), paneOf: paneInfo })
     if (shut?.stranger || shut?.foreignPane) throw new Error('not available to sessions of this profile')
     if (shut) adoptSelf(shut)

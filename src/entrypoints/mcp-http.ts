@@ -17,7 +17,7 @@
 // The tool list is fixed and short: it is part of every session's cached prefix.
 
 import { join } from 'node:path'
-import { readConfigFile } from '../adapters/config-file.ts'
+import { readProfilesConfig } from '../adapters/config-file.ts'
 import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
@@ -831,7 +831,7 @@ export function childRunner(o: {
         env: {
           ...callerEnv(o.env(), caller),
           // Only with a closed profile (#1642): who asks through here is no owner at a terminal.
-          ...(hasClosedProfile(readConfigFile()) && {
+          ...(hasClosedProfile(readProfilesConfig()) && {
             [VIA_MCP]: caller?.agent && caller.agent !== 'claude' ? caller.agent : '1',
           }),
         },

@@ -3,7 +3,8 @@
 // Nothing is read unless a variable moves a folder, and nothing changes unless the usual place has a
 // closed profile and the caller is one of its sessions.
 import { spawnSync } from 'node:child_process'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { hasClosedProfile } from '../core/closed-view.ts'
 
@@ -22,19 +23,40 @@ function ownHome(home: string): boolean {
   }
 }
 
-/** The home the system has for this user, whatever HOME says. */
+/** This user's home by a passwd file's text; '' when it does not list them (macOS, a directory service). */
+export function passwdHome(text: string, uid: number | undefined): string {
+  for (const line of text.split('\n')) {
+    const [name, , id, , , home] = line.split(':')
+    if (name && !name.startsWith('#') && Number(id) === uid && home) return home
+  }
+  return ''
+}
+
+/** The home the system has for this user, whatever HOME says; a process only where nothing else says it. */
 function systemHome(): string {
+  try {
+    const home = passwdHome(readFileSync('/etc/passwd', 'utf8'), process.getuid?.())
+    if (home) return home
+  } catch {}
+  const mac = `/Users/${userInfo().username}`
+  if (ownHome(mac)) return mac
   const r = spawnSync('/bin/sh', ['-c', 'eval echo "~$(/usr/bin/id -un)"'], { env: {}, encoding: 'utf8' })
   return r.status === 0 ? r.stdout.trim() : ''
 }
 
 function closedAt(env: Env): boolean {
-  const base = env.APPDATA || join(env.HOME ?? '', '.config')
+  const dir = join(env.APPDATA || join(env.HOME ?? '', '.config'), 'herdr/plugins/config/agent-board')
+  let text: string
   try {
-    const text = readFileSync(join(base, 'herdr/plugins/config/agent-board/config.json'), 'utf8')
-    return hasClosedProfile(JSON.parse(text.slice(text.indexOf('{'))))
+    text = readFileSync(join(dir, 'config.json'), 'utf8')
   } catch {
     return false
+  }
+  try {
+    return hasClosedProfile(JSON.parse(text.slice(text.indexOf('{'))))
+  } catch {
+    // It does not read: the board's memory of a closed profile there.
+    return existsSync(join(dir, 'closed-profiles.json'))
   }
 }
 

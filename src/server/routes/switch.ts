@@ -6,7 +6,7 @@
 // take a gigabyte.
 
 import { join } from 'node:path'
-import { readConfigFile } from '../../adapters/config-file.ts'
+import { readProfilesConfig } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { hasClosedProfile } from '../../core/closed-view.ts'
 import { t } from '../../core/lang.ts'
@@ -201,7 +201,7 @@ export function switchRoutes(app: SwitchApp): Route[] {
           ...(body.trust === true ? ['--trust'] : []),
           ...(body.allowCut === true ? ['--allow-cut'] : []),
           // The page warned of a closed profile before asking (#1642).
-          ...(hasClosedProfile(readConfigFile()) ? ['--into-closed'] : []),
+          ...(hasClosedProfile(readProfilesConfig()) ? ['--into-closed'] : []),
           '--json',
           '--session',
           item.key,

@@ -26,7 +26,7 @@
 import '../services/held-folders.ts'
 import { homedir } from 'node:os'
 import { type CardPatch, isProjectMaster, readCard, writeCard } from '../adapters/cards.ts'
-import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
+import { loadConfig, readConfigFile, readProfilesConfig } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
   const nativeClaude = process.env.HERDR_ENV === '1' && !process.env.PI_CODING_AGENT && !input.agent_id
   // A closed profile's session (#1642): its own lane, and nothing of the owner's or of others'. An
   // input that names a session other than the one this process is gets nothing done.
-  const closed = hasClosedProfile(readConfigFile())
+  const closed = hasClosedProfile(readProfilesConfig())
     ? await (await import('../services/closed-profile.ts')).closedView({
         cfg: loadConfig(),
         cwd: text(input.cwd) ?? '',

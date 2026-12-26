@@ -10,6 +10,7 @@
 // went), a held done with none is started on the next tick. In the quiet window (#1102) none is
 // started: held dones keep their place until it ends, and a time limit starts with its verifier. One whose
 // worker is on a node that is away when the window ends waits for the node, twelve hours at most.
+
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
@@ -54,6 +55,7 @@ import {
 } from '../core/work-threads.ts'
 import { ownerLine, verifierName, verifyBrief } from '../core/work-verify.ts'
 import { dropHeld } from './archive.ts'
+import { closedRecipient } from './closed-veil.ts'
 import type { LaunchState, StartOptions, StartResult } from './launch/launches.ts'
 import type { ParentFacts } from './launch/request.ts'
 import {
@@ -294,6 +296,12 @@ export function createVerifier(host: VerifyHost): Verifier {
       }
       host.log(`verify ${head.key}: ${r.error}`)
     }
+    // A closed profile's worker (#1642): a verifier in its profile could neither read the case nor give
+    // its verdict, and its first message names other sessions.
+    if (closedRecipient(worker?.item))
+      return fail(
+        'the worker is of a closed profile: no verifier is started for it; check the work and settle it yourself',
+      )
     if (device !== null) {
       const info = host.node?.(device) ?? null
       if (!info?.configured) return fail(`device ${device} is not configured`)

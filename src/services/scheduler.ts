@@ -133,7 +133,7 @@ import {
 } from './actions.ts'
 import { closeDue, listArchive } from './archive.ts'
 import { collect } from './board.ts'
-import { veiledEntry } from './closed-veil.ts'
+import { veiledContinuation, veiledEntry } from './closed-veil.ts'
 import { type CodexTyped, codexTookIn, codexTyped } from './codex-delivery.ts'
 import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
@@ -925,7 +925,7 @@ export function startScheduler({
           const pane = r.ok && r.pane ? r.pane : item.pane
           const at = Date.now()
           const text = continuation
-            ? continuationPrompt(entry)
+            ? continuationPrompt(veiledContinuation(entry, item))
             : batch.map(e => promptOf(veiledEntry(e, item), at)).join('\n')
           // Codex takes one entry a prompt (alongside), so what is typed is this entry's.
           const typed = verifyDelivery && !continuation && !entry.receipt ? codexTyped(text, item.session, at) : null
@@ -1142,7 +1142,8 @@ export function startScheduler({
   async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery): Promise<void> {
     const agent = continuationAgent(entry)
     if (!agent) return
-    const text = continuationPrompt(entry)
+    const to = onBoard.find(i => i.key === entry.key)
+    const text = continuationPrompt(veiledContinuation(entry, to))
     if (!continuationReady(entry, listEntries(), text)) return
     // Reserve before crossing the link. A crash or an unconfirmed response never re-enters send.
     const result = await via.send(entry.key, text, {

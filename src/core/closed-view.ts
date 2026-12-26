@@ -67,7 +67,15 @@ export function closedCaller(f: CallerFacts): { profile: string | null } | false
     if (!f.viaMcp || (id !== undefined && closed.has(id))) at(dir)
   }
   const card = f.card?.profileDir || f.card?.profile ? sessionProfile(f.card, f.profiles).profile : undefined
-  if (card !== undefined) found.push(card ?? null)
+  // A folder on the card that no profile lists any more (renamed) gives way to the open profile a
+  // parent process is registered in: the hook writes the card again, and the session recovers.
+  const openParent =
+    !f.viaMcp &&
+    (f.ancestorDirs ?? []).some(dir => {
+      const id = profileForDir(f.profiles, dirOf(dir))?.id
+      return id !== undefined && !closed.has(id)
+    })
+  if (card !== undefined && !(card === null && openParent)) found.push(card ?? null)
   const shut = found.find(id => id !== null && closed.has(id))
   if (shut !== undefined) return { profile: shut }
   if (f.agent || f.ownerService) return false

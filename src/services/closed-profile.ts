@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../adapters/cards.ts'
-import { readConfigFile } from '../adapters/config-file.ts'
+import { inspectConfigFile, readProfilesConfig } from '../adapters/config-file.ts'
 import { launchDir } from '../adapters/paths.ts'
 import { realProcSys } from '../adapters/pi-processes.ts'
 import { run } from '../adapters/process.ts'
@@ -110,7 +110,7 @@ export interface ClosedProbe {
  * command run by the board's MCP server is named by that server.
  */
 export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
-  if (!hasClosedProfile(readConfigFile())) return null
+  if (!hasClosedProfile(readProfilesConfig())) return null
   const env = o.env ?? process.env
   const profiles = loadProfiles()
   const pane = env.HERDR_PANE_ID
@@ -150,8 +150,11 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
     ancestorDirs: from.map(a => a.dir),
   })
   if (!closed) return null
+  // config.json does not read: a session of a closed profile gets nothing until it does.
+  const unreadable = inspectConfigFile().kind === 'invalid'
   const lane = (typeof card?.category === 'string' && card.category) || categoryFor(o.cfg as Config, o.cwd) || null
   const view: ClosedView = { self: key, profile: closed.profile, lane }
+  if (unreadable) return { ...view, stranger: true }
   // Under the server the processes are the server's own: they name nobody, unless a closed one.
   if (viaMcp && !shutFrom.length) return { ...view, relayed: true, pane: true }
   // Another session named than the one it is: by the env, or by a hook's input once that has a card.

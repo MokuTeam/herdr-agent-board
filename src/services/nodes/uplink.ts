@@ -29,7 +29,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
 import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../../adapters/closed-store.ts'
-import { readConfigFile } from '../../adapters/config-file.ts'
+import { readProfilesConfig } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
 import { pace, pause } from '../../adapters/pacing.ts'
@@ -554,7 +554,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   function closedCaller(id: string, call: UplinkCall): { profile: string | null } | null {
     const who = sessionOf(id, call.session)
     if (!who) return null
-    const shut = call.closed || who.item?.closed || (!who.item && hasClosedProfile(readConfigFile()))
+    const shut = call.closed || who.item?.closed || (!who.item && hasClosedProfile(readProfilesConfig()))
     return shut ? { profile: who.item?.profile ?? null } : null
   }
 

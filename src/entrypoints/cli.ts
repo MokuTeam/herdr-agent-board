@@ -191,7 +191,7 @@ import {
   configFile,
   editCategories,
   loadConfig,
-  readConfigFile,
+  readProfilesConfig,
   setRemoteOn,
   setRemoteOwnerAdmin,
   setTunnelOn,
@@ -734,6 +734,20 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
       words[i] = item.key
     }
   }
+  // Another session of its own profile is shown as the list has it: a lane not its own is left out.
+  if (cmd === 'show' && target !== undefined) {
+    const item = await closedFind(view, target)
+    if (!item) throw new Error(`no session "${target}" on the board`)
+    if (item.key !== view.self) {
+      const lines = formatListLines([item], ownLanes(cfg, view.lane), {
+        soonest: new Map(),
+        now: Date.now(),
+        includeNote: true,
+      })
+      for (const l of lines) console.log(l)
+      return true
+    }
+  }
   if (cmd === 'presence' && words.length > 0) throw refused()
   // A watch's command is the board's to run, outside this session's permissions: not for it.
   if (cmd === 'wait' && flagWords.includes('--probe')) throw refused()
@@ -1084,8 +1098,9 @@ async function boardProfiles(): Promise<ProfileSet> {
  */
 async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof sendOnce> {
   const word = args[0].trim()
-  const answering = closed && peekReply(word, closed.self) !== null
-  if (!answering) return sendOnce(...args)
+  // Looked up by the session the address was given to: a closed one by who it is, never by --session.
+  const self = !isReply(word) ? null : closed ? closed.self : (await resolveSession()).key
+  if (self === null || peekReply(word, self) === null) return sendOnce(...args)
   // One send at a time goes by an address.
   if (!claimReply(word))
     return { code: 1, out: [], err: ['board send: not sent: this address is being answered already'] }
@@ -1098,6 +1113,8 @@ async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof 
     return r
   }
   releaseReply(word)
+  // A session that is not closed may read who it is.
+  if (!closed) return r
   // What the board says of itself names nobody; anything else may, and is not repeated.
   const own = r.err.filter(l => l.startsWith('the board '))
   const err = 'board send: not sent: check the text and the files; the address still works'
@@ -1141,10 +1158,13 @@ async function sendOnce(
   if (closed) {
     // On a node the master holds the addresses and the sessions: it is asked only when it says it
     // holds this profile to its own.
-    if (node && isReply(to.trim())) return replyFromNode(to.trim(), message, s.key, config)
+    if (node && isReply(to.trim())) return replyFromNode(to.trim(), message, closed.self, config)
     if (node && !readMasterFlags()?.closedRule)
       return { code: 1, out: [], err: ["board send: the main board's version cannot hold this profile to its own yet"] }
-    if (!node) answers = peekReply(to.trim(), s.key)
+    if (!node) answers = peekReply(to.trim(), closed.self)
+  } else if (!node && isReply(to.trim())) {
+    // A session whose profile the board could not tell got an address too (closedRecipient): it works.
+    answers = peekReply(to.trim(), s.key)
   }
   if (node) {
     const { callBoard } = await import('./node-call.ts')
@@ -1213,7 +1233,7 @@ async function sendOnce(
   if (closed) {
     const seen = new Set((await closedItems(closed)).map(i => i.key))
     targets = targets.filter(t => (answers ? t.key === answers : seen.has(t.key)))
-  }
+  } else if (answers) targets = targets.filter(t => t.key === answers)
   const now = Date.now()
   const make = (msg: string) => A.planSend({ targets, to: answers ?? to, message: msg, from, own, now })
   let plan = make(message)
@@ -2118,7 +2138,7 @@ async function main(): Promise<void> {
         )
       if (e)
         return console.log(
-          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(e.text)}`,
+          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(closed ? veiledEntry(e, { key: closed.self, ...(closed.profile && { profile: closed.profile }) }).text : e.text)}`,
         )
     }
     if (at && at.device !== selfId) {
@@ -4083,7 +4103,7 @@ function matchLocalMoveTarget(
  */
 function warnIntoClosed(): void {
   const flag = cmd === 'move' ? '--profile' : cmd === 'handoff' || cmd === 'switch' ? '--to' : null
-  if (!flag || !hasClosedProfile(readConfigFile())) return
+  if (!flag || !hasClosedProfile(readProfilesConfig())) return
   const at = words.findIndex(w => w === flag || w.startsWith(`${flag}=`))
   const word = at < 0 ? '' : words[at] === flag ? (words[at + 1] ?? '') : (words[at]?.slice(flag.length + 1) ?? '')
   const id = (cmd === 'move' ? word : (/^claude:(.*)$/i.exec(word)?.[1] ?? '')).trim().toLowerCase()
