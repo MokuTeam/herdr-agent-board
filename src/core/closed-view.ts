@@ -86,7 +86,7 @@ export function ownLanes<C extends Pick<Config, 'categories'>>(cfg: C, lane: str
 
 /** What the brief of a closed session says besides: what the board will refuse it. */
 export const closedBriefLine =
-  "[agent-board] This session's profile is closed: the board shows it its own lane and the sessions of its own profile only. Threads, team, the calendar and messages or starts outside them are not available."
+  "[agent-board] This session's profile is closed: the board shows it its own lane and the sessions of its own profile only. Threads of its lane that it was given: `board thread show|post|done|ask <key>`. A message from outside is answered with `board send` to the address it names. Team, the calendar, starts and moves are not available."
 
 /**
  * Every `board` command and what a closed caller gets of it: 'own' acts on its own session,
@@ -140,12 +140,14 @@ export const CLOSED_COMMANDS: Readonly<Record<string, 'own' | 'filtered' | 'refu
   remote: 'refused',
   resume: 'refused',
   secret: 'refused',
-  send: 'refused',
+  // To its own profile, or to an address it was given (runSend).
+  send: 'filtered',
   spend: 'refused',
   switch: 'refused',
   team: 'refused',
   'tg-key': 'refused',
-  thread: 'refused',
+  // Its lane's threads its profile takes part in (entrypoints/thread-cli.ts).
+  thread: 'filtered',
   time: 'refused',
   tunnel: 'refused',
   update: 'refused',

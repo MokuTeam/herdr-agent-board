@@ -285,3 +285,91 @@ test('#1642 the wake hook lists and reaches a closed session its own profile alo
     wake.stop(true)
   }
 })
+
+test('#1642 messages: a closed session reads no name, answers once, and writes to its own profile alone', async () => {
+  const { box, own, work } = await world(true)
+  const item = { key: ME, profile: 'work' }
+  const closedEnv = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const veil = await run(
+    box,
+    '../../test/support/closed-veil-run.ts',
+    [],
+    {},
+    {
+      item,
+      entry: {
+        id: 'x',
+        key: ME,
+        text: 'please look',
+        next: Date.now(),
+        from: { key: OTHER, name: `${MARK}name` },
+        fromProfile: 'Default',
+        replyTo: `${MARK}name`,
+      },
+    },
+  )
+  expect(veil.text).toContain('please look')
+  expect(veil.text.toLowerCase()).not.toContain(MARK)
+  expect(veil.text).not.toContain(OTHER)
+  const token = /reply-[0-9a-f]{16}/.exec(veil.text)?.[0] ?? ''
+  expect(token).not.toBe('')
+  const code = /S-[0-9a-z]{5}/.exec(veil.text)?.[0] ?? ''
+  // A code opens and sends nothing: the answer of a name nobody has, word for word.
+  for (const cmd of [['tail'], ['show', '--session']]) {
+    const a = await run(box, 'cli.ts', [...cmd, code], closedEnv)
+    const b = await run(box, 'cli.ts', [...cmd, 'nobody'], closedEnv)
+    expect(a.text.replace(code, 'X')).toBe(b.text.replace('nobody', 'X'))
+  }
+  // By name or key another profile is not there, and nothing is queued.
+  for (const to of [OTHER, `${MARK}name`, code]) {
+    const r = await run(box, 'cli.ts', ['send', to, 'hi'], closedEnv)
+    expect(r.code).toBe(1)
+  }
+  expect(readdirSync(scheduleDir(box))).toEqual(['aaaa11.json'])
+  expect(own).not.toBe(work)
+})
+
+test('#1642 threads: its own lane where its profile takes part, others named by a code', async () => {
+  const { box, own, work } = await world(true, { threads: { enabled: true, agents: true } })
+  const closedEnv = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const openEnv = { CLAUDE_CODE_SESSION_ID: OTHER, CLAUDE_CONFIG_DIR: own }
+  const make = async (args: string[]) => {
+    const r = await run(box, 'cli.ts', ['thread', 'new', ...args], openEnv)
+    expect(r.code, r.text).toBe(0)
+  }
+  await make(['--lane', 'minelane', '--to', ME, 'shared work'])
+  await make(['--lane', 'minelane', `${MARK} untaken`])
+  await make(['--lane', `${MARK}lane`, '--to', ME, `${MARK} elsewhere`])
+  const texts: string[] = []
+  const closed = async (...args: string[]) => {
+    const r = await run(box, 'cli.ts', ['thread', ...args], closedEnv)
+    // A word the command was given may come back in its refusal.
+    texts.push(args.reduce((t, a) => t.replaceAll(a, ''), r.text))
+    return r
+  }
+  expect((await closed('show', 'minelane-1')).text).toContain('shared work')
+  expect((await closed('show', 'minelane-1', '--json')).code).toBe(0)
+  expect((await closed('list')).text).toContain('minelane-1')
+  await closed('list', '--all')
+  await closed('list', '--mine', '--json')
+  await closed('list', '--lane', `${MARK}lane`)
+  await closed('changes', '--json')
+  expect((await closed('post', 'minelane-1', '--status', 'doing', 'on it')).text).toContain('ok · minelane-1')
+  // The same answer as for a thread that is not there.
+  const missing = (await closed('show', 'minelane-99')).text.replace('minelane-99', 'X')
+  for (const key of ['minelane-2', `${MARK}lane-1`]) {
+    const r = await closed('show', key)
+    expect(r.text.replace(key, 'X')).toBe(missing)
+    expect((await closed('post', key, 'x')).code).toBe(1)
+  }
+  for (const args of [
+    ['new', 'x'],
+    ['set', 'minelane-1', '--assignee', OTHER],
+    ['post', 'minelane-1', '--notify', OTHER, 'x'],
+  ])
+    expect((await closed(...args)).text).toContain('not available')
+  const printed = texts.join('\n').replaceAll(`${MARK}lane`, '')
+  expect(printed.toLowerCase()).not.toContain(`${MARK} `)
+  expect(printed).not.toContain(`${MARK}name`)
+  expect(printed).not.toContain(OTHER)
+})

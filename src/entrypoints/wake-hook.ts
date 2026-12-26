@@ -148,17 +148,21 @@ function otherProfiles(): { list: Profile[]; others: Profile[]; ownDir: string }
 /** The entries of `list` in profile `p` (no profile: the default folder's, as ownSleepers reads it). */
 const inProfile = (list: Entry[], p: Profile): Entry[] => ownSleepers(list, { configDir: p.dir, home: homedir() })
 
+/** A profile's name in a list; a closed one (#1642) says so, before anything is sent to it. */
+const titleOf = (p: Profile): string =>
+  p.closed === true ? `${p.title} (closed: it reads your text as written; name no other lane or client)` : p.title
+
 /** ListAgents: the other shown profiles' running and sleeping sessions, each with its profile; null for none. */
 function othersContext(sleeping: Entry[], running: Entry[] | null, others: Profile[], days: number): string | null {
   const rows: string[] = []
   for (const p of others) {
     for (const s of inProfile(running ?? [], p))
-      rows.push(`  ${s.name}  ·  profile ${p.title}  ·  ${String(s.status)} ${ago(s.since)}`)
+      rows.push(`  ${s.name}  ·  profile ${titleOf(p)}  ·  ${String(s.status)} ${ago(s.since)}`)
     const recent = inProfile(sleeping, p)
       .filter(s => Date.now() - sleptAt(s) < days * 86_400_000)
       .sort((a, b) => sleptAt(b) - sleptAt(a))
       .slice(0, LIST_MAX)
-    for (const s of recent) rows.push(`  ${s.name}  ·  profile ${p.title}  ·  asleep ${ago(s.slept_at)}`)
+    for (const s of recent) rows.push(`  ${s.name}  ·  profile ${titleOf(p)}  ·  asleep ${ago(s.slept_at)}`)
   }
   if (!rows.length) return null
   return (

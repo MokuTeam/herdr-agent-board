@@ -1028,10 +1028,20 @@ and the board reports nothing.
 account from receiving the rest of the board: what the board puts into its sessions' context goes to
 that account. A session of a closed profile gets its own lane, its own card, reminders and tasks,
 and the sessions of its own profile (the brief, ListAgents, `board cats`, `list`, `agents`,
-`tail`); another lane or session answers as one that does not exist. Every other command is refused
-for it, `spawn-agent` included. The setting is not in Settings yet: threads, messages between a
-closed session and the others, and paired computers (nodes) are not finished, so do not count a
-profile as closed until they are.
+`tail`); another lane or session answers as one that does not exist.
+
+- **Messages.** It writes by name to its own profile alone. A message from outside reaches it with
+  its text unchanged, signed `the board (S-7k2fq)` and with an address that answers it once
+  (`board send reply-… "<text>"`). The code tells two senders apart; nothing can be opened or sent
+  by it. Whoever writes to a closed session sees it marked (`board agents`, ListAgents, the line
+  `board send` prints): **the text goes as written, so keep other names and paths out of it.**
+- **Threads.** It reads (`show`, `list`, `changes`) and reports into (`post`, `done`, `ask`) the
+  threads of its own lane that a session of its profile takes part in; others in them are codes.
+  Their titles, summaries and entries stay as their authors wrote them.
+- **Notices** the board composes about others are replaced by one line without names.
+
+Every other command is refused for it, `spawn-agent` included. The setting is not in Settings yet:
+paired computers (nodes) are not finished, so do not count a profile as closed until they are.
 
 The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
 from the profile folder a parent process is registered in (not on Windows). With a closed profile

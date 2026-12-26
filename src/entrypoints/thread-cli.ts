@@ -82,6 +82,7 @@ import {
   type Watch,
   writeLine,
 } from '../core/work-threads.ts'
+import type { ThreadsView } from '../services/closed-veil.ts'
 import { importTaskFile } from '../services/thread-import.ts'
 import { type CaseResolvers, readCase } from '../services/work-cases.ts'
 import { requestShare } from '../services/work-share.ts'
@@ -304,6 +305,8 @@ export interface ThreadAskSettled {
 }
 
 export interface ThreadCmdContext {
+  /** Set for a session of a closed profile (#1642): what of the threads it may read and write. */
+  closed?: ThreadsView | undefined
   /** `node`: this board is a node, and every command goes to its master (#508). */
   cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes' | 'subLanes'>
   /** Who runs it: the session (its card key and name), or the owner outside one. */
@@ -444,6 +447,15 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
       else out(usageText(cfg))
       return 0
     }
+    if (ctx.closed) {
+      // A closed profile (#1642): its lane's threads, read and reported into; nothing made, handed on or sent.
+      const to = flags.find(f => /^--(notify|to|assignee|lane|parent|ref)(=|$)/.test(f))
+      if (!CLOSED_SUBS.has(sub) || nodeConfig(ctx.cfg.node) || (to && !(sub === 'list' && /^--lane/.test(to))))
+        throw new ThreadError(
+          'closed',
+          `board thread ${sub}${to ? ` ${to}` : ''}: not available to sessions of this profile`,
+        )
+    }
     // On a node every command goes to the master, which holds the threads (#508): this computer's
     // database is not opened. Without `node` the command runs here, as it always has.
     // Decisions (#781): a question with options goes too, and the master holds it.
@@ -477,6 +489,19 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     const self = ctx.actor.kind === 'session' ? ctx.actor.key : ''
     const said = cfg.verify && self ? (line: string) => out(hideVerifiers(db as BoardDb, line, self)) : out
     const run = new Run(db, cfg, { ...ctx, lane }, a, base, now, said, json)
+    if (ctx.closed && ['post', 'done', 'ask'].includes(sub)) {
+      // What a write prints may name who waits on whom: a closed session gets the key alone.
+      const head = run.thread(a.words[0])
+      const quiet = new Run(db, cfg, { ...ctx, lane }, a, base, now, () => {}, json)
+      try {
+        await quiet.dispatch(sub)
+      } catch (err) {
+        if (err instanceof Usage) throw err
+        throw new ThreadError('closed', `${head.key}: the board refused it`)
+      }
+      if (!quiet.exitCode) out(json ? JSON.stringify({ ok: true, key: head.key }) : `ok · ${head.key}`)
+      return quiet.exitCode
+    }
     await run.dispatch(sub)
     return run.exitCode
   } catch (err) {
@@ -632,6 +657,9 @@ function hideVerifiers(db: BoardDb, line: string, self: string): string {
 
 const looksLikePeer = (word: string): boolean => word.includes('@') && !parseNodeKey(word)
 
+/** What a closed profile's session may do with threads (#1642). */
+const CLOSED_SUBS: ReadonlySet<string> = new Set(['list', 'show', 'changes', 'post', 'done', 'ask'])
+
 class Run {
   exitCode = 0
 
@@ -662,7 +690,27 @@ class Run {
 
   thread(word: string | undefined): ThreadHead {
     if (!word) throw new Usage('which thread? give its key')
-    return findThread(this.db, word, this.ctx.lane)
+    const closed = this.ctx.closed
+    if (!closed) return findThread(this.db, word, this.ctx.lane)
+    // A thread it may not see and one that is not there answer alike (#1642).
+    const none = new ThreadError('not_found', `no thread "${word}" on this board`)
+    let head: ThreadHead
+    try {
+      head = findThread(this.db, word, this.ctx.lane)
+    } catch {
+      throw none
+    }
+    if (!closed.sees(head, entriesOf(this.db, head.id))) throw none
+    return head
+  }
+
+  /** Whether the caller reads this thread: every caller but a closed session reads them all. */
+  seen(head: ThreadHead): boolean {
+    return !this.ctx.closed || this.ctx.closed.sees(head, entriesOf(this.db, head.id))
+  }
+
+  veil<T>(value: T): T {
+    return this.ctx.closed ? this.ctx.closed.veil(value) : value
   }
 
   /** The session running it, for what only a session has (watches, changes). */
@@ -1069,24 +1117,29 @@ class Run {
   }
 
   async show(): Promise<void> {
-    const head = this.thread(this.a.words[0])
+    const found = this.thread(this.a.words[0])
+    const head = this.veil(found)
     const full = this.a.has('--full')
     const since = intOf(this.a.one('--since'), '--since')
     const last = intOf(this.a.one('--last'), '--last')
-    const entries =
+    const read =
       since !== undefined
         ? entriesOf(this.db, head.id, { since, shared: sharingOf(head) !== null })
         : full && last === undefined
           ? entriesOf(this.db, head.id)
           : entriesOf(this.db, head.id, { last: last ?? SHOW_LAST })
+    const entries = this.veil(read)
     const total = entryCount(this.db, head.id)
-    const kids = childrenOf(this.db, head.id)
-    const parent = head.parent ? getThread(this.db, head.parent) : null
+    const kids = childrenOf(this.db, head.id).filter(k => this.seen(k))
+    const above = head.parent ? getThread(this.db, head.parent) : null
+    const parent = above && this.seen(above) ? above : null
     const link = threadLink(this.base, head.key)
     // Case files (#488): a case's reference, state and sessions in the head, while they are on; a
     // thread that is no case is shown as before, and nobody is asked where its sessions are.
     const c =
-      this.cfg.cases && isCase(head) ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false }) : null
+      this.cfg.cases && !this.ctx.closed && isCase(head)
+        ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false })
+        : null
     const fileAt = await this.resolveFiles(entries)
     if (this.json) {
       this.out(
@@ -1156,6 +1209,7 @@ class Run {
       const lane = a.one('--lane') ?? (all ? undefined : (this.ctx.lane ?? undefined))
       heads = listThreads(this.db, { ...(lane && { lane }), closed, ...(status && { status }) })
     }
+    if (this.ctx.closed) heads = this.veil(heads.filter(h => this.seen(h)))
     // Open ones first, then the closed ones asked for; the newest change first within each.
     heads.sort((x, y) => Number(!isOpen(x.status)) - Number(!isOpen(y.status)) || y.updatedAt - x.updatedAt)
     const shown = all ? heads : heads.slice(0, LIST_MAX)
@@ -1178,8 +1232,11 @@ class Run {
     const all = this.a.has('--all')
     // More than a screen: the newest are shown and nothing is marked read, so none is lost.
     const r = changesFor(this.write, me.key, { peek: this.a.has('--peek'), shown: all ? Infinity : LIST_MAX })
-    const shown = all ? r.changes : r.changes.slice(0, LIST_MAX)
-    const more = r.changes.length - shown.length
+    const changes = this.ctx.closed
+      ? r.changes.filter(c => this.seen(c.head)).map(c => ({ ...c, head: this.veil(c.head) }))
+      : r.changes
+    const shown = all ? changes : changes.slice(0, LIST_MAX)
+    const more = changes.length - shown.length
     if (this.json) {
       this.out(
         JSON.stringify({
