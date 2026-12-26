@@ -11,6 +11,7 @@ import { type ScheduleEntry, targetOf } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
 import { entryText } from '../../web/src/models/schedule.ts'
 import { unusedPort } from '../support/board-server.ts'
+import { limitScreen } from '../support/limit-screen.ts'
 import { reservedContinuation } from '../support/reserved-continuation.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
@@ -57,7 +58,15 @@ const screen = (typed = '', dim = ''): string =>
  * A pane: Claude session `session` named `name` in herdr's status, or (status null) the shell left after it exited;
  * `agent` another agent, whose session herdr does not name when `session` is empty.
  */
-type Pane = { id: string; session: string; name: string; status: string | null; typed?: string; agent?: string }
+type Pane = {
+  id: string
+  session: string
+  name: string
+  status: string | null
+  typed?: string
+  agent?: string
+  atLimit?: true
+}
 
 /** herdr with these panes, each answering `agent get` and `agent read` for itself. */
 function herdrWith(box: Sandbox, panes: Pane[]): void {
@@ -104,7 +113,7 @@ function herdrWith(box: Sandbox, panes: Pane[]): void {
           : null,
       },
     }
-    state[`agent read ${p.id}`] = { text: screen(p.typed ?? '', 'try: run the tests') }
+    state[`agent read ${p.id}`] = { text: p.atLimit ? limitScreen() : screen(p.typed ?? '', 'try: run the tests') }
   }
   box.state(state)
 }
@@ -295,6 +304,49 @@ test('board sleep puts every free one to sleep at once and says for each one tha
   )
   assert.match((await agentCli(refusing, ['sleep'])).out, /^board: usage: board sleep <id\|name\|pane>/)
   assert.deepEqual(no.targets(), ['p1'])
+})
+
+/** One (p1) waits for its usage limit; Two (p2) is the session that asks. */
+async function atLimit() {
+  const box = await sandbox()
+  const one: Pane = { ...pane('p1', 'One', 'idle'), atLimit: true }
+  const panes = [one, pane('p2', 'Two', 'working')]
+  herdrWith(box, panes)
+  const wake = await fakeWake(box, panes)
+  config(box, { wakeUrl: wake.url })
+  return { box, wake, one, asSession: { HERDR_PANE_ID: 'p2' } }
+}
+
+test("another session's sleep leaves one that waits for its usage limit; the user's puts it to sleep", async () => {
+  const { box, wake, asSession } = await atLimit()
+  const held = await agentCli(box, ['sleep', 'One'], asSession)
+  assert.match(held.out, /One \(p1\): kept up, waits for its usage limit/)
+  assert.deepEqual(wake.targets(), [])
+  const own = await agentCli(box, ['sleep', 'One'])
+  assert.match(own.out, /One \(p1\): asleep/)
+  assert.deepEqual(wake.targets(), ['p1'])
+})
+
+test("a sleep another session queued waits for the usage limit; the user's queued one does not", async () => {
+  const { box, wake, asSession } = await atLimit()
+  const asked = await agentCli(box, ['sleep', '--when-free', 'One'], asSession)
+  assert.match(asked.out, /waits for its usage limit; goes to sleep once it is free/)
+  await scheduler(box, { wakeUrl: wake.url })
+  await until(() => stored(box)[0]?.why === 'limit')
+  assert.deepEqual(wake.targets(), [])
+
+  const user = await atLimit()
+  put(user.box, 'abab01', user.one)
+  await scheduler(user.box, { wakeUrl: user.wake.url })
+  await until(() => user.wake.targets().length === 1)
+})
+
+test("another session's archive leaves one that waits for its usage limit; the user's takes it", async () => {
+  const { box, asSession } = await atLimit()
+  const held = await agentCli(box, ['archive', '--session', 'One'], asSession)
+  assert.match(held.out, /One stays on the board: it waits for its usage limit/)
+  const own = await agentCli(box, ['archive', '--session', 'One'])
+  assert.doesNotMatch(own.out, /usage limit/)
 })
 
 test('explicit board sleep cancels Teach auto mode with one Esc', async () => {

@@ -51,6 +51,7 @@ import {
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT, agyDisplayName, agyPaneName, isAgySession } from '../../core/agy.ts'
 import { CODEX_AGENT, codexOpenElsewhere, isCodexSession } from '../../core/codex.ts'
+import { limitWait } from '../../core/dialogs/input-box.ts'
 import { isPiSessionFile, parsePiTail, piProvider, piSessionCwd, piSessionId } from '../../core/pi.ts'
 import { absoluteProfileDir, defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
 import { SESSION_ID } from '../../core/resume.ts'
@@ -1948,6 +1949,13 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   }
 
   /**
+   * A session that waits under its input box for its usage limit to reset: the reaper leaves it up, as
+   * /exit would drop Claude's own continuation. A sleep the user asks for is not asked this.
+   */
+  const waitsForLimit = async (pane: string): Promise<boolean> =>
+    limitWait(await deps.herdr.inputBox(pane).catch(() => ''))
+
+  /**
    * /exit the session in its pane and leave the wake line typed at the prompt (pane-ops putToSleep),
    * the entry marked asleep with the folder whose registry has it and that folder's listed id.
    */
@@ -2437,24 +2445,27 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const live = new Set(seen.snap.panes.map(p => p.agent_session?.value))
         for (const id of sleepRefusals.keys()) if (!live.has(id)) sleepRefusals.delete(id)
       }
-      const due = (await planOf(seen))
-        .filter(p => p.sleep && !holdOf(p.pane))
-        .slice(0, deps.settings().reaper.maxPerRound)
+      const due = (await planOf(seen)).filter(p => p.sleep && !holdOf(p.pane))
       const agyDue = dueAgy(seen.snap)
       const codexDue = dueCodex(seen.snap)
-      let slots = deps.settings().reaper.maxPerRound - due.length
+      let taken = 0
       // Wake or its reaper turned off meanwhile: the sleep under way finishes, no other starts.
       for (const p of due) {
+        if (!reaping() || taken >= deps.settings().reaper.maxPerRound) break
+        // One that stays up takes no place in the round.
+        if (await waitsForLimit(p.pane)) continue
         if (!reaping()) break
         const hit = p.session ? seen.hits.get(p.session) : undefined
         // A move may have taken the pane while an earlier one of this round went to sleep (#1117):
         // looked at again right before the pane is taken, which putDown does without a pause.
         if (!p.session || !hit || holdOf(p.pane)) continue
         const s = { session: p.session, name: claudeSleepName(hit.session, p.name), cwd: p.cwd, dir: hit.home.root }
+        taken++
         await during(() => putDown(p.pane, s, seen.set)).catch(err =>
           deps.log(`sleeping ${p.name} failed: ${messageOf(err)}`),
         )
       }
+      let slots = deps.settings().reaper.maxPerRound - taken
       for (const pane of agyDue) {
         if (slots <= 0 || !reaping()) break
         const id = pane.agent_session?.value
