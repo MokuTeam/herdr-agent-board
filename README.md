@@ -1022,6 +1022,28 @@ launcher. Where the separate herdr-wake plugin's SessionStart hook is in the pro
 it into `~/.claude` only) and its `wakeCommand` is one of its own, herdr-wake reports that command
 and the board reports nothing.
 
+### A closed profile
+
+`"closed": true` on an entry of `profiles` in config.json (off by default) keeps one profile's
+account from receiving the rest of the board: what the board puts into its sessions' context goes to
+that account. A session of a closed profile gets its own lane, its own card, reminders and tasks,
+and the sessions of its own profile (the brief, ListAgents, `board cats`, `list`, `agents`,
+`tail`); another lane or session answers as one that does not exist. Every other command is refused
+for it, `spawn-agent` included. The setting is not in Settings yet: threads, messages between a
+closed session and the others, and paired computers (nodes) are not finished, so do not count a
+profile as closed until they are.
+
+The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
+from the profile folder a parent process is registered in (not on Windows). With a closed profile
+present, a Claude session whose profile it cannot tell counts as closed. Codex, agy and pi are
+unaffected.
+
+It filters what the board hands out, and no more. A session with a shell can still read the board's
+config and state folders and other profiles' transcripts on disk, call the board's loopback port by
+hand (the board cannot tell who calls), change config.json, or run a command with its environment and
+ancestry hidden from the board. To close that, deny the profile those paths and the port in its
+Claude permissions or sandbox.
+
 ## pi
 
 [pi](https://pi.dev) sessions in herdr are on the board too. herdr reports a pi pane's session by

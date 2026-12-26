@@ -26,11 +26,13 @@ export interface CallerFacts {
   home: string
   platform?: string
   /** The card of the caller's session. */
-  card: Pick<Card, 'profile' | 'profileDir' | 'profileWant' | 'agent'> | null
+  card: Pick<Card, 'profile' | 'profileDir' | 'profileWant'> | null
   /** What the board knows the caller runs, when not Claude: 'codex', 'agy', 'pi'. */
   agent: string | null
   /** The call came through the board's MCP server: there is no owner at a terminal behind it. */
   viaMcp?: boolean
+  /** Profile folders whose registry of running sessions names a process this one was started by. */
+  ancestorDirs?: readonly string[]
 }
 
 /**
@@ -43,10 +45,13 @@ export function closedCaller(f: CallerFacts): { profile: string | null } | false
   if (!closed.size) return false
   const dirOf = (v: string) => resolveProfileDir(v, f.home, f.platform)
   const envDir = f.env.CLAUDE_CONFIG_DIR?.trim()
-  const claude = !!(f.env.CLAUDE_CODE_SESSION_ID || f.env.CLAUDECODE || envDir) && !f.agent
+  // Under the MCP server CLAUDECODE is the board server's own, not the caller's.
+  const claudeCode = !f.viaMcp && (!!f.env.CLAUDECODE || !!f.ancestorDirs?.length)
+  const claude = !!(f.env.CLAUDE_CODE_SESSION_ID || claudeCode || envDir) && !f.agent
   const found: (string | null)[] = []
   const at = (dir: string) => found.push(profileForDir(f.profiles, dirOf(dir))?.id ?? null)
   if (envDir) at(envDir)
+  for (const dir of f.ancestorDirs ?? []) at(dir)
   const card = f.card?.profileDir || f.card?.profile ? sessionProfile(f.card, f.profiles).profile : undefined
   if (card !== undefined) found.push(card ?? null)
   const shut = found.find(id => id !== null && closed.has(id))
@@ -67,10 +72,82 @@ export function seesItem(view: ClosedView, item: Pick<Item, 'key' | 'profile'>):
 export function visibleItems(view: ClosedView, items: readonly Item[]): Item[] {
   return items
     .filter(i => seesItem(view, i))
-    .map(i => (i.category === view.lane ? i : { ...i, category: '', subLane: undefined }))
+    .map(i => {
+      if (i.category === view.lane) return i
+      const { subLane: _, ...rest } = i
+      return { ...rest, category: '' }
+    })
 }
 
 /** `cfg` with the closed caller's own lane alone. */
 export function ownLanes<C extends Pick<Config, 'categories'>>(cfg: C, lane: string | null): C {
   return { ...cfg, categories: cfg.categories.filter(c => c.id === lane) }
+}
+
+/** What the brief of a closed session says besides: what the board will refuse it. */
+export const closedBriefLine =
+  "[agent-board] This session's profile is closed: the board shows it its own lane and the sessions of its own profile only. Threads, team, the calendar and messages or starts outside them are not available."
+
+/**
+ * Every `board` command and what a closed caller gets of it: 'own' acts on its own session,
+ * 'filtered' lists only what it sees, 'refused' is not for it. A command not named here is refused
+ * too, and the test that walks cli.ts fails until it is.
+ */
+export const CLOSED_COMMANDS: Readonly<Record<string, 'own' | 'filtered' | 'refused'>> = {
+  help: 'own',
+  cats: 'filtered',
+  list: 'filtered',
+  agents: 'filtered',
+  tail: 'filtered',
+  show: 'own',
+  cat: 'own',
+  doing: 'own',
+  wait: 'own',
+  ask: 'own',
+  done: 'own',
+  clear: 'own',
+  favorite: 'own',
+  restart: 'own',
+  remind: 'own',
+  every: 'own',
+  schedule: 'own',
+  unschedule: 'own',
+  todo: 'own',
+  compact: 'own',
+  sleep: 'own',
+  presence: 'own',
+  // Its tools are each held to the rule where they run.
+  mcp: 'filtered',
+  archive: 'refused',
+  away: 'refused',
+  backup: 'refused',
+  cal: 'refused',
+  'call-end': 'refused',
+  'call-report': 'refused',
+  'call-start': 'refused',
+  db: 'refused',
+  decisions: 'refused',
+  doctor: 'refused',
+  fork: 'refused',
+  handoff: 'refused',
+  housekeeping: 'refused',
+  journal: 'refused',
+  master: 'refused',
+  move: 'refused',
+  node: 'refused',
+  nodes: 'refused',
+  'ns-sessions': 'refused',
+  remote: 'refused',
+  resume: 'refused',
+  secret: 'refused',
+  send: 'refused',
+  spend: 'refused',
+  switch: 'refused',
+  team: 'refused',
+  'tg-key': 'refused',
+  thread: 'refused',
+  time: 'refused',
+  tunnel: 'refused',
+  update: 'refused',
+  workdesk: 'refused',
 }

@@ -228,6 +228,7 @@ import {
   parseHarnessFlag,
 } from '../core/call-start.ts'
 import { categoryFor, categoryInfo, itemLane, laneFor, subLanesIn } from '../core/categories.ts'
+import { CLOSED_COMMANDS, type ClosedView, ownLanes, visibleItems } from '../core/closed-view.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import {
   cardDecisionOf,
@@ -315,6 +316,7 @@ import {
   findCardCallWaitByCallId,
   formatCallStartReceiptJson,
 } from '../services/call-start.ts'
+import { closedView } from '../services/closed-profile.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { type MoveOutcome, moveMany } from '../services/move.ts'
 import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf } from '../services/own-session.ts'
@@ -422,6 +424,8 @@ const deps = defaultDeps(cfg)
 const gate = withMasterFlags(cfg, nodeConfig(cfg.node) ? readMasterFlags() : null)
 /** The owner's zone for the schedule's times (#806, core/when.ts scheduleZone), on a node its master's (#1570); undefined: this computer's. */
 const zone = scheduleZone(gate.time)
+/** Set in main() when a session of a closed profile runs this (#1642); null for everyone else. */
+let closed: ClosedView | null = null
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -594,6 +598,12 @@ async function postRemoteSession(
  * no session on the board has may be an archived one's (its entries wait in its record).
  */
 async function resolveSession({ archived = false }: { archived?: boolean } = {}): Promise<Session> {
+  // A closed profile (#1642) names only what it sees; anything else is as if it were not there.
+  if (target && closed) {
+    const item = await closedFind(closed, target)
+    if (!item) throw new Error(`no session "${target}" on the board${archived ? ' or in its archive' : ''}`)
+    return { key: item.key, cwd: item.cwd, name: item.name, pane: item.pane }
+  }
   if (target) {
     if (!nodeConfig(cfg.node) && masterNodes()) {
       const hit = await resolveMasterSession(target)
@@ -653,6 +663,61 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
     if (p?.agent) return { key: p.agent_session?.value ?? `pane-${pane}`, cwd: p.cwd ?? '', pane }
   }
   throw new Error('cannot tell which session this is: run it from a Claude session, or pass --session')
+}
+
+/** The sessions of this computer a closed caller sees (#1642). */
+const closedItems = async (view: ClosedView): Promise<Item[]> =>
+  visibleItems(
+    view,
+    (await collect(deps)).filter(i => !i.device),
+  )
+
+async function closedFind(view: ClosedView, name: string): Promise<Item | undefined> {
+  const t = name.toLowerCase()
+  return (await closedItems(view)).find(i =>
+    [i.name, i.autoName, i.pane, i.session, i.key].some(v => v && v.toLowerCase() === t),
+  )
+}
+
+/**
+ * A command of a closed profile's session (#1642): refused unless core/closed-view.ts names it, and
+ * the ones that show others held to what it sees. True: answered here.
+ */
+async function closedCommand(view: ClosedView): Promise<boolean> {
+  const kind = Object.hasOwn(CLOSED_COMMANDS, cmd) ? CLOSED_COMMANDS[cmd] : undefined
+  const refused = () => new Error(`board ${cmd}: not available to sessions of this profile`)
+  if (!kind || kind === 'refused') throw refused()
+  if (cmd === 'cats') {
+    const list = laneList(ownLanes(cfg, view.lane), subLanesOn(gate))
+    console.log(list || 'no lane set')
+    return true
+  }
+  if (cmd === 'list') {
+    const soonest = new Map<string, number>()
+    for (const e of listEntries()) if (!soonest.has(e.key)) soonest.set(e.key, e.next)
+    const items = await closedItems(view)
+    for (const l of formatListLines(items, ownLanes(cfg, view.lane), { soonest, now: Date.now(), includeNote: true }))
+      console.log(l)
+    return true
+  }
+  // Its own lane only: none other is told apart from one that does not exist, and none is made.
+  if (cmd === 'cat') {
+    const [lane = ''] = (words[0] ?? '').toLowerCase().split('/')
+    if (words.length !== 1 || !view.lane || lane !== view.lane) throw new Error(`no lane "${words[0] ?? ''}"`)
+  }
+  if (cmd === 'schedule' && (flagWords.includes('--all') || flagWords.includes('--move'))) throw refused()
+  if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
+  if (cmd === 'presence' && words.length > 0) throw refused()
+  if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
+    const id = words[0].toLowerCase()
+    const own = (await resolveSession()).key
+    const mine =
+      listEntries().some(e => e.id === id && e.key === own) ||
+      listWatches().some(w => w.id === id && w.key === own) ||
+      heldEntry(id)?.record.key === own
+    if (!mine) throw new Error(`no entry "${words[0]}"; see board schedule`)
+  }
+  return false
 }
 
 /** The session running this command, { key, name }, or null outside one. */
@@ -1164,6 +1229,14 @@ async function runAgents({
     const s = target ? await resolveSession() : await ownSession()
     selfKey = s?.key ?? ''
   } catch {}
+  if (closed) {
+    const A = await import('../core/agent-send.ts')
+    const targets = A.targetsOf(await closedItems(closed), '')
+    if (json)
+      return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline: new Set() }))], err: [] }
+    const lines = A.formatAgentLines(targets, { selfKey, offline: new Set(), own: '', now: Date.now() })
+    return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err: [] }
+  }
   // On a node whose master gave no list: what was said instead, '' when it did not answer.
   let refused: string | null = null
   if (nodeConfig(config.node)) {
@@ -1225,7 +1298,11 @@ async function tailCmd(): Promise<void> {
   let key = ''
   let device: string | undefined
   const node = nodeConfig(cfg.node)
-  if (!node) {
+  if (closed) {
+    const item = await closedFind(closed, parsed.to)
+    if (!item) throw new Error(`no session "${parsed.to}" on the board`)
+    key = item.key
+  } else if (!node) {
     const own = A.ownDeviceOf(body) || masterNodes()?.id || ''
     const hit = resolveLocal(body.items, own)
     if (!hit) throw new Error(`no session "${parsed.to}" on the board`)
@@ -1258,6 +1335,8 @@ async function tailCmd(): Promise<void> {
     const dev = typeof r.body.device === 'string' && r.body.device ? r.body.device : (device ?? '')
     throw new Error(nodeErrorLine(err, dev))
   }
+  // Another lane's name is not a closed session's to read (#1642).
+  if (closed && isRecord(r.body.item) && r.body.item.category !== closed.lane) r.body.item.category = ''
   console.log(formatTail(r.body, { turns: parsed.turns, ...(device && { device }) }))
 }
 
@@ -1696,6 +1775,9 @@ async function main(): Promise<void> {
     return console.log(usageOf(cmd))
   }
 
+  closed = await closedView({ cfg, cwd: process.cwd(), paneOf })
+  if (closed && (await closedCommand(closed))) return
+
   if (cmd === 'cats') {
     if (await tryNodeRead('cats', "note: the board's computer is not reachable; showing this node's categories only"))
       return
@@ -2016,7 +2098,7 @@ async function main(): Promise<void> {
 
   // On a node, `remind`/`every` aimed at a non-local session goes to the master over the uplink;
   // reminders for this session or another session on the same node stay local.
-  if ((cmd === 'remind' || cmd === 'every') && target !== undefined && nodeConfig(cfg.node)) {
+  if ((cmd === 'remind' || cmd === 'every') && target !== undefined && nodeConfig(cfg.node) && !closed) {
     const own = await ownSession()
     const tl = target.toLowerCase()
     const localItems = await collect(deps).catch((): Item[] => [])
@@ -2045,13 +2127,13 @@ async function main(): Promise<void> {
     }
   }
 
-  if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined) {
+  if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined && !closed) {
     const node = nodeConfig(cfg.node)
     const other = node ? await otherMachineSession(target, node.id) : null
     if (other) return cancelAllRemoteSchedule(other.key, other.device)
   }
   // On a node (#1574): another machine's session, whose entries this computer's files do not have.
-  if (cmd === 'schedule' && target !== undefined && !flagWords.includes('--move')) {
+  if (cmd === 'schedule' && target !== undefined && !flagWords.includes('--move') && !closed) {
     const node = nodeConfig(cfg.node)
     const other = node ? await scheduledElsewhere(target, node.id) : null
     if (other) return foreignSchedule(target, other.key)
@@ -2066,7 +2148,7 @@ async function main(): Promise<void> {
   // A watch that doing, done, clear or a new wait ended (#486), for the line.
   let ended = ''
   // Case files (#488): a session that holds a case whose state is behind its work hears so; read before done clears doingAt.
-  const nudge = (cmd === 'wait' || cmd === 'done') && !target ? await caseNudge(s.key) : ''
+  const nudge = (cmd === 'wait' || cmd === 'done') && !target && !closed ? await caseNudge(s.key) : ''
   // Decisions (#487): only while config.json turns them on; `tail` is what `board ask` adds to the card's line.
   const decisionsOn = decisionsConfig(gate.decisions)
   let tail = ''
@@ -5273,6 +5355,7 @@ async function mcpCommand(): Promise<void> {
         }
       },
       sendMessage: async (to, message, opts) => {
+        if (closed) return { code: 1, out: [], err: ['SendMessage: not available to sessions of this profile'] }
         try {
           return await runSend(to, message, {
             fresh: true,
@@ -5293,6 +5376,7 @@ async function mcpCommand(): Promise<void> {
     run: async argv => {
       const out: string[] = []
       const err: string[] = []
+      if (closed) return { code: 1, out, err: ['threads: not available to sessions of this profile'] }
       try {
         const code = await threadCmd(argv, {
           ...(await threadContext(loadConfig())),

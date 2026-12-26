@@ -36,6 +36,7 @@ import { readStdin } from '../adapters/stdin.ts'
 import { claudeTurnStopped } from '../core/board.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
+import { closedBriefLine, hasClosedProfile, ownLanes } from '../core/closed-view.ts'
 import { type DecisionAnswer, decisionAnswerFor, decisionsConfig, heldByMaster } from '../core/decisions.ts'
 import { heldQuestionOf } from '../core/held-question.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
@@ -246,25 +247,34 @@ async function main(): Promise<void> {
     const calendar = calendarConfig(cfg.calendar) !== null || via.calendar
     const mcp = boardMcpRegistered('claude', { rawConfig: readConfigFile(), profileDir: dir })
     const team = teamConfig(cfg.team) !== null || via.team
+    // A closed profile's session (#1642): its own lane, and nothing of the owner's or of others'.
+    const closed = hasClosedProfile(readConfigFile())
+      ? await (await import('../services/closed-profile.ts')).closedView({
+          cfg: gated,
+          cwd: text(input.cwd) ?? '',
+          session: sid,
+        })
+      : null
     // The lanes as cfg's, sub-lanes (#1251) as the gates read them: `gated` is cfg without `node`.
     context = brief(
-      gated,
+      closed ? ownLanes(gated, closed.lane) : gated,
       card,
       text(input.cwd) ?? '',
       process.env,
       'Claude',
       presence,
       todosConfig(gated.todos),
-      sinks,
-      calendar,
+      closed ? [] : sinks,
+      !closed && calendar,
       // Threads (#379), only while config.json turns them on: else the brief is as it was.
-      threadsConfig(cfg.threads) ?? threadsConfig(via.threads),
+      closed ? null : (threadsConfig(cfg.threads) ?? threadsConfig(via.threads)),
       // Watches (#486), only while config.json turns them on: else the brief is as it was.
       watchesConfig(gated.watches) !== null,
       // Decisions (#487), likewise.
-      decisionsConfig(gated.decisions),
-      { mcp, team, workdeskSession: sid },
+      closed ? null : decisionsConfig(gated.decisions),
+      { mcp, team: !closed && team, workdeskSession: sid },
     )
+    if (closed) context = `${context}\n${closedBriefLine}`
     // The presence a node's master last said, when it has not been heard from for a while: its age.
     const stale = presence && presence === via.presence ? staleFlagsLine(flags, Date.now()) : null
     if (stale) context = `${context}\n${stale}`

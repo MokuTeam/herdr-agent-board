@@ -31,6 +31,7 @@ import { configFile, readConfigFile } from '../adapters/config-file.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
 import { readStdin } from '../adapters/stdin.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { sameDir } from '../core/launch/names.ts'
 import { type Profile, profileForDir, resolveProfileDir, shownProfiles } from '../core/profiles.ts'
 import { wakeConfig, wakeSwitch } from '../core/wake/config.ts'
@@ -709,6 +710,17 @@ async function main(): Promise<void> {
   if (!isRecord(input)) return
   const own = (list: Entry[]): Entry[] =>
     ownSleepers(list, { configDir: process.env.CLAUDE_CONFIG_DIR, home: homedir() })
+  // A closed profile's session (#1642) hears of its own profile's sessions alone, and the board
+  // carries nothing of it elsewhere: the rest is Claude Code's own answer.
+  const closed =
+    hasClosedProfile(raw) &&
+    !!(await (
+      await import('../services/closed-profile.ts')
+    ).closedView({
+      cfg: { categories: [] },
+      cwd: '',
+      session: String(input.session_id ?? ''),
+    }))
 
   if (mode === 'pre-send') {
     const named = String((isRecord(input.tool_input) ? input.tool_input.to : undefined) ?? '')
@@ -720,7 +732,7 @@ async function main(): Promise<void> {
     if (!to) return
     // Wake not answering: nothing of its to go by, as before; a node still asks its master (#639).
     const sleeping = entries(await api(settings.port, '/sleeping', null, 3000).catch(() => null))
-    if (!sleeping && isRecord(raw?.node)) return sendToBoardTarget(named, input, raw)
+    if (!sleeping && isRecord(raw?.node) && !closed) return sendToBoardTarget(named, input, raw)
     const target =
       sleeping &&
       own(sleeping).find(
@@ -728,7 +740,7 @@ async function main(): Promise<void> {
           s.name.toLowerCase() === to &&
           (ref.length < 8 || (typeof s.session === 'string' && s.session.toLowerCase().startsWith(ref))),
       )
-    if (sleeping && !target) {
+    if (sleeping && !target && !closed) {
       if (await sendElsewhere(to, ref, input, sleeping, settings.port, raw)) return
       // Nothing in Claude profiles on this computer has the name: a local non-Claude (#628) or node (#619) session may.
       return sendToBoardTarget(named, input, raw)
@@ -744,7 +756,7 @@ async function main(): Promise<void> {
 
   // /awake is newer than /sleeping: an older router answers 404, then only the sleepers show.
   // On a node (#639) the master's list is asked beside wake's; nowhere else.
-  const master = isRecord(raw?.node) ? masterContext(raw, input).catch(() => null) : null
+  const master = isRecord(raw?.node) && !closed ? masterContext(raw, input).catch(() => null) : null
   const [list, running] = await Promise.all([
     api(settings.port, '/sleeping', null, 3000).catch(() => null),
     api(settings.port, '/awake', null, 3000).catch(() => null),
@@ -759,6 +771,10 @@ async function main(): Promise<void> {
   }
   const awake = entries(running)
   const ownPart = listContext(own(sleeping), awake && own(awake), settings.port, settings.listSleepingDays)
+  if (closed) {
+    if (ownPart) say(ownPart)
+    return
+  }
   // The other profiles' part on its own: whatever goes wrong there, this profile's still shows.
   let others: string | null = null
   try {

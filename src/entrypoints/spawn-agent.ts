@@ -82,6 +82,7 @@ import type { SpawnParty, SpawnTrail } from '../core/spawn-limits.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import type { Config } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
+import { closedView } from '../services/closed-profile.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
 import { paneInfo, spawnAgent } from '../services/launch/spawn-agent.ts'
 import type { SpawnGate } from '../services/launch/spawn-gate.ts'
@@ -271,6 +272,9 @@ try {
     console.log(`${HELP}\n\n${CASES_HELP}`)
   } else {
     const cfg = loadConfig()
+    // A closed profile's session starts nothing (#1642); the board's own starts are the owner's.
+    if (!launcherChild && !ownerStart && (await closedView({ cfg, cwd: process.cwd(), paneOf: paneInfo })))
+      throw new Error('not available to sessions of this profile')
     // A session's start passes its limits first (#815), wherever it then runs.
     const gate = await gateOf(o, cfg)
     let started: { line: string; child?: SpawnParty }

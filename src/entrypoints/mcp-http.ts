@@ -25,6 +25,7 @@ import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-ar
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
 import { isMessageId } from '../core/team.ts'
+import { VIA_MCP } from '../services/closed-profile.ts'
 import type { readLocalAttachment } from '../services/local-attachment-read.ts'
 import type { readTeamAttachment, TeamAttachmentRequest } from '../services/team-attachment-read.ts'
 import {
@@ -667,6 +668,7 @@ const CALLER_ENV = [
   'AGENT_BOARD_PATHCONV',
   'MSYS2_ARG_CONV_EXCL',
   MCP_CALLER,
+  VIA_MCP,
 ] as const
 
 /** The child's environment for `caller`. */
@@ -690,6 +692,7 @@ export function callerEnv(
   if (caller?.workspace) env.HERDR_WORKSPACE_ID = caller.workspace
   // A caller named by its pane alone is still a session: spawn-agent's limits hold for it (#815).
   if (caller?.pane || caller?.session) env[MCP_CALLER] = caller.paneSession ?? '1'
+  env[VIA_MCP] = caller?.agent && caller.agent !== 'claude' ? caller.agent : '1'
   return env
 }
 

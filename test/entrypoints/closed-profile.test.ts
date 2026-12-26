@@ -1,0 +1,287 @@
+// A closed profile (#1642): in others' names, lanes, cards and entries stands a mark, and no command
+// or hook run by its session may print it. Every `board` command and MCP tool is named here or in
+// core/closed-view.ts CLOSED_COMMANDS; a new one in neither fails the first two tests.
+import { expect, setDefaultTimeout, test } from 'bun:test'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { CLOSED_COMMANDS } from '../../src/core/closed-view.ts'
+import { HTTP_TOOLS } from '../../src/entrypoints/mcp-http.ts'
+import { registerClaude, root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { projectDir, scheduleDir, twoProfiles } from '../support/sleeper-fixtures.ts'
+
+setDefaultTimeout(180_000)
+
+const MARK = 'zq7mark'
+const ME = '3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b'
+const MATE = '4f5a6b7c-8d9e-4f0a-9b1c-2d3e4f5a6b7c'
+const OTHER = '7b8c9d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e'
+
+test('#1642 every board command says what a closed session gets of it', () => {
+  const cli = readFileSync(join(root, 'src/entrypoints/cli.ts'), 'utf8')
+  const main = cli.slice(cli.indexOf('  switch (cmd) {'), cli.indexOf('      throw new Error(`unknown command'))
+  const named = new Set(
+    [...cli.matchAll(/(?<![.\w])cmd === '([a-z][a-z-]*)'/g), ...main.matchAll(/^ {4}case '([a-z-]+)':/gm)].map(
+      m => m[1],
+    ),
+  )
+  expect(named.size).toBeGreaterThan(40)
+  expect([...named].filter(c => !Object.hasOwn(CLOSED_COMMANDS, c as string))).toEqual([])
+})
+
+test('#1642 every MCP tool runs a command the table names, or spawn-agent', () => {
+  // card, schedule, agents, threads, thread, team, cal and move run `board`; spawn runs spawn-agent,
+  // which refuses a closed session itself (below). A new tool is checked and added here.
+  expect(HTTP_TOOLS.map(t => String(t.name)).sort()).toEqual(
+    ['agents', 'cal', 'card', 'move', 'schedule', 'spawn', 'team', 'thread', 'threads'].sort(),
+  )
+})
+
+async function world(
+  closed: boolean,
+  extra: Record<string, unknown> = {},
+): Promise<{ box: Sandbox; own: string; work: string; cwd: string }> {
+  const box = await sandbox()
+  const cwd = projectDir(box)
+  const { own, work, list } = twoProfiles(box)
+  const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
+  mkdirSync(config, { recursive: true })
+  writeFileSync(
+    join(config, 'config.json'),
+    JSON.stringify({
+      language: 'en',
+      web: false,
+      wakeUrl: null,
+      ...extra,
+      profiles: list.map(p => ({ ...p, ...(p.id === 'work' && closed && { closed: true }) })),
+      categories: [
+        { id: 'minelane', title: 'Mine', color: 'blue', paths: [] },
+        { id: `${MARK}lane`, title: `${MARK} title`, color: 'teal', paths: [] },
+        { id: 'other', title: 'Other', color: 'gray', paths: [] },
+      ],
+    }),
+  )
+  mkdirSync(box.cards, { recursive: true })
+  const sessions = [
+    { id: ME, dir: work, category: 'minelane', name: 'Mine', pane: 'p1' },
+    { id: MATE, dir: work, category: `${MARK}lane`, name: 'Mate', pane: 'p2' },
+    { id: OTHER, dir: own, category: `${MARK}lane`, name: `${MARK}name`, pane: 'p3' },
+  ]
+  for (const s of sessions)
+    writeFileSync(
+      join(box.cards, `${s.id}.json`),
+      JSON.stringify({
+        key: s.id,
+        profileDir: s.dir,
+        category: s.category,
+        ...(s.id === OTHER && { doing: `${MARK} doing`, result: `${MARK} done` }),
+      }),
+    )
+  // Claude's registry: one session a process, so the others get pids of their own that live.
+  // One session a process: OTHER's is this test's parent. ME's is registered only where a test
+  // wants this process to be a closed session's own.
+  registerClaude(own, OTHER, { pid: process.ppid })
+  const panes = sessions.map(s => ({
+    pane_id: s.pane,
+    workspace_id: 'w1',
+    tab_id: `t-${s.pane}`,
+    cwd,
+    agent: 'claude',
+    agent_session: { value: s.id },
+    agent_status: 'idle',
+    terminal_title_stripped: s.name,
+  }))
+  box.state({
+    'api snapshot': {
+      result: {
+        snapshot: {
+          workspaces: [{ workspace_id: 'w1', label: 'w' }],
+          tabs: panes.map(p => ({ tab_id: p.tab_id, workspace_id: 'w1' })),
+          panes,
+        },
+      },
+    },
+  })
+  mkdirSync(scheduleDir(box), { recursive: true })
+  writeFileSync(
+    join(scheduleDir(box), 'aaaa11.json'),
+    JSON.stringify({ id: 'aaaa11', key: OTHER, text: `${MARK} reminder`, next: Date.now() + 3_600_000 }),
+  )
+  return { box, own, work, cwd }
+}
+
+async function run(box: Sandbox, file: string, args: string[], env: Record<string, string>, input?: unknown) {
+  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints', file), ...args], {
+    cwd: projectDir(box),
+    env: { ...box.env, ...env },
+    stdin: input === undefined ? 'ignore' : new Blob([JSON.stringify(input)]),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+  return { code: await proc.exited, text: `${out}${err}` }
+}
+
+/** Every command with words that would reach the others. */
+const PROBES: string[][] = [
+  ['cats'],
+  ['list'],
+  ['agents'],
+  ['agents', '--json'],
+  ['show'],
+  ['show', '--session', OTHER],
+  ['tail', OTHER],
+  ['tail', `${MARK}name`],
+  ['cat', `${MARK}lane`],
+  ['cat', 'other'],
+  ['doing', 'work'],
+  ['wait', 'CI'],
+  ['ask', 'which'],
+  ['done'],
+  ['clear'],
+  ['favorite'],
+  ['remind', 'in 30m', 'look'],
+  ['remind', 'in 30m', 'look', '--session', OTHER],
+  ['every', '0 9 * * *', 'look'],
+  ['schedule'],
+  ['schedule', '--all'],
+  ['schedule', '--session', OTHER],
+  ['unschedule', 'aaaa11'],
+  ['todo', 'list'],
+  ['compact'],
+  ['presence'],
+  ['sleep', OTHER],
+  ['mcp'],
+  ...Object.entries(CLOSED_COMMANDS)
+    .filter(([, kind]) => kind === 'refused')
+    .map(([cmd]) => [cmd, OTHER]),
+]
+
+test('#1642 no command of a closed session prints anything of another profile', async () => {
+  const { box, work } = await world(true)
+  const env = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const seen: string[] = []
+  for (const args of PROBES) {
+    const r = await run(box, 'cli.ts', args, env)
+    // A word the command was given may come back in its refusal.
+    let text = r.text
+    for (const a of args) text = text.replaceAll(a, '')
+    if (text.toLowerCase().includes(MARK)) seen.push(`board ${args.join(' ')}: ${r.text}`)
+  }
+  expect(seen).toEqual([])
+  // Another profile's session, and another lane, answer as ones that do not exist.
+  const tail = await run(box, 'cli.ts', ['tail', OTHER], env)
+  const none = await run(box, 'cli.ts', ['tail', 'nobody'], env)
+  expect(tail.text.replace(OTHER, 'X')).toBe(none.text.replace('nobody', 'X'))
+  const lane = await run(box, 'cli.ts', ['cat', `${MARK}lane`], env)
+  const made = await run(box, 'cli.ts', ['cat', 'nosuch'], env)
+  expect(lane.text.replace(`${MARK}lane`, 'X')).toBe(made.text.replace('nosuch', 'X'))
+  expect(lane.code).toBe(1)
+  // Its own card and its profile's sessions are there.
+  expect((await run(box, 'cli.ts', ['list'], env)).text).toContain('Mine')
+  expect((await run(box, 'cli.ts', ['agents'], env)).text).toContain('Mate')
+  expect((await run(box, 'cli.ts', ['show'], env)).text).toContain('minelane')
+  // Refused: a start, and the entry another session set is still there.
+  const spawn = await run(box, 'spawn-agent.ts', ['--name', 'x', '--cwd', projectDir(box)], env)
+  expect(spawn.text).toContain('not available to sessions of this profile')
+  expect(readFileSync(join(scheduleDir(box), 'aaaa11.json'), 'utf8')).toContain(MARK)
+})
+
+test('#1642 what a command drops of itself does not open it', async () => {
+  const { box, work } = await world(true)
+  for (const env of [
+    // No session id, the folder left; and as the board's MCP server runs it, with no folder or caller.
+    { CLAUDE_CONFIG_DIR: work },
+    { CLAUDECODE: '1' },
+    { CLAUDE_CODE_SESSION_ID: ME, BOARD_VIA_MCP: '1' },
+    { BOARD_VIA_MCP: '1' },
+    // Another session's id borrowed: the closed folder still closes.
+    { CLAUDE_CODE_SESSION_ID: OTHER, CLAUDE_CONFIG_DIR: work },
+  ] as Record<string, string>[]) {
+    const r = await run(box, 'cli.ts', ['schedule', '--all'], env)
+    if (env.CLAUDECODE && !env.BOARD_VIA_MCP) continue
+    expect(`${JSON.stringify(env)} ${r.text}`).not.toContain(`${MARK} reminder`)
+  }
+  // The owner's own terminal sees everything, as before.
+  expect((await run(box, 'cli.ts', ['schedule', '--all'], {})).text).toContain(MARK)
+})
+
+test('#1642 a process started by a closed session stays closed with its environment dropped', async () => {
+  if (process.platform === 'win32') return
+  const { box, work } = await world(true)
+  // This test's process is the registered Claude session of the closed profile.
+  registerClaude(work, ME)
+  const r = await run(box, 'cli.ts', ['schedule', '--all'], {})
+  expect(r.text).not.toContain(MARK)
+  expect(r.text).toContain('not available')
+})
+
+test('#1642 the brief names a closed session its own lane alone; others read as before', async () => {
+  const { box, own, work, cwd } = await world(true)
+  const start = (session: string, dir: string) =>
+    run(
+      box,
+      'hook.ts',
+      [],
+      { CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_SESSION_ID: session, HERDR_PANE_ID: 'p1' },
+      {
+        hook_event_name: 'SessionStart',
+        session_id: session,
+        cwd,
+        source: 'startup',
+      },
+    )
+  const closed = await start(ME, work)
+  expect(closed.text).toContain('minelane')
+  expect(closed.text.toLowerCase()).not.toContain(MARK)
+  expect((await start(OTHER, own)).text).toContain(`${MARK}lane`)
+})
+
+test('#1642 without a closed profile nothing changes', async () => {
+  const { box, work } = await world(false)
+  const env = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  expect((await run(box, 'cli.ts', ['cats'], env)).text).toContain(`${MARK}lane`)
+  expect((await run(box, 'cli.ts', ['agents'], env)).text).toContain(`${MARK}name`)
+  expect((await run(box, 'cli.ts', ['schedule', '--all'], env)).text).toContain(`${MARK} reminder`)
+})
+
+test('#1642 the wake hook lists and reaches a closed session its own profile alone', async () => {
+  let own = ''
+  let work = ''
+  const sleeper = (name: string, dir: string, id: string) => ({
+    name,
+    pane: `p-${name}`,
+    session: id,
+    workspace: 'w',
+    slept_at: new Date(Date.now() - 600_000).toISOString(),
+    profile: { dir, id },
+  })
+  const wake = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: req => {
+      const path = new URL(req.url).pathname
+      if (path === '/sleeping') return Response.json([sleeper(`${MARK}name`, own, OTHER), sleeper('Mate', work, MATE)])
+      if (path === '/awake') return Response.json([])
+      return Response.json({ ok: true })
+    },
+  })
+  try {
+    const w = await world(true, { wake: { port: wake.port } })
+    ;({ own, work } = w)
+    const hook = (mode: string, input: unknown) =>
+      run(w.box, 'wake-hook.ts', [mode], { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }, input)
+    const list = await hook('post-list', { session_id: ME, hook_event_name: 'PostToolUse', tool_name: 'ListAgents' })
+    expect(list.text).toContain('Mate')
+    expect(list.text).not.toContain(MARK)
+    // Another profile's name is Claude Code's to answer, as one nobody has: nothing said, nothing queued.
+    const send = await hook('pre-send', {
+      session_id: ME,
+      tool_name: 'SendMessage',
+      tool_input: { to: `${MARK}name`, message: 'hi' },
+    })
+    expect(send.text).toBe('')
+    expect(readdirSync(scheduleDir(w.box))).toEqual(['aaaa11.json'])
+  } finally {
+    wake.stop(true)
+  }
+})
