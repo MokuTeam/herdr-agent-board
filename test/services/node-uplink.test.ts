@@ -619,6 +619,66 @@ describe("the master's side", () => {
     expect(store.seenCall('server-1', 's-1')).toEqual(queued)
   })
 
+  test('#1642 a closed session of a node is sent no name, and answers the address it was given once', async () => {
+    const dir = isolatedHome()
+    const closed = {
+      key: '@server-1:n-1',
+      session: 'n-1',
+      name: 'worker',
+      device: 'server-1',
+      pane: 'w1:p1',
+      closed: true,
+    }
+    const monitor = { key: N1, session: N1, name: 'zq7mark', agent: 'claude', pane: 'w2:p3', cwd: 'C:\\Work' }
+    const cards = [closed, monitor] as Item[]
+    const typed: string[] = []
+    const run = async (sent: Record<string, unknown>[]) => {
+      const posted: UplinkResult[] = []
+      const link = standIn((path, init) => {
+        if (path === '/api/node/uplink') return streamOf(sent, init.signal)
+        posted.push(JSON.parse(String(init.body)))
+        return new Response('{}')
+      })
+      const runner = createUplinkRunner({
+        links: link.links,
+        find: key => cards.find(i => i.key === key),
+        items: () => cards,
+        cfg: { nodes: { id: 'laptop' } } as never,
+        log: () => {},
+        store: createDeviceStore({ dir: join(dir, 'nodes') }),
+        run: async () => 1,
+        sendUrgent: async ({ prompt }) => {
+          typed.push(prompt)
+          return { ok: true }
+        },
+      })
+      link.changed('online')
+      await until(() => posted.length === sent.length, 5000)
+      await runner.close()
+      return posted
+    }
+    const call = (id: string, session: string, argv: string[]) => ({ id, cmd: 'send', argv, session, lane: null })
+    await run([call('v-1', 'n-1', ['nobody', 'x'])])
+    // Another session of the node writes to it: what is typed names nobody.
+    cards.push({
+      key: '@server-1:n-2',
+      session: 'n-2',
+      name: 'zq7markother',
+      device: 'server-1',
+      pane: 'w1:p2',
+    } as Item)
+    await run([call('v-2', 'n-2', ['--now', '--', '@server-1:n-1', 'hello'])])
+    expect(typed).toHaveLength(1)
+    expect(typed[0]).toContain('hello')
+    expect(typed[0]).not.toContain('zq7mark')
+    const token = typed[0]?.match(/reply-[0-9a-f]{16}/)?.[0] as string
+    const [first] = await run([call('v-3', 'n-1', [token, 'done'])])
+    expect(first?.code).toBe(0)
+    const [again] = await run([call('v-4', 'n-1', [token, 'twice'])])
+    expect(again?.code).toBe(1)
+    expect(listEntries().map(e => e.text)).toEqual(['done'])
+  })
+
   test('#1126 board send --now from a node delivers urgently when possible and falls back to queue otherwise', async () => {
     const dir = isolatedHome()
     const store = createDeviceStore({ dir: join(dir, 'nodes') })
