@@ -18,12 +18,12 @@ import { switchUnderWay } from '../adapters/switch-records.ts'
 import { wakeLog } from '../adapters/wake-files.ts'
 import { inputDraft, stripAnsi } from '../core/dialogs/input-box.ts'
 import { itemProfile } from '../core/item-profile.ts'
+import { TEACH_HEADER } from '../core/teach-header.ts'
 import type { Item } from '../core/types.ts'
 import type { Deps } from './deps.ts'
 
 // The visible dialog ends in this exact control row. Match its full shape so a quotation,
 // an old dialog above a newer prompt, or a different selector cannot be dismissed.
-const TEACH_HEADER = 'Teach auto mode about your environment?'
 const description =
   'Claude Code reads this project, your recent Claude sessions, and optionally your shell history and other repositories. Claude analyzes this data and customizes auto mode to make better decisions.'
 const legacy =
