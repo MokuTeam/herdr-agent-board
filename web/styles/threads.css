@@ -180,6 +180,13 @@ button.wt-who:active { transform: scale(0.96); }
 .wt-notified { display: inline-flex; align-items: center; margin-top: 4px; color: var(--label-3); font-size: 11.5px; }
 .wt-notice-text .wt-notified { margin-top: 0; margin-left: 6px; }
 .wt-out-held { color: var(--orange); }
+.wt-send-failed { color: var(--red); }
+.wt-agent::before { content: '· '; }
+.wt-agent:only-child::before { content: none; }
+.wt-foot .dictation { align-self: flex-end; }
+.wt-foot .team-compose-row:has(.dictation-live) { position: relative; }
+.wt-foot .dictation:has(.dictation-live) { position: static; }
+.wt-foot .dictation:has(.dictation-live) .dictation-status { inset-inline-end: 0.25rem; bottom: calc(100% + 0.25rem); }
 .wt-out-refused { color: var(--red); }
 .wt-out-copy { color: color-mix(in srgb, var(--purple) 78%, var(--label)); }
 .wt-out .mini { min-height: 22px; }

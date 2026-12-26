@@ -427,7 +427,10 @@ describe('thread reply composer Enter behavior (#977)', () => {
       await typeInto(box, 'first line\nsecond line')
       await click(q('.wt-foot button[data-send]'))
       expect(posts).toEqual([
-        { url: '/api/threads/agent-board-1', body: { op: 'post', text: 'first line\nsecond line', files: [] } },
+        {
+          url: '/api/threads/agent-board-1',
+          body: { op: 'post', requestId: expect.any(String), text: 'first line\nsecond line', files: [] },
+        },
       ])
     } finally {
       globalThis.fetch = realFetch
@@ -453,7 +456,12 @@ describe('thread reply composer Enter behavior (#977)', () => {
       expect(await pressKey(box, { keyCode: 229 })).toBe(false)
       expect(posts).toEqual([])
       expect(await pressKey(box)).toBe(true)
-      expect(posts).toEqual([{ url: '/api/threads/agent-board-1', body: { op: 'post', text: 'note', files: [] } }])
+      expect(posts).toEqual([
+        {
+          url: '/api/threads/agent-board-1',
+          body: { op: 'post', requestId: expect.any(String), text: 'note', files: [] },
+        },
+      ])
     } finally {
       globalThis.fetch = realFetch
       await unmount()

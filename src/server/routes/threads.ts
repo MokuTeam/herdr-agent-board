@@ -24,10 +24,12 @@ import type { BoardDb } from '../../adapters/db.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { stateDir } from '../../adapters/paths.ts'
+import { listEntries, readLog } from '../../adapters/schedule-store.ts'
 import { askedGrants } from '../../adapters/service-answers.ts'
 import {
   childrenOf,
   entriesOf,
+  entryById,
   findThread,
   listThreads,
   mineIds,
@@ -75,6 +77,7 @@ import {
   keepOpen,
   newThread,
   openAsk,
+  ownerDelivery,
   postEntry,
   setFields,
   type ThreadsCtx,
@@ -258,6 +261,10 @@ function entryView(
     : rest
 }
 
+/** The page's number for a message (#1680): a UUID, which its entry takes as its id. */
+const requestId = (v: unknown): string | undefined =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v) ? v : undefined
+
 /** A body's string list (links, files): strings only. */
 const strings = (v: unknown, max: number): string[] =>
   Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string').slice(0, max + 1) : []
@@ -338,10 +345,16 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
             : all.slice(-Math.min(last ?? ENTRIES_DEFAULT, ENTRIES_DEFAULT))
       const [row] = rowsOf(db, [head]) as [ThreadRow]
       const grantOf = askedGrants()
+      // Whether the owner's words reached the agent (#1680): the schedule and its log say.
+      const delivery = ownerDelivery(head.id, listEntries(), readLog(300))
+      const viewOf = (e: ThreadEntry): ThreadEntryView => {
+        const d = e.author.kind === 'owner' ? delivery.get(e.seq) : undefined
+        return { ...entryView(e, app.state, grantOf), ...(d && { delivery: d }) }
+      }
       const view: ThreadView = {
         head: row,
         children: rowsOf(db, childrenOf(db, head.id)),
-        entries: entries.map(e => entryView(e, app.state, grantOf)),
+        entries: entries.map(viewOf),
         earlier: all.length - entries.length,
         ask: openAsk(head, all)?.id ?? null,
         // Case files (#488): one rule with `show`, sessions only for a thread that is a case.
@@ -504,6 +517,16 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         }
       }
       const head = findThread(db, word, null, true)
+      // A repeat of a message whose first try was written (#1680): the page gives its request number
+      // to the entry, so the entry is there to find and nothing is written, or told, twice.
+      const id = requestId(body.requestId)
+      if (id && (body.op === 'post' || body.op === 'answer')) {
+        const had = entryById(db, id)
+        if (had) {
+          if (had.thread !== head.id) throw new ThreadError('bad', t('thread.err.bad'))
+          return { written: { head, entry: had }, replayed: true as const }
+        }
+      }
       const settleOf = (
         written: { head: ThreadHead },
         prevAsk: ReturnType<typeof openAsk>,
@@ -523,6 +546,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
           if (status !== undefined && !isThreadStatus(status)) throw new ThreadError('status', t('thread.err.bad'))
           const prevAsk = head.status === 'owner' ? openAsk(head, entriesOf(db, head.id)) : null
           const written = postEntry(ctx, head, {
+            ...(id && { id }),
             ...(typeof body.text === 'string' && { text: body.text }),
             ...(status !== undefined && { status }),
             ...(typeof body.summary === 'string' && { summary: body.summary }),
@@ -555,7 +579,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         case 'ask':
           return { written: askOwner(ctx, head, String(body.text ?? '')) }
         case 'answer': {
-          const a = answerAsk(ctx, head, String(body.text ?? ''))
+          const a = answerAsk(ctx, head, String(body.text ?? ''), id)
           return { written: a, answered: a }
         }
         case 'confirm': {
@@ -582,6 +606,10 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       head: written.head,
       entry: { ...entry, ...(publicFiles && { files: publicFiles }) },
     }
+    // Whom the owner's message is on its way to (#1680): queued for an agent, or nobody could be told.
+    if (body.op === 'post' && 'told' in written)
+      out.wake = written.told.length ? 'queued' : written.untold || written.notifyFailed?.length ? 'failed' : 'none'
+    if ('replayed' in done) out.replayed = true
     const answered = 'answered' in done ? done.answered : undefined
     if (answered?.asker) {
       // The owner's own words, typed in full into the session that asked (6.6); its card's question goes.

@@ -4,15 +4,18 @@
 // quiet lines, entries as Team's bubbles, a question for the owner as a block) and Team's composer,
 // whose words answer the open question (6.6) or go in as the owner's note.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { Delivery } from '../../../../src/core/work-threads.ts'
 import { sharingOf } from '../../../../src/core/work-threads.ts'
 import { ApiError, api, errorText } from '../../api/client.ts'
 import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { useTeamRoster } from '../../hooks/useTeamRoster.ts'
 import { useThreadFiles } from '../../hooks/useThreadFiles.ts'
+import { rereadThread, settleOutbox, useThreadOutbox } from '../../hooks/useThreadOutbox.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import type { ThreadLine } from '../../models/team.ts'
 import type { Quote } from '../../models/team-chat.ts'
 import { confirmError, ownerPost } from '../../models/team-confirm.ts'
+import { entryOfMessage, type OutMessage } from '../../models/thread-outbox.ts'
 import { offerPeers, outWord, sendable, sentToast, shareStateOf } from '../../models/work-share.ts'
 import {
   feedDays,
@@ -31,6 +34,8 @@ import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { GrantButton } from '../GrantButton.tsx'
 import { Attachments } from '../sheet/Attachments.tsx'
+import { Dictation } from '../sheet/Dictation.tsx'
+import { useDictationBox } from '../sheet/useDictationBox.ts'
 import { AttachButton } from '../team/AttachButton.tsx'
 import { TeamComposer } from '../team/TeamComposer.tsx'
 import { TeamMessage } from '../team/TeamMessage.tsx'
@@ -49,6 +54,51 @@ export interface ThreadPaneProps {
 }
 
 const iso = (at: number) => new Date(at).toISOString()
+
+/** What a message this page sent says when the thread knows nothing of its way: still queued is then unknown. */
+const lost = (d: Delivery | undefined): Delivery | undefined => (d === 'waiting' ? 'unknown' : d)
+
+/** How often a thread whose message still waits for its agent is read again. */
+const WAITING_MS = 4000
+
+/** Where the owner's words are on their way to the agent they wake (#1680). */
+function AgentMark({ state }: { state: Delivery | undefined }) {
+  const t = useT()
+  return state ? (
+    <span className={classNames('wt-agent', state === 'failed' && 'wt-send-failed')} data-agent={state}>
+      {t(`wt.agent.${state}`)}
+    </span>
+  ) : null
+}
+
+/** Under a message not in the thread yet: being sent, not sent with why, or of unknown end. */
+function SendMark({ m, onRetry, onEdit }: { m: OutMessage; onRetry(): void; onEdit(): void }) {
+  const t = useT()
+  const { canEdit } = useBoardContext()
+  const stuck = m.state === 'failed' || m.state === 'unknown'
+  return (
+    <span
+      className={classNames('wt-out', m.state === 'failed' && 'wt-send-failed', m.state === 'unknown' && 'wt-out-held')}
+      data-send-state={m.state}
+      role="status"
+    >
+      <span>
+        {t(`wt.send.${m.state}`)}
+        {stuck && m.why ? `: ${m.why}` : ''}
+      </span>
+      {stuck && canEdit && (
+        <>
+          <button type="button" className="mini" data-retry onClick={onRetry}>
+            {t('detail.retry')}
+          </button>
+          <button type="button" className="mini" data-edit onClick={onEdit}>
+            {t('queue.edit')}
+          </button>
+        </>
+      )}
+    </span>
+  )
+}
 
 /** An entry as Team's bubble takes it: the owner's on the right, everyone else's on the left. */
 const lineOf = (e: ThreadEntryView): ThreadLine => ({
@@ -143,17 +193,40 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
   const attached = files.of(head.key)
   useHoldReload(draft.trim() !== '')
   const scroll = useRef<HTMLDivElement | null>(null)
+  const box = useRef<HTMLTextAreaElement | null>(null)
   const feed = feedOf(head, view.entries, view.ask)
+  const outbox = useThreadOutbox(reply => {
+    // An answer typed into the session that asked, and one a shared thread could not send on.
+    if (reply.told === false) toast(t('wt.notTold', { why: String(reply.why ?? '') }), true)
+    const said = sentToast(reply, t)
+    if (said) toast(said.text, said.error)
+  })
+  // What the thread does not show yet.
+  const coming = outbox.list.filter(m => m.thread === head.key && !entryOfMessage(m, view.entries))
+  useLayoutEffect(() => settleOutbox(head.key, view.entries))
   // A close the agent proposed meanwhile is answered by Confirm or Keep open: the box adds a note.
-  const asking = view.ask !== null && head.status === 'owner' && !head.proposed
+  // An answer already on its way answers the question: what is written next is a note.
+  const asking =
+    view.ask !== null &&
+    head.status === 'owner' &&
+    !head.proposed &&
+    !coming.some(m => m.op === 'answer' && (m.state === 'sending' || m.state === 'sent'))
+  const dictation = useDictationBox({ target: `thread:${head.key}`, boxRef: box, text: draft, setText: setDraft })
+  const waiting = view.entries.some(e => e.delivery === 'waiting')
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setInterval(rereadThread, WAITING_MS)
+    return () => clearInterval(timer)
+  }, [waiting])
 
   // A new entry, or another thread: the feed shows its end.
   const last = view.entries.at(-1)?.id
+  const lastComing = coming.at(-1)?.id
   // biome-ignore lint/correctness/useExhaustiveDependencies: another thread or a new entry is when to scroll, not what it reads
   useLayoutEffect(() => {
     const el = scroll.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [head.id, last])
+  }, [head.id, last, lastComing])
   // biome-ignore lint/correctness/useExhaustiveDependencies: another thread is when the reply and the Share picker go
   useEffect(() => {
     setReply(null)
@@ -189,14 +262,35 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
   const sendOut = (entry: string) => void write({ op: 'send', entry })
   const send = () => {
     const text = draft.trim()
-    const paths = attached.filter(f => f.status === 'done').map(f => f.path)
-    if ((!text && !paths.length) || attached.some(f => f.status === 'uploading')) return
-    const body = asking ? { op: 'answer', text } : { op: 'post', text, files: paths, ...(reply && { replyTo: reply }) }
-    void write(body, () => {
-      setDraft('')
-      setReply(null)
-      files.clear(head.key)
-    })
+    const sent = asking ? [] : attached.filter(f => f.status === 'done')
+    if (dictation.live || (!text && !sent.length) || attached.some(f => f.status === 'uploading')) return
+    dictation.dictated.current = false
+    outbox.send(
+      {
+        thread: head.key,
+        op: asking ? 'answer' : 'post',
+        text,
+        files: sent.map(f => ({ path: f.path, name: f.name })),
+        ...(!asking && reply && { replyTo: reply }),
+        after: view.entries.reduce((n, e) => Math.max(n, e.seq), 0),
+      },
+      sharingOf(head) !== null,
+    )
+    // The message is in the feed from now on: the box is free for the next one.
+    setDraft('')
+    setReply(null)
+    files.clear(
+      head.key,
+      sent.map(f => f.id),
+    )
+  }
+  const takeBack = (id: string) => {
+    const m = outbox.remove(id)
+    if (!m) return
+    setDraft(d => [m.text, d].filter(Boolean).join('\n'))
+    files.restore(head.key, m.files)
+    setReply(m.replyTo ?? null)
+    box.current?.focus()
   }
   const quote = (id: string): Quote | null => {
     const e = view.entries.find(x => x.id === id)
@@ -379,7 +473,7 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
         )}
       </header>
       <div className="wt-scroll" ref={scroll}>
-        {feed.length === 0 && (
+        {feed.length === 0 && coming.length === 0 && (
           <p className="hint wt-empty">
             <b>{t('wt.noEntries')}</b>
             {t('wt.noEntriesHint')}
@@ -456,12 +550,47 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
                       <Files entry={e} thread={head.id} />
                       <NotifiedMark entry={e} />
                       <OutMark entry={e} busy={busy} onSend={sendOut} />
+                      {isOwnerParty(e.author) && (outbox.sent.has(e.id) || e.delivery) && (
+                        <span className="wt-out" data-send-state="sent">
+                          {outbox.sent.has(e.id) && <span>{t('wt.send.sent')}</span>}
+                          <AgentMark state={e.delivery ?? lost(outbox.sent.get(e.id))} />
+                        </span>
+                      )}
                     </>
                   }
                 />
               )
             })}
           </div>
+        ))}
+        {coming.map((m, i) => (
+          <TeamMessage
+            key={m.id}
+            line={{ id: m.id, dir: 'out', text: m.text, ts: iso(m.at) }}
+            first={i === 0}
+            last={i === coming.length - 1}
+            named={false}
+            quote={m.replyTo ? quote(m.replyTo) : null}
+            onQuote={jump}
+            extra={
+              <>
+                {m.files.length > 0 && (
+                  <div className="wt-files">
+                    {m.files.map(f => (
+                      <span key={f.path} className="fs-chip wt-file">
+                        {f.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <SendMark
+                  m={m}
+                  onRetry={() => outbox.retry(m.id, sharingOf(head) !== null)}
+                  onEdit={() => takeBack(m.id)}
+                />
+              </>
+            }
+          />
         ))}
       </div>
       <div
@@ -475,12 +604,37 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
         }}
       >
         <TeamComposer
-          value={draft}
+          value={dictation.value}
           placeholder={asking ? t('wt.answer') : t('wt.note')}
           disabled={!canEdit || busy}
-          canSend={!!draft.trim() || attached.some(f => f.status === 'done')}
-          onChange={setDraft}
+          canSend={!dictation.live && (!!draft.trim() || (!asking && attached.some(f => f.status === 'done')))}
+          onChange={(value, typed) => (typed ? dictation.change(typed) : setDraft(value))}
           onSend={send}
+          inputRef={box}
+          onBoxKey={e => {
+            // As the session sheet's box: nothing goes while words are heard, and dictated ones go by the button.
+            if (dictation.live && e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              dictation.cancelRef.current?.()
+              return true
+            }
+            if (e.key !== 'Enter' || e.shiftKey || !(dictation.live || dictation.dictated.current)) return false
+            e.preventDefault()
+            return true
+          }}
+          {...(dictation.available &&
+            canEdit && {
+              tail: (
+                <Dictation
+                  key={head.key}
+                  live={dictation.feed}
+                  cancelRef={dictation.cancelRef}
+                  discardDraft={null}
+                  onCancel={() => box.current?.focus({ preventScroll: true })}
+                />
+              ),
+            })}
           reply={reply ? quote(reply) : null}
           onCancelReply={() => setReply(null)}
           sendTitle={asking ? t('wt.answerSend') : t('wt.noteSend')}

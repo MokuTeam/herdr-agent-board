@@ -24,6 +24,8 @@ export interface ThreadFiles {
   of(key: string): readonly Attachment[]
   add(key: string, files: readonly File[]): void
   remove(key: string, id: number): void
+  /** Puts files already uploaded back on a thread (a message taken back, #1680). */
+  restore(key: string, files: readonly { path: string; name: string }[]): void
   /** Takes files off a thread: these (by id), or all of them. */
   clear(key: string, ids?: readonly number[]): void
 }
@@ -89,6 +91,18 @@ export function useThreadFiles(): ThreadFiles {
         const gone = list(key).find(a => a.id === id)
         if (gone?.url) URL.revokeObjectURL(gone.url)
         commit({ ...current.current, [key]: list(key).filter(a => a.id !== id) })
+      },
+      restore(key: string, files: readonly { path: string; name: string }[]): void {
+        const back: Attachment[] = files.map(f => ({
+          id: ++seq.current,
+          name: f.name,
+          size: 0,
+          image: false,
+          url: '',
+          status: 'done',
+          path: f.path,
+        }))
+        if (back.length) commit({ ...current.current, [key]: [...list(key), ...back] })
       },
       clear(key: string, ids?: readonly number[]): void {
         const going = list(key).filter(a => !ids || ids.includes(a.id))

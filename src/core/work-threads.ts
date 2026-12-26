@@ -1285,9 +1285,13 @@ export interface ThreadFileView extends ThreadFile {
 
 export interface ThreadEntryView extends Omit<ThreadEntry, 'files'> {
   files?: ThreadFileView[]
+  /** The owner's entry on its way to the agent it wakes (#1680); absent: wakes nobody, or not known. */
+  delivery?: Delivery
   /** An ask that named a service's grant (#1668). */
   grant?: AskGrant
 }
+
+export type Delivery = 'waiting' | 'delivered' | 'failed' | 'unknown'
 
 /** GET /api/threads/<key or id>: the head, its sub-threads and the entries asked for. */
 export interface ThreadView {

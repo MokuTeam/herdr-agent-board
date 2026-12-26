@@ -74,6 +74,7 @@ import {
   applyEntry,
   CHILDREN_MAX,
   cleanText,
+  type Delivery,
   type DigestItem,
   digestLine,
   type EntryOut,
@@ -487,6 +488,8 @@ export function newThreadIn(
 export interface PostInput {
   /** `answer` is the owner's, to a question (answerAsk); `system` the board's own (sharing, #394). */
   type?: 'note' | 'ask' | 'answer' | 'system'
+  /** The id the entry gets (#1680: the page's request number, so a repeat finds it). */
+  id?: string
   text?: string
   status?: ThreadStatus
   summary?: string
@@ -733,7 +736,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   const targets = resolveNotifyList(input.notify, ctx.actor)
   const out = input.out ?? outOf(ctx, head, priv)
   const me = shared || input.out ? meOf(ctx) : undefined
-  const entryId = randomUUID()
+  const entryId = input.id ?? randomUUID()
   const files = input.files?.length ? copyFiles(ctx, head.id, entryId, input.files, head.scope === 'local') : []
   let done: { written: Written; heads: ThreadHead[] }
   try {
@@ -1513,6 +1516,39 @@ function deliveryFailureText(target: { key: string; name: string }, why: string)
 }
 
 /**
+ * Whether each of the owner's entries of a thread has reached the agent it wakes (#1680): its line
+ * still waiting in the schedule, or what the scheduler's log says became of it. An entry neither
+ * knows of is absent: it wakes nobody, or the log was cut since.
+ */
+export function ownerDelivery(
+  thread: string,
+  pending: readonly Pick<ScheduleEntry, 'ownerPosts'>[],
+  log: readonly unknown[],
+): Map<number, Delivery> {
+  const out = new Map<number, Delivery>()
+  const mark = (raw: unknown, d: Delivery): void => {
+    if (!Array.isArray(raw)) return
+    for (const r of raw) if (r?.thread === thread && typeof r.seq === 'number' && !out.has(r.seq)) out.set(r.seq, d)
+  }
+  for (const e of pending) mark(e.ownerPosts, 'waiting')
+  // Newest first: the last word on a line counts.
+  for (const r of log) {
+    if (typeof r !== 'object' || r === null) continue
+    const { ownerPosts, result, why } = r as { ownerPosts?: unknown; result?: unknown; why?: unknown }
+    // A line typed whose Enter nobody confirmed, or one Codex never showed, is not known to have arrived.
+    mark(
+      ownerPosts,
+      result === 'sent' && !why
+        ? 'delivered'
+        : why === CODEX_DELIVERY_UNKNOWN || result === 'sent'
+          ? 'unknown'
+          : 'failed',
+    )
+  }
+  return out
+}
+
+/**
  * Records a private system notice on each thread whose owner post is held offline or failed (#693),
  * so it never passes silently. Never calls tellWatchers.
  */
@@ -1777,10 +1813,11 @@ export function answerCheck(
  * the status back to what it was before the question. Telling the session is the caller's (the
  * board's send(), and its card's ask cleared). Refused when nothing is asked.
  */
-export function answerAsk(ctx: ThreadsCtx, head: ThreadHead, words: string): Answered {
+export function answerAsk(ctx: ThreadsCtx, head: ThreadHead, words: string, id?: string): Answered {
   const { text, entries, ask } = answerCheck(ctx.db, head, words)
   const before = beforeAsk(head, entries, ask)
   const written = postEntry(ctx, head, {
+    ...(id && { id }),
     text,
     replyTo: ask.id,
     set: {
