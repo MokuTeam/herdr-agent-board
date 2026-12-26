@@ -624,12 +624,19 @@ describe('agent drafts and agent requests (#231, #216)', () => {
 
   test('#1676 a draft held for a lane’s word offers to mark that lane, named on the button, in the thread and the list', () => {
     const calls: string[] = []
-    const held = { ...DRAFT, reason: 'lane_name', word: 'video', offer: { lane: 'video', title: 'Video' } }
-    const p = props(on(`${ANA}/general`, { lines: [held], onMarkWord: lane => void calls.push(lane) }))
+    const held = {
+      ...DRAFT,
+      reason: 'lane_name',
+      word: 'globex',
+      offer: { lane: 'globex', title: 'Video', word: 'globex' },
+    }
+    const p = props(
+      on(`${ANA}/general`, { lines: [held], onMarkWord: (lane, word) => void calls.push(`${lane} ${word}`) }),
+    )
     press(hostsOf(p), h => String(h.props.className ?? '').includes('team-mark-word'))
-    expect(calls).toEqual(['video'])
-    expect(text(render(p))).toContain('An everyday word, stop holding it (lane “Video”)')
-    expect(text(render(p, 'ru'))).toContain('Это обычное слово, больше не удерживать (категория «Video»)')
+    expect(calls).toEqual(['globex globex'])
+    expect(text(render(p))).toContain('“globex” is an everyday word, stop holding it (lane “Video”)')
+    expect(text(render(p, 'ru'))).toContain('«globex» — обычное слово, больше не удерживать (категория «Video»)')
     const listed = { ...held, key: `${ANA}/general`, to: ANA }
     expect(text(render(props({ drafts: [listed as never] }), 'ru'))).toContain('(категория «Video»)')
     const plain = render(props(on(`${ANA}/general`, { lines: [{ ...held, offer: undefined } as never] })))

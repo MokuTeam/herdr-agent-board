@@ -76,7 +76,7 @@ export interface TeamThreadProps {
   onBack(): void
   onTrust(peer: string): void
   onSendDraft(id: string): void
-  onMarkWord?(lane: string): void
+  onMarkWord?(lane: string, word: string): void
   onDiscardDraft(id: string): void
   onDraft(text: string): void
   onTopic(topic: NewTopic | null): void
@@ -213,7 +213,7 @@ export function TeamThread(props: TeamThreadProps) {
                 changed={changed}
                 onSend={props.onSendDraft}
                 onDiscard={props.onDiscardDraft}
-                onMark={lane => props.onMarkWord?.(lane)}
+                onMark={(lane, word) => props.onMarkWord?.(lane, word)}
                 quote={d.replyTo ? quoteOf(d.replyTo, messages, t) : null}
                 onQuote={scroll.jumpTo}
               />
@@ -496,7 +496,7 @@ function AgentDraft({
   changed: boolean
   onSend(id: string): void
   onDiscard(id: string): void
-  onMark(lane: string): void
+  onMark(lane: string, word: string): void
   quote: Quote | null
   onQuote(id: string): void
 }) {

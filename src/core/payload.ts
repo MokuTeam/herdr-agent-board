@@ -35,8 +35,8 @@ export interface BoardCategory {
   fallback: boolean
   /** The lane's usual profile, when the config gives it one. */
   profile?: string
-  /** Its name is marked an everyday word (#1676). */
-  plainName?: true
+  /** Words of its names marked everyday ones (#1676). */
+  plainWords?: string[]
   /** On a node's page that draws its master's lanes: one only the node has. */
   nodeOnly?: true
   /**

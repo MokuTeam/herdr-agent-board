@@ -55,6 +55,7 @@ import {
   loopRun,
   noticeText,
   pausedText,
+  plainWords,
   safeName,
   secretHit,
   sharesAnyLane,
@@ -594,8 +595,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     hit: { lane: string; word: string },
     check: { text: string; lanes: string[] },
   ): Pick<Draft, 'word' | 'offer' | 'check'> {
-    const marked = cfg.categories.find(c => c.id === hit.lane)?.plainName === true
-    const offer = { lane: hit.lane, title: categoryInfo(cfg, hit.lane).title }
+    const marked = plainWords(cfg.categories.find(c => c.id === hit.lane) ?? {}).includes(hit.word.toLowerCase())
+    const offer = { lane: hit.lane, title: categoryInfo(cfg, hit.lane).title, word: hit.word }
     return { word: hit.word, check, ...(!marked && { offer }) }
   }
 
@@ -740,7 +741,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
               !sharesLane(peer, c.id) ||
               (!!asker && !!key && !everyoneShares(key, asker, sw => sharesLane(sw, c.id), s)),
           )
-          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title, plainName: c.plainName === true }))
+          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title, plainWords: c.plainWords }))
         const members = thread?.members ?? (key ? readThreads()[key]?.members : undefined)
         // A reply names a message that came in or went out, not held: only one that came in counts.
         const answered = key ? team.threadLines(key).find(l => l.id === replyTo && l.dir === 'in') : undefined
@@ -936,7 +937,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         if (d.reason !== 'lane_name' || !d.check) continue
         const lanes = cfg.categories
           .filter(c => d.check?.lanes.includes(c.id))
-          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title, plainName: c.plainName === true }))
+          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title, plainWords: c.plainWords }))
         const hit = laneHit(d.check.text, lanes)
         team.redraft(d.id, hit ? { reason: 'lane_name', ...laneHold(hit, d.check) } : {})
       }

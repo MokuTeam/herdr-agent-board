@@ -113,8 +113,14 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const MARK = /["'`*[\]«»“”„‟‘’‚‛‹›「」『』《》]/u
 
 /** "lane" and "category" in both languages, in any of their forms. */
+/** The words of a lane's names the owner marked everyday ones (#1676), lowercased. */
+export const plainWords = (lane: { plainWords?: unknown }): string[] =>
+  Array.isArray(lane.plainWords)
+    ? lane.plainWords.flatMap(w => (typeof w === 'string' ? [w.trim().toLowerCase()] : []))
+    : []
+
 const LANE_WORD =
-  /^(?:(?:sub)?lanes?|categor(?:y|ies)|(?:под)?раздел(?:а|у|ом|е|ы|ов|ам|ами|ах)?|категори(?:я|и|ю|ей|ею|й|ям|ями|ях))$/iu
+  /^(?:(?:sub)?lanes?|categor(?:y|ies)|(?:под)?раздел(?:а|у|ом|е|ы|ов|ам|ами|ах)?|категори(?:я|и|ю|ей|ею|й|ям|ями|ях)|(?:под|саб|суб)?лейн(?:а|у|ом|е|ы|ой|ою|ов|ам|ами|ах)?)$/iu
 
 /** How many words around an everyday name are read for one of LANE_WORD. */
 const NEAR = 5
@@ -138,22 +144,24 @@ function refersToLane(text: string, at: number, word: string): boolean {
 /**
  * The first of `lanes` (the ones not shared with the recipient) whose id or title the text names
  * as a whole word, ignoring case, with that word as the text has it; null when none. Lanes with
- * everyday names and names shorter than 3 characters are not looked for. A lane the owner marked
- * `plainName` is named only by a reference to it (refersToLane).
+ * everyday names and names shorter than 3 characters are not looked for. An id or title the owner
+ * marked an everyday word (`plainWords`) names its lane only in a reference to it (refersToLane).
  */
 export function laneHit(
   text: string,
-  lanes: { id: string; title: string; plainName?: boolean }[],
+  lanes: { id: string; title: string; plainWords?: unknown }[],
 ): { lane: string; word: string } | null {
   for (const lane of lanes) {
     if (PLAIN_LANES.has(lane.id)) continue
-    // `__name__` is bold too; an underscore otherwise joins a word, as it always did.
-    const read = lane.plainName ? text.replaceAll('__', '**') : text
+    const free = plainWords(lane)
     for (const name of new Set([lane.id, lane.title])) {
       if (name.trim().length < 3) continue
+      const plain = free.includes(name.trim().toLowerCase())
+      // `__name__` is bold too; an underscore otherwise joins a word, as it always did.
+      const read = plain ? text.replaceAll('__', '**') : text
       const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(name.trim())}(?![\\p{L}\\p{N}_])`, 'giu')
       for (const m of read.matchAll(re))
-        if (!lane.plainName || refersToLane(read, m.index, m[0])) return { lane: lane.id, word: m[0] }
+        if (!plain || refersToLane(read, m.index, m[0])) return { lane: lane.id, word: m[0] }
     }
   }
   return null

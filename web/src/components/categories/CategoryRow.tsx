@@ -144,7 +144,7 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
           void edit({ op: 'update', id: c.id, title: next })
         },
         profile: id => void edit({ op: 'update', id: c.id, profile: id }),
-        plainName: on => void edit({ op: 'plain-name', id: c.id, plainName: on }),
+        plainName: (word, on) => void edit({ op: 'plain-name', id: c.id, word, on }),
         folder: lane,
       }}
     />
@@ -163,7 +163,7 @@ export interface RowHandlers {
   /** A usual profile picked: its id, or '' for none. */
   profile(id: string): void
   /** Its name marked an everyday word, or not (#1676). */
-  plainName(on: boolean): void
+  plainName(word: string, on: boolean): void
   /** Its "+ folder" (lane-folder.ts). */
   folder: FolderHandlers
 }
@@ -331,19 +331,30 @@ export function CategoryRowView(props: CategoryRowViewProps) {
         </label>
       )}
       {props.team && c.configured && !c.nodeOnly && c.id !== 'personal' && c.id !== 'other' && (
-        // On a node's page too: its lanes are the main board's, whose Team reads the mark.
-        <label className="cat-plain">
-          <input
-            type="checkbox"
-            checked={!!c.plainName}
-            disabled={disabled}
-            onChange={e => on?.plainName(e.currentTarget.checked)}
-          />
-          <span>
-            {t('cat.plainName')}
-            <small>{t('cat.plainNameHint')}</small>
-          </span>
-        </label>
+        // On a node's page too: its lanes are the main board's, whose Team reads the marks.
+        <>
+          <label className="cat-plain">
+            <input
+              type="checkbox"
+              checked={!!c.plainWords?.includes(c.title.trim().toLowerCase())}
+              disabled={disabled}
+              onChange={e => on?.plainName(c.title, e.currentTarget.checked)}
+            />
+            <span>
+              {t('cat.plainName')}
+              <small>{t('cat.plainNameHint')}</small>
+            </span>
+          </label>
+          {/* Marked from a draft (the id, say) or a title the lane had before: seen and taken off here. */}
+          {c.plainWords
+            ?.filter(w => w !== c.title.trim().toLowerCase())
+            .map(w => (
+              <label key={w} className="cat-plain cat-plain-word">
+                <input type="checkbox" checked disabled={disabled} onChange={() => on?.plainName(w, false)} />
+                <span>{t('cat.plainWord', { word: w })}</span>
+              </label>
+            ))}
+        </>
       )}
       {subs && c.configured && (
         <SubLaneList

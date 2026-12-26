@@ -713,7 +713,7 @@ describe('#367 the switch "Confirm with a passkey", off by default', () => {
       language: 'en',
       categories: [
         { id: 'other', title: 'Other', color: 'gray' },
-        { id: 'video', title: 'Video', color: 'red' },
+        { id: 'video', title: 'Clips', color: 'red' },
       ],
       team: { hub: hub.url.replace(/\/v1$/, ''), name: 'me' },
     }))
@@ -780,23 +780,33 @@ describe('#367 the switch "Confirm with a passkey", off by default', () => {
   })
 
   test('#1676 a lane’s name is marked everyday only here, behind the passkey while it is on; unmarking is free', async () => {
-    const lanes = [{ id: 'video', title: 'Video', color: 'red' }]
+    const lanes = [{ id: 'video', title: 'Clips', color: 'red' }]
     boardConfig(box, url, { categories: lanes })
     const marked = () => {
       const file = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
-      return (JSON.parse(readFileSync(file, 'utf8')) as { categories: { plainName?: true }[] }).categories[0]?.plainName
+      return (JSON.parse(readFileSync(file, 'utf8')) as { categories: { plainWords?: string[] }[] }).categories[0]
+        ?.plainWords
     }
-    const mark = (on: boolean) => post(url, '/api/team/lane-word', { lane: 'video', on })
+    const mark = (on: boolean, word = 'clips') => post(url, '/api/team/lane-word', { lane: 'video', word, on })
 
     // The categories route, which `board cat` and any process may write through, neither sets nor clears it.
-    await post(url, '/api/categories', { op: 'update', id: 'video', plainName: true })
+    await post(url, '/api/categories', { op: 'update', id: 'video', plainWords: ['clips'] })
     expect(marked()).toBeUndefined()
     expect(await answer(mark(true))).toEqual(ok)
-    expect(marked()).toBe(true)
-    await post(url, '/api/categories', { op: 'update', id: 'video', plainName: false })
-    expect(marked()).toBe(true)
+    expect(marked()).toEqual(['clips'])
+    await post(url, '/api/categories', { op: 'update', id: 'video', plainWords: [] })
+    expect(marked()).toEqual(['clips'])
     expect(await answer(mark(false))).toEqual(ok)
-    expect(await answer(post(url, '/api/team/lane-word', { lane: 'other', on: true }))).toEqual([
+    // Only a name the lane has is marked; the id is one of its own, apart from the title.
+    expect((await mark(true, 'globex')).status).toBe(400)
+    expect(await answer(mark(true, 'Video'))).toEqual(ok)
+    expect(marked()).toEqual(['video'])
+    // A new title is not marked: the word stays as it was and names nothing of the new one.
+    await post(url, '/api/categories', { op: 'update', id: 'video', title: 'Globex' })
+    expect(marked()).toEqual(['video'])
+    await post(url, '/api/categories', { op: 'update', id: 'video', title: 'Clips' })
+    expect(await answer(mark(false, 'video'))).toEqual(ok)
+    expect(await answer(post(url, '/api/team/lane-word', { lane: 'other', word: 'other', on: true }))).toEqual([
       400,
       { ok: false, error: 'body' },
     ])
@@ -808,9 +818,9 @@ describe('#367 the switch "Confirm with a passkey", off by default', () => {
     expect([status, asked.error]).toEqual([428, 'confirm'])
     expect(marked()).toBeUndefined()
     const shown = (await (await fetch(`${url}/api/team/confirm/${asked.id}`)).json()) as { action: unknown }
-    expect(shown.action).toEqual({ kind: 'lane-word', lane: 'Video' })
+    expect(shown.action).toEqual({ kind: 'lane-word', lane: 'Clips', word: 'clips' })
     expect(await windowAnswers(asked.id as string)).toMatchObject([200, { ok: true }])
-    expect(marked()).toBe(true)
+    expect(marked()).toEqual(['clips'])
     expect(await answer(mark(false))).toEqual(ok)
     const [, off] = (await answer(post(url, '/api/team/passkeys', { op: 'off' }))) as [number, Reply]
     expect(await windowAnswers(off.id as string)).toEqual([200, { ok: true, done: true }])

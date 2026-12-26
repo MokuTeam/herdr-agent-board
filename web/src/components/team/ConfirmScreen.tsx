@@ -62,7 +62,7 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
         note: unlocks,
       }
     case 'lane-word':
-      return { title: t('team.confirm.laneWord', { lane: String(a.lane ?? '') }) }
+      return { title: t('team.confirm.laneWord', { lane: String(a.lane ?? ''), word: String(a.word ?? '') }) }
     case 'trust':
       return {
         title: t('team.confirm.trust', { who: who ?? '' }),

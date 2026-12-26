@@ -141,7 +141,7 @@ describe('a lane whose name the owner marked an everyday word (#1676)', () => {
     { id: 'video', title: 'Видео' },
     { id: 'work', title: 'Работа' },
   ]
-  const marked = unmarked.map(l => ({ ...l, plainName: true }))
+  const marked = unmarked.map(l => ({ ...l, plainWords: [l.id, l.title.toLowerCase()] }))
   const references = [
     // In marks, by id and by title.
     ...['video', 'Видео', 'work', 'Работа'].flatMap(w =>
@@ -160,6 +160,10 @@ describe('a lane whose name the owner marked an everyday word (#1676)', () => {
     'из категорий video и других',
     'по разделам: Работа',
     'подраздел видео',
+    'в лейне видео всё готово',
+    'наши лейны: работа',
+    'по лейнам video',
+    'сублейн видео',
     // A thread key and a link.
     'see video-12',
     'Работа-3 is done',
@@ -188,6 +192,17 @@ describe('a lane whose name the owner marked an everyday word (#1676)', () => {
   test('marked: a reference holds, an ordinary phrase goes', () => {
     for (const text of references) expect({ text, hit: !!laneHit(text, marked) }).toEqual({ text, hit: true })
     for (const text of phrases) expect({ text, hit: laneHit(text, marked) }).toEqual({ text, hit: null })
+  })
+
+  test('only the marked word is freed: a title that differs from the id, and a new title, hold as before', () => {
+    const lane = { id: 'globex', title: 'Video', plainWords: ['video'] }
+    expect(laneHit('the video is ready', [lane])).toBeNull()
+    expect(laneHit('news of globex today', [lane])).toEqual({ lane: 'globex', word: 'globex' })
+    const renamed = { id: 'video', title: 'Globex', plainWords: ['video'] }
+    expect(laneHit('news of Globex today', [renamed])).toEqual({ lane: 'video', word: 'Globex' })
+    expect(laneHit('the video is ready', [renamed])).toBeNull()
+    // Anything but a list of words marks nothing.
+    expect(laneHit('the video is ready', [{ ...renamed, plainWords: true }])).not.toBeNull()
   })
 
   test('the word comes back as the text has it; another lane, unmarked, still holds', () => {

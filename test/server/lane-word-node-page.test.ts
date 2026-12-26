@@ -18,10 +18,10 @@ const LANES = [
 ]
 
 interface Board {
-  categories?: { id: string; plainName?: true; nodeOnly?: true }[]
+  categories?: { id: string; plainWords?: string[]; nodeOnly?: true }[]
 }
 interface Thread {
-  lines: { id: string; reason?: string; offer?: { lane: string; title: string } }[]
+  lines: { id: string; reason?: string; offer?: { lane: string; title: string; word: string } }[]
 }
 
 const get = async <T>(url: string): Promise<T> => (await (await fetch(url, { headers: HEADERS })).json()) as T
@@ -65,7 +65,7 @@ test("a node's page marks a lane from a draft and unmarks it, on the main board;
         createdAt: Date.now(),
         reason: 'lane_name',
         word: 'video',
-        offer: { lane: 'video', title: 'Video' },
+        offer: { lane: 'video', title: 'Video', word: 'video' },
         check: { text: 'the video is ready', lanes: ['video'] },
         session: { key: 'demo', name: 'demo' },
       }
@@ -80,7 +80,7 @@ test("a node's page marks a lane from a draft and unmarks it, on the main board;
   await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
 
   const marked = () =>
-    (JSON.parse(readFileSync(config, 'utf8')) as { categories: { plainName?: true }[] }).categories[0]?.plainName
+    (JSON.parse(readFileSync(config, 'utf8')) as { categories: { plainWords?: string[] }[] }).categories[0]?.plainWords
   const post = async (url: string, path: string, body: unknown, headers: Record<string, string> = HEADERS) => {
     const res = await fetch(`${url}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })
     return { status: res.status, body: (await res.json()) as Record<string, unknown> }
@@ -93,19 +93,23 @@ test("a node's page marks a lane from a draft and unmarks it, on the main board;
   await until("the node's page has the master's lanes", () => lane('video'))
   expect((await lane('video'))?.nodeOnly).toBeUndefined()
   expect((await lane('mine'))?.nodeOnly).toBe(true)
-  expect((await draft())?.offer).toEqual({ lane: 'video', title: 'Video' })
+  expect((await draft())?.offer).toEqual({ lane: 'video', title: 'Video', word: 'video' })
 
   // The button on the draft: the mark on the main board, the draft unsent with nothing holding it.
-  expect(await post(node.url, '/api/team/lane-word', { lane: 'video', on: true })).toMatchObject({ status: 200 })
-  expect(marked()).toBe(true)
-  await until("the node's page shows the mark", async () => (await lane('video'))?.plainName)
+  expect(await post(node.url, '/api/team/lane-word', { lane: 'video', word: 'video', on: true })).toMatchObject({
+    status: 200,
+  })
+  expect(marked()).toEqual(['video'])
+  await until("the node's page shows the mark", async () => (await lane('video'))?.plainWords)
   expect(await draft()).toMatchObject({ id: DRAFT })
   expect((await draft())?.reason).toBeUndefined()
 
   // And off again, from the node's page.
-  expect(await post(node.url, '/api/team/lane-word', { lane: 'video', on: false })).toMatchObject({ status: 200 })
+  expect(await post(node.url, '/api/team/lane-word', { lane: 'video', word: 'video', on: false })).toMatchObject({
+    status: 200,
+  })
   expect(marked()).toBeUndefined()
-  await until('the mark is gone there too', async () => !(await lane('video'))?.plainName)
+  await until('the mark is gone there too', async () => !(await lane('video'))?.plainWords)
 
   // The master's passkey on: the node's page is told it waits at the computer, and nothing changes.
   const local = `http://localhost:${new URL(pair.master.url).port}`
@@ -122,9 +126,9 @@ test("a node's page marks a lane from a draft and unmarks it, on the main board;
   }
   for (const op of ['add', 'on'])
     await confirm((await post(pair.master.url, '/api/team/passkeys', { op })).body.id as string)
-  const asked = await post(node.url, '/api/team/lane-word', { lane: 'video', on: true })
+  const asked = await post(node.url, '/api/team/lane-word', { lane: 'video', word: 'video', on: true })
   expect(asked).toMatchObject({ status: 428, body: { error: 'confirm', where: 'computer' } })
   expect(marked()).toBeUndefined()
   expect((await confirm(asked.body.id as string)).status).toBe(200)
-  expect(marked()).toBe(true)
+  expect(marked()).toEqual(['video'])
 }, 60_000)

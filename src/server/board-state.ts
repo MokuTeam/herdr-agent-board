@@ -74,6 +74,7 @@ import type { StartWait } from '../core/start-gate.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import { type ItemSwitchEnd, SWITCH_END_MS } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
+import { plainWords } from '../core/team-agents.ts'
 import { todosConfig } from '../core/todos.ts'
 import { turnResumeConfig } from '../core/turn-resume.ts'
 import type { Item } from '../core/types.ts'
@@ -487,7 +488,7 @@ export function createBoardState({
           fallback: id === 'other',
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
-          ...(c.plainName === true && { plainName: true as const }),
+          ...(plainWords(c).length > 0 && { plainWords: plainWords(c) }),
           ...(subsOn && subLanesView(cfg, id, colorHex(c.color), shown)),
         }
       })

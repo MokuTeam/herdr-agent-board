@@ -250,7 +250,7 @@ export interface DraftLine {
   title?: string
   reason?: string
   word?: string
-  offer?: { lane: string; title: string }
+  offer?: { lane: string; title: string; word: string }
   agent?: string
   ts: string
   text: string
@@ -409,7 +409,7 @@ export interface ThreadLine {
   /** draft: the word of its text that read as a lane's name (#1676). */
   word?: string
   /** draft: the lane the owner may mark an everyday word from it. */
-  offer?: { lane: string; title: string }
+  offer?: { lane: string; title: string; word: string }
   /**
    * in or out: the message it answers (#370), as a line of this thread (its id) when this board
    * has it, else the id as the sender wrote it.

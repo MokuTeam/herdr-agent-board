@@ -575,7 +575,7 @@ export interface Draft {
   /** For lane_name (#1676): the word of the text that reads as a lane's name. */
   word?: string
   /** For lane_name: the lane the owner may mark from the draft, while it is not marked. */
-  offer?: { lane: string; title: string }
+  offer?: { lane: string; title: string; word: string }
   /** For lane_name: what was read and the lanes it was read for, to read again after a mark. */
   check?: { text: string; lanes: string[] }
   /** The session that wrote it. */

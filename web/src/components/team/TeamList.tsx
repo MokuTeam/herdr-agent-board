@@ -59,7 +59,7 @@ export interface TeamListProps {
   drafts?: readonly DraftLine[]
   onSendDraft?(id: string): void
   onDiscardDraft?(id: string): void
-  onMarkWord?(lane: string): void
+  onMarkWord?(lane: string, word: string): void
   /** What the owner's phone asked and waits for the passkey here (#377), with Confirm. */
   waiting?: readonly Waiting[]
   onConfirmWaiting?(id: string): void
@@ -289,7 +289,7 @@ export function TeamList({
         onSelect={onSelect}
         onSend={id => onSendDraft?.(id)}
         onDiscard={id => onDiscardDraft?.(id)}
-        onMark={lane => onMarkWord?.(lane)}
+        onMark={(lane, word) => onMarkWord?.(lane, word)}
       />
       {teamContent && (
         <section className={classNames('team-scope', 'team-chat', chatMuted && 'muted')}>

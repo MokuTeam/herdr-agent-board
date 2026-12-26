@@ -422,14 +422,14 @@ test('board cat neither sets nor clears a lane name marked an everyday word (#16
   const box = await sandbox()
   const s = ['--session', '11111111-2222-3333-4444-555555555555']
   const configFile = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
-  const video = { id: 'video', title: 'Video', color: 'blue', paths: [], plainName: true }
+  const video = { id: 'video', title: 'Video', color: 'blue', paths: [], plainWords: ['video'] }
   config(box, { categories: [video] })
   for (const args of [['video'], ['video', 'Another', 'title'], ['work2', 'Work', '--plain-name']])
     assert.equal((await cli(box, ['cat', ...s, ...args])).code, 0)
   const lanes = JSON.parse(readFileSync(configFile, 'utf8')).categories
   assert.deepEqual(lanes[0], video)
   assert.deepEqual(
-    lanes.map((c: { plainName?: true }) => !!c.plainName),
+    lanes.map((c: { plainWords?: string[] }) => !!c.plainWords),
     [true, false],
   )
 })

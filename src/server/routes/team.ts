@@ -67,7 +67,7 @@ import {
 import { markWelcomed, readWelcomed } from '../../adapters/team-welcome.ts'
 import { categoryInfo } from '../../core/categories.ts'
 import { isMessageId, isPeerId, isThreadId, MAX_TEXT, type ReactionOp, validName } from '../../core/team.ts'
-import { agentLimits, splitKey, TEAM, threadKey, validLoop } from '../../core/team-agents.ts'
+import { agentLimits, plainWords, splitKey, TEAM, threadKey, validLoop } from '../../core/team-agents.ts'
 import { type OwnerAction, unlocks, widens } from '../../core/team-confirm.ts'
 import {
   type AddressTarget,
@@ -422,16 +422,18 @@ export function teamRoutes(
     })
   }
 
-  /** A lane's name marked an everyday word or not (#1676), and the drafts held for it read again. */
-  function markLane(lane: string, on: boolean): { status: number; body: Record<string, unknown> } {
-    const r = markLaneName(lane, on)
+  /** A word of a lane's name marked everyday or not (#1676), and the drafts held for a name read again. */
+  function markLane(lane: string, word: string, on: boolean): { status: number; body: Record<string, unknown> } {
+    const r = markLaneName(lane, word, on)
     if (!r.ok) return { status: 400, body: r }
     // The board's config follows at once; the watcher reads the same back.
     const found = lanes().categories.find(c => c.id === lane)
-    if (found && on) found.plainName = true
-    else if (found) delete found.plainName
+    if (found) {
+      const others = plainWords(found).filter(w => w !== word.toLowerCase())
+      found.plainWords = on ? [...others, word.toLowerCase()] : others
+    }
     router?.recheckDrafts()
-    audit('lane-word', null, { by: 'ui', lane, on })
+    audit('lane-word', null, { by: 'ui', lane, word, on })
     return { status: 200, body: { ok: true } }
   }
 
@@ -485,7 +487,7 @@ export function teamRoutes(
       const r = await team.sendDraft(a.id)
       return { status: r.ok ? 200 : r.error === 'draft' ? 404 : 400, body: { ...r } }
     }
-    if (a.kind === 'lane-word') return markLane(a.lane, true)
+    if (a.kind === 'lane-word') return markLane(a.lane, a.word, true)
     if (a.kind === 'trust')
       return team.trust(a.peer)
         ? { status: 200, body: { ok: true } }
@@ -605,7 +607,7 @@ export function teamRoutes(
         ...(d?.file && { file: d.file.name }),
       }
     }
-    if (a.kind === 'lane-word') return { kind: a.kind, lane: categoryInfo(lanes(), a.lane).title }
+    if (a.kind === 'lane-word') return { kind: a.kind, lane: categoryInfo(lanes(), a.lane).title, word: a.word }
     if (a.kind === 'trust') {
       const p = team.view()?.roster.find(r => r.peer === a.peer)
       return { kind: a.kind, who: team.nameOf(a.peer), ...(p && { fingerprint: p.fingerprint }) }
@@ -1096,12 +1098,16 @@ export function teamRoutes(
         const raw = await ctx.rawBody()
         const body = isRecord(raw) ? raw : {}
         const lane = lanes().categories.find(c => c.id === body.lane)?.id
+        const word = typeof body.word === 'string' ? body.word.trim() : ''
         // personal and other are never looked for.
-        if (!lane || lane === 'personal' || lane === 'other' || typeof body.on !== 'boolean')
+        if (!lane || lane === 'personal' || lane === 'other' || !word || typeof body.on !== 'boolean')
           return json(400, { ok: false, error: 'body' })
-        const wait = body.on ? held(req, { kind: 'lane-word', lane }) : null
+        // Only a name the lane has now is marked; any marked word may be taken off.
+        const names = [lane, categoryInfo(lanes(), lane).title].map(n => n.trim().toLowerCase())
+        if (body.on && !names.includes(word.toLowerCase())) return json(400, { ok: false, error: 'body' })
+        const wait = body.on ? held(req, { kind: 'lane-word', lane, word }) : null
         if (wait) return wait
-        const r = body.on ? await perform({ kind: 'lane-word', lane }) : markLane(lane, false)
+        const r = body.on ? await perform({ kind: 'lane-word', lane, word }) : markLane(lane, word, false)
         return json(r.status, r.body)
       },
     },

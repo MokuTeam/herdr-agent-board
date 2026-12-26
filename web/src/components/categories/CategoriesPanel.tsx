@@ -73,7 +73,8 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
       if (!canEdit) return false
       try {
         // The mark widens what agents may post (#1676): Team's route, behind the passkey when that is on.
-        if (body.op === 'plain-name') await ownerPost('/api/team/lane-word', { lane: body.id, on: body.plainName })
+        if (body.op === 'plain-name')
+          await ownerPost('/api/team/lane-word', { lane: body.id, word: body.word, on: body.on })
         else await api.post('/api/categories', body)
         return true
       } catch (err) {

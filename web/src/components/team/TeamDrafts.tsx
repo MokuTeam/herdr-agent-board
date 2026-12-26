@@ -17,13 +17,18 @@ export function MarkWord({
 }: {
   offer: DraftLine['offer']
   disabled: boolean
-  onMark(lane: string): void
+  onMark(lane: string, word: string): void
 }) {
   const t = useT()
   if (!offer) return null
   return (
-    <button type="button" className="mini team-mark-word" disabled={disabled} onClick={() => onMark(offer.lane)}>
-      {t('team.markWord', { lane: offer.title })}
+    <button
+      type="button"
+      className="mini team-mark-word"
+      disabled={disabled}
+      onClick={() => onMark(offer.lane, offer.word)}
+    >
+      {t('team.markWord', { lane: offer.title, word: offer.word })}
     </button>
   )
 }
@@ -36,7 +41,7 @@ export interface TeamDraftsProps {
   onSelect(key: string): void
   onSend(id: string): void
   onDiscard(id: string): void
-  onMark(lane: string): void
+  onMark(lane: string, word: string): void
 }
 
 export function TeamDrafts({ drafts, threads, view, disabled, onSelect, onSend, onDiscard, onMark }: TeamDraftsProps) {

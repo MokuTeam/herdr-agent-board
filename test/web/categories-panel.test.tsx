@@ -650,7 +650,7 @@ describe('a lane’s usual profile', () => {
 
   test('the everyday-word box: only while Team is on, never on personal or other (#1676)', () => {
     const categories = [
-      cat({ id: 'video', title: 'Video', plainName: true }),
+      cat({ id: 'video', title: 'Video', plainWords: ['video'] }),
       cat({ id: 'personal', title: 'Personal' }),
       cat({ id: 'other', title: 'Other', fallback: true }),
     ]
@@ -667,6 +667,10 @@ describe('a lane’s usual profile', () => {
     })
     expect(boxes(node)).toHaveLength(1)
     expect(boxes([rowOf(node, 'video')])).toHaveLength(1)
+    // A word marked from a draft (the id, a former title) is seen beside the title's box, on either page.
+    const words = [cat({ id: 'globex', title: 'Video', plainWords: ['globex'] })]
+    for (const more of [{}, { nodeMaster: { name: 'main-board' } }])
+      expect(boxes(reactBody({ categories: words, teamRev: 1, ...more }))).toHaveLength(2)
   })
 
   test('an agent’s lane has no usual profile; one shown profile: no field at all', () => {

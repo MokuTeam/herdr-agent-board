@@ -168,7 +168,7 @@ export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelPr
         onTrust={peer => void team.trust(peer)}
         onSendDraft={id => void team.sendDraft(id)}
         onDiscardDraft={id => void team.discardDraft(id)}
-        onMarkWord={lane => void team.markWord(lane)}
+        onMarkWord={(lane, word) => void team.markWord(lane, word)}
         onDraft={text => drafts.setText(key, text)}
         onReply={id => drafts.setReply(key, id)}
         onReact={(id, emoji, remove) => void team.react(id, emoji, remove)}
@@ -246,7 +246,7 @@ export interface TeamBodyProps {
   onTrust(peer: string): void
   /** Press Send on an agent's draft: it goes out marked as an agent request. */
   onSendDraft(id: string): void
-  onMarkWord?(lane: string): void
+  onMarkWord?(lane: string, word: string): void
   onDiscardDraft(id: string): void
   onDraft(text: string): void
   /** Reply to a line of the thread on show, or let go of the reply (null). */
