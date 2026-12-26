@@ -21,7 +21,7 @@ import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { COMPACTING_SCREEN, resumeScreen } from '../support/resume-screen.ts'
 import { until } from '../support/sandbox.ts'
-import { runningSession, SID } from '../support/wake-fixtures.ts'
+import { runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
 
 /** The home and folders the tests run with, as this file loads: every test gives them back. */
 const outside = () => ({
@@ -56,6 +56,8 @@ const NOTES = {
   missing: (topic: string) =>
     `🤷 Не нашёл в herdr сессию для «${topic}». Сообщение ждёт в очереди: агент получит его, когда подключится.`,
   woke: (title: string) => `⏰ Разбудил сессию «${title}».`,
+  shared:
+    '🤷 «2» подходит нескольким воркспейсам: «Счета 2», «Расчёты 2». Наугад не отправляю. Ответь на сообщение нужной сессии или переименуй воркспейс: имена должны различаться латиницей или цифрами.',
 }
 
 // Claude Code's input box as `herdr agent read --ansi` captures it: empty, or with text typed in.
@@ -394,6 +396,36 @@ test('a draft in the input box: retried, its note said once', async () => {
   await until(() => tg.acks.length === 3)
   expect(tg.acks[2]?.body).toEqual({ id: 5, outcome: 'delivered' })
   expect(typed(w.io)).toEqual([['agent', 'prompt', 'w1:p1', '[telegram message_id=45]\nпроверь счёт']])
+})
+
+test('#158: a topic that two workspaces share reaches neither by a guess, and a reply reaches its session', async () => {
+  const w = world({
+    panes: [
+      { ...claudePane('w1:p1', SID), tab_id: 't1', workspace_id: 'w1' },
+      { ...claudePane('w2:p1', SID2), tab_id: 't2', workspace_id: 'w2' },
+    ],
+  })
+  w.io.workspaces = [
+    { workspace_id: 'w1', label: 'Счета 2' },
+    { workspace_id: 'w2', label: 'Расчёты 2' },
+  ]
+  w.io.tabs = [
+    { tab_id: 't1', workspace_id: 'w1', number: 1 },
+    { tab_id: 't2', workspace_id: 'w2', number: 1 },
+  ]
+  const tg = tgMcp()
+  const { telegram } = router(w, { target: () => targetOf(tg, 'auto') })
+  const shared = { key: 'topic: 2', topic: '2', live_panes: ['TESTBOX:w2:p1'] }
+  tg.push([item(7, shared)])
+  telegram.start()
+  await until(() => tg.acks.length === 1)
+  expect(tg.acks.map(a => a.body)).toEqual([{ id: 7, outcome: 'skipped', note: NOTES.shared }])
+  expect(typed(w.io)).toEqual([])
+
+  tg.push([item(8, { ...shared, pane: 'TESTBOX:w1:p1' })])
+  await until(() => tg.acks.length === 2)
+  expect(tg.acks.at(-1)?.body).toEqual({ id: 8, outcome: 'delivered' })
+  expect(typed(w.io).map(c => c[2])).toEqual(['w1:p1'])
 })
 
 test('no pane for the key: skipped with the note', async () => {

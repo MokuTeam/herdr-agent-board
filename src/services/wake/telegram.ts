@@ -19,8 +19,20 @@ import { agyDraft } from '../../core/dialogs/agy-dialogs.ts'
 import { inputDraft } from '../../core/dialogs/input-box.ts'
 import { piDraft } from '../../core/dialogs/pi-dialogs.ts'
 import type { TelegramTarget } from '../../core/wake/config.ts'
-import { isRouteResult, MAX_ROUTE_ITEMS, type RouteResult, remoteMachineHint } from '../../core/wake/node-route.ts'
-import { formatPrompt, type RouteItem, type RouteTarget, resolve } from '../../core/wake/route.ts'
+import {
+  isRouteResult,
+  MAX_ROUTE_ITEMS,
+  type RouteResult,
+  remoteMachineHint,
+  sharedKeyResult,
+} from '../../core/wake/node-route.ts'
+import {
+  formatPrompt,
+  type RouteItem,
+  type RouteSnapshot,
+  type RouteTarget,
+  resolveAll,
+} from '../../core/wake/route.ts'
 import type { TelegramStatus } from '../../core/wake/status.ts'
 import type { WakeEngine } from './engine.ts'
 import { type Timing, type WakeOutcome, waitReady, withPane } from './pane-ops.ts'
@@ -153,7 +165,7 @@ function routeItems(body: unknown): RouteItem[] {
 }
 
 /** herdr's snapshot as resolve reads it: the tabs' labels and numbers, and the agents' order, only when of their type. */
-export function routeSnapshot(snap: HerdrSnapshot): Parameters<typeof resolve>[1] {
+export function routeSnapshot(snap: HerdrSnapshot): RouteSnapshot {
   const agents = Array.isArray(snap.agents) ? snap.agents : []
   return {
     workspaces: snap.workspaces,
@@ -373,6 +385,16 @@ export function createTelegram(o: TelegramDeps): Telegram {
           log: o.log,
         })
 
+  /** Where a topic's messages go here; `nobody`: what tg-mcp is told when their key fits several workspaces (#158). */
+  async function targetHere(
+    first: RouteItem,
+    items: RouteItem[],
+  ): Promise<{ target: RouteTarget | null; nobody: RouteResult | null }> {
+    const { snap, sessions } = await o.engine.seen()
+    const { target, shared } = resolveAll([first, ...items.slice(1)], routeSnapshot(snap), sessions, o.machine)
+    return { target, nobody: shared.length ? sharedKeyResult(first.topic ?? first.key, shared) : null }
+  }
+
   function routeLocal(
     items: RouteItem[],
     opts?: { liveOnly?: boolean },
@@ -380,8 +402,8 @@ export function createTelegram(o: TelegramDeps): Telegram {
     const first = items[0]
     if (!first) return Promise.resolve({ matched: true, result: { ok: true } })
     return o.engine.deliver(async () => {
-      const { snap, sessions } = await o.engine.seen()
-      const target = resolve(first, routeSnapshot(snap), sessions, o.machine)
+      const { target, nobody } = await targetHere(first, items)
+      if (nobody) return { matched: true, result: nobody }
       if (!target || (opts?.liveOnly && target.session)) return { matched: false }
       return { matched: true, result: await deliver(target, items) }
     })
@@ -394,9 +416,8 @@ export function createTelegram(o: TelegramDeps): Telegram {
     const remoteFn = o.remote && (!o.hasRemote || o.hasRemote()) ? o.remote : null
     if (!remoteFn) {
       return o.engine.deliver(async () => {
-        const { snap, sessions } = await o.engine.seen()
-        const target = resolve(first, routeSnapshot(snap), sessions, o.machine)
-        if (!target) return missing(topic)
+        const { target, nobody } = await targetHere(first, items)
+        if (!target) return nobody ?? missing(topic)
         return deliver(target, items)
       })
     }
@@ -406,8 +427,8 @@ export function createTelegram(o: TelegramDeps): Telegram {
         const r = await remoteFn(items)
         if (r !== null) return r
       }
-      const { snap, sessions } = await o.engine.seen()
-      const target = resolve(first, routeSnapshot(snap), sessions, o.machine)
+      const { target, nobody } = await targetHere(first, items)
+      if (nobody) return nobody
       if (target && !target.session) return deliver(target, items)
       if (target?.session) {
         if (!remoteFirst) {

@@ -51,6 +51,21 @@ export function keyFor(snap: TopicSnapshot | null | undefined, paneId: string | 
   return asciiKey(cwd)
 }
 
+/**
+ * The workspace a sleeper whose pane was closed comes back to: its own by id, while its label is the
+ * one it had (or either is not known: herdr gives an id out again after it starts over), else one of
+ * that label; none: a new one.
+ */
+export function workspaceFor(
+  snap: Pick<TopicSnapshot, 'workspaces'>,
+  s: { workspace?: string; workspaceLabel?: string },
+): string | null {
+  const byId = snap.workspaces.find(w => w.workspace_id === s.workspace)
+  if (byId && (!s.workspaceLabel || !byId.label || byId.label === s.workspaceLabel)) return byId.workspace_id
+  const byLabel = s.workspaceLabel ? snap.workspaces.find(w => w.label === s.workspaceLabel) : undefined
+  return byLabel?.workspace_id ?? null
+}
+
 /** Routing key -> tab ids. Several tabs can collapse into one key once non-ASCII is stripped. */
 export function tabKeys(snap: TopicSnapshot): Map<string, string[]> {
   const keys = new Map<string, string[]>()

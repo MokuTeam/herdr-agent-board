@@ -92,6 +92,25 @@ export function matchNodeItem(item: RouteItem, items: readonly Item[], machine?:
   return keyHits[0] ?? null
 }
 
+/**
+ * The workspaces of a node a topic's key fits, when there are several, by its cached items (route.ts
+ * resolveAll, #158): then matchNodeItem's pick is a guess, unless all the messages answer one pane.
+ * shortcut: items name their workspace by its label, so two of one label count as one, until an item
+ * carries the workspace's id.
+ */
+export function sharedOnNode(
+  messages: readonly [RouteItem, ...RouteItem[]],
+  items: readonly Item[],
+  machine?: string,
+): string[] {
+  const { pane, ...first } = messages[0]
+  if (!first.key.startsWith('topic:')) return []
+  if (pane && messages.every(m => m.pane === pane) && matchNodeItem({ key: 'replied', pane }, items, machine)) return []
+  const fits = items.filter(i => matchNodeItem(first, [i], machine))
+  const workspaces = [...new Set(fits.flatMap(i => i.workspace || []))]
+  return workspaces.length > 1 ? workspaces : []
+}
+
 /** Orders candidate node devices by likelihood of owning `item`, preserving input order on ties. */
 export function orderNodeDevices(item: RouteItem, devices: readonly NodeRouteCandidate[]): NodeRouteCandidate[] {
   const paneMach = hintMachine(item.pane)?.toLowerCase() ?? null
@@ -225,6 +244,12 @@ export function isPreConnectError(err: unknown): boolean {
   }
   return false
 }
+
+/** A topic's key fits sessions in several workspaces (#158): nobody gets its messages by a guess. */
+export const sharedKeyResult = (topic: string, workspaces: readonly string[]): RouteResult => ({
+  skip: true,
+  note: `🤷 «${topic}» подходит нескольким воркспейсам: ${workspaces.map(w => `«${w}»`).join(', ')}. Наугад не отправляю. Ответь на сообщение нужной сессии или переименуй воркспейс: имена должны различаться латиницей или цифрами.`,
+})
 
 export const offlineHeldNote = (title: string): string =>
   `💤 Устройство «${title}» не в сети. Сообщение сохранено и будет доставлено, когда оно подключится.`
