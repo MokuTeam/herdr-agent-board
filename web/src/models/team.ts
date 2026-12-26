@@ -119,6 +119,7 @@ const isDraftLine = (v: unknown): v is DraftLine =>
   typeof v.text === 'string' &&
   (v.title === undefined || typeof v.title === 'string') &&
   (v.reason === undefined || typeof v.reason === 'string') &&
+  (v.word === undefined || typeof v.word === 'string') &&
   (v.agent === undefined || typeof v.agent === 'string') &&
   (v.file === undefined || (isObj(v.file) && typeof v.file.name === 'string' && typeof v.file.size === 'number'))
 
@@ -174,6 +175,7 @@ const isThreadLine = (v: unknown): v is ThreadLine =>
   (v.via === undefined || VIAS.some(x => x === v.via)) &&
   (v.agent === undefined || typeof v.agent === 'string') &&
   (v.reason === undefined || typeof v.reason === 'string') &&
+  (v.word === undefined || typeof v.word === 'string') &&
   (v.replyTo === undefined || typeof v.replyTo === 'string') &&
   (v.file === undefined || isLineFile(v.file)) &&
   (v.reactions === undefined || (Array.isArray(v.reactions) && v.reactions.every(isReaction)))
@@ -526,9 +528,14 @@ export const delivery = (state: OutState, code: string | undefined, t: Translato
 
 const WHY = ['off', 'lane', 'secret', 'lane_name', 'loop', 'file']
 
-/** Why the board held an agent's draft, in words; a reason it does not know, as it came. */
-export const draftWhy = (reason: string, t: Translator): string =>
-  WHY.includes(reason) ? t(`team.why.${reason}`) : reason
+/**
+ * Why the board held an agent's draft, in words; a reason it does not know, as it came. `word`: what
+ * in the text read as a lane's name (#1676); a draft held before has none.
+ */
+export const draftWhy = (reason: string, t: Translator, word?: string): string => {
+  if (reason === 'lane_name' && word) return t('team.why.lane_word', { word })
+  return WHY.includes(reason) ? t(`team.why.${reason}`) : reason
+}
 
 /**
  * The head's Team button (#377): its count is the unread messages and, on the computer, what the

@@ -4,6 +4,7 @@
 // category of a session from its folder (the longest match wins) until the agent sets one
 // itself. Agents may use ids that are not listed: they get a lane too. `profiles` are the Claude
 // config folders sessions run in (core/profiles.ts), the ones found on this computer added.
+
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
@@ -37,6 +38,7 @@ import type { SetupCase } from '../core/server-plan.ts'
 import { editedSpawnLimits } from '../core/spawn-limits.ts'
 import { alertToOf } from '../core/stuck.ts'
 import { SUB_ID } from '../core/sub-lanes.ts'
+import { plainWords } from '../core/team-agents.ts'
 import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
 import { isTodoMode } from '../core/todos.ts'
@@ -1089,6 +1091,25 @@ function ordered(cats: unknown[], ids: unknown[]): unknown[] {
  * named it, so those sessions fall back to the folder guess. "other" is the fallback lane and stays.
  */
 export const editCategories = (body: unknown): EditResult => editConfig(raw => categoriesEdited(raw, body))
+
+/**
+ * Marks a word of a lane's name an everyday one, or unmarks it (#1676). The word itself is kept:
+ * another name of the lane, or a new title, is held as ever. Not an op of editCategories: it
+ * widens what agents may post, so only Team's route does it, behind the passkey.
+ */
+export const markLaneName = (id: string, word: string, on: boolean): EditResult =>
+  editConfig(raw => {
+    const cats = categoriesOf(raw)
+    const cat = cats.filter(editable).find(c => c.id === id)
+    if (!cat) return { ok: false, error: t('err.cat.missing', { id }) }
+    const words = new Set(plainWords(cat))
+    if (on) words.add(word.trim().toLowerCase())
+    else words.delete(word.trim().toLowerCase())
+    if (words.size) cat.plainWords = [...words]
+    else delete cat.plainWords
+    raw.categories = cats
+    return { ok: true }
+  })
 
 /** editCategories on a raw config, in place (Settings → Time makes a lane in its own edit of the file). */
 export function categoriesEdited(raw: Raw, body: unknown): EditResult {

@@ -27,6 +27,7 @@ import {
   changeAgents,
   changeBlobs,
   changeDirectoryState,
+  changeDrafts,
   changePins,
   changeThreads,
   type Draft,
@@ -248,6 +249,8 @@ export interface DraftLine {
   /** A new topic's title, which the draft starts when it is sent. */
   title?: string
   reason?: string
+  word?: string
+  offer?: { lane: string; title: string; word: string }
   agent?: string
   ts: string
   text: string
@@ -403,6 +406,10 @@ export interface ThreadLine {
   held?: boolean
   /** draft: why the board held it. */
   reason?: string
+  /** draft: the word of its text that read as a lane's name (#1676). */
+  word?: string
+  /** draft: the lane the owner may mark an everyday word from it. */
+  offer?: { lane: string; title: string; word: string }
   /**
    * in or out: the message it answers (#370), as a line of this thread (its id) when this board
    * has it, else the id as the sender wrote it.
@@ -468,7 +475,9 @@ export interface TeamService {
   draft(
     to: string,
     text: string,
-    more?: Pick<Draft, 'thread' | 'reason' | 'session' | 'replyTo' | 'work'> & { file?: PostFile },
+    more?: Pick<Draft, 'thread' | 'reason' | 'word' | 'offer' | 'check' | 'session' | 'replyTo' | 'work'> & {
+      file?: PostFile
+    },
   ): DraftResult
   /** The threads this board has, the latest first (#216); empty while off. */
   threads(): ThreadView[]
@@ -492,6 +501,8 @@ export interface TeamService {
   leaveChannel(key: string): Promise<{ ok: true; copies: number; skipped: string[] } | { ok: false; error: string }>
   /** Restores an archived channel back into the channels list as read-only (#854). */
   restoreChannel(key: string): { ok: true } | { ok: false; error: string }
+  /** Why a draft is held, read again (#1676): `hold` replaces its reason, word, offer and check. */
+  redraft(id: string, hold: Pick<Draft, 'reason' | 'word' | 'offer' | 'check'>): void
   /** The agents' drafts that wait for the owner, oldest first (#415); empty while off. */
   drafts(): DraftLine[]
   /** Sends a draft as a question marked `via: "agent"`; the draft stays when the send is refused. */
@@ -2090,6 +2101,8 @@ export function createTeam({
           via: 'agent',
           ...(d.session?.name && { agent: d.session.name }),
           ...(d.reason && { reason: d.reason }),
+          ...(d.word && { word: d.word }),
+          ...(d.offer && { offer: d.offer }),
           ...answers(d.replyTo),
           ...(d.file && { file: lineFileDraft(d.file) }),
         }),
@@ -2400,6 +2413,15 @@ export function createTeam({
       if (ok) changed()
       return ok
     },
+    redraft(id, hold) {
+      changeDrafts(drafts => {
+        const d = drafts[id]
+        if (!d) return
+        const { reason: _r, word: _w, offer: _o, check: _c, ...rest } = d
+        drafts[id] = { ...rest, ...hold }
+      })
+      changed()
+    },
     drafts() {
       if (!config()) return []
       return readDrafts().map(
@@ -2409,6 +2431,8 @@ export function createTeam({
           key: threadKey(d.to, d.thread?.id ?? GENERAL),
           ...(d.thread?.id === undefined && d.thread?.title !== undefined && { title: d.thread.title }),
           ...(d.reason && { reason: d.reason }),
+          ...(d.word && { word: d.word }),
+          ...(d.offer && { offer: d.offer }),
           ...(d.session?.name && { agent: d.session.name }),
           ts: new Date(d.createdAt).toISOString(),
           text: d.text,

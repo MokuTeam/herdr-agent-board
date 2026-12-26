@@ -236,6 +236,7 @@ export const relayedChange = (rawPath: string): boolean =>
   rawPath === '/api/schedule' ||
   rawPath === '/api/todos' ||
   rawPath === TEAM_AGENTS_PATH ||
+  rawPath === '/api/team/lane-word' ||
   /^\/api\/(?:launch|secret)(?:\/|$)/.test(rawPath)
 
 /**

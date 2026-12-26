@@ -572,6 +572,12 @@ export interface Draft {
   thread?: { id?: string; title?: string; link?: string }
   /** Why the board held it instead of sending it (#216): off, lane, lane_name, secret, loop. */
   reason?: string
+  /** For lane_name (#1676): the word of the text that reads as a lane's name. */
+  word?: string
+  /** For lane_name: the lane the owner may mark from the draft, while it is not marked. */
+  offer?: { lane: string; title: string; word: string }
+  /** For lane_name: what was read and the lanes it was read for, to read again after a mark. */
+  check?: { text: string; lanes: string[] }
   /** The session that wrote it. */
   session?: SessionRef
   /** The line of its thread it answers (#373), as `board team reply --to` named it. */

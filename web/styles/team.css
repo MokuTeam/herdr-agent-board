@@ -260,6 +260,7 @@ button.team-quote:hover { background: color-mix(in srgb, var(--accent) 14%, tran
 .team-draft { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 14px; background: color-mix(in srgb, var(--purple) 7%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--purple) 38%, transparent); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .team-draft .team-agent-mark { margin: 0; }
 .team-draft-actions, .team-welcome-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.team-draft .team-mark-word { align-self: flex-start; height: auto; margin-bottom: 4px; text-align: left; white-space: normal; }
 /* A thread's drafts scroll in a box of their own, the box to write in stays in reach (#415). */
 .team-foot-drafts { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
 .team-draft-when { color: var(--label-2); font-weight: 400; font-variant-numeric: tabular-nums; }
