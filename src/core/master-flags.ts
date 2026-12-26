@@ -61,6 +61,8 @@ export interface MasterFlagsWire {
   pageOpen?: true
   /** The master holds a closed profile's session to its own (#1642); absent from an older master. */
   closedRule?: true
+  /** The node's closed profiles the master leaves open, by the node's ids (leftOpen). */
+  closedOpen?: string[]
   /** The owner's clock, the master's `time.zone` (#1570): the node's reminders are read on it too. Absent: not set there. */
   zone?: string
 }
@@ -104,6 +106,10 @@ export function masterFlagsWireOf(raw: unknown): MasterFlagsWire | null {
     out.presence = { state: presence.state, since: presence.since, by: presence.by, mode: presence.mode }
   if (pageOpen === true) out.pageOpen = true
   if (raw.closedRule === true) out.closedRule = true
+  if (Array.isArray(raw.closedOpen)) {
+    const ids = raw.closedOpen.filter((id): id is string => typeof id === 'string').slice(0, 32)
+    if (ids.length) out.closedOpen = ids
+  }
   const zone = ownerZone(raw)
   if (zone) out.zone = zone
   return out

@@ -28,6 +28,7 @@ export function masterFlagsFor(
   master: string,
   presence: Presence | null = null,
   pageOpen = false,
+  closedOpen: readonly string[] = [],
 ): MasterFlagsWire {
   const raw = cfg as unknown as Record<string, unknown>
   const threads = threadsConfig(raw.threads)
@@ -70,6 +71,7 @@ export function masterFlagsFor(
       }),
     ...(pageOpen && { pageOpen: true as const }),
     closedRule: true as const,
+    ...(closedOpen.length > 0 && { closedOpen: [...closedOpen] }),
     ...(zone && { zone }),
   }
 }

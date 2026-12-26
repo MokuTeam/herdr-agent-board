@@ -194,6 +194,19 @@ export function outdatedCloses(
   return open.size ? profile => !!profile && open.has(profile) : null
 }
 
+/**
+ * The profiles closed on a node that this board has and leaves open, by the node's ids: the node
+ * marks them "not yet in force" on its own page. `mapping`: this board's profile ids to the node's.
+ */
+export function leftOpen(
+  status: { profiles?: readonly { id: string; closed?: true }[] } | null | undefined,
+  mapping: Readonly<Record<string, string>>,
+  profiles: readonly { id: string; closed?: boolean }[],
+): string[] {
+  const open = new Set(profiles.filter(p => !p.closed).map(p => mapping[p.id] ?? p.id))
+  return status?.profiles?.filter(p => p.closed && open.has(p.id)).map(p => p.id) ?? []
+}
+
 /** Whether a node holds this board's closed profile `id` itself: its board knows the rule and closes it too. */
 export function heldThere(
   status: { closedRule?: true; profiles?: readonly { id: string; closed?: true }[] } | null | undefined,

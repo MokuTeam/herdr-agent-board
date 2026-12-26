@@ -234,6 +234,7 @@ import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
 import { cardRekeyFile, finishCardRekey, rekeyCard } from '../services/card-rekey.ts'
 import { caseItems, liveOf } from '../services/case-sessions.ts'
+import { leftOpen } from '../services/closed-veil.ts'
 import { codexTookIn } from '../services/codex-delivery.ts'
 import { dayWatchTick } from '../services/day-watches.ts'
 import { decisionsPayload, nodeItemsDecisions } from '../services/decisions.ts'
@@ -1567,6 +1568,8 @@ export async function startServer({
         ...(f.todos && { todos: f.todos }),
         ...(f.decisions && { decisions: f.decisions }),
         ...(f.presence && { presenceMode: f.presence.mode }),
+        ...(f.closedRule && { closedRule: true as const }),
+        ...(f.closedOpen && { closedOpen: [...f.closedOpen] }),
       }
     },
     // A node's master-run parts of the payload (#780): only once its master gave them.
@@ -3423,7 +3426,12 @@ export async function startServer({
       },
       replay: (req, from) => replayRelayed(req, from),
       // The master-owned features for the nodes (#775).
-      flags: () => masterFlagsFor(cfg, nodesConfig(cfg.nodes, hostname())?.id ?? '', presence.view(), pagesOpen() > 0),
+      flags: device => {
+        const n = nodesConfig(cfg.nodes, hostname())
+        const status = nodeLinks?.view().devices.find(d => d.id === device)?.status
+        const open = leftOpen(status, n?.devices[device]?.profiles ?? {}, deps.profiles().list)
+        return masterFlagsFor(cfg, n?.id ?? '', presence.view(), pagesOpen() > 0, open)
+      },
     })
     presenceToNodes = () => masterRelayRunner?.flagsChanged()
     let lastPageOpen = pagesOpen() > 0
