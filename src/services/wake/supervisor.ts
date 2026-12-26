@@ -1,7 +1,10 @@
 // Wake's supervisor, what wake's pane runs (entrypoints/wake-run.ts): it starts the wake process and
 // keeps it going (#119, safeguards 4 and 5). A crash starts it again after a pause (afterCrash in
 // core/crash-policy.ts: 2 s, 10 s, 30 s); five crashes in ten minutes stop it, with the last error
-// on screen and in wake's status file, until the next code change or "Start again". A process whose
+// on screen and in wake's status file, until the next code change or "Start again". When all five
+// were missed health checks or kills from outside with no error line (an overloaded computer), it
+// also tries one start every ten minutes;
+// a try that ends with an error ends that (#1632). A process whose
 // API stops answering is ended, which counts as a crash. Wake turned off: the process ends with 0
 // and the supervisor with it. A code change asks the process to restart; it ends with 75 once
 // nothing is under way and starts again at once. A port another program holds (76, status
@@ -46,6 +49,8 @@ export const HEALTH_EVERY_MS = 15_000
 export const HEALTH_MISSES = 3
 /** A process that does not say it listens is asked from this long after its start on. */
 export const UP_GRACE_MS = 30_000
+/** How long after five stops for missed health checks or outside kills, and after each such try, the next start is tried. */
+export const PARKED_RETRY_MS = 10 * 60_000
 /** The wake process's exit for a restart (a code change): started again at once. */
 export const RESTART_EXIT = 75
 /** The wake process's exit when another program holds its port (status portTaken): not started again. */
@@ -62,7 +67,11 @@ export function createSupervisor(deps: SupervisorDeps): { start(): void; codeCha
   let child: WakeChild | null = null
   /** The recent crashes' times. */
   let crashes: number[] = []
-  /** The start after a crash, while it waits. */
+  /** The last crash that was neither missed health checks nor a silent kill. */
+  let failedAt = Number.NEGATIVE_INFINITY
+  /** The one start being tried after such a stop, until its first answered health check; the error that stopped it. */
+  let trying: { error: string } | null = null
+  /** The start after a crash, or the next try while parked, while it waits. */
   let retry: unknown = null
   /** The next health check. */
   let check: unknown = null
@@ -100,7 +109,10 @@ export function createSupervisor(deps: SupervisorDeps): { start(): void; codeCha
     retry = null
     parked = false
     wanted = false
-    writeStatus({ state: 'starting', ...mark() })
+    // A try stays 'crashed' until the process listens: 'starting' for over a minute would have wake's
+    // start make the pane anew, and with it a series of five.
+    if (trying) writeStatus({ state: 'crashed', ...mark(), error: trying.error, crashes })
+    else writeStatus({ state: 'starting', ...mark() })
     const c = deps.spawn()
     child = c
     let lastError = ''
@@ -116,6 +128,10 @@ export function createSupervisor(deps: SupervisorDeps): { start(): void; codeCha
       const ok = await deps.health().catch(() => false)
       if (child !== c) return
       misses = ok ? 0 : misses + 1
+      if (ok && trying) {
+        trying = null
+        crashes = []
+      }
       if (misses < HEALTH_MISSES) return checkIn(HEALTH_EVERY_MS)
       hung = true
       say(`wake did not answer ${HEALTH_MISSES} health checks in a row: ended`)
@@ -136,15 +152,17 @@ export function createSupervisor(deps: SupervisorDeps): { start(): void; codeCha
       if (child !== c) return
       child = null
       stopChecks()
-      if (hung) return crashed(code, `no answer to ${HEALTH_MISSES} health checks in a row`)
+      if (hung) return crashed(code, `no answer to ${HEALTH_MISSES} health checks in a row`, true)
       if (code === 0) return void turnedOff()
       if (code === RESTART_EXIT || wanted) return start()
       if (code === PORT_TAKEN_EXIT) {
         // The wake process wrote portTaken itself: so it stays, until a code change or Start again.
         parked = true
+        trying = null
         return say(lastError || 'wake ended: another program holds its port')
       }
-      crashed(code, lastError)
+      // Killed from outside with nothing said (the system out of memory, say) is the same overload.
+      crashed(code, lastError, code === null && !lastError)
     })
     checkIn(UP_GRACE_MS)
   }
@@ -159,10 +177,36 @@ export function createSupervisor(deps: SupervisorDeps): { start(): void; codeCha
     deps.exit(0)
   }
 
-  function crashed(code: number | null, lastError: string): void {
+  /** Parked, with the next try ten minutes on. */
+  function park(error: string): void {
+    parked = true
+    trying = { error }
+    writeStatus({ state: 'crashed', ...mark(), error, crashes, retryAt: deps.now() + PARKED_RETRY_MS })
+    retry = deps.setTimer(start, PARKED_RETRY_MS)
+  }
+
+  function crashed(code: number | null, lastError: string, missed = false): void {
     const how = code ?? 'killed'
     const error = lastError || `exit ${how}`
-    const next = afterCrash(crashes, deps.now())
+    // One reading for both: a clock that ticked between them would put the error before its own crash.
+    const now = deps.now()
+    if (!missed) failedAt = now
+    if (trying) {
+      // No word on screen for a try that got no answer: the stop was said once.
+      if (missed) {
+        deps.log(`wake did not answer this try or was killed: the next in ${PARKED_RETRY_MS / 60_000} minutes`)
+        park(error)
+        return
+      }
+      trying = null
+      parked = true
+      writeStatus({ state: 'crashed', ...mark(), error, crashes })
+      say(
+        `wake stopped (exit ${how}) on a new try: no more tries. It starts again on the next code change, or with Start again. The last error: ${error}`,
+      )
+      return
+    }
+    const next = afterCrash(crashes, now)
     crashes = next.crashes
     if (next.wait) {
       writeStatus({ state: 'starting', ...mark(), error, crashes })
@@ -170,10 +214,14 @@ export function createSupervisor(deps: SupervisorDeps): { start(): void; codeCha
       retry = deps.setTimer(start, next.wait)
       return
     }
-    parked = true
-    writeStatus({ state: 'crashed', ...mark(), error, crashes })
+    const slow = failedAt < (crashes[0] ?? 0)
+    if (slow) park(error)
+    else {
+      parked = true
+      writeStatus({ state: 'crashed', ...mark(), error, crashes })
+    }
     say(
-      `wake stopped (exit ${how}) ${crashes.length} times in 10 minutes. It starts again on the next code change, or with Start again. The last error: ${error}`,
+      `wake stopped (exit ${how}) ${crashes.length} times in 10 minutes. It starts again on the next code change, or with Start again${slow ? ', and one start is tried every 10 minutes' : ''}. The last error: ${error}`,
     )
   }
 
@@ -181,6 +229,7 @@ export function createSupervisor(deps: SupervisorDeps): { start(): void; codeCha
     start,
     codeChanged() {
       crashes = []
+      trying = null
       if (child) {
         wanted = true
         try {

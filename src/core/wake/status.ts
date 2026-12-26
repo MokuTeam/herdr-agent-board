@@ -43,6 +43,8 @@ export interface WakeStatusFile {
   error?: string
   /** The recent crashes' times (core/crash-policy.ts). */
   crashes?: number[]
+  /** While crashed: when the next start is tried (services/wake/supervisor.ts); absent: none is. */
+  retryAt?: number
   /** The port the wake process listens on, or the one another program holds. */
   port?: number
   /** The Telegram router's state, as the wake process last wrote it (stale once that process is gone). */
@@ -92,6 +94,7 @@ export function asWakeStatus(value: unknown): WakeStatusFile | null {
     ...(isId(v.pid) && { pid: v.pid }),
     ...(typeof v.error === 'string' && { error: v.error }),
     ...(crashes && { crashes }),
+    ...(isTime(v.retryAt) && { retryAt: v.retryAt }),
     ...(isId(v.port) && Number(v.port) <= 65535 && { port: v.port }),
     ...(telegram && { telegram }),
     ...(setAside.length > 0 && { setAside }),

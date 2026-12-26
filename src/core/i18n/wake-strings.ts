@@ -16,6 +16,7 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'wake.state.starting': 'Starting…',
     'wake.state.running': 'Running since {time}, {n} asleep',
     'wake.state.crashed': 'Crashed: stopped after {n} crashes in 10 minutes. {error}',
+    'wake.state.nextTry': 'Next try at {time}',
     'wake.state.notRunning': 'Not running',
     'wake.state.held': 'The separate herdr-wake plugin does this now',
     'wake.state.portTaken': 'Port {port} is taken by another program',
@@ -65,6 +66,7 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'err.wakeSetting': '{field}: {why}',
     // Task 4.6: the panel and the toolbar note
     'wake.stopped': 'Wake stopped',
+    'wake.stoppedRetry': 'Wake stopped, next try at {time}',
     'wake.stoppedHint': 'Sleep and wake is on but not running: open its settings',
     'wake.readOnly': 'Changed on the computer only',
     // wake's hooks in a shown profile (the panel's Install), and the Profiles panel's Install beside the old plugin's
@@ -188,6 +190,7 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Упало: остановлено после {n} падений за 10 минут. {error}',
       'Упало: остановлено после {n} падений за 10 минут. {error}',
     ],
+    'wake.state.nextTry': 'Следующая попытка: {time}',
     'wake.state.notRunning': 'Не работает',
     'wake.state.held': 'Сейчас этим занимается отдельный плагин herdr-wake',
     'wake.state.portTaken': 'Порт {port} занят другой программой',
@@ -237,6 +240,7 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'err.wakeSetting': '{field}: {why}',
     // Task 4.6: the panel and the toolbar note
     'wake.stopped': 'Пробуждение остановлено',
+    'wake.stoppedRetry': 'Пробуждение остановлено, следующая попытка: {time}',
     'wake.stoppedHint': 'Сон и пробуждение включены, но не работают: открой их настройки',
     'wake.readOnly': 'Меняется только на компьютере',
     // wake's hooks in a shown profile (the panel's Install), and the Profiles panel's Install beside the old plugin's

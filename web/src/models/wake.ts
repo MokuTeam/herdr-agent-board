@@ -40,6 +40,7 @@ export const isWakeView = (v: unknown): v is WakeView =>
   typeof v.port === 'number' &&
   (v.error === undefined || typeof v.error === 'string') &&
   (v.crashes === undefined || typeof v.crashes === 'number') &&
+  (v.retryAt === undefined || typeof v.retryAt === 'number') &&
   (v.downSince === undefined || isNumberOrNull(v.downSince)) &&
   (v.telegram === undefined || (isRecord(v.telegram) && ROUTER_STATES.has(v.telegram.state)))
 
@@ -101,8 +102,11 @@ export function stateLine(view: WakeView, t: Translator, now: number): string {
       return view.asleep > 0 ? t('wake.state.offAsleep', { n: view.asleep }) : t('wake.state.off')
     case 'running':
       return t('wake.state.running', { time: shortWhen(view.since ?? now, t, now), n: view.asleep })
-    case 'crashed':
-      return t('wake.state.crashed', { n: view.crashes ?? 0, error: firstLine(view.error ?? '') }).trim()
+    case 'crashed': {
+      const line = t('wake.state.crashed', { n: view.crashes ?? 0, error: firstLine(view.error ?? '') }).trim()
+      if (view.retryAt === undefined) return line
+      return `${line.replace(/\.?$/, '.')} ${t('wake.state.nextTry', { time: shortWhen(view.retryAt, t, now) })}`
+    }
     case 'portTaken': {
       // The separate herdr-wake plugin's router on the port: what wake said of it, which names it
       // (another port would run two wakes); any other program, the line in the board's language.
@@ -123,6 +127,10 @@ export function noteShown(view: WakeView | undefined, now: number): boolean {
   const since = view.downSince
   return typeof since === 'number' && now - since > NOTE_AFTER_MS
 }
+
+/** The note's words: "Wake stopped", with the next try's time while one is due. */
+export const noteText = (view: WakeView, t: Translator, now: number): string =>
+  view.retryAt === undefined ? t('wake.stopped') : t('wake.stoppedRetry', { time: shortWhen(view.retryAt, t, now) })
 
 export type WakeButton = 'start' | 'again' | 'log'
 
