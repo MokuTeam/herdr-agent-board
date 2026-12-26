@@ -106,7 +106,14 @@ export function threadsView(view: ClosedView, same?: (key: string) => boolean): 
       const code = codeOf(o.key)
       return { kind: 'session', key: code, name: `the board (${code})` }
     }
-    return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, veil(x)]))
+    return Object.fromEntries(
+      Object.entries(o).map(([k, x]) => {
+        // Sharing names people and channels of the Team: a closed session reads none of it.
+        if (k === 'scope' && typeof x === 'object' && x !== null) return [k, 'local']
+        if (k === 'text' && typeof x === 'string' && x.startsWith('asks to share with ')) return [k, 'asks to share it']
+        return [k, veil(x)]
+      }),
+    )
   }
   return {
     lane: view.lane,

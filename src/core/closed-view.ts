@@ -31,6 +31,8 @@ export interface CallerFacts {
   agent: string | null
   /** The call came through the board's MCP server: there is no owner at a terminal behind it. */
   viaMcp?: boolean
+  /** The board's own MCP server says one of the owner's services calls (core/owner-services.ts). */
+  ownerService?: boolean
   /** Profile folders whose registry of running sessions names a process this one was started by. */
   ancestorDirs?: readonly string[]
 }
@@ -51,14 +53,19 @@ export function closedCaller(f: CallerFacts): { profile: string | null } | false
   const found: (string | null)[] = []
   const at = (dir: string) => found.push(profileForDir(f.profiles, dirOf(dir))?.id ?? null)
   if (envDir) at(envDir)
-  for (const dir of f.ancestorDirs ?? []) at(dir)
+  // Under the MCP server the ancestors are the server's: they may close a caller, never tell who it is.
+  for (const dir of f.ancestorDirs ?? []) {
+    const id = profileForDir(f.profiles, dirOf(dir))?.id
+    if (!f.viaMcp || (id !== undefined && closed.has(id))) at(dir)
+  }
   const card = f.card?.profileDir || f.card?.profile ? sessionProfile(f.card, f.profiles).profile : undefined
   if (card !== undefined) found.push(card ?? null)
   const shut = found.find(id => id !== null && closed.has(id))
   if (shut !== undefined) return { profile: shut }
-  if (f.agent) return false
-  // A Claude session with no folder anywhere is in the default one, as Claude Code reads it.
-  if (claude && !found.length) at('')
+  if (f.agent || f.ownerService) return false
+  // A Claude session with no folder anywhere is in the default one, as Claude Code reads it. Through
+  // the MCP server only one the board has a card of: a session id alone is anyone's word.
+  if (claude && !found.length && (!f.viaMcp || f.card)) at('')
   if (!claude && !f.viaMcp) return false
   return found.length && found.every(id => id !== null) ? false : { profile: null }
 }

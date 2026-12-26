@@ -28,7 +28,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
-import { takeReply } from '../../adapters/closed-store.ts'
+import { isReply, peekReply, spendReply } from '../../adapters/closed-store.ts'
 import { readConfigFile } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
@@ -571,8 +571,13 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const shut = closedCaller(id, call)
     if (shut && !closedMay(call)) return refused(`board ${said(call.cmd)}: not available to sessions of this profile`)
     switch (call.cmd) {
-      case 'send':
-        return sendFrom(id, call, shut)
+      case 'send': {
+        const sent = await sendFrom(id, call, shut)
+        // An address is used up only by an answer that was taken (#1642).
+        const word = call.argv.find(isReply)
+        if (word && sent?.code === 0) spendReply(word)
+        return sent
+      }
       case 'agents':
         return agentsFrom(id, call)
       case 'time':
@@ -901,7 +906,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     if ('error' in parsed) return failed(parsed.error)
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
     // A closed session's answer to the address it was given (#1642).
-    const answers = takeReply(parsed.to, key)
+    const answers = peekReply(parsed.to, key)
     const all = targetsOf(visibleItems(), own)
     // A closed session writes to the address it was given, else to its own profile alone.
     const targets = answers

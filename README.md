@@ -1055,8 +1055,10 @@ unaffected.
 
 It filters what the board hands out, and no more. A session with a shell can still read the board's
 config and state folders and other profiles' transcripts on disk, call the board's loopback port by
-hand (the board cannot tell who calls), change config.json, or run a command with its environment and
-ancestry hidden from the board. To close that, deny the profile those paths and the port in its
+hand (the board cannot tell who calls), ask `herdr` itself (`herdr pane list` and `pane read` show
+every session and its screen), change config.json, move the board's folders for a command of its own
+(`APPDATA`, `LOCALAPPDATA`, `HOME`), or run a command with its environment and ancestry hidden from
+the board (on Windows parents are not looked at). To close that, deny the profile those paths and the port in its
 Claude permissions or sandbox.
 
 ## pi
