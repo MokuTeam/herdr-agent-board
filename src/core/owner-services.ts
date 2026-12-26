@@ -33,6 +33,8 @@ export interface OwnerService {
   name: string
   localAttachments?: LocalAttachmentScope[]
   attachmentThreads?: string[]
+  /** May bring the owner's answers back (#1402): since when; absent: not. */
+  answersSince?: number
 }
 
 export const ownerServiceBy = (name: string): string => `service ${name}`

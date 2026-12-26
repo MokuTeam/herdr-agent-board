@@ -24,6 +24,7 @@ import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, getEntry, readLog, removeEntry } from '../adapters/schedule-store.ts'
+import { noteAsk } from '../adapters/service-answers.ts'
 import { entriesOf, getThread } from '../adapters/work-thread-store.ts'
 import {
   type AskSpec,
@@ -146,7 +147,7 @@ export const releaseDecision = (r: ReservedDecision, schedule: DecisionSchedule 
  * card's id with no row yet, which it leaves alone). A node's session (#781) asks through its
  * node's uplink: the card written here is the master's copy for the prefixed key.
  */
-export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: number | null } {
+export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: number | null; hint?: boolean } {
   const schedule = a.schedule ?? fileSchedule
   const by = a.by ?? 'agent'
   const { id, entry, defaultAt } = a.reserved ?? reserveDecision(a)
@@ -197,7 +198,12 @@ export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: 
     })
     throw err
   }
-  return { id, defaultAt }
+  // Which of them an owner service may answer (#1402). A mark not written leaves it board-only.
+  let granted = false
+  try {
+    granted = noteAsk([id, a.thread?.ask], !!spec.serviceOk, a.now)
+  } catch {}
+  return { id, defaultAt, ...(granted && !spec.serviceOk && { hint: true }) }
 }
 
 /** Closes a row and takes its default back; whether this call closed it. */

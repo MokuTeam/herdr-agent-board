@@ -183,6 +183,13 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'ownerServices.scope': 'Allows board-wide MCP actions, including starting and messaging sessions.',
     'ownerServices.token': 'Copy this token now. Send it as the X-Board-Owner-Service header on requests to /mcp.',
     'ownerServices.by': 'by: {by}',
+    'ownerServices.answersOn': 'brings your answers',
+    'ownerServices.answersAllow': 'Allow bringing my answers',
+    'ownerServices.answersStop': 'Stop bringing answers',
+    'ownerServices.answersGrant': 'Allow {name} to answer open questions for you',
+    'ownerServices.answersRemove': 'Stop {name} answering questions for you',
+    'ownerServices.answersTrust':
+      'The board trusts this service to check that it is you who answers. It can answer only questions their author marked for services; the rest stay on the board.',
     'team.confirm.serviceAdd': 'Add the service agent {name}',
     'team.confirm.item.serviceLane': 'It posts as your agent in the lane {lane}, where you share it',
     'team.confirm.item.allOn': 'Agents back on, for everyone you turned them on for',
@@ -477,6 +484,13 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'ownerServices.token':
       'Скопируйте токен сейчас. Передавайте его в заголовке X-Board-Owner-Service запросов к /mcp.',
     'ownerServices.by': 'от: {by}',
+    'ownerServices.answersOn': 'передаёт ваши ответы',
+    'ownerServices.answersAllow': 'Разрешить передавать мои ответы',
+    'ownerServices.answersStop': 'Запретить передавать ответы',
+    'ownerServices.answersGrant': 'Разрешить сервису {name} отвечать за вас на открытые вопросы',
+    'ownerServices.answersRemove': 'Запретить сервису {name} отвечать за вас на вопросы',
+    'ownerServices.answersTrust':
+      'Борда доверяет сервису проверить, что отвечаете именно вы. Отвечать он может только на вопросы, которые их автор пометил как допустимые для сервиса; остальные остаются на Борде.',
     'team.confirm.serviceAdd': 'Добавить сервисного агента {name}',
     'team.confirm.item.serviceLane': 'Он пишет как ваш агент в категории {lane}, там, где вы её открыли',
     'team.confirm.item.allOn': 'Агенты снова включены для всех, кому вы их включали',

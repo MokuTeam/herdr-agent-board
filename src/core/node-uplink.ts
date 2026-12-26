@@ -207,6 +207,8 @@ export interface UplinkCall {
   self?: UplinkSelf
   /** For `board team post|reply --session <target>` (#698): session was named explicitly with --session. */
   claimed?: boolean
+  /** For an ask (#1402): the asking session is the one in `session`; false: --session named another. */
+  own?: boolean
 }
 
 /** A thread ask settled on the master (#844): the node clears the matching ask/decision on its own card. */
@@ -226,6 +228,8 @@ export interface UplinkResult {
   decision?: CardDecision
   /** A thread ask settled on the master (#844): the node clears its own card copy when matching. */
   settled?: UplinkSettled
+  /** A thread ask's entry id (#1402): the node's card keeps it with its plain question. */
+  ask?: string
 }
 
 /** The most options, and characters in one, a decision from the master carries. */
@@ -269,12 +273,13 @@ function selfOf(v: unknown): UplinkSelf | null {
 /** A call as it came on the stream, or null when it is not one. */
 export function uplinkCallOf(raw: unknown): UplinkCall | null {
   if (!isObject(raw)) return null
-  const { id, cmd, argv, session, lane, files, self: rawSelf, claimed } = raw
+  const { id, cmd, argv, session, lane, files, self: rawSelf, claimed, own } = raw
   if (!isCallId(id) || !isText(cmd, 64)) return null
   if (!Array.isArray(argv) || argv.length > ARGV_MAX || !argv.every(a => isText(a, ARG_MAX))) return null
   if (!isText(session, 1024) || hasUnprintable(session)) return null
   if (lane !== null && lane !== undefined && !isText(lane, 64)) return null
   if (claimed !== undefined && typeof claimed !== 'boolean') return null
+  if (own !== undefined && typeof own !== 'boolean') return null
   const list = files === undefined ? [] : Array.isArray(files) && files.length <= FILES_MAX ? files.map(fileOf) : null
   if (!list || list.some(f => f === null)) return null
   const got = list as UplinkFile[]
@@ -290,6 +295,7 @@ export function uplinkCallOf(raw: unknown): UplinkCall | null {
     files: got,
     ...(self && { self }),
     ...(claimed !== undefined && { claimed }),
+    ...(own !== undefined && { own }),
   }
 }
 
@@ -316,7 +322,15 @@ export function uplinkResultOf(raw: unknown): UplinkResult | null {
   // A decision that does not read as one is left out: the result itself still holds (#781).
   const decision = raw.decision === undefined ? null : linkDecisionOf(raw.decision)
   const settled = raw.settled === undefined ? null : linkSettledOf(raw.settled)
-  return { code: code as number, out, err, ...(decision && { decision }), ...(settled && { settled }) }
+  const ask = isText(raw.ask, 64) && !hasUnprintable(raw.ask) ? raw.ask : undefined
+  return {
+    code: code as number,
+    out,
+    err,
+    ...(decision && { decision }),
+    ...(settled && { settled }),
+    ...(ask && { ask }),
+  }
 }
 
 /** A file too large for an uplink call, in the words a local command uses. */

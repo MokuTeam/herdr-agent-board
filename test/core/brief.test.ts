@@ -1,4 +1,4 @@
-import { test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { BRIEF_VERSION, brief, calendarBrief, decisionsBrief, herdrLine, waitReminder } from '../../src/core/brief.ts'
 import { t, useLanguage } from '../../src/core/lang.ts'
@@ -245,4 +245,17 @@ test("brief with sub-lanes on (#1251): its sub-lane with its lane, and each lane
     /Now: acme\. Known: acme \(Acme\), other \(Other\)\./,
   )
   assert.match(brief(subs, null, 'C:\\Clients\\Web\\x'), /Now: acme \(guessed from the folder/)
+})
+
+test('an owner service with the answer grant: one line on --service-ok and what never to mark (#1402)', () => {
+  const cfg = { categories: [] }
+  const said = (services: boolean) =>
+    brief(cfg, null, '/x', {}, 'Claude', null, null, [], false, null, false, null, { services })
+  expect(said(false)).not.toContain('--service-ok')
+  expect(
+    said(true)
+      .split('\n')
+      .filter(l => l.includes('--service-ok')),
+  ).toHaveLength(1)
+  expect(said(true)).toContain('never mark money, logins and access, deletion, releases or messages to other people')
 })

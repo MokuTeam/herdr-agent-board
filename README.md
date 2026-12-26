@@ -225,6 +225,64 @@ id and attaches files from board uploads. Folder trust and shell probes require 
 token applies at the issuing board's local endpoint. On a master, the normal board commands can
 reach sessions on its nodes.
 
+#### Bring the owner's answer back
+
+A service that shows you open questions elsewhere (a messenger bot) can bring your answer back as
+yours (#1402). It is off for every service. In **Owner services**, **Allow bringing my answers**
+gives it to one service, **Stop bringing answers** takes it away, both with your passkey; revoking
+the service removes it. The board trusts the service to check that the person answering is you.
+
+A granted service sees one more tool on `/mcp`, `owner_questions`; its token is checked on every call.
+
+- `op: "list"`: the open questions of `board ask` and `board thread ask` (also a thread's question its
+  card no longer shows, as not answerable), each with `id`, `session`, `thread`, the full `question`, `options`,
+  `recommend`, `askedAt`, `defaultAt`, `answerable` and, when not, `why`.
+- `op: "answer"`: `id` with `thread`, or with `session` for a question with no thread, and `option`
+  (its number) or `text`; where the question has options, only `option`. Only the question named is
+  answered, and only while its session's card still shows it: one answered (also in the terminal),
+  withdrawn or replaced, or with another question asked since, is refused and listed with
+  `why: "gone"`. The question is matched by its id, never by its words. The same answer again says `repeated` and writes nothing; while the session has not had
+  the line, the repeat delivers it. `told: false, queued: true` means the session did not take the
+  line yet; the schedule types it later.
+
+The record, the thread and the session say "The owner through service <name>: …". The text goes on
+one line, and nothing in it reads as a line of the board's. The session gets it as a board reminder of its own tag,
+`[board reminder: owner service] answer to question <ids>: «the question» …`, so its hook does not take
+it for your own words and clears only the question named; a message from another session cannot start
+with that tag. A repeat after a failure types nothing once the session has asked another question,
+run `board done` with a result or closed the thread: the service is told so. The line says that it
+answers only that question and confirms nothing else. Taking the grant away or revoking the service
+takes back a line that still waits in the schedule.
+
+**Behind unsent text it waits**, as a scheduled message does. A line for a node's session always goes
+by the schedule (`told: false, queued: true`), so it arrives within a schedule tick.
+
+**Looked at again right before typing.** An answer that waits or is being typed is not typed once the
+grant is gone, and a default is not typed once a service has answered its question. A node types a
+service's answer only while its own card still shows that question: one answered in the node's
+terminal, which this board had not heard of yet, gets `code: "undelivered"` (on a queued answer, on
+the next repeat), and the Team audit log says so. The same holds for a line taken back with the grant.
+Then the decision's record and a note in the thread say the service's answer was not delivered and is
+not in force; where the question was not closed, the thread is the owner's again. On a node's session
+a default already on its way when the service answers can still be typed. A grant taken away while the schedule's send to a node is under way does not stop that line, and the
+records then say it was not delivered.
+
+**Only the asking session's own.** A question asked in another session's name (`--session`), here or on a
+node, is never marked.
+
+**Only what its author marked.** A service answers a question only when it was asked with
+`--service-ok` (`board ask … --service-ok`, `board thread ask … --service-ok`, `service_ok: true` on the
+MCP tools) while the service had the grant. Every other question is listed with `why: "board_only"`
+and answered on the board: unmarked, asked before the grant, asked again without the flag, or marked
+with a value of another type. Agents are told never to mark money, logins and access, deletion,
+releases or messages to other people. A question on a shared thread is answered on the board
+(`why: "shared"`), and so is one from a node whose board is older than this
+(`why: "old_node"`): update the node. The MCP tools show `service_ok` only while some service has the grant
+(on a node, whose board has no services, use the CLI flag). A question without options is answered with `text`; with
+decisions off a `board ask` has no id and is not listed. Secret forms never are. Your page, phone,
+nodes, Hold and defaults work as before. Each answer and refusal is in the Team audit log with its
+reason, without the token or the words.
+
 #### Read an incoming Team MP3
 
 An owner grants access to one service and one exact Team thread. On the board's owner page, the
@@ -3629,8 +3687,9 @@ is dropped (the log says so), and Off says first how many will not run. `board a
 says so. By hand, `"decisions": true`, or `"decisions": { "defaults": false }` for the options, the
 queue and the record without anything deciding by itself: `--default-after` is refused with one
 line. With the key absent nothing changes: `board ask` takes every word as the question, the brief,
-the payload and the hook are as before, and the table in `board.db` stays empty. Not yet: the queue
-in a messenger with buttons, and approvals an agent can check.
+the payload and the hook are as before, and the table in `board.db` stays empty. A messenger can show the queue
+and bring your answer back through an [owner service](#bring-the-owners-answer-back). Not yet:
+approvals an agent can check.
 
 ## Workdesk assignments
 
