@@ -16,7 +16,7 @@ import {
 } from '../../src/adapters/owner-services.ts'
 import { teamAuditFile } from '../../src/adapters/paths.ts'
 import { listEntries, updateEntry } from '../../src/adapters/schedule-store.ts'
-import { noteAsk, serviceAnswer } from '../../src/adapters/service-answers.ts'
+import { noteAnswer, noteAsk, type ServiceAnswer, serviceAnswer } from '../../src/adapters/service-answers.ts'
 import { entriesOf, getThread } from '../../src/adapters/work-thread-store.ts'
 import { type AskSpec, answeredQuestions, parseAsk } from '../../src/core/decisions.ts'
 import { useLanguage } from '../../src/core/lang.ts'
@@ -32,6 +32,7 @@ import { holdEntries } from '../../src/services/archive.ts'
 import { askDecision, withDecisionsDb } from '../../src/services/decisions.ts'
 import {
   answerForOwner,
+  confirmPermits,
   confirmStands,
   dropWaiting,
   noteTried,
@@ -901,7 +902,7 @@ const unknownWords =
 test('confirm: a try nobody knows the end of is never typed again, said as unknown and not asked again', async () => {
   const { d } = await waitingConfirm()
   // As a board stopped between the typing and the note of it leaves it.
-  noteTried([d.id], process.pid + 1)
+  noteTried([d.id], 'another run')
   expect(confirmStands(ANNA, [d.id])).toBe(false)
   settleConfirms()
   expect(listEntries().filter(e => e.asked)).toEqual([])
@@ -957,4 +958,23 @@ test('confirm: a pi session that does not run Claude is unheard, its bridge to C
   expect(piUnheard(session('claude-bridge-work'))).toBe(false)
   expect(piUnheard(ANNA)).toBe(false)
   rmSync(dir, { recursive: true, force: true })
+})
+
+test('confirm: the same process number in another run of the board types nothing again (#1663)', async () => {
+  const { d } = await waitingConfirm()
+  // Noted by number, as the version before did: a restarted board, in a container, often has the same one.
+  noteAnswer(d.id, { ...(serviceAnswer(d.id) as ServiceAnswer), tried: process.pid })
+  expect(confirmStands(ANNA, [d.id])).toBe(false)
+  expect(confirmPermits(ANNA, [d.id])).toBe(false)
+  settleConfirms()
+  expect(listEntries().filter(e => e.asked)).toEqual([])
+  expect(row(d.id)?.answer).toBe(unknownWords)
+})
+
+test('confirm: the yes is noted by a mark every start of the board makes anew (#1663)', async () => {
+  const { d } = await waitingConfirm()
+  expect(confirmPermits(ANNA, [d.id])).toBe(true)
+  expect(serviceAnswer(d.id)?.tried).toMatch(/^[0-9a-f-]{36}$/)
+  // Still this run's: the retry of a send under way is let through.
+  expect(confirmPermits(ANNA, [d.id])).toBe(true)
 })

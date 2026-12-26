@@ -30,10 +30,11 @@ export interface ServiceAnswer {
   confirm?: { session: string; result: string; thread?: string }
   sent?: true
   /**
-   * A confirmation a board said may be typed: that process, while the try is under way; 0 once it ended
-   * with nobody knowing whether the line arrived. Gone where it is known that nothing was typed.
+   * A confirmation a board said may be typed: the mark of that run of the board, while the try is under
+   * way; 0 once it ended with nobody knowing whether the line arrived. Gone where it is known that
+   * nothing was typed. A number is an earlier version's process number: of no run that is going.
    */
-  tried?: number
+  tried?: string | number
   /** The line its session has not had yet: a repeat of the answer delivers it. */
   pending?: { session: string; name: string; line: string; thread?: string; result?: string }
 }
