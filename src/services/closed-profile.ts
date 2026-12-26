@@ -2,11 +2,13 @@
 // sees then (core/closed-view.ts). The board tells that itself: the session's card, the profile
 // folder of the process and of the processes it came from, never what the call says of itself.
 // Without a closed profile in config.json nothing here reads anything past that file.
-import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../adapters/cards.ts'
 import { readConfigFile } from '../adapters/config-file.ts'
+import { launchDir } from '../adapters/paths.ts'
 import { realProcSys } from '../adapters/pi-processes.ts'
 import { run } from '../adapters/process.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
@@ -36,15 +38,49 @@ async function parentsOf(): Promise<Map<number, number>> {
  * The profile folders a process this one descends from is registered in (sessions/<pid>.json): a
  * command that dropped its session id and CLAUDE_CONFIG_DIR still came from that profile.
  */
-async function ancestorDirs(profiles: readonly Profile[]): Promise<string[]> {
+async function ancestors(profiles: readonly Profile[]): Promise<{ dir: string; session: string }[]> {
   const parents = await parentsOf()
-  const found: string[] = []
+  const found: { dir: string; session: string }[] = []
   let pid = process.ppid
   for (let i = 0; i < DEPTH && pid > 1; i++) {
-    for (const p of profiles) if (existsSync(join(p.dir, 'sessions', `${pid}.json`))) found.push(p.dir)
+    for (const p of profiles) {
+      const file = join(p.dir, 'sessions', `${pid}.json`)
+      if (existsSync(file)) found.push({ dir: p.dir, session: registeredSession(file) })
+    }
     pid = parents.get(pid) ?? 0
   }
   return found
+}
+
+/** The session id a registry file names; '' when it does not say. */
+function registeredSession(file: string): string {
+  try {
+    const id = (JSON.parse(readFileSync(file, 'utf8')) as { sessionId?: unknown }).sessionId
+    return typeof id === 'string' ? id : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * The mark the board puts on a start of its own while a profile is closed: a file that is there once.
+ * A session cannot say "this start is the board's" by setting a variable.
+ */
+export function mintStart(): string {
+  const token = randomBytes(16).toString('hex')
+  mkdirSync(launchDir(), { recursive: true, mode: 0o700 })
+  writeFileSync(join(launchDir(), `start-${token}`), '', { mode: 0o600, flag: 'wx' })
+  return token
+}
+
+export function takeStart(token: string | undefined): boolean {
+  if (!token || !/^[0-9a-f]{32}$/.test(token)) return false
+  try {
+    unlinkSync(join(launchDir(), `start-${token}`))
+    return true
+  } catch {
+    return false
+  }
 }
 
 interface PaneFacts {
@@ -76,9 +112,6 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
     paneAgent = p?.agent ?? ''
     if (paneAgent) key = p?.agent_session?.value || p?.session || `pane-${pane}`
   }
-  // Granted by the owner by name, with a token of its own.
-  if (isOwnerServiceKey(key)) return null
-  const card = key ? readCard(key) : null
   const via = env[VIA_MCP]
   const viaMcp = !!via
   const agent = env.CODEX_THREAD_ID
@@ -88,6 +121,12 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
       : env.PI_CODING_AGENT
         ? 'pi'
         : [via === '1' ? '' : via, paneAgent].find(a => a && a !== 'claude') || null
+  const from = await ancestors(profiles).catch(() => [])
+  // What a closed profile's own registry names is who this is, whatever the env or a flag says.
+  const shutDirs = new Set(profiles.filter(p => p.closed === true).map(p => p.dir))
+  const registered = from.find(a => a.session && shutDirs.has(a.dir))?.session
+  if (registered) key = registered
+  const card = key ? readCard(key) : null
   const closed = closedCaller({
     profiles,
     env,
@@ -95,7 +134,9 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
     card,
     agent,
     viaMcp,
-    ancestorDirs: viaMcp ? [] : await ancestorDirs(profiles).catch(() => []),
+    // An owner's service is one by its token, which only the MCP server checks.
+    ownerService: viaMcp && isOwnerServiceKey(key),
+    ancestorDirs: from.map(a => a.dir),
   })
   if (!closed) return null
   const lane = (typeof card?.category === 'string' && card.category) || categoryFor(o.cfg as Config, o.cwd) || null

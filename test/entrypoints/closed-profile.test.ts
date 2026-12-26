@@ -285,3 +285,43 @@ test('#1642 the wake hook lists and reaches a closed session its own profile alo
     wake.stop(true)
   }
 })
+
+test('#1642 no variable, flag or id of its own opens a closed session', async () => {
+  const { box, own, work } = await world(true)
+  const asClosed = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const clean = async (args: string[], env: Record<string, string>, file = 'cli.ts') => {
+    const r = await run(box, file, args, env)
+    expect(r.text, `${args.join(' ')} ${JSON.stringify(env)}`).not.toContain(MARK)
+    return r
+  }
+  // An owner service's key, by its shape alone.
+  await clean(['list'], {
+    CLAUDE_CODE_SESSION_ID: 'owner-service-00000000-0000-0000-0000-000000000000',
+    CLAUDE_CONFIG_DIR: work,
+  })
+  // The relay: as another session, by a flag or by the env.
+  for (const args of [
+    ['mcp', '--http'],
+    ['mcp', '--http', '--session', OTHER],
+    ['mcp', '--session', 'x'],
+  ])
+    expect((await clean(args, asClosed)).text).toContain('not available')
+  // Through the MCP server an id no card goes by is closed.
+  await clean(['list'], { CLAUDE_CODE_SESSION_ID: 'x', BOARD_VIA_MCP: '1' })
+  // The board's own start marks, set by hand.
+  for (const mark of ['BOARD_OWNER_START', 'BOARD_SPAWN_CHILD']) {
+    const r = await clean(
+      ['--name', 'x', '--cwd', box.dir, '--profile', 'default'],
+      { ...asClosed, [mark]: '1' },
+      'spawn-agent.ts',
+    )
+    expect(r.text).toContain('not available')
+  }
+  // A process of a closed session: neither another agent's mark nor another session's id opens it.
+  registerClaude(work, ME)
+  await clean(['list'], { BOARD_VIA_MCP: 'codex' })
+  await clean(['list'], { CODEX_THREAD_ID: 'x' })
+  await clean(['list'], { CLAUDE_CODE_SESSION_ID: OTHER })
+  await clean(['list'], { CLAUDE_CODE_SESSION_ID: OTHER, BOARD_VIA_MCP: '1' })
+  await clean(['list'], { CLAUDE_CODE_SESSION_ID: OTHER, CLAUDE_CONFIG_DIR: own })
+})

@@ -706,6 +706,8 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
     if (words.length !== 1 || !view.lane || lane !== view.lane) throw new Error(`no lane "${words[0] ?? ''}"`)
   }
   if (cmd === 'schedule' && (flagWords.includes('--all') || flagWords.includes('--move'))) throw refused()
+  // The relay speaks to the server as whoever its env or flag names; a closed session has no use for it.
+  if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
   if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
   if (cmd === 'presence' && words.length > 0) throw refused()
   if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
