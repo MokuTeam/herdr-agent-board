@@ -971,6 +971,34 @@ describe("a published address of this board's agent is no lane's name (#1653)", 
     ).toMatchObject(HELD)
   })
 
+  test('in backticks, quotes or bold it is the same address; anything joined to it is not', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    for (const goes of [
+      '`@me.globex` pong',
+      '"@me.globex" pong',
+      "'@me.globex', pong",
+      '«@me.globex»: pong',
+      '“@me.globex” pong',
+      '„@me.globex“ pong',
+      '**@me.globex** pong',
+      'to `@me.globex`.',
+      '**@me.globex.** Done',
+      '(`@me.globex`)',
+    ])
+      expect(await w.router.agentPost({ to: w.P.pub, text: goes, session })).toMatchObject({ sent: true })
+    for (const held of [
+      '`@me.globex`client',
+      '`@me.globex-client`',
+      '**@me.globexx** globex',
+      'x`@me.globex`',
+      'https://example.com/?q="@me.globex"',
+      '`@me.globex` globex',
+      'https://example.com/?q=(`@me.globex`)',
+    ])
+      expect(await w.router.agentPost({ to: w.P.pub, text: held, session })).toMatchObject(HELD)
+  })
+
   test('the address is no secret check: that reads the whole text', async () => {
     const w = await own()
     await w.router.syncDirectory()
@@ -1279,6 +1307,35 @@ describe('the word an alias took is still listed as a handle (#1656)', () => {
     expect(codes(w)).toHaveLength(MAX_DIRECTORY)
     expect(codes(w)).toContain('globex-work')
     expect(codes(w)).not.toContain('acme-work')
+  })
+})
+
+describe('a short address in marks (#1660)', () => {
+  async function marked() {
+    const w = await world()
+    shareWithAnna(w)
+    expect(w.router.publishAlias('sess-acme', 'globex')).toEqual({ ok: true })
+    await w.router.syncDirectory()
+    return w
+  }
+
+  test("is no lane's name either, alone or with its agent", async () => {
+    const w = await marked()
+    const post = (text: string) => w.router.agentPost({ to: w.P.pub, text, session: { key: 'sess-acme' } })
+    for (const text of ['`@globex` pong', '**@globex.acme-work** pong', 'ask "@globex.acme-work".'])
+      expect({ text, ...(await post(text)) }).toMatchObject({ sent: true })
+    for (const text of ['`@globex`client', '**@globex.other**', '`globex` pong'])
+      expect({ text, ...(await post(text)) }).toMatchObject({ sent: false, reason: 'lane_name' })
+  })
+
+  test('at the start of a message that came in is no route', async () => {
+    const w = await marked()
+    for (const text of ['`@globex` hi', '"@globex" hi', '**@globex.acme-work** hi', '@globex` hi']) {
+      w.schedule.entries.length = 0
+      w.s.clock.skew(600_000)
+      await deliver(w, w.P, { text, thread: { id: crypto.randomUUID(), title: 'T' } })
+      expect({ text, to: w.schedule.entries.map(e => e.key) }).toEqual({ text, to: ['sess-listener'] })
+    }
   })
 })
 

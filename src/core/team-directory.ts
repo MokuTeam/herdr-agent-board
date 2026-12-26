@@ -271,11 +271,15 @@ export function leadingMention(text: string): { who: string; code: string; rest:
 }
 
 // An address as written anywhere in a text: `@Name.code`, `@alias` or `@alias.agent`, read as
-// leadingMention reads one: a word of its own, in brackets too, with a full stop after it only
-// where the text goes on with a space or ends.
+// leadingMention reads one: a word of its own, in brackets, backticks, quotes or bold too, with a
+// full stop after it only where the text goes on with a space or ends. A closing mark counts only
+// where the word ends after it, so it joins nothing to the address.
+const OPEN = '[(\\[`"\'«“„‘*]*'
+const CLOSE = '[`"\'»”“’*]*'
+// The start of a message, for the route: no marks there, a quoted address sends it nowhere.
 const END = String.raw`(?=$|[\s,:;!?)\]]|\.(?:\s|$))`
 const ADDRESS = new RegExp(
-  String.raw`(?<=(?:^|\s)[(\[]*)@([^\s.@]{1,43}?)(?:\.([A-Za-z0-9][A-Za-z0-9-]{0,${MAX_CODE - 1}}))?` + END,
+  `(?<=(?:^|\\s)${OPEN})@([^\\s.@]{1,43}?)(?:\\.([A-Za-z0-9][A-Za-z0-9-]{0,${MAX_CODE - 1}}))?(?=${CLOSE}(?:$|[\\s,:;!?)\\]]|\\.${CLOSE}[)\\]]*(?:\\s|$)))`,
   'gu',
 )
 
