@@ -362,7 +362,7 @@ async function moveOver(
 
   // Keep a pane-only source session open on handoff: closing it without a session id destroys it for good.
   const arch: AskArchive = item.session
-    ? await askArchive(deps, item, { by, grace: undoMs(deps.cfg), now, handoffTo })
+    ? await askArchive(deps, item, { by, grace: undoMs(deps.cfg), now, handoffTo, keepLimit: by === 'agent' })
     : { ok: false, why: 'archive.why.notClaude' }
   const archiveError = arch.ok ? undefined : t(arch.why, { name: item.name, why: arch.detail ?? '' })
 

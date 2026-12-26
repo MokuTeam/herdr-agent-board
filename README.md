@@ -657,6 +657,12 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   even when herdr reports idle or done. A dialog or an unrecognized screen refuses the send;
   the text stays in the failed message and its saved draft. Resolve the dialog in the terminal,
   then retry explicitly. The board does not dismiss it or resend automatically.
+  **While Claude waits for its usage limit to reset** ("Continuing automatically at … · esc to
+  cancel" under the input box), your own message is typed at once. Reminders, other sessions'
+  messages and services' answers wait until that line is gone, without counting toward
+  `scheduleWaitMin`, and the reaper and the memory guard do not put the session to sleep.
+  Neither does another session's `board sleep`, `restart` or `archive`: a queued sleep or restart
+  waits for the line to go, a direct one says the session waits for its limit. Your own still work.
 - Files, folders and links in the thread. A path an agent writes (absolute, `~/...`, a
   `herdr-reveal:` or `file:` link, or relative to the session's folder in `code`, with an
   optional `:line`) becomes a chip once the board finds it on disk; file tool calls in the

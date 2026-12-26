@@ -869,6 +869,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           session: item.session ?? null,
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
+          ...(o.holdAtLimit && { holdAtLimit: true }),
           ...(o.asked && { answerTo: o.asked }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
           ...(verifyDelivery && o.codexRun && { codexRun: o.codexRun }),
@@ -907,6 +908,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.busy === true && { busy: true }),
         ...(a.dialog === true && { dialog: true }),
         ...(a.draft === true && { draft: true }),
+        ...(a.limit === true && { limit: true }),
         ...(a.draft === true && typeof a.draftId === 'string' && { draftId: a.draftId }),
         // Typed into its input box there, its Enter not confirmed (#1327): not typed again.
         ...(a.unsent === true && { unsent: true }),

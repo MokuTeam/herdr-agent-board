@@ -102,6 +102,7 @@ function howSent(sent: Awaited<ReturnType<typeof send>>): string {
   if (sent.deliveryUnknown) return 'not known to have been typed'
   if (sent.dialog) return 'not typed, a dialog is up'
   if (sent.draft) return 'not typed, unsent text in the input box'
+  if (sent.limit) return 'not typed, it waits for its usage limit'
   if (sent.busy) return 'not typed, the session is busy'
   return sent.code === 'stale' ? 'not typed, the screen is not what it was' : 'not typed'
 }
@@ -311,6 +312,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ...(agy ? [AGY_AGENT] : []),
     ...(claude ? [CLAUDE_AGENT] : []),
     ...(body.asked !== undefined ? [body.asked] : []),
+    ...(body.holdAtLimit === true ? ['hold-at-limit'] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -349,6 +351,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       ...(answerTo && { stillOpen: () => cardShows(readCard(item.key), answerTo) }),
       ...(typeof body.codexRun === 'string' && { codexRun: body.codexRun }),
       ...(draft && { draft: true }),
+      // Another board's own delivery, not its user's typing (server/routes/node-proxy.ts).
+      ...(body.holdAtLimit === true && { holdAtLimit: true }),
       ...(agy
         ? {
             requireAgent: AGY_AGENT,
@@ -577,6 +581,7 @@ async function restart(deps: SessionApp['deps'], item: Item, body?: Body): Promi
     ...(item.cwd && { cwd: item.cwd }),
     ...(note && { text: note }),
     by,
+    ...(by === 'agent' && { keepLimit: true }),
   })
   deps.log(`restart ${item.name}: ${again ? 'on its way already' : `asked, ${entry.id}`}`)
   return { ok: true, id: entry.id, again }

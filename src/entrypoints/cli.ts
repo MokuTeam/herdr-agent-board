@@ -2694,7 +2694,9 @@ async function restart(s: Session): Promise<void> {
     set,
   )
   if (!guard.ok) throw new Error(`${guard.error}; nothing was scheduled`)
-  const { entry, again } = askRestart({ ...(await entryFor(s)), text, by: 'agent' })
+  // Run in a session, itself or another: not the user's, so it waits out a usage limit.
+  const asker = await ownSession()
+  const { entry, again } = askRestart({ ...(await entryFor(s)), text, by: 'agent', ...(asker && { keepLimit: true }) })
   const own = !entry.from
   const prompt = clip(promptOf(entry, Date.now()), 160)
   const head = again
@@ -3248,7 +3250,7 @@ async function archiveViaBoard(key: string, fallbackName: string, device: string
   const { boardCall, relayLine } = await import('./node-remote-cli.ts')
   const r = await boardCall(cfg.port, '/api/archive', {
     method: 'POST',
-    body: { op: 'archive', keys: [key], immediate: true },
+    body: { op: 'archive', keys: [key], immediate: true, ...((await ownSession()) && { by: 'agent' }) },
     ms: 60_000,
   })
   if (!r) throw new Error(NO_BOARD)
@@ -3454,6 +3456,7 @@ const KEPT: Record<string, string> = {
   dialog: 'a dialog waits for an answer',
   draft: 'unsent text in its input box',
   tasks: 'background tasks run',
+  limit: 'waits for its usage limit',
   gone: 'another session is in its pane now',
 }
 
@@ -3581,7 +3584,12 @@ async function sleep(): Promise<void> {
         const { boardCall, relayLine } = await import('./node-remote-cli.ts')
         const r = await boardCall(cfg.port, '/api/sleep', {
           method: 'POST',
-          body: { targets: dedupedForeign, explicit: true, ...(whenFree && { whenFree: true }) },
+          body: {
+            targets: dedupedForeign,
+            explicit: true,
+            ...(whenFree && { whenFree: true }),
+            ...(from && { by: 'agent' }),
+          },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
@@ -3695,7 +3703,12 @@ async function sleep(): Promise<void> {
         const { boardCall, relayLine } = await import('./node-remote-cli.ts')
         const r = await boardCall(cfg.port, '/api/sleep', {
           method: 'POST',
-          body: { targets: remoteKeys, explicit: true, ...(whenFree && { whenFree: true }) },
+          body: {
+            targets: remoteKeys,
+            explicit: true,
+            ...(whenFree && { whenFree: true }),
+            ...(from && { by: 'agent' }),
+          },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)

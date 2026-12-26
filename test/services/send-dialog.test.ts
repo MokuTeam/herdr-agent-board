@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { limitScreen } from '../support/limit-screen.ts'
 import { sandbox } from '../support/sandbox.ts'
 
 const screen = (name: string): string =>
@@ -46,6 +47,24 @@ for (const [name, text] of [
     expect(box.calls().some(args => args[1] === 'prompt' || args[0] === 'pane')).toBe(false)
   })
 }
+
+for (const guard of [{ draft: true }, { holdAtLimit: true }]) {
+  test(`what is not the user's own waits while Claude waits for its usage limit (${Object.keys(guard)})`, async () => {
+    const box = await sandbox()
+    box.state({ 'agent get': agent(), 'agent read': { text: limitScreen() }, 'agent prompt': { result: {} } })
+    const out = await box.run('send', { item, cfg: {}, text: 'a reminder', opts: guard }).exited
+    expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, busy: true, limit: true })
+    expect(box.calls().some(args => args[1] === 'prompt')).toBe(false)
+  })
+}
+
+test("the user's own message goes in over the wait for a usage limit", async () => {
+  const box = await sandbox()
+  box.state({ 'agent get': agent(), 'agent read': { text: limitScreen() }, 'agent prompt': { result: {} } })
+  const out = await box.run('send', { item, cfg: {}, text: 'go on' }).exited
+  expect(JSON.parse(out.stdout)).toMatchObject({ ok: true })
+  expect(box.calls().filter(args => args[1] === 'prompt')).toHaveLength(1)
+})
 
 test('a failed screen read refuses without typing', async () => {
   const box = await sandbox()
