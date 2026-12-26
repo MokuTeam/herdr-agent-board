@@ -594,7 +594,7 @@ export function createBoardState({
           ...(others?.devices ?? [])
             .filter(d => d.id !== LOCAL && !d.revoked && !heldThere(d.status, known?.[d.id]?.profiles ?? {}, p.id))
             .map(d => d.id),
-          ...(master && !master.closedRule ? [master.master] : []),
+          ...(master && (!master.closedRule || master.closedOpen?.includes(p.id)) ? [master.master] : []),
         ]
         if (notYet.length) p.notYet = notYet
       }

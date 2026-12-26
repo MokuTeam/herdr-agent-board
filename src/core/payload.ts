@@ -305,6 +305,8 @@ export interface MasterFlagsPayload {
   presenceMode?: string
   /** The master holds a closed profile's sessions to their own (#1642). */
   closedRule?: true
+  /** This computer's closed profiles the master leaves open. */
+  closedOpen?: string[]
 }
 
 /**
