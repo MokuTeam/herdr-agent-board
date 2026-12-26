@@ -247,6 +247,7 @@ export function createWakeControl(o: WakeControlOptions): WakeControl {
       port: s.port,
       ...(error !== undefined && { error }),
       ...(state === 'crashed' && { crashes: file?.crashes?.length ?? 0 }),
+      ...(state === 'crashed' && file?.retryAt !== undefined && { retryAt: file.retryAt }),
       downSince,
       ...(telegram && { telegram }),
     }

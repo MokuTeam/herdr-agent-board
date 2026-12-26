@@ -322,6 +322,12 @@ test('view: each WakeState from the status file and reach', async () => {
     ],
     [
       on(),
+      { state: 'crashed', at: now - 5000, crashes: [1, 2, 3, 4, 5], retryAt: now + 600_000 },
+      false,
+      { state: 'crashed', retryAt: now + 600_000 },
+    ],
+    [
+      on(),
       { state: 'portTaken', at: now - 5000, port: PORT, error: `Port ${PORT} is taken by another program` },
       false,
       { state: 'portTaken', port: PORT, error: `Port ${PORT} is taken by another program` },

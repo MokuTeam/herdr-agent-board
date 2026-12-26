@@ -8,6 +8,7 @@ import {
   createSupervisor,
   HEALTH_EVERY_MS,
   HEALTH_MISSES,
+  PARKED_RETRY_MS,
   PORT_TAKEN_EXIT,
   RESTART_EXIT,
   type SupervisorDeps,
@@ -278,3 +279,102 @@ test('a code change starts a crashed wake at once, and one waiting to start agai
   await s.advance(MINUTE)
   expect(s.children).toHaveLength(7)
 })
+
+/** Five starts that never answer a health check: each is ended and counted, the clock left at the fifth's end. */
+async function missedFive(s: ReturnType<typeof supervised>): Promise<void> {
+  s.supervisor.start()
+  while (s.statuses.at(-1)?.state !== 'crashed') await s.advance(1000)
+  expect(s.children).toHaveLength(5)
+  expect(s.child(5).killed).toBe(true)
+}
+
+/** From a start to its end for three missed health checks. */
+const HUNG_MS = UP_GRACE_MS + (HEALTH_MISSES - 1) * HEALTH_EVERY_MS
+
+const said = (s: ReturnType<typeof supervised>): number =>
+  s.printed.filter(p => p.includes('times in 10 minutes')).length
+
+test('five stops for missed health checks: one start is tried every 10 minutes, said once, until one answers (#1632)', async () => {
+  let answers = false
+  const s = supervised(() => answers)
+  await missedFive(s)
+  expect(s.statuses.at(-1)).toMatchObject({ state: 'crashed', retryAt: s.now() + PARKED_RETRY_MS })
+  expect(said(s)).toBe(1)
+  const printed = s.printed.length
+
+  await s.advance(PARKED_RETRY_MS - 1)
+  expect(s.children).toHaveLength(5)
+  await s.advance(1)
+  expect(s.children).toHaveLength(6)
+  // While it is tried the record stays crashed, with no next time.
+  expect(s.statuses.at(-1)).toMatchObject({ state: 'crashed' })
+  expect(s.statuses.at(-1)?.retryAt).toBeUndefined()
+
+  // No answer again: one start, not a series, and no new word of the stop.
+  await s.advance(HUNG_MS)
+  expect(s.child(6).killed).toBe(true)
+  expect(s.statuses.at(-1)).toMatchObject({ state: 'crashed', retryAt: s.now() + PARKED_RETRY_MS })
+  await s.advance(PARKED_RETRY_MS - 1)
+  expect(s.children).toHaveLength(6)
+  expect(said(s)).toBe(1)
+  expect(s.printed.filter(p => p.includes('health checks in a row')).length).toBeGreaterThan(0)
+  expect(s.printed.slice(printed).filter(p => p.startsWith('wake stopped'))).toEqual([])
+
+  answers = true
+  await s.advance(1)
+  s.child(7).up(40123)
+  await s.advance(HEALTH_EVERY_MS)
+  expect(s.statuses.at(-1)).toMatchObject({ state: 'running' })
+  expect(s.statuses.at(-1)?.retryAt).toBeUndefined()
+  // Up again: a crash is a first one.
+  s.child(7).exit(1)
+  expect(s.printed.at(-1)).toBe('wake stopped (exit 1). It starts again in 2 s.')
+})
+
+test('a try that ends with an error is the last (#1632)', async () => {
+  const s = supervised(() => false)
+  await missedFive(s)
+  await s.advance(PARKED_RETRY_MS)
+  s.child(6).stderr('TypeError: broken')
+  s.child(6).exit(1)
+  expect(s.statuses.at(-1)).toMatchObject({ state: 'crashed', error: 'TypeError: broken' })
+  expect(s.statuses.at(-1)?.retryAt).toBeUndefined()
+  await s.advance(3 * PARKED_RETRY_MS)
+  expect(s.children).toHaveLength(6)
+})
+
+test('a port taken on a try is the last one too (#1632)', async () => {
+  const s = supervised(() => false)
+  await missedFive(s)
+  await s.advance(PARKED_RETRY_MS)
+  s.child(6).exit(PORT_TAKEN_EXIT)
+  await s.advance(3 * PARKED_RETRY_MS)
+  expect(s.children).toHaveLength(6)
+})
+
+test('a code change does not wait for the next try (#1632)', async () => {
+  const s = supervised(() => false)
+  await missedFive(s)
+  s.supervisor.codeChanged()
+  expect(s.children).toHaveLength(6)
+  expect(s.statuses.at(-1)).toMatchObject({ state: 'starting' })
+  // The series of five is new, and the try it was waiting for does not come on top.
+  await s.advance(HUNG_MS)
+  expect(s.printed.at(-1)).toBe('wake stopped (exit killed). It starts again in 2 s.')
+})
+
+for (const error of [1, 3, 5]) {
+  test(`four stops for missed health checks and an error exit (number ${error}) stay parked (#1632)`, async () => {
+    const s = supervised(() => false)
+    s.supervisor.start()
+    for (let n = 1; n <= 5; n++) {
+      if (n === error) s.child(n).exit(1)
+      else await s.advance(HUNG_MS)
+      if (n < 5) await s.advance(30_000)
+    }
+    expect(s.statuses.at(-1)?.state).toBe('crashed')
+    expect(s.statuses.at(-1)?.retryAt).toBeUndefined()
+    await s.advance(3 * PARKED_RETRY_MS)
+    expect(s.children).toHaveLength(5)
+  })
+}
