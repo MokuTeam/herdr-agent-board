@@ -5,7 +5,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isRecord, updateJson } from './json-store.ts'
+import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 
 const secretFile = () => join(stateDir(), 'closed-secret')
@@ -46,31 +46,40 @@ const isReplies = (v: unknown): v is Replies => isRecord(v)
 export function newReply(from: string, to: string): string {
   const token = `reply-${randomBytes(8).toString('hex')}`
   mkdirSync(stateDir(), { recursive: true })
+  let kept = token
   updateJson(
     repliesFile(),
     seen => {
-      const rows = Object.entries({ ...seen, [token]: { from, to, at: Date.now() } })
+      // The same pair keeps its unused address: a line listed or delivered again mints no other.
+      const old = Object.entries(seen ?? {}).find(([, r]) => r.from === from && r.to === to)
+      if (old) kept = old[0]
+      const rows = Object.entries({ ...seen, [kept]: { from, to, at: Date.now() } })
       return Object.fromEntries(rows.sort((a, b) => b[1].at - a[1].at).slice(0, KEPT))
     },
     isReplies,
+    { mode: 0o600 },
   )
-  return token
+  return kept
 }
 
-/** Who `token` answers to, when it is `from`'s and not used yet; it is used up by this. */
-export function takeReply(token: string, from: string): string | null {
+/** Who `token` answers to, when it is `from`'s and not used yet. */
+export function peekReply(token: string, from: string): string | null {
   if (!REPLY.test(token)) return null
-  let to: string | null = null
+  const seen = readJson(repliesFile(), isReplies)
+  const hit = seen && Object.hasOwn(seen, token) ? seen[token] : undefined
+  return hit?.from === from ? hit.to : null
+}
+
+/** `token` is used up: only once what it sent was taken. */
+export function spendReply(token: string): void {
   updateJson(
     repliesFile(),
     seen => {
-      const hit = seen && Object.hasOwn(seen, token) ? seen[token] : undefined
-      if (!seen || hit?.from !== from) return undefined
-      to = hit.to
+      if (!seen || !Object.hasOwn(seen, token)) return undefined
       const { [token]: _, ...rest } = seen
       return rest
     },
     isReplies,
+    { mode: 0o600 },
   )
-  return to
 }

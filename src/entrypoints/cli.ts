@@ -183,7 +183,7 @@ import {
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
-import { takeReply } from '../adapters/closed-store.ts'
+import { peekReply, spendReply } from '../adapters/closed-store.ts'
 import { codexStartArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
@@ -710,6 +710,8 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
   }
   if (cmd === 'schedule' && (flagWords.includes('--all') || flagWords.includes('--move'))) throw refused()
   if ((cmd === 'thread' || cmd === 'send') && nodeConfig(cfg.node)) throw refused()
+  // The relay speaks to the server as whoever its env or flag names; a closed session has no use for it.
+  if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
   if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
   if (cmd === 'presence' && words.length > 0) throw refused()
   if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
@@ -1051,8 +1053,27 @@ async function boardProfiles(): Promise<ProfileSet> {
   return isRecord(own) && typeof own.dir === 'string' ? profileSet(set.list, own.dir) : set
 }
 
+/**
+ * `board send`, and for a closed profile's answer (#1642): its address is used up only once the send
+ * was taken, and a refusal says nothing of who it was to.
+ */
+async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof sendOnce> {
+  const word = args[0].trim()
+  const answering = closed && peekReply(word, closed.self) !== null
+  const r = await sendOnce(...args)
+  if (!answering) return r
+  if (r.code === 0) {
+    spendReply(word)
+    return r
+  }
+  // What the board says of itself names nobody; anything else may, and is not repeated.
+  const own = r.err.filter(l => l.startsWith('the board '))
+  const err = 'board send: not sent: check the text and the files; the address still works'
+  return { code: r.code, out: [], err: [...own, err] }
+}
+
 /** Shared implementation of `board send` (#619, #1035, #1126) and MCP `SendMessage` (#628). */
-async function runSend(
+async function sendOnce(
   to: string,
   message: string,
   {
@@ -1071,7 +1092,7 @@ async function runSend(
   let answers: string | null = null
   if (closed) {
     if (node) return { code: 1, out: [], err: ['board send: not available to sessions of this profile'] }
-    answers = takeReply(to.trim(), s.key)
+    answers = peekReply(to.trim(), s.key)
   }
   if (node) {
     const { callBoard } = await import('./node-call.ts')
@@ -1305,7 +1326,11 @@ async function runAgents({
         : "the other machines' sessions are not in this list"
     err.push(`note: ${why}: ${what}`)
   }
-  if (json) return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline }))], err }
+  if (json) {
+    const shut = closedKeys(items)
+    const views = A.agentViewsOf(targets, { selfKey, offline }).map(v => (shut.has(v.key) ? { ...v, closed: true } : v))
+    return { code: 0, out: [JSON.stringify(views)], err }
+  }
   const shut = hasClosedProfile(readConfigFile()) ? closedKeys(items) : undefined
   const lines = A.formatAgentLines(targets, {
     selfKey,

@@ -373,3 +373,110 @@ test('#1642 threads: its own lane where its profile takes part, others named by 
   expect(printed).not.toContain(`${MARK}name`)
   expect(printed).not.toContain(OTHER)
 })
+
+test('#1642 no variable, flag or id of its own opens a closed session', async () => {
+  const { box, own, work } = await world(true)
+  const asClosed = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const clean = async (args: string[], env: Record<string, string>, file = 'cli.ts') => {
+    const r = await run(box, file, args, env)
+    expect(r.text, `${args.join(' ')} ${JSON.stringify(env)}`).not.toContain(MARK)
+    return r
+  }
+  // An owner service's key, by its shape alone.
+  await clean(['list'], {
+    CLAUDE_CODE_SESSION_ID: 'owner-service-00000000-0000-0000-0000-000000000000',
+    CLAUDE_CONFIG_DIR: work,
+  })
+  // The relay: as another session, by a flag or by the env.
+  for (const args of [
+    ['mcp', '--http'],
+    ['mcp', '--http', '--session', OTHER],
+    ['mcp', '--session', 'x'],
+  ])
+    expect((await clean(args, asClosed)).text).toContain('not available')
+  // Through the MCP server an id no card goes by is closed.
+  await clean(['list'], { CLAUDE_CODE_SESSION_ID: 'x', BOARD_VIA_MCP: '1' })
+  // The board's own start marks, set by hand.
+  for (const mark of ['BOARD_OWNER_START', 'BOARD_SPAWN_CHILD']) {
+    const r = await clean(
+      ['--name', 'x', '--cwd', box.dir, '--profile', 'default'],
+      { ...asClosed, [mark]: '1' },
+      'spawn-agent.ts',
+    )
+    expect(r.text).toContain('not available')
+  }
+  // A process of a closed session: neither another agent's mark nor another session's id opens it.
+  registerClaude(work, ME)
+  await clean(['list'], { BOARD_VIA_MCP: 'codex' })
+  await clean(['list'], { CODEX_THREAD_ID: 'x' })
+  await clean(['list'], { CLAUDE_CODE_SESSION_ID: OTHER })
+  await clean(['list'], { CLAUDE_CODE_SESSION_ID: OTHER, BOARD_VIA_MCP: '1' })
+  await clean(['list'], { CLAUDE_CODE_SESSION_ID: OTHER, CLAUDE_CONFIG_DIR: own })
+})
+
+test('#1642 an answer that was not sent keeps its address and names nobody', async () => {
+  // A stand-in for the running board: a send needs its list of sessions.
+  const items = [
+    { key: ME, session: ME, agent: 'claude', name: 'Mine', pane: 'p1', status: 'idle', profile: 'work', closed: true },
+    {
+      key: OTHER,
+      session: OTHER,
+      agent: 'claude',
+      name: `${MARK}name`,
+      pane: 'p3',
+      status: 'idle',
+      profile: 'default',
+    },
+  ]
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ items }) })
+  const { box, work } = await world(true, { web: true, port: server.port })
+  const env = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const veil = async (from: string) => {
+    const r = await run(
+      box,
+      '../../test/support/closed-veil-run.ts',
+      [],
+      {},
+      {
+        item: { key: ME, profile: 'work' },
+        entry: { id: 'x', key: ME, text: 'q', next: Date.now(), from: { key: from, name: `${MARK}name` } },
+      },
+    )
+    return r.text.match(/reply-[0-9a-f]{16}/)?.[0] as string
+  }
+  const send = (to: string, text: string) => run(box, 'cli.ts', ['send', to, text], env)
+  const gone = '0f0f0f0f-1111-4222-8333-444455556666'
+  const lost = await veil(gone)
+  for (const r of [await send(lost, 'hello'), await send(lost, 'again')]) {
+    expect(r.code).toBe(1)
+    expect(r.text).not.toContain(gone)
+    expect(r.text).toContain('the address still works')
+  }
+  const there = await veil(OTHER)
+  // The same pair keeps one address while it is unused.
+  expect(await veil(OTHER)).toBe(there)
+  expect((await send(there, 'x'.repeat(2001))).code).toBe(1)
+  expect((await send(there, 'short')).text).toContain('ok · reply queued')
+  expect((await send(there, 'twice')).code).toBe(1)
+  server.stop(true)
+})
+
+test('#1642 a share asked for names nobody to a closed session', async () => {
+  const { box, own, work } = await world(true, { threads: { enabled: true, agents: true } })
+  const closedEnv = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const openEnv = { CLAUDE_CODE_SESSION_ID: OTHER, CLAUDE_CONFIG_DIR: own }
+  const thread = (args: string[], env: Record<string, string>) => run(box, 'cli.ts', ['thread', ...args], env)
+  expect((await thread(['new', '--lane', 'minelane', '--to', ME, 'shared work'], openEnv)).code).toBe(0)
+  const asked = await thread(['share', 'minelane-1', `${MARK}person`], openEnv)
+  expect(asked.code, asked.text).toBe(0)
+  for (const args of [
+    ['show', 'minelane-1'],
+    ['show', 'minelane-1', '--json'],
+    ['list', '--json'],
+    ['changes', '--json'],
+  ]) {
+    const r = await thread(args, closedEnv)
+    expect(r.code, r.text).toBe(0)
+    expect(r.text).not.toContain(`${MARK}person`)
+  }
+})
