@@ -9,6 +9,7 @@ import { runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
 // model, answered for a turn begun after the last refusal, says the account takes work again.
 
 const CWD = '/work/project'
+const SID3 = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
 const item = { pane: 'pane1', session: SID, agent: 'claude', name: 'Held', cwd: CWD }
 /** Times, in minutes after the held session was refused. */
 const START = Date.now() - 3_600_000
@@ -31,6 +32,7 @@ const refusal = (min: number): string =>
 interface Other {
   lines: string[]
   asked: number
+  id?: string
   /** Another profile's folder. */
   profile?: string
 }
@@ -41,8 +43,9 @@ async function send(others: Other[]): Promise<{ ok: boolean; limit?: boolean; ty
   const claude = join(home, '.claude')
   runningSession(claude, { id: SID, name: 'Held', cwd: CWD, lines: [answer(-5), refusal(0)] })
   for (const o of others) {
-    runningSession(o.profile ? join(home, o.profile) : claude, { id: SID2, name: 'Other', cwd: CWD, lines: o.lines })
-    card(box, SID2, at(o.asked))
+    const id = o.id ?? SID2
+    runningSession(o.profile ? join(home, o.profile) : claude, { id, name: 'Other', cwd: CWD, lines: o.lines })
+    card(box, id, at(o.asked))
   }
   box.state({
     'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } } } },
@@ -77,6 +80,20 @@ test.each<[string, Other[]]>([
     [{ lines: [answer(-2), said(11, '<synthetic>', 'No response requested.')], asked: 10 }],
   ],
   ['it was refused itself since', [{ lines: [answer(11), refusal(20)], asked: 19 }]],
+  [
+    'a session on another model was refused since',
+    [
+      { lines: [answer(11)], asked: 10 },
+      { id: SID3, lines: [answer(-2, 'claude-sonnet-5-6'), refusal(20)], asked: 19 },
+    ],
+  ],
+  [
+    'a session with no model yet was refused since',
+    [
+      { lines: [answer(11)], asked: 10 },
+      { id: SID3, lines: [refusal(20)], asked: 19 },
+    ],
+  ],
   ['it runs in another profile', [{ lines: [answer(11)], asked: 10, profile: '.claude-work' }]],
 ])('it goes on waiting when %s', async (_, others) => {
   expect(await send(others)).toMatchObject({ ok: false, limit: true, typed: 0 })

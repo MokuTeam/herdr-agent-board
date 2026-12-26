@@ -606,9 +606,9 @@ export async function readyToSleep(
 /**
  * Whether the account takes work again although `item` still shows its wait for the usage limit (an
  * early reset leaves that line up until Claude's own time). Said by another session of the same profile
- * and model on this computer: a real reply to a turn begun after the latest refusal any of them got.
- * A limit can be one model's, so another model's reply says nothing; a subagent's and a `<synthetic>`
- * line are not the session's model (core/transcript.ts).
+ * and model on this computer: a real reply to a turn begun after the latest refusal any session of the
+ * profile got. A limit can be one model's, so another model's reply says nothing; a subagent's and a
+ * `<synthetic>` line are not the session's model (core/transcript.ts).
  */
 function limitOver(deps: Deps, item: Item): boolean {
   const dir = itemProfile(item, deps.profiles().list)?.dir ?? item.profileFolder
@@ -620,9 +620,10 @@ function limitOver(deps: Deps, item: Item): boolean {
   let answered = 0
   for (const [id, s] of home.liveSessions()) {
     const info = id === item.session ? null : home.transcriptInfo(home.transcriptPath(id, s.cwd ?? ''))
-    if (info?.model !== mine.model) continue
+    if (!info) continue
+    // Most limits are the account's: a later refusal of any model, or of none yet, closes it again.
     if (info.lostAccess?.kind === 'limit') refused = Math.max(refused, info.lostAccess.at)
-    else if (!info.lostAccess) {
+    else if (!info.lostAccess && info.model === mine.model) {
       const asked = readCard(id)?.lastPromptAt ?? 0
       if (asked && (info.modelAt ?? 0) > asked) answered = Math.max(answered, asked)
     }
