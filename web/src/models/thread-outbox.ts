@@ -21,8 +21,10 @@ export interface OutMessage {
   at: number
   /** The newest entry the thread had when it was written: the message comes after it. */
   after: number
-  /** unknown: no answer came, so it may have been written. */
-  state: 'sending' | 'sent' | 'failed' | 'unknown'
+  /** checking: no answer came, the thread is being asked by the number; unknown: it could not be asked. */
+  state: 'sending' | 'sent' | 'failed' | 'checking' | 'unknown'
+  /** No answer came and the thread did not have it: a repeat asks once more first. */
+  lost?: boolean
   why?: string
   /** Tries the board refused: each asks the relay anew (it would answer the same refusal again). */
   refused: number
@@ -58,7 +60,7 @@ export function agentOf(op: OutMessage['op'], reply: Record<string, unknown>): D
 export function entryOfMessage(m: OutMessage, entries: readonly ThreadEntryView[]): ThreadEntryView | null {
   return (
     entries.find(e => e.id === m.id || e.id === m.entry) ??
-    (m.state === 'unknown'
+    (m.state === 'checking' || m.state === 'unknown'
       ? entries.find(
           e =>
             isOwnerParty(e.author) && e.seq > m.after && e.text === m.text && (e.files?.length ?? 0) === m.files.length,
@@ -82,12 +84,14 @@ const isMessage = (v: unknown): v is OutMessage => {
   )
 }
 
-/** What the browser kept; a message still "sending" then has no answer to come any more. */
+/** What the browser kept; a message with no end then has no answer to come any more: it is asked about. */
 export function readKept(storage: Pick<Storage, 'getItem'>): OutMessage[] {
   try {
     const list: unknown = JSON.parse(storage.getItem(KEY) ?? '[]')
     return Array.isArray(list)
-      ? list.filter(isMessage).map(m => (m.state === 'sending' ? { ...m, state: 'unknown' as const } : m))
+      ? list
+          .filter(isMessage)
+          .map(m => (m.state === 'sending' || m.state === 'unknown' ? { ...m, state: 'checking' as const } : m))
       : []
   } catch {
     return []

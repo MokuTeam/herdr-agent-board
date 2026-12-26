@@ -91,9 +91,12 @@ function SendMark({ m, onRetry, onEdit }: { m: OutMessage; onRetry(): void; onEd
           <button type="button" className="mini" data-retry onClick={onRetry}>
             {t('detail.retry')}
           </button>
-          <button type="button" className="mini" data-edit onClick={onEdit}>
-            {t('queue.edit')}
-          </button>
+          {/* Only one surely not written: edited, it goes as another message. */}
+          {m.state === 'failed' && (
+            <button type="button" className="mini" data-edit onClick={onEdit}>
+              {t('queue.edit')}
+            </button>
+          )}
         </>
       )}
     </span>

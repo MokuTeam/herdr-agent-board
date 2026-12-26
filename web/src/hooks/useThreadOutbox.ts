@@ -1,8 +1,8 @@
 // The page's one outbox for thread messages (#1680, models/thread-outbox.ts): it outlives the panel,
 // so a message goes on its way, and says how it went, with the window closed.
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import type { Delivery, ThreadEntryView } from '../../../src/core/work-threads.ts'
-import { ApiError, answerLost, api, errorText, postJson, replyOf } from '../api/client.ts'
+import { ApiError, api, errorText, postJson, replyOf } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { newDraftId } from '../models/drafts.ts'
 import { ownerPost } from '../models/team-confirm.ts'
@@ -57,6 +57,36 @@ export const rereadThread = (): void => set({ version: now().version + 1 })
 /** Tests only: the page as just loaded. */
 export function forgetOutbox(): void {
   state = null
+  asking.clear()
+}
+
+/** The thread's entry that is this message: null when it has none, undefined when it could not be read. */
+async function written(m: OutMessage): Promise<ThreadEntryView | null | undefined> {
+  const view = await api
+    .get(
+      `/api/threads/${encodeURIComponent(m.thread)}?full=1`,
+      (v: unknown): v is { entries: ThreadEntryView[] } => Array.isArray((v as { entries?: unknown } | null)?.entries),
+      { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_MS) },
+    )
+    .catch(() => null)
+  return view ? entryOfMessage(m, view.entries) : undefined
+}
+
+/** The messages being asked about now. */
+const asking = new Set<string>()
+
+/** After no answer (#1680): the thread is asked whether it has the message, before any repeat is offered. */
+async function check(id: string): Promise<void> {
+  const m = now().list.find(x => x.id === id)
+  if (!m || m.state !== 'checking' || asking.has(id)) return
+  asking.add(id)
+  const had = await written(m)
+  asking.delete(id)
+  // Taken back, or found by the feed, meanwhile.
+  if (now().list.find(x => x.id === id)?.state !== 'checking') return
+  if (had) put({ ...m, state: 'sent', entry: had.id, agent: had.delivery ?? 'unknown' })
+  else put(had === null ? { ...m, state: 'failed', lost: true, why: '' } : { ...m, state: 'unknown' })
+  rereadThread()
 }
 
 /** The thread has these: they leave the outbox, and keep "Sent" under them. */
@@ -102,6 +132,10 @@ export function useThreadOutbox(onSent?: (reply: Record<string, unknown>) => voi
   const t = useT()
   const s = useSyncExternalStore(subscribe, now, now)
   useHoldReload(s.list.some(m => m.state === 'sending'))
+  // What an earlier page left with no end.
+  useEffect(() => {
+    for (const m of now().list) if (m.state === 'checking') void check(m.id)
+  }, [])
 
   async function go(m: OutMessage, shared: boolean): Promise<void> {
     const path = `/api/threads/${encodeURIComponent(m.thread)}`
@@ -119,9 +153,11 @@ export function useThreadOutbox(onSent?: (reply: Record<string, unknown>) => voi
       put({ ...m, state: 'sent', ...(typeof entry === 'string' && { entry }), ...(agent && { agent }) })
       onSent?.(reply)
     } catch (err) {
-      const not = surelyNotWritten(err)
-      const why = !not && answerLost(err) ? '' : errorText(err, t)
-      put({ ...m, state: not ? 'failed' : 'unknown', why, refused: m.refused + (not ? 1 : 0) })
+      if (surelyNotWritten(err)) put({ ...m, state: 'failed', why: errorText(err, t), refused: m.refused + 1 })
+      else {
+        put({ ...m, state: 'checking', why: '' })
+        return check(m.id)
+      }
     }
     rereadThread()
   }
@@ -135,28 +171,15 @@ export function useThreadOutbox(onSent?: (reply: Record<string, unknown>) => voi
     },
     retry(id, shared) {
       const m = now().list.find(x => x.id === id)
-      if (!m || m.state === 'sending' || m.state === 'sent') return
+      if (!m || (m.state !== 'failed' && m.state !== 'unknown')) return
       const next: OutMessage = { ...m, state: 'sending', why: '' }
       put(next)
       // One that may have been written is looked for first: a board before #1680 cannot tell by the number.
       void (async () => {
-        if (m.state === 'unknown') {
-          const view = await api
-            .get(
-              `/api/threads/${encodeURIComponent(m.thread)}?full=1`,
-              (v: unknown): v is { entries: ThreadEntryView[] } =>
-                Array.isArray((v as { entries?: unknown } | null)?.entries),
-              { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_MS) },
-            )
-            .catch(() => null)
-          const had = view && entryOfMessage(m, view.entries)
-          if (had) {
-            set({ sent: new Map(now().sent).set(had.id, 'unknown') })
-            drop(id)
-            return rereadThread()
-          }
-        }
-        await go(next, shared)
+        const had = m.state === 'unknown' || m.lost ? await written({ ...m, state: 'unknown' }) : null
+        if (!had) return go(next, shared)
+        put({ ...next, state: 'sent', entry: had.id, agent: had.delivery ?? 'unknown' })
+        rereadThread()
       })()
     },
     remove(id) {

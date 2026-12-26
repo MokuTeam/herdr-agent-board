@@ -118,10 +118,15 @@ interface Post {
 }
 
 /** The board's answers held until the test gives them; `reads`: what a read of the thread gets. */
-function server(reads: ThreadEntryView[] = []): Post[] {
+function server(reads: ThreadEntryView[] = [], net: { away?: boolean; held?: (() => void)[] } = {}): Post[] {
   const posts: Post[] = []
   globalThis.fetch = ((_url: string, init?: RequestInit) => {
-    if (init?.method !== 'POST') return Promise.resolve(Response.json({ ...VIEW, entries: reads }))
+    if (init?.method !== 'POST') {
+      const read = () =>
+        net.away ? Response.json({ ok: false }, { status: 503 }) : Response.json({ ...VIEW, entries: reads })
+      const held = net.held
+      return held ? new Promise<Response>(done => held.push(() => done(read()))) : Promise.resolve(read())
+    }
     return new Promise<Response>((resolve, reject) => {
       posts.push({
         body: JSON.parse(String(init.body)),
@@ -211,46 +216,83 @@ test('a refusal says why, keeps the text over a closed window, and Retry carries
   await ui.close()
 })
 
-test('no answer is not "not sent": it says so, repeats under one key, and goes when the thread has it', async () => {
+test('no answer: it is checked by the number before anything is offered', async () => {
+  const net = { held: [] as (() => void)[] }
+  const reads: ThreadEntryView[] = []
+  const posts = server(reads, net)
+  const ui = await render()
+  await send('check row 3')
+  await posts[0]?.lose()
+  expect(states()).toEqual(['checking'])
+  expect(q('.wt-scroll')?.textContent).toContain('Checking whether it was written')
+  expect(all('[data-retry], [data-edit]')).toHaveLength(0)
+  // It was written: sent, and nothing to repeat.
+  reads.push(entry(String(posts[0]?.body.requestId), { delivery: 'delivered' }))
+  await act(async () => {
+    net.held[0]?.()
+    await tick()
+  })
+  expect(states()).toEqual(['sent'])
+  await ui.update({ ...VIEW, entries: reads })
+  expect(all('.team-msg')).toHaveLength(1)
+  expect(q('[data-agent]')?.textContent).toBe('Delivered to the agent')
+  expect(posts).toHaveLength(1)
+  await ui.close()
+})
+
+test('no answer and surely not written: "Not sent", with Retry under the same number and Edit', async () => {
   const posts = server()
   const ui = await render()
   await send('check row 3')
   await posts[0]?.lose()
-  expect(states()).toEqual(['unknown'])
-  expect(q('.wt-scroll')?.textContent).toContain('No answer: it may have been written')
+  expect(states()).toEqual(['failed'])
+  expect(q('[data-send-state]')?.textContent).toContain('Not sent')
+  expect(all('[data-edit]')).toHaveLength(1)
   await click('[data-retry]')
   expect(posts[1]?.body.requestId).toBe(posts[0]?.body.requestId)
   expect(posts[1]?.idem).toBe(posts[0]?.idem)
-  await posts[1]?.answer(502, { ok: false, error: 'master-relay-unknown' })
-  expect(states()).toEqual(['unknown'])
-  await ui.update({ ...VIEW, entries: [entry(String(posts[0]?.body.requestId), { delivery: 'delivered' })] })
-  expect(states()).toEqual(['sent'])
-  expect(all('.team-msg')).toHaveLength(1)
-  expect(q('[data-agent]')?.textContent).toBe('Delivered to the agent')
   await ui.close()
 })
 
-test('a board before the request number: what it wrote is found before a repeat, which is not sent', async () => {
+test('no answer and the master away: unknown, Retry under the same number, no Edit', async () => {
+  const net = { away: true }
+  const posts = server([], net)
+  const ui = await render()
+  await send('check row 3')
+  await posts[0]?.answer(502, { ok: false, error: 'master-relay-unknown' })
+  expect(states()).toEqual(['unknown'])
+  expect(q('[data-send-state]')?.textContent).toContain('Unknown')
+  expect(all('[data-edit]')).toHaveLength(0)
+  await click('[data-retry]')
+  expect(posts[1]?.body.requestId).toBe(posts[0]?.body.requestId)
+  expect(posts[1]?.idem).toBe(posts[0]?.idem)
+  await ui.close()
+})
+
+test('a board before the request number: what it wrote is found by its words, and is not sent again', async () => {
   const reads: ThreadEntryView[] = []
-  const posts = server(reads)
+  const net = { away: true }
+  const posts = server(reads, net)
   const ui = await render()
   await send('check row 3')
   await posts[0]?.lose()
   reads.push(entry('its-own-id'))
+  net.away = false
   await click('[data-retry]')
   expect(posts).toHaveLength(1)
   expect(all('[data-retry]')).toHaveLength(0)
   await ui.close()
 })
 
-test('closing the window while it is being sent keeps it, as one of unknown end', async () => {
+test('closing the window while it is being sent keeps it, and the next page asks about it', async () => {
   server()
   let ui = await render()
   await send('check row 3')
   await ui.close()
   forgetOutbox()
   ui = await render()
-  expect(states()).toEqual(['unknown'])
+  await act(tick)
+  expect(states()).toEqual(['failed'])
   expect(q('.wt-scroll')?.textContent).toContain('check row 3')
   await click('[data-edit]')
   expect((q('.wt-foot textarea') as HTMLTextAreaElement).value).toBe('check row 3')
