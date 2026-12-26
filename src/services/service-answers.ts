@@ -19,6 +19,7 @@ import {
   voidAnswer,
 } from '../adapters/decision-store.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
+import { knobMs } from '../adapters/pacing.ts'
 import { addEntry, getEntry, removeEntry } from '../adapters/schedule-store.ts'
 import {
   answerHash,
@@ -410,7 +411,10 @@ function claim(
     const result = resultOf(readCard(to.session))
     const pending = { session: to.session, name: to.name, line, ...(to.thread && { thread: to.thread }), result }
     const thread = to.thread && { thread: to.thread }
-    const confirm = isConfirm(ids) && { confirm: true as const }
+    const confirm = isConfirm(ids) && { confirm: { session: to.session, result, ...thread } }
+    // This board's card keeps the question as waiting for its line, until the owner writes there.
+    if (confirm && !parseNodeKey(to.session))
+      updateCard(to.session, c => (c ? { ...c, confirming: [...(c.confirming ?? []), ...ids] } : undefined))
     const hash = answerHash(text)
     const answer = { service: service.key, hash, at: now, options: [...options], ...thread, ...confirm, pending }
     for (const one of ids) noteAnswer(one, answer)
@@ -502,41 +506,79 @@ export function auditAnswer(
 /** Whether any of these questions is a confirmation (#1647). */
 export const isConfirm = (ids: readonly string[]): boolean => ids.some(id => markOf(id)?.mark === 'confirm')
 
+/** How long a confirmation waits for its line to be typed: asked for now, not for after a break. */
+const confirmTtlMs = (): number => knobMs('BOARD_CONFIRM_TTL_MS', 10 * 60_000)
+
 /**
- * Whether a confirmation's line may still be typed into `session`: recorded, not noted as typed or
- * undelivered, still waiting here, and under a grant the owner has not taken away. Asked right before
- * the typing, by this board's schedule and by a node's board (the `answer-check` call).
+ * Whether the session has said something since it was confirmed: the owner wrote in its terminal
+ * (this board's card; a node looks at its own), it asked again, finished, or closed the thread.
+ */
+function saidSince(session: string, id: string, a: ServiceAnswer): boolean {
+  if (!a.confirm) return true
+  if (!parseNodeKey(session) && !readCard(session)?.confirming?.includes(id)) return true
+  const to = { ...a.confirm, name: '', line: '' }
+  return withThreadsDb(false, db => !db || movedOn(db, to, id, a.at))
+}
+
+/**
+ * The one look before a confirmation's line is typed, for this board's sends and schedule and for a
+ * node's board (the `answer-check` call): recorded for this very session and still waiting in its
+ * place, not typed or given up, under a grant the owner has not taken away, not old, and the session
+ * has moved on in no way.
  */
 export function confirmStands(session: string, ids: readonly string[]): boolean {
   return (
     ids.length > 0 &&
     ids.every(id => {
       const a = serviceAnswer(id)
-      if (!a?.confirm || a.lost || a.sent) return false
+      if (a?.confirm?.session !== session || a.lost || a.sent) return false
       const since = grantOf(a.service)?.confirmsSince
-      if (since === undefined || a.at < since) return false
-      return a.pending ? a.pending.session === session : !!a.queued && getEntry(a.queued)?.key === session
+      if (since === undefined || a.at < since || Date.now() - a.at > confirmTtlMs()) return false
+      const entry = a.queued ? getEntry(a.queued) : null
+      const inPlace = a.pending ? a.pending.session === session : entry?.key === session && !entry.movedFrom
+      return inPlace && !saidSince(session, id, a)
     })
   )
+}
+
+function unmark(session: string, ids: readonly string[]): void {
+  updateCard(session, c => {
+    if (!c?.confirming) return undefined
+    const { confirming, ...rest } = c
+    const left = confirming.filter(id => !ids.includes(id))
+    return left.length ? { ...rest, confirming: left } : rest
+  })
 }
 
 /** The schedule typed these lines: nothing is left to take back or to report as lost. */
 export function confirmSent(ids: readonly string[]): void {
   for (const id of ids) {
     const done = serviceAnswer(id)
-    if (done?.confirm) noteAnswer(id, { ...done, sent: true })
+    if (!done?.confirm) continue
+    noteAnswer(id, { ...done, sent: true })
+    unmark(done.confirm.session, ids)
   }
 }
 
 /**
- * A confirmation whose line left the schedule untyped, by whatever way (its session gone, the entry
- * cancelled, held by the archive): recorded as not delivered and not in force.
+ * A confirmation that no longer stands while its line waits, or whose line left the schedule untyped
+ * by whatever way: taken out and recorded as not delivered and not in force. The question goes back to
+ * the owner only where the session has neither moved on nor gone elsewhere.
  */
 export function settleConfirms(): void {
-  const gone = new Map<string, string[]>()
-  for (const { id, queued } of waitingConfirms())
-    if (!getEntry(queued)) gone.set(queued, [...(gone.get(queued) ?? []), id])
-  for (const ids of gone.values()) lostAnswer(ids, true)
+  const lost = new Map<string, { ids: string[]; reopen: boolean }>()
+  for (const { id, queued, session } of waitingConfirms()) {
+    if (confirmStands(session, [id])) continue
+    const a = serviceAnswer(id)
+    const entry = getEntry(queued)
+    const reopen = !!a && !(entry && (entry.key !== session || entry.movedFrom)) && !saidSince(session, id, a)
+    const one = lost.get(queued) ?? { ids: [], reopen }
+    lost.set(queued, { ids: [...one.ids, id], reopen: one.reopen && reopen })
+  }
+  for (const [queued, { ids, reopen }] of lost) {
+    removeEntry(queued, 'cancelled')
+    lostAnswer(ids, reopen)
+  }
 }
 
 // The questions whose line is on its way right now: a repeat meanwhile types nothing.
@@ -566,7 +608,9 @@ async function deliver(
       return ((confirm ? grant?.confirmsSince : grant?.answersSince) ?? Number.POSITIVE_INFINITY) <= taken
     }
     const takes = () => app.takes(session, confirm ? 'confirm' : 'ok')
-    const check = { asked: [...ids], allowed: () => granted() && !!serviceAnswer(ids[0] as string)?.pending }
+    const allowed = () =>
+      confirm ? confirmStands(session, ids) : granted() && !!serviceAnswer(ids[0] as string)?.pending
+    const check = { asked: [...ids], allowed }
     // A node's line is the schedule's from the start: every try of it has one request id, so the node
     // knows a repeat of a send whose reply was lost.
     const told = !takes()
@@ -654,6 +698,7 @@ export function lostAnswer(ids: readonly string[], reopen = false): void {
     if (!done || done.lost) continue
     const { pending: _, queued: _q, ...rest } = done
     noteAnswer(id, { ...rest, lost: true })
+    if (done.confirm) unmark(done.confirm.session, [id])
     const service = ownerServices().find(s => s.key === done.service) ?? null
     auditAnswer(service, { id }, { refused: 'undelivered' })
     first ??= done

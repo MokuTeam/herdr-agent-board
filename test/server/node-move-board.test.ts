@@ -15,6 +15,10 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
+import { addOwnerService, setAnswerGrant } from '../../src/adapters/owner-services.ts'
+import { addEntry, listEntries } from '../../src/adapters/schedule-store.ts'
+import { noteAnswer, noteAsk, serviceAnswer } from '../../src/adapters/service-answers.ts'
+import { DECISIONS_FROM } from '../../src/core/decisions.ts'
 import type { Item } from '../../src/core/types.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { nodePair, type Pair } from '../support/node-pair.ts'
@@ -1437,3 +1441,55 @@ test('device move re-keys master-held schedule entries and watches across master
     node2Wake.close()
   }
 }, 120_000)
+
+test('board move --device leaves a waiting confirmation behind: never typed there, recorded as not delivered (#1647)', async () => {
+  const { pair, close } = await pairWithSession({ masterCfg: { scheduleTickSec: 0.2 } })
+  const saved = { APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA }
+  const box = pair.master.box
+  const atMaster = <T>(fn: () => T): T => {
+    Object.assign(process.env, { APPDATA: box.env.APPDATA, LOCALAPPDATA: box.env.LOCALAPPDATA })
+    try {
+      return fn()
+    } finally {
+      Object.assign(process.env, saved)
+    }
+  }
+  try {
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    resumable(node.box, join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x', 'web'))
+    mkdirSync(dirname(configPath(box)), { recursive: true })
+    writeFileSync(
+      configPath(box),
+      JSON.stringify({ ...pair.masterConfig, port: Number(new URL(pair.master.url).port) }),
+    )
+    // A confirmation taken and waiting for the session, as services/service-answers.ts leaves it.
+    atMaster(() => {
+      const added = addOwnerService('Trip')
+      if (!added.ok) throw new Error(added.error)
+      const key = added.service.key
+      setAnswerGrant(key, true)
+      setAnswerGrant(key, true, Date.now(), true)
+      noteAsk(['q1'], 'confirm', Date.now())
+      const line = 'answer to question q1: Delete'
+      const from = { ...DECISIONS_FROM }
+      const next = Date.now() + 3_600_000
+      const entry = { key: S, name: 'Atlas', text: line, at: Date.now(), next, from, asked: ['q1'], by: 'decisions' }
+      const queued = addEntry(entry, { overCap: true }).id
+      const confirmed = { session: S, result: '' }
+      noteAnswer('q1', { service: key, hash: 'h', at: Date.now(), queued, confirm: confirmed })
+    })
+    writeFileSync(join(box.cards, `${S}.json`), JSON.stringify({ ...cardOf(box), confirming: ['q1'] }))
+
+    const cli = await box.run('cli', { args: ['move', S, '--device', 'server-1'], env: {} }).exited
+    expect(cli.stdout).toContain('ok · 1 moved to server-1')
+    const there = join(stateFolder(node.box), 'schedule')
+    for (const f of readdirSync(there)) expect(readFileSync(join(there, f), 'utf8')).not.toContain('q1')
+    await waitFor(
+      async () => atMaster(() => serviceAnswer('q1')?.lost === true && !listEntries().some(e => e.asked)),
+      () => {},
+    )
+  } finally {
+    close()
+  }
+}, 90_000)

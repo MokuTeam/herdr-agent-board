@@ -40,9 +40,10 @@ function screen(box: Sandbox, id: string, sid: string, draft = ''): void {
   })
 }
 
-async function setup() {
+async function setup(env: Record<string, string> = {}) {
   const pair = await nodePair({
     count: 1,
+    masterEnv: env,
     masterCfg: { threads: true, decisions: true, scheduleTickSec: 0.2 },
     masterPanes: box => [pane(box, 'm1', M)],
     panes: (_id, box) => [pane(box, 'p1', A)],
@@ -169,6 +170,44 @@ for (const where of ['here', 'on a node'] as const) {
     expect(s.typed(w.box, 'Delete it?')).toEqual([])
   }, 120_000)
 }
+
+/** A prompt typed into the session: its own hook runs. */
+async function prompt(box: Sandbox, pane: string, sid: string, text: string): Promise<void> {
+  const hook = Bun.spawn([process.execPath, join(import.meta.dir, '../../src/entrypoints/hook.ts')], {
+    env: { ...box.env, HERDR_PANE_ID: pane },
+    stdin: new TextEncoder().encode(
+      JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sid, cwd: box.dir, prompt: text }),
+    ),
+    stdout: 'ignore',
+    stderr: 'inherit',
+  })
+  expect(await hook.exited).toBe(0)
+}
+
+for (const where of ['here', 'on a node'] as const)
+  for (const since of ['the owner answered in the terminal', 'the session asked again'] as const)
+    test(`a confirmation ${where} is not typed once ${since}`, async () => {
+      const s = await setup()
+      await s.ready()
+      const w = await waiting(s, where)
+      const [pane, sid, ask] = where === 'here' ? (['m1', M, s.onMaster] as const) : (['p1', A, s.onNode] as const)
+      if (since === 'the session asked again') expect((await ask('ask', 'Something else?')).code).toBe(0)
+      else await prompt(w.box, pane, sid, 'No. Keep it, do not delete anything.')
+      w.clear()
+      await until(async () => (await closed(s)).includes(LOST), 20_000)
+      await Bun.sleep(1000)
+      expect(s.typed(w.box, 'Delete it?')).toEqual([])
+    }, 120_000)
+
+test('a confirmation that waited too long is not typed', async () => {
+  const s = await setup({ BOARD_CONFIRM_TTL_MS: '4000' })
+  await s.ready()
+  const w = await waiting(s, 'here')
+  await until(async () => (await closed(s)).includes(LOST), 20_000)
+  w.clear()
+  await Bun.sleep(1000)
+  expect(s.typed(w.box, 'Delete it?')).toEqual([])
+}, 120_000)
 
 test('a node asks its master right before typing: the grant taken while the send is under way', async () => {
   const s = await setup()

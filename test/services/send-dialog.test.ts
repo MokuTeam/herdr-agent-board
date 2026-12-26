@@ -661,6 +661,15 @@ for (const [name, text, status, refusal] of [
   })
 }
 
+test('a permission taken back during the reads before Codex types: nothing typed (#1647)', async () => {
+  const box = await sandbox()
+  box.state(freshCodex(codexComposer()))
+  const opts = { ...SCHEDULED, allows: 1 }
+  const out = await box.run('send', { item: freshItem, cfg: { language: 'en' }, text: 'hello', opts }).exited
+  expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, closed: true })
+  expect(typed(box)).toEqual([])
+})
+
 for (const [name, codexRun, refusal] of [
   ['of the same terminal, started again', '21@term1', { replaced: true }],
   ['of another terminal', '11@term0', { replaced: true }],

@@ -294,15 +294,17 @@ and only for what the question names; the session gets the question whole, with 
 your request for confirmation through service <name>: <option>. It holds once and only for what this
 question names; it was not typed in this terminal." Without the grant at the time of asking it is
 listed with `why: "confirm_grant"`; from a node with an older board, `old_node`; a mark the board lost
-is `board_only`. A line that reaches a session only after a `/clear` says it is not an answer to that
-session. Passwords, keys and secret forms never go through a service: an answer that looks like a key
+is `board_only`. Passwords, keys and secret forms never go through a service: an answer that looks like a key
 is refused, and agents are told not to mark such a question. Stopping either grant or revoking the
 service takes the confirmations away; the audit log marks each with `confirm`.
 
 A confirmation on its way follows the grant and the question. It waits behind unsent text in the input
-box. Right before it is typed the board looks at the grant again, and a node asks its board; where the
-node cannot ask, nothing is typed. A line that did not get there (grant taken away, question closed,
-session gone, entry cancelled) is recorded as not delivered and not in force. A session of a closed
+box, **ten minutes at most**: it was asked for an action now, and after a break the question is asked
+again. Right before it is typed the board looks again: the grant is there, the session has not asked
+anything else or finished, and you have not written in its terminal. A node asks your board and looks
+at its own card; where it cannot ask, nothing is typed. A pending confirmation does not follow the
+session elsewhere: a move to another device, `/clear`, a handoff, a switch of agent or the archive end
+it. A line that did not get there is recorded as not delivered and not in force. A session of a closed
 profile cannot ask for one.
 
 One rare case can type a line twice: a node's board restarted after typing it and before its reply

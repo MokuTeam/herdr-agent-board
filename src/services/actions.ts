@@ -1315,8 +1315,15 @@ export async function send(
     if (allowedNow && !(await allowedNow())) return closed()
     if (stillOpen && !stillOpen()) return closed()
     if (verifyDelivery && isCodexItem(item)) {
-      const permit = stillOpen ? () => stillOpen() && (permitCodexDelivery?.() ?? true) : permitCodexDelivery
-      return await submitCodexReminder(deps, item, pane, text, free, permit, codexRun)
+      let refused = false
+      // Asked again inside, after Codex's own reads and right before it types.
+      const may = async () => {
+        refused = (!!allowedNow && !(await allowedNow())) || (!!stillOpen && !stillOpen())
+        return !refused && (permitCodexDelivery?.() ?? true)
+      }
+      const permit = allowedNow || stillOpen ? may : permitCodexDelivery
+      const typed = await submitCodexReminder(deps, item, pane, text, free, permit, codexRun)
+      return refused ? closed() : typed
     }
     if (permitAgyDelivery) {
       const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))

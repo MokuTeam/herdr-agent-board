@@ -251,6 +251,9 @@ async function main(): Promise<void> {
     const piPatch: CardPatch = boardKey ? { ...profileReport(boardCard, dir, profiles), ...answered(boardCard) } : {}
     const piNote = boardKey ? typed.get(boardCard) : undefined
     if (piNote) piPatch.decisionAnswer = piNote
+    // The owner wrote: a confirmation not typed yet is not for this conversation any more (#1647).
+    if (!fromBoard && card?.confirming) patch.confirming = ''
+    if (!fromBoard && boardKey && boardCard?.confirming) piPatch.confirming = ''
     if (boardKey && Object.keys(piPatch).length) writeCard(boardKey, piPatch)
   }
   const briefVersion = briefVersionFor('Claude')

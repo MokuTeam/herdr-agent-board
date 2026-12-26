@@ -156,6 +156,9 @@ async function main(): Promise<void> {
       Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }
 
+  // The owner wrote: a confirmation not typed yet is not for this conversation any more (#1647).
+  if (isNewTurn && card?.confirming && !isNotice(input.lastUserInput)) patch.confirming = ''
+
   const cfg = loadConfig()
   // On a node (#775): the features its master has on; without `node` nothing is read and these are cfg's own.
   const flags = nodeMasterFlags(cfg)

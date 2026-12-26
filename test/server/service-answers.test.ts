@@ -128,10 +128,9 @@ test('the grant takes a passkey both ways; only a granted token sees and calls o
   const yes = { op: 'answer', thread, id: now.questions[0]?.id as string, option: 1 }
   expect(JSON.parse((await call(yes)).text)).toMatchObject({ ok: true })
   expect((await tool(url, 'threads', { op: 'show', key: thread }, session)).text).toContain('through service Trip')
-  await confirm(await post(url, path, { op: 'confirm-remove', key }))
-
   const removed = await confirm(await post(url, path, { op: 'answer-remove', key }))
-  expect(removed.action).toMatchObject({ allow: false })
+  // Stopping the answers stops the confirmations too, and the window says so.
+  expect(removed.action).toMatchObject({ allow: false, alsoConfirms: true })
   expect((await call({ op: 'list' })).error).toBe(true)
 
   const log = readFileSync(join(storage, 'team-audit.jsonl'), 'utf8')

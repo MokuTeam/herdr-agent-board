@@ -23,8 +23,11 @@ export interface ServiceAnswer {
   thread?: string
   /** The schedule entry its line waits in, to take it back with the grant. */
   queued?: string
-  /** A confirmation (#1647): it holds only while its grant does, and is noted once typed. */
-  confirm?: true
+  /**
+   * A confirmation (#1647): the session it was asked by, and that session's result then. It holds only
+   * there, only for a short time, and is noted once typed.
+   */
+  confirm?: { session: string; result: string; thread?: string }
   sent?: true
   /** The line its session has not had yet: a repeat of the answer delivers it. */
   pending?: { session: string; name: string; line: string; thread?: string; result?: string }
@@ -116,7 +119,7 @@ export const noteAnswer = (id: string, answer: ServiceAnswer): void =>
   })
 
 /** The confirmations that wait in the schedule, or did when the board last looked. */
-export const waitingConfirms = (): { id: string; queued: string }[] =>
+export const waitingConfirms = (): { id: string; queued: string; session: string }[] =>
   Object.entries(read().done).flatMap(([id, d]) =>
-    d.confirm && d.queued && !d.sent && !d.lost ? [{ id, queued: d.queued }] : [],
+    d.confirm && d.queued && !d.sent && !d.lost ? [{ id, queued: d.queued, session: d.confirm.session }] : [],
   )

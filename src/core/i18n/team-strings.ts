@@ -189,6 +189,7 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'ownerServices.confirmsStop': 'Stop bringing confirmations',
     'ownerServices.confirmsGrant': 'Allow {name} to bring your confirmations of important steps',
     'ownerServices.confirmsRemove': 'Stop {name} bringing your confirmations',
+    'ownerServices.answersRemoveConfirms': 'Your confirmations through it stop too.',
     'ownerServices.confirmsTrust':
       'Your answer through this service will confirm a release, a login or access, a deletion or a spend, once and only for what the question names. The board trusts the service to check that it is you. Passwords, keys and secret forms never go through it.',
     'ownerServices.answersAllow': 'Allow bringing my answers',
@@ -497,6 +498,7 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'ownerServices.confirmsStop': 'Запретить передавать подтверждения',
     'ownerServices.confirmsGrant': 'Разрешить сервису {name} передавать ваши подтверждения важных шагов',
     'ownerServices.confirmsRemove': 'Запретить сервису {name} передавать ваши подтверждения',
+    'ownerServices.answersRemoveConfirms': 'Вместе с этим он перестанет передавать и ваши подтверждения.',
     'ownerServices.confirmsTrust':
       'Ваш ответ через этот сервис будет подтверждать выпуск, вход или доступ, удаление или трату: один раз и только то, что названо в вопросе. Борда доверяет сервису проверить, что это вы. Пароли, ключи и секретные формы через него не идут никогда.',
     'ownerServices.answersAllow': 'Разрешить передавать мои ответы',

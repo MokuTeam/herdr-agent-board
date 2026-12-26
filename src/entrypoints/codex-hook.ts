@@ -78,6 +78,8 @@ async function main(): Promise<void> {
     if (!isNotice(input.prompt) || named)
       Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }
+  // The owner wrote: a confirmation not typed yet is not for this conversation any more (#1647).
+  if (event === 'UserPromptSubmit' && card?.confirming && !isNotice(input.prompt)) patch.confirming = ''
   const briefVersion = briefVersionFor('Codex')
   let context: string | null = null
   if (event === 'SessionStart' || Number(card?.briefV ?? 0) < briefVersion) {

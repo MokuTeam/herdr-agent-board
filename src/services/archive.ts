@@ -45,6 +45,7 @@ import { isRecord } from '../adapters/json-store.ts'
 import { pause } from '../adapters/pacing.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../adapters/pane-facts.ts'
 import { listEntries, removeEntry, restoreEntry } from '../adapters/schedule-store.ts'
+import { markOf } from '../adapters/service-answers.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { type ArchiveRecord, type ArchiveReturning, archiveBlock } from '../core/archive.ts'
@@ -435,7 +436,9 @@ export async function askArchive(
 export function holdEntries(key: string): number {
   let dropped = 0
   for (const e of listEntries().filter(x => x.key === key && !x.receipt)) {
-    if (e.kind === 'restart' || e.kind === 'sleep' || e.kind === TURN_RESUME_KIND) {
+    // A confirmation not typed yet (#1647) does not wait in the archive: it is recorded as not delivered.
+    const confirmation = e.asked?.some(id => markOf(id)?.mark === 'confirm')
+    if (e.kind === 'restart' || e.kind === 'sleep' || e.kind === TURN_RESUME_KIND || confirmation) {
       removeEntry(e.id)
       dropped++
       continue

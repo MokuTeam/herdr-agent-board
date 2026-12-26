@@ -621,13 +621,17 @@ export function teamRoutes(
       }
     }
     if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
-    if (a.kind === 'owner-service-answers')
+    if (a.kind === 'owner-service-answers') {
+      const service = ownerServices().find(s => s.key === a.key)
       return {
         kind: a.kind,
-        name: ownerServices().find(s => s.key === a.key)?.name ?? a.key,
+        name: service?.name ?? a.key,
         allow: a.allow,
         ...(a.confirms && { confirms: true }),
+        // Stopping the answers stops the confirmations with them, and says so (#1647).
+        ...(!a.allow && !a.confirms && service?.confirmsSince !== undefined && { alsoConfirms: true }),
       }
+    }
     if (a.kind === 'owner-service-local-attachment-grant') {
       const found = localAttachment(a)
       return {

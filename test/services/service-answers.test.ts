@@ -1,7 +1,9 @@
 // An owner service brings the owner's answer to one open question (#1402, services/service-answers.ts),
 // against its functions with a stand-in send. State in a temp folder.
+
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { getArchived } from '../../src/adapters/archive-store.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
 import { getDecision } from '../../src/adapters/decision-store.ts'
 import {
@@ -11,24 +13,29 @@ import {
   setAnswerGrant,
 } from '../../src/adapters/owner-services.ts'
 import { teamAuditFile } from '../../src/adapters/paths.ts'
-import { listEntries } from '../../src/adapters/schedule-store.ts'
+import { listEntries, updateEntry } from '../../src/adapters/schedule-store.ts'
 import { noteAsk } from '../../src/adapters/service-answers.ts'
 import { entriesOf, getThread } from '../../src/adapters/work-thread-store.ts'
 import { type AskSpec, answeredQuestions, parseAsk } from '../../src/core/decisions.ts'
 import { useLanguage } from '../../src/core/lang.ts'
+import { entriesToCarry } from '../../src/core/move-device.ts'
+import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import { promptOf } from '../../src/core/schedule-rules.ts'
 import { type Party, threadsConfig } from '../../src/core/work-threads.ts'
 import { askCommand } from '../../src/entrypoints/decisions-cli.ts'
 import { jsonRpcServer, TOOLS } from '../../src/entrypoints/mcp.ts'
 import { HTTP_TOOLS } from '../../src/entrypoints/mcp-http.ts'
 import { parseArgs } from '../../src/entrypoints/thread-cli.ts'
+import { holdEntries } from '../../src/services/archive.ts'
 import { askDecision, withDecisionsDb } from '../../src/services/decisions.ts'
 import {
   answerForOwner,
+  confirmStands,
   dropWaiting,
   type ServiceAnswersApp,
   serviceQuestions,
   serviceWords,
+  settleConfirms,
 } from '../../src/services/service-answers.ts'
 import { tellAfterMove } from '../../src/services/session-switch.ts'
 import { askOwner, newThread, postEntry, type ThreadsCtx } from '../../src/services/work-threads.ts'
@@ -845,4 +852,41 @@ test('the list shows the question as its answer quotes it: nothing invisible, no
   const s = confirmer()
   ask(confirmSpec('Release\u{202E} build\u{200B} 12?'))
   expect(serviceQuestions(app, s.key)).toMatchObject([{ question: 'Release build 12?' }])
+})
+
+/** A confirmation taken and waiting for its session, which was busy. */
+async function waitingConfirm() {
+  const { app } = board(async () => ({ ok: false, error: 'busy' }))
+  const s = confirmer()
+  const d = ask(confirmSpec())
+  expect(await answerForOwner(app, s, { session: ANNA, id: d.id, option: 1 })).toMatchObject({ queued: true })
+  const entry = listEntries().find(e => e.asked) as ScheduleEntry
+  expect(confirmStands(ANNA, [d.id])).toBe(true)
+  return { d, entry }
+}
+const notDelivered = (id: string) =>
+  expect(row(id)?.answer).toBe('The answer through service Trip was not delivered and is not in force.')
+
+test('confirm: a line that goes to another session (/clear, handoff, switch, a new card key) is given up', async () => {
+  const { d, entry } = await waitingConfirm()
+  const next = 'bbbbbbbb-0000-4000-8000-00000000000b'
+  updateEntry(entry.id, e => ({ ...e, key: next, movedFrom: { key: ANNA, name: 'anna' } }))
+  expect(confirmStands(next, [d.id])).toBe(false)
+  settleConfirms()
+  expect(listEntries().filter(e => e.asked)).toEqual([])
+  notDelivered(d.id)
+})
+
+test('confirm: a line never waits in the archive', async () => {
+  const { d } = await waitingConfirm()
+  holdEntries(ANNA)
+  expect(listEntries().filter(e => e.asked)).toEqual([])
+  expect(getArchived(ANNA)?.held ?? []).toEqual([])
+  settleConfirms()
+  notDelivered(d.id)
+})
+
+test('confirm: a move to another device leaves the line here', async () => {
+  const { entry } = await waitingConfirm()
+  expect(entriesToCarry([entry], ANNA)).toEqual([])
 })
