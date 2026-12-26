@@ -1,7 +1,7 @@
 // What the board writes into a closed session (#1642): the schedule's lines, and the threads it
 // reads. Others' names become a code; a message from outside keeps its text and gets an address
 // that answers once; a notice the board composed of others' words is not repeated.
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { readCard } from '../adapters/cards.ts'
 import { codeOf, newReply } from '../adapters/closed-store.ts'
@@ -23,12 +23,42 @@ function namesIn(dir: string): string[] {
   }
 }
 
+/** What each registry file named, read again when its time changes (Claude rewrites it in place). */
+const registry = new Map<string, { at: number; id: unknown }>()
+
 function registeredIn(file: string): unknown {
   try {
-    return (JSON.parse(readFileSync(file, 'utf8')) as { sessionId?: unknown }).sessionId
+    const at = statSync(file).mtimeMs
+    const known = registry.get(file)
+    if (known?.at === at) return known.id
+    const id = (JSON.parse(readFileSync(file, 'utf8')) as { sessionId?: unknown }).sessionId
+    registry.set(file, { at, id })
+    return id
   } catch {
     return null
   }
+}
+
+const running = (p: Profile, key: string): boolean =>
+  namesIn(join(p.dir, 'sessions')).some(f => f.endsWith('.json') && registeredIn(join(p.dir, 'sessions', f)) === key)
+
+const transcriptIn = (p: Profile, folder: string, key: string): boolean =>
+  existsSync(join(p.dir, 'projects', folder, `${key}.jsonl`))
+
+/** How long an answer is kept: the board asks about every session at each refresh. */
+const FOUND_MS = 60_000
+const answers = new Map<string, { id: string | null; folder: string | undefined; of: string; until: number }>()
+
+/**
+ * Whether a kept answer may still be given. One that keeps the session closed may: it opens nothing.
+ * An open one, or none, only while no registry and, in the folder the transcript was found in (a
+ * conversation moved to another profile keeps it), no transcript says otherwise.
+ */
+function stillHolds(key: string, id: string | null, folder: string | undefined, profiles: readonly Profile[]): boolean {
+  if (profiles.some(p => p.id === id && p.closed)) return true
+  return !profiles.some(
+    p => (id === null || p.closed) && (running(p, key) || (folder !== undefined && transcriptIn(p, folder, key))),
+  )
 }
 
 /**
@@ -38,14 +68,18 @@ function registeredIn(file: string): unknown {
  */
 function foundProfile(key: string, profiles: readonly Profile[]): string | null {
   if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(key)) return null
-  let held = profiles.filter(p =>
-    namesIn(join(p.dir, 'sessions')).some(f => f.endsWith('.json') && registeredIn(join(p.dir, 'sessions', f)) === key),
-  )
-  if (!held.length)
-    held = profiles.filter(p =>
-      namesIn(join(p.dir, 'projects')).some(d => existsSync(join(p.dir, 'projects', d, `${key}.jsonl`))),
-    )
-  return (held.find(p => p.closed) ?? held[0])?.id ?? null
+  const of = JSON.stringify(profiles.map(p => [p.id, p.dir, p.closed === true]))
+  const kept = answers.get(key)
+  if (kept && kept.of === of && Date.now() < kept.until && stillHolds(key, kept.id, kept.folder, profiles))
+    return kept.id
+  const folderIn = (p: Profile) => namesIn(join(p.dir, 'projects')).find(d => transcriptIn(p, d, key))
+  let held = profiles.filter(p => running(p, key))
+  if (!held.length) held = profiles.filter(p => folderIn(p) !== undefined)
+  const one = held.find(p => p.closed) ?? held[0]
+  const id = one?.id ?? null
+  // An open one's transcript folder is where a move into a closed profile would show.
+  answers.set(key, { id, of, until: Date.now() + FOUND_MS, folder: one && !one.closed ? folderIn(one) : undefined })
+  return id
 }
 
 /** A session's profile by its card, else where Claude keeps it; null when neither says one. */
