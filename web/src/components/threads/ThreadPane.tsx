@@ -10,7 +10,7 @@ import { ApiError, api, errorText } from '../../api/client.ts'
 import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { useTeamRoster } from '../../hooks/useTeamRoster.ts'
 import { useThreadFiles } from '../../hooks/useThreadFiles.ts'
-import { rereadThread, settleOutbox, useThreadOutbox } from '../../hooks/useThreadOutbox.ts'
+import { rereadThread, settleOutbox, takenFrom, useThreadOutbox } from '../../hooks/useThreadOutbox.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import type { ThreadLine } from '../../models/team.ts'
 import type { Quote } from '../../models/team-chat.ts'
@@ -205,7 +205,7 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
     if (said) toast(said.text, said.error)
   })
   // What the thread does not show yet.
-  const coming = outbox.list.filter(m => m.thread === head.key && !entryOfMessage(m, view.entries))
+  const coming = outbox.list.filter(m => m.thread === head.key && !entryOfMessage(m, view.entries, takenFrom(m)))
   useLayoutEffect(() => settleOutbox(head.key, view.entries))
   // A close the agent proposed meanwhile is answered by Confirm or Keep open: the box adds a note.
   // An answer already on its way answers the question: what is written next is a note.
