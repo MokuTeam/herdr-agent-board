@@ -35,6 +35,8 @@ export interface BoardCategory {
   fallback: boolean
   /** The lane's usual profile, when the config gives it one. */
   profile?: string
+  /** Its name is marked an everyday word (#1676). */
+  plainName?: true
   /**
    * Its sub-lanes (#1251), only while sub-lanes are on and it has any: the configured ones in their
    * order, then those only cards name.

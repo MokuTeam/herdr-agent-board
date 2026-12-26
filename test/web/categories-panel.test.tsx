@@ -89,6 +89,10 @@ interface Scene {
   canEdit?: boolean
   /** The board's Claude profiles; none, as before profiles, unless given. */
   profiles?: BoardProfile[]
+  /** Team's revision: present while Team is on. */
+  teamRev?: number
+  /** A node's page: its main board. */
+  nodeMaster?: { name: string }
 }
 
 const dataOf = (scene: Scene) =>
@@ -98,6 +102,8 @@ const dataOf = (scene: Scene) =>
     categories: scene.categories ?? CATEGORIES,
     swatches: SWATCHES,
     ...(scene.profiles ? { profiles: scene.profiles } : {}),
+    ...(scene.teamRev !== undefined ? { teamRev: scene.teamRev } : {}),
+    ...(scene.nodeMaster ? { nodeMaster: scene.nodeMaster as never } : {}),
   })
 
 const opened: OldCategories[] = []
@@ -642,6 +648,22 @@ describe('a lane’s usual profile', () => {
     expect(row.posts).toEqual([{ op: 'update', id: 'proj', profile: '' }])
   })
 
+  test('the everyday-word box: only while Team is on, never on personal or other (#1676)', () => {
+    const categories = [
+      cat({ id: 'video', title: 'Video', plainName: true }),
+      cat({ id: 'personal', title: 'Personal' }),
+      cat({ id: 'other', title: 'Other', fallback: true }),
+    ]
+    const boxes = (nodes: Node[]) => findAll(nodes, el => hasClass(el, 'cat-plain'))
+    expect(boxes(reactBody({ categories }))).toEqual([])
+    const on = reactBody({ categories, teamRev: 1 })
+    expect(boxes(on)).toHaveLength(1)
+    expect(boxes([rowOf(on, 'video')])).toHaveLength(1)
+    // A node's page: no box, a line that says where it is set.
+    const node = reactBody({ categories, teamRev: 1, nodeMaster: { name: 'main-board' } })
+    expect(boxes(node).map(el => el.tag)).toEqual(['p'])
+  })
+
   test('an agent’s lane has no usual profile; one shown profile: no field at all', () => {
     expect(usualOf(reactBody({ categories: USUAL, profiles: PROFILES }), 'agent-made')).toBeNull()
     // One shown (the others hidden), one only, none listed or a board before profiles: the panel is phase 1's.
@@ -681,6 +703,7 @@ const NO_ROW: Omit<RowHandlers, 'folder'> = {
   titleKey() {},
   titleBlur() {},
   profile() {},
+  plainName() {},
 }
 
 /**

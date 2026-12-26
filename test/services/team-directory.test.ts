@@ -986,7 +986,8 @@ describe("a published address of this board's agent is no lane's name (#1653)", 
     return w
   }
   const session = { key: 'sess-own' }
-  const HELD = { ok: true, sent: false, reason: 'lane_name', detail: 'globex' }
+  // The detail is the word as the text has it (#1676).
+  const HELD = { ok: true, sent: false, reason: 'lane_name', detail: expect.stringMatching(/^globex$/i) }
 
   test('a reply that repeats it goes as written; the name anywhere else is still held', async () => {
     const w = await own()
@@ -1357,6 +1358,25 @@ describe('the word an alias took is still listed as a handle (#1656)', () => {
     expect(codes(w)).toHaveLength(MAX_DIRECTORY)
     expect(codes(w)).toContain('globex-work')
     expect(codes(w)).not.toContain('acme-work')
+  })
+})
+
+describe('a lane whose name the owner marked an everyday word (#1676)', () => {
+  test('the word alone goes; a reference waits, and the draft keeps the word as written', async () => {
+    const w = await world()
+    shareWithAnna(w)
+    const post = (text: string) => w.router.agentPost({ to: w.P.pub, text, session: { key: 'sess-acme' } })
+    expect(await post('a Globex of news')).toMatchObject({ sent: false, reason: 'lane_name', detail: 'Globex' })
+    expect(w.s.svc.drafts()).toMatchObject([{ reason: 'lane_name', word: 'Globex' }])
+    const lane = LANES.find(l => l.id === 'globex') as { plainName?: true }
+    lane.plainName = true
+    try {
+      expect(await post('one more Globex of news')).toMatchObject({ sent: true })
+      expect(await post('in the GLOBEX lane')).toMatchObject({ sent: false, detail: 'GLOBEX' })
+      expect(w.s.svc.drafts().map(d => d.word)).toEqual(['Globex', 'GLOBEX'])
+    } finally {
+      delete lane.plainName
+    }
   })
 })
 

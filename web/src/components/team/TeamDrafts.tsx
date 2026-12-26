@@ -55,7 +55,7 @@ export function TeamDrafts({ drafts, threads, view, disabled, onSelect, onSend, 
             {(d.agent || d.reason) && (
               <p className="team-agent-mark">
                 {d.agent && <code>{d.agent}</code>}
-                {d.reason && <span>{draftWhy(d.reason, t)}</span>}
+                {d.reason && <span>{draftWhy(d.reason, t, d.word)}</span>}
               </p>
             )}
             <div className="team-draft-actions">

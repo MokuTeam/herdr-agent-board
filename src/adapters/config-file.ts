@@ -1124,6 +1124,9 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       // The lane's usual profile: '' clears it; one that is no id is ignored.
       if (b.profile === '') delete cat.profile
       else if (typeof b.profile === 'string' && ID.test(b.profile)) cat.profile = b.profile
+      // Its name is an everyday word (#1676): the page's alone to set; no command sends it.
+      if (b.plainName === true) cat.plainName = true
+      else if (b.plainName === false) delete cat.plainName
       break
     }
     case 'delete': {

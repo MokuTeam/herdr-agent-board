@@ -22,6 +22,7 @@ import {
   paletteAfter,
   profileChoices,
 } from '../../models/categories.ts'
+import { onNodePage } from '../../models/master-owned.ts'
 import { reducedMotion } from '../../models/spring.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { NewIcon } from '../icons.tsx'
@@ -151,6 +152,8 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
               edit={edit}
               profiles={profiles}
               folders={folders}
+              team={shown?.teamRev !== undefined}
+              main={onNodePage(shown) ? shown?.masterFlags?.master || shown?.nodeMaster?.name || '' : undefined}
               {...(subCount && { subCount: (sub: string) => subCount(c.id, sub) })}
             />
           ))}

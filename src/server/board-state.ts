@@ -487,6 +487,7 @@ export function createBoardState({
           fallback: id === 'other',
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
+          ...(c.plainName === true && { plainName: true as const }),
           ...(subsOn && subLanesView(cfg, id, colorHex(c.color), shown)),
         }
       })

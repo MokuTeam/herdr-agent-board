@@ -180,6 +180,8 @@ export interface Category {
   paths: string[]
   /** The lane's usual profile. */
   profile?: string
+  /** The owner marked its name an everyday word (#1676): in Team only a reference to the lane holds a post. */
+  plainName?: true
   /** Its sub-lanes (#1251), read only while config.json turns sub-lanes on. */
   subLanes?: SubLane[]
 }

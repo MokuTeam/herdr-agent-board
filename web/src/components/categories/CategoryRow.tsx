@@ -49,6 +49,10 @@ export interface CategoryRowProps {
   profiles: { id: string; title: string }[] | null
   /** What its "+ folder" offers from while it is empty. */
   folders: FolderSources
+  /** While Team is on: the row offers to mark its name an everyday word (#1676). */
+  team?: boolean | undefined
+  /** On a node's page: the main board's name, where that mark is set. */
+  main?: string | undefined
   /** While sub-lanes are on (#1251): sessions in a sub-lane of it now; none given: no sub-lanes shown. */
   subCount?: ((sub: string) => number) | undefined
 }
@@ -142,6 +146,7 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
           void edit({ op: 'update', id: c.id, title: next })
         },
         profile: id => void edit({ op: 'update', id: c.id, profile: id }),
+        plainName: on => void edit({ op: 'update', id: c.id, plainName: on }),
         folder: lane,
       }}
     />
@@ -159,6 +164,8 @@ export interface RowHandlers {
   titleBlur(e: FocusEvent<HTMLInputElement>): void
   /** A usual profile picked: its id, or '' for none. */
   profile(id: string): void
+  /** Its name marked an everyday word, or not (#1676). */
+  plainName(on: boolean): void
   /** Its "+ folder" (lane-folder.ts). */
   folder: FolderHandlers
 }
@@ -180,6 +187,8 @@ export interface CategoryRowViewProps {
   asking: string | null
   /** What its usual profile can be; null: no such field, as before profiles. */
   profiles: { id: string; title: string }[] | null
+  team?: boolean | undefined
+  main?: string | undefined
   onSwatch?: () => void
   on?: RowHandlers
   rowRef?: Ref<HTMLDivElement>
@@ -322,6 +331,24 @@ export function CategoryRowView(props: CategoryRowViewProps) {
               </option>
             ))}
           </select>
+        </label>
+      )}
+      {props.team && c.configured && c.id !== 'personal' && c.id !== 'other' && props.main !== undefined && (
+        // A node's page shows this computer's lanes, and Team reads the main board's: no box here.
+        <p className="cat-plain">{t('cat.plainNameMain', { name: props.main })}</p>
+      )}
+      {props.team && c.configured && c.id !== 'personal' && c.id !== 'other' && props.main === undefined && (
+        <label className="cat-plain">
+          <input
+            type="checkbox"
+            checked={!!c.plainName}
+            disabled={disabled}
+            onChange={e => on?.plainName(e.currentTarget.checked)}
+          />
+          <span>
+            {t('cat.plainName')}
+            <small>{t('cat.plainNameHint')}</small>
+          </span>
         </label>
       )}
       {subs && c.configured && (

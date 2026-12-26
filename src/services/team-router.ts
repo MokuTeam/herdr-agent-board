@@ -725,7 +725,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
               !sharesLane(peer, c.id) ||
               (!!asker && !!key && !everyoneShares(key, asker, sw => sharesLane(sw, c.id), s)),
           )
-          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title }))
+          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title, plainName: c.plainName === true }))
         const members = thread?.members ?? (key ? readThreads()[key]?.members : undefined)
         // A reply names a message that came in or went out, not held: only one that came in counts.
         const answered = key ? team.threadLines(key).find(l => l.id === replyTo && l.dir === 'in') : undefined
@@ -733,7 +733,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         const read = withoutPublished(text, to, members, answered, arrived)
         const lane = secret ? null : laneHit([read, ...rest].join('\n'), others)
         if (secret) [reason, detail] = ['secret', secret]
-        else if (lane) [reason, detail] = ['lane_name', lane]
+        // The word as the text has it: it says why without telling a lane's id (a closed session's).
+        else if (lane) [reason, detail] = ['lane_name', lane.word]
         else if (key) {
           // What the owner sent from a draft is a person's step: it breaks a run as a person's message does.
           const lines = team
@@ -750,6 +751,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         const d = team.draft(to, text, {
           ...(thread && { thread }),
           reason,
+          ...(reason === 'lane_name' && detail && { word: detail }),
           session,
           ...(replyTo && { replyTo }),
           ...(file && name && { file: { path: file.path, name } }),

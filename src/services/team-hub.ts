@@ -248,6 +248,7 @@ export interface DraftLine {
   /** A new topic's title, which the draft starts when it is sent. */
   title?: string
   reason?: string
+  word?: string
   agent?: string
   ts: string
   text: string
@@ -403,6 +404,8 @@ export interface ThreadLine {
   held?: boolean
   /** draft: why the board held it. */
   reason?: string
+  /** draft: the word of its text that read as a lane's name (#1676). */
+  word?: string
   /**
    * in or out: the message it answers (#370), as a line of this thread (its id) when this board
    * has it, else the id as the sender wrote it.
@@ -468,7 +471,7 @@ export interface TeamService {
   draft(
     to: string,
     text: string,
-    more?: Pick<Draft, 'thread' | 'reason' | 'session' | 'replyTo' | 'work'> & { file?: PostFile },
+    more?: Pick<Draft, 'thread' | 'reason' | 'word' | 'session' | 'replyTo' | 'work'> & { file?: PostFile },
   ): DraftResult
   /** The threads this board has, the latest first (#216); empty while off. */
   threads(): ThreadView[]
@@ -2090,6 +2093,7 @@ export function createTeam({
           via: 'agent',
           ...(d.session?.name && { agent: d.session.name }),
           ...(d.reason && { reason: d.reason }),
+          ...(d.word && { word: d.word }),
           ...answers(d.replyTo),
           ...(d.file && { file: lineFileDraft(d.file) }),
         }),
@@ -2409,6 +2413,7 @@ export function createTeam({
           key: threadKey(d.to, d.thread?.id ?? GENERAL),
           ...(d.thread?.id === undefined && d.thread?.title !== undefined && { title: d.thread.title }),
           ...(d.reason && { reason: d.reason }),
+          ...(d.word && { word: d.word }),
           ...(d.session?.name && { agent: d.session.name }),
           ts: new Date(d.createdAt).toISOString(),
           text: d.text,

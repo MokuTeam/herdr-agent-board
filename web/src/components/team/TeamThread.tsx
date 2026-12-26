@@ -502,7 +502,7 @@ function AgentDraft({
       <div className="team-agent-mark">
         <span>{t('team.draftFromAgent')}</span>
         {line.agent && <code>{line.agent}</code>}
-        {line.reason && <span>{draftWhy(line.reason, t)}</span>}
+        {line.reason && <span>{draftWhy(line.reason, t, line.word)}</span>}
         {/* When the agent wrote it (#415, #465): two drafts of one file are told apart by it. */}
         <span className="team-draft-when" title={fullWhen(line.ts, t)}>
           {draftWhen(line.ts, t, now)}
