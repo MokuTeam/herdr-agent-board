@@ -287,6 +287,8 @@ export interface MentionPerson {
 export function mentionPeople(
   directory: readonly PeerDirectory[],
   roster: readonly TeamRosterPeer[] = [],
+  me?: TeamView['me'],
+  exposed: readonly Pick<ExposedAgent, 'code' | 'alias'>[] = [],
 ): MentionPerson[] {
   const listed = new Map(directory.filter(p => p.agents.length).map(p => [p.peer, p]))
   const byCode = (a: { code: string }, b: { code: string }): number => a.code.localeCompare(b.code)
@@ -302,6 +304,8 @@ export function mentionPeople(
     return { ...one, none: p.pin === 'changed' ? 'key' : p.directory ? 'lane' : 'unknown' }
   })
   for (const d of listed.values()) if (!roster.some(p => p.peer === d.peer)) people.push(person(d.peer, d.name))
+  if (me?.peer && me.name && exposed.length)
+    people.push({ ...person(me.peer, me.name), agents: [...exposed].sort(byCode) })
   return people.filter(p => p.word).sort((a, b) => a.word.localeCompare(b.word))
 }
 

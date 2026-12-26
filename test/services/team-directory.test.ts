@@ -27,6 +27,8 @@ import {
   sign,
 } from '../../src/core/team.ts'
 import { backoffMs } from '../../src/core/tunnel.ts'
+import { dispatch } from '../../src/server/http.ts'
+import { teamRoutes } from '../../src/server/routes/team.ts'
 import {
   createTeamRouter,
   type NoticeEntry,
@@ -757,6 +759,54 @@ describe('the router and an addressed message', () => {
     await deliver(w, w.P, { text: 'look', thread: topic(), at: 'acme-work' })
     expect(w.schedule.entries).toEqual([])
   })
+})
+
+test("only the owner's team or channel post schedules a notice for their pane", async () => {
+  const w = await world()
+  shareWithAnna(w)
+  await w.router.syncDirectory()
+  const routes = teamRoutes(w.s.svc, w.router)
+  const post = (path: string, body: unknown) => {
+    const url = new URL(path, 'http://127.0.0.1:8000')
+    const req = new Request(url, { method: 'POST', headers: { 'x-board': '1' }, body: JSON.stringify(body) })
+    return dispatch(routes, req, url, path, { port: 8000, token: '', stale: () => false })
+  }
+  const text = '@me.acme-work check this'
+  const sentByOwner = await post('/api/team/send', {
+    to: 'team',
+    thread: { title: 'Review', members: [w.P.pub] },
+    text,
+  })
+  expect(sentByOwner.status).toBe(200)
+  const { thread, id } = (await sentByOwner.json()) as { thread: string; id: string }
+  expect(w.schedule.entries).toEqual([expect.objectContaining({ key: 'sess-acme', teamThread: thread, teamCount: 1 })])
+  expect(w.schedule.entries[0]?.text).toContain(`me wrote to you as @acme-work`)
+  expect(w.schedule.entries[0]?.text).toContain(id.slice(0, 8))
+  expect(sent(w.ws).at(-1)?.body).toMatchObject({ text: `[Review] ${text}` })
+  expect(sent(w.ws).at(-1)?.body).not.toHaveProperty('at')
+
+  const rebuilt = createTeamRouter({
+    team: w.s.svc,
+    cfg: { ...w.s.cfg, categories: LANES } as never,
+    items: () => w.items,
+    schedule: w.schedule,
+  })
+  expect(rebuilt.addressedUnread(null)[thread]).toEqual([{ key: 'sess-acme', message: id, own: true }])
+  rebuilt.readOwnerAddresses(thread, { key: 'sess-acme' }, [id])
+  expect(w.router.addressedUnread(null)[thread]).toBeUndefined()
+  changeAgents(x => {
+    x.peers.team = { on: true, lanes: ['globex', 'acme'] }
+  })
+  const agentPost = await post('/api/team/post', { to: 'team', text, session: { key: 'sess-globex' } })
+  expect(await agentPost.json()).toMatchObject({ ok: true, sent: true })
+  expect(sent(w.ws).at(-1)?.body).toMatchObject({ text, via: 'agent' })
+  expect(w.schedule.entries).toHaveLength(1)
+  expect(w.router.addressedUnread(null)).toEqual({})
+  expect((await post('/api/team/send', { to: w.P.pub, text })).status).toBe(200)
+  expect(w.schedule.entries).toHaveLength(1)
+  expect((await post('/api/team/send', { to: 'team', text: '@me just text' })).status).toBe(200)
+  archive('sess-acme')
+  expect(await (await post('/api/team/send', { to: 'team', text })).json()).toEqual({ ok: false, error: 'agent' })
 })
 
 describe('addressedUnread (#880)', () => {

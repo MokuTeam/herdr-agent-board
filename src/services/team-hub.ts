@@ -144,6 +144,7 @@ import {
   directoryBody,
   directoryMark,
   leadingMention,
+  type OwnAddress,
   peerOfWord,
   publishedAliases,
 } from '../core/team-directory.ts'
@@ -302,7 +303,9 @@ export interface PostTarget {
  * post`. `pressed`: the owner sent an agent's draft. `claimed`: the session was named with
  * --session, the caller's own word.
  */
-export type PostSource = { by: 'ui' } | { by: 'agent'; session?: SessionRef; pressed?: boolean; claimed?: boolean }
+export type PostSource =
+  | { by: 'ui'; ownAddress?: OwnAddress | null } // null keeps a duplicate mention name as plain text
+  | { by: 'agent'; session?: SessionRef; pressed?: boolean; claimed?: boolean }
 
 export type PostResult =
   | { ok: true; id: string; thread: string; copies: number; skipped: string[] }
@@ -393,6 +396,8 @@ export interface ThreadLine {
   code?: ErrorCode
   /** out to the team: how far each copy got. */
   receipts?: { peer: string; name: string; state: OutState }[]
+  /** Outgoing owner mention awaiting a read by its local target. */
+  ownAddressed?: true
   /** out: an agent's draft the owner sent. */
   pressed?: boolean
   held?: boolean
@@ -440,7 +445,14 @@ export interface TeamService {
    * The panel's message to a peer in the roster whose key is trusted ('changed' otherwise), or to
    * the team, in general or a thread (#216); kept and sent (again on every reconnect until the hub settles it).
    */
-  send(to: string, text: string, thread?: PostTarget['thread'], replyTo?: string, file?: PostFile): Promise<SendResult>
+  send(
+    to: string,
+    text: string,
+    thread?: PostTarget['thread'],
+    replyTo?: string,
+    file?: PostFile,
+    ownAddress?: OwnAddress | null,
+  ): Promise<SendResult>
   /**
    * A post from the panel or a session (#216), with its source set by the route that took it; a
    * file with it (#371); a shared thread's entry (#394), whose `work` goes to the boards that say
@@ -1519,7 +1531,8 @@ export function createTeam({
     // Named in the call, or by the text's leading `@Name.code` (a held draft sent later says it so).
     // In the team chat or a channel too (#875): only that peer's copy names the agent, and everyone
     // reads the message as written; their board weighs it by the switches it keeps for this one.
-    let at = target.at ?? mentionAt(body, recipients)
+    const ownAddress = source.by === 'ui' ? source.ownAddress : undefined
+    let at = ownAddress !== undefined ? undefined : (target.at ?? mentionAt(body, recipients))
     // Someone a team post skips (their key changed) is named by nobody: the others read it as written.
     if (team && at && !recipients.some(p => p.peer === at?.peer) && skipped.length) at = undefined
     if (at === null || (at && !(recipients.some(p => p.peer === at.peer) && listed(at.peer, at.code))))
@@ -1653,6 +1666,7 @@ export function createTeam({
         thread: key,
         ...(team && { post: postId }),
         by: source.by,
+        ...(ownAddress && { ownAddress }),
         ...(session && { session }),
         ...(pressed && { pressed: true }),
         // The post's own text, where this copy's has a title in front (an older board's).
@@ -2056,6 +2070,7 @@ export function createTeam({
         ...(first.msg.body.via && { via: first.msg.body.via }),
         ...(first.session?.name && { agent: first.session.name }),
         ...(first.pressed && { pressed: true }),
+        ...(first.ownAddress && { ownAddressed: true }),
         ...(first.file && { file: lineFileOut(first.file) }),
         ...(team
           ? { receipts: copies.map(c => ({ peer: c.msg.to, name: nameOf(c.msg.to), state: c.state })) }
@@ -2174,8 +2189,13 @@ export function createTeam({
         .map((d): ThreadMessage => ({ id: d.id, dir: 'draft', text: d.text, ts: new Date(d.createdAt).toISOString() }))
       return [...[...incoming, ...outgoing].sort(compareMessageTime), ...drafts]
     },
-    async send(to, text, thread, replyTo, file) {
-      const r = await post({ to, ...(thread && { thread }), ...(replyTo && { replyTo }) }, text, { by: 'ui' }, file)
+    async send(to, text, thread, replyTo, file, ownAddress) {
+      const r = await post(
+        { to, ...(thread && { thread }), ...(replyTo && { replyTo }) },
+        text,
+        { by: 'ui', ...(ownAddress !== undefined && { ownAddress }) },
+        file,
+      )
       return r.ok ? { ok: true, id: r.id, thread: r.thread } : r
     },
     post,

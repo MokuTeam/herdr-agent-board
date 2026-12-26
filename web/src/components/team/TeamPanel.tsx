@@ -336,7 +336,14 @@ export function TeamBody(props: TeamBodyProps) {
             {...(props.files && { files: props.files })}
             {...(props.onAddFiles && { onAddFiles: props.onAddFiles })}
             {...(props.onRemoveFile && { onRemoveFile: props.onRemoveFile })}
-            {...(view.roster.length > 0 && { mentions: mentionPeople(props.directory ?? [], view.roster) })}
+            {...((view.roster.length > 0 || props.agents?.exposed?.length) && {
+              mentions: mentionPeople(
+                props.directory ?? [],
+                view.roster,
+                view.me,
+                selected.startsWith('team/') ? props.agents?.exposed : undefined,
+              ),
+            })}
             work={topicWork(props.threads.find(x => x.key === selected))}
           />
         ) : people ? (

@@ -75,6 +75,9 @@ import {
   addressTarget,
   expandAlias,
   leadingMention,
+  mentionWord,
+  type OwnAddress,
+  peerOfWord,
   publishedAliases,
   validAlias,
 } from '../../core/team-directory.ts'
@@ -158,6 +161,32 @@ function exposedView(team: TeamService, router: TeamRouter | undefined) {
   // A peer whose key changed gets no directory until the owner trusts it: not shown as reaching.
   const peers = (team.view()?.roster ?? []).filter(p => p.pin !== 'changed').map(p => p.peer)
   return router?.exposed(peers) ?? []
+}
+
+/**
+ * Resolve a panel mention against the directory teammates see, including this board. A duplicate
+ * name is plain text, even if the hub later considers only a channel's recipients.
+ */
+function ownerMention(team: TeamService, router: TeamRouter | undefined, text: string) {
+  const view = team.view()
+  if (!router || !view?.me.peer || !view.me.name || !text.trimStart().startsWith('@')) return null
+  const me = { peer: view.me.peer, name: view.me.name }
+  const agents = exposedView(team, router)
+  const roster = [...view.roster, me]
+  const expanded = expandAlias(text, () =>
+    publishedAliases(agents.length ? roster : view.roster, [...team.directories(), { peer: me.peer, agents }]),
+  )
+  const mention = leadingMention(expanded)
+  if (!mention) return {}
+  const peer = peerOfWord(mention.who, agents.length ? roster : view.roster)
+  if (peer?.peer === me.peer || (!agents.length && peerOfWord(mention.who, roster)?.peer === me.peer)) {
+    const target = agents.find(agent => agent.code === mention.code)
+    if (!target) return { error: 'agent' as const }
+    return { ownAddress: { code: target.code, session: target.session.key } satisfies OwnAddress }
+  }
+  if (agents.length && !peer && mention.who.toLowerCase() === mentionWord(me.name).toLowerCase())
+    return { ownAddress: null }
+  return expanded === text ? {} : { expanded }
 }
 
 /** The owner's agent switches as the panel shows them, with the lanes there are to share. */
@@ -431,7 +460,13 @@ export function teamRoutes(
     if (a.kind === 'send') {
       const file = a.file ? uploadNow(a.file) : undefined
       if (typeof file === 'string') return { status: 400, body: { ok: false, error: file } }
-      const r = await team.send(a.to, a.text, a.thread, a.replyTo, file)
+      if (
+        a.ownAddress &&
+        !exposedView(team, router).some(e => e.code === a.ownAddress?.code && e.session.key === a.ownAddress?.session)
+      )
+        return { status: 400, body: { ok: false, error: 'agent' } }
+      const r = await team.send(a.to, a.text, a.thread, a.replyTo, file, a.ownAddress)
+      if (r.ok && r.thread && a.ownAddress) router?.ownerAddressed(r.thread, r.id, a.ownAddress)
       return { status: r.ok ? 200 : 400, body: { ...r } }
     }
     if (a.kind === 'draft') {
@@ -687,19 +722,23 @@ export function teamRoutes(
         const file = uploadFrom(body.file)
         if (file === null) return json(400, { ok: false, error: 'file' })
         // What the send would refuse is refused before it waits for a passkey.
-        const text = expandedAlias(team, body.text)
+        const local = body.to === TEAM ? ownerMention(team, router, body.text) : null
+        if (local?.error) return json(400, { ok: false, error: local.error })
+        const text = local ? (local.expanded ?? body.text) : expandedAlias(team, body.text)
         const words = text.trim()
         if ((!words && !file) || words.length > MAX_TEXT) return json(400, { ok: false, error: 'text' })
         // A reply (#370): a line of the thread it goes to, by its id; the send finds it there.
         if (body.replyTo !== undefined && !isMessageId(body.replyTo)) return json(400, { ok: false, error: 'reply' })
         const replyTo = body.replyTo as string | undefined
         // `@Name.code` first (#832): a peer's agent, in its own topic when this thread is not theirs.
-        const a = addressed(team, words, { to: body.to, ...(thread && { thread }), ...(replyTo && { replyTo }) })
+        const target = { to: body.to, ...(thread && { thread }), ...(replyTo && { replyTo }) }
+        const a = local?.ownAddress !== undefined ? { ok: true as const, ...target } : addressed(team, words, target)
         if (!a.ok) return json(400, a)
         const action: OwnerAction = {
           kind: 'send',
           to: a.to,
           text,
+          ...(local?.ownAddress !== undefined && { ownAddress: local.ownAddress }),
           ...(a.thread && { thread: a.thread }),
           ...(a.replyTo && { replyTo: a.replyTo }),
           ...(file && { file }),

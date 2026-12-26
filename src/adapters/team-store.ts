@@ -34,7 +34,7 @@ import {
   type WorkPost,
 } from '../core/team.ts'
 import { type BoxKeyPair, generateBoxKey } from '../core/team-box.ts'
-import { readDirectory, validAlias, validCode } from '../core/team-directory.ts'
+import { type OwnAddress, readDirectory, validAlias, validCode } from '../core/team-directory.ts'
 import type { DirectoryEntry } from '../core/team-wire.ts'
 import type { Alg } from '../core/webauthn.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
@@ -213,6 +213,8 @@ export interface OutboxItem {
   post?: string
   /** Who sent it here: a session through `board team post` (agent), or the Team panel (ui) (#216). */
   by?: 'ui' | 'agent'
+  /** The owner addressed this board's session, pending its explicit read. Local only. */
+  ownAddress?: OwnAddress
   /** by agent: the session, as the board resolved it (with --session, the caller's own word). */
   session?: SessionRef
   /** An agent's draft the owner sent: a person's step, outside the agents' limits and loop count. */

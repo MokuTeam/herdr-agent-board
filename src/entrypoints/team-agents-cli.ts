@@ -526,13 +526,25 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
     // Marked read only when asked, and only after the thread was read out. A thread with a message
     // held back (its key changed) is left for the owner, who alone can trust the key and read it.
     const held = lines.some(l => l.held === true)
-    const marked = read && !held ? await call(ctx.webPort, '/api/team/read', { thread: key, upTo: asked }) : null
+    const seen = read
+      ? lines.flatMap(line => (line.ownAddressed === true && isMessageId(line.id) ? [line.id] : []))
+      : []
+    const self = seen.length ? await ctx.self().catch(() => null) : null
+    const marked =
+      read && (!held || self)
+        ? await call(ctx.webPort, '/api/team/read', {
+            thread: key,
+            upTo: asked,
+            ...(self && { session: self.key, seen, ...(held && { seenOnly: true }) }),
+          })
+        : null
     if (marked && (!isRecord(marked.reply) || marked.reply.ok !== true))
       throw new Error(`not marked read: the board answered ${marked.status}`)
-    if (json) return JSON.stringify(threadData(key, reply.thread, lines, who, marked !== null, ctx.hideFilePaths))
+    const markedInbox = marked !== null && !held
+    if (json) return JSON.stringify(threadData(key, reply.thread, lines, who, markedInbox, ctx.hideFilePaths))
     const framed = framedThread(key, reply.thread, lines, agents.reply, who, ctx.hideFilePaths)
     if (!read) return framed
-    return marked
+    return markedInbox
       ? `${framed}\n\n(marked read)`
       : `${framed}\n\n(not marked read: a message is held back until the owner trusts the new key)`
   }
