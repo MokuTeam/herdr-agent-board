@@ -83,8 +83,8 @@ test('the grant takes a passkey both ways; only a granted token sees and calls o
   }
   await tool(url, 'thread', { op: 'ask', key: thread, text: 'Ship it?', service_ok: true }, session)
   const list = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
-  expect(list.questions).toMatchObject([{ thread, question: 'Ship it?', answerable: true, mark: 'ok' }])
-  expect(list).toHaveProperty('presence', null)
+  expect(list.questions).toMatchObject([{ thread, question: 'Ship it?', answerable: true }])
+  expect(list).not.toHaveProperty('presence')
   const id = list.questions[0]?.id as string
   const answer = { op: 'answer', thread, id, text: 'yes' }
 
@@ -117,7 +117,8 @@ test('the grant takes a passkey both ways; only a granted token sees and calls o
   const marked = { ...release, service_confirm: true }
   await tool(url, 'thread', marked, session)
   const early = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
-  expect(early.questions).toMatchObject([{ mark: 'confirm', answerable: false, why: 'confirm_grant' }])
+  expect(early.questions).toMatchObject([{ answerable: false, why: 'confirm_grant' }])
+  expect(early.questions[0]).not.toHaveProperty('mark')
   expect((await post(url, path, { op: 'confirm-grant', key }, headers)).status).toBe(403)
   const further = await confirm(await post(url, path, { op: 'confirm-grant', key }))
   expect(further.action).toEqual({ kind: 'owner-service-answers', name: 'Trip', allow: true, confirms: true })

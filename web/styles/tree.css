@@ -1,7 +1,7 @@
 /* The window of the New Year tree (#1415): asked for by viewers/tree.ts when it is opened, not by the
    page. The small tree on the floor is in snow.css. The scene is the same winter evening in both
    themes, a picture in its frame: lights need the dark. */
-.tree-win { width: min(1080px, calc(100vw - 48px)); height: min(820px, calc(100vh - 48px)); }
+.tree-win { width: min(1080px, calc(100vw - 48px)); height: min(960px, calc(100vh - 48px)); }
 .tree-body { overflow: hidden; background: #16233f; }
 .tree-back svg { width: 18px; height: 18px; }
 .tree-wait { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; margin: 0; color: #dfe8ff; }
@@ -51,6 +51,7 @@
 .tree-toys { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .tree-toy { position: absolute; top: 0; left: 0; padding: 0; border: 0; background: none; cursor: grab; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; will-change: transform; }
 .tree-toy .tree-sprite { width: 100%; height: 100%; filter: drop-shadow(0 3px 3px rgba(4, 12, 24, 0.42)); transition: transform 0.5s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.tree-reach { position: absolute; inset: calc((100% - max(100%, 36px)) / 2); }
 .tree-toy.held { z-index: 3; cursor: grabbing; }
 .tree-toy.held .tree-sprite { filter: drop-shadow(0 12px 12px rgba(4, 12, 24, 0.4)); }
 .tree-toy:focus-visible, .tree-item:focus-visible, .tree-bulb:focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; border-radius: 12px; }
@@ -76,7 +77,7 @@
 
 /* ---------------------------------------------------------------- the frog, and what is told */
 .tree-room .snow-frog-machine { display: none; }
-.tree-frog { position: absolute; left: clamp(8px, 6%, 58px); bottom: 3%; width: 78px; padding: 0; border: 0; background: none; cursor: pointer; }
+.tree-frog { position: absolute; left: clamp(8px, 6%, 58px); bottom: 3%; width: 78px; scale: var(--far, 1); transform-origin: 50% 100%; padding: 0; border: 0; background: none; cursor: pointer; }
 .tree-frog:focus-visible { outline: 2px solid #ffd27a; outline-offset: 4px; border-radius: 16px; }
 .tree-frog.asleep .snow-frog-lids { display: inline; }
 .tree-frog.asleep::before { content: 'z'; position: absolute; left: 78%; top: -4%; color: #dfe8ff; font: 600 17px/1 var(--font-display); animation: tree-z 3.4s ease-in-out infinite; }
@@ -375,6 +376,11 @@
 .tree-star > * { position: absolute; }
 /* It is held by its foot: that point is where the transform puts it. */
 .tree-star .tree-sprite { left: -50%; top: -100%; width: 100%; height: 100%; filter: drop-shadow(0 4px 6px rgba(4, 12, 24, 0.45)); transition: filter 1s ease; }
+/* The needles of the top stand before its foot, once it is up there. */
+.star-tip { left: -25%; top: -22%; width: 50%; height: 44%; opacity: 0; transition: opacity 0.35s ease 0.15s, filter 1s ease; pointer-events: none; }
+.tree-star.up .star-tip:not(.warm), .star-lit .tree-star.up .star-tip { opacity: 1; }
+.star-tip.warm { transition-duration: 1.5s; transition-delay: 0s; }
+.tree-star.out .star-tip { filter: brightness(0.42); }
 .tree-star.waits { cursor: grab; touch-action: none; }
 .tree-star.held { z-index: 6; cursor: grabbing; }
 .tree-star.waits .tree-sprite { animation: star-waits 1.7s ease-in-out infinite alternate; }
@@ -391,6 +397,9 @@
 .tree-side > *, .tree-snap { transition: opacity 1.6s ease; }
 .hush .tree-side > * { opacity: 0.32; }
 .hush .tree-snap { opacity: 0; }
+/* It grows (viewers/tree/grow.ts): what is beside it steps back. */
+.grows .tree-side > * { opacity: 0.45; }
+.grows .tree-snap, .grows .tree-tune, .grows .tree-key { opacity: 0; }
 .tree-star.out .tree-sprite { filter: brightness(0.52) saturate(0.8) drop-shadow(0 4px 6px rgba(4, 12, 24, 0.45)); }
 
 /* The room holds its breath: everything but the tree goes down a little. */

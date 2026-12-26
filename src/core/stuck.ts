@@ -13,7 +13,13 @@
 
 import { parseNodeKey, resolveBoardKey } from './node-key.ts'
 import { isRunningDay } from './running-day.ts'
-import { CODEX_DELIVERY_UNKNOWN, NODE_OFFLINE_WHY, type ScheduleEntry, type SessionRef } from './schedule-rules.ts'
+import {
+  CODEX_DELIVERY_UNKNOWN,
+  LIMIT_WHY,
+  NODE_OFFLINE_WHY,
+  type ScheduleEntry,
+  type SessionRef,
+} from './schedule-rules.ts'
 import type { Item, Translator } from './types.ts'
 import { span } from './when-format.ts'
 
@@ -22,9 +28,9 @@ export const STUCK_MS = 30 * 60_000
 
 /**
  * Waits of a session that is fine: at work, asleep with nothing that is to wake it, about to be put to
- * sleep, or with a question its card shows. They end a stretch.
+ * sleep, with a question its card shows, or waiting for its usage limit to reset. They end a stretch.
  */
-const FINE: ReadonlySet<string> = new Set(['busy', 'tasks', 'asleep', 'sleep', 'question'])
+const FINE: ReadonlySet<string> = new Set(['busy', 'tasks', 'asleep', 'sleep', 'question', LIMIT_WHY])
 export const endsStretch = (why: string): boolean => FINE.has(why)
 
 /** Waits with a line of their own (the device's, the entry's), which say nothing of the session. */

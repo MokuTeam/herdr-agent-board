@@ -76,6 +76,7 @@ export function visibleItems(
     return [
       it.name,
       it.autoName,
+      it.code,
       it.doing,
       it.wait,
       it.title,

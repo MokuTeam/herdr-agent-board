@@ -118,6 +118,16 @@ export function revokeOwnerService(key: string): boolean {
 
 export const anyAnswerGrant = (): boolean => read().some(s => typeof s.answersSince === 'number')
 
+/** Some service may bring confirmations (#1647): without one, nothing speaks of them. */
+export const anyConfirmGrant = (): boolean => read().some(s => typeof s.confirmsSince === 'number')
+
+/** What a session's brief says of owner services (core/brief.ts). */
+export const serviceBriefFor = (): boolean | 'confirm' => (anyConfirmGrant() ? 'confirm' : anyAnswerGrant())
+
+/** The note to an asker who did not mark a question (core/i18n/decision-strings.ts). */
+export const markedNote = (): 'svc.marked' | 'svc.markedConfirm' =>
+  anyConfirmGrant() ? 'svc.markedConfirm' : 'svc.marked'
+
 /**
  * The answer grant (#1402), and the further one for confirmations: when it was given, or none. Given
  * again, the first time stays. Taking the answer grant away takes the confirmations too.

@@ -321,7 +321,7 @@
 .snow-icicles { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; pointer-events: none; opacity: 1; transition: opacity 500ms ease; }
 .snow-icicles.away { opacity: 0; transition-duration: 140ms; }
 .snow-icicles > canvas { display: block; pointer-events: none; }
-.snow-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+.snow-canvas { position: fixed; inset: 0; width: 100vw; height: 100%; }
 /* Frog-on-snowblower control (#1088): sits outside aria-hidden .snow-layer at the floor's bottom corner. */
 .snow-frog-stage { position: relative; z-index: 16; height: 0; pointer-events: none; user-select: none; }
 .snow-frog-track { position: absolute; top: 0; left: 0; overflow: hidden; pointer-events: none; }
@@ -496,13 +496,16 @@
 
 /* The small New Year tree beside the frog (#1415, components/TreeCorner.tsx): behind the snow, which
    lies over its foot, and under whoever drives past. Its lights are three layers CSS fades. */
+:root { --tree-high: 136px; --tree-room: calc(var(--tree-high) * var(--tree-tall, 0) + 10px); }
 .tree-corner { position: relative; z-index: 14; height: 0; pointer-events: none; user-select: none; }
 .tree-small {
   position: absolute;
   right: 92px;
-  width: calc(136px * 0.6989);
-  height: 136px;
-  margin-top: -138px;
+  /* Its size gives it these (TreeCorner.tsx). */
+  --high: calc(var(--tree-high) * var(--tall));
+  width: calc(var(--high) * var(--wide));
+  height: var(--high);
+  margin-top: calc(-2px - var(--high));
   padding: 0;
   border: 0;
   background: none;
@@ -518,9 +521,9 @@
 .tree-small:focus-visible { outline: none; }
 .tree-small:focus-visible::after { content: ""; position: absolute; inset: -13% -5px -4px; border: 2px solid var(--accent); border-radius: 10px; }
 .tree-small canvas, .tree-small i { position: absolute; inset: 0; width: 100%; height: 100%; }
-/* Over the top by the room of its star (STAR_ROOM in models/tree.ts). */
-.tree-small canvas { top: auto; bottom: 0; height: 110.95%; }
-.tree-small em { position: absolute; left: 50%; top: -3.4%; width: 56px; height: 56px; margin: -28px; background: radial-gradient(circle, rgba(255, 226, 150, 0) 0 5px, rgba(255, 205, 110, 0.5) 11px, rgba(255, 205, 110, 0) 27px); pointer-events: none; }
+/* Over the top by the room of its star. */
+.tree-small canvas { top: auto; bottom: 0; height: var(--over); }
+.tree-small em { position: absolute; left: 50%; top: var(--star); width: 56px; height: 56px; margin: -28px; background: radial-gradient(circle, rgba(255, 226, 150, 0) 0 5px, rgba(255, 205, 110, 0.5) 11px, rgba(255, 205, 110, 0) 27px); pointer-events: none; }
 .tree-small i { pointer-events: none; transition: opacity 1.2s ease-in-out; }
 .tree-small i.dim { opacity: 0.35; }
 /* The star has gone up on the big one: dark while the window is open, then lit from the bottom up. */
@@ -550,7 +553,8 @@
   .tree-corner { z-index: 17; }
 }
 @media (max-width: 760px) {
-  .tree-small { right: 84px; width: calc(108px * 0.6989); height: 108px; margin-top: -110px; }
+  :root { --tree-high: 108px; }
+  .tree-small { right: 84px; }
   /* Lower: here the cards go down to the floor. */
   .midnight-sky { height: 32vh; }
   .midnight-dusk { height: 46vh; }

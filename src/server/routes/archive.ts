@@ -138,7 +138,14 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
               continue
             }
             const paneOnly = !item.session
-            const r = await askArchive(deps, item, { by: immediate ? 'agent' : 'user', grace, tr, explicit: immediate })
+            const r = await askArchive(deps, item, {
+              by: immediate ? 'agent' : 'user',
+              grace,
+              tr,
+              explicit: immediate,
+              // A session's `board archive` for this computer's session, sent over by its own.
+              keepLimit: body.by === 'agent',
+            })
             if (r.ok) {
               if (immediate) {
                 const { closed } = await closeDue(deps, { keys: [key] })

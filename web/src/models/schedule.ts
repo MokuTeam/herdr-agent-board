@@ -51,6 +51,7 @@ const WAITS: Record<string, string> = {
   tasks: 'sched.tasks',
   'node-offline': 'sched.nodeOffline',
   'day-away': 'sched.dayAway',
+  limit: 'sched.limitWait',
 }
 
 /** Why a due entry has not gone out yet; nothing while it is not waiting. A restart: how it stands. */

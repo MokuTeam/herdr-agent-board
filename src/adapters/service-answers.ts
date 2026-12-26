@@ -15,6 +15,17 @@ export interface ServiceAnswer {
   service: string
   hash: string
   at: number
+  /** The question's options then: a repeat by number reads them, when the question is gone. */
+  options?: string[]
+  /** Its question was closed where the session runs before the line was typed: it never is. */
+  lost?: true
+  /** The thread it answered. */
+  thread?: string
+  /** The schedule entry its line waits in, to take it back with the grant. */
+  queued?: string
+  /** A confirmation (#1647): it holds only while its grant does, and is noted once typed. */
+  confirm?: true
+  sent?: true
   /** The line its session has not had yet: a repeat of the answer delivers it. */
   pending?: { session: string; name: string; line: string; thread?: string; result?: string }
 }
@@ -71,9 +82,41 @@ export function markOf(id: string): { mark: ServiceMark; at: number } | null {
   return asks[id] === undefined ? null : { mark: 'ok', at: asks[id] }
 }
 
+/** An answer's question, and the schedule entry its line waited in. */
+export interface DroppedAnswer {
+  id: string
+  queued?: string
+  at: number
+}
+
+/**
+ * What this service answered and its session has not had yet: the lines no longer go. `underway`:
+ * being typed right now, left to the send, whose last look says no.
+ */
+export function dropAnswers(service: string, underway: ReadonlySet<string>, confirms = false): DroppedAnswer[] {
+  const dropped: DroppedAnswer[] = []
+  if (Object.values(read().done).some(d => d.service === service && (d.queued || d.pending)))
+    change(s => {
+      for (const [id, d] of Object.entries(s.done)) {
+        if (d.service !== service || !(d.queued || d.pending) || d.sent || underway.has(id) || (confirms && !d.confirm))
+          continue
+        dropped.push({ id, at: d.at, ...(d.queued && { queued: d.queued }) })
+        delete d.queued
+        delete d.pending
+      }
+    })
+  return dropped
+}
+
 export const answerHash = (text: string): string => createHash('sha256').update(text).digest('base64url')
 export const serviceAnswer = (id: string): ServiceAnswer | null => read().done[id] ?? null
 export const noteAnswer = (id: string, answer: ServiceAnswer): void =>
   change(s => {
     s.done[id] = answer
   })
+
+/** The confirmations that wait in the schedule, or did when the board last looked. */
+export const waitingConfirms = (): { id: string; queued: string }[] =>
+  Object.entries(read().done).flatMap(([id, d]) =>
+    d.confirm && d.queued && !d.sent && !d.lost ? [{ id, queued: d.queued }] : [],
+  )

@@ -74,6 +74,7 @@ import {
   removeEntry,
   updateEntry,
 } from '../adapters/schedule-store.ts'
+import { serviceAnswer } from '../adapters/service-answers.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
@@ -92,6 +93,7 @@ import {
   cleanText,
   DAY_AWAY_WHY,
   HELD_PROMPT_MS,
+  LIMIT_WHY,
   NODE_OFFLINE_WHY,
   promptOf,
   type ScheduleEntry,
@@ -131,11 +133,13 @@ import {
 } from './actions.ts'
 import { closeDue, listArchive } from './archive.ts'
 import { collect } from './board.ts'
+import { veiledContinuation, veiledEntry } from './closed-veil.ts'
 import { type CodexTyped, codexTookIn, codexTyped } from './codex-delivery.ts'
 import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
 import type { Link } from './nodes/link.ts'
+import { confirmSent, confirmStands, isConfirm, lostAnswer, settleConfirms } from './service-answers.ts'
 import { endStretch, type Picked, sentBy, tellGivenUp, tellStuck } from './stuck-sessions.ts'
 import { awayRefusal } from './switch-held.ts'
 import {
@@ -250,6 +254,8 @@ export type RemoteSent =
       busy?: boolean
       dialog?: boolean
       draft?: boolean
+      /** With `busy`: Claude waits there for its usage limit to reset. */
+      limit?: true
       /** With `draft`: which unsent text the node's input box holds (#1327), as the node's own wait would say. */
       draftId?: string
       offline?: boolean
@@ -259,6 +265,8 @@ export type RemoteSent =
       unsent?: true
       /** The node woke it for this and it did not come back, or a dialog is all there is of it (#1389). */
       wakeFailed?: true
+      /** What it was to answer is not open there any more (#1402): nothing typed. */
+      closed?: true
       beforeSend?: true
       /** Why the node holds a continuation (#1397, continuationHeld), busy too. An older node says only that. */
       held?: ContinuationHold
@@ -294,10 +302,14 @@ export interface RemoteDelivery {
       idle: boolean
       noWake: boolean
       draft?: boolean
+      /** Not the user's own message: held while Claude waits there for its usage limit. */
+      holdAtLimit?: boolean
       verifyDelivery?: boolean
       continuationBudgetMs?: number
       continuationAgent?: ContinuationAgent
       codexRun?: string
+      /** The questions an owner service's answer is for (#1402): the node types it only while its card shows one. */
+      asked?: string[]
     },
   ): Promise<RemoteSent>
 }
@@ -394,6 +406,11 @@ export function startScheduler({
         await verify
           .sweep(async () => withRemote(await collect(deps)))
           .catch((err: unknown) => log(`verify: ${messageOf(err)}`))
+      try {
+        settleConfirms()
+      } catch (err) {
+        log(`confirmations: ${messageOf(err)}`)
+      }
       const now = Date.now()
       const woken = new Set(wokenDevices)
       wokenDevices.clear()
@@ -912,12 +929,21 @@ export function startScheduler({
           // Woken in another pane (a pi session whose own was gone, #178): the message goes there.
           const pane = r.ok && r.pane ? r.pane : item.pane
           const at = Date.now()
-          const text = continuation ? continuationPrompt(entry) : batch.map(e => promptOf(e, at)).join('\n')
+          const text = continuation
+            ? continuationPrompt(veiledContinuation(entry, item))
+            : batch.map(e => promptOf(veiledEntry(e, item), at)).join('\n')
           // Codex takes one entry a prompt (alongside), so what is typed is this entry's.
           const typed = verifyDelivery && !continuation && !entry.receipt ? codexTyped(text, item.session, at) : null
           if (typed && !holdCodexDelivery(entry, now, typed)) return
           let permitted = true
+          // An owner service's answer (#1402) goes only while it still waits here; a default, only while no
+          // service has answered its question. Both asked right before typing.
+          const stale = (e: ScheduleEntry): boolean =>
+            e.asked
+              ? !getEntry(e.id) || (isConfirm(e.asked) && !confirmStands(e.key, e.asked))
+              : typeof e.decision === 'string' && !!serviceAnswer(e.decision)
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
+            ...(batch.some(e => e.asked || e.decision !== undefined) && { stillOpen: () => !batch.some(stale) }),
             free: !!entry.idle,
             draft: true,
             verifyDelivery,
@@ -934,6 +960,16 @@ export function startScheduler({
             woken: !!item.sleeping,
           })
           if (!permitted) return cancelContinuation(entry)
+          if (!r.ok && r.closed) {
+            for (const e of batch) {
+              if (!stale(e)) hold(e, now)
+              else {
+                removeEntry(e.id, 'cancelled')
+                logRun(record(e, Date.now(), 'cancelled', 'answered'))
+              }
+            }
+            return
+          }
           if (typed && (r.ok || r.unsent)) typedAgain(entry, typed)
           if (!r.ok) stuck = sendSays(r, item)
         } catch (err) {
@@ -942,7 +978,7 @@ export function startScheduler({
         }
         if (entry.receipt && !r.ok && r.busy) {
           deferReport(entry)
-          return wait(entry, now, r.draft ? 'draft' : r.dialog ? 'dialog' : 'busy', false, {}, stuck)
+          return wait(entry, now, whyNot(r), false, {}, stuck)
         }
         if (entry.receipt && !r.ok) {
           settleReport(entry, 'delivery-unknown')
@@ -1088,8 +1124,8 @@ export function startScheduler({
     )
   }
 
-  const whyNot = (r: { draft?: boolean; dialog?: boolean; busy?: boolean; error: string }): string =>
-    r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error
+  const whyNot = (r: { draft?: boolean; dialog?: boolean; limit?: true; busy?: boolean; error: string }): string =>
+    r.draft ? 'draft' : r.dialog ? 'dialog' : r.limit ? LIMIT_WHY : r.busy ? 'busy' : r.error
 
   function cancelContinuation(entry: ScheduleEntry): void {
     settleContinuation(entry, 'cancelled')
@@ -1113,7 +1149,8 @@ export function startScheduler({
   async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery): Promise<void> {
     const agent = continuationAgent(entry)
     if (!agent) return
-    const text = continuationPrompt(entry)
+    const to = onBoard.find(i => i.key === entry.key)
+    const text = continuationPrompt(veiledContinuation(entry, to))
     if (!continuationReady(entry, listEntries(), text)) return
     // Reserve before crossing the link. A crash or an unconfirmed response never re-enters send.
     const result = await via.send(entry.key, text, {
@@ -1158,18 +1195,29 @@ export function startScheduler({
       lost(entry, now)
       return true
     }
-    const text = promptOf(entry, Date.now())
+    const text = promptOf(veiledEntry(entry, remoteItem), Date.now())
     const typed = codexTyped(text, remoteItem?.session)
     if (codex && !holdCodexDelivery(entry, now, typed)) return false
     const r = await via.send(entry.key, text, {
-      requestId: `${entry.id}-${entry.next}`,
+      // An owner service's answer (#1402) keeps one id over all its tries: a reply lost on the way, and
+      // the node answers the next one without typing it again.
+      requestId: entry.asked ? entry.id : `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,
-      ...(entry.kind === 'telegram' && { draft: true }),
+      ...((entry.kind === 'telegram' || entry.asked) && { draft: true }),
+      holdAtLimit: true,
       verifyDelivery: true,
       ...(entry.codexRun && { codexRun: entry.codexRun }),
+      ...(entry.asked && { asked: entry.asked }),
     })
     if (codex && (r.ok || r.unsent)) typedAgain(entry, typed)
+    // The node shows that question as closed: the answer is not typed there, now or later (#1402).
+    if (!r.ok && r.closed) {
+      removeEntry(entry.id, 'cancelled')
+      logRun(record(entry, now, 'cancelled', 'answered'))
+      lostAnswer(entry.asked ?? [])
+      return true
+    }
     if (r.ok) {
       sent(entry)
       return true
@@ -1256,6 +1304,9 @@ export function startScheduler({
     return item?.sleeping && !r.gone && !r.busy ? { why: 'node' } : {}
   }
 
+  /** ScheduleEntry keepLimit; an entry an older version wrote says it by who it came from. */
+  const keepsLimit = (e: ScheduleEntry): boolean => e.keepLimit ?? !!e.from
+
   /**
    * A restart, as far as it can go now (see the top of the file). Each step is written to the
    * entry before it starts: a board that stops halfway leaves the session asleep at worst, and
@@ -1276,7 +1327,7 @@ export function startScheduler({
       // makes (its profile guard). One it refuses is refused now; herdr not answering waits.
       const guard = await checkWake(deps, item)
       if (!guard.ok) return guard.refused ? giveUp(entry, guard.error) : wait(entry, now, guard.error, false)
-      const ready = await readyToSleep(deps, item)
+      const ready = await readyToSleep(deps, item, { keepLimit: keepsLimit(entry) })
       // Background tasks hold it TASKS_WAIT_MS at most, counted from when they began to: a hold
       // for any other reason starts that count over.
       if (!ready.ok && ready.why === 'tasks') {
@@ -1326,7 +1377,7 @@ export function startScheduler({
       if (stopped || !getEntry(entry.id)) return
     }
     const verifyDelivery = isCodexItem(item) && !item.day
-    const text = promptOf(entry, Date.now())
+    const text = promptOf(veiledEntry(entry, item), Date.now())
     const typed = codexTyped(text, item.session)
     if (verifyDelivery && !holdCodexDelivery(entry, now, typed)) return
     const r = await send(deps, item, text, { free: true, draft: true, verifyDelivery })
@@ -1349,7 +1400,7 @@ export function startScheduler({
       if (claim(entry.id, now)) await moved(entry, item, false)
       return
     }
-    const ready = await readyToSleep(deps, item)
+    const ready = await readyToSleep(deps, item, { keepLimit: keepsLimit(entry) })
     if (!ready.ok) return ready.profile ? giveUp(entry, ready.why) : wait(entry, now, ready.why, false)
     if (!claim(entry.id, now)) return
     // herdr's status as just read, not the tick's: a turn that ended meanwhile is not "working".
@@ -1452,6 +1503,7 @@ export function startScheduler({
     // A default typed in is recorded as the default's (services/decisions.ts recordDefault).
     if (entry.decision !== undefined) recordDefault(entry, now, log)
     delivered.set(entry.id, entry.next)
+    if (entry.asked) confirmSent(entry.asked)
     finish(entry, now)
     // It took something: what it did not take before is over (#1389). A sleep is not taken by it.
     if (entry.kind !== 'sleep') endStretch(entry.key)
@@ -1499,8 +1551,9 @@ export function startScheduler({
     extra: Record<string, unknown> = {},
     stuck: StuckAs = {},
   ): void {
-    // Only time spent trying counts: a gap (the board was off) is not waiting.
-    const step = watchedSince(entry, now)
+    // Only time spent trying counts: a gap (the board was off) is not waiting. Nor is a usage limit's
+    // wait, which ends by itself and may outlast scheduleWaitMin (a 5-hour or a weekly one).
+    const step = why === LIMIT_WHY ? 0 : watchedSince(entry, now)
     const waited = (Number(entry.waited) || 0) + step
     // Its own words only where they are the board's (`gone`: another profile's session in its pane).
     const say = stuck.why ?? (gone ? why : sayable(why))

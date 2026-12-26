@@ -181,6 +181,8 @@ export type RestartAsk = {
   text?: string
   by: string
   from?: SessionRef
+  /** Somebody other than the user asks (ScheduleEntry keepLimit). The user asking again takes it off. */
+  keepLimit?: boolean
 }
 
 /**
@@ -201,6 +203,7 @@ export function askRestart(fields: RestartAsk): { entry: ScheduleEntry; again: b
     updateEntry(pending.id, e => {
       if (e.failed) return undefined
       const next: ScheduleEntry = { ...e, ...(text && { text }) }
+      if (!fields.keepLimit) next.keepLimit = false
       // An agent takes it over: by it, and from whoever asked now (no one else: from goes).
       if (fields.by === 'agent') {
         next.by = 'agent'
@@ -227,9 +230,10 @@ export function askSleep(fields: Omit<RestartAsk, 'text'> & { moveTo?: string; s
   if (pending) {
     const others = pending.self === true && !fields.self
     const changed =
-      fields.moveTo || others
+      fields.moveTo || others || (!fields.keepLimit && pending.keepLimit)
         ? updateEntry(pending.id, e => ({
             ...e,
+            ...(!fields.keepLimit && { keepLimit: false }),
             ...(fields.moveTo && { moveTo: fields.moveTo }),
             ...(others && { self: undefined }),
           }))

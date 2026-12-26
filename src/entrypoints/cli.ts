@@ -162,6 +162,7 @@
 //                            changes devices (#696)
 // --session <id|name|pane> targets another session's card (for coordinating sessions).
 
+import '../services/held-folders.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
@@ -183,12 +184,14 @@ import {
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
+import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../adapters/closed-store.ts'
 import { codexStartArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
   configFile,
   editCategories,
   loadConfig,
+  readProfilesConfig,
   setRemoteOn,
   setRemoteOwnerAdmin,
   setTunnelOn,
@@ -198,12 +201,13 @@ import { agentGet, asSnapshot, type HerdrPane, herdr, paneProcesses, snapshot } 
 import { isRecord, readJson } from '../adapters/json-store.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
 import { runningCodexDay } from '../adapters/mokupilot-day.ts'
-import { ownerServices } from '../adapters/owner-services.ts'
+import { anyAnswerGrant, anyConfirmGrant, ownerServices } from '../adapters/owner-services.ts'
 import { contextDir } from '../adapters/paths.ts'
 import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
 import { execHere } from '../adapters/process.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
+import { loadProfiles } from '../adapters/profiles.ts'
 import {
   addEntry,
   askRestart,
@@ -228,6 +232,7 @@ import {
   parseHarnessFlag,
 } from '../core/call-start.ts'
 import { categoryFor, categoryInfo, itemLane, laneFor, subLanesIn } from '../core/categories.ts'
+import { CLOSED_COMMANDS, type ClosedView, hasClosedProfile, ownLanes, visibleItems } from '../core/closed-view.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import {
   cardDecisionOf,
@@ -318,6 +323,8 @@ import {
   findCardCallWaitByCallId,
   formatCallStartReceiptJson,
 } from '../services/call-start.ts'
+import { adoptSelf, closedView } from '../services/closed-profile.ts'
+import { threadsView, veiledEntry } from '../services/closed-veil.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { type MoveOutcome, moveMany } from '../services/move.ts'
 import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf } from '../services/own-session.ts'
@@ -342,7 +349,14 @@ const WATCH_FLAGS = '[--probe "<command>" [--every 10m] [--timeout 20s] [--silen
  * lane/sub while sub-lanes are on (#1251), else as before.
  */
 const usageText = (): string => {
-  const usage = watchesConfig(gate.watches) ? USAGE.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : USAGE
+  // `--service-ok` (#1402) only where some owner service holds the answer grant.
+  // `--service-confirm` (#1647) only where one holds the further grant.
+  const all = anyConfirmGrant()
+    ? USAGE
+    : anyAnswerGrant()
+      ? USAGE.replace(' | --service-confirm', '')
+      : USAGE.replace(' [--service-ok | --service-confirm]', '')
+  const usage = watchesConfig(gate.watches) ? all.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : all
   return subLanesOn(gate) ? usage.replace('[cat <id> ["<Title>"]', '[cat <id>[/<sub>] ["<Title>"]') : usage
 }
 
@@ -406,6 +420,10 @@ if (pi >= 0) {
   piSessionFile = args[pi + 1] ?? ''
   args.splice(pi, 2)
 }
+// move, handoff, switch: the owner's or a session's yes to a conversation going into a closed profile (#1642).
+const ci = ['move', 'handoff', 'switch'].includes(args[0] ?? '') ? args.indexOf('--into-closed') : -1
+const intoClosed = ci >= 0
+if (intoClosed) args.splice(ci, 1)
 // `board -- x` is no command, as before: not the bare `board`.
 const [cmd = dashes < 0 ? 'show' : '--', ...flagWords] = args
 /** The command's words, the `--` kept for the parsers that read it themselves (thread, time, cal). */
@@ -428,6 +446,8 @@ const deps = defaultDeps(cfg)
 const gate = withMasterFlags(cfg, nodeConfig(cfg.node) ? readMasterFlags() : null)
 /** The owner's zone for the schedule's times (#806, core/when.ts scheduleZone), on a node its master's (#1570); undefined: this computer's. */
 const zone = scheduleZone(gate.time)
+/** Set in main() when a session of a closed profile runs this (#1642); null for everyone else. */
+let closed: ClosedView | null = null
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -600,6 +620,12 @@ async function postRemoteSession(
  * no session on the board has may be an archived one's (its entries wait in its record).
  */
 async function resolveSession({ archived = false }: { archived?: boolean } = {}): Promise<Session> {
+  // A closed profile (#1642) names only what it sees; anything else is as if it were not there.
+  if (target && closed) {
+    const item = await closedFind(closed, target)
+    if (!item) throw new Error(`no session "${target}" on the board${archived ? ' or in its archive' : ''}`)
+    return { key: item.key, cwd: item.cwd, name: item.name, pane: item.pane }
+  }
   if (target) {
     if (!nodeConfig(cfg.node) && masterNodes()) {
       const hit = await resolveMasterSession(target)
@@ -659,6 +685,90 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
     if (p?.agent) return { key: p.agent_session?.value ?? `pane-${pane}`, cwd: p.cwd ?? '', pane }
   }
   throw new Error('cannot tell which session this is: run it from a Claude session, or pass --session')
+}
+
+/** The sessions of this computer a closed caller sees (#1642). */
+const closedItems = async (view: ClosedView): Promise<Item[]> =>
+  visibleItems(
+    view,
+    (await collect(deps)).filter(i => !i.device),
+  )
+
+async function closedFind(view: ClosedView, name: string): Promise<Item | undefined> {
+  const t = name.toLowerCase()
+  return (await closedItems(view)).find(i =>
+    [i.name, i.autoName, i.pane, i.session, i.key].some(v => v && v.toLowerCase() === t),
+  )
+}
+
+/**
+ * A command of a closed profile's session (#1642): refused unless core/closed-view.ts names it, and
+ * the ones that show others held to what it sees. True: answered here.
+ */
+async function closedCommand(view: ClosedView): Promise<boolean> {
+  const kind = Object.hasOwn(CLOSED_COMMANDS, cmd) ? CLOSED_COMMANDS[cmd] : undefined
+  const refused = () => new Error(`board ${cmd}: not available to sessions of this profile`)
+  if (!kind || kind === 'refused') throw refused()
+  if (cmd === 'cats') {
+    const list = laneList(ownLanes(cfg, view.lane), subLanesOn(gate))
+    console.log(list || 'no lane set')
+    return true
+  }
+  if (cmd === 'list') {
+    const soonest = new Map<string, number>()
+    for (const e of listEntries()) if (!soonest.has(e.key)) soonest.set(e.key, e.next)
+    const items = await closedItems(view)
+    for (const l of formatListLines(items, ownLanes(cfg, view.lane), { soonest, now: Date.now(), includeNote: true }))
+      console.log(l)
+    return true
+  }
+  // Its own lane only: none other is told apart from one that does not exist, and none is made.
+  if (cmd === 'cat') {
+    const [lane = ''] = (words[0] ?? '').toLowerCase().split('/')
+    if (words.length !== 1 || !view.lane || lane !== view.lane) throw new Error(`no lane "${words[0] ?? ''}"`)
+  }
+  if (cmd === 'schedule' && (flagWords.includes('--all') || flagWords.includes('--move'))) throw refused()
+  // On a node the master holds the threads: only one that says it filters them is asked.
+  if (cmd === 'thread' && nodeConfig(cfg.node) && !readMasterFlags()?.closedRule)
+    throw new Error("board thread: the main board's version cannot hold this profile to its own threads yet")
+  // The relay speaks to the server as whoever its env or flag names; a closed session has no use for it.
+  if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
+  // Itself and the sessions of its own profile; any other name is nobody's.
+  if (cmd === 'sleep') {
+    if (target !== undefined) throw refused()
+    for (const [i, word] of words.entries()) {
+      const item = await closedFind(view, word)
+      if (!item) throw new Error(`no session "${word}" on the board`)
+      words[i] = item.key
+    }
+  }
+  // Another session of its own profile is shown as the list has it: a lane not its own is left out.
+  if (cmd === 'show' && target !== undefined) {
+    const item = await closedFind(view, target)
+    if (!item) throw new Error(`no session "${target}" on the board`)
+    if (item.key !== view.self) {
+      const lines = formatListLines([item], ownLanes(cfg, view.lane), {
+        soonest: new Map(),
+        now: Date.now(),
+        includeNote: true,
+      })
+      for (const l of lines) console.log(l)
+      return true
+    }
+  }
+  if (cmd === 'presence' && words.length > 0) throw refused()
+  // A watch's command is the board's to run, outside this session's permissions: not for it.
+  if (cmd === 'wait' && flagWords.includes('--probe')) throw refused()
+  if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
+    const id = words[0].toLowerCase()
+    const own = (await resolveSession()).key
+    const mine =
+      listEntries().some(e => e.id === id && e.key === own) ||
+      listWatches().some(w => w.id === id && w.key === own) ||
+      heldEntry(id)?.record.key === own
+    if (!mine) throw new Error(`no entry "${words[0]}"; see board schedule`)
+  }
+  return false
 }
 
 /** The session running this command, { key, name }, or null outside one. */
@@ -990,8 +1100,53 @@ async function boardProfiles(): Promise<ProfileSet> {
   return isRecord(own) && typeof own.dir === 'string' ? profileSet(set.list, own.dir) : set
 }
 
+/**
+ * `board send`, and for a closed profile's answer (#1642): its address is used up only once the send
+ * was taken, and a refusal says nothing of who it was to.
+ */
+async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof sendOnce> {
+  const word = args[0].trim()
+  // Looked up by the session the address was given to: a closed one by who it is, never by --session.
+  const self = !isReply(word) ? null : closed ? closed.self : (await resolveSession()).key
+  if (self === null || peekReply(word, self) === null) return sendOnce(...args)
+  // One send at a time goes by an address.
+  if (!claimReply(word))
+    return { code: 1, out: [], err: ['board send: not sent: this address is being answered already'] }
+  const r = await sendOnce(...args).catch(err => {
+    releaseReply(word)
+    throw err
+  })
+  if (r.code === 0) {
+    spendReply(word)
+    return r
+  }
+  releaseReply(word)
+  // A session that is not closed may read who it is.
+  if (!closed) return r
+  // What the board says of itself names nobody; anything else may, and is not repeated.
+  const own = r.err.filter(l => l.startsWith('the board '))
+  const err = 'board send: not sent: check the text and the files; the address still works'
+  return { code: r.code, out: [], err: [...own, err] }
+}
+
+/** A closed session on a node (#1642) answers an address it was given; nothing the master says of others comes back. */
+async function replyFromNode(
+  to: string,
+  message: string,
+  session: string,
+  config: typeof cfg,
+): Promise<{ code: number; out: string[]; err: string[] }> {
+  const failed = { code: 1, out: [], err: ['board send: not sent; this profile answers an address it was given, once'] }
+  if (!isReply(to)) return failed
+  const { callBoard } = await import('./node-call.ts')
+  // An address this computer made answers a session of its own; any other one is the master's.
+  const argv = [peekReply(to, session) ?? to, message]
+  const answer = await callBoard(config.port)({ cmd: 'send', argv, session, lane: null, files: [], closed: true })
+  return answer?.state === 'answered' && answer.code === 0 ? { code: 0, out: ['ok · reply queued'], err: [] } : failed
+}
+
 /** Shared implementation of `board send` (#619, #1035, #1126) and MCP `SendMessage` (#628). */
-async function runSend(
+async function sendOnce(
   to: string,
   message: string,
   {
@@ -1006,6 +1161,19 @@ async function runSend(
   const s = await resolveSession()
   const { nodeConfig } = await import('../core/nodes.ts')
   const node = nodeConfig(config.node)
+  // A closed profile (#1642) answers an address it was given, once, or writes to its own profile.
+  let answers: string | null = null
+  if (closed) {
+    // On a node the master holds the addresses and the sessions: it is asked only when it says it
+    // holds this profile to its own.
+    if (node && isReply(to.trim())) return replyFromNode(to.trim(), message, closed.self, config)
+    if (node && !readMasterFlags()?.closedRule)
+      return { code: 1, out: [], err: ["board send: the main board's version cannot hold this profile to its own yet"] }
+    if (!node) answers = peekReply(to.trim(), closed.self)
+  } else if (!node && isReply(to.trim())) {
+    // A session whose profile the board could not tell got an address too (closedRecipient): it works.
+    answers = peekReply(to.trim(), s.key)
+  }
   if (node) {
     const { callBoard } = await import('./node-call.ts')
     let argv: string[] = urgent ? ['--now', '--', to, message] : [to, message]
@@ -1050,6 +1218,7 @@ async function runSend(
       session: s.key,
       lane: null,
       files: absFiles,
+      ...(closed && { closed: true }),
     })
     if (!answer) return { code: 1, out: [], err: ['the board does not run on this computer: nothing was sent'] }
     // Not reachable, or no answer in time: the master may have queued it all the same.
@@ -1067,10 +1236,14 @@ async function runSend(
   if (!body) return { code: 1, out: [], err: ['the board does not run: nothing was sent (open it first)'] }
   const A = await import('../core/agent-send.ts')
   const own = A.ownDeviceOf(body)
-  const targets = A.targetsOf(body.items, own)
+  let targets = A.targetsOf(body.items, own)
   const from = { key: s.key, name: targets.find(t => t.key === s.key)?.name ?? s.name ?? '', device: null }
+  if (closed) {
+    const seen = new Set((await closedItems(closed)).map(i => i.key))
+    targets = targets.filter(t => (answers ? t.key === answers : seen.has(t.key)))
+  } else if (answers) targets = targets.filter(t => t.key === answers)
   const now = Date.now()
-  const make = (msg: string) => A.planSend({ targets, to, message: msg, from, own, now })
+  const make = (msg: string) => A.planSend({ targets, to: answers ?? to, message: msg, from, own, now })
   let plan = make(message)
   if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   if (files.length) {
@@ -1103,27 +1276,46 @@ async function runSend(
     plan = make(A.appendSendFiles(message, delivered, slot || undefined))
     if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   }
-  if (urgent) {
+  const target = plan.target.key
+  // The one answering an address hears nothing of who it was; one writing to a closed session, that it is.
+  const sent = answers ? () => 'ok · reply queued' : (line: string) => line + closedWarning(body, target, s.key)
+  if (urgent && !answers) {
     const [{ deliverUrgent }, { promptOf }] = await Promise.all([
       import('../adapters/send-urgent.ts'),
       import('../core/schedule-rules.ts'),
     ])
-    const prompt = promptOf({ ...plan.entry, id: '' }, now)
+    const to = plan.target
+    const prompt = promptOf(veiledEntry({ ...plan.entry, id: '' }, toItem(body, to.key)), now)
     const port = typeof config.port === 'number' ? config.port : 12422
     const r = await deliverUrgent({ target: plan.target, prompt, port, offline: A.offlineDevices(body) })
-    if (r.ok) return { code: 0, out: [A.typedNowLine(plan.target, own)], err: [] }
+    if (r.ok) return { code: 0, out: [sent(A.typedNowLine(plan.target, own))], err: [] }
     if (!r.queue) return { code: 1, out: [], err: [r.error] }
     addEntry(plan.entry)
     const note = (await schedulerRuns(config, async () => body))
       ? ''
       : ' · note: no board with the scheduler is running now; this goes out once one runs (late, with a note)'
-    return { code: 0, out: [`${A.queuedFallbackLine(plan.target, own, r.why)}${note}`], err: [] }
+    return { code: 0, out: [`${sent(A.queuedFallbackLine(plan.target, own, r.why))}${note}`], err: [] }
   }
   addEntry(plan.entry)
   const note = (await schedulerRuns(config, async () => body))
     ? ''
     : ' · note: no board with the scheduler is running now; this goes out once one runs (late, with a note)'
-  return { code: 0, out: [`${plan.line}${note}`], err: [] }
+  return { code: 0, out: [`${sent(plan.line)}${note}`], err: [] }
+}
+
+/** The board payload's item by its key, for what is known of a recipient. */
+const toItem = (body: Record<string, unknown>, key: string): Item | undefined =>
+  (Array.isArray(body.items) ? (body.items as Item[]) : []).find(i => i.key === key)
+
+/**
+ * Said to a sender whose recipient runs in a closed profile (#1642) and who does not itself: the text
+ * goes as written, so it is the sender's to keep other names out of it.
+ */
+function closedWarning(body: Record<string, unknown>, to: string, from: string): string {
+  const shut = closedKeys(body.items)
+  return shut.has(to) && !shut.has(from)
+    ? ' · note: the recipient\'s profile is closed: it reads your text as written, from "the board"; name no other lane, client or session in it'
+    : ''
 }
 
 /**
@@ -1172,6 +1364,14 @@ async function runAgents({
     const s = target ? await resolveSession() : await ownSession()
     selfKey = s?.key ?? ''
   } catch {}
+  if (closed) {
+    const A = await import('../core/agent-send.ts')
+    const targets = A.targetsOf(await closedItems(closed), '')
+    if (json)
+      return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline: new Set() }))], err: [] }
+    const lines = A.formatAgentLines(targets, { selfKey, offline: new Set(), own: '', now: Date.now() })
+    return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err: [] }
+  }
   // On a node whose master gave no list: what was said instead, '' when it did not answer.
   let refused: string | null = null
   if (nodeConfig(config.node)) {
@@ -1202,9 +1402,26 @@ async function runAgents({
         : "the other machines' sessions are not in this list"
     err.push(`note: ${why}: ${what}`)
   }
-  if (json) return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline }))], err }
-  const lines = A.formatAgentLines(targets, { selfKey, offline, own, now: Date.now(), unkept: away })
+  if (json) {
+    const shut = closedKeys(items)
+    const views = A.agentViewsOf(targets, { selfKey, offline }).map(v => (shut.has(v.key) ? { ...v, closed: true } : v))
+    return { code: 0, out: [JSON.stringify(views)], err }
+  }
+  const lines = A.formatAgentLines(targets, {
+    selfKey,
+    offline,
+    own,
+    now: Date.now(),
+    unkept: away,
+    closed: closedKeys(items),
+  })
   return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err }
+}
+
+/** The keys of the sessions in a closed profile (#1642), as the board's items say it. */
+function closedKeys(items: unknown): Set<string> {
+  const list = Array.isArray(items) ? (items as Item[]) : []
+  return new Set(list.filter(i => i.closed).map(i => i.key))
 }
 
 /** `board agents [--json]` (#628): every reachable session on the board, with its ref and agent kind. */
@@ -1233,7 +1450,11 @@ async function tailCmd(): Promise<void> {
   let key = ''
   let device: string | undefined
   const node = nodeConfig(cfg.node)
-  if (!node) {
+  if (closed) {
+    const item = await closedFind(closed, parsed.to)
+    if (!item) throw new Error(`no session "${parsed.to}" on the board`)
+    key = item.key
+  } else if (!node) {
     const own = A.ownDeviceOf(body) || masterNodes()?.id || ''
     const hit = resolveLocal(body.items, own)
     if (!hit) throw new Error(`no session "${parsed.to}" on the board`)
@@ -1266,6 +1487,8 @@ async function tailCmd(): Promise<void> {
     const dev = typeof r.body.device === 'string' && r.body.device ? r.body.device : (device ?? '')
     throw new Error(nodeErrorLine(err, dev))
   }
+  // Another lane's name is not a closed session's to read (#1642).
+  if (closed && isRecord(r.body.item) && r.body.item.category !== closed.lane) r.body.item.category = ''
   console.log(formatTail(r.body, { turns: parsed.turns, ...(device && { device }) }))
 }
 
@@ -1298,7 +1521,9 @@ function restartState(e: ScheduleEntry): string {
 /** The wake the board talks to, as its lines name it: the board's own (#119), else the separate herdr-wake plugin, as before. */
 const wakeName = (): string => (currentWakeMode(cfg).kind === 'new' ? 'wake' : 'herdr-wake')
 
-function entryLine(e: ScheduleEntry, now: number, withSession: boolean, parked = false): string {
+function entryLine(stored: ScheduleEntry, now: number, withSession: boolean, parked = false): string {
+  // A closed session (#1642) reads its own entries without the names of others.
+  const e = closed ? veiledEntry(stored, { key: closed.self, profile: closed.profile }) : stored
   const parts =
     e.kind === 'restart' || e.kind === 'sleep'
       ? [e.id, `${e.kind}, asked ${stamp(e.created ?? e.next, zone)}`, restartState(e)]
@@ -1330,6 +1555,8 @@ function line(key: string, cwd: string): string {
   const cat = card.category || guess.lane
   const sub = !subsOn ? undefined : card.category ? subId(card.subLane) : guess.sub
   const parts = [cat ? `${laneLabel(cat, sub)}${card.category ? '' : ' (guessed)'}` : 'category: not set']
+  // Another session's lane that is not the closed caller's own is not said to it (#1642).
+  if (hiddenLane(key, cat)) parts.length = 0
   if (card.doing) parts.push(`doing: ${card.doing}`)
   if (card.wait) parts.push(`waiting: ${card.wait}`)
   if (card.ask) parts.push(`asks the user: ${card.ask}`)
@@ -1337,6 +1564,10 @@ function line(key: string, cwd: string): string {
   if (card.favorite) parts.push('favorite')
   return parts.join(' · ')
 }
+
+/** A lane a closed caller (#1642) is not told: that of a session not its own, in another lane. */
+const hiddenLane = (key: string, cat: string | null | undefined): boolean =>
+  !!closed && key !== closed.self && !!cat && cat !== closed.lane
 
 /**
  * `board todo add [--mine] [--ref <r>] [--why <w>] "<text>" | done <key> [--why <w>] | list` (#202,
@@ -1704,6 +1935,15 @@ async function main(): Promise<void> {
     return console.log(usageOf(cmd))
   }
 
+  closed = await closedView({ cfg, cwd: process.cwd(), paneOf })
+  if (closed) {
+    // Who calls is the board's to tell: another's id or pane in the env opens nothing.
+    if (closed.stranger || closed.foreignPane)
+      throw new Error(`board ${cmd}: not available to sessions of this profile`)
+    adoptSelf(closed)
+    if (await closedCommand(closed)) return
+  }
+
   if (cmd === 'cats') {
     if (await tryNodeRead('cats', "note: the board's computer is not reachable; showing this node's categories only"))
       return
@@ -1912,7 +2152,7 @@ async function main(): Promise<void> {
         )
       if (e)
         return console.log(
-          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(e.text)}`,
+          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(closed ? veiledEntry(e, { key: closed.self, ...(closed.profile && { profile: closed.profile }) }).text : e.text)}`,
         )
     }
     if (at && at.device !== selfId) {
@@ -1978,6 +2218,7 @@ async function main(): Promise<void> {
   if (cmd === 'db') return dbCmd()
   if (cmd === 'archive') return archive()
   if (cmd === 'sleep') return sleep()
+  if (!intoClosed) warnIntoClosed()
   if (cmd === 'move') return move()
   if (cmd === 'fork') return fork()
   if (cmd === 'handoff') return handoff()
@@ -2024,7 +2265,7 @@ async function main(): Promise<void> {
 
   // On a node, `remind`/`every` aimed at a non-local session goes to the master over the uplink;
   // reminders for this session or another session on the same node stay local.
-  if ((cmd === 'remind' || cmd === 'every') && target !== undefined && nodeConfig(cfg.node)) {
+  if ((cmd === 'remind' || cmd === 'every') && target !== undefined && nodeConfig(cfg.node) && !closed) {
     const own = await ownSession()
     const tl = target.toLowerCase()
     const localItems = await collect(deps).catch((): Item[] => [])
@@ -2053,13 +2294,13 @@ async function main(): Promise<void> {
     }
   }
 
-  if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined) {
+  if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined && !closed) {
     const node = nodeConfig(cfg.node)
     const other = node ? await otherMachineSession(target, node.id) : null
     if (other) return cancelAllRemoteSchedule(other.key, other.device)
   }
   // On a node (#1574): another machine's session, whose entries this computer's files do not have.
-  if (cmd === 'schedule' && target !== undefined && !flagWords.includes('--move')) {
+  if (cmd === 'schedule' && target !== undefined && !flagWords.includes('--move') && !closed) {
     const node = nodeConfig(cfg.node)
     const other = node ? await scheduledElsewhere(target, node.id) : null
     if (other) return foreignSchedule(target, other.key)
@@ -2074,7 +2315,7 @@ async function main(): Promise<void> {
   // A watch that doing, done, clear or a new wait ended (#486), for the line.
   let ended = ''
   // Case files (#488): a session that holds a case whose state is behind its work hears so; read before done clears doingAt.
-  const nudge = (cmd === 'wait' || cmd === 'done') && !target ? await caseNudge(s.key) : ''
+  const nudge = (cmd === 'wait' || cmd === 'done') && !target && !closed ? await caseNudge(s.key) : ''
   // Decisions (#487): only while config.json turns them on; `tail` is what `board ask` adds to the card's line.
   const decisionsOn = decisionsConfig(gate.decisions)
   let tail = ''
@@ -2188,6 +2429,9 @@ async function main(): Promise<void> {
       break
     }
     case 'ask':
+      // Nor does a closed profile's session (#1642) ask for one.
+      if (closed && flagWords.includes(SERVICE_CONFIRM))
+        throw new Error('a session of a closed profile cannot ask for a confirmation')
       // A confirmation nothing could carry is refused, not asked as if it were marked (#1402).
       if (flagWords.includes(SERVICE_CONFIRM) && (!decisionsOn || !flagWords.includes('--option'))) checkConfirm(null)
       if (s.device) {
@@ -2341,9 +2585,12 @@ async function main(): Promise<void> {
   }
   const card = readCard(s.key)
   const cat = card?.category
-  const extra = cat && !cfg.categories.some(c => c.id === cat) ? ` (new lane "${categoryInfo(cfg, cat).title}")` : ''
+  const extra =
+    cat && !hiddenLane(s.key, cat) && !cfg.categories.some(c => c.id === cat)
+      ? ` (new lane "${categoryInfo(cfg, cat).title}")`
+      : ''
   // A sub-lane no lane lists, as an agent made it (#1251): only while sub-lanes are on.
-  const extraSub = cat && subLanesOn(gate) ? newSubLane(cat, subId(card?.subLane)) : ''
+  const extraSub = cat && !hiddenLane(s.key, cat) && subLanesOn(gate) ? newSubLane(cat, subId(card?.subLane)) : ''
   // The watch's words first, then the case files' nudge (#488).
   console.log(`ok · ${line(s.key, s.cwd)}${extra}${extraSub}${ended}${nudge}${tail}`)
 }
@@ -2514,7 +2761,9 @@ async function restart(s: Session): Promise<void> {
     set,
   )
   if (!guard.ok) throw new Error(`${guard.error}; nothing was scheduled`)
-  const { entry, again } = askRestart({ ...(await entryFor(s)), text, by: 'agent' })
+  // Run in a session, itself or another: not the user's, so it waits out a usage limit.
+  const asker = await ownSession()
+  const { entry, again } = askRestart({ ...(await entryFor(s)), text, by: 'agent', ...(asker && { keepLimit: true }) })
   const own = !entry.from
   const prompt = clip(promptOf(entry, Date.now()), 160)
   const head = again
@@ -3068,7 +3317,7 @@ async function archiveViaBoard(key: string, fallbackName: string, device: string
   const { boardCall, relayLine } = await import('./node-remote-cli.ts')
   const r = await boardCall(cfg.port, '/api/archive', {
     method: 'POST',
-    body: { op: 'archive', keys: [key], immediate: true },
+    body: { op: 'archive', keys: [key], immediate: true, ...((await ownSession()) && { by: 'agent' }) },
     ms: 60_000,
   })
   if (!r) throw new Error(NO_BOARD)
@@ -3274,6 +3523,7 @@ const KEPT: Record<string, string> = {
   dialog: 'a dialog waits for an answer',
   draft: 'unsent text in its input box',
   tasks: 'background tasks run',
+  limit: 'waits for its usage limit',
   gone: 'another session is in its pane now',
 }
 
@@ -3401,7 +3651,12 @@ async function sleep(): Promise<void> {
         const { boardCall, relayLine } = await import('./node-remote-cli.ts')
         const r = await boardCall(cfg.port, '/api/sleep', {
           method: 'POST',
-          body: { targets: dedupedForeign, explicit: true, ...(whenFree && { whenFree: true }) },
+          body: {
+            targets: dedupedForeign,
+            explicit: true,
+            ...(whenFree && { whenFree: true }),
+            ...(from && { by: 'agent' }),
+          },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
@@ -3515,7 +3770,12 @@ async function sleep(): Promise<void> {
         const { boardCall, relayLine } = await import('./node-remote-cli.ts')
         const r = await boardCall(cfg.port, '/api/sleep', {
           method: 'POST',
-          body: { targets: remoteKeys, explicit: true, ...(whenFree && { whenFree: true }) },
+          body: {
+            targets: remoteKeys,
+            explicit: true,
+            ...(whenFree && { whenFree: true }),
+            ...(from && { by: 'agent' }),
+          },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
@@ -3857,6 +4117,23 @@ function matchLocalMoveTarget(
     if (byName.length > 1) return { kind: 'local', resolved: unwrapped }
   }
   return null
+}
+
+/**
+ * A conversation moved into a closed profile (#1642) goes there whole, and that account gets all
+ * that is already in it: from a terminal it takes `--into-closed`, as the page asks before.
+ */
+function warnIntoClosed(): void {
+  const flag = cmd === 'move' ? '--profile' : cmd === 'handoff' || cmd === 'switch' ? '--to' : null
+  if (!flag || !hasClosedProfile(readProfilesConfig())) return
+  const at = words.findIndex(w => w === flag || w.startsWith(`${flag}=`))
+  const word = at < 0 ? '' : words[at] === flag ? (words[at + 1] ?? '') : (words[at]?.slice(flag.length + 1) ?? '')
+  const id = (cmd === 'move' ? word : (/^claude:(.*)$/i.exec(word)?.[1] ?? '')).trim().toLowerCase()
+  const into = loadProfiles().find(p => p.closed === true && [p.id, p.title].some(v => v.toLowerCase() === id))
+  if (into)
+    throw new Error(
+      `board ${cmd}: "${into.title}" is a closed profile: the whole conversation goes there, with everything already in it. Add --into-closed to do it.`,
+    )
 }
 
 async function move(): Promise<void> {
@@ -5349,11 +5626,12 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   // Fetched at most once when `nodes` is on, never when `nodes` is off.
   let boardPayload: Promise<Record<string, unknown> | null> | null = null
   const foundLanes = new Map<string, string | null>()
-  return {
+  const context: ThreadCmdContext = {
     cfg: c,
     actor: key ? { kind: 'session', key, name, ...paneTerminal(key, s?.terminal) } : { kind: 'owner' },
     lane,
     idle,
+    closed: closed ? threadsView(closed) : undefined,
     // The session that runs it, for a verdict (#492): its own, never the one --session names; asked only then.
     // The pane herdr says it runs in must hold that session too: a session id put in the env does not pass.
     // It fails closed: no pane, no answer from herdr, or another session there is a refusal that says why.
@@ -5499,11 +5777,18 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       const item = (await sessions()).find(i => i.key === word || i.session === word)
       return item ? itemParty(item) : null
     },
-    setAsk: async (question, decision) => {
+    setAsk: async (question, decision, entry) => {
       if (!key) return undefined
       // Decisions (#487): the question's options and default with it, while config.json turns them on.
       if (!decision || !decisionsConfig(c.decisions)) {
-        writeCard(key, { ask: question, askSince: Date.now(), by: 'agent', decision: '' })
+        const since = Date.now()
+        writeCard(key, {
+          ask: question,
+          askSince: since,
+          by: 'agent',
+          decision: '',
+          ...(entry && { askEntry: { id: entry, since } }),
+        })
         return undefined
       }
       const { askThreadDecision } = await import('./decisions-cli.ts')
@@ -5580,6 +5865,21 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
         return null
       }
     },
+  }
+  if (!closed) return context
+  // A closed profile (#1642) hands work to the sessions of its own profile; another is not there.
+  const view = closed
+  return {
+    ...context,
+    findSession: async word => {
+      const w = word.toLowerCase()
+      const all = await closedItems(view)
+      const hits = all.filter(i => [i.name, i.autoName, i.pane, i.session, i.key].some(v => v?.toLowerCase() === w))
+      const item = hits.length === 1 ? hits[0] : itemInPane(all, word)
+      return item ? handedParty(item, word) : null
+    },
+    findNotify: async word =>
+      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word),
   }
 }
 

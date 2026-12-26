@@ -29,6 +29,7 @@ import { categoryInfo, laneFor } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
 import {
+  askEntryOf,
   type CardDecision,
   cardDecisionOf,
   type DecisionAnswer,
@@ -55,6 +56,7 @@ import { heldMove } from '../core/move-device.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
+import type { Profile } from '../core/profiles.ts'
 import { DEFAULT_PROFILE, sessionProfile } from '../core/profiles.ts'
 import { pendingOf, requestsOf, type SecretView, secretViews } from '../core/secrets.ts'
 import { type MoveView, movesOnBoard } from '../core/session-switch.ts'
@@ -79,6 +81,7 @@ import { asciiKey, keyFor } from '../core/wake/topics.ts'
 import { scheduleZone } from '../core/when.ts'
 import { archivedFiles, getArchived, hides, isArchived, settleReturned } from './archive.ts'
 import { expireCallWaitsOnCard } from './call-start.ts'
+import { profileOfKey } from './closed-veil.ts'
 import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
 import { letGo, moveSays } from './switch-held.ts'
@@ -108,6 +111,15 @@ const decisionField = (cfg: Config, card: Card): { decision?: CardDecision } => 
   if (card.decision === undefined || !card.ask || !decisionsConfig(cfg.decisions)) return {}
   const decision = cardDecisionOf(card.decision)
   return decision ? { decision } : {}
+}
+
+/**
+ * A Claude session is of a closed profile (#1642), or of none anyone can tell: its card, else where
+ * Claude keeps it.
+ */
+function closedHere(key: string, carded: string | null | undefined, list: readonly Profile[]): boolean {
+  const id = carded ?? profileOfKey(key)
+  return !id || !list.some(p => p.id === id && p.closed !== true)
 }
 
 /** The panes its card says wake closed as it went to sleep (#204, services/wake/follow.ts), when it has any. */
@@ -690,6 +702,7 @@ export async function collect(
   // titles), and of the folder the board's own env points to.
   const profiles = deps.profiles()
   const shownProfileCount = profiles.list.filter(p => !p.hidden).length
+  const anyClosed = profiles.list.some(p => p.closed === true)
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
@@ -981,6 +994,7 @@ export async function collect(
       question: askedText(attention, card, told, tool, lostLine, startupDialog),
       ...(isNode && attention !== 'ask' && (card.ask || base.status === 'working') && { nodeAsk: card.ask || '' }),
       askSince: attention === 'ask' ? (card.askSince ?? null) : attention === 'access' ? lostAccess?.at || null : null,
+      ...(isNode && askEntryOf(card) && { askEntry: askEntryOf(card) as string }),
       activity: info.activity ?? base.activity ?? 0,
       column: columnOf(base.status, card, told),
       pin, // the column the user dragged it to, or ''
@@ -1014,6 +1028,12 @@ export async function collect(
       transcript: transcriptPath,
       ...formerPanes(card), // panes wake closed as it went to sleep (#204), for the links
       ...sp, // its profile, as its hooks reported it
+      // Said to the other computers too (#1642): their config does not close this one's profiles.
+      ...(anyClosed &&
+        !pi &&
+        !codex &&
+        !agy &&
+        closedHere(base.session || base.key, sp.profile, profiles.list) && { closed: true }),
       claudeRoot: home?.root ?? null, // the folder its records were read from
     })
   }

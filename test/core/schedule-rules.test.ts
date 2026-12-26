@@ -30,7 +30,8 @@ const item = (fields: Partial<Item>): Item =>
   ({ key: 's0', session: 's0', pane: 'p1', cwd: 'C:\\Proj', ...fields }) as Item
 
 test('an owner service answer that moved past /clear says it was not asked by that session (#1402)', () => {
-  const answer = { text: 'answer to question a-1: yes', from: { key: 'decisions', name: 'decisions' } }
+  const from = { key: 'decisions', name: 'decisions' }
+  const answer = { text: 'answer to question a-1: yes', from, by: 'decisions' }
   const now = entry({}).next
   assert.equal(promptOf(entry(answer), now), '[board reminder: owner service] answer to question a-1: yes')
   assert.match(promptOf(entry({ ...answer, movedFrom: { key: 'k', name: 'n' } }), now), /asked before \/clear/)

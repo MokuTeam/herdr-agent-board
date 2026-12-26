@@ -24,6 +24,8 @@ export const MAX_REPORT = 16_000
 const LATE_MS = 2 * 60_000
 /** Why a master entry for a node session is held without expiring (#695). */
 export const NODE_OFFLINE_WHY = 'node-offline'
+/** An entry's `why` while Claude waits for its usage limit to reset: that time is not counted as waiting. */
+export const LIMIT_WHY = 'limit'
 export const CODEX_DELIVERY_UNKNOWN = 'delivery-unknown'
 /** Why an entry for a MokuPilot day that does not run now is held without expiring (#1498). */
 export const DAY_AWAY_WHY = 'day-away'
@@ -73,6 +75,8 @@ export type ScheduleEntry = {
   created?: number
   by?: string
   from?: SessionRef
+  /** A sleep or a restart somebody other than the user asked for: held while the session waits for its usage limit. */
+  keepLimit?: boolean
   movedFrom?: SessionRef
   /**
    * 'call': a MokuPilot call's results (`board call-report`); 'restart': the session restarted
@@ -106,6 +110,8 @@ export type ScheduleEntry = {
    * It goes into that one only; its key alone, the pane's, would fit whichever Codex is there later.
    */
   codexRun?: string
+  /** An owner service's answer (#1402): the ids of the question it answers. */
+  asked?: string[]
   /**
    * A thread's line for a session that goes by its pane (#1446): the terminal the pane held. It goes into
    * no other one, and to the session's id once it has one (services/pane-threads.ts).
@@ -190,7 +196,9 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
   }
   if (entry.kind === 'restart') return restartPrompt(entry)
   // An owner service's answer that waited (#1402): under its own tag, which names its question.
-  if (entry.from?.key === DECISIONS_FROM.key && entry.text.startsWith('answer to question ')) {
+  // `by` as well: a session can give its own entry that `from`.
+  const decided = entry.by === 'decisions' && entry.from?.key === DECISIONS_FROM.key
+  if (decided && entry.text.startsWith('answer to question ')) {
     // Moved to the session that took this one's place (/clear): it did not ask, and is told so.
     const moved = entry.movedFrom ? ' (asked before /clear: not an answer to you, ask again before acting on it)' : ''
     return `${SERVICE_TAG} ${entry.text}${moved}`

@@ -1,7 +1,9 @@
 // `board ask` with options and `board decisions` (#487, services/decisions.ts), loaded by the board
 // command only while config.json's `decisions` is on.
+
 import { allCards, readCard } from '../adapters/cards.ts'
 import type { DecisionRow } from '../adapters/decision-store.ts'
+import { markedNote } from '../adapters/owner-services.ts'
 import {
   type AskSpec,
   DecisionError,
@@ -49,7 +51,7 @@ export function askCommand(
     askDecision(db, { key: s.key, name: s.name ?? '', lane: s.lane, spec, ask: spec.question, now }),
   )
   const when = r.defaultAt !== null && spec.defaultMs ? ` · default in ${durationWords(spec.defaultMs)}` : ''
-  return ` · decision ${r.id}${when}${r.hint ? ` · note: ${t('svc.marked')}` : ''}`
+  return ` · decision ${r.id}${when}${r.hint ? ` · note: ${t(markedNote())}` : ''}`
 }
 
 /** `board thread ask` with decisions on: the question's id and default, taken before the thread's question is written. */

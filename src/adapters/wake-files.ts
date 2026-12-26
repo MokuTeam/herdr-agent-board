@@ -366,7 +366,7 @@ export function readWakeStatus(file = wakeStatusFile()): WakeStatusFile | null {
   }
 }
 
-const STATUS_FIELDS = ['state', 'at', 'pane', 'pid', 'error', 'crashes', 'port']
+const STATUS_FIELDS = ['state', 'at', 'pane', 'pid', 'error', 'crashes', 'retryAt', 'port']
 
 /**
  * `fn` under the status file's lock: the supervisor, wake's start and the wake process each read the

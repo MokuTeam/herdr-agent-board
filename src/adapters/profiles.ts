@@ -5,7 +5,7 @@ import { readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { defaultProfileDir, mergeProfiles, type Profile, resolveProfileDir } from '../core/profiles.ts'
-import { readConfigFile } from './config-file.ts'
+import { readProfilesConfig } from './config-file.ts'
 
 export type Env = Record<string, string | undefined>
 
@@ -58,5 +58,5 @@ export function inheritedProfileDir(
 /** config.json's `profiles` merged with the found folders; reads, never writes. */
 export function loadProfiles(opts: { home?: string; shownDir?: string | null } = {}): Profile[] {
   const home = opts.home ?? homedir()
-  return mergeProfiles(readConfigFile()?.profiles, findProfileDirs(home), home, opts.shownDir).list
+  return mergeProfiles(readProfilesConfig()?.profiles, findProfileDirs(home), home, opts.shownDir).list
 }

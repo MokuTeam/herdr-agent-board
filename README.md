@@ -235,13 +235,15 @@ the service removes it. The board trusts the service to check that the person an
 A granted service sees one more tool on `/mcp`, `owner_questions`; its token is checked on every call.
 
 - `op: "list"`: the open questions of `board ask` and `board thread ask` (also a thread's question its
-  card no longer shows), each with `id`, `session`, `thread`, the full `question`, `options`,
+  card no longer shows, as not answerable), each with `id`, `session`, `thread`, the full `question`, `options`,
   `recommend`, `askedAt`, `defaultAt`, `mark` (`ok`, `confirm` or null), `answerable` and, when not,
   `why`; beside them `presence`, where the owner is (`here`, `away`, `call`, or null on a board without
   presence). Whether to show a question now is the service's choice.
 - `op: "answer"`: `id` with `thread`, or with `session` for a question with no thread, and `option`
-  (its number) or `text`. Only the question named is answered: one answered, withdrawn or replaced
-  is refused. The same answer again says `repeated` and writes nothing; while the session has not had
+  (its number) or `text`; where the question has options, only `option`. Only the question named is
+  answered, and only while its session's card still shows it: one answered (also in the terminal),
+  withdrawn or replaced, or with another question asked since, is refused and listed with
+  `why: "gone"`. The question is matched by its id, never by its words. The same answer again says `repeated` and writes nothing; while the session has not had
   the line, the repeat delivers it. `told: false, queued: true` means the session did not take the
   line yet; the schedule types it later.
 
@@ -250,7 +252,22 @@ one line, and nothing in it reads as a line of the board's. The session gets it 
 `[board reminder: owner service] answer to question <ids>: «the question» …`, so its hook does not take
 it for your own words and clears only the question named; a message from another session cannot start
 with that tag. A repeat after a failure types nothing once the session has asked another question,
-run `board done` with a result or closed the thread: the service is told so.
+run `board done` with a result or closed the thread: the service is told so. The line says that it
+answers only that question and confirms nothing else. Taking the grant away or revoking the service
+takes back a line that still waits in the schedule.
+
+**Behind unsent text it waits**, as a scheduled message does. A line for a node's session always goes
+by the schedule (`told: false, queued: true`), so it arrives within a schedule tick.
+
+**Looked at again right before typing.** An answer that waits or is being typed is not typed once the
+grant is gone, and a default is not typed once a service has answered its question. A node types a
+service's answer only while its own card still shows that question: one answered in the node's
+terminal, which this board had not heard of yet, gets `code: "undelivered"` (on a queued answer, on
+the next repeat), and the Team audit log says so. The same holds for a line taken back with the grant.
+Then the decision's record and a note in the thread say the service's answer was not delivered and is
+not in force; where the question was not closed, the thread is the owner's again. On a node's session
+a default already on its way when the service answers can still be typed. A grant taken away while the schedule's send to a node is under way does not stop that line, and the
+records then say it was not delivered.
 
 **Only the asking session's own.** A question asked in another session's name (`--session`), here or on a
 node, is never marked, and `--service-confirm` there is refused.
@@ -260,9 +277,10 @@ node, is never marked, and `--service-confirm` there is refused.
 MCP tools) while the service had the grant. Every other question is listed with `why: "board_only"`
 and answered on the board: unmarked, asked before the grant, asked again without the flag, or marked
 with a value of another type. Agents are told never to mark money, logins and access, deletion,
-releases or messages to other people through this mark. A question on a shared thread is answered on the board
+releases or messages to other people. A question on a shared thread is answered on the board
 (`why: "shared"`), and so is one from a node whose board is older than this
-(`why: "old_node"`): update the node. A question without options is answered with `text`; with
+(`why: "old_node"`): update the node. The MCP tools show `service_ok` only while some service has the grant
+(on a node, whose board has no services, use the CLI flag). A question without options is answered with `text`; with
 decisions off a `board ask` has no id and is not listed. Secret forms never are. Your page, phone,
 nodes, Hold and defaults work as before. Each answer and refusal is in the Team audit log with its
 reason, without the token or the words.
@@ -280,6 +298,16 @@ is `board_only`. A line that reaches a session only after a `/clear` says it is 
 session. Passwords, keys and secret forms never go through a service: an answer that looks like a key
 is refused, and agents are told not to mark such a question. Stopping either grant or revoking the
 service takes the confirmations away; the audit log marks each with `confirm`.
+
+A confirmation on its way follows the grant and the question. It waits behind unsent text in the input
+box. Right before it is typed the board looks at the grant again, and a node asks its board; where the
+node cannot ask, nothing is typed. A line that did not get there (grant taken away, question closed,
+session gone, entry cancelled) is recorded as not delivered and not in force. A session of a closed
+profile cannot ask for one.
+
+One rare case can type a line twice: a node's board restarted after typing it and before its reply
+reached your board forgets the request id, and the next try types it again. It is still the one
+confirmation of that one question.
 
 #### Read an incoming Team MP3
 
@@ -655,6 +683,15 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   even when herdr reports idle or done. A dialog or an unrecognized screen refuses the send;
   the text stays in the failed message and its saved draft. Resolve the dialog in the terminal,
   then retry explicitly. The board does not dismiss it or resend automatically.
+  **While Claude waits for its usage limit to reset** ("Continuing automatically at … · esc to
+  cancel" under the input box), your own message is typed at once. Reminders, other sessions'
+  messages and services' answers wait until that line is gone, without counting toward
+  `scheduleWaitMin`, and the reaper and the memory guard do not put the session to sleep.
+  Neither does another session's `board sleep`, `restart` or `archive`: a queued sleep or restart
+  waits for the line to go, a direct one says the session waits for its limit. Your own still work.
+  A limit that resets early leaves that line up: what was held is typed once another running
+  session of the same profile and model on that computer has been answered for a turn begun after
+  the last refusal. With no such session it goes when Claude continues by itself.
 - Files, folders and links in the thread. A path an agent writes (absolute, `~/...`, a
   `herdr-reveal:` or `file:` link, or relative to the session's folder in `code`, with an
   optional `:line`) becomes a chip once the board finds it on disk; file tool calls in the
@@ -1077,6 +1114,63 @@ session in `~/.claude` is reported as `board resume <id>`, so herdr resumes it t
 launcher. Where the separate herdr-wake plugin's SessionStart hook is in the profile (it installs
 it into `~/.claude` only) and its `wakeCommand` is one of its own, herdr-wake reports that command
 and the board reports nothing.
+
+### A closed profile
+
+`"closed": true` on an entry of `profiles` in config.json (off by default) keeps one profile's
+account from receiving the rest of the board: what the board puts into its sessions' context goes to
+that account. A session of a closed profile gets its own lane, its own card, reminders and tasks,
+and the sessions of its own profile (the brief, ListAgents, `board cats`, `list`, `agents`,
+`tail`); another lane or session answers as one that does not exist.
+
+- **Messages.** It writes by name to its own profile alone. A message from outside reaches it with
+  its text unchanged, signed `the board (S-7k2fq)` and with an address that answers it once
+  (`board send reply-… "<text>"`). The code tells two senders apart; nothing can be opened or sent
+  by it. Whoever writes to a closed session sees it marked (`board agents`, ListAgents, the line
+  `board send` prints): **the text goes as written, so keep other names and paths out of it.**
+- **Threads.** It reads (`show`, `list`, `changes`) and reports into (`post`, `done`, `ask`) the
+  threads of its own lane that a session of its profile takes part in; others in them are codes.
+  Their titles, summaries and entries stay as their authors wrote them.
+- **Notices** the board composes about others are replaced by one line without names.
+
+- **A master of its own.** It makes and changes the threads of its own lane (`new`, `set`,
+  `watch`), hands them to sessions of its profile, starts executors with `spawn-agent` (its own
+  profile and lane, on this computer; they are closed from their first turn) and puts its profile's
+  sessions to sleep.
+
+Every other command is refused for it, and so are another profile, lane or computer. Turn it on in
+Settings, Profiles; with it on, each card's tooltip and the page's search know the code a closed
+session is told. Moving a conversation into a closed profile (move, fork, handoff, switch) asks
+first: it goes there whole. `board move`, `handoff` and `switch` take `--into-closed` for that.
+
+- **Paired computers.** Set it on the computer whose profile it is. A closed session on a node works
+  by the same rules through the main board: the threads of its lane, messages to its own profile,
+  answers to an address. That needs a main board of this version; with an older one it can only
+  answer a message, and lines that name a sender are not typed into it. A node too old for the rule,
+  or whose own config.json leaves that profile open, is named in Settings as not yet holding it:
+  what the main board types into its sessions is held to the rule, the node's own `board` command
+  is not.
+- **Verified threads.** No verifier is started for a closed session's done: it waits on the owner.
+
+The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
+from the profile folder a parent process is registered in. Which session a closed caller is, the
+parents say alone (that registry): a session id or `HERDR_PANE_ID` in the env counts only where it
+agrees, and a caller the parents do not name is refused (on Windows that was not checked). With a
+closed profile present, a Claude session whose profile it cannot tell counts as closed. Codex, agy
+and pi are unaffected. While config.json does not parse, the sessions of the profiles it closed
+last are refused until it reads again.
+
+A closed session cannot move the board's folders: with a closed profile in the usual place
+(`~/.config`, `~/.local/state` of the home the system has for you), its `APPDATA`,
+`LOCALAPPDATA`, `HERDR_BOARD_CARDS_DIR` and `HOME` are not read (not on Windows).
+
+It filters what the board hands out, and no more. It holds an agent's ordinary work, any `board`
+command, and a borrowed id, flag or variable, except on Windows: there a moved folder is not
+checked at all, and telling the caller by its parents was not tried. A session with a shell that means to can still read the
+board's config and state folders and other profiles' transcripts on disk, change config.json, call the
+board's loopback port by hand (the board cannot tell who calls), ask `herdr` itself (`herdr pane
+list` and `pane read` show every session and its screen), or run a command cut off from its parents.
+To close that, deny the profile those paths and the port in its Claude permissions or sandbox.
 
 ## pi
 
@@ -2644,7 +2738,11 @@ that pane a supervisor (`src/entrypoints/wake-run.ts`) runs the wake process
 (`src/entrypoints/wake.ts`), which listens on `127.0.0.1:12421` only: the API the board, the hooks
 and herdr's actions use, and what keeps it to one per computer. The supervisor starts it again after
 a crash (after 2, 10, then 30 seconds), ends it when its API stops answering, and stops after 5
-crashes in 10 minutes, the last error on screen, in Settings and in `board doctor`. After a restart
+crashes in 10 minutes, the last error on screen, in Settings and in `board doctor`. When all five
+were the API not answering or the process killed from outside with no error (an overloaded
+computer), it also tries one start every 10 minutes, and
+Settings and the Status popover say when the next one is; a try that ends with an error stops the
+tries. A code change and "Start again" start it at once. After a restart
 of herdr, a wake pane brought back as a bare shell is closed and a new one opened. When wake is on
 and does not answer, the board starts it once more itself; "Start" in Settings does too. Wake
 reads the sessions of every Claude profile, every 15 seconds; its files are in the board's state
@@ -3657,9 +3755,9 @@ is dropped (the log says so), and Off says first how many will not run. `board a
 says so. By hand, `"decisions": true`, or `"decisions": { "defaults": false }` for the options, the
 queue and the record without anything deciding by itself: `--default-after` is refused with one
 line. With the key absent nothing changes: `board ask` takes every word as the question, the brief,
-the payload and the hook are as before, and the table in `board.db` stays empty. A messenger can
-show the queue and bring your answer back through an [owner service](#bring-the-owners-answer-back).
-Not yet: approvals an agent can check.
+the payload and the hook are as before, and the table in `board.db` stays empty. A messenger can show the queue
+and bring your answer back through an [owner service](#bring-the-owners-answer-back). Not yet:
+approvals an agent can check.
 
 ## Workdesk assignments
 

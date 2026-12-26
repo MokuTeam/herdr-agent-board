@@ -112,6 +112,10 @@ export interface BoardProfile {
    * always sends it; a board before start commands sent none.
    */
   command?: string
+  /** A closed profile (#1642): its sessions get only their own from the board. */
+  closed?: boolean
+  /** A closed one: the computers whose board is too old to hold its sessions to it, by name. */
+  notYet?: string[]
 }
 
 export interface BoardPayload {
@@ -299,6 +303,8 @@ export interface MasterFlagsPayload {
   todos?: { agents: boolean; autoClose?: true }
   decisions?: { defaults: boolean }
   presenceMode?: string
+  /** The master holds a closed profile's sessions to their own (#1642). */
+  closedRule?: true
 }
 
 /**

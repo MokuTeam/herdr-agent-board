@@ -24,7 +24,7 @@ import {
 import { presenceBody, presenceSwitch } from '../models/presence.ts'
 import { adminHere, remotePage } from '../models/remote-page.ts'
 import { summaryParts, summaryText } from '../models/toolbar.ts'
-import { isWakeView, noteShown } from '../models/wake.ts'
+import { isWakeView, noteShown, noteText } from '../models/wake.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import type { BoardAction } from '../state/board-ui.ts'
 import { classNames } from './class-names.ts'
@@ -167,7 +167,8 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
   }
 
   const backupProblem = unified ? data?.backup?.problem : undefined
-  const wakeDown = unified && adminHere() && noteShown(isWakeView(data?.wake) ? data.wake : undefined, now) && !!onWake
+  const wakeView = isWakeView(data?.wake) ? data.wake : undefined
+  const wakeDown = unified && adminHere() && noteShown(wakeView, now) && !!onWake
   const setupWarn = unified && !!setup?.shown
 
   return (
@@ -290,7 +291,7 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
                   }}
                 >
                   <WarnIcon />
-                  <span>{t('wake.stopped')}</span>
+                  <span>{wakeView && noteText(wakeView, t, now)}</span>
                 </button>
               )}
             </div>

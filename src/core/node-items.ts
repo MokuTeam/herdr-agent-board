@@ -450,6 +450,7 @@ const ITEM: Record<string, Check> = {
   tool: orNull(tool),
   question: str(LEN.text),
   nodeAsk: str(LEN.text),
+  askEntry: str(LEN.text),
   askSince: orNull(num),
   activity: num,
   pin: oneOf('', 'me', 'ext', 'done', 'idle'),
@@ -490,6 +491,9 @@ const ITEM: Record<string, Check> = {
   codexRun: nonEmpty(LEN.id),
   terminal: nonEmpty(LEN.id),
   unnamed: yes,
+  // A session of a closed profile (#1642), as its own computer says: what the main board types into
+  // it names nobody, and its commands are held there too.
+  closed: yes,
   // Its open question's decision (#781): the master shows its own copy while the card carries this.
   decision: v => linkDecisionOf(v) ?? undefined,
   // The owner's answer typed at the node to the question the master held (#784): the master records it.

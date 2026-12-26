@@ -27,7 +27,7 @@ import { hill } from './tree/hill.ts'
 import { history } from './tree/history.ts'
 import { type PageHost, say, type Task, type TaskHost, type TreeHost } from './tree/host.ts'
 import { hunt } from './tree/hunt.ts'
-import { FOUND, log } from './tree/log.ts'
+import { FOUND, log, logged } from './tree/log.ts'
 import { merge } from './tree/merge.ts'
 import { givenBy, mail, nextParcel, parcel, parcelDate, suitcase } from './tree/parcels.ts'
 import { permits } from './tree/permits.ts'
@@ -221,7 +221,7 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
       el.classList.add(read ? 'read' : 'open')
       rows.push(el)
     }
-    const finds = tree.done.filter(d => d.id.startsWith(FOUND)).length
+    const finds = logged(tree).length
     if (finds) {
       const el = row(t('tree.log'), t('tree.log.note', { n: finds }), false, () => start(LOG, t('tree.log'), log, []))
       el.classList.add('read')

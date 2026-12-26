@@ -30,7 +30,7 @@ import { attentionOf, claudeTurnStopped } from '../core/board.ts'
 import { CODEX_AGENT, codexInputReady, codexOpenElsewhere, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
 import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
-import { choiceDialog, inputDraft, stripAnsi } from '../core/dialogs/input-box.ts'
+import { choiceDialog, inputDraft, limitWait, stripAnsi } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -47,6 +47,7 @@ import {
   profileForDir,
   profileLabel,
 } from '../core/profiles.ts'
+import { LIMIT_WHY } from '../core/schedule-rules.ts'
 import { waitWords } from '../core/start-gate.ts'
 import { holdsFor, namesImage } from '../core/typed-in.ts'
 import type { AgentStatus, Config, Item } from '../core/types.ts'
@@ -90,6 +91,8 @@ export type ActionResult =
       dialog?: boolean
       draft?: boolean
       draftId?: string
+      /** Held, with `busy`: Claude waits there for its usage limit to reset, so nothing but the user's own goes in. */
+      limit?: true
       unsent?: true
       code?: 'stale'
       wakeBusy?: boolean
@@ -101,6 +104,8 @@ export type ActionResult =
       deliveryUnknown?: true
       /** Another Codex is in the pane of the one it was for (`codexRun`, #1342): nothing typed, now or later. */
       replaced?: true
+      /** What it was to answer is not open any more (`stillOpen`, #1402): nothing typed, now or later. */
+      closed?: true
     }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -568,6 +573,9 @@ export async function wakeAnswers(
 export async function readyToSleep(
   deps: Deps,
   item: Pick<Item, 'pane' | 'session' | 'profile' | 'profileFolder'> & Partial<Pick<Item, 'agent' | 'name'>>,
+  // `keepLimit`: somebody other than the user asks, so a session waiting for its usage limit stays up
+  // ('limit'): /exit would drop Claude's own continuation.
+  { keepLimit = false }: { keepLimit?: boolean } = {},
 ): Promise<{ ok: true; status: AgentStatus } | { ok: false; why: string; profile?: true }> {
   if (isPiItem(item)) return readyPiToSleep(item)
   if (isCodexItem(item)) return readyCodexToSleep(item)
@@ -582,14 +590,45 @@ export async function readyToSleep(
     if (agent.status === 'working') return { ok: false, why: 'busy' }
     const working = claudeAtWork(deps, item.session, dir)
     if (working) return { ok: false, why: working }
-    const draft = inputDraft(
-      await herdrText(['agent', 'read', item.pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'], 10_000),
+    const screen = await herdrText(
+      ['agent', 'read', item.pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'],
+      10_000,
     )
+    if (keepLimit && limitWait(screen)) return { ok: false, why: LIMIT_WHY }
+    const draft = inputDraft(screen)
     if (draft === null) return { ok: false, why: 'dialog' }
     return draft === '' ? { ok: true, status: agent.status } : { ok: false, why: 'draft' }
   } catch (err) {
     return { ok: false, why: t('err.restart.herdr', { why: messageOf(err) }) }
   }
+}
+
+/**
+ * Whether the account takes work again although `item` still shows its wait for the usage limit (an
+ * early reset leaves that line up until Claude's own time). Said by another session of the same profile
+ * and model on this computer: a real reply to a turn begun after the latest refusal any session of the
+ * profile got. A limit can be one model's, so another model's reply says nothing; a subagent's and a
+ * `<synthetic>` line are not the session's model (core/transcript.ts).
+ */
+function limitOver(deps: Deps, item: Item): boolean {
+  const dir = itemProfile(item, deps.profiles().list)?.dir ?? item.profileFolder
+  if (!dir || !item.session) return false
+  const home = deps.homes.forDir(dir)
+  const mine = home.transcriptInfo(item.transcript ?? home.transcriptPath(item.session, item.cwd ?? ''))
+  if (mine?.lostAccess?.kind !== 'limit' || !mine.model) return false
+  let refused = mine.lostAccess.at
+  let answered = 0
+  for (const [id, s] of home.liveSessions()) {
+    const info = id === item.session ? null : home.transcriptInfo(home.transcriptPath(id, s.cwd ?? ''))
+    if (!info) continue
+    // Most limits are the account's: a later refusal of any model, or of none yet, closes it again.
+    if (info.lostAccess?.kind === 'limit') refused = Math.max(refused, info.lostAccess.at)
+    else if (!info.lostAccess && info.model === mine.model) {
+      const asked = readCard(id)?.lastPromptAt ?? 0
+      if (asked && (info.modelAt ?? 0) > asked) answered = Math.max(answered, asked)
+    }
+  }
+  return answered > refused
 }
 
 /** What Claude's own registry in `dir` says a session is at: 'busy' a turn, 'tasks' a background command or a Monitor. */
@@ -629,12 +668,16 @@ export function continuationHeld(deps: Deps, item: Item): ContinuationHold | nul
 }
 
 /** Recheck the standard sleep gates after an explicit dialog cancellation. */
-export async function readyForExplicitSleep(deps: Deps, item: Item): ReturnType<typeof readyToSleep> {
-  const ready = await readyToSleep(deps, item)
+export async function readyForExplicitSleep(
+  deps: Deps,
+  item: Item,
+  opts: { keepLimit?: boolean } = {},
+): ReturnType<typeof readyToSleep> {
+  const ready = await readyToSleep(deps, item, opts)
   if (ready.ok || ready.why !== 'dialog') return ready
   const samePane = await cancelTeachDialog(deps, item)
   if (!samePane) return ready
-  const again = await readyToSleep(deps, item)
+  const again = await readyToSleep(deps, item, opts)
   if (again.ok && (!['idle', 'done'].includes(again.status) || !(await samePane()))) return { ok: false, why: 'gone' }
   return again
 }
@@ -1001,6 +1044,7 @@ export async function send(
   {
     free = false,
     draft: guardDraft = false,
+    holdAtLimit = false,
     woken = false,
     probe = false,
     boundTerminal,
@@ -1012,9 +1056,13 @@ export async function send(
     canContinueAgy,
     requireAgent,
     codexRun,
+    stillOpen,
+    allowedNow,
   }: {
     free?: boolean
     draft?: boolean
+    /** Refused while Claude waits for its usage limit, as with `draft`, without the guard against unsent text. */
+    holdAtLimit?: boolean
     woken?: boolean
     probe?: boolean
     boundTerminal?: string
@@ -1027,6 +1075,10 @@ export async function send(
     requireAgent?: string
     /** With `verifyDelivery`, for a Codex with no session id yet: which one the message is for (#1342). */
     codexRun?: string | undefined
+    /** Asked again right before typing: false, and nothing goes in (#1402). */
+    stillOpen?: (() => boolean) | undefined
+    /** The same for what must be asked elsewhere, a node's confirmation (#1647). */
+    allowedNow?: () => Promise<boolean>
   } = {},
 ): Promise<ActionResult> {
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
@@ -1043,7 +1095,11 @@ export async function send(
     error: t('err.blocked', { name: item.name }),
   })
   if (boundTerminal !== undefined && (!item.session || !item.pane || item.day || item.sleeping)) return changed()
-  if (item?.day) return toDay(item, text)
+  const closed = (): ActionResult => ({ ok: false, closed: true, error: t('svc.undelivered') })
+  if (item?.day) {
+    if (allowedNow && !(await allowedNow())) return closed()
+    return stillOpen && !stillOpen() ? closed() : toDay(item, text)
+  }
   // Being moved to the other agent (#1117): nothing typed, it waits as for a session at work.
   if (item?.key && switchUnderWay(item.key))
     return { ok: false, error: t('switch.moving', { name: item.name }), busy: true }
@@ -1172,7 +1228,12 @@ export async function send(
       // Herdr can miss a dialog (e.g. Teach auto mode). Require the visible prompt for every
       // send; recent scrollback could still contain an old input box. Only scheduled messages
       // also refuse a draft: Enter would send both it and the reminder.
-      const draft = inputDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
+      const draft = inputDraft(screen)
+      // Typed now it would only hit the limit again, unless it has reset early (limitOver). What the
+      // user sends themselves goes in all the same.
+      if ((guardDraft || holdAtLimit) && limitWait(screen) && !limitOver(deps, item))
+        return { ok: false, busy: true, limit: true, error: t('err.limitWait', { name: item.name }) }
       if (draft === null || (guardDraft && draft !== '')) {
         return {
           ok: false,
@@ -1251,8 +1312,12 @@ export async function send(
       if (fresh?.kind !== agent?.kind) return changed()
     }
     if (probe) return { ok: true }
-    if (verifyDelivery && isCodexItem(item))
-      return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery, codexRun)
+    if (allowedNow && !(await allowedNow())) return closed()
+    if (stillOpen && !stillOpen()) return closed()
+    if (verifyDelivery && isCodexItem(item)) {
+      const permit = stillOpen ? () => stillOpen() && (permitCodexDelivery?.() ?? true) : permitCodexDelivery
+      return await submitCodexReminder(deps, item, pane, text, free, permit, codexRun)
+    }
     if (permitAgyDelivery) {
       const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
       if (draft !== '')
@@ -1271,6 +1336,9 @@ export async function send(
     // A thread's continuation typed into Claude Code (Codex's asks inside submitCodexReminder): its
     // consent is read again after the screen reads above.
     if (permitCodexDelivery && !permitCodexDelivery()) return changed()
+    // Asked once more after the screen reads above.
+    if (allowedNow && !(await allowedNow())) return closed()
+    if (stillOpen && !stillOpen()) return closed()
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true

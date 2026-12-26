@@ -218,7 +218,8 @@ test("an owner service answers a node session's marked question: the line names 
   )
   expect(q).toMatchObject({ id: d?.id, question: 'Rename the column?' })
   const got = await call({ op: 'answer', session: q.session, id: q.id, option: 1 })
-  expect(got).toMatchObject({ ok: true, told: true })
+  // A node's line goes by the schedule.
+  expect(got).toMatchObject({ ok: true, told: false, queued: true })
   const line = `[board reminder: owner service] answer to question ${q.id}: `
   await until('the line reaches the node session', async () =>
     node.box.calls().some(c => c.join(' ').includes(line)) ? true : null,

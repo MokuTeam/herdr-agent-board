@@ -10,7 +10,9 @@ import { seasonTier } from './season-tier.ts'
 // canvas as tall as the page would increase its own next measurement indefinitely (#1262).
 export const seasonAnchor = { position: 'relative', height: 0, pointerEvents: 'none' } as const
 export const seasonSheet = { position: 'absolute', top: 0, left: 0, overflow: 'hidden' } as const
-export const seasonViewport = { position: 'fixed', inset: 0, width: '100%', height: '100%' } as const
+// As wide as window.innerWidth, which the effects are drawn for: 100% leaves out the scroll bar, and
+// ice that moved with its card lay up to a scroll bar's width left of its place (#1636).
+export const seasonViewport = { position: 'fixed', inset: 0, width: '100vw', height: '100%' } as const
 
 const coarsePointer = () => window.matchMedia?.('(any-pointer: coarse)')
 export const touchScreen = () => coarsePointer()?.matches
@@ -197,8 +199,11 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
   }
 
   function visibility() {
-    if (document.hidden) stop()
-    else {
+    if (document.hidden) {
+      stop()
+      // Back in the middle of a rest nothing is drawn, and the last picture would stay over the page (#1636).
+      if (!renderer.reduced) canvas.hidden = true
+    } else {
       clock.resume()
       renderer.show?.()
       wake()

@@ -2,10 +2,13 @@
 // profile (a Claude Code target), the model, the trust box, what will not travel; the answer as the
 // move words it, with "Move anyway" for a refusal for agy's view. Once nothing more is to be asked here
 // (moved, kept as it is, or no answer came back) its Switch is gone or gray and the focus is on Close.
+
 import { useEffect, useRef, useState } from 'react'
 import type { Switcher, SwitchView } from '../../hooks/useSwitch.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import { movesIntoClosed } from '../../models/profiles.ts'
 import { SWITCH_AGENT_NAMES } from '../../models/switch.ts'
+import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { ArrowIcon } from '../icons.tsx'
 
@@ -41,6 +44,8 @@ function SwitchForm({ view, switcher }: { view: SwitchView; switcher: Switcher }
   const anywayRef = useRef<HTMLButtonElement>(null)
   const submitRef = useRef<HTMLButtonElement>(null)
   const [profile, setProfile] = useState('')
+  const { data } = useBoardContext()
+  const into = movesIntoClosed(data?.profiles, profile, data?.items.find(i => i.key === view.key)?.profile)
 
   // An answer: the button pressed waited gray and lost the focus. It goes to what comes next: Close
   // once nothing more is to be asked, Move anyway for agy's view, else Switch for another try.
@@ -125,6 +130,11 @@ function SwitchForm({ view, switcher }: { view: SwitchView; switcher: Switcher }
           {t('switch.trustNote', { target })}
         </p>
       </div>
+      {into && (
+        <p className="closed-warn" role="alert">
+          {t('prof.closedWarn', { title: into.title })}
+        </p>
+      )}
       <p className="switch-note switch-travel">{t('switch.travel')}</p>
       {switcher.busy && (
         <p className="switch-note" role="status">

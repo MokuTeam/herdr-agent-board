@@ -69,6 +69,8 @@ export interface Card {
   result?: string
   ask?: string
   askSince?: number
+  /** The thread ask entry that plain question is (#1402); it holds only while `since` is the card's askSince. */
+  askEntry?: { id: string; since: number }
   pin?: Pin | ''
   pinAt?: number | ''
   /** Dragged during a turn (the web board writes 1). */
@@ -517,6 +519,8 @@ export interface Item {
   question?: string
   /** A node's own ask when hidden by the column (#1344). While working, '' means cleared. */
   nodeAsk?: string
+  /** A node card's askEntry, while it holds (#1402). */
+  askEntry?: string
   askSince?: number | null
   activity?: number
   pin?: Pin | ''
@@ -555,6 +559,10 @@ export interface Item {
   profileFolder?: string
   /** The id a start asked for, when it reports another ("wrong profile"). */
   profileWanted?: string
+  /** Its session runs in a closed profile (#1642), as the computer that has it says. */
+  closed?: boolean
+  /** The code a closed profile's session is told for it (adapters/closed-store.ts), for the owner to look up. */
+  code?: string
   /** The Claude folder its records were read from (server only). */
   claudeRoot?: string | null
   /** Its tasks from its card (#202), while config.json turns them on; absent when none. */

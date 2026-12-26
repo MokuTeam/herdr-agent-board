@@ -250,6 +250,8 @@ export function formatAgentLines(
     now?: number
     /** A message is not kept for a machine that is not reachable: a node whose master is away (#1578). */
     unkept?: boolean
+    /** Sessions of a closed profile (#1642), marked so before anything is sent to them. */
+    closed?: ReadonlySet<string>
   } = {},
 ): string[] {
   const live = targets.filter(t => !t.sleeping)
@@ -266,6 +268,7 @@ export function formatAgentLines(
       t.status === 'no-pane' ? noPaneLabel : t.sleeping ? 'asleep' : t.status || 'live',
       o.selfKey && t.key === o.selfKey ? '(this session)' : '',
       stuck ? 'background task may be stuck' : '',
+      o.closed?.has(t.key) ? 'closed profile: it reads your text as written' : '',
       t.device && o.offline?.has(t.device)
         ? t.status === 'no-pane' || o.unkept
           ? 'not reachable now'

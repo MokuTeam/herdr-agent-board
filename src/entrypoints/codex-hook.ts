@@ -8,12 +8,12 @@ import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { boardMcpRegistered } from '../adapters/mcp-register.ts'
 import { runningCodexDay } from '../adapters/mokupilot-day.ts'
-import { anyAnswerGrant } from '../adapters/owner-services.ts'
+import { serviceBriefFor } from '../adapters/owner-services.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
-import { answeredQuestions, cardDecisionOf } from '../core/decisions.ts'
+import { answeredQuestions, askEntryOf, cardDecisionOf } from '../core/decisions.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { isNotice } from '../core/notices.ts'
 import { teamConfig } from '../core/team.ts'
@@ -73,7 +73,8 @@ async function main(): Promise<void> {
   if (event === 'UserPromptSubmit' && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     // An owner service's answer (#1402) is a board line that clears the question it names, on a node.
-    const named = answeredQuestions(input.prompt).includes(cardDecisionOf(card.decision)?.id ?? '')
+    const ids = answeredQuestions(input.prompt)
+    const named = ids.includes(cardDecisionOf(card.decision)?.id ?? '') || ids.includes(askEntryOf(card) ?? '')
     if (!isNotice(input.prompt) || named)
       Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }
@@ -96,7 +97,7 @@ async function main(): Promise<void> {
         mcp: true,
         team,
         session: key,
-        services: anyAnswerGrant(),
+        services: serviceBriefFor(),
       })
     } else {
       const sendNote = pane
@@ -105,7 +106,7 @@ async function main(): Promise<void> {
       context = [
         brief(gated, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
           workdeskSession: key,
-          services: anyAnswerGrant(),
+          services: serviceBriefFor(),
         }),
         sendNote,
       ].join('\n')

@@ -11,6 +11,7 @@ import { isAttachmentThread, isOwnerServiceKey, localAttachmentScope } from '../
 import { validName } from '../../core/team.ts'
 import type { OwnerAction } from '../../core/team-confirm.ts'
 import { localAttachment } from '../../services/local-attachment-read.ts'
+import { dropWaiting } from '../../services/service-answers.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import { json, type Route } from '../http.ts'
 import { isLoopback } from './mcp.ts'
@@ -41,6 +42,8 @@ export function ownerServicesRoutes(
         const raw = await ctx.rawBody()
         if (!isRecord(raw)) return json(400, { ok: false, error: 'body' })
         if (raw.op === 'revoke' && typeof raw.key === 'string') {
+          // While the service still has its name: what it did not deliver is noted under it.
+          dropWaiting(raw.key)
           if (!revokeOwnerService(raw.key)) return json(404, { ok: false, error: 'service' })
           changed()
           return json(200, { ok: true })

@@ -1,11 +1,13 @@
 // The board as the web page sees it: the latest items, whether they are fresh, and the payload
 // GET /api/board answers with and the event stream pushes.
+
 import { existsSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import { shownCards } from '../adapters/cards.ts'
 import { readUsageFile } from '../adapters/claude-home.ts'
+import { codeOf } from '../adapters/closed-store.ts'
 import { createCodexLimits } from '../adapters/codex-limits.ts'
 import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
@@ -82,6 +84,7 @@ import type { BoardObservation } from '../core/workdesk-topology.ts'
 import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
 import { type CollectOptions, collect } from '../services/board.ts'
 import type { BrowserViewService } from '../services/browser-view.ts'
+import { heldThere } from '../services/closed-veil.ts'
 import type { Deps } from '../services/deps.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
 import type { Launches } from '../services/launch/launches.ts'
@@ -283,6 +286,7 @@ function boardProfiles(deps: Deps, items: readonly Item[]): BoardProfile[] {
     sessions: items.filter(i => i.profile === p.id).length,
     limits: profileLimits(deps, p),
     command: commandText(p.command),
+    ...(p.closed === true && { closed: true }),
   }))
 }
 
@@ -480,6 +484,8 @@ export function createBoardState({
     // A sleeper whose wake waits for its turn to start (#1207): its card says why. Read only where the
     // board has the gate (its server, the TUI): a board built without one reads no folder for it.
     const queued = deps.startGate ? queuedWakes() : null
+    // With a closed profile anywhere (#1642), each card carries the code that profile is told for it.
+    const coded = deps.profiles().list.some(p => p.closed) || !!others?.items.some(i => i.closed)
     const mine = items.map(
       ({
         transcript,
@@ -501,6 +507,7 @@ export function createBoardState({
           ...(todos && own && { todos: own }),
           ...(browser && { browser }),
           ...(turn && { queued: turn }),
+          ...(coded && { code: codeOf(rest.key) }),
         })
       },
     )
@@ -516,7 +523,8 @@ export function createBoardState({
           if (teamCards.get(rest.key)?.teamMaster === true) rest.teamMaster = true
           else delete rest.teamMaster
         }
-        return todos && own ? { ...rest, todos: own } : rest
+        const card = todos && own ? { ...rest, todos: own } : rest
+        return coded ? { ...card, code: codeOf(card.key) } : card
       }),
     )
     // A call agent started for a cross-device session (#618, #700) has call.parent naming that
@@ -575,6 +583,22 @@ export function createBoardState({
     // The usage the pill shows: the board's own profile's (the default one's when its env points to
     // none), as before profiles.
     const profiles = boardProfiles(deps, items)
+    if (profiles.some(p => p.closed)) {
+      // Computers that do not hold the closed profile themselves (#1642): an older board, or one whose
+      // own config.json leaves it open.
+      const master = masterFlags?.() ?? null
+      const known = nodesConfig(cfg.nodes, hostname())?.devices
+      for (const p of profiles) {
+        if (!p.closed) continue
+        const notYet = [
+          ...(others?.devices ?? [])
+            .filter(d => d.id !== LOCAL && !d.revoked && !heldThere(d.status, known?.[d.id]?.profiles ?? {}, p.id))
+            .map(d => d.id),
+          ...(master && !master.closedRule ? [master.master] : []),
+        ]
+        if (notYet.length) p.notYet = notYet
+      }
+    }
     const own = profiles.find(p => p.inherited) ?? profiles.find(p => p.id === DEFAULT_PROFILE)
     // Antigravity (Gemini) usage (#647): omitted when agy is not installed locally or on any active remote node.
     const localAgy = readAgyLimits ? readAgyLimits() : localAgyLimits(cfg.launch)

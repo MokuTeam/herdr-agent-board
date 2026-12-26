@@ -425,3 +425,9 @@ test('a card with lostAccess shows the handoff button, disabled while working or
   expect(handoffButtons({ items: [{ ...base, cwd: '' }] }, 'la')).toHaveLength(0)
   expect(handoffButtons({ items: [{ ...base, pane: null, service: true }] }, 'la')).toHaveLength(0)
 })
+
+test('#1642 the code a closed session calls a card is in its tooltip', () => {
+  const coded = bothCards({ items: [item({ key: 'a', name: 'Alpha', code: 'S-1a2b3' })] }, 'a').react
+  expect(coded).toContain('\nS-1a2b3"')
+  expect(bothCards({ items: [item({ key: 'b', name: 'Beta' })] }, 'b').react).not.toContain('S-1a2b3')
+})

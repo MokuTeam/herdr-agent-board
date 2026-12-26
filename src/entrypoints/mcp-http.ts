@@ -17,15 +17,18 @@
 // The tool list is fixed and short: it is part of every session's cached prefix.
 
 import { join } from 'node:path'
+import { readProfilesConfig } from '../adapters/config-file.ts'
 import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
 import { SERVICE_CONFIRM, SERVICE_OK } from '../core/decisions.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
 import { isMessageId } from '../core/team.ts'
+import { VIA_MCP } from '../services/closed-profile.ts'
 import type { readLocalAttachment } from '../services/local-attachment-read.ts'
 import { answerForOwner, auditAnswer, type ServiceAnswersApp, serviceQuestions } from '../services/service-answers.ts'
 import type { readTeamAttachment, TeamAttachmentRequest } from '../services/team-attachment-read.ts'
@@ -106,7 +109,7 @@ export const HTTP_TOOLS = [
         service_ok: {
           type: 'boolean',
           description:
-            'ask: an owner service may bring the answer to this simple question; never money, logins and access, deletion, releases or messages to other people',
+            'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
         },
         service_confirm: {
           type: 'boolean',
@@ -270,6 +273,11 @@ export const HTTP_TOOLS = [
         device: { type: 'string', description: 'Target device id, or local (with optional dry_run)' },
         when_free: { type: 'boolean', description: 'profile: wait until busy sessions are free' },
         dry_run: { type: 'boolean', description: 'device: show what would move without moving' },
+        into_closed: {
+          type: 'boolean',
+          description:
+            'profile: yes to a move into a closed profile, where the whole conversation goes with everything already in it',
+        },
       },
       required: ['targets'],
       additionalProperties: false,
@@ -494,6 +502,7 @@ function moveArgv(a: Record<string, unknown>): string[] {
     ...(profile ? ['--profile', profile] : ['--device', device as string]),
     ...(a.when_free === true ? ['--when-free'] : []),
     ...(a.dry_run === true ? ['--dry-run'] : []),
+    ...(a.into_closed === true ? ['--into-closed'] : []),
     '--',
     ...targets,
   ]
@@ -530,7 +539,7 @@ export function toolRun(name: unknown, args: Record<string, unknown>): BoardRun 
 export const OWNER_QUESTIONS_TOOL = {
   name: 'owner_questions',
   description:
-    "The open questions for the owner, and the owner's answer to one of them. list: each with id, session, thread, full text, options, recommendation, default time, its mark (ok: a simple question; confirm: the answer confirms what the question names, once) and whether you may answer it, plus presence: whether the owner is here, away or on a call. answer: only what the owner answered to that very question; name it by id with its thread, or with its session when it has no thread, and give option (its number) or text.",
+    "The open questions for the owner, and the owner's answer to one of them. list: each with id, session, thread, full text, options, recommendation, default time and whether you may answer it. answer: only what the owner answered to that very question; name it by id with its thread, or with its session when it has no thread, and give option (its number) or text.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -545,6 +554,21 @@ export const OWNER_QUESTIONS_TOOL = {
     additionalProperties: false,
   },
 } as const
+
+/** The same tool for a service that may bring confirmations too (#1647). */
+const CONFIRM_QUESTIONS_TOOL = {
+  ...OWNER_QUESTIONS_TOOL,
+  description: OWNER_QUESTIONS_TOOL.description.replace(
+    'default time and whether you may answer it.',
+    'default time, its mark (ok: a simple question; confirm: the answer confirms what the question names, once) and whether you may answer it, plus presence: whether the owner is here, away or on a call.',
+  ),
+}
+
+/** The tools this caller lists (jsonRpcServer drops the marks nobody has a grant for). */
+function toolsFor(service: OwnerService | undefined): readonly unknown[] {
+  if (service?.answersSince === undefined) return HTTP_TOOLS
+  return [...HTTP_TOOLS, service.confirmsSince === undefined ? OWNER_QUESTIONS_TOOL : CONFIRM_QUESTIONS_TOOL]
+}
 
 async function ownerQuestions(
   app: ServiceAnswersApp | undefined,
@@ -563,7 +587,9 @@ async function ownerQuestions(
   const unknown = Object.keys(request).some(k => !['id', 'session', 'thread', 'option', 'text'].includes(k))
   if (op === 'list' && !unknown) {
     const questions = serviceQuestions(app, service.key)
-    return questions ? say({ presence: app.presence(), questions }) : say('not found', true)
+    if (!questions) return say('not found', true)
+    // Where the owner is, and the marks, come with the confirmations (#1647).
+    return say(service.confirmsSince === undefined ? { questions } : { presence: app.presence(), questions })
   }
   if (op !== 'answer' || unknown) {
     auditAnswer(service, request, { refused: 'bad' })
@@ -592,7 +618,7 @@ export function createHttpMcp(o: {
     handle(text, caller) {
       return jsonRpcServer({
         version: o.version,
-        tools: caller?.ownerService?.answersSince === undefined ? HTTP_TOOLS : [...HTTP_TOOLS, OWNER_QUESTIONS_TOOL],
+        tools: toolsFor(caller?.ownerService),
         async call(name, args): Promise<ToolAnswer> {
           if (name === OWNER_QUESTIONS_TOOL.name) return ownerQuestions(o.answers, caller?.ownerService, args)
           if (name === 'threads' && args.op === 'file') {
@@ -731,6 +757,7 @@ const CALLER_ENV = [
   'AGENT_BOARD_PATHCONV',
   'MSYS2_ARG_CONV_EXCL',
   MCP_CALLER,
+  VIA_MCP,
 ] as const
 
 /** The child's environment for `caller`. */
@@ -824,7 +851,13 @@ export function childRunner(o: {
     try {
       proc = Bun.spawn([process.execPath, file, ...run.argv], {
         cwd,
-        env: callerEnv(o.env(), caller),
+        env: {
+          ...callerEnv(o.env(), caller),
+          // Only with a closed profile (#1642): who asks through here is no owner at a terminal.
+          ...(hasClosedProfile(readProfilesConfig()) && {
+            [VIA_MCP]: caller?.agent && caller.agent !== 'claude' ? caller.agent : '1',
+          }),
+        },
         stdin: 'ignore',
         stdout: 'pipe',
         stderr: 'pipe',

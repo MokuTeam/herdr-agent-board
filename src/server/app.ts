@@ -315,6 +315,7 @@ import { startScheduler } from '../services/scheduler.ts'
 import { auditBundle, giveSecret } from '../services/secrets.ts'
 import { createSelfUpdate } from '../services/self-update.ts'
 import { createServerSetup } from '../services/server-setup.ts'
+import type { AnswerCheck } from '../services/service-answers.ts'
 import {
   boardWakeOf,
   commitRecorded,
@@ -1836,24 +1837,43 @@ export async function startServer({
   }
   lookAtSwitches()
 
-  // Types an answer into the session that asked: the Decisions page, and an owner service (#1402).
-  async function tellSession(key: string, text: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  // Types an answer into the session that asked: the Decisions page, and an owner service (#1402),
+  // whose answer `check` lets in only while its question and its grant still stand.
+  async function tellSession(
+    key: string,
+    text: string,
+    keep = true,
+    check?: AnswerCheck,
+  ): Promise<{ ok: true } | { ok: false; error: string; closed?: true }> {
     const { t } = await import('../core/lang.ts')
     // During a move to the other agent (#1117), kept for the session the card ends up with.
-    return tellAfterMove(key, text, async () => {
-      // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
-      if (parseNodeKey(key)) {
-        if (!nodeProxy) return { ok: false, error: t('err.gone') }
-        const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-        return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
-      }
-      const { collect } = await import('../services/board.ts')
-      const { send } = await import('../services/actions.ts')
-      const item = (await collect(deps)).find(i => i.key === key)
-      if (!item) return { ok: false, error: t('err.gone') }
-      const r = await send(deps, item, text)
-      return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
-    })
+    return tellAfterMove(
+      key,
+      text,
+      async () => {
+        // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
+        if (parseNodeKey(key)) {
+          if (!nodeProxy) return { ok: false, error: t('err.gone') }
+          const r = await nodeProxy.send(key, text, {
+            requestId: randomUUID(),
+            idle: false,
+            noWake: false,
+            // An owner service's answer, as below; the owner's own goes in at once.
+            ...(check && { holdAtLimit: true }),
+          })
+          return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+        }
+        const { collect } = await import('../services/board.ts')
+        const { send } = await import('../services/actions.ts')
+        const item = (await collect(deps)).find(i => i.key === key)
+        if (!item) return { ok: false, error: t('err.gone') }
+        // An answer waits behind unsent text, as a scheduled message does: Enter would send both as one.
+        const r = await send(deps, item, text, check && { draft: true, stillOpen: check.allowed })
+        if (r.ok || r.unsent) return { ok: true }
+        return { ok: false, error: String(r.error ?? ''), ...(r.closed && { closed: true }) }
+      },
+      keep,
+    )
   }
 
   const htmlTickets = createHtmlTickets()
@@ -2167,6 +2187,12 @@ export async function startServer({
       items: board.items,
       refresh,
       gate: messageGate(),
+      // A node's board asks its master right before it types a confirmation (#1647); no answer is a no.
+      confirmStands: async (session, ids) => {
+        const got = await nodeUplink?.call({ cmd: 'answer-check', argv: [...ids], session, lane: null, files: [] })
+        const body = got?.body as { state?: string; code?: number } | undefined
+        return got?.status === 200 && body?.state === 'answered' && body.code === 0
+      },
       answering: new Set(),
       nodeAddresses: () => registeredNodeAddresses(),
       atNode: req => atNode(req),
@@ -2182,7 +2208,17 @@ export async function startServer({
         // An owner service's read of the open questions and its answer to one (#1402).
         answers: {
           cfg,
-          tell: (key, line) => tellSession(resolveSessionKey(key), line),
+          tell: (key, line, check) => tellSession(resolveSessionKey(key), line, false, check),
+          nodeCard: key => {
+            const resolved = resolveSessionKey(key)
+            const node = parseNodeKey(resolved)
+            if (!node) return null
+            if (nodeLinks?.link(node.device)?.state().state !== 'online') return {}
+            const item = allItems().find(i => i.key === resolved)
+            if (!item) return {}
+            const { decision, decisionAnswer, askEntry } = item
+            return { decision, decisionAnswer, askEntry }
+          },
           // A node's hook knows a named answer only from the board version that says so (#1402).
           takes: (key, mark) => {
             const node = parseNodeKey(resolveSessionKey(key))
@@ -3684,14 +3720,14 @@ export async function startServer({
     workspaces: async () => (await workspaceList(8000)).map(w => ({ id: w.id, label: w.label ?? '' })),
     archive: async item => {
       const at = parseNodeKey(item.key)
-      if (!at) return (await askArchive(deps, item, { by: 'agent' })).ok ? 'ok' : 'busy'
+      if (!at) return (await askArchive(deps, item, { by: 'agent', keepLimit: true })).ok ? 'ok' : 'busy'
       const link = nodeLinks?.link(at.device)
       if (link?.state().state !== 'online') return 'busy'
       const res = await link
         .fetch('/api/archive', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ op: 'archive', keys: [at.key] }),
+          body: JSON.stringify({ op: 'archive', keys: [at.key], by: 'agent' }),
           signal: AbortSignal.timeout(15_000),
         })
         .catch(() => null)

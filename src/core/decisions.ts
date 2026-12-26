@@ -320,6 +320,40 @@ export const answerLine = (ids: readonly string[], words: string): string =>
 export const answeredQuestions = (prompt: unknown): string[] =>
   ANSWERS.exec(String(prompt ?? '').trim())?.[1]?.split(',') ?? []
 
+/** An answer's words on one line, nothing in them able to read as a line of the board's own (#1402). */
+export const serviceWords = (v: unknown): string =>
+  String(v ?? '')
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+    .replace(/[[［【]\s*board/gi, '(board')
+    .replace(/</g, '‹')
+    .trim()
+
+/** A question as an owner service's line quotes it. */
+export const quotedAsk = (question: string): string => serviceWords([...question].slice(0, 200).join(''))
+
+/** The thread ask entry a card's plain question was written for; another question since, none. */
+export function askEntryOf(
+  card: { ask?: unknown; askSince?: unknown; askEntry?: unknown; decision?: unknown } | null | undefined,
+): string | undefined {
+  const of = card?.askEntry as { id?: unknown; since?: unknown } | undefined
+  return card?.ask && card.decision === undefined && of?.since === card.askSince && typeof of?.id === 'string'
+    ? of.id
+    : undefined
+}
+
+/** Whether the card still shows one of these questions, by id: a decision's, or a plain thread ask's entry. */
+export function cardShows(
+  card:
+    | { ask?: unknown; askSince?: unknown; askEntry?: unknown; decision?: unknown; decisionAnswer?: unknown }
+    | null
+    | undefined,
+  ids: readonly string[],
+): boolean {
+  const id = cardDecisionOf(card?.decision)?.id
+  if (card?.ask && id && decisionAnswerOf(card.decisionAnswer)?.id !== id && ids.includes(id)) return true
+  return ids.includes(askEntryOf(card) ?? '')
+}
+
 /** A card's decision as kept, when it reads as one. */
 export function cardDecisionOf(raw: unknown): CardDecision | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null

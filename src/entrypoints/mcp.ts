@@ -65,6 +65,24 @@ export const AGENT_TOOLS = [
 ] as const
 
 /** The two tools (5.4). Small on purpose: every session that has the server carries this text. */
+/**
+ * The tools without what only a service's grant brings (#1402, #1647): as they were before it. `options`
+ * of `thread` is for confirmations; a card's ask had them already.
+ */
+function withoutServiceMarks(tools: readonly unknown[], answers: boolean, confirms: boolean): unknown[] {
+  return tools.map(tool => {
+    const { inputSchema, ...rest } = tool as { name?: string; inputSchema?: { properties?: Record<string, unknown> } }
+    if (!inputSchema?.properties) return tool
+    const properties = { ...inputSchema.properties }
+    if (!answers) delete properties.service_ok
+    if (!confirms) {
+      delete properties.service_confirm
+      if (rest.name === 'thread') delete properties.options
+    }
+    return { ...rest, inputSchema: { ...inputSchema, properties } }
+  })
+}
+
 export const TOOLS = [
   {
     name: 'threads',
@@ -96,7 +114,11 @@ export const TOOLS = [
         title: { type: 'string', description: 'new, set: one line, 80 characters at most' },
         text: { type: 'string', description: 'post: a note; ask: the question' },
         options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
-        service_ok: { type: 'boolean', description: 'ask: simple question, a service may answer' },
+        service_ok: {
+          type: 'boolean',
+          description:
+            'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
+        },
         service_confirm: { type: 'boolean', description: 'ask with options: a service may confirm the named action' },
         status: { type: 'string', enum: STATUSES },
         summary: { type: 'string', description: 'post: where it stands, one line' },
@@ -298,7 +320,7 @@ export function jsonRpcServer(o: {
           case 'ping':
             return notification ? null : reply(id, {})
           case 'tools/list':
-            return reply(id, { tools: o.tools })
+            return reply(id, { tools: withoutServiceMarks(o.tools, anyAnswerGrant(), anyConfirmGrant()) })
           case 'tools/call': {
             const p = isObj(req.params) ? req.params : {}
             const args = isObj(p.arguments) ? p.arguments : {}
@@ -388,3 +410,5 @@ export async function serve(
   }
   if (buf.trim()) await take(buf)
 }
+
+import { anyAnswerGrant, anyConfirmGrant } from '../adapters/owner-services.ts'

@@ -24,8 +24,10 @@ import { sessionCommands } from '../../adapters/slash-commands.ts'
 import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
+import { namesAnother } from '../../core/closed-view.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { limitText, parseCompactLimit } from '../../core/compact.ts'
+import { cardShows } from '../../core/decisions.ts'
 import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs/questions.ts'
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
 import { publicHelper } from '../../core/helpers.ts'
@@ -101,6 +103,7 @@ function howSent(sent: Awaited<ReturnType<typeof send>>): string {
   if (sent.deliveryUnknown) return 'not known to have been typed'
   if (sent.dialog) return 'not typed, a dialog is up'
   if (sent.draft) return 'not typed, unsent text in the input box'
+  if (sent.limit) return 'not typed, it waits for its usage limit'
   if (sent.busy) return 'not typed, the session is busy'
   return sent.code === 'stale' ? 'not typed, the screen is not what it was' : 'not typed'
 }
@@ -115,6 +118,8 @@ export interface SessionApp {
   refresh(): void
   /** One message in flight per session (core/message-gate.ts). */
   gate: MessageGate
+  /** On a node: whether its master's confirmation for this session still stands (#1647). */
+  confirmStands?(session: string, ids: readonly string[]): Promise<boolean>
   /** Sessions with an answer being typed into their dialog. */
   answering: Set<string>
   /** Registered node addresses, used to allow node viewers to open secondary-profile links (#700). */
@@ -296,6 +301,12 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const draft = agy || claude || body.draft === true
   const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item) && !item.day
   const free = agy || claude || (verifyDelivery && (continued || body.idleOnly === true))
+  // A master's answer through an owner service (#1402): typed only while this card still shows the question.
+  const answerTo = Array.isArray(body.answerTo)
+    ? body.answerTo.filter((id): id is string => typeof id === 'string')
+    : null
+  // A confirmation (#1647): the master is asked too, and no answer from it is a no.
+  const confirm = !!answerTo && body.confirm === true
   const payload = [
     body.session ?? null,
     body.text,
@@ -305,6 +316,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ...(continued ? [budget ?? legacyDeadline] : []),
     ...(agy ? [AGY_AGENT] : []),
     ...(claude ? [CLAUDE_AGENT] : []),
+    ...(body.asked !== undefined ? [body.asked] : []),
+    ...(body.holdAtLimit === true ? ['hold-at-limit'] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -321,19 +334,33 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       deps.log(`message ${item.name}: not typed, the session is not in that pane any more`)
       return changed(item)
     }
+    // An answer from the question's block (#1633) is for that question only.
+    if (body.asked !== undefined) {
+      const asked = body.asked as { question?: unknown; last?: unknown } | null
+      if (asked?.question !== (fresh.question ?? '') || asked?.last !== (fresh.lastText ?? '')) {
+        deps.log(`message ${item.name}: not typed, the question it answers is not up any more`)
+        return { ok: false, code: 'asked', error: t('asked.changed') }
+      }
+    }
     // As the scheduler holds a session of its own (#1397): the master asks again, and by `held` ends it as its own.
     const held = continued ? continuationHeld(deps, fresh) : null
     if (held)
       return { ok: false, busy: true, ...(held !== 'busy' && { held }), error: t('err.working', { name: item.name }) }
     const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
+    if (fresh.closed && namesAnother(text))
+      return { ok: false, code: 'closed', error: 'not typed: this session is of a closed profile' }
     // The send says how it went in the log, whichever way (#1327); only what it was, never the words.
     const sent = await send(deps, fresh, text, {
       look: true,
       anyway,
       verifyDelivery,
       free,
+      ...(answerTo && { stillOpen: () => cardShows(readCard(item.key), answerTo) }),
+      ...(confirm && { allowedNow: async () => (await app.confirmStands?.(item.key, answerTo)) === true }),
       ...(typeof body.codexRun === 'string' && { codexRun: body.codexRun }),
       ...(draft && { draft: true }),
+      // Another board's own delivery, not its user's typing (server/routes/node-proxy.ts).
+      ...(body.holdAtLimit === true && { holdAtLimit: true }),
       ...(agy
         ? {
             requireAgent: AGY_AGENT,
@@ -375,6 +402,8 @@ function urgent(app: SessionApp, item: Item, body: Body): Promise<Result> {
     const moved = item.sleeping && !!item.session
     if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved))
       return { ...changed(item), why: 'session changed in pane' }
+    if (fresh.closed && namesAnother(text))
+      return { ok: false, error: 'not typed: this session is of a closed profile', why: 'closed profile' }
     return sendUrgent(deps, fresh, text)
   })
 }
@@ -562,6 +591,7 @@ async function restart(deps: SessionApp['deps'], item: Item, body?: Body): Promi
     ...(item.cwd && { cwd: item.cwd }),
     ...(note && { text: note }),
     by,
+    ...(by === 'agent' && { keepLimit: true }),
   })
   deps.log(`restart ${item.name}: ${again ? 'on its way already' : `asked, ${entry.id}`}`)
   return { ok: true, id: entry.id, again }

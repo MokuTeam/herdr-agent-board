@@ -1,20 +1,9 @@
 // The tree after its time (#1415): it dries, needles fall where it is touched, and the frog sweeps
 // them up and looks at whoever is to say what happens to it.
 
-import { dryOver } from '../../components/tree-paint.ts'
 import { treeDay } from '../../models/tree.ts'
 import { make } from './dom.ts'
 import { type TreeHost, timers } from './host.ts'
-
-/** The tree's picture, as dry as it is. */
-export function dried(body: HTMLImageElement, dry: number): HTMLCanvasElement | HTMLImageElement {
-  const el = make('canvas', '', { width: String(body.width), height: String(body.height) })
-  const ctx = el.getContext('2d')
-  if (!ctx) return body
-  ctx.drawImage(body, 0, 0)
-  dryOver(ctx, body, el.width, el.height, dry)
-  return el
-}
 
 /** More needles than this on the floor are swept before they are counted. */
 const MOST = 140
