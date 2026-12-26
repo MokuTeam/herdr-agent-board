@@ -7,6 +7,7 @@
 // in the terminal, withdrawn or replaced: not any more), and the line names it: a hook clears that
 // question and no other. A confirmation (--service-confirm) needs a further grant and is answered by
 // an option only.
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { readCard, updateCard, writeCard } from '../adapters/cards.ts'
 import { loadConfig } from '../adapters/config-file.ts'
@@ -538,7 +539,7 @@ export function confirmStands(session: string, ids: readonly string[]): boolean 
       const a = serviceAnswer(id)
       if (a?.confirm?.session !== session || a.lost || a.sent) return false
       // Tried by a board that is gone, or ended unknown: never typed a second time.
-      if (a.tried !== undefined && a.tried !== process.pid) return false
+      if (a.tried !== undefined && a.tried !== RUN) return false
       // pi may have gone over to a model the board does not hear the owner on.
       if (piUnheard(session)) return false
       const since = grantOf(a.service)?.confirmsSince
@@ -561,10 +562,13 @@ export function piUnheard(key: string): boolean {
   return !piProvider(readFileSync(key, 'utf8').split('\n')).startsWith('claude-bridge')
 }
 
+/** This start of the board. The process number would not do: after a restart it often comes back. */
+const RUN = randomUUID()
+
 /** `confirmStands`, and the yes is noted: from here on the line may be in the session. */
 export function confirmPermits(session: string, ids: readonly string[]): boolean {
   if (!confirmStands(session, ids)) return false
-  noteTried(ids, process.pid)
+  noteTried(ids, RUN)
   return true
 }
 
@@ -572,7 +576,7 @@ export function confirmPermits(session: string, ids: readonly string[]): boolean
 export const maybeTyped = (ids: readonly string[]): boolean => ids.some(id => serviceAnswer(id)?.tried !== undefined)
 
 /** How a try ended: nothing typed (undefined), or nobody knows (0). */
-export function noteTried(ids: readonly string[], tried: number | undefined): void {
+export function noteTried(ids: readonly string[], tried: string | 0 | undefined): void {
   for (const id of ids) {
     const a = serviceAnswer(id)
     if (!a?.confirm || a.tried === tried) continue
