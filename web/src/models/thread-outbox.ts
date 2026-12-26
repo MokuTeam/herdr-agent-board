@@ -2,7 +2,6 @@
 // stands, and is kept in the browser until the thread shows it, so closing the window loses nothing.
 // One number (a UUID) goes with every try of a message, and the board that writes gives it to the
 // entry, so a repeat of one already written writes nothing more.
-import { RELAY_ERRORS } from '../../../src/core/master-relay.ts'
 import type { Delivery, ThreadEntryView } from '../../../src/core/work-threads.ts'
 import { ApiError, answerLost } from '../api/client.ts'
 import { isOwnerParty } from './work-threads.ts'
@@ -38,7 +37,8 @@ export interface OutMessage {
  */
 export function surelyNotWritten(err: unknown): boolean {
   if (!(err instanceof ApiError)) return false
-  if (err.reply.error === RELAY_ERRORS.offline) return true
+  // core/master-relay.ts RELAY_ERRORS.offline; not imported: that module would bring node:crypto into the page.
+  if (err.reply.error === 'node-master-offline') return true
   if (['confirm', 'cancelled', 'blocked'].includes(String(err.reply.error))) return false
   return !answerLost(err) && err.status >= 400 && err.status < 500
 }
