@@ -156,6 +156,7 @@ const WHY: Record<string, string> = {
   dialog: 'archive.why.dialog',
   draft: 'archive.why.draft',
   tasks: 'archive.why.tasks',
+  limit: 'archive.why.limit',
   gone: 'archive.why.gone',
 }
 
@@ -250,6 +251,7 @@ export async function freeToClose(
   tr: Translator = t,
   processTable?: (() => Promise<readonly MemRow[] | null>) | null,
   platform: string = process.platform,
+  keepLimit = false,
 ): Promise<FreeToClose> {
   const table = processTable === undefined ? (platform === 'win32' ? memoryTable : null) : processTable
   const isAgy = item.agent === AGY_AGENT
@@ -312,7 +314,7 @@ export async function freeToClose(
     const ready = await freePaneOnlyAgent(target, isCodex)
     return ready.ok ? { ok: true, pane } : ready
   }
-  const ready = await readyToSleep(deps, item)
+  const ready = await readyToSleep(deps, item, { keepLimit })
   if (ready.ok) return { ok: true, pane }
   if (ready.profile)
     return { ok: false, why: 'archive.why.profile', detail: profileDoubt(item, deps.profiles(), tr) ?? '' }
@@ -345,8 +347,11 @@ export async function askArchive(
     tr = t,
     handoffTo,
     explicit = false,
+    // Somebody other than the user asks: a session waiting for its usage limit stays (readyToSleep).
+    keepLimit = !!from,
   }: {
     explicit?: boolean
+    keepLimit?: boolean
     by?: 'user' | 'agent'
     from?: SessionRef | null
     grace?: number
@@ -369,14 +374,14 @@ export async function askArchive(
   const teach = explicit && item.agent === 'claude' && !!item.session
   if (blocked && !(teach && blocked === 'archive.why.dialog')) return { ok: false, why: blocked }
   if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
-  let free = await freeToClose(deps, item, tr)
+  let free = await freeToClose(deps, item, tr, undefined, undefined, keepLimit)
   if (teach && !free.ok && free.why === 'archive.why.dialog' && !block('idle')) {
     const samePane = await cancelTeachDialog(deps, item)
     if (samePane) {
       const again = block('idle')
       if (again) return { ok: false, why: again }
       if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
-      free = await freeToClose(deps, item, tr)
+      free = await freeToClose(deps, item, tr, undefined, undefined, keepLimit)
       // A pane that disappeared after Escape is not the pane the user asked to archive.
       if (free.ok && (!free.pane || !(await samePane()))) return { ok: false, why: 'archive.why.gone' }
     }
@@ -507,7 +512,7 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
   if (switchUnderWay(key)) return keep(r, 'archive.why.moving', '', log, zone)
   // Nor did one to another device (#1582), which has it asleep by now.
   if (heldMove(readCard(key))) return keep(r, 'archive.why.leaving', '', log, zone)
-  const free = await freeToClose(deps, r)
+  const free = await freeToClose(deps, r, t, undefined, undefined, !!r.from)
   if (!free.ok) {
     // herdr not answering is tried again; the session itself not being free calls it off.
     if (free.why === 'archive.why.herdr') return retry(r, free.detail ?? '', log, zone)

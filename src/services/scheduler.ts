@@ -1293,6 +1293,9 @@ export function startScheduler({
     return item?.sleeping && !r.gone && !r.busy ? { why: 'node' } : {}
   }
 
+  /** ScheduleEntry keepLimit; an entry an older version wrote says it by who it came from. */
+  const keepsLimit = (e: ScheduleEntry): boolean => e.keepLimit ?? !!e.from
+
   /**
    * A restart, as far as it can go now (see the top of the file). Each step is written to the
    * entry before it starts: a board that stops halfway leaves the session asleep at worst, and
@@ -1313,7 +1316,7 @@ export function startScheduler({
       // makes (its profile guard). One it refuses is refused now; herdr not answering waits.
       const guard = await checkWake(deps, item)
       if (!guard.ok) return guard.refused ? giveUp(entry, guard.error) : wait(entry, now, guard.error, false)
-      const ready = await readyToSleep(deps, item)
+      const ready = await readyToSleep(deps, item, { keepLimit: keepsLimit(entry) })
       // Background tasks hold it TASKS_WAIT_MS at most, counted from when they began to: a hold
       // for any other reason starts that count over.
       if (!ready.ok && ready.why === 'tasks') {
@@ -1386,7 +1389,7 @@ export function startScheduler({
       if (claim(entry.id, now)) await moved(entry, item, false)
       return
     }
-    const ready = await readyToSleep(deps, item)
+    const ready = await readyToSleep(deps, item, { keepLimit: keepsLimit(entry) })
     if (!ready.ok) return ready.profile ? giveUp(entry, ready.why) : wait(entry, now, ready.why, false)
     if (!claim(entry.id, now)) return
     // herdr's status as just read, not the tick's: a turn that ended meanwhile is not "working".

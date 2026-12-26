@@ -3710,14 +3710,14 @@ export async function startServer({
     workspaces: async () => (await workspaceList(8000)).map(w => ({ id: w.id, label: w.label ?? '' })),
     archive: async item => {
       const at = parseNodeKey(item.key)
-      if (!at) return (await askArchive(deps, item, { by: 'agent' })).ok ? 'ok' : 'busy'
+      if (!at) return (await askArchive(deps, item, { by: 'agent', keepLimit: true })).ok ? 'ok' : 'busy'
       const link = nodeLinks?.link(at.device)
       if (link?.state().state !== 'online') return 'busy'
       const res = await link
         .fetch('/api/archive', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ op: 'archive', keys: [at.key] }),
+          body: JSON.stringify({ op: 'archive', keys: [at.key], by: 'agent' }),
           signal: AbortSignal.timeout(15_000),
         })
         .catch(() => null)

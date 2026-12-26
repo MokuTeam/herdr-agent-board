@@ -47,6 +47,7 @@ import {
   profileForDir,
   profileLabel,
 } from '../core/profiles.ts'
+import { LIMIT_WHY } from '../core/schedule-rules.ts'
 import { waitWords } from '../core/start-gate.ts'
 import { holdsFor, namesImage } from '../core/typed-in.ts'
 import type { AgentStatus, Config, Item } from '../core/types.ts'
@@ -572,6 +573,9 @@ export async function wakeAnswers(
 export async function readyToSleep(
   deps: Deps,
   item: Pick<Item, 'pane' | 'session' | 'profile' | 'profileFolder'> & Partial<Pick<Item, 'agent' | 'name'>>,
+  // `keepLimit`: somebody other than the user asks, so a session waiting for its usage limit stays up
+  // ('limit'): /exit would drop Claude's own continuation.
+  { keepLimit = false }: { keepLimit?: boolean } = {},
 ): Promise<{ ok: true; status: AgentStatus } | { ok: false; why: string; profile?: true }> {
   if (isPiItem(item)) return readyPiToSleep(item)
   if (isCodexItem(item)) return readyCodexToSleep(item)
@@ -586,9 +590,12 @@ export async function readyToSleep(
     if (agent.status === 'working') return { ok: false, why: 'busy' }
     const working = claudeAtWork(deps, item.session, dir)
     if (working) return { ok: false, why: working }
-    const draft = inputDraft(
-      await herdrText(['agent', 'read', item.pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'], 10_000),
+    const screen = await herdrText(
+      ['agent', 'read', item.pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'],
+      10_000,
     )
+    if (keepLimit && limitWait(screen)) return { ok: false, why: LIMIT_WHY }
+    const draft = inputDraft(screen)
     if (draft === null) return { ok: false, why: 'dialog' }
     return draft === '' ? { ok: true, status: agent.status } : { ok: false, why: 'draft' }
   } catch (err) {
@@ -633,12 +640,16 @@ export function continuationHeld(deps: Deps, item: Item): ContinuationHold | nul
 }
 
 /** Recheck the standard sleep gates after an explicit dialog cancellation. */
-export async function readyForExplicitSleep(deps: Deps, item: Item): ReturnType<typeof readyToSleep> {
-  const ready = await readyToSleep(deps, item)
+export async function readyForExplicitSleep(
+  deps: Deps,
+  item: Item,
+  opts: { keepLimit?: boolean } = {},
+): ReturnType<typeof readyToSleep> {
+  const ready = await readyToSleep(deps, item, opts)
   if (ready.ok || ready.why !== 'dialog') return ready
   const samePane = await cancelTeachDialog(deps, item)
   if (!samePane) return ready
-  const again = await readyToSleep(deps, item)
+  const again = await readyToSleep(deps, item, opts)
   if (again.ok && (!['idle', 'done'].includes(again.status) || !(await samePane()))) return { ok: false, why: 'gone' }
   return again
 }

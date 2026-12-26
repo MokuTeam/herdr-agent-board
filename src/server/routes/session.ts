@@ -581,6 +581,7 @@ async function restart(deps: SessionApp['deps'], item: Item, body?: Body): Promi
     ...(item.cwd && { cwd: item.cwd }),
     ...(note && { text: note }),
     by,
+    ...(by === 'agent' && { keepLimit: true }),
   })
   deps.log(`restart ${item.name}: ${again ? 'on its way already' : `asked, ${entry.id}`}`)
   return { ok: true, id: entry.id, again }

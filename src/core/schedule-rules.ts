@@ -75,6 +75,8 @@ export type ScheduleEntry = {
   created?: number
   by?: string
   from?: SessionRef
+  /** A sleep or a restart somebody other than the user asked for: held while the session waits for its usage limit. */
+  keepLimit?: boolean
   movedFrom?: SessionRef
   /**
    * 'call': a MokuPilot call's results (`board call-report`); 'restart': the session restarted

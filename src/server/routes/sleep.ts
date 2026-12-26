@@ -34,6 +34,8 @@ export function sleepRoute(app: SleepApp): Route {
       const results = await sleepMany(app.deps, app.items(), targets, {
         whenFree: body.whenFree === true,
         explicit: body.explicit === true,
+        // A session's `board sleep` for this computer's session, sent over by its own.
+        keepLimit: body.by === 'agent',
       })
       const asleep = results.filter(o => o.result === 'asleep').length
       app.deps.log(`sleep: ${asleep} of ${results.length} put to sleep`)
