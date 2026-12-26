@@ -17,9 +17,11 @@
 // The tool list is fixed and short: it is part of every session's cached prefix.
 
 import { join } from 'node:path'
+import { readConfigFile } from '../adapters/config-file.ts'
 import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
@@ -692,7 +694,6 @@ export function callerEnv(
   if (caller?.workspace) env.HERDR_WORKSPACE_ID = caller.workspace
   // A caller named by its pane alone is still a session: spawn-agent's limits hold for it (#815).
   if (caller?.pane || caller?.session) env[MCP_CALLER] = caller.paneSession ?? '1'
-  env[VIA_MCP] = caller?.agent && caller.agent !== 'claude' ? caller.agent : '1'
   return env
 }
 
@@ -763,7 +764,13 @@ export function childRunner(o: {
     try {
       proc = Bun.spawn([process.execPath, file, ...run.argv], {
         cwd,
-        env: callerEnv(o.env(), caller),
+        env: {
+          ...callerEnv(o.env(), caller),
+          // Only with a closed profile (#1642): who asks through here is no owner at a terminal.
+          ...(hasClosedProfile(readConfigFile()) && {
+            [VIA_MCP]: caller?.agent && caller.agent !== 'claude' ? caller.agent : '1',
+          }),
+        },
         stdin: 'ignore',
         stdout: 'pipe',
         stderr: 'pipe',
