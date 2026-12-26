@@ -766,6 +766,8 @@ export interface NodeStatus {
   updates?: 'git' | 'archive'
   /** The node keeps its own profiles and takes no bundle (#802, `node.ownProfiles`); absent: it takes them. */
   ownProfiles?: true
+  /** Its board holds a closed profile to its own (#1642); absent from a node of an older board. */
+  closedRule?: true
   /**
    * A stamp of its MokuTab functions folder (#864, services/node/fn-sync.ts): another one than at the
    * last sync asks the master for one. Absent without the folder, and from a node of an older board.
@@ -866,6 +868,7 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
       }),
     ...((s.updates === 'git' || s.updates === 'archive') && { updates: s.updates }),
     ...(s.ownProfiles === true && { ownProfiles: true as const }),
+    ...(s.closedRule === true && { closedRule: true as const }),
     ...(typeof s.functions === 'string' && /^[0-9a-f]{64}$/.test(s.functions) && { functions: s.functions }),
     ...(isNumber(days) && Number.isSafeInteger(days) && days > 0 && { spendMaxDays: days }),
     at: s.at as number,

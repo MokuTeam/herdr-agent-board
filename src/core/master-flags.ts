@@ -59,6 +59,8 @@ export interface MasterFlagsWire {
   presence?: { state: Presence['state']; since: number; by: Presence['by']; mode: PresenceMode }
   /** Whether the master currently has at least one real board page open (`browserView` node polling). */
   pageOpen?: true
+  /** The master holds a closed profile's session to its own (#1642); absent from an older master. */
+  closedRule?: true
   /** The owner's clock, the master's `time.zone` (#1570): the node's reminders are read on it too. Absent: not set there. */
   zone?: string
 }
@@ -101,6 +103,7 @@ export function masterFlagsWireOf(raw: unknown): MasterFlagsWire | null {
   )
     out.presence = { state: presence.state, since: presence.since, by: presence.by, mode: presence.mode }
   if (pageOpen === true) out.pageOpen = true
+  if (raw.closedRule === true) out.closedRule = true
   const zone = ownerZone(raw)
   if (zone) out.zone = zone
   return out

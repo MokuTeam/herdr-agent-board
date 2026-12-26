@@ -33,6 +33,7 @@ import {
 } from '../../core/nodes.ts'
 import type { BoardDevice } from '../../core/payload.ts'
 import type { Config, Item } from '../../core/types.ts'
+import { outdatedCloses } from '../closed-veil.ts'
 import { type Clock, realClock } from '../tunnel.ts'
 import { STATUS_MS } from './link.ts'
 import type { NodeLinks } from './links.ts'
@@ -225,6 +226,13 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
     return !!cfg?.devices[id]?.link
   }
 
+  /** A device's sessions, marked closed where its board is too old to say so itself (#1642). */
+  function held(id: string, items: Item[]): Item[] {
+    const status = o.links.view().devices.find(v => v.id === id)?.status
+    const shut = outdatedCloses(status, nodesConfig(o.cfg.nodes, host)?.devices[id]?.profiles ?? {})
+    return shut ? items.map(i => (shut(i.profile) ? { ...i, closed: true } : i)) : items
+  }
+
   return {
     part() {
       if (closed || !o.links.on()) return null
@@ -248,7 +256,7 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
           ...(got?.part.switchTo && { switchTo: got.part.switchTo }),
         })
         if (!got) continue
-        out.items.push(...got.part.items)
+        out.items.push(...held(view.id, got.part.items))
         out.launches.push(...got.part.launches)
         out.schedules.push(...got.part.schedules)
       }
@@ -256,12 +264,14 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
     },
     devicePart(id) {
       if (closed || !o.links.on() || !remoteOf(id)) return null
-      return current(id)?.part ?? null
+      const part = current(id)?.part
+      return part ? { ...part, items: held(id, part.items) } : null
     },
     find(key) {
       const at = parseNodeKey(key)
       if (closed || !at || !o.links.on() || !remoteOf(at.device)) return undefined
-      return current(at.device)?.part.items.find(i => i.key === key)
+      const found = current(at.device)?.part.items.find(i => i.key === key)
+      return found && held(at.device, [found])[0]
     },
     close() {
       if (closed) return

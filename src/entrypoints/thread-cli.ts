@@ -450,7 +450,7 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     if (ctx.closed) {
       // A closed profile (#1642): its lane's threads, read and reported into; nothing made, handed on or sent.
       const to = flags.find(f => /^--(notify|to|assignee|lane|parent|ref)(=|$)/.test(f))
-      if (!CLOSED_SUBS.has(sub) || nodeConfig(ctx.cfg.node) || (to && !(sub === 'list' && /^--lane/.test(to))))
+      if (!CLOSED_SUBS.has(sub) || (to && !(sub === 'list' && /^--lane/.test(to))))
         throw new ThreadError(
           'closed',
           `board thread ${sub}${to ? ` ${to}` : ''}: not available to sessions of this profile`,
@@ -602,6 +602,8 @@ async function forward(
     lane: ctx.lane,
     files,
     ...(self && { self }),
+    // The master holds the threads, so it is the one to hold a closed session to its own (#1642).
+    ...(ctx.closed && { closed: true }),
   }
   const answer = await (ctx.call ?? callBoard(ctx.cfg.port))(body)
   if (!answer) return fail('board', 'the board does not run on this computer: nothing was sent')

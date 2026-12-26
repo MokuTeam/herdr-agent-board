@@ -29,6 +29,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
 import { takeReply } from '../../adapters/closed-store.ts'
+import { readConfigFile } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
 import { pace, pause } from '../../adapters/pacing.ts'
@@ -38,6 +39,7 @@ import { postUpload } from '../../adapters/send-files.ts'
 import { AGY_AGENT, AGY_THREAD_TURN, isAgySession } from '../../core/agy.ts'
 import { formatListLines, laneList } from '../../core/board-list.ts'
 import { itemLane } from '../../core/categories.ts'
+import { hasClosedProfile } from '../../core/closed-view.ts'
 import { CLAUDE_EVENT_TURN, CLAUDE_THREAD_TURN, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
 import {
   type CardDecision,
@@ -108,7 +110,7 @@ import type { ThreadCmdContext } from '../../entrypoints/thread-cli.ts'
 import type { TimeCmdContext } from '../../entrypoints/time-cli.ts'
 import { storeUploadBytes } from '../../server/uploads.ts'
 import type { Known } from '../case-sessions.ts'
-import { veiledEntry } from '../closed-veil.ts'
+import { threadsView, veiledEntry } from '../closed-veil.ts'
 import type { CaseResolvers } from '../work-cases.ts'
 import type { NodeLinks } from './links.ts'
 import type { SpawnFromDeps } from './spawn-from.ts'
@@ -544,14 +546,33 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return 'ok'
   }
 
+  /** The closed profile of a node's calling session (#1642); null when it is not of one. */
+  function closedCaller(id: string, call: UplinkCall): { profile: string | null } | null {
+    const who = sessionOf(id, call.session)
+    if (!who) return null
+    const shut = call.closed || who.item?.closed || (!who.item && hasClosedProfile(readConfigFile()))
+    return shut ? { profile: who.item?.profile ?? null } : null
+  }
+
+  const sameProfile = (id: string, profile: string | null, key: string): boolean =>
+    !!profile && parseNodeKey(key)?.device === id && o.items().find(i => i.key === key)?.profile === profile
+
+  /** What of a node's commands a closed session keeps: its own card, reminders, threads and messages. */
+  const closedMay = (call: UplinkCall): boolean =>
+    ['send', 'thread', 'ask', 'workdesk'].includes(call.cmd) ||
+    (['remind', 'every', 'unschedule'].includes(call.cmd) && !call.argv.includes('--session'))
+
   /** The call run, or null when a file it names could not be had for now. */
   async function runCall(id: string, call: UplinkCall): Promise<UplinkResult | null> {
     if (!UPLINK_COMMANDS.has(call.cmd))
       return refused(`board ${said(call.cmd)} is not taken from a node: run it on the board's computer`)
     if (!call.session) return refused("only a session's command is taken from a node")
+    // A closed profile's session (#1642): the node says so, or the card here does.
+    const shut = closedCaller(id, call)
+    if (shut && !closedMay(call)) return refused(`board ${said(call.cmd)}: not available to sessions of this profile`)
     switch (call.cmd) {
       case 'send':
-        return sendFrom(id, call)
+        return sendFrom(id, call, shut)
       case 'agents':
         return agentsFrom(id, call)
       case 'time':
@@ -741,6 +762,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         }),
         ...(verdictSelf && { self: verdictSelf }),
         ...(cases && { cases }),
+        // Its lane's threads its profile takes part in, others in them by code.
+        ...(shut && {
+          closed: threadsView({ self: key, profile: shut.profile, lane }, other =>
+            sameProfile(id, shut.profile, other),
+          ),
+        }),
       })
       const decision = code === 0 ? decided?.asked() : null
       return {
@@ -848,7 +875,11 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
    * queued here for the card it names, signed with the node's session (or delivered immediately with `--now`).
    * On another device, files travel through the master to the target's uploads; on the same device no bytes travel.
    */
-  async function sendFrom(id: string, call: UplinkCall): Promise<UplinkResult | null> {
+  async function sendFrom(
+    id: string,
+    call: UplinkCall,
+    shut: { profile: string | null } | null,
+  ): Promise<UplinkResult | null> {
     let key: string
     try {
       key = nodeKey(id, call.session)
@@ -872,7 +903,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     // A closed session's answer to the address it was given (#1642).
     const answers = takeReply(parsed.to, key)
     const all = targetsOf(visibleItems(), own)
-    const targets = answers ? all.filter(x => x.key === answers) : all
+    // A closed session writes to the address it was given, else to its own profile alone.
+    const targets = answers
+      ? all.filter(x => x.key === answers)
+      : shut
+        ? all.filter(x => sameProfile(id, shut.profile, x.key))
+        : all
     const from = { key, name: item?.name || item?.autoName || '', device: id }
     const now = Date.now()
     const to = answers ?? parsed.to
@@ -923,7 +959,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         port,
         offline: offlineOf(targets),
       })
-      if (r.ok) return { code: 0, out: [typedNowLine(plan.target, own)], err: [] }
+      const said = (line: string): string => (answers ? 'ok · reply queued' : line)
+      if (r.ok) return { code: 0, out: [said(typedNowLine(plan.target, own))], err: [] }
       if (!r.queue) return failed(r.error)
       try {
         const { addEntry } = await import('../../adapters/schedule-store.ts')
@@ -931,7 +968,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       } catch (err) {
         return failed(`the board could not take the message: ${messageOf(err)}`)
       }
-      return { code: 0, out: [queuedFallbackLine(plan.target, own, r.why)], err: [] }
+      return { code: 0, out: [said(queuedFallbackLine(plan.target, own, r.why))], err: [] }
     }
     try {
       const { addEntry } = await import('../../adapters/schedule-store.ts')
@@ -939,7 +976,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     } catch (err) {
       return failed(`the board could not take the message: ${messageOf(err)}`)
     }
-    return { code: 0, out: [plan.line], err: [] }
+    return { code: 0, out: [answers ? 'ok · reply queued' : plan.line], err: [] }
   }
 
   /**

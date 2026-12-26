@@ -61,6 +61,23 @@ export function veiledEntry(entry: ScheduleEntry, item: Recipient | null | undef
   }
 }
 
+/**
+ * A node of a version that does not know closed profiles (#1642), while this board has one: whether
+ * a session of the profile it reports is to be answered as a closed one's (an unknown profile is).
+ * `mapping`: this board's profile ids to the node's. Null: nothing to hold here.
+ */
+export function outdatedCloses(
+  status: { closedRule?: true } | null | undefined,
+  mapping: Readonly<Record<string, string>>,
+): ((profile: string | null | undefined) => boolean) | null {
+  if (status?.closedRule) return null
+  const raw = readConfigFile()
+  if (!raw || !hasClosedProfile(raw)) return null
+  const list = raw.profiles as { id?: string; closed?: boolean }[]
+  const shut = new Set(list.filter(p => p.closed === true && p.id).map(p => mapping[p.id as string] ?? p.id))
+  return profile => !profile || shut.has(profile)
+}
+
 /** What a closed session reads of threads. */
 export interface ThreadsView {
   lane: string | null
@@ -69,12 +86,13 @@ export interface ThreadsView {
   veil<T>(value: T): T
 }
 
-export function threadsView(view: ClosedView): ThreadsView {
+/** `same`: whether another key is a session of the caller's profile, where no card of this computer says. */
+export function threadsView(view: ClosedView, same?: (key: string) => boolean): ThreadsView {
   const known = new Map<string, boolean>()
   const own = (key: string): boolean => {
     let hit = known.get(key)
     if (hit === undefined) {
-      hit = key === view.self || (view.profile !== null && profileOfKey(key) === view.profile)
+      hit = key === view.self || (same ? same(key) : view.profile !== null && profileOfKey(key) === view.profile)
       known.set(key, hit)
     }
     return hit

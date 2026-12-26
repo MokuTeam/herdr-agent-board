@@ -708,7 +708,9 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
     if (words.length !== 1 || !view.lane || lane !== view.lane) throw new Error(`no lane "${words[0] ?? ''}"`)
   }
   if (cmd === 'schedule' && (flagWords.includes('--all') || flagWords.includes('--move'))) throw refused()
-  if (cmd === 'thread' && nodeConfig(cfg.node)) throw refused()
+  // On a node the master holds the threads: only one that says it filters them is asked.
+  if (cmd === 'thread' && nodeConfig(cfg.node) && !readMasterFlags()?.closedRule)
+    throw new Error("board thread: the main board's version cannot hold this profile to its own threads yet")
   if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
   if (cmd === 'presence' && words.length > 0) throw refused()
   if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {

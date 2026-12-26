@@ -186,6 +186,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         // Its own profiles (#802): the master starts here without a bundle. Absent: as before.
         ...(node.ownProfiles && { ownProfiles: true as const }),
         ...(functions && { functions }),
+        closedRule: true as const,
         spendMaxDays: MAX_SPEND_DAYS,
         at: (src.now ?? Date.now)(),
       }

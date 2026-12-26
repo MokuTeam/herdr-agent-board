@@ -24,6 +24,8 @@ export interface OutboxCall {
   self?: UplinkSelf
   /** For `board team post|reply --session <target>` (#698): session was named explicitly with --session. */
   claimed?: boolean
+  /** The session is of a closed profile (#1642). */
+  closed?: boolean
   /** A write that waits for the master (core/node-uplink.ts KEPT_SUBS). */
   keep: boolean
   at: number
