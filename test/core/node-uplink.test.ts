@@ -95,6 +95,7 @@ test('what the master takes, what a node keeps, and what is never run for a node
     'spawn',
     'ask',
     'workdesk',
+    'answer-check',
   ])
   // A node's `board schedule` (#806) is a read: neither kept nor remembered.
   expect(isKeptCall('schedule', [])).toBe(false)
