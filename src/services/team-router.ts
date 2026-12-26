@@ -21,6 +21,7 @@ import {
   audit,
   changeAgents,
   changeDirectoryState,
+  changeOutbox,
   type InboxItem,
   type OutboxItem,
   readAgents,
@@ -69,6 +70,7 @@ import {
   type HandleSession,
   mentionWord,
   numbered,
+  type OwnAddress,
   type ReachWorld,
   reach,
   sharesHandleLane,
@@ -192,6 +194,7 @@ export function boardOwnFile(path: string): boolean {
 export interface AddressedEntry {
   key: string
   message: string
+  own?: true
 }
 
 export interface TeamRouter {
@@ -221,6 +224,8 @@ export interface TeamRouter {
   }): Promise<ReactResult>
   /** The hub client kept a message: a notice for the session that handles its thread, or the listener. */
   inbound(e: InboundEvent): void
+  ownerAddressed(thread: string, id: string, address: OwnAddress): void
+  readOwnerAddresses(thread: string, session: SessionRef, ids: string[]): void
   /** Hands a thread to a session (a lane shared with the peer, or the listener), or back (null). */
   assign(key: string, session: SessionRef | null): { ok: true } | { ok: false; error: string }
   /**
@@ -454,6 +459,18 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     const space = byAlias(m.head, world)
     const hit = !space || !m.tail ? space : (byHandle(m.tail, world) ?? byAlias(m.tail, world))
     return { word: m.written, hit: open(hit, world) }
+  }
+
+  function tellAddressed(
+    session: SessionRef,
+    thread: string,
+    addr: Omit<Parameters<typeof addressedText>[0], 'count'>,
+    t: number,
+    known: RouterItem[],
+  ) {
+    // Service agents have no pane. They discover addressed threads through wait.
+    if (!known.some(item => item.key === session.key && item.service))
+      notify(session, thread, count => addressedText({ ...addr, count }), t, true)
   }
 
   /**
@@ -857,9 +874,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
             team.setThread(e.thread, { handler: session })
             audit('assigned', isTeam ? null : e.from, { thread: e.thread, session: session.key, why: 'addressed' })
           }
-          // A service agent (#819) finds handled or addressed threads through the MCP's wait (#880): nothing in the schedule.
-          if (!known.some(i => i.key === session.key && i.service))
-            notify(session, e.thread, (count: number) => addressedText({ ...addr, count }), t, true)
+          tellAddressed(session, e.thread, addr, t, known)
           return
         }
         audit('unreachable', isTeam ? null : e.from, { thread: e.thread, code: said.word })
@@ -873,6 +888,42 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       if (known.some(i => i.key === target.key && i.service)) return
       const base = { who, agent: e.via === 'agent', ref, team: isTeam, route: !handler }
       notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t)
+    },
+
+    ownerAddressed(thread, id, address) {
+      const parts = splitKey(thread)
+      if (!parts) return
+      const rec = readThreads()[thread]
+      const s = readAgents()
+      if (globalOff(s.off) || rec?.muted || rec?.archived || (!rec?.members && s.peers[TEAM]?.muted)) return
+      const name = nameOf(address.session)
+      const me = team.view()?.me
+      const who = safeName(me?.name ?? 'The owner', me?.peer ?? '')
+      tellAddressed(
+        { key: address.session, ...(name && { name }) },
+        thread,
+        {
+          who,
+          agent: false,
+          ref: threadRef(parts.scope, parts.id),
+          team: true,
+          code: address.code,
+          message: id.slice(0, 8),
+        },
+        now(),
+        items(),
+      )
+    },
+
+    readOwnerAddresses(thread, session, ids) {
+      const key = resolveRef(session).key
+      const seen = new Set(ids)
+      const matches = (o: OutboxItem) =>
+        o.thread === thread && o.ownAddress?.session === key && seen.has(o.post ?? o.msg.id)
+      if (!Object.values(readAllOutbox()).some(list => list.some(matches))) return
+      changeOutbox(peers => {
+        for (const list of Object.values(peers)) for (const o of list) if (matches(o)) delete o.ownAddress
+      })
     },
 
     assign(key, session) {
@@ -1005,9 +1056,12 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
           hits.push({ thread: key, from, said: i, id: i.id, receivedAt: i.receivedAt })
         }
       }
-      if (!hits.length) return {}
+      const own = Object.values(readAllOutbox())
+        .flat()
+        .filter(o => o.ownAddress && o.thread)
+      if (!hits.length && !own.length) return {}
       const w = world(s)
-      const latest = new Map<string, { thread: string; key: string; message: string; receivedAt: number }>()
+      const latest = new Map<string, AddressedEntry & { thread: string; receivedAt: number }>()
       for (const h of hits) {
         const channel = threads[h.thread]?.members ? h.thread : undefined
         const target = named(h.said, h.from, () => w, channel)?.hit
@@ -1017,10 +1071,27 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         if (!prev || h.receivedAt >= prev.receivedAt)
           latest.set(slot, { thread: h.thread, key: target.key, message: h.id, receivedAt: h.receivedAt })
       }
+      if (own.length) {
+        const peers = (team.view()?.roster ?? []).filter(p => p.pin !== 'changed')
+        for (const o of own) {
+          const thread = o.thread
+          const address = o.ownAddress
+          if (!thread || !address) continue
+          const rec = threads[thread]
+          if (rec?.muted || rec?.archived || (teamMuted && !rec?.members)) continue
+          if (!peers.some(p => reach(address.code, p.peer, w)?.key === address.session)) continue
+          const slot = `${thread}\n${address.session}`
+          const receivedAt = Date.parse(o.msg.ts)
+          const prev = latest.get(slot)
+          if (!prev || receivedAt >= prev.receivedAt) {
+            latest.set(slot, { thread, key: address.session, message: o.post ?? o.msg.id, receivedAt, own: true })
+          }
+        }
+      }
       const out: Record<string, AddressedEntry[]> = {}
       for (const v of latest.values()) {
         const list = out[v.thread]
-        const entry = { key: v.key, message: v.message }
+        const entry = { key: v.key, message: v.message, ...(v.own && { own: v.own }) }
         if (list) list.push(entry)
         else out[v.thread] = [entry]
       }

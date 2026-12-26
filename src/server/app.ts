@@ -1985,6 +1985,7 @@ export async function startServer({
       notify: () => (team.rev() === null ? null : notifyOf()),
       events,
       shown: teamShown,
+      router: teamRouter,
       changed: () => board.publish(),
     }),
     // Threads (#392): the page's, MokuPilot's and the MCP adapter's reads and the owner's writes.

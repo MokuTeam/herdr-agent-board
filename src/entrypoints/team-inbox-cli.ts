@@ -42,14 +42,15 @@ interface Ctx {
 
 interface ThreadRow {
   thread: InboxThread
-  addressed: Map<string, string>
+  addressed: Map<string, { message: string; own: boolean }>
 }
 
-function addressedMap(v: unknown): Map<string, string> {
-  const out = new Map<string, string>()
+function addressedMap(v: unknown): Map<string, { message: string; own: boolean }> {
+  const out = new Map<string, { message: string; own: boolean }>()
   if (!Array.isArray(v)) return out
   for (const e of v) {
-    if (isRecord(e) && typeof e.key === 'string' && typeof e.message === 'string') out.set(e.key, e.message)
+    if (isRecord(e) && typeof e.key === 'string' && typeof e.message === 'string')
+      out.set(e.key, { message: e.message, own: e.own === true })
   }
   return out
 }
@@ -279,8 +280,9 @@ export async function teamWait(ctx: Ctx, o: WaitOptions): Promise<string> {
     const listener =
       isRecord(agents.reply) && isRecord(agents.reply.listener) ? agents.reply.listener.key === self : false
     const mine = (await readInbox(ctx)).flatMap(({ thread: t, addressed }) => {
-      if (t.unread <= 0 || t.muted) return []
-      const msg = addressed.get(self)
+      const hit = addressed.get(self)
+      if (t.muted || (t.unread <= 0 && !hit?.own)) return []
+      const msg = hit?.message
       if (t.handler !== self && !(listener && t.handler === null) && msg === undefined) return []
       return [{ thread: t, ...(msg !== undefined && { addressed: msg }) }]
     })
@@ -302,7 +304,7 @@ export async function teamWait(ctx: Ctx, o: WaitOptions): Promise<string> {
           line(
             t,
             true,
-            `${t.unread} unread`,
+            t.unread ? `${t.unread} unread` : 'read',
             ...(addressed ? [`addressed to you (msg ${addressed.slice(0, 8)})`] : []),
             `last ${hhmm(t.lastAt)}`,
           ),

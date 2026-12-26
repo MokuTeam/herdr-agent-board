@@ -316,6 +316,12 @@ export function peerOfWord<T extends { peer: string; name: string }>(word: strin
   return hits.length === 1 ? (hits[0] as T) : null
 }
 
+/** A panel mention to a session on this board. Never part of a hub message. */
+export interface OwnAddress {
+  code: string
+  session: string
+}
+
 type MentionPeer = { peer: string; name: string }
 type AliasDirectory = { peer: string; agents: readonly DirectoryEntry[] }
 

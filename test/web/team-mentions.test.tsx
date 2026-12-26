@@ -247,6 +247,16 @@ describe("the box's list after @: the teammates, then the one picked's agents (#
     }
   })
 
+  test('offers the owner and published aliases only while an agent is exposed', () => {
+    const owner = VIEW.me
+    const peers = [peer(BOB, 'bob')]
+    const agents = [{ code: 'review', alias: 'Reports' }]
+    expect(mentionRows(mentionPeople(DIRECTORY, peers, owner, []), 'me', null)).toEqual([])
+    const people = mentionPeople(DIRECTORY, peers, owner, agents)
+    expect(mentionRows(people, 'me', '').map(row => row.insert)).toEqual(['@me.review '])
+    expect(mentionRows(people, 'reports', null).map(row => row.insert)).toEqual(['@me.review '])
+  })
+
   test('a dotted name is written without its dot', () => {
     const dima = mentionPeople([{ peer: ANA, name: 'Dima K.', agents: [{ code: 'helper' }], ts: '' }])
     expect(mentionRows(dima, 'dimak', '').map(r => r.insert)).toEqual(['@DimaK.helper '])
