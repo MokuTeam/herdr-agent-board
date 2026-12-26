@@ -83,7 +83,7 @@ import type { SpawnParty, SpawnTrail } from '../core/spawn-limits.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import type { Config } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
-import { closedView, takeStart } from '../services/closed-profile.ts'
+import { closedStart, closedView, takeStart } from '../services/closed-profile.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
 import { paneInfo, spawnAgent } from '../services/launch/spawn-agent.ts'
 import type { SpawnGate } from '../services/launch/spawn-gate.ts'
@@ -274,16 +274,17 @@ try {
     console.log(`${HELP}\n\n${CASES_HELP}`)
   } else {
     const cfg = loadConfig()
-    // A closed profile's session starts nothing (#1642); the board's own starts are the owner's.
-    // Only a start the board marked itself is let past; a variable set by hand marks nothing.
+    // A closed profile's session starts executors of its own alone (#1642); the board's own starts are
+    // the owner's. Only a start the board marked itself is let past; a variable set by hand marks nothing.
     const boards = (launcherChild || ownerStart) && (!hasClosedProfile(readConfigFile()) || takeStart(startMark))
-    if (!boards && (await closedView({ cfg, cwd: process.cwd(), paneOf: paneInfo })))
-      throw new Error('not available to sessions of this profile')
+    const shut = boards ? null : await closedView({ cfg, cwd: process.cwd(), paneOf: paneInfo })
+    const own = shut && closedStart(o, shut)
     // A session's start passes its limits first (#815), wherever it then runs.
-    const gate = await gateOf(o, cfg)
+    const gate = await gateOf(own ?? o, cfg)
     let started: { line: string; child?: SpawnParty }
     try {
-      started = await start(o, cfg, gate?.trail)
+      // Its own starts here, never placed: no other computer or master is asked.
+      started = own ? await startHere(own, cfg) : await start(o, cfg, gate?.trail)
     } catch (err) {
       // Failed after herdr reported the agent (a dialog, a brief that did not reach): it runs, so it counts.
       gate?.settle(opened === null ? null : '', opened === null ? undefined : { pane: opened })

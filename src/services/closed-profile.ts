@@ -14,6 +14,7 @@ import { run } from '../adapters/process.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
 import { categoryFor } from '../core/categories.ts'
 import { type ClosedView, closedCaller, hasClosedProfile } from '../core/closed-view.ts'
+import type { SpawnOptions } from '../core/launch/spawn-args.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
 import type { Profile } from '../core/profiles.ts'
 import type { Config } from '../core/types.ts'
@@ -141,4 +142,20 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
   if (!closed) return null
   const lane = (typeof card?.category === 'string' && card.category) || categoryFor(o.cfg as Config, o.cwd) || null
   return { self: key, profile: closed.profile, lane }
+}
+
+/**
+ * The start a closed session may ask for: an executor of its own profile, in its own lane, on this
+ * computer. What it leaves out is filled with its own; anything else is refused.
+ */
+export function closedStart(o: SpawnOptions, view: ClosedView): SpawnOptions {
+  const refused = () => new Error('not available to sessions of this profile')
+  if (!view.profile || !view.lane) throw refused()
+  const elsewhere = [o.thread, o.resume, o.fork, o.sessionId, o.pane, o.configDir, o.keepEnv, o.agent, o.workdeskWorker]
+  if (elsewhere.some(v => v !== undefined && v !== false)) throw refused()
+  if (o.device !== undefined && o.device !== 'local') throw refused()
+  if (o.profile !== undefined && o.profile !== view.profile) throw refused()
+  if (o.lane !== undefined && o.lane.toLowerCase() !== view.lane) throw refused()
+  const { device: _, ...rest } = o
+  return { ...rest, profile: view.profile, lane: view.lane }
 }

@@ -181,7 +181,8 @@ test('#1642 no command of a closed session prints anything of another profile', 
   expect((await run(box, 'cli.ts', ['agents'], env)).text).toContain('Mate')
   expect((await run(box, 'cli.ts', ['show'], env)).text).toContain('minelane')
   // Refused: a start, and the entry another session set is still there.
-  const spawn = await run(box, 'spawn-agent.ts', ['--name', 'x', '--cwd', projectDir(box)], env)
+  const args = ['--name', 'x', '--cwd', projectDir(box), '--profile', 'default']
+  const spawn = await run(box, 'spawn-agent.ts', args, env)
   expect(spawn.text).toContain('not available to sessions of this profile')
   expect(readFileSync(join(scheduleDir(box), 'aaaa11.json'), 'utf8')).toContain(MARK)
 })
@@ -362,10 +363,16 @@ test('#1642 threads: its own lane where its profile takes part, others named by 
     expect(r.text.replace(key, 'X')).toBe(missing)
     expect((await closed('post', key, 'x')).code).toBe(1)
   }
+  // Another lane, another profile's session, a share: each as something that is not there.
+  expect((await closed('new', '--lane', `${MARK}lane`, 'x')).text).toContain('no lane')
+  expect((await closed('new', '--to', OTHER, 'x')).text).toContain('no session')
+  expect((await closed('set', 'minelane-1', '--assignee', OTHER)).code).toBe(1)
+  expect((await closed('post', 'minelane-1', '--notify', OTHER, 'x')).code).toBe(1)
+  expect((await closed('watch', '--lane', `${MARK}lane`)).text).toContain('no lane')
   for (const args of [
-    ['new', 'x'],
-    ['set', 'minelane-1', '--assignee', OTHER],
-    ['post', 'minelane-1', '--notify', OTHER, 'x'],
+    ['share', 'minelane-1', 'x'],
+    ['watch', '--owner'],
+    ['new', '--verify', 'x'],
   ])
     expect((await closed(...args)).text).toContain('not available')
   const printed = texts.join('\n').replaceAll(`${MARK}lane`, '')
@@ -504,4 +511,107 @@ test('#1642 a share asked for names nobody to a closed session', async () => {
     expect(r.code, r.text).toBe(0)
     expect(r.text).not.toContain(`${MARK}person`)
   }
+})
+
+const EXEC = '9a9a9a9a-1111-4222-8333-444455556666'
+
+test('#1642 a closed session of a node asks the main board, saying it is closed, only one that holds it to that', async () => {
+  const calls: Record<string, unknown>[] = []
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      calls.push((await req.json()) as Record<string, unknown>)
+      return Response.json({ state: 'answered', code: 0, out: ['ok'], err: [] })
+    },
+  })
+  const { box, work } = await world(true, {
+    port: server.port,
+    node: { id: 'server-2', port: 12430 },
+    threads: { enabled: true },
+  })
+  const env = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const commands = [
+    ['thread', 'list'],
+    ['send', 'Mate', 'hi'],
+  ]
+  for (const args of commands) expect((await run(box, 'cli.ts', args, env)).text).toContain('cannot hold')
+  expect(calls).toEqual([])
+  const node = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/node')
+  mkdirSync(node, { recursive: true })
+  writeFileSync(
+    join(node, 'master-flags.json'),
+    JSON.stringify({ master: 'hub', on: ['threads'], closedRule: true, at: 1 }),
+  )
+  for (const args of commands) expect((await run(box, 'cli.ts', args, env)).code).toBe(0)
+  expect(calls.map(c => [c.cmd, c.closed])).toEqual([
+    ['thread', true],
+    ['send', true],
+  ])
+  server.stop(true)
+})
+
+test('#1642 a closed master runs its own: a thread, an executor, its report, and nothing of the others', async () => {
+  const { box, work, cwd } = await world(true, { threads: { enabled: true, agents: true } })
+  const master = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work, BOARD_TEST_PACE: '0.02' }
+  const worker = { CLAUDE_CODE_SESSION_ID: EXEC, CLAUDE_CONFIG_DIR: work }
+  const seen: string[] = []
+  const as = async (env: Record<string, string>, file: string, ...args: string[]) => {
+    const r = await run(box, file, args, env)
+    seen.push(args.reduce((t, a) => t.replaceAll(a, ''), r.text))
+    return r
+  }
+  const pane = {
+    pane_id: 'wA:p9',
+    tab_id: 'wA:t9',
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: EXEC },
+  }
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8')) as Record<string, unknown>
+  box.state({
+    ...state,
+    'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
+    'tab rename': { result: null },
+    'pane run': { result: null },
+    'pane get': { seq: [{ result: { pane: { pane_id: 'wA:p9', agent: null } } }, { result: { pane } }] },
+    'agent list': { result: { agents: [{ pane_id: 'wA:p9' }] } },
+    'agent rename': { result: null },
+    'agent prompt': { result: null },
+    'pane read': { text: `Session renamed to: Worker\n${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}` },
+    'pane send-keys': { result: null },
+  })
+  expect((await as(master, 'cli.ts', 'thread', 'new', 'the task')).text).toContain('ok · minelane-1')
+  // Another profile or lane is no start of its own.
+  for (const more of [
+    ['--profile', 'default'],
+    ['--lane', `${MARK}lane`],
+    ['--agent', 'codex'],
+  ])
+    expect((await as(master, 'spawn-agent.ts', '--name', 'W', '--cwd', cwd, ...more)).text).toContain('not available')
+  const started = await as(master, 'spawn-agent.ts', '--name', 'Worker', '--cwd', cwd, '--workspace', 'w1')
+  expect(started.code, started.text).toBe(0)
+  expect(
+    box
+      .calls()
+      .map(c => c.join(' '))
+      .filter(c => c.startsWith('tab create'))
+      .join(),
+  ).toContain('CLAUDE_CONFIG_DIR')
+  // Closed from its first turn, before the board has a card of it.
+  const start = { hook_event_name: 'SessionStart', session_id: EXEC, cwd, source: 'startup' }
+  const hook = await run(box, 'hook.ts', [], { ...worker, HERDR_PANE_ID: 'wA:p9' }, start)
+  expect(hook.text).toContain('profile is closed')
+  seen.push(hook.text)
+  writeFileSync(join(box.cards, `${EXEC}.json`), JSON.stringify({ key: EXEC, profileDir: work, category: 'minelane' }))
+  const set = await as(master, 'cli.ts', 'thread', 'set', 'minelane-1', '--assignee', EXEC)
+  expect(set.text).toContain('minelane-1')
+  expect((await as(worker, 'cli.ts', 'thread', 'show', 'minelane-1')).text).toContain('the task')
+  const report = ['thread', 'post', 'minelane-1', '--status', 'done', '--summary', 'all done']
+  expect((await as(worker, 'cli.ts', ...report)).code).toBe(0)
+  expect((await as(master, 'cli.ts', 'thread', 'changes')).text).toContain('all done')
+  expect((await as(master, 'cli.ts', 'sleep', `${MARK}name`)).text).toContain('no session')
+  const printed = seen.join('\n').toLowerCase()
+  expect(printed).not.toContain(MARK)
+  expect(printed).not.toContain(OTHER)
 })

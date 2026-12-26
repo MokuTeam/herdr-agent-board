@@ -713,7 +713,15 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
     throw new Error("board thread: the main board's version cannot hold this profile to its own threads yet")
   // The relay speaks to the server as whoever its env or flag names; a closed session has no use for it.
   if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
-  if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
+  // Itself and the sessions of its own profile; any other name is nobody's.
+  if (cmd === 'sleep') {
+    if (target !== undefined) throw refused()
+    for (const [i, word] of words.entries()) {
+      const item = await closedFind(view, word)
+      if (!item) throw new Error(`no session "${word}" on the board`)
+      words[i] = item.key
+    }
+  }
   if (cmd === 'presence' && words.length > 0) throw refused()
   if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
     const id = words[0].toLowerCase()
@@ -1085,7 +1093,7 @@ async function replyFromNode(
   const { callBoard } = await import('./node-call.ts')
   // An address this computer made answers a session of its own; any other one is the master's.
   const argv = [peekReply(to, session) ?? to, message]
-  const answer = await callBoard(config.port)({ cmd: 'send', argv, session, lane: null, files: [] })
+  const answer = await callBoard(config.port)({ cmd: 'send', argv, session, lane: null, files: [], closed: true })
   return answer?.state === 'answered' && answer.code === 0 ? { code: 0, out: ['ok · reply queued'], err: [] } : failed
 }
 
@@ -1108,9 +1116,12 @@ async function sendOnce(
   // A closed profile (#1642) answers an address it was given, once, or writes to its own profile.
   let answers: string | null = null
   if (closed) {
-    // On a node the master holds the addresses: it gets the answer, and only an answer.
-    if (node) return replyFromNode(to.trim(), message, s.key, config)
-    answers = peekReply(to.trim(), s.key)
+    // On a node the master holds the addresses and the sessions: it is asked only when it says it
+    // holds this profile to its own.
+    if (node && isReply(to.trim())) return replyFromNode(to.trim(), message, s.key, config)
+    if (node && !readMasterFlags()?.closedRule)
+      return { code: 1, out: [], err: ["board send: the main board's version cannot hold this profile to its own yet"] }
+    if (!node) answers = peekReply(to.trim(), s.key)
   }
   if (node) {
     const { callBoard } = await import('./node-call.ts')
@@ -1156,6 +1167,7 @@ async function sendOnce(
       session: s.key,
       lane: null,
       files: absFiles,
+      ...(closed && { closed: true }),
     })
     if (!answer) return { code: 1, out: [], err: ['the board does not run on this computer: nothing was sent'] }
     // Not reachable, or no answer in time: the master may have queued it all the same.
@@ -5512,7 +5524,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   // Fetched at most once when `nodes` is on, never when `nodes` is off.
   let boardPayload: Promise<Record<string, unknown> | null> | null = null
   const foundLanes = new Map<string, string | null>()
-  return {
+  const context: ThreadCmdContext = {
     cfg: c,
     actor: key ? { kind: 'session', key, name, ...paneTerminal(key, s?.terminal) } : { kind: 'owner' },
     lane,
@@ -5744,6 +5756,21 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
         return null
       }
     },
+  }
+  if (!closed) return context
+  // A closed profile (#1642) hands work to the sessions of its own profile; another is not there.
+  const view = closed
+  return {
+    ...context,
+    findSession: async word => {
+      const w = word.toLowerCase()
+      const all = await closedItems(view)
+      const hits = all.filter(i => [i.name, i.autoName, i.pane, i.session, i.key].some(v => v?.toLowerCase() === w))
+      const item = hits.length === 1 ? hits[0] : itemInPane(all, word)
+      return item ? handedParty(item, word) : null
+    },
+    findNotify: async word =>
+      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word),
   }
 }
 

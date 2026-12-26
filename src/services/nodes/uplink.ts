@@ -557,6 +557,30 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   const sameProfile = (id: string, profile: string | null, key: string): boolean =>
     !!profile && parseNodeKey(key)?.device === id && o.items().find(i => i.key === key)?.profile === profile
 
+  /** The sessions of a node's closed profile: all a session of it may name. */
+  const ownItems = (id: string, profile: string | null): Item[] =>
+    o.items().filter(i => sameProfile(id, profile, i.key))
+
+  /** One of them by name, key or pane; a pane just started is waited for, as `findSession` does. */
+  async function ownSessionOf(id: string, profile: string | null, word: string): Promise<Party | null> {
+    const w = word.toLowerCase()
+    for (let i = 0; ; i++) {
+      const all = ownItems(id, profile)
+      const hits = all.filter(x =>
+        [x.name, x.autoName, x.pane, x.session, x.key, parseNodeKey(x.key)?.key].some(v => v?.toLowerCase() === w),
+      )
+      const item = hits.length === 1 ? hits[0] : itemInPane(all, word, id)
+      if (item) return handedParty(item, word)
+      if (i >= 20 || paneOfKey(word) === null) return null
+      await pause(250)
+    }
+  }
+
+  async function ownNotify(id: string, profile: string | null, word: string) {
+    const { findNotifyTarget } = await import('../work-threads.ts')
+    return findNotifyTarget(ownItems(id, profile), word, nodesConfig(o.cfg.nodes, hostname())?.id ?? '')
+  }
+
   /** What of a node's commands a closed session keeps: its own card, reminders, threads and messages. */
   const closedMay = (call: UplinkCall): boolean =>
     ['send', 'thread', 'ask', 'workdesk'].includes(call.cmd) ||
@@ -745,8 +769,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         idle: false,
         ...(decided?.ctx ?? {}),
         ...settleCtx,
-        findSession: word => findSession(word, id),
-        findNotify: async word => findNotify(word),
+        findSession: word => (shut ? ownSessionOf(id, shut.profile, word) : findSession(word, id)),
+        findNotify: async word => (shut ? ownNotify(id, shut.profile, word) : findNotify(word)),
         sessionAgent: async key => {
           const item = o.find(key) ?? o.items().find(i => i.key === key)
           const paired = parseNodeKey(key)

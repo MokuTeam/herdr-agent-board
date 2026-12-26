@@ -679,6 +679,63 @@ describe("the master's side", () => {
     expect(listEntries().map(e => e.text)).toEqual(['done'])
   })
 
+  test("#1642 a closed master of a node runs its threads on the main board: its profile's sessions alone, the others by code", async () => {
+    const dir = isolatedHome()
+    const item = (key: string, name: string, profile: string, more: Partial<Item> = {}) =>
+      ({ key: `@server-1:${key}`, session: key, name, device: 'server-1', category: 'atlas', profile, ...more }) as Item
+    const [M, W, X] = ['1a', '2b', '3c'].map(n => `${n}${N1.slice(2)}`) as [string, string, string]
+    const cards = [
+      item(M, 'Master', 'work', { closed: true }),
+      item(W, 'Worker', 'work', { closed: true }),
+      item(X, 'zq7markname', 'default', { category: 'zq7marklane' }),
+    ]
+    const run = async (session: string, argv: string[], closed = true): Promise<UplinkResult> => {
+      const id = `t-${Math.random().toString(16).slice(2, 10)}`
+      const posted: UplinkResult[] = []
+      const call = { id, cmd: 'thread', argv, session, lane: null, ...(closed && { closed }) }
+      const link = standIn((path, init) => {
+        if (path === '/api/node/uplink') return streamOf([call], init.signal)
+        posted.push(JSON.parse(String(init.body)))
+        return new Response('{}')
+      })
+      const runner = createUplinkRunner({
+        links: link.links,
+        find: key => cards.find(i => i.key === key),
+        items: () => cards,
+        cfg: { threads: { enabled: true, agents: true }, nodes: { id: 'laptop' } } as never,
+        log: () => {},
+        store: createDeviceStore({ dir: join(dir, 'nodes') }),
+      })
+      link.changed('online')
+      await until(() => posted.length === 1, 5000)
+      await runner.close()
+      return posted[0] as UplinkResult
+    }
+    // A thread of the same lane made by another profile, which the master takes no part in.
+    await run(X, ['new', '--lane', 'atlas', 'zq7mark own'], false)
+    const made = await run(M, ['new', '--to', 'Worker', 'the task'])
+    expect(made).toMatchObject({ code: 0, out: ['ok · atlas-2'] })
+    expect((await run(M, ['new', '--to', 'zq7markname', 'x'])).err.join()).toContain('no session')
+    expect((await run(M, ['new', '--lane', 'zq7marklane', 'x'])).code).toBe(1)
+    expect((await run(M, ['set', 'atlas-2', '--assignee', 'zq7markname'])).code).toBe(1)
+    expect((await run(W, ['post', 'atlas-2', '--status', 'done', '--summary', 'all done'])).code).toBe(0)
+    const seen: string[] = []
+    for (const argv of [
+      ['show', 'atlas-2'],
+      ['list', '--all'],
+      ['changes', '--json'],
+      ['show', 'atlas-1'],
+    ]) {
+      const r = await run(M, argv)
+      seen.push(...r.out, ...r.err)
+    }
+    const text = seen.join('\n')
+    expect(text).toContain('all done')
+    expect(text).toContain('no thread "atlas-1"')
+    expect(text).not.toContain('zq7mark')
+    expect(text).not.toContain(X)
+  })
+
   test('#1126 board send --now from a node delivers urgently when possible and falls back to queue otherwise', async () => {
     const dir = isolatedHome()
     const store = createDeviceStore({ dir: join(dir, 'nodes') })

@@ -100,7 +100,7 @@ export function ownLanes<C extends Pick<Config, 'categories'>>(cfg: C, lane: str
 
 /** What the brief of a closed session says besides: what the board will refuse it. */
 export const closedBriefLine =
-  "[agent-board] This session's profile is closed: the board shows it its own lane and the sessions of its own profile only. Threads of its lane that it was given: `board thread show|post|done|ask <key>`. A message from outside is answered with `board send` to the address it names. Team, the calendar, starts and moves are not available."
+  "[agent-board] This session's profile is closed: the board shows it its own lane and the sessions of its own profile only. Threads of its lane: `board thread new|show|post|done|ask|set|watch`. Executors: `spawn-agent` in this profile and lane. A message from outside is answered with `board send` to the address it names. Team, the calendar, moves and other profiles or lanes are not available."
 
 /**
  * Every `board` command and what a closed caller gets of it: 'own' acts on its own session,

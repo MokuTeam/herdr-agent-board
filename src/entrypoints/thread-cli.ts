@@ -448,12 +448,13 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
       return 0
     }
     if (ctx.closed) {
-      // A closed profile (#1642): its lane's threads, read and reported into; nothing made, handed on or sent.
-      const to = flags.find(f => /^--(notify|to|assignee|lane|parent|ref)(=|$)/.test(f))
-      if (!CLOSED_SUBS.has(sub) || (to && !(sub === 'list' && /^--lane/.test(to))))
+      // A closed profile (#1642): its lane's threads, among the sessions of its own profile. No case
+      // files, verifier, continuation or owner's watch, and nothing shared.
+      const flag = flags.find(f => /^--(ref|verify|accept|continue|owner)(=|$)/.test(f))
+      if (!CLOSED_SUBS.has(sub) || flag)
         throw new ThreadError(
           'closed',
-          `board thread ${sub}${to ? ` ${to}` : ''}: not available to sessions of this profile`,
+          `board thread ${sub}${flag ? ` ${flag}` : ''}: not available to sessions of this profile`,
         )
     }
     // On a node every command goes to the master, which holds the threads (#508): this computer's
@@ -489,7 +490,13 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     const self = ctx.actor.kind === 'session' ? ctx.actor.key : ''
     const said = cfg.verify && self ? (line: string) => out(hideVerifiers(db as BoardDb, line, self)) : out
     const run = new Run(db, cfg, { ...ctx, lane }, a, base, now, said, json)
-    if (ctx.closed && ['post', 'done', 'ask'].includes(sub)) {
+    if (ctx.closed && ['new', 'set', 'watch', 'unwatch'].includes(sub)) {
+      // Another lane is not there for it.
+      const other = a.one('--lane')
+      if (other !== undefined && other.toLowerCase() !== ctx.closed.lane)
+        throw new ThreadError('no_lane', `no lane "${other}"`)
+    }
+    if (ctx.closed && ['post', 'done', 'ask', 'set'].includes(sub)) {
       // What a write prints may name who waits on whom: a closed session gets the key alone.
       const head = run.thread(a.words[0])
       const quiet = new Run(db, cfg, { ...ctx, lane }, a, base, now, () => {}, json)
@@ -660,7 +667,18 @@ function hideVerifiers(db: BoardDb, line: string, self: string): string {
 const looksLikePeer = (word: string): boolean => word.includes('@') && !parseNodeKey(word)
 
 /** What a closed profile's session may do with threads (#1642). */
-const CLOSED_SUBS: ReadonlySet<string> = new Set(['list', 'show', 'changes', 'post', 'done', 'ask'])
+const CLOSED_SUBS: ReadonlySet<string> = new Set([
+  'list',
+  'show',
+  'changes',
+  'post',
+  'done',
+  'ask',
+  'new',
+  'set',
+  'watch',
+  'unwatch',
+])
 
 class Run {
   exitCode = 0
@@ -762,6 +780,11 @@ class Run {
         : w.entry.out === 'held'
           ? { out: 'held', reason: "the owner's own: send it from the board's page" }
           : undefined
+    // A closed session gets the key alone: the head may name who is not its own.
+    if (this.ctx.closed) {
+      this.out(this.json ? JSON.stringify({ ok: true, key: w.head.key }) : `ok · ${w.head.key}`)
+      return
+    }
     if (this.json) {
       this.out(
         JSON.stringify({
@@ -804,7 +827,9 @@ class Run {
         const toWord = a.one('--to')
         const to = toWord ? await this.party(toWord, '--to') : null
         const rawToLane =
-          !explicitLane && to?.kind === 'session' && this.ctx.sessionLane ? await this.ctx.sessionLane(to.key) : null
+          !explicitLane && !this.ctx.closed && to?.kind === 'session' && this.ctx.sessionLane
+            ? await this.ctx.sessionLane(to.key)
+            : null
         const toLane = rawToLane && LANE.test(rawToLane.toLowerCase()) ? rawToLane.toLowerCase() : null
         const lane = explicitLane ?? toLane ?? this.ctx.lane
         if (!lane)
@@ -976,7 +1001,7 @@ class Run {
           throw new Usage(`--verify is on or off, not "${verify}"`)
         const assignee = assigneeWord !== undefined ? await this.party(assigneeWord, '--assignee') : undefined
         const assigneeLane =
-          lane === undefined && assignee?.kind === 'session' && this.ctx.sessionLane
+          lane === undefined && !this.ctx.closed && assignee?.kind === 'session' && this.ctx.sessionLane
             ? await this.ctx.sessionLane(assignee.key)
             : undefined
         const continuationHolder = assignee === undefined ? head.assignee : assignee
