@@ -114,6 +114,17 @@ export function ProfileRow({ row, disabled, edit, program = 'claude' }: ProfileR
         </span>
         {row.missing && <span className="profile-missing">{t('prof.missing')}</span>}
       </div>
+      <label className="profile-closed" title={t('prof.closedHint')}>
+        <input
+          type="checkbox"
+          aria-label={t('prof.closed')}
+          checked={!!row.closed}
+          disabled={disabled}
+          onChange={e => void edit({ op: 'update', id: row.id, closed: e.target.checked })}
+        />
+        <span>{t('prof.closed')}</span>
+        <span className="profile-closed-hint">{t('prof.closedHint')}</span>
+      </label>
       <label className="profile-command">
         <span>{t('prof.command')}</span>
         <input

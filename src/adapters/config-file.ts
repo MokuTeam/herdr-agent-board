@@ -1250,6 +1250,9 @@ export function editProfiles(body: unknown, { home = homedir() }: { home?: strin
           entry.title = cleanTitle(b.title)
         }
         if (b.color !== undefined && validColor(b.color)) entry.color = String(b.color)
+        // Off is no field at all, as before there was one (#1642).
+        if (b.closed === true) entry.closed = true
+        else if (b.closed === false) delete entry.closed
         if (typeof b.hidden === 'boolean') {
           if (b.hidden && !p.hidden && !shownProfiles(list).some(x => x !== p))
             return { ok: false, error: t('err.profile.lastShown') }

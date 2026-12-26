@@ -6,6 +6,7 @@ import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import { shownCards } from '../adapters/cards.ts'
 import { readUsageFile } from '../adapters/claude-home.ts'
+import { codeOf } from '../adapters/closed-store.ts'
 import { createCodexLimits } from '../adapters/codex-limits.ts'
 import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
@@ -283,6 +284,7 @@ function boardProfiles(deps: Deps, items: readonly Item[]): BoardProfile[] {
     sessions: items.filter(i => i.profile === p.id).length,
     limits: profileLimits(deps, p),
     command: commandText(p.command),
+    ...(p.closed === true && { closed: true }),
   }))
 }
 
@@ -480,6 +482,8 @@ export function createBoardState({
     // A sleeper whose wake waits for its turn to start (#1207): its card says why. Read only where the
     // board has the gate (its server, the TUI): a board built without one reads no folder for it.
     const queued = deps.startGate ? queuedWakes() : null
+    // With a closed profile anywhere (#1642), each card carries the code that profile is told for it.
+    const coded = deps.profiles().list.some(p => p.closed) || !!others?.items.some(i => i.closed)
     const mine = items.map(
       ({
         transcript,
@@ -501,6 +505,7 @@ export function createBoardState({
           ...(todos && own && { todos: own }),
           ...(browser && { browser }),
           ...(turn && { queued: turn }),
+          ...(coded && { code: codeOf(rest.key) }),
         })
       },
     )
@@ -516,7 +521,8 @@ export function createBoardState({
           if (teamCards.get(rest.key)?.teamMaster === true) rest.teamMaster = true
           else delete rest.teamMaster
         }
-        return todos && own ? { ...rest, todos: own } : rest
+        const card = todos && own ? { ...rest, todos: own } : rest
+        return coded ? { ...card, code: codeOf(card.key) } : card
       }),
     )
     // A call agent started for a cross-device session (#618, #700) has call.parent naming that

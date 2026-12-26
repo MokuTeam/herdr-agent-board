@@ -555,6 +555,10 @@ export interface Item {
   profileFolder?: string
   /** The id a start asked for, when it reports another ("wrong profile"). */
   profileWanted?: string
+  /** Its session runs in a closed profile (#1642), as the computer that has it says. */
+  closed?: boolean
+  /** The code a closed profile's session is told for it (adapters/closed-store.ts), for the owner to look up. */
+  code?: string
   /** The Claude folder its records were read from (server only). */
   claudeRoot?: string | null
   /** Its tasks from its card (#202), while config.json turns them on; absent when none. */

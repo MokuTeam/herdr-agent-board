@@ -123,6 +123,9 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'prof.sessions': ['{n} session now', '{n} sessions now'],
     'prof.shown': 'Shown',
     'prof.hidden': 'Hidden',
+    'prof.closed': 'Closed profile',
+    'prof.closedHint':
+      'The board shows its sessions only their own lane, profile and threads. It does not hide files on disk from them.',
     'prof.missing': 'Folder not found',
     'prof.command': 'Start command',
     'prof.commandHint':
@@ -269,6 +272,9 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'prof.sessions': ['{n} сессия сейчас', '{n} сессии сейчас', '{n} сессий сейчас'],
     'prof.shown': 'Показан',
     'prof.hidden': 'Скрыт',
+    'prof.closed': 'Закрытый профиль',
+    'prof.closedHint':
+      'Борда показывает его сессиям только их раздел, профиль и треды. Файлы на диске от них это не скрывает.',
     'prof.missing': 'Папка не найдена',
     'prof.command': 'Команда запуска',
     'prof.commandHint':

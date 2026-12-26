@@ -17,11 +17,14 @@ function profileOfKey(key: string): string | null {
   return card?.profileDir || card?.profile ? (sessionProfile(card, loadProfiles()).profile ?? null) : null
 }
 
+type Recipient = Pick<Item, 'key' | 'profile' | 'agent' | 'device' | 'closed'>
+
 /** The recipient as a closed session, or null when it is not one. Another agent than Claude never is. */
-export function closedRecipient(
-  item: Pick<Item, 'key' | 'profile' | 'agent'> | null | undefined,
-): { key: string; profile: string | null } | null {
-  if (!item || (item.agent && item.agent !== 'claude') || !hasClosedProfile(readConfigFile())) return null
+export function closedRecipient(item: Recipient | null | undefined): { key: string; profile: string | null } | null {
+  if (!item || (item.agent && item.agent !== 'claude')) return null
+  // Another computer's session: its own computer says whether it is closed.
+  if (item.device) return item.closed ? { key: item.key, profile: item.profile ?? null } : null
+  if (!hasClosedProfile(readConfigFile())) return null
   const profile = item.profile ?? profileOfKey(item.key)
   const list = loadProfiles()
   const open = profile !== null && list.some(p => p.id === profile && p.closed !== true)
@@ -35,10 +38,7 @@ const NOTICES: ReadonlySet<string> = new Set(['threads', 'threads-carried', 'ask
  * `entry` as it may be typed into `item`'s session, or listed to it. For anyone but a closed
  * session it is the entry itself.
  */
-export function veiledEntry(
-  entry: ScheduleEntry,
-  item: Pick<Item, 'key' | 'profile' | 'agent'> | null | undefined,
-): ScheduleEntry {
+export function veiledEntry(entry: ScheduleEntry, item: Recipient | null | undefined): ScheduleEntry {
   const to = closedRecipient(item)
   if (!to) return entry
   if (entry.alert || NOTICES.has(String(entry.by))) {
@@ -51,7 +51,7 @@ export function veiledEntry(
   }
   const from = entry.from
   if (!from || from.key === to.key || from.key === 'watch') return entry
-  if (to.profile !== null && profileOfKey(from.key) === to.profile) return entry
+  if (!item?.device && to.profile !== null && profileOfKey(from.key) === to.profile) return entry
   const { fromProfile: _, fromDevice: __, movedFrom: ___, replyTo: ____, ...rest } = entry
   return {
     ...rest,

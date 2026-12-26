@@ -63,6 +63,13 @@ export function closedCaller(f: CallerFacts): { profile: string | null } | false
   return found.length && found.every(id => id !== null) ? false : { profile: null }
 }
 
+/**
+ * A line another computer asks to type that names who sent it (#1642): a board of a version that
+ * does not veil them. It is not typed into a closed session.
+ */
+export const namesAnother = (text: string): boolean =>
+  /^\[board (?:reminder|schedule [^\]:]*) from (?!the board \(S-|watch\b)/.test(text)
+
 /** A session a closed caller may know of: itself, and those of its own profile. */
 export function seesItem(view: ClosedView, item: Pick<Item, 'key' | 'profile'>): boolean {
   return item.key === view.self || (view.profile !== null && item.profile === view.profile)

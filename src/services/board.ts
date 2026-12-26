@@ -690,6 +690,7 @@ export async function collect(
   // titles), and of the folder the board's own env points to.
   const profiles = deps.profiles()
   const shownProfileCount = profiles.list.filter(p => !p.hidden).length
+  const anyClosed = profiles.list.some(p => p.closed === true)
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
@@ -1014,6 +1015,8 @@ export async function collect(
       transcript: transcriptPath,
       ...formerPanes(card), // panes wake closed as it went to sleep (#204), for the links
       ...sp, // its profile, as its hooks reported it
+      // Said to the other computers too (#1642): their config does not close this one's profiles.
+      ...(anyClosed && !pi && !codex && !agy && (!sp.profile || profileRow?.closed === true) && { closed: true }),
       claudeRoot: home?.root ?? null, // the folder its records were read from
     })
   }

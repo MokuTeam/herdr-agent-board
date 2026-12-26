@@ -43,6 +43,8 @@ const KEPT = 500
 
 const isReplies = (v: unknown): v is Replies => isRecord(v)
 
+export const isReply = (word: string): boolean => REPLY.test(word)
+
 export function newReply(from: string, to: string): string {
   const token = `reply-${randomBytes(8).toString('hex')}`
   mkdirSync(stateDir(), { recursive: true })

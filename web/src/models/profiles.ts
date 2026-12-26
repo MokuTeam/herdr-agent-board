@@ -119,6 +119,8 @@ export interface ProfileRowView {
   noHooks: boolean
   /** Its start command as one line, typed instead of `launch.claude`; '' for none. */
   command: string
+  /** A closed profile (#1642). */
+  closed?: boolean
 }
 
 /**
@@ -139,6 +141,7 @@ export function profileRows(profiles: readonly BoardProfile[], t: Translator): P
       missing,
       noHooks: shown && !missing && p.hooks === false,
       command: p.command ?? '',
+      ...(p.closed && { closed: true }),
     }
   })
 }

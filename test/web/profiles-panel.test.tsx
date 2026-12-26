@@ -193,6 +193,7 @@ test('a row per profile: color, name, folder, sessions now, shown or hidden', ()
   const work = rowIn(panel, 'work')
   expect(findAll([work], el => el.tag === 'input').map(el => el.attrs.get('aria-label'))).toEqual([
     'Name',
+    'Closed profile',
     'Start command',
   ])
   expect(find([work], el => hasClass(el, 'profile-dir')).tag).toBe('span')

@@ -28,6 +28,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
+import { takeReply } from '../../adapters/closed-store.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
 import { pace, pause } from '../../adapters/pacing.ts'
@@ -107,6 +108,7 @@ import type { ThreadCmdContext } from '../../entrypoints/thread-cli.ts'
 import type { TimeCmdContext } from '../../entrypoints/time-cli.ts'
 import { storeUploadBytes } from '../../server/uploads.ts'
 import type { Known } from '../case-sessions.ts'
+import { veiledEntry } from '../closed-veil.ts'
 import type { CaseResolvers } from '../work-cases.ts'
 import type { NodeLinks } from './links.ts'
 import type { SpawnFromDeps } from './spawn-from.ts'
@@ -867,10 +869,14 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const parsed = parseSendArgs(call.argv)
     if ('error' in parsed) return failed(parsed.error)
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
-    const targets = targetsOf(visibleItems(), own)
+    // A closed session's answer to the address it was given (#1642).
+    const answers = takeReply(parsed.to, key)
+    const all = targetsOf(visibleItems(), own)
+    const targets = answers ? all.filter(x => x.key === answers) : all
     const from = { key, name: item?.name || item?.autoName || '', device: id }
     const now = Date.now()
-    const make = (msg: string) => planSend({ targets, to: parsed.to, message: msg, from, own, now })
+    const to = answers ?? parsed.to
+    const make = (msg: string) => planSend({ targets, to, message: msg, from, own, now })
     let plan = make(parsed.message)
     if ('error' in plan) return failed(plan.error)
     if (parsed.files.length) {
@@ -909,7 +915,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         import('../../adapters/send-urgent.ts'),
         import('../../core/schedule-rules.ts'),
       ])
-      const prompt = promptOf({ ...plan.entry, id: '' }, now)
+      const prompt = promptOf(veiledEntry({ ...plan.entry, id: '' }, o.find(plan.target.key)), now)
       const port = o.webPort?.() ?? (typeof o.cfg.port === 'number' ? o.cfg.port : 12422)
       const r = await (o.sendUrgent ?? deliverUrgent)({
         target: plan.target,

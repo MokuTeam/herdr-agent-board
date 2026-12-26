@@ -1040,8 +1040,13 @@ and the sessions of its own profile (the brief, ListAgents, `board cats`, `list`
   Their titles, summaries and entries stay as their authors wrote them.
 - **Notices** the board composes about others are replaced by one line without names.
 
-Every other command is refused for it, `spawn-agent` included. The setting is not in Settings yet:
-paired computers (nodes) are not finished, so do not count a profile as closed until they are.
+Every other command is refused for it, `spawn-agent` included. Turn it on in Settings, Profiles;
+with it on, each card's tooltip and the page's search know the code a closed session is told.
+
+- **Paired computers.** Set it on the computer whose profile it is. A closed session on a node gets
+  nothing from the main board: it has no threads or lists from there, and can only answer a message.
+  A main board of this version signs what it sends such a session with a code; from an older one,
+  lines that name a sender are not typed into it.
 
 The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
 from the profile folder a parent process is registered in (not on Windows). With a closed profile

@@ -1,3 +1,14 @@
+.profile-closed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+.profile-closed-hint {
+  flex-basis: 100%;
+  font-size: 12px;
+  opacity: 0.7;
+}
 /* Agent board. Apple's system look on the web: system font with size-specific tracking, grouped
    surfaces on a soft background, translucent chrome over scrolling content, color only where it
    carries meaning (status), springs for motion (web/src/models/spring.ts), gentle fallbacks for

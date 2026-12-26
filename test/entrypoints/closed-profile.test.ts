@@ -4,7 +4,7 @@
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { CLOSED_COMMANDS } from '../../src/core/closed-view.ts'
+import { CLOSED_COMMANDS, namesAnother } from '../../src/core/closed-view.ts'
 import { HTTP_TOOLS } from '../../src/entrypoints/mcp-http.ts'
 import { registerClaude, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 import { projectDir, scheduleDir, twoProfiles } from '../support/sleeper-fixtures.ts'
@@ -372,4 +372,29 @@ test('#1642 threads: its own lane where its profile takes part, others named by 
   expect(printed.toLowerCase()).not.toContain(`${MARK} `)
   expect(printed).not.toContain(`${MARK}name`)
   expect(printed).not.toContain(OTHER)
+})
+
+test('#1642 a paired computer: its closed session is veiled by its own word, and an older board types no name into it', async () => {
+  const { box } = await world(false)
+  const veil = async (item: Record<string, unknown>) =>
+    (
+      await run(
+        box,
+        '../../test/support/closed-veil-run.ts',
+        [],
+        {},
+        {
+          item,
+          entry: { id: 'x', key: item.key, text: 'hi', next: Date.now(), from: { key: OTHER, name: `${MARK}name` } },
+        },
+      )
+    ).text
+  // Without any closed profile of its own, the main board goes by what the node says of the session.
+  expect(await veil({ key: `@n:${ME}`, device: 'n', closed: true })).not.toContain(MARK)
+  expect(await veil({ key: `@n:${ME}`, device: 'n' })).toContain(MARK)
+  expect(namesAnother(`[board reminder from ${MARK}name] hi`)).toBe(true)
+  expect(namesAnother('[board reminder from threads] x')).toBe(true)
+  expect(namesAnother(`[board schedule a1 from ${MARK}name: 0 9 * * *] hi`)).toBe(true)
+  for (const own of ['[board reminder] hi', '[board reminder from the board (S-00abc); answer] hi', 'plain words'])
+    expect(namesAnother(own)).toBe(false)
 })

@@ -112,6 +112,8 @@ export interface BoardProfile {
    * always sends it; a board before start commands sent none.
    */
   command?: string
+  /** A closed profile (#1642): its sessions get only their own from the board. */
+  closed?: boolean
 }
 
 export interface BoardPayload {
