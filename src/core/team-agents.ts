@@ -109,18 +109,59 @@ const PLAIN_LANES = new Set(['personal', 'other'])
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/** Quotes of every kind, backticks, bold and brackets: a name in them is a reference to its lane. */
+const MARK = /["'`*[\]«»“”„‟‘’‚‛‹›「」『』《》]/u
+
+/** "lane" and "category" in both languages, in any of their forms. */
+/** The words of a lane's names the owner marked everyday ones (#1676), lowercased. */
+export const plainWords = (lane: { plainWords?: unknown }): string[] =>
+  Array.isArray(lane.plainWords)
+    ? lane.plainWords.flatMap(w => (typeof w === 'string' ? [w.trim().toLowerCase()] : []))
+    : []
+
+const LANE_WORD =
+  /^(?:(?:sub)?lanes?|categor(?:y|ies)|(?:под)?раздел(?:а|у|ом|е|ы|ов|ам|ами|ах)?|категори(?:я|и|ю|ей|ею|й|ям|ями|ях)|(?:под|саб|суб)?лейн(?:а|у|ом|е|ы|ой|ою|ов|ам|ами|ах)?)$/iu
+
+/** How many words around an everyday name are read for one of LANE_WORD. */
+const NEAR = 5
+
+/**
+ * Whether the word at `at` refers to the lane and is not just said (#1676): in marks, a thread key
+ * or a link, or near "lane" or "category". What may be either is a reference.
+ */
+function refersToLane(text: string, at: number, word: string): boolean {
+  const before = text.slice(0, at)
+  const after = text.slice(at + word.length)
+  if (MARK.test(before.slice(-1)) || MARK.test(after.slice(0, 1))) return true
+  if (/^-\d/.test(after)) return true
+  // A link, a path or an address: the run of text around it says so.
+  const run = `${/\S*$/.exec(before)?.[0]}${word}${/^\S*/.exec(after)?.[0]}`
+  if (/[/\\#@=]|[\p{L}\p{N}]\.\p{L}/u.test(run)) return true
+  const words = (s: string): string[] => s.match(/[\p{L}\p{N}]+/gu) ?? []
+  return [...words(before).slice(-NEAR), ...words(after).slice(0, NEAR)].some(w => LANE_WORD.test(w))
+}
+
 /**
  * The first of `lanes` (the ones not shared with the recipient) whose id or title the text names
- * as a whole word, ignoring case; null when none. Lanes with everyday names and names shorter
- * than 3 characters are not looked for.
+ * as a whole word, ignoring case, with that word as the text has it; null when none. Lanes with
+ * everyday names and names shorter than 3 characters are not looked for. An id or title the owner
+ * marked an everyday word (`plainWords`) names its lane only in a reference to it (refersToLane).
  */
-export function laneHit(text: string, lanes: { id: string; title: string }[]): string | null {
+export function laneHit(
+  text: string,
+  lanes: { id: string; title: string; plainWords?: unknown }[],
+): { lane: string; word: string } | null {
   for (const lane of lanes) {
     if (PLAIN_LANES.has(lane.id)) continue
-    for (const word of new Set([lane.id, lane.title])) {
-      if (word.trim().length < 3) continue
-      const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(word.trim())}(?![\\p{L}\\p{N}_])`, 'iu')
-      if (re.test(text)) return lane.id
+    const free = plainWords(lane)
+    for (const name of new Set([lane.id, lane.title])) {
+      if (name.trim().length < 3) continue
+      const plain = free.includes(name.trim().toLowerCase())
+      // `__name__` is bold too; an underscore otherwise joins a word, as it always did.
+      const read = plain ? text.replaceAll('__', '**') : text
+      const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(name.trim())}(?![\\p{L}\\p{N}_])`, 'giu')
+      for (const m of read.matchAll(re))
+        if (!plain || refersToLane(read, m.index, m[0])) return { lane: lane.id, word: m[0] }
     }
   }
   return null

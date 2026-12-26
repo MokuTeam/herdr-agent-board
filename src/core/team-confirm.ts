@@ -55,6 +55,8 @@ export type OwnerAction =
     }
   | { kind: 'draft'; id: string }
   | { kind: 'trust'; peer: string }
+  /** A word of a lane's name marked an everyday one (#1676): alone it holds no post then. Unmarking is free. */
+  | { kind: 'lane-word'; lane: string; word: string }
   | { kind: 'agents'; change: Record<string, unknown> }
   /** A new member's welcome (#355): their switches and the channels they join, in one go. */
   | { kind: 'welcome'; peer: string; on?: boolean; lanes?: string[]; allLanes?: boolean; channels: string[] }

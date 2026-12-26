@@ -9,6 +9,30 @@ import { draftWhen, fullWhen } from '../../models/team-chat.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { fileSize } from './TeamFile.tsx'
 
+/** On a draft held for a lane's name (#1676): marks that lane's name an everyday word; the draft stays unsent. */
+export function MarkWord({
+  offer,
+  disabled,
+  onMark,
+}: {
+  offer: DraftLine['offer']
+  disabled: boolean
+  onMark(lane: string, word: string): void
+}) {
+  const t = useT()
+  if (!offer) return null
+  return (
+    <button
+      type="button"
+      className="mini team-mark-word"
+      disabled={disabled}
+      onClick={() => onMark(offer.lane, offer.word)}
+    >
+      {t('team.markWord', { lane: offer.title, word: offer.word })}
+    </button>
+  )
+}
+
 export interface TeamDraftsProps {
   drafts: readonly DraftLine[]
   threads: readonly ThreadView[]
@@ -17,9 +41,10 @@ export interface TeamDraftsProps {
   onSelect(key: string): void
   onSend(id: string): void
   onDiscard(id: string): void
+  onMark(lane: string, word: string): void
 }
 
-export function TeamDrafts({ drafts, threads, view, disabled, onSelect, onSend, onDiscard }: TeamDraftsProps) {
+export function TeamDrafts({ drafts, threads, view, disabled, onSelect, onSend, onDiscard, onMark }: TeamDraftsProps) {
   const t = useT()
   const { now } = useBoardContext()
   if (!drafts.length) return null
@@ -55,9 +80,10 @@ export function TeamDrafts({ drafts, threads, view, disabled, onSelect, onSend, 
             {(d.agent || d.reason) && (
               <p className="team-agent-mark">
                 {d.agent && <code>{d.agent}</code>}
-                {d.reason && <span>{draftWhy(d.reason, t)}</span>}
+                {d.reason && <span>{draftWhy(d.reason, t, d.word)}</span>}
               </p>
             )}
+            <MarkWord offer={d.offer} disabled={disabled} onMark={onMark} />
             <div className="team-draft-actions">
               <button type="button" className="mini" disabled={disabled} onClick={() => onDiscard(d.id)}>
                 {t('team.discard')}

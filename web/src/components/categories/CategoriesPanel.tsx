@@ -8,7 +8,7 @@
 // lane in the settings lists its sub-lanes; opened at a lane's sub-lanes, their new field has the focus.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Swatch } from '../../../../src/core/payload.ts'
-import { api, errorText } from '../../api/client.ts'
+import { ApiError, api, errorText } from '../../api/client.ts'
 import { launchApi } from '../../api/launch.ts'
 import { useHeld } from '../../hooks/useHeld.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
@@ -23,6 +23,8 @@ import {
   profileChoices,
 } from '../../models/categories.ts'
 import { reducedMotion } from '../../models/spring.ts'
+import { sendError } from '../../models/team.ts'
+import { confirmError, ownerPost } from '../../models/team-confirm.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { NewIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
@@ -70,10 +72,18 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
       // The panel's controls are off while the board cannot edit.
       if (!canEdit) return false
       try {
-        await api.post('/api/categories', body)
+        // The mark widens what agents may post (#1676): Team's route, behind the passkey when that is on.
+        if (body.op === 'plain-name')
+          await ownerPost('/api/team/lane-word', { lane: body.id, word: body.word, on: body.on })
+        else await api.post('/api/categories', body)
         return true
       } catch (err) {
-        toast(errorText(err, t), true)
+        // Team's route asks as "Send" does: a closed window is no error, and from a node's page or a
+        // phone it waits for the owner at the computer.
+        if (body.op !== 'plain-name') toast(errorText(err, t), true)
+        else if (err instanceof ApiError && err.reply.error === 'confirm') toast(sendError('confirm', t), false)
+        else if (!(err instanceof ApiError && err.reply.error === 'cancelled'))
+          toast(confirmError(err, t) ?? errorText(err, t), true)
         return false
       }
     },
@@ -151,6 +161,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
               edit={edit}
               profiles={profiles}
               folders={folders}
+              team={shown?.teamRev !== undefined}
               {...(subCount && { subCount: (sub: string) => subCount(c.id, sub) })}
             />
           ))}

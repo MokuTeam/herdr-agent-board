@@ -236,6 +236,7 @@ export const relayedChange = (rawPath: string): boolean =>
   rawPath === '/api/schedule' ||
   rawPath === '/api/todos' ||
   rawPath === TEAM_AGENTS_PATH ||
+  rawPath === '/api/team/lane-word' ||
   // A thread write (#1680): the node's page hears of it now, not with the next round.
   /^\/api\/(?:launch|secret|threads)(?:\/|$)/.test(rawPath)
 

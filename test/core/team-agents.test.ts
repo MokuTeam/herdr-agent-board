@@ -1,7 +1,7 @@
 // The pure rules of agents talking through the team hub (#216): thread keys and the words that
 // name a thread, the limits from config.json, the checks a post goes through, the plain text an
 // older board gets, and the notices, which never carry a peer's text.
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import {
   agentLimits,
   DEFAULT_LIMITS,
@@ -128,12 +128,90 @@ test('a lane not shared is found by its id or title as a whole word, in any case
     { id: 'personal', title: 'Personal' },
     { id: 'ab', title: 'AB' },
   ]
-  expect(laneHit('the ACME deadline', lanes)).toBe('acme')
-  expect(laneHit('met acme corp today', lanes)).toBe('acme')
-  expect(laneHit('у зета новости', lanes)).toBe('zeta')
+  expect(laneHit('the ACME deadline', lanes)).toEqual({ lane: 'acme', word: 'ACME' })
+  expect(laneHit('met acme corp today', lanes)).toEqual({ lane: 'acme', word: 'acme' })
+  expect(laneHit('у зета новости', lanes)).toEqual({ lane: 'zeta', word: 'зета' })
   expect(laneHit('the acmes and zetas', lanes)).toBeNull()
   expect(laneHit('something other, personal', lanes)).toBeNull()
   expect(laneHit('ab testing', lanes)).toBeNull()
+})
+
+describe('a lane whose name the owner marked an everyday word (#1676)', () => {
+  const unmarked = [
+    { id: 'video', title: 'Видео' },
+    { id: 'work', title: 'Работа' },
+  ]
+  const marked = unmarked.map(l => ({ ...l, plainWords: [l.id, l.title.toLowerCase()] }))
+  const references = [
+    // In marks, by id and by title.
+    ...['video', 'Видео', 'work', 'Работа'].flatMap(w =>
+      ['"#"', "'#'", '«#»', '“#”', '„#“', '‘#’', '`#`', '**#**', '__#__', '[#]'].map(m => m.replace('#', w)),
+    ),
+    // Near "lane" or "category", in any form and order.
+    'the video lane',
+    'lane: work',
+    'video is one of our lanes',
+    'a category called work',
+    'video categories',
+    'sub-lane video',
+    'в разделе Видео',
+    'раздел у нас называется работа',
+    'Видео — это категория',
+    'из категорий video и других',
+    'по разделам: Работа',
+    'подраздел видео',
+    'в лейне видео всё готово',
+    'наши лейны: работа',
+    'по лейнам video',
+    'сублейн видео',
+    // A thread key and a link.
+    'see video-12',
+    'Работа-3 is done',
+    'https://board.example/#thread=video',
+    'http://board.example/work/today',
+    'board.example/?lane=video',
+    'video.example.com',
+    'out/video.md',
+    '@me.video',
+    '#работа',
+  ]
+  const phrases = [
+    'the video is ready, please look',
+    'good work today!',
+    'записали видео, посмотри',
+    'Работа сделана.',
+    'video. Work goes on',
+    'the video was long and took a while to render in the lane',
+  ]
+
+  test('unmarked: every one of these holds, as before', () => {
+    for (const text of [...references.filter(t => !t.startsWith('__')), ...phrases])
+      expect({ text, hit: !!laneHit(text, unmarked) }).toEqual({ text, hit: true })
+  })
+
+  test('marked: a reference holds, an ordinary phrase goes', () => {
+    for (const text of references) expect({ text, hit: !!laneHit(text, marked) }).toEqual({ text, hit: true })
+    for (const text of phrases) expect({ text, hit: laneHit(text, marked) }).toEqual({ text, hit: null })
+  })
+
+  test('only the marked word is freed: a title that differs from the id, and a new title, hold as before', () => {
+    const lane = { id: 'globex', title: 'Video', plainWords: ['video'] }
+    expect(laneHit('the video is ready', [lane])).toBeNull()
+    expect(laneHit('news of globex today', [lane])).toEqual({ lane: 'globex', word: 'globex' })
+    const renamed = { id: 'video', title: 'Globex', plainWords: ['video'] }
+    expect(laneHit('news of Globex today', [renamed])).toEqual({ lane: 'video', word: 'Globex' })
+    expect(laneHit('the video is ready', [renamed])).toBeNull()
+    // Anything but a list of words marks nothing.
+    expect(laneHit('the video is ready', [{ ...renamed, plainWords: true }])).not.toBeNull()
+  })
+
+  test('the word comes back as the text has it; another lane, unmarked, still holds', () => {
+    expect(laneHit('в разделе ВИДЕО', marked)).toEqual({ lane: 'video', word: 'ВИДЕО' })
+    expect(laneHit('video for Acme', [...marked, { id: 'acme', title: 'Acme' }])).toEqual({
+      lane: 'acme',
+      word: 'Acme',
+    })
+  })
 })
 
 test('a loop is N agent messages in a row within the time window; slow runs, people, and old timestamps behave safely', () => {
