@@ -1853,7 +1853,13 @@ export async function startServer({
         // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
         if (parseNodeKey(key)) {
           if (!nodeProxy) return { ok: false, error: t('err.gone') }
-          const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
+          const r = await nodeProxy.send(key, text, {
+            requestId: randomUUID(),
+            idle: false,
+            noWake: false,
+            // An owner service's answer, as below; the owner's own goes in at once.
+            ...(check && { holdAtLimit: true }),
+          })
           return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
         }
         const { collect } = await import('../services/board.ts')

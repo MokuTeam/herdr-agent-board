@@ -24,6 +24,8 @@ export const MAX_REPORT = 16_000
 const LATE_MS = 2 * 60_000
 /** Why a master entry for a node session is held without expiring (#695). */
 export const NODE_OFFLINE_WHY = 'node-offline'
+/** An entry's `why` while Claude waits for its usage limit to reset: that time is not counted as waiting. */
+export const LIMIT_WHY = 'limit'
 export const CODEX_DELIVERY_UNKNOWN = 'delivery-unknown'
 /** Why an entry for a MokuPilot day that does not run now is held without expiring (#1498). */
 export const DAY_AWAY_WHY = 'day-away'

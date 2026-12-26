@@ -20,6 +20,7 @@ import { projectFolderName } from '../../src/core/resume.ts'
 import { clockIn, localZone } from '../../src/core/time.ts'
 import { type Party, type ThreadHead, type ThreadsConfig, threadsConfig } from '../../src/core/work-threads.ts'
 import { newThread, postEntry } from '../../src/services/work-threads.ts'
+import { limitScreen } from '../support/limit-screen.ts'
 import { reservedContinuation } from '../support/reserved-continuation.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
@@ -709,6 +710,21 @@ describe('startScheduler', () => {
         expect(prompts(box)).toEqual([])
       },
     )
+  })
+
+  test('a wait for the usage limit is not counted toward scheduleWaitMin; it goes once the limit line is gone', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle', { 'agent read': { text: limitScreen() } })
+    put(box, { id: 'ccccc7', text: 'after the reset', at: Date.now() - 1000, next: Date.now() - 1000 })
+    // 0.6 s of tries would give it up.
+    await scheduler(box, { scheduleWaitMin: 0.01 })
+    await until(() => read(box, 'ccccc7')?.why === 'limit')
+    await sleep(1500)
+    assert.equal(read(box, 'ccccc7')?.why, 'limit')
+    assert.deepEqual([prompts(box), runs(box)], [[], []])
+    herdrWith(box, 'idle')
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] after the reset'])
   })
 
   test('--idle: a working session gets it once it is free; one that stays busy has it logged as missed', async () => {

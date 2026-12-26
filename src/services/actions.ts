@@ -30,7 +30,7 @@ import { attentionOf, claudeTurnStopped } from '../core/board.ts'
 import { CODEX_AGENT, codexInputReady, codexOpenElsewhere, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
 import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
-import { choiceDialog, inputDraft, stripAnsi } from '../core/dialogs/input-box.ts'
+import { choiceDialog, inputDraft, limitWait, stripAnsi } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -90,6 +90,8 @@ export type ActionResult =
       dialog?: boolean
       draft?: boolean
       draftId?: string
+      /** Held, with `busy`: Claude waits there for its usage limit to reset, so nothing but the user's own goes in. */
+      limit?: true
       unsent?: true
       code?: 'stale'
       wakeBusy?: boolean
@@ -1003,6 +1005,7 @@ export async function send(
   {
     free = false,
     draft: guardDraft = false,
+    holdAtLimit = false,
     woken = false,
     probe = false,
     boundTerminal,
@@ -1018,6 +1021,8 @@ export async function send(
   }: {
     free?: boolean
     draft?: boolean
+    /** Refused while Claude waits for its usage limit, as with `draft`, without the guard against unsent text. */
+    holdAtLimit?: boolean
     woken?: boolean
     probe?: boolean
     boundTerminal?: string
@@ -1178,7 +1183,11 @@ export async function send(
       // Herdr can miss a dialog (e.g. Teach auto mode). Require the visible prompt for every
       // send; recent scrollback could still contain an old input box. Only scheduled messages
       // also refuse a draft: Enter would send both it and the reminder.
-      const draft = inputDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
+      const draft = inputDraft(screen)
+      // Typed now it would only hit the limit again. What the user sends themselves goes in all the same.
+      if ((guardDraft || holdAtLimit) && limitWait(screen))
+        return { ok: false, busy: true, limit: true, error: t('err.limitWait', { name: item.name }) }
       if (draft === null || (guardDraft && draft !== '')) {
         return {
           ok: false,

@@ -96,6 +96,13 @@ describe('planMemoryGuard (binding safe rules)', () => {
         }),
         item('asking-1', { status: 'idle', attention: 'ask', activity: NOW - 120 * MIN }),
         item('question-1', { status: 'idle', attention: 'question', activity: NOW - 120 * MIN }),
+        // Pinned, so its card is not `access`: it still waits for its usage limit.
+        item('limit-1', {
+          status: 'idle',
+          agent: 'claude',
+          lostAccess: { kind: 'limit', resetsAt: null, at: NOW },
+          activity: NOW - 120 * MIN,
+        }),
         item('call-1', {
           status: 'idle',
           call: { phase: 'on', since: NOW, parent: null, helpers: null, tasks: [] },
@@ -123,6 +130,7 @@ describe('planMemoryGuard (binding safe rules)', () => {
       ['helpers-1', 'running-helpers'],
       ['asking-1', 'waiting-on-owner'],
       ['question-1', 'waiting-on-owner'],
+      ['limit-1', 'waiting-on-owner'],
       ['call-1', 'call'],
       ['day-1', 'day-master'],
       ['Agent-board Master', 'keep-awake'],
