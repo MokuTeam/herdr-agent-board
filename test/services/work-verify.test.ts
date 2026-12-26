@@ -1678,3 +1678,33 @@ test('#1642 a closed profile’s worker gets no verifier: the thread says so and
   expect(s.head('atlas-1').status).toBe('owner')
   expect(s.head('atlas-1').waitingOn).toContain('closed profile')
 })
+
+test('#1642 a closed worker archived before the verifier’s turn gets none either', async () => {
+  const s = setUp()
+  mkdirSync(dirname(configFile()), { recursive: true })
+  writeFileSync(configFile(), JSON.stringify({ profiles: [{ id: 'work', dir: join(s.dir, 'cw'), closed: true }] }))
+  await verifyThread(s)
+  await s.run(ben, ['done', 'atlas-1', 'all rows mapped'])
+  const worker = s.items[0] as Item
+  updateArchived(
+    worker.key,
+    () =>
+      ({
+        key: worker.key,
+        session: worker.key,
+        state: 'archived',
+        name: worker.name,
+        cwd: worker.cwd ?? s.dir,
+        agent: 'claude',
+        profile: 'work',
+        category: worker.category,
+        archivedAt: NOW,
+        by: 'agent',
+        held: [],
+      }) as never,
+  )
+  expect(getArchived(worker.key)?.profile).toBe('work')
+  await s.verifier().sweep(async () => s.items.slice(1))
+  assert.deepEqual(s.started, [])
+  expect(s.head('atlas-1').waitingOn).toContain('closed profile')
+})

@@ -298,7 +298,7 @@ export function createVerifier(host: VerifyHost): Verifier {
     }
     // A closed profile's worker (#1642): a verifier in its profile could neither read the case nor give
     // its verdict, and its first message names other sessions.
-    if (closedRecipient(worker?.item))
+    if (closedRecipient(worker?.item ?? worker?.record))
       return fail(
         'the worker is of a closed profile: no verifier is started for it; check the work and settle it yourself',
       )
