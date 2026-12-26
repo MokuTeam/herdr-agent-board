@@ -221,7 +221,9 @@ function fit(r: UplinkResult): UplinkResult {
   const err = cut(r.err)
   const decision = r.decision ? { decision: r.decision } : {}
   const settled = r.settled ? { settled: r.settled } : {}
-  if (!out.dropped && !err.dropped) return { code: r.code, out: out.kept, err: err.kept, ...decision, ...settled }
+  const ask = r.ask ? { ask: r.ask } : {}
+  if (!out.dropped && !err.dropped)
+    return { code: r.code, out: out.kept, err: err.kept, ...decision, ...settled, ...ask }
   const more = out.dropped + err.dropped
   return {
     code: r.code,
@@ -229,6 +231,7 @@ function fit(r: UplinkResult): UplinkResult {
     err: [...err.kept, `${more} more lines left out: too long to send to the node`],
     ...decision,
     ...settled,
+    ...ask,
   }
 }
 
@@ -252,6 +255,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   let closed = false
 
   const online = (id: string): boolean => o.links.link(id)?.state().state === 'online'
+  const nodeAnswers = (id: string): boolean => o.links.link(id)?.view?.().status?.answers === true
 
   function changed(id: string): void {
     if (closed) return
@@ -690,6 +694,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       // Decisions (#781): a node session's own question with options is held here, for its prefixed key.
       const decided = sub === 'ask' ? await threadDecisions(key, name, lane) : null
       let settledCard = null as UplinkSettled | null
+      let asked: string | undefined
       const settleCtx: Partial<ThreadCmdContext> =
         sub === 'post' || sub === 'done'
           ? {
@@ -716,7 +721,17 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         lane,
         idle: false,
         ...(decided?.ctx ?? {}),
+        // A node's `thread ask --session` comes under the named session's key (#1402): it says whose it is.
+        // Another's, or a node that says nothing, is not marked; all else goes as before.
+        ...((call.own !== true || !nodeAnswers(id)) && { noServiceOk: true }),
         ...settleCtx,
+        // The ask's entry id, which the node's card keeps with a plain question (#1402).
+        ...(sub === 'ask' && {
+          setAsk: (question, d, entry) => {
+            asked = entry
+            return decided?.ctx.setAsk?.(question, d, entry)
+          },
+        }),
         findSession: word => findSession(word, id),
         findNotify: async word => findNotify(word),
         sessionAgent: async key => {
@@ -747,6 +762,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         err,
         ...(decision && { decision }),
         ...(code === 0 && settledCard ? { settled: settledCard } : {}),
+        ...(code === 0 && asked ? { ask: asked } : {}),
       }
     } catch (err) {
       return failed(messageOf(err))
@@ -817,6 +833,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const { parseAsk } = await import('../../core/decisions.ts')
       const svc = await import('../decisions.ts')
       const spec = parseAsk(before, after, on)
+      // A node of an older board would not know the answer's line by its question (#1402).
+      if (call.own !== true || !nodeAnswers(id)) spec.serviceOk = false
       const lane = who.lane || call.lane || null
       const r = svc.withDecisionsDb(db =>
         svc.askDecision(db, {
@@ -832,7 +850,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const decision = heldDecision(who.key, r.id)
       return {
         code: 0,
-        out: [` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}`],
+        out: [
+          ` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.hint && nodeAnswers(id) ? ` · note: ${t('svc.marked')}` : ''}`,
+        ],
         err: [],
         ...(decision && { decision }),
       }

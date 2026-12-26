@@ -11,6 +11,7 @@ import { within } from '../../adapters/folders.ts'
 import { authenticateOwnerService } from '../../adapters/owner-services.ts'
 import { isOwnerServiceKey, OWNER_SERVICE_HEADER } from '../../core/owner-services.ts'
 import type { Caller, HttpMcp } from '../../entrypoints/mcp-http.ts'
+import { auditAnswer } from '../../services/service-answers.ts'
 import { json, type Route } from '../http.ts'
 
 /** The largest message taken: a brief and a thread post fit many times over. */
@@ -99,13 +100,18 @@ export async function readCaller(
 }
 
 // A removed or unknown token gets the same file denial as a valid token without that grant.
-function isAttachmentCall(text: string): boolean {
+function toolCall(text: string): { name?: unknown; arguments?: Record<string, unknown> } | null {
   try {
     const call = JSON.parse(text)
-    return call?.method === 'tools/call' && call.params?.name === 'team' && call.params.arguments?.op === 'file'
+    return call?.method === 'tools/call' ? (call.params ?? null) : null
   } catch {
-    return false
+    return null
   }
+}
+
+const isAttachmentCall = (text: string): boolean => {
+  const call = toolCall(text)
+  return call?.name === 'team' && call.arguments?.op === 'file'
 }
 
 async function bodyText(req: Request): Promise<string | null> {
@@ -155,7 +161,11 @@ export function mcpRoutes(o: { mcp: HttpMcp; find: FindCaller; ownerServicesEnab
         const text = await bodyText(req)
         if (text === null) return rpcError(413, 'the message is too large')
         const service = token === null ? null : authenticateOwnerService(token)
-        if (token !== null && !service && !isAttachmentCall(text)) return rpcError(401, 'Invalid owner service token')
+        if (token !== null && !service && !isAttachmentCall(text)) {
+          const call = toolCall(text)
+          if (call?.name === 'owner_questions') auditAnswer(null, call.arguments ?? {}, { refused: 'token' })
+          return rpcError(401, 'Invalid owner service token')
+        }
         const answer = await o.mcp.handle(text, service ? { session: service.key, ownerService: service } : caller)
         if (answer === null) return new Response(null, { status: 202 })
         return new Response(answer, {

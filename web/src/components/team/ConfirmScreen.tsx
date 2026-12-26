@@ -119,6 +119,12 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
         title: t('ownerServices.confirm', { name: typeof a.name === 'string' ? a.name : '' }),
         items: [t('ownerServices.scope')],
       }
+    case 'owner-service-answers': {
+      const name = String(a.name ?? '')
+      return a.allow === true
+        ? { title: t('ownerServices.answersGrant', { name }), items: [t('ownerServices.answersTrust')] }
+        : { title: t('ownerServices.answersRemove', { name }), items: [] }
+    }
     case 'owner-service-local-attachment-grant':
       return {
         title: t('ownerServices.localAttachmentConsent', { name: String(a.name ?? '') }),

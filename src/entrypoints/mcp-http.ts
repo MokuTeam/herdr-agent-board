@@ -21,11 +21,13 @@ import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
+import { SERVICE_OK } from '../core/decisions.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
 import { isMessageId } from '../core/team.ts'
 import type { readLocalAttachment } from '../services/local-attachment-read.ts'
+import { answerForOwner, auditAnswer, type ServiceAnswersApp, serviceQuestions } from '../services/service-answers.ts'
 import type { readTeamAttachment, TeamAttachmentRequest } from '../services/team-attachment-read.ts'
 import {
   Bad,
@@ -101,6 +103,11 @@ export const HTTP_TOOLS = [
         options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
         recommend: { type: 'integer', minimum: 1, maximum: 4, description: 'ask: the recommended option' },
         default_after: { type: 'string', description: 'ask: 30m, 2h; needs recommend' },
+        service_ok: {
+          type: 'boolean',
+          description:
+            'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
+        },
         probe: { type: 'string', description: 'wait: the command' },
         every: { type: 'string', description: 'wait with probe: 10m' },
         timeout: { type: 'string', description: 'wait with probe: 20s' },
@@ -308,6 +315,7 @@ function cardArgv(a: Record<string, unknown>): string[] {
       ...labels.flatMap(l => ['--option', l]),
       ...(recommend !== undefined ? ['--recommend', String(recommend)] : []),
       ...(after ? ['--default-after', after] : []),
+      ...(a.service_ok === true ? [SERVICE_OK] : []),
       '--',
       need(text, 'ask needs text: the question'),
     ]
@@ -512,6 +520,53 @@ export function toolRun(name: unknown, args: Record<string, unknown>): BoardRun 
   }
 }
 
+/** Listed only to a service that holds the answer grant (#1402); called in the board's own process. */
+export const OWNER_QUESTIONS_TOOL = {
+  name: 'owner_questions',
+  description:
+    "The open questions for the owner, and the owner's answer to one of them. list: each with id, session, thread, full text, options, recommendation, default time and whether you may answer it. answer: only what the owner answered to that very question; name it by id with its thread, or with its session when it has no thread, and give option (its number) or text.",
+  inputSchema: {
+    type: 'object',
+    properties: {
+      op: { type: 'string', enum: ['list', 'answer'] },
+      id: { type: 'string', description: 'answer: the question id' },
+      session: { type: 'string', description: 'answer: its session, for a question with no thread' },
+      thread: { type: 'string', description: 'answer: its thread key' },
+      option: { type: 'integer', minimum: 1, maximum: 4, description: "answer: the option's number" },
+      text: { type: 'string', description: "answer: the owner's words" },
+    },
+    required: ['op'],
+    additionalProperties: false,
+  },
+} as const
+
+async function ownerQuestions(
+  app: ServiceAnswersApp | undefined,
+  service: OwnerService | undefined,
+  args: Record<string, unknown>,
+): Promise<ToolAnswer> {
+  const say = (value: unknown, isError = false): ToolAnswer => ({
+    content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
+    ...(isError && { isError }),
+  })
+  const { op, ...request } = args
+  if (!app || !service) {
+    auditAnswer(service ?? null, request, { refused: 'no_service' })
+    return say('not found', true)
+  }
+  const unknown = Object.keys(request).some(k => !['id', 'session', 'thread', 'option', 'text'].includes(k))
+  if (op === 'list' && !unknown) {
+    const questions = serviceQuestions(app, service.key)
+    return questions ? say({ questions }) : say('not found', true)
+  }
+  if (op !== 'answer' || unknown) {
+    auditAnswer(service, request, { refused: 'bad' })
+    return say('op is list, or answer with id, session or thread, and option or text', true)
+  }
+  const result = await answerForOwner(app, service, request)
+  return result.ok ? say(result) : say(result, true)
+}
+
 export interface HttpMcp {
   /** One JSON-RPC message from `caller`; the answer to send, or null for a notification. */
   handle(text: string, caller: Caller | null): Promise<string | null>
@@ -520,6 +575,8 @@ export interface HttpMcp {
 export function createHttpMcp(o: {
   version: string
   run: Runner
+  /** Owner services' answers (#1402). */
+  answers?: ServiceAnswersApp
   readLocalAttachment?: typeof readLocalAttachment
   readAttachment?: (request: TeamAttachmentRequest) => ReturnType<typeof readTeamAttachment>
 }): HttpMcp {
@@ -529,8 +586,9 @@ export function createHttpMcp(o: {
     handle(text, caller) {
       return jsonRpcServer({
         version: o.version,
-        tools: HTTP_TOOLS,
+        tools: caller?.ownerService?.answersSince === undefined ? HTTP_TOOLS : [...HTTP_TOOLS, OWNER_QUESTIONS_TOOL],
         async call(name, args): Promise<ToolAnswer> {
+          if (name === OWNER_QUESTIONS_TOOL.name) return ownerQuestions(o.answers, caller?.ownerService, args)
           if (name === 'threads' && args.op === 'file') {
             const fail = (text: string): ToolAnswer => ({ isError: true, content: [{ type: 'text', text }] })
             const service = caller?.ownerService
