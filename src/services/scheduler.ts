@@ -1555,6 +1555,8 @@ export function startScheduler({
     text: entry.kind === 'call' || entry.kind === 'call-start' ? callTitle(entry.text) : entry.text,
     ...(entry.kind && { kind: entry.kind }),
     ...(entry.kind === 'restart' && { by: entry.by }),
+    // The owner's thread entries this line carried (#1680): their thread says whether they arrived.
+    ...(entry.ownerPosts?.length && { ownerPosts: entry.ownerPosts.map(({ thread, seq }) => ({ thread, seq })) }),
     cron: entry.cron,
     due: entry.next,
     at,

@@ -6,6 +6,7 @@
 // it, and on a touch screen the thread follows the finger from the left edge and is thrown back
 // by its speed. With reduced motion the two cross-fade.
 import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useThreadOutbox } from '../../hooks/useThreadOutbox.ts'
 import { useThreadsContext, useThreadView } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { type PointerSample, project, reducedMotion, Spring, velocityOf } from '../../models/spring.ts'
@@ -325,10 +326,12 @@ export function ThreadsPanel({ open, onClose, menu }: ThreadsPanelProps) {
 
   const rows = threads?.rows ?? []
   const rev = threads?.rev ?? 0
+  // A message of the page's own went or still waits for its agent (#1680): the thread is read again.
+  const written = useThreadOutbox().version
   // A shared entry's way to the hub moving (#394, `threads.out`) reads the thread again too.
   const { view, gone } = useThreadView(
     open ? selected : null,
-    `${data?.threads?.rev ?? rev}:${data?.threads?.out ?? 0}`,
+    `${data?.threads?.rev ?? rev}:${data?.threads?.out ?? 0}:${written}`,
   )
   const openKey = (key: string) => {
     setSelected(key)
