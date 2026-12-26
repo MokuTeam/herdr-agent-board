@@ -447,6 +447,16 @@ test('#1642 show of another session of its profile leaves out a lane not its own
   expect(r.text).not.toContain(MARK)
 })
 
+test('#1642 a command on another session of its profile ends without that session’s other lane', async () => {
+  const { box, work } = await world(true)
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  for (const args of [['doing', 'x'], ['wait', 'ci'], ['done'], ['ask', 'which'], ['clear'], ['favorite']]) {
+    const r = await run(box, 'cli.ts', [...args, '--session', MATE], env)
+    expect(r.code, r.text).toBe(0)
+    expect(r.text).not.toContain(MARK)
+  }
+})
+
 test('#1642 start marks nobody took are removed when the board starts', async () => {
   const { box } = await world(true)
   const script = `const { mintStart } = await import('${root}/src/services/closed-profile.ts')

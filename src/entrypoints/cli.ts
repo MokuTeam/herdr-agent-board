@@ -1427,6 +1427,8 @@ function line(key: string, cwd: string): string {
   const cat = card.category || guess.lane
   const sub = !subsOn ? undefined : card.category ? subId(card.subLane) : guess.sub
   const parts = [cat ? `${laneLabel(cat, sub)}${card.category ? '' : ' (guessed)'}` : 'category: not set']
+  // Another session's lane that is not the closed caller's own is not said to it (#1642).
+  if (hiddenLane(key, cat)) parts.length = 0
   if (card.doing) parts.push(`doing: ${card.doing}`)
   if (card.wait) parts.push(`waiting: ${card.wait}`)
   if (card.ask) parts.push(`asks the user: ${card.ask}`)
@@ -1434,6 +1436,10 @@ function line(key: string, cwd: string): string {
   if (card.favorite) parts.push('favorite')
   return parts.join(' · ')
 }
+
+/** A lane a closed caller (#1642) is not told: that of a session not its own, in another lane. */
+const hiddenLane = (key: string, cat: string | null | undefined): boolean =>
+  !!closed && key !== closed.self && !!cat && cat !== closed.lane
 
 /**
  * `board todo add [--mine] [--ref <r>] [--why <w>] "<text>" | done <key> [--why <w>] | list` (#202,
@@ -2445,9 +2451,12 @@ async function main(): Promise<void> {
   }
   const card = readCard(s.key)
   const cat = card?.category
-  const extra = cat && !cfg.categories.some(c => c.id === cat) ? ` (new lane "${categoryInfo(cfg, cat).title}")` : ''
+  const extra =
+    cat && !hiddenLane(s.key, cat) && !cfg.categories.some(c => c.id === cat)
+      ? ` (new lane "${categoryInfo(cfg, cat).title}")`
+      : ''
   // A sub-lane no lane lists, as an agent made it (#1251): only while sub-lanes are on.
-  const extraSub = cat && subLanesOn(gate) ? newSubLane(cat, subId(card?.subLane)) : ''
+  const extraSub = cat && !hiddenLane(s.key, cat) && subLanesOn(gate) ? newSubLane(cat, subId(card?.subLane)) : ''
   // The watch's words first, then the case files' nudge (#488).
   console.log(`ok · ${line(s.key, s.cwd)}${extra}${extraSub}${ended}${nudge}${tail}`)
 }
