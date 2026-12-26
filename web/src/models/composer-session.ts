@@ -47,6 +47,8 @@ export interface OutboxEntry {
   sentAt: number
   /** The question it answers from the panel's block (#1633): the board refuses it once that changed. */
   asked?: Asked | undefined
+  /** The board refused it as for another question than the one up: sent again, it is refused again. */
+  refused?: boolean | undefined
 }
 
 /** What became of the answer to a question: on its way, taken, or not sent ('' when nothing said why). */
@@ -107,7 +109,10 @@ export interface ComposerSession {
    */
   say(text: string, asked: Asked): Promise<void> | null
   answer(key: string, asked: Asked): AnswerState | null
-  /** The board's cards changed: an answer taken is forgotten once its card stops showing that question. */
+  /**
+   * The board's cards changed: an answer taken is forgotten once its card stops showing that question,
+   * and a refused one goes into the block of the other question its card shows by then.
+   */
   cards(): void
   discard(): void
   /**
@@ -193,7 +198,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
 
   /** Send one of the board's messages (again); its bubble says how it goes. */
   async function deliver(key: string, id: string, anyway = false): Promise<void> {
-    patch(key, id, { state: 'sending', error: '', anyway: undefined })
+    patch(key, id, { state: 'sending', error: '', anyway: undefined, refused: undefined })
     const entry = find(key, id)
     if (!entry) return
     const page = deps.page()
@@ -238,21 +243,42 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
         },
         it.device ? NODE_REDRAW_AFTER_SEND_MS : REDRAW_AFTER_SEND_MS,
       )
-    } else if (!r.ok && r.code === 'asked' && entry.asked && page.item(key)?.attention === 'question') {
-      // Sent again it would be refused again: the text goes back into the question's block.
-      const now = typed.get(key)?.text
-      typed.set(key, { of: askedKey(entry.asked), text: now ? `${entry.text}\n${now}` : entry.text })
-      put(
-        key,
-        entries(key).filter(e => e.id !== id),
-      )
-      deps.toast(r.error, true)
     } else {
       const error = r.ok ? '' : r.error
-      patch(key, id, { state: 'failed', error, anyway: !r.ok && r.code === 'stale' ? true : undefined })
+      patch(key, id, {
+        state: 'failed',
+        error,
+        anyway: !r.ok && r.code === 'stale' ? true : undefined,
+        refused: !r.ok && r.code === 'asked' ? true : undefined,
+      })
       if (!onShow) deps.toast(error, true)
     }
+    // The card may show the other question already.
+    giveBack()
     deps.changed()
+  }
+
+  /**
+   * A refused answer stays at the foot, where Edit has it, until its card shows another question:
+   * then its text goes into that block. True: one did.
+   */
+  function giveBack(): boolean {
+    let gave = false
+    for (const [key, list] of outbox) {
+      const it = deps.page().item(key)
+      if (it?.attention !== 'question') continue
+      for (const e of list) {
+        if (!e.refused || !e.asked || askedKey(askedOf(it)) === askedKey(e.asked)) continue
+        const now = typed.get(key)?.text
+        typed.set(key, { of: askedKey(e.asked), text: now ? `${e.text}\n${now}` : e.text })
+        put(
+          key,
+          entries(key).filter(x => x.id !== e.id),
+        )
+        gave = true
+      }
+    }
+    return gave
   }
 
   function answerOf(key: string, asked: Asked): AnswerState | null {
@@ -369,7 +395,8 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
         )
         forgot = true
       }
-      if (forgot) deps.changed()
+      const gave = giveBack()
+      if (forgot || gave) deps.changed()
     },
 
     discard() {

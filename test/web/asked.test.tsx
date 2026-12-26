@@ -156,6 +156,20 @@ test('an answer the board refused as for another question goes back into the blo
   typed.delete('a')
 })
 
+test('a refused answer stays at the foot while the page has the old question, and after', async () => {
+  const { box, it, answer } = composer()
+  const first = box.say('only the sandbox', askedOf(it))
+  answer({ ok: false, error: 'changed', code: 'asked' })
+  await first
+  // The session had moved on; the page hears of it only now.
+  it.attention = ''
+  box.cards()
+  expect(box.waiting('a', 'a', null)).toMatchObject([{ text: 'only the sandbox', state: 'failed' }])
+  expect(typed.has('a')).toBe(false)
+  box.edit(box.waiting('a', 'a', null)[0]?.id ?? '')
+  expect(box.waiting('a', 'a', null)).toEqual([])
+})
+
 test('the block opens the whole message and holds text typed for another question', async () => {
   const { createRoot } = await import('react-dom/client')
   const { AskedReply } = await import('../../web/src/components/sheet/AskedReply.tsx')
