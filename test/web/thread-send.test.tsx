@@ -119,7 +119,7 @@ interface Post {
 /** The board's answers held until the test gives them; `reads`: what a read of the thread gets. */
 function server(reads: ThreadEntryView[] = []): Post[] {
   const posts: Post[] = []
-  globalThis.fetch = ((url: string, init?: RequestInit) => {
+  globalThis.fetch = ((_url: string, init?: RequestInit) => {
     if (init?.method !== 'POST') return Promise.resolve(Response.json({ ...VIEW, entries: reads }))
     return new Promise<Response>((resolve, reject) => {
       posts.push({
