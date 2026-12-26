@@ -250,10 +250,13 @@ export function leadingMention(text: string): { who: string; code: string; rest:
   return { who: m[1] as string, code: m[2] as string, rest: text.slice(m[0].length).replace(/^[\s,:;]+/, '') }
 }
 
-// Read as leadingMention reads one, anywhere in a text: a word of its own, in brackets too, with a
-// full stop after it only where the text goes on with a space or ends.
+// Read as leadingMention reads one, anywhere in a text: a word of its own, in brackets, backticks,
+// quotes or bold too, with a full stop after it only where the text goes on with a space or ends. A
+// closing mark counts only where the word ends after it, so it joins nothing to the address.
+const OPEN = '[(\\[`"\'«“„‘*]*'
+const CLOSE = '[`"\'»”“’*]*'
 const ADDRESS = new RegExp(
-  `(?<=(?:^|\\s)[(\\[]*)@([^\\s.@]{1,43})\\.([a-z0-9][a-z0-9-]{0,${MAX_CODE - 1}})(?=$|[\\s,:;!?)\\]]|\\.(?:\\s|$))`,
+  `(?<=(?:^|\\s)${OPEN})@([^\\s.@]{1,43})\\.([a-z0-9][a-z0-9-]{0,${MAX_CODE - 1}})(?=${CLOSE}(?:$|[\\s,:;!?)\\]]|\\.${CLOSE}[)\\]]*(?:\\s|$)))`,
   'gu',
 )
 

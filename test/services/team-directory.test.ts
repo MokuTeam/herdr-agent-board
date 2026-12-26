@@ -969,6 +969,34 @@ describe("a published address of this board's agent is no lane's name (#1653)", 
     ).toMatchObject(HELD)
   })
 
+  test('in backticks, quotes or bold it is the same address; anything joined to it is not', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    for (const goes of [
+      '`@me.globex` pong',
+      '"@me.globex" pong',
+      "'@me.globex', pong",
+      '«@me.globex»: pong',
+      '“@me.globex” pong',
+      '„@me.globex“ pong',
+      '**@me.globex** pong',
+      'to `@me.globex`.',
+      '**@me.globex.** Done',
+      '(`@me.globex`)',
+    ])
+      expect(await w.router.agentPost({ to: w.P.pub, text: goes, session })).toMatchObject({ sent: true })
+    for (const held of [
+      '`@me.globex`client',
+      '`@me.globex-client`',
+      '**@me.globexx** globex',
+      'x`@me.globex`',
+      'https://example.com/?q="@me.globex"',
+      '`@me.globex` globex',
+      'https://example.com/?q=(`@me.globex`)',
+    ])
+      expect(await w.router.agentPost({ to: w.P.pub, text: held, session })).toMatchObject(HELD)
+  })
+
   test('the address is no secret check: that reads the whole text', async () => {
     const w = await own()
     await w.router.syncDirectory()
