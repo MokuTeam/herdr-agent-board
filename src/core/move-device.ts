@@ -450,6 +450,8 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
 /**
  * The schedule entries that travel: reminders and repeating ones; a restart, a sleep, a call report, or master-db-bound
  * entries stay behind, and one already typed into Codex (#1151), which would be typed again there.
+ * An owner service's answer stays too (`asked`, #1647): the pack has no room for what it is checked
+ * by before it is typed.
  */
 export function entriesToCarry(
   entries: readonly { id: string; key: string; text: string; next: number; kind?: string; [k: string]: unknown }[],
@@ -457,6 +459,7 @@ export function entriesToCarry(
 ): PackEntry[] {
   return entries
     .filter(e => e.key === key && !e.kind && !e.receipt && e.decision === undefined && e.ownerPosts === undefined)
+    .filter(e => e.asked === undefined)
     .filter(e => e.why !== CODEX_DELIVERY_UNKNOWN)
     .slice(0, MAX_PACK_ENTRIES)
     .map(e => ({

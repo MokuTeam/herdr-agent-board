@@ -193,6 +193,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         closedRule: true as const,
         spendMaxDays: MAX_SPEND_DAYS,
         answers: true as const,
+        confirms: true as const,
         at: (src.now ?? Date.now)(),
       }
     },

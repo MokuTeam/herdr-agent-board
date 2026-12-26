@@ -118,6 +118,8 @@ export interface SessionApp {
   refresh(): void
   /** One message in flight per session (core/message-gate.ts). */
   gate: MessageGate
+  /** On a node: whether its master's confirmation for this session still stands (#1647). */
+  confirmStands?(session: string, ids: readonly string[]): Promise<boolean>
   /** Sessions with an answer being typed into their dialog. */
   answering: Set<string>
   /** Registered node addresses, used to allow node viewers to open secondary-profile links (#700). */
@@ -303,6 +305,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const answerTo = Array.isArray(body.answerTo)
     ? body.answerTo.filter((id): id is string => typeof id === 'string')
     : null
+  // A confirmation (#1647): the master is asked too, and no answer from it is a no.
+  const confirm = !!answerTo && body.confirm === true
   const payload = [
     body.session ?? null,
     body.text,
@@ -352,6 +356,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       verifyDelivery,
       free,
       ...(answerTo && { stillOpen: () => cardShows(readCard(item.key), answerTo) }),
+      ...(confirm && { allowedNow: async () => (await app.confirmStands?.(item.key, answerTo)) === true }),
       ...(typeof body.codexRun === 'string' && { codexRun: body.codexRun }),
       ...(draft && { draft: true }),
       // Another board's own delivery, not its user's typing (server/routes/node-proxy.ts).

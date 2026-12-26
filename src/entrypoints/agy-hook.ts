@@ -12,7 +12,7 @@ import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { boardMcpRegistered } from '../adapters/mcp-register.ts'
-import { anyAnswerGrant } from '../adapters/owner-services.ts'
+import { serviceBriefFor } from '../adapters/owner-services.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
@@ -156,6 +156,9 @@ async function main(): Promise<void> {
       Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }
 
+  // The owner wrote: a confirmation not typed yet is not for this conversation any more (#1647).
+  if (isNewTurn && card?.confirming && !isNotice(input.lastUserInput)) patch.confirming = ''
+
   const cfg = loadConfig()
   // On a node (#775): the features its master has on; without `node` nothing is read and these are cfg's own.
   const flags = nodeMasterFlags(cfg)
@@ -197,7 +200,7 @@ async function main(): Promise<void> {
           mcp: true,
           team,
           session: sid,
-          services: anyAnswerGrant(),
+          services: serviceBriefFor(),
         },
       )
     } else {
@@ -215,7 +218,7 @@ async function main(): Promise<void> {
           threads,
           watches,
           decisions,
-          { services: anyAnswerGrant() },
+          { services: serviceBriefFor() },
         ),
         `Use \`board --session ${sid} <command>\` for the commands above if a tool shell does not inherit the herdr pane environment.`,
       ].join('\n')

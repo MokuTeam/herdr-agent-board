@@ -23,6 +23,7 @@
 // - One session's calls run one after another, in the order they came; another session's do not
 //   wait for them.
 // Made by server/app.ts only once config.json has `nodes`.
+
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
@@ -32,6 +33,7 @@ import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../../
 import { readProfilesConfig } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
+import { markedNote } from '../../adapters/owner-services.ts'
 import { pace, pause } from '../../adapters/pacing.ts'
 import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
 import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
@@ -260,6 +262,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
 
   const online = (id: string): boolean => o.links.link(id)?.state().state === 'online'
   const nodeAnswers = (id: string): boolean => o.links.link(id)?.view?.().status?.answers === true
+  const nodeConfirms = (id: string): boolean => o.links.link(id)?.view?.().status?.confirms === true
 
   function changed(id: string): void {
     if (closed) return
@@ -331,7 +334,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       o.log(`node ${id}: a call that is not one: left out`)
       return
     }
-    const chain = `${id}\u0000${call?.session ?? ''}`
+    // `answer-check` (#1647) does not wait behind the session's own calls: a send is waiting on it.
+    const chain = `${id}\u0000${call?.session ?? ''}${call?.cmd === 'answer-check' ? '\u0000check' : ''}`
     const next = (chains.get(chain) ?? Promise.resolve()).then(() =>
       call ? handle(id, call) : answer(id, callId as string, refused('a call the board does not take')),
     )
@@ -601,6 +605,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const shut = closedCaller(id, call)
     if (shut && !closedMay(call)) return refused(`board ${said(call.cmd)}: not available to sessions of this profile`)
     switch (call.cmd) {
+      case 'answer-check': {
+        const who = sessionOf(id, call.session)
+        const { confirmPermits } = await import('../service-answers.ts')
+        const stands = !!who && confirmPermits(who.key, call.argv)
+        return { code: stands ? 0 : 1, out: [], err: [] }
+      }
       case 'send': {
         // An answer to an address (#1642): one send at a time goes by it, and only one that was taken
         // uses it up.
@@ -790,6 +800,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         // A node's `thread ask --session` comes under the named session's key (#1402): it says whose it is.
         // Another's, or a node that says nothing, is not marked; all else goes as before.
         ...((call.own !== true || !nodeAnswers(id)) && { noServiceOk: true }),
+        ...(!nodeConfirms(id) && { noServiceConfirm: true }),
         ...settleCtx,
         // The ask's entry id, which the node's card keeps with a plain question (#1402).
         ...(sub === 'ask' && {
@@ -906,7 +917,10 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const svc = await import('../decisions.ts')
       const spec = parseAsk(before, after, on)
       // A node of an older board would not know the answer's line by its question (#1402).
-      if (call.own !== true || !nodeAnswers(id)) spec.serviceOk = false
+      if (call.own !== true || !nodeAnswers(id) || (spec.service === 'confirm' && !nodeConfirms(id)))
+        delete spec.service
+      // A closed profile's session asks for no confirmation (#1642).
+      if (spec.service === 'confirm' && closedCaller(id, call)) delete spec.service
       const lane = who.lane || call.lane || null
       const r = svc.withDecisionsDb(db =>
         svc.askDecision(db, {
@@ -923,7 +937,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       return {
         code: 0,
         out: [
-          ` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.hint && nodeAnswers(id) ? ` · note: ${t('svc.marked')}` : ''}`,
+          ` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}${r.hint && nodeAnswers(id) ? ` · note: ${t(markedNote())}` : ''}`,
         ],
         err: [],
         ...(decision && { decision }),

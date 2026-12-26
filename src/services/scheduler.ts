@@ -139,7 +139,16 @@ import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
 import type { Link } from './nodes/link.ts'
-import { lostAnswer } from './service-answers.ts'
+import {
+  confirmPermits,
+  confirmSent,
+  confirmStands,
+  isConfirm,
+  lostAnswer,
+  maybeTyped,
+  noteTried,
+  settleConfirms,
+} from './service-answers.ts'
 import { endStretch, type Picked, sentBy, tellGivenUp, tellStuck } from './stuck-sessions.ts'
 import { awayRefusal } from './switch-held.ts'
 import {
@@ -406,6 +415,11 @@ export function startScheduler({
         await verify
           .sweep(async () => withRemote(await collect(deps)))
           .catch((err: unknown) => log(`verify: ${messageOf(err)}`))
+      try {
+        settleConfirms(key => flying.has(key))
+      } catch (err) {
+        log(`confirmations: ${messageOf(err)}`)
+      }
       const now = Date.now()
       const woken = new Set(wokenDevices)
       wokenDevices.clear()
@@ -934,9 +948,15 @@ export function startScheduler({
           // An owner service's answer (#1402) goes only while it still waits here; a default, only while no
           // service has answered its question. Both asked right before typing.
           const stale = (e: ScheduleEntry): boolean =>
-            e.asked ? !getEntry(e.id) : typeof e.decision === 'string' && !!serviceAnswer(e.decision)
+            e.asked
+              ? !getEntry(e.id) || (isConfirm(e.asked) && !confirmStands(e.key, e.asked))
+              : typeof e.decision === 'string' && !!serviceAnswer(e.decision)
+          // A yes right before typing is noted: a confirmation may be in its session from then on (#1647).
+          const confirms = batch.flatMap(e => (e.asked && isConfirm(e.asked) ? e.asked : []))
+          const may = () =>
+            !batch.some(stale) && batch.every(e => !e.asked || !isConfirm(e.asked) || confirmPermits(e.key, e.asked))
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
-            ...(batch.some(e => e.asked || e.decision !== undefined) && { stillOpen: () => !batch.some(stale) }),
+            ...(batch.some(e => e.asked || e.decision !== undefined) && { stillOpen: may }),
             free: !!entry.idle,
             draft: true,
             verifyDelivery,
@@ -953,6 +973,11 @@ export function startScheduler({
             woken: !!item.sleeping,
           })
           if (!permitted) return cancelContinuation(entry)
+          if (!r.ok && !r.unsent && maybeTyped(confirms)) {
+            if (r.busy || r.closed || r.replaced) noteTried(confirms, undefined)
+            // Neither refused before typing nor held to be looked for: nobody knows.
+            else if (!r.deliveryUnknown) noteTried(confirms, 0)
+          }
           if (!r.ok && r.closed) {
             for (const e of batch) {
               if (!stale(e)) hold(e, now)
@@ -966,6 +991,7 @@ export function startScheduler({
           if (typed && (r.ok || r.unsent)) typedAgain(entry, typed)
           if (!r.ok) stuck = sendSays(r, item)
         } catch (err) {
+          for (const e of batch) if (e.asked && maybeTyped(e.asked)) noteTried(e.asked, 0)
           if (entry.receipt) settleReport(entry, 'delivery-unknown')
           throw err
         }
@@ -1191,6 +1217,8 @@ export function startScheduler({
     const text = promptOf(veiledEntry(entry, remoteItem), Date.now())
     const typed = codexTyped(text, remoteItem?.session)
     if (codex && !holdCodexDelivery(entry, now, typed)) return false
+    // What an earlier try left unknown stays so, whatever this one is told (#1647).
+    const before = maybeTyped(entry.asked ?? [])
     const r = await via.send(entry.key, text, {
       // An owner service's answer (#1402) keeps one id over all its tries: a reply lost on the way, and
       // the node answers the next one without typing it again.
@@ -1204,6 +1232,7 @@ export function startScheduler({
       ...(entry.asked && { asked: entry.asked }),
     })
     if (codex && (r.ok || r.unsent)) typedAgain(entry, typed)
+    if (!before && !r.ok && !r.unsent && (r.busy || r.closed || r.replaced)) noteTried(entry.asked ?? [], undefined)
     // The node shows that question as closed: the answer is not typed there, now or later (#1402).
     if (!r.ok && r.closed) {
       removeEntry(entry.id, 'cancelled')
@@ -1496,6 +1525,7 @@ export function startScheduler({
     // A default typed in is recorded as the default's (services/decisions.ts recordDefault).
     if (entry.decision !== undefined) recordDefault(entry, now, log)
     delivered.set(entry.id, entry.next)
+    if (entry.asked) confirmSent(entry.asked)
     finish(entry, now)
     // It took something: what it did not take before is over (#1389). A sleep is not taken by it.
     if (entry.kind !== 'sleep') endStretch(entry.key)

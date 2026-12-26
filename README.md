@@ -236,7 +236,9 @@ A granted service sees one more tool on `/mcp`, `owner_questions`; its token is 
 
 - `op: "list"`: the open questions of `board ask` and `board thread ask` (also a thread's question its
   card no longer shows, as not answerable), each with `id`, `session`, `thread`, the full `question`, `options`,
-  `recommend`, `askedAt`, `defaultAt`, `answerable` and, when not, `why`.
+  `recommend`, `askedAt`, `defaultAt`, `mark` (`ok`, `confirm` or null), `answerable` and, when not,
+  `why`; beside them `presence`, where the owner is (`here`, `away`, `call`, or null on a board without
+  presence). Whether to show a question now is the service's choice.
 - `op: "answer"`: `id` with `thread`, or with `session` for a question with no thread, and `option`
   (its number) or `text`; where the question has options, only `option`. Only the question named is
   answered, and only while its session's card still shows it: one answered (also in the terminal),
@@ -268,7 +270,7 @@ a default already on its way when the service answers can still be typed. A gran
 records then say it was not delivered.
 
 **Only the asking session's own.** A question asked in another session's name (`--session`), here or on a
-node, is never marked.
+node, is never marked, and `--service-confirm` there is refused.
 
 **Only what its author marked.** A service answers a question only when it was asked with
 `--service-ok` (`board ask … --service-ok`, `board thread ask … --service-ok`, `service_ok: true` on the
@@ -282,6 +284,35 @@ releases or messages to other people. A question on a shared thread is answered 
 decisions off a `board ask` has no id and is not listed. Secret forms never are. Your page, phone,
 nodes, Hold and defaults work as before. Each answer and refusal is in the Team audit log with its
 reason, without the token or the words.
+
+**Confirmations of important steps** are a further grant: **Allow bringing my confirmations**, beside the
+answer grant and behind your passkey; the answer grant alone, given before or now, never includes it.
+An agent asks with `--service-confirm` (MCP `service_confirm: true`) and `--option` for each answer,
+naming the one release, login or access, deletion or spend exactly. Such a question takes an option's
+number only, has no `--default-after`, and is at most 1000 characters. The service's answer holds once
+and only for what the question names; the session gets the question whole, with "The owner answered
+your request for confirmation through service <name>: <option>. It holds once and only for what this
+question names; it was not typed in this terminal." Without the grant at the time of asking it is
+listed with `why: "confirm_grant"`; from a node with an older board, `old_node`; a mark the board lost
+is `board_only`. Passwords, keys and secret forms never go through a service: an answer that looks like a key
+is refused, and agents are told not to mark such a question. Stopping either grant or revoking the
+service takes the confirmations away; the audit log marks each with `confirm`.
+
+A confirmation on its way follows the grant and the question. It waits behind unsent text in the input
+box, **ten minutes at most**: it was asked for an action now, and after a break the question is asked
+again. Right before it is typed the board looks again: the grant is there, the session has not asked
+anything else or finished, and you have not written in its terminal. A node asks your board and looks
+at its own card; where it cannot ask, nothing is typed. A pending confirmation does not follow the
+session elsewhere: a move to another device, `/clear`, a handoff, a switch of agent or the archive end
+it. A line that did not get there is recorded as not delivered and not in force. Where nobody can tell
+(a Codex that did not show it, a node's link lost after sending, a board stopped while typing), it is
+not typed again, the question is not opened again, and the record says to look at the session first.
+A session of a closed profile cannot ask for one, nor a pi session on a provider other than
+pi-claude-bridge: the board does not see what you type there.
+
+One rare case can type a line twice: a node's board restarted after typing it and before its reply
+reached your board forgets the request id, and the next try types it again. It is still the one
+confirmation of that one question.
 
 #### Read an incoming Team MP3
 

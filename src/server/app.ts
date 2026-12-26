@@ -63,6 +63,7 @@ import { ownFileCheck } from '../adapters/own-files.ts'
 import { knobMs, pace, pause } from '../adapters/pacing.ts'
 import { archiveDir, cardsDir, pluginRoot, ROOT, scheduleDir, stateDir } from '../adapters/paths.ts'
 import { goLater, holdsGit, pageBuildsAt, pluginCommit, startGuard, touchCode } from '../adapters/plugin-update.ts'
+import { presenceForBrief } from '../adapters/presence-store.ts'
 import { fetchProbe, PROBE_TIMEOUT_MS, probeOrigin, probeOriginAt } from '../adapters/probe.ts'
 import { programsOnPath } from '../adapters/process.ts'
 import { inheritedProfileDir } from '../adapters/profiles.ts'
@@ -1843,7 +1844,7 @@ export async function startServer({
     text: string,
     keep = true,
     check?: AnswerCheck,
-  ): Promise<{ ok: true } | { ok: false; error: string; closed?: true }> {
+  ): Promise<{ ok: true } | { ok: false; error: string; closed?: true; notTyped?: true }> {
     const { t } = await import('../core/lang.ts')
     // During a move to the other agent (#1117), kept for the session the card ends up with.
     return tellAfterMove(
@@ -1869,7 +1870,13 @@ export async function startServer({
         // An answer waits behind unsent text, as a scheduled message does: Enter would send both as one.
         const r = await send(deps, item, text, check && { draft: true, stillOpen: check.allowed })
         if (r.ok || r.unsent) return { ok: true }
-        return { ok: false, error: String(r.error ?? ''), ...(r.closed && { closed: true }) }
+        const notTyped = r.busy || r.closed
+        return {
+          ok: false,
+          error: String(r.error ?? ''),
+          ...(r.closed && { closed: true }),
+          ...(notTyped && { notTyped }),
+        }
       },
       keep,
     )
@@ -2186,6 +2193,12 @@ export async function startServer({
       items: board.items,
       refresh,
       gate: messageGate(),
+      // A node's board asks its master right before it types a confirmation (#1647); no answer is a no.
+      confirmStands: async (session, ids) => {
+        const got = await nodeUplink?.call({ cmd: 'answer-check', argv: [...ids], session, lane: null, files: [] })
+        const body = got?.body as { state?: string; code?: number } | undefined
+        return got?.status === 200 && body?.state === 'answered' && body.code === 0
+      },
       answering: new Set(),
       nodeAddresses: () => registeredNodeAddresses(),
       atNode: req => atNode(req),
@@ -2213,10 +2226,13 @@ export async function startServer({
             return { decision, decisionAnswer, askEntry }
           },
           // A node's hook knows a named answer only from the board version that says so (#1402).
-          takes: key => {
+          takes: (key, mark) => {
             const node = parseNodeKey(resolveSessionKey(key))
-            return !node || nodeLinks?.link(node.device)?.view().status?.answers === true
+            if (!node) return true
+            const status = nodeLinks?.link(node.device)?.view().status
+            return (mark === 'confirm' ? status?.confirms : status?.answers) === true
           },
+          presence: () => presenceForBrief(cfg)?.state ?? null,
           changed: () => {
             board.publish()
             refresh()

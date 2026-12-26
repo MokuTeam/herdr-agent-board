@@ -8,7 +8,7 @@ import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { boardMcpRegistered } from '../adapters/mcp-register.ts'
 import { runningCodexDay } from '../adapters/mokupilot-day.ts'
-import { anyAnswerGrant } from '../adapters/owner-services.ts'
+import { serviceBriefFor } from '../adapters/owner-services.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
@@ -78,6 +78,8 @@ async function main(): Promise<void> {
     if (!isNotice(input.prompt) || named)
       Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }
+  // The owner wrote: a confirmation not typed yet is not for this conversation any more (#1647).
+  if (event === 'UserPromptSubmit' && card?.confirming && !isNotice(input.prompt)) patch.confirming = ''
   const briefVersion = briefVersionFor('Codex')
   let context: string | null = null
   if (event === 'SessionStart' || Number(card?.briefV ?? 0) < briefVersion) {
@@ -97,7 +99,7 @@ async function main(): Promise<void> {
         mcp: true,
         team,
         session: key,
-        services: anyAnswerGrant(),
+        services: serviceBriefFor(),
       })
     } else {
       const sendNote = pane
@@ -106,7 +108,7 @@ async function main(): Promise<void> {
       context = [
         brief(gated, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
           workdeskSession: key,
-          services: anyAnswerGrant(),
+          services: serviceBriefFor(),
         }),
         sendNote,
       ].join('\n')

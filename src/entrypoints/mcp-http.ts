@@ -23,7 +23,7 @@ import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
 import { hasClosedProfile } from '../core/closed-view.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
-import { SERVICE_OK } from '../core/decisions.ts'
+import { SERVICE_CONFIRM, SERVICE_OK } from '../core/decisions.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
@@ -110,6 +110,11 @@ export const HTTP_TOOLS = [
           type: 'boolean',
           description:
             'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
+        },
+        service_confirm: {
+          type: 'boolean',
+          description:
+            'ask with options: the owner may confirm through a service one release, login or access, deletion or spend, named exactly in the question; its answer holds once. Never for a password, key or secret',
         },
         probe: { type: 'string', description: 'wait: the command' },
         every: { type: 'string', description: 'wait with probe: 10m' },
@@ -324,6 +329,7 @@ function cardArgv(a: Record<string, unknown>): string[] {
       ...(recommend !== undefined ? ['--recommend', String(recommend)] : []),
       ...(after ? ['--default-after', after] : []),
       ...(a.service_ok === true ? [SERVICE_OK] : []),
+      ...(a.service_confirm === true ? [SERVICE_CONFIRM] : []),
       '--',
       need(text, 'ask needs text: the question'),
     ]
@@ -549,6 +555,21 @@ export const OWNER_QUESTIONS_TOOL = {
   },
 } as const
 
+/** The same tool for a service that may bring confirmations too (#1647). */
+const CONFIRM_QUESTIONS_TOOL = {
+  ...OWNER_QUESTIONS_TOOL,
+  description: OWNER_QUESTIONS_TOOL.description.replace(
+    'default time and whether you may answer it.',
+    'default time, its mark (ok: a simple question; confirm: the answer confirms what the question names, once) and whether you may answer it, plus presence: whether the owner is here, away or on a call.',
+  ),
+}
+
+/** The tools this caller lists (jsonRpcServer drops the marks nobody has a grant for). */
+function toolsFor(service: OwnerService | undefined): readonly unknown[] {
+  if (service?.answersSince === undefined) return HTTP_TOOLS
+  return [...HTTP_TOOLS, service.confirmsSince === undefined ? OWNER_QUESTIONS_TOOL : CONFIRM_QUESTIONS_TOOL]
+}
+
 async function ownerQuestions(
   app: ServiceAnswersApp | undefined,
   service: OwnerService | undefined,
@@ -566,7 +587,9 @@ async function ownerQuestions(
   const unknown = Object.keys(request).some(k => !['id', 'session', 'thread', 'option', 'text'].includes(k))
   if (op === 'list' && !unknown) {
     const questions = serviceQuestions(app, service.key)
-    return questions ? say({ questions }) : say('not found', true)
+    if (!questions) return say('not found', true)
+    // Where the owner is, and the marks, come with the confirmations (#1647).
+    return say(service.confirmsSince === undefined ? { questions } : { presence: app.presence(), questions })
   }
   if (op !== 'answer' || unknown) {
     auditAnswer(service, request, { refused: 'bad' })
@@ -595,7 +618,7 @@ export function createHttpMcp(o: {
     handle(text, caller) {
       return jsonRpcServer({
         version: o.version,
-        tools: caller?.ownerService?.answersSince === undefined ? HTTP_TOOLS : [...HTTP_TOOLS, OWNER_QUESTIONS_TOOL],
+        tools: toolsFor(caller?.ownerService),
         async call(name, args): Promise<ToolAnswer> {
           if (name === OWNER_QUESTIONS_TOOL.name) return ownerQuestions(o.answers, caller?.ownerService, args)
           if (name === 'threads' && args.op === 'file') {

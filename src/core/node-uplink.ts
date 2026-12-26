@@ -33,6 +33,8 @@ export const UPLINK_COMMANDS: ReadonlySet<string> = new Set([
   'spawn',
   'ask',
   'workdesk',
+  // A node's board, right before it types a confirmation (#1647): does it still stand?
+  'answer-check',
 ])
 
 /** The exit code of a call the master does not take, whatever the node sent. */

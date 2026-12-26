@@ -205,6 +205,17 @@ test('#1642 no command of a closed session prints anything of another profile', 
   expect(readFileSync(join(scheduleDir(box), 'aaaa11.json'), 'utf8')).toContain(MARK)
 })
 
+test('#1647 a closed session asks for no confirmation, and others hear of the flag only with the grant', async () => {
+  const { box, work, own } = await world(true, { decisions: true })
+  const closed = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const ask = ['ask', '--option', 'Release', '--option', 'No', '--service-confirm', 'Release it?']
+  const r = await run(box, 'cli.ts', ask, closed)
+  expect([r.code, r.text]).toEqual([1, expect.stringContaining('a closed profile cannot ask for a confirmation')])
+  // Nothing new in the help without the grant.
+  const help = await run(box, 'cli.ts', ['nothing', '--help'], { CLAUDE_CONFIG_DIR: own })
+  expect(help.text).not.toContain('--service-')
+})
+
 test('#1642 what a command drops of itself does not open it', async () => {
   const { box, work } = await world(true)
   for (const env of [

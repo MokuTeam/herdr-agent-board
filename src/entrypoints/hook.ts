@@ -31,7 +31,7 @@ import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { boardMcpRegistered } from '../adapters/mcp-register.ts'
-import { anyAnswerGrant } from '../adapters/owner-services.ts'
+import { serviceBriefFor } from '../adapters/owner-services.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { readStdin } from '../adapters/stdin.ts'
@@ -251,6 +251,9 @@ async function main(): Promise<void> {
     const piPatch: CardPatch = boardKey ? { ...profileReport(boardCard, dir, profiles), ...answered(boardCard) } : {}
     const piNote = boardKey ? typed.get(boardCard) : undefined
     if (piNote) piPatch.decisionAnswer = piNote
+    // The owner wrote: a confirmation not typed yet is not for this conversation any more (#1647).
+    if (!fromBoard && card?.confirming) patch.confirming = ''
+    if (!fromBoard && boardKey && boardCard?.confirming) piPatch.confirming = ''
     if (boardKey && Object.keys(piPatch).length) writeCard(boardKey, piPatch)
   }
   const briefVersion = briefVersionFor('Claude')
@@ -289,7 +292,7 @@ async function main(): Promise<void> {
       watchesConfig(gated.watches) !== null,
       // Decisions (#487), likewise.
       closed ? null : decisionsConfig(gated.decisions),
-      { mcp, team: !closed && team, workdeskSession: sid, services: !closed && anyAnswerGrant() },
+      { mcp, team: !closed && team, workdeskSession: sid, services: !closed && serviceBriefFor() },
     )
     if (closed) context = `${context}\n${closedBriefLine}`
     // The presence a node's master last said, when it has not been heard from for a while: its age.

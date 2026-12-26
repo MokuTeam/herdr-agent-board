@@ -71,6 +71,8 @@ export interface Card {
   askSince?: number
   /** The thread ask entry that plain question is (#1402); it holds only while `since` is the card's askSince. */
   askEntry?: { id: string; since: number }
+  /** Questions an owner service confirmed whose line is not typed yet (#1647): an owner's prompt ends that. */
+  confirming?: string[]
   pin?: Pin | ''
   pinAt?: number | ''
   /** Dragged during a turn (the web board writes 1). */

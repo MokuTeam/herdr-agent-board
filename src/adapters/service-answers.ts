@@ -1,11 +1,12 @@
-// What a service may answer (#1402, services/service-answers.ts). `asks`: the questions their author
-// marked --service-ok while some service held the answer grant, by their decision or thread entry id,
-// with when. An id not here is answered on the board only: an unmarked question, and every one this
-// file lost. `done`: what services answered, so a repeat writes nothing again, with the line the
+// What a service may answer (#1402, services/service-answers.ts). `asks` and `confirms`: the questions
+// their author marked --service-ok or --service-confirm while some service held the answer grant, by
+// their decision or thread entry id, with when. An id in neither is answered on the board only: an
+// unmarked question, and every one this file lost. `done`: what services answered, so a repeat writes nothing again, with the line the
 // session has not had yet.
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import type { ServiceMark } from '../core/decisions.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import { anyAnswerGrant } from './owner-services.ts'
 import { stateDir } from './paths.ts'
@@ -22,12 +23,24 @@ export interface ServiceAnswer {
   thread?: string
   /** The schedule entry its line waits in, to take it back with the grant. */
   queued?: string
+  /**
+   * A confirmation (#1647): the session it was asked by, and that session's result then. It holds only
+   * there, only for a short time, and is noted once typed.
+   */
+  confirm?: { session: string; result: string; thread?: string }
+  sent?: true
+  /**
+   * A confirmation a board said may be typed: that process, while the try is under way; 0 once it ended
+   * with nobody knowing whether the line arrived. Gone where it is known that nothing was typed.
+   */
+  tried?: number
   /** The line its session has not had yet: a repeat of the answer delivers it. */
   pending?: { session: string; name: string; line: string; thread?: string; result?: string }
 }
 
 interface Stored {
   asks: Record<string, number>
+  confirms?: Record<string, number>
   done: Record<string, ServiceAnswer>
 }
 
@@ -46,7 +59,7 @@ function change(fn: (s: Stored) => void): void {
     current => {
       const s = current ?? { asks: {}, done: {} }
       fn(s)
-      return { asks: last(s.asks), done: last(s.done) }
+      return { asks: last(s.asks), ...(s.confirms && { confirms: last(s.confirms) }), done: last(s.done) }
     },
     stored,
     { mode: 0o600 },
@@ -54,20 +67,28 @@ function change(fn: (s: Stored) => void): void {
 }
 
 /**
- * A question just asked: marked --service-ok, services may answer it. Nothing is written while no
- * service holds the grant. Returns whether one does, so an asker who did not mark it can be told.
+ * A question just asked: marked, services may answer it. Nothing is written while no service holds
+ * the grant. Returns whether one does, so an asker who did not mark it can be told.
  */
-export function noteAsk(ids: readonly (string | undefined)[], serviceOk: boolean, now: number): boolean {
+export function noteAsk(ids: readonly (string | undefined)[], mark: ServiceMark | undefined, now: number): boolean {
   if (!anyAnswerGrant()) return false
-  if (serviceOk)
+  if (mark)
     change(s => {
-      for (const id of ids) if (id) s.asks[id] = now
+      if (mark === 'confirm') s.confirms ??= {}
+      const into = mark === 'confirm' ? (s.confirms as Record<string, number>) : s.asks
+      for (const id of ids) if (id) into[id] = now
     })
   return true
 }
 
-/** When the question was asked, if a service may answer it. */
-export const askedForServices = (id: string): number | null => read().asks[id] ?? null
+/** The question's mark and when it was asked, if it has one. */
+export function markOf(id: string): { mark: ServiceMark; at: number } | null {
+  const { asks, confirms } = read()
+  // The stricter first: an id in both is a confirmation.
+  const confirm = confirms?.[id]
+  if (confirm !== undefined) return { mark: 'confirm', at: confirm }
+  return asks[id] === undefined ? null : { mark: 'ok', at: asks[id] }
+}
 
 /** An answer's question, and the schedule entry its line waited in. */
 export interface DroppedAnswer {
@@ -80,12 +101,13 @@ export interface DroppedAnswer {
  * What this service answered and its session has not had yet: the lines no longer go. `underway`:
  * being typed right now, left to the send, whose last look says no.
  */
-export function dropAnswers(service: string, underway: ReadonlySet<string>): DroppedAnswer[] {
+export function dropAnswers(service: string, underway: ReadonlySet<string>, confirms = false): DroppedAnswer[] {
   const dropped: DroppedAnswer[] = []
   if (Object.values(read().done).some(d => d.service === service && (d.queued || d.pending)))
     change(s => {
       for (const [id, d] of Object.entries(s.done)) {
-        if (d.service !== service || !(d.queued || d.pending) || underway.has(id)) continue
+        if (d.service !== service || !(d.queued || d.pending) || d.sent || underway.has(id) || (confirms && !d.confirm))
+          continue
         dropped.push({ id, at: d.at, ...(d.queued && { queued: d.queued }) })
         delete d.queued
         delete d.pending
@@ -100,3 +122,14 @@ export const noteAnswer = (id: string, answer: ServiceAnswer): void =>
   change(s => {
     s.done[id] = answer
   })
+
+/**
+ * The confirmations that wait in the schedule, or did when the board last looked, and those a board was
+ * stopped in the middle of typing: nothing else looks at them again.
+ */
+export const waitingConfirms = (): { id: string; queued: string; session: string }[] =>
+  Object.entries(read().done).flatMap(([id, d]) =>
+    d.confirm && !d.sent && !d.lost && (d.queued || (d.pending && d.tried !== undefined))
+      ? [{ id, queued: d.queued ?? '', session: d.confirm.session }]
+      : [],
+  )

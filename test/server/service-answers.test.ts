@@ -84,6 +84,7 @@ test('the grant takes a passkey both ways; only a granted token sees and calls o
   await tool(url, 'thread', { op: 'ask', key: thread, text: 'Ship it?', service_ok: true }, session)
   const list = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
   expect(list.questions).toMatchObject([{ thread, question: 'Ship it?', answerable: true }])
+  expect(list).not.toHaveProperty('presence')
   const id = list.questions[0]?.id as string
   const answer = { op: 'answer', thread, id, text: 'yes' }
 
@@ -111,12 +112,31 @@ test('the grant takes a passkey both ways; only a granted token sees and calls o
   const again = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
   expect(again.questions).toMatchObject([{ question: 'Delete it?', answerable: false, why: 'board_only' }])
 
+  // A confirmation: its own grant behind the passkey, given before the question.
+  const release = { op: 'ask', key: thread, text: 'Release build 12?', options: ['Release', 'No'] }
+  const marked = { ...release, service_confirm: true }
+  await tool(url, 'thread', marked, session)
+  const early = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
+  expect(early.questions).toMatchObject([{ answerable: false, why: 'confirm_grant' }])
+  expect(early.questions[0]).not.toHaveProperty('mark')
+  expect((await post(url, path, { op: 'confirm-grant', key }, headers)).status).toBe(403)
+  const further = await confirm(await post(url, path, { op: 'confirm-grant', key }))
+  expect(further.action).toEqual({ kind: 'owner-service-answers', name: 'Trip', allow: true, confirms: true })
+  await tool(url, 'thread', marked, session)
+  const now = JSON.parse((await call({ op: 'list' })).text) as { questions: Record<string, unknown>[] }
+  expect(now.questions).toMatchObject([{ mark: 'confirm', answerable: true, options: ['Release', 'No'] }])
+  const yes = { op: 'answer', thread, id: now.questions[0]?.id as string, option: 1 }
+  expect(JSON.parse((await call(yes)).text)).toMatchObject({ ok: true })
+  expect((await tool(url, 'threads', { op: 'show', key: thread }, session)).text).toContain('through service Trip')
   const removed = await confirm(await post(url, path, { op: 'answer-remove', key }))
-  expect(removed.action).toMatchObject({ allow: false })
+  // Stopping the answers stops the confirmations too, and the window says so.
+  expect(removed.action).toMatchObject({ allow: false, alsoConfirms: true })
   expect((await call({ op: 'list' })).error).toBe(true)
 
   const log = readFileSync(join(storage, 'team-audit.jsonl'), 'utf8')
   expect(log).toContain('"reason":"token"')
   expect(log).toContain('"op":"answer-grant"')
+  expect(log).toContain('"op":"confirm-grant"')
+  expect(log).toContain('"confirm":true')
   expect(log).not.toContain(added.token)
 })

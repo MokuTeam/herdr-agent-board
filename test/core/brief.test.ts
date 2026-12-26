@@ -249,7 +249,7 @@ test("brief with sub-lanes on (#1251): its sub-lane with its lane, and each lane
 
 test('an owner service with the answer grant: one line on --service-ok and what never to mark (#1402)', () => {
   const cfg = { categories: [] }
-  const said = (services: boolean) =>
+  const said = (services: boolean | 'confirm') =>
     brief(cfg, null, '/x', {}, 'Claude', null, null, [], false, null, false, null, { services })
   expect(said(false)).not.toContain('--service-ok')
   expect(
@@ -258,4 +258,9 @@ test('an owner service with the answer grant: one line on --service-ok and what 
       .filter(l => l.includes('--service-ok')),
   ).toHaveLength(1)
   expect(said(true)).toContain('never mark money, logins and access, deletion, releases or messages to other people')
+  expect(said('confirm')).toContain('never money, logins and access, deletion, releases or messages to other people')
+  // Confirmations are spoken of only once some service may bring them (#1647).
+  expect(said(true)).not.toContain('--service-confirm')
+  expect(said('confirm')).toContain('--service-confirm (service_confirm) with --option: one release, login or access')
+  expect(said('confirm')).toContain('Never mark a question asking for a password, key or secret')
 })

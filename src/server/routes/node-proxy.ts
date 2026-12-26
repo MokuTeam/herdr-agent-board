@@ -57,6 +57,7 @@ import type { Link } from '../../services/nodes/link.ts'
 import type { NodeLinks } from '../../services/nodes/links.ts'
 import type { RemoteDelivery, RemoteDeviceState, RemoteSent } from '../../services/scheduler.ts'
 import { auditForwarded } from '../../services/secrets.ts'
+import { isConfirm } from '../../services/service-answers.ts'
 import { switchRunMs } from '../../services/session-switch.ts'
 import { terminalOn } from '../../services/terminals.ts'
 import { cancelForSleep } from '../../services/thread-continuation.ts'
@@ -857,6 +858,9 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (o.idle && busyForIdle(item)) return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)
       if (!link) return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
+      // An older board there would type a confirmation without asking whether it still stands (#1647).
+      if (o.asked && isConfirm(o.asked) && link.view().status?.confirms !== true)
+        return { ok: false, closed: true, error: t('svc.undelivered') }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item) && !item.day
       const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
       const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
@@ -870,7 +874,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
           ...(o.holdAtLimit && { holdAtLimit: true }),
-          ...(o.asked && { answerTo: o.asked }),
+          ...(o.asked && { answerTo: o.asked, ...(isConfirm(o.asked) && { confirm: true }) }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
           ...(verifyDelivery && o.codexRun && { codexRun: o.codexRun }),
           ...(o.continuationBudgetMs !== undefined && {

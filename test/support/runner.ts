@@ -19,7 +19,8 @@ type RunnerInput = {
   patch: Record<string, unknown>
   release?: string
   failPatch?: boolean
-  opts?: { look?: boolean; anyway?: boolean; urgent?: boolean; logs?: boolean }
+  /** `allows`: the permission asked elsewhere (`allowedNow`) says yes that many times, then no. */
+  opts?: { look?: boolean; anyway?: boolean; urgent?: boolean; logs?: boolean; allows?: number }
 }
 const input = <T = RunnerInput>(): T => JSON.parse(process.env.TEST_INPUT ?? 'null') as T
 const send = (message: unknown): void => {
@@ -44,7 +45,9 @@ if (mode === 'open') {
   if (cfg.language) (await import('../../src/core/lang.ts')).useLanguage(cfg.language)
   // `logs`: what the board writes to its log goes to stderr, a line each.
   const deps = defaultDeps(cfg, opts?.logs ? (line: string) => console.error(line) : undefined)
-  const out = opts?.urgent ? await sendUrgent(deps, item, text) : await sendText(deps, item, text, opts)
+  let allows = opts?.allows ?? 0
+  const asked = opts?.allows === undefined ? opts : { ...opts, allowedNow: async () => allows-- > 0 }
+  const out = opts?.urgent ? await sendUrgent(deps, item, text) : await sendText(deps, item, text, asked)
   console.log(JSON.stringify(out))
 } else if (mode === 'answer') {
   // services/answer.ts against the fake herdr: a question form, a permission prompt, or one own answer typed.

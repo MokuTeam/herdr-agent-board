@@ -26,7 +26,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { type BoardDb, DbError, openDb } from '../adapters/db.ts'
-import { anyAnswerGrant } from '../adapters/owner-services.ts'
+import { anyAnswerGrant, anyConfirmGrant, markedNote } from '../adapters/owner-services.ts'
 import { noteAsk } from '../adapters/service-answers.ts'
 import {
   childrenOf,
@@ -46,8 +46,12 @@ import {
   type AskSpec,
   askSpec,
   type CardDecision,
+  checkConfirm,
   type DecisionsConfig,
+  isServiceFlag,
+  PI_NO_CONFIRM,
   type ReservedDecision,
+  SERVICE_CONFIRM,
   SERVICE_OK,
 } from '../core/decisions.ts'
 import { t } from '../core/lang.ts'
@@ -167,7 +171,13 @@ board thread brief <key>                       the case for a fresh session: sta
 const usageText = (cfg: ThreadsConfig | null): string =>
   [
     // `--service-ok` (#1402) only where some owner service holds the answer grant.
-    anyAnswerGrant() ? THREAD_USAGE.replace('(the flags: decisions on)', '$& [--service-ok]') : THREAD_USAGE,
+    // `--service-confirm` (#1647) only where one holds the further grant.
+    anyAnswerGrant()
+      ? THREAD_USAGE.replace(
+          '(the flags: decisions on)',
+          anyConfirmGrant() ? '$& [--service-ok | --service-confirm]' : '$& [--service-ok]',
+        )
+      : THREAD_USAGE,
     ...(cfg?.cases ? [CASES_USAGE] : []),
     ...(cfg?.verify ? [VERIFY_USAGE] : []),
   ].join('\n')
@@ -206,7 +216,7 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
       i++
       continue
     }
-    if ((cut < 0 || i < cut) && a === SERVICE_OK) continue
+    if ((cut < 0 || i < cut) && isServiceFlag(a)) continue
     out.push(a)
   }
   return out
@@ -296,7 +306,7 @@ export function parseArgs(
       const v = o.subLanes && a === '--lane' ? splitLane(given).lane : given
       values.set(a, [...(values.get(a) ?? []), v])
       i++
-    } else if (known.bare.includes(a) || EVERY.includes(a) || (sub === 'ask' && a === SERVICE_OK)) bare.add(a)
+    } else if (known.bare.includes(a) || EVERY.includes(a) || (sub === 'ask' && isServiceFlag(a))) bare.add(a)
     else if (a.startsWith('--') && flags) throw unknownFlag(sub, a)
     else words.push(a)
   }
@@ -319,6 +329,8 @@ export interface ThreadCmdContext {
   closed?: ThreadsView | undefined
   /** A node of an older board (#1402): its --service-ok does not count. */
   noServiceOk?: boolean
+  /** Nor its --service-confirm. */
+  noServiceConfirm?: boolean
   /** `node`: this board is a node, and every command goes to its master (#508). */
   cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes' | 'subLanes'>
   /** Who runs it: the session (its card key and name), or the owner outside one. */
@@ -477,6 +489,11 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     // `open` stays here (#849): it raises this computer's board window, as a notification clicked does,
     // and the node's board passes the reveal on to the master's page in it (#841).
     if (nodeConfig(ctx.cfg.node) && sub === 'open') return await openOnNode(args, ctx, out, json)
+    // Looked at where the session runs, so on a node before the command leaves it (#1647).
+    if (sub === 'ask' && args.includes(SERVICE_CONFIRM) && ctx.actor.kind === 'session') {
+      const { piUnheard } = await import('../services/service-answers.ts')
+      if (piUnheard(ctx.actor.key)) throw new ThreadError('decisions', PI_NO_CONFIRM)
+    }
     if (nodeConfig(ctx.cfg.node)) return await forward(sub, args, ctx, out, json)
     const a = parseArgs(sub, args, !!cfg?.cases, {
       decisions: !!ctx.decisions,
@@ -974,9 +991,19 @@ class Run {
           ? askSpec(question, a.all('--option'), a.one('--recommend'), a.one('--default-after'), decisions)
           : null
         // Nor on a question asked for another session, with --session.
-        const marked = a.has(SERVICE_OK) && !this.ctx.noServiceOk
-        const serviceOk = marked && (!this.ctx.own || (await this.ctx.own()))
-        if (spec) spec.serviceOk = serviceOk
+        const flag = a.has(SERVICE_CONFIRM) ? 'confirm' : a.has(SERVICE_OK) ? 'ok' : undefined
+        // Refused before anything is written.
+        if (flag === 'confirm' && this.ctx.closed)
+          throw new ThreadError('decisions', 'a session of a closed profile cannot ask for a confirmation')
+        if (flag === 'confirm') checkConfirm(spec)
+        if (flag === 'confirm' && this.ctx.own && !(await this.ctx.own()))
+          throw new ThreadError(
+            'decisions',
+            "--service-confirm is for the session's own question: the session --session names did not ask it",
+          )
+        const takes = !this.ctx.noServiceOk && !(flag === 'confirm' && this.ctx.noServiceConfirm)
+        const mark = takes && (!this.ctx.own || (await this.ctx.own())) ? flag : undefined
+        if (spec && mark) spec.service = mark
         const head = this.thread(key)
         const session = this.ctx.actor.kind === 'session'
         // Options and a default only on the session's own question: its default would be typed in as
@@ -1008,12 +1035,12 @@ class Run {
         // A service may answer it only when marked (#1402); the decision, when there is one, is noted with it.
         let hint = false
         try {
-          const granted = session && noteAsk([w.entry.id], serviceOk, w.entry.at)
-          hint = granted && !serviceOk && !this.ctx.noServiceOk
+          const granted = session && noteAsk([w.entry.id], mark, w.entry.at)
+          hint = granted && !flag && !this.ctx.noServiceOk
         } catch {}
         return this.wrote(w, [
           ...(typeof extra === 'string' && extra ? [extra] : []),
-          ...(hint ? [`note: ${t('svc.marked')}`] : []),
+          ...(hint ? [`note: ${t(markedNote())}`] : []),
         ])
       }
       case 'set': {

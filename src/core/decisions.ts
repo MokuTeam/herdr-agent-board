@@ -63,12 +63,30 @@ export interface AskSpec {
   options: string[]
   recommend: number | null
   defaultMs: number | null
-  /** --service-ok (#1402): an owner service may bring the answer; absent: the board only. */
-  serviceOk?: boolean
+  /** The mark an owner service may bring the answer under (#1402); absent: the board only. */
+  service?: ServiceMark
 }
 
-/** Both asks' flag without a value: an owner service may bring this question's answer (#1402). */
+/** `ok`: a simple question. `confirm`: the answer confirms the one action the question names. */
+export type ServiceMark = 'ok' | 'confirm'
+
+/** Both asks' flags without a value: an owner service may bring this question's answer (#1402). */
 export const SERVICE_OK = '--service-ok'
+export const SERVICE_CONFIRM = '--service-confirm'
+export const isServiceFlag = (w: string): boolean => w === SERVICE_OK || w === SERVICE_CONFIRM
+/** A confirmation's question is quoted whole in the line its session gets: it has to fit there. */
+export const CONFIRM_MAX = 1000
+export const PI_NO_CONFIRM =
+  'a pi session that does not run Claude cannot ask for a confirmation: the board does not see what you type there'
+
+/** A confirmation is answered by one of named options, never by itself and never cut. */
+export function checkConfirm(spec: AskSpec | null): void {
+  if (!spec?.options.length || spec.defaultMs !== null || spec.question.length > CONFIRM_MAX)
+    throw new DecisionError(
+      'confirm',
+      `${SERVICE_CONFIRM} needs decisions on, --option for each answer, no --default-after, and a question of at most ${CONFIRM_MAX} characters that names the action`,
+    )
+}
 
 /** "30m", "2h", "1h30m", "90 min": ms, or null for anything else. */
 export function parseDuration(raw: string): number | null {
@@ -101,11 +119,12 @@ export function parseAsk(before: readonly string[], after: readonly string[], cf
   let recommend: string | undefined
   let after_: string | undefined
   const rest: string[] = []
-  let serviceOk = false
+  let service: ServiceMark | undefined
   for (let i = 0; i < before.length; i++) {
     const w = before[i] as string
-    if (w === SERVICE_OK) {
-      serviceOk = true
+    if (isServiceFlag(w)) {
+      // Both: the stricter one.
+      service = w === SERVICE_CONFIRM || service === 'confirm' ? 'confirm' : 'ok'
       continue
     }
     if (!(FLAGS as readonly string[]).includes(w)) {
@@ -120,7 +139,8 @@ export function parseAsk(before: readonly string[], after: readonly string[], cf
     else after_ = v
   }
   const spec = askSpec([...rest, ...after].join(' '), options, recommend, after_, cfg)
-  return serviceOk ? { ...spec, serviceOk } : spec
+  if (service === 'confirm') checkConfirm(spec)
+  return service ? { ...spec, service } : spec
 }
 
 /** The same from words already parsed (`board thread ask`): the refusals of parseAsk. */

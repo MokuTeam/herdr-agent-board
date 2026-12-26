@@ -65,12 +65,20 @@ export const AGENT_TOOLS = [
 ] as const
 
 /** The two tools (5.4). Small on purpose: every session that has the server carries this text. */
-/** The tools of a board where no owner service may answer (#1402): as they were without the mark. */
-function withoutServiceMark(tools: readonly unknown[]): unknown[] {
+/**
+ * The tools without what only a service's grant brings (#1402, #1647): as they were before it. `options`
+ * of `thread` is for confirmations; a card's ask had them already.
+ */
+function withoutServiceMarks(tools: readonly unknown[], answers: boolean, confirms: boolean): unknown[] {
   return tools.map(tool => {
-    const { inputSchema, ...rest } = tool as { inputSchema?: { properties?: Record<string, unknown> } }
-    if (!inputSchema?.properties?.service_ok) return tool
-    const { service_ok, ...properties } = inputSchema.properties
+    const { inputSchema, ...rest } = tool as { name?: string; inputSchema?: { properties?: Record<string, unknown> } }
+    if (!inputSchema?.properties) return tool
+    const properties = { ...inputSchema.properties }
+    if (!answers) delete properties.service_ok
+    if (!confirms) {
+      delete properties.service_confirm
+      if (rest.name === 'thread') delete properties.options
+    }
     return { ...rest, inputSchema: { ...inputSchema, properties } }
   })
 }
@@ -105,11 +113,13 @@ export const TOOLS = [
         key: { type: 'string', description: 'The thread key (all but new)' },
         title: { type: 'string', description: 'new, set: one line, 80 characters at most' },
         text: { type: 'string', description: 'post: a note; ask: the question' },
+        options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
         service_ok: {
           type: 'boolean',
           description:
             'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
         },
+        service_confirm: { type: 'boolean', description: 'ask with options: a service may confirm the named action' },
         status: { type: 'string', enum: STATUSES },
         summary: { type: 'string', description: 'post: where it stands, one line' },
         to: { type: 'string', description: 'new, set: the session it goes to (none to clear, set)' },
@@ -227,7 +237,20 @@ export function writeArgv(a: Record<string, unknown>): string[] {
     ]
   if (op === 'ask') {
     if (!text?.trim()) throw new Bad('ask needs text: the question')
-    return ['ask', need(key, 'key', 'ask'), ...(a.service_ok === true ? ['--service-ok'] : []), '--', text]
+    const options = a.options === undefined ? [] : a.options
+    if (!Array.isArray(options)) throw new Bad('options must be a list of answers')
+    return [
+      'ask',
+      need(key, 'key', 'ask'),
+      ...options.flatMap(o => {
+        if (typeof o !== 'string' || !o.trim()) throw new Bad('an option is blank')
+        return ['--option', o]
+      }),
+      ...(a.service_ok === true ? ['--service-ok'] : []),
+      ...(a.service_confirm === true ? ['--service-confirm'] : []),
+      '--',
+      text,
+    ]
   }
   if (op === 'set')
     return [
@@ -297,7 +320,7 @@ export function jsonRpcServer(o: {
           case 'ping':
             return notification ? null : reply(id, {})
           case 'tools/list':
-            return reply(id, { tools: anyAnswerGrant() ? o.tools : withoutServiceMark(o.tools) })
+            return reply(id, { tools: withoutServiceMarks(o.tools, anyAnswerGrant(), anyConfirmGrant()) })
           case 'tools/call': {
             const p = isObj(req.params) ? req.params : {}
             const args = isObj(p.arguments) ? p.arguments : {}
@@ -388,4 +411,4 @@ export async function serve(
   if (buf.trim()) await take(buf)
 }
 
-import { anyAnswerGrant } from '../adapters/owner-services.ts'
+import { anyAnswerGrant, anyConfirmGrant } from '../adapters/owner-services.ts'
