@@ -4,11 +4,12 @@
 // category of a session from its folder (the longest match wins) until the agent sets one
 // itself. Agents may use ids that are not listed: they get a lane too. `profiles` are the Claude
 // config folders sessions run in (core/profiles.ts), the ones found on this computer added.
-import { mkdirSync, readFileSync, statSync, watch } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { BG_TASK_STUCK_DEFAULT_MIN, BG_TASK_STUCK_MAX_MIN } from '../core/bg-task.ts'
 import { builtinTitle, DEFAULT_CONFIG, normalizeConfig, validColor } from '../core/categories.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { limitText, parseCompactLimit } from '../core/compact.ts'
 import { decisionsConfig } from '../core/decisions.ts'
 import { switched, withField } from '../core/feature-switch.ts'
@@ -97,6 +98,37 @@ export const configUnreadableError = (why: string): string => t('err.configUnrea
 export const readConfigFile = (): Raw | null => {
   const state = inspectConfigFile()
   return state.kind === 'ok' ? state.raw : null
+}
+
+/** The profiles of the last config.json that read, kept while it closes one. */
+const rememberedFile = (): string => join(configDir(), 'closed-profiles.json')
+
+/**
+ * `readConfigFile` for the closed profiles rule (#1642): a config.json that does not parse, a comma
+ * too many, would turn the rule off without a word. While it does not read, the profiles are those
+ * of the last one that did and closed one.
+ */
+export function readProfilesConfig(): Raw | null {
+  const state = inspectConfigFile()
+  const kept = rememberedFile()
+  if (state.kind === 'invalid') {
+    try {
+      const raw: unknown = JSON.parse(readFileSync(kept, 'utf8'))
+      return isRecord(raw) ? raw : null
+    } catch {
+      return null
+    }
+  }
+  if (state.kind === 'missing') return null
+  try {
+    if (hasClosedProfile(state.raw)) {
+      const text = JSON.stringify({ profiles: state.raw.profiles })
+      if (!existsSync(kept) || readFileSync(kept, 'utf8') !== text) replaceFile(kept, text)
+    } else if (existsSync(kept)) unlinkSync(kept)
+  } catch {
+    // Nothing to remember it in: the rule goes by the file alone.
+  }
+  return state.raw
 }
 
 function writeRaw(raw: Raw): void {
@@ -1250,6 +1282,9 @@ export function editProfiles(body: unknown, { home = homedir() }: { home?: strin
           entry.title = cleanTitle(b.title)
         }
         if (b.color !== undefined && validColor(b.color)) entry.color = String(b.color)
+        // Off is no field at all, as before there was one (#1642).
+        if (b.closed === true) entry.closed = true
+        else if (b.closed === false) delete entry.closed
         if (typeof b.hidden === 'boolean') {
           if (b.hidden && !p.hidden && !shownProfiles(list).some(x => x !== p))
             return { ok: false, error: t('err.profile.lastShown') }

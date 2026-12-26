@@ -24,6 +24,7 @@
 // A start on a model of its own (#380) passes it on: spawn-agent's --model, `--model <id>` to
 // herdr's Claude or pi, {model} to a launch.command that takes it. One that cannot is refused
 // before anything runs (launches.ts), and the new-session window offers no model field for it.
+
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -32,11 +33,13 @@ import { defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { codexStartArgs, NO_UPDATE_CHECK } from '../../adapters/codex-flags.ts'
 import { codexHomeOf, codexRoot, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
 import { trustOwnCodexHooks } from '../../adapters/codex-hooks.ts'
+import { readProfilesConfig } from '../../adapters/config-file.ts'
 import { herdr, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { launchDir, ROOT } from '../../adapters/paths.ts'
 import { runTree } from '../../adapters/process.ts'
 import { forgetProfilePane, recordProfilePane } from '../../adapters/profile-panes.ts'
+import { hasClosedProfile } from '../../core/closed-view.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV } from '../../core/compact.ts'
 import { t } from '../../core/lang.ts'
@@ -55,6 +58,7 @@ import { choosesSession, claudeCommand, LAUNCHER_CHILD, OWNER_START } from '../.
 import { envRejected } from '../../core/profiles.ts'
 import { scrub } from '../../core/secrets.ts'
 import type { LaunchFailure, LaunchSpec, LaunchStep } from '../../core/types.ts'
+import { mintStart } from '../closed-profile.ts'
 import { COMPACT_LIMIT_MS } from '../wake/resume-large.ts'
 import { takenNames } from './prompt.ts'
 
@@ -605,7 +609,7 @@ async function runLauncher(l: LaunchContext, on: LaunchEvents, run: RunSpec): Pr
     delete env.HERDR_PANE_ID
     delete env.HERDR_TAB_ID
     // The owner's start (#815): spawn-agent counts none of it against a session's limits.
-    env[OWNER_START] = '1'
+    env[OWNER_START] = hasClosedProfile(readProfilesConfig()) ? mintStart() : '1'
     const r = await runTree(exe, args, { timeout: run.timeout, env, cwd: l.cwd, signal: l.abort?.signal })
     const out = parseLauncherOutput(r.stdout)
     if (out.pane) {
@@ -665,6 +669,8 @@ async function runLauncher(l: LaunchContext, on: LaunchEvents, run: RunSpec): Pr
 /** First messages a launcher never got to read (the board stopped mid-launch) do not stay on disk. */
 export function removeLeftoverMessages(): void {
   try {
-    for (const f of readdirSync(launchDir())) if (/^[0-9a-f]{8}\.txt$/.test(f)) unlinkSync(join(launchDir(), f))
+    // And the marks of starts (#1642) that never came to take them.
+    for (const f of readdirSync(launchDir()))
+      if (/^([0-9a-f]{8}\.txt|start-[0-9a-f]{32})$/.test(f)) unlinkSync(join(launchDir(), f))
   } catch {}
 }

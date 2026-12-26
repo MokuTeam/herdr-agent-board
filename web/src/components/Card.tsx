@@ -224,7 +224,9 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
   const { ui, now } = useBoardContext()
   const age = cardAge(item, now, t)
   const renamed = item.name !== item.autoName && !!item.autoName
-  const was = renamed ? t('rename.was', { name: item.autoName }) : undefined
+  // Its code (#1642), in the tooltip: what a closed profile's session calls it.
+  const was =
+    [renamed ? t('rename.was', { name: item.autoName }) : '', item.code].filter(Boolean).join('\n') || undefined
   const status = item.projectMasterOffline
     ? t('status.no-pane')
     : item.dayAway

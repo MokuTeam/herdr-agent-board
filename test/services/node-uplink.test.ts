@@ -1,10 +1,12 @@
 // Both ends of the uplink (#508) in this process: the node's outbox and waits (services/node/uplink.ts)
 // and the master's runner (services/nodes/uplink.ts) against a stand-in link. The two boards
 // together are in test/server/node-uplink.test.ts.
+
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { configFile } from '../../src/adapters/config-file.ts'
 import { createOutbox } from '../../src/adapters/node-outbox.ts'
 import { createDeviceStore } from '../../src/adapters/node-store.ts'
 import { stateDir } from '../../src/adapters/paths.ts'
@@ -17,6 +19,7 @@ import type { CalCmdContext } from '../../src/entrypoints/cal-cli.ts'
 import { threadData } from '../../src/entrypoints/team-agents-cli.ts'
 import type { ThreadCmdContext } from '../../src/entrypoints/thread-cli.ts'
 import type { TimeCmdContext } from '../../src/entrypoints/time-cli.ts'
+import { heldThere, outdatedCloses } from '../../src/services/closed-veil.ts'
 import { createNodeUplink } from '../../src/services/node/uplink.ts'
 import type { Link } from '../../src/services/nodes/link.ts'
 import { createUplinkRunner } from '../../src/services/nodes/uplink.ts'
@@ -617,6 +620,179 @@ describe("the master's side", () => {
     ])
     expect(listEntries().find(e => e.key === elsewhere.key)).not.toHaveProperty('pane')
     expect(store.seenCall('server-1', 's-1')).toEqual(queued)
+  })
+
+  test('#1642 a closed session of a node is sent no name, and answers the address it was given once', async () => {
+    const dir = isolatedHome()
+    const closed = {
+      key: '@server-1:n-1',
+      session: 'n-1',
+      name: 'worker',
+      device: 'server-1',
+      pane: 'w1:p1',
+      closed: true,
+    }
+    const monitor = { key: N1, session: N1, name: 'zq7mark', agent: 'claude', pane: 'w2:p3', cwd: 'C:\\Work' }
+    const cards = [closed, monitor] as Item[]
+    const typed: string[] = []
+    const run = async (sent: Record<string, unknown>[]) => {
+      const posted: UplinkResult[] = []
+      const link = standIn((path, init) => {
+        if (path === '/api/node/uplink') return streamOf(sent, init.signal)
+        posted.push(JSON.parse(String(init.body)))
+        return new Response('{}')
+      })
+      const runner = createUplinkRunner({
+        links: link.links,
+        find: key => cards.find(i => i.key === key),
+        items: () => cards,
+        cfg: { nodes: { id: 'laptop' } } as never,
+        log: () => {},
+        store: createDeviceStore({ dir: join(dir, 'nodes') }),
+        run: async () => 1,
+        sendUrgent: async ({ prompt }) => {
+          typed.push(prompt)
+          return { ok: true }
+        },
+      })
+      link.changed('online')
+      await until(() => posted.length === sent.length, 5000)
+      await runner.close()
+      return posted
+    }
+    const call = (id: string, session: string, argv: string[]) => ({ id, cmd: 'send', argv, session, lane: null })
+    await run([call('v-1', 'n-1', ['nobody', 'x'])])
+    // Another session of the node writes to it: what is typed names nobody.
+    cards.push({
+      key: '@server-1:n-2',
+      session: 'n-2',
+      name: 'zq7markother',
+      device: 'server-1',
+      pane: 'w1:p2',
+    } as Item)
+    await run([call('v-2', 'n-2', ['--now', '--', '@server-1:n-1', 'hello'])])
+    expect(typed).toHaveLength(1)
+    expect(typed[0]).toContain('hello')
+    expect(typed[0]).not.toContain('zq7mark')
+    const token = typed[0]?.match(/reply-[0-9a-f]{16}/)?.[0] as string
+    const [first] = await run([call('v-3', 'n-1', [token, 'done'])])
+    expect(first?.code).toBe(0)
+    const [again] = await run([call('v-4', 'n-1', [token, 'twice'])])
+    expect(again?.code).toBe(1)
+    expect(listEntries().map(e => e.text)).toEqual(['done'])
+  })
+
+  test("#1642 a closed master of a node runs its threads on the main board: its profile's sessions alone, the others by code", async () => {
+    const dir = isolatedHome()
+    const item = (key: string, name: string, profile: string, more: Partial<Item> = {}) =>
+      ({ key: `@server-1:${key}`, session: key, name, device: 'server-1', category: 'atlas', profile, ...more }) as Item
+    const [M, W, X] = ['1a', '2b', '3c'].map(n => `${n}${N1.slice(2)}`) as [string, string, string]
+    const cards = [
+      item(M, 'Master', 'work', { closed: true }),
+      item(W, 'Worker', 'work', { closed: true }),
+      item(X, 'zq7markname', 'default', { category: 'zq7marklane' }),
+    ]
+    const run = async (session: string, argv: string[], closed = true, cmd = 'thread'): Promise<UplinkResult> => {
+      const id = `t-${Math.random().toString(16).slice(2, 10)}`
+      const posted: UplinkResult[] = []
+      const call = { id, cmd, argv, session, lane: null, ...(closed && { closed }) }
+      const link = standIn((path, init) => {
+        if (path === '/api/node/uplink') return streamOf([call], init.signal)
+        posted.push(JSON.parse(String(init.body)))
+        return new Response('{}')
+      })
+      const runner = createUplinkRunner({
+        links: link.links,
+        find: key => cards.find(i => i.key === key),
+        items: () => cards,
+        cfg: { threads: { enabled: true, agents: true }, nodes: { id: 'laptop' } } as never,
+        log: () => {},
+        store: createDeviceStore({ dir: join(dir, 'nodes') }),
+      })
+      link.changed('online')
+      await until(() => posted.length === 1, 5000)
+      await runner.close()
+      return posted[0] as UplinkResult
+    }
+    // A thread of the same lane made by another profile, which the master takes no part in.
+    await run(X, ['new', '--lane', 'atlas', 'zq7mark own'], false)
+    const made = await run(M, ['new', '--to', 'Worker', 'the task'])
+    expect(made).toMatchObject({ code: 0, out: ['ok · atlas-2'] })
+    expect((await run(M, ['new', '--to', 'zq7markname', 'x'])).err.join()).toContain('no session')
+    expect((await run(M, ['new', '--lane', 'zq7marklane', 'x'])).code).toBe(1)
+    expect((await run(M, ['set', 'atlas-2', '--assignee', 'zq7markname'])).code).toBe(1)
+    expect((await run(W, ['post', 'atlas-2', '--status', 'done', '--summary', 'all done'])).code).toBe(0)
+    const seen: string[] = []
+    for (const argv of [
+      ['show', 'atlas-2'],
+      ['list', '--all'],
+      ['changes', '--json'],
+      ['show', 'atlas-1'],
+    ]) {
+      const r = await run(M, argv)
+      seen.push(...r.out, ...r.err)
+    }
+    const text = seen.join('\n')
+    expect(text).toContain('all done')
+    expect(text).toContain('no thread "atlas-1"')
+    expect(text).not.toContain('zq7mark')
+    expect(text).not.toContain(X)
+    // An older node says nothing of closed and prints what it is sent: an answer to a sender that is
+    // gone names nobody, and the address is there to try again.
+    const { newReply } = await import('../../src/adapters/closed-store.ts')
+    const token = newReply(`@server-1:${M}`, '@server-1:zq7mark-gone')
+    for (const words of ['hello', 'again']) {
+      const lost = await run(M, [token, words], false, 'send')
+      expect(lost.code).toBe(1)
+      const said = [...lost.out, ...lost.err].join()
+      expect(said).not.toContain('zq7mark')
+      expect(said).toContain('the address still works')
+    }
+  })
+
+  test('#1642 a card not here yet is guessed closed only for a node too old to say', async () => {
+    const dir = isolatedHome()
+    mkdirSync(dirname(configFile()), { recursive: true })
+    writeFileSync(configFile(), JSON.stringify({ profiles: [{ id: 'work', dir: join(dir, 'cw'), closed: true }] }))
+    const ask = async (closedRule: boolean) => {
+      const posted: UplinkResult[] = []
+      const link = standIn((path, init) => {
+        if (path === '/api/node/uplink')
+          return streamOf([{ id: 't-2', cmd: 'cal', argv: ['list'], session: 'fresh', lane: null }], init.signal)
+        posted.push(JSON.parse(String(init.body)))
+        return new Response('{}')
+      })
+      const view = () => ({ devices: [{ id: 'server-1', status: { ...(closedRule && { closedRule }) } }] })
+      const runner = createUplinkRunner({
+        links: { ...link.links, view } as never,
+        find: () => undefined,
+        items: () => [],
+        cfg: { nodes: { id: 'laptop' } } as never,
+        log: () => {},
+        store: createDeviceStore({ dir: join(dir, 'nodes') }),
+      })
+      link.changed('online')
+      await until(() => posted.length === 1, 5000)
+      await runner.close()
+      return [...(posted[0]?.out ?? []), ...(posted[0]?.err ?? [])].join()
+    }
+    expect(await ask(false)).toContain('not available to sessions of this profile')
+    expect(await ask(true)).not.toContain('not available to sessions of this profile')
+  })
+
+  test('#1642 a profile closed on the main board and open on an updated node is held here and said', () => {
+    const dir = isolatedHome()
+    mkdirSync(dirname(configFile()), { recursive: true })
+    writeFileSync(configFile(), JSON.stringify({ profiles: [{ id: 'work', dir: join(dir, 'cw'), closed: true }] }))
+    const open = { closedRule: true as const, profiles: [{ id: 'theirs' }, { id: 'default' }] }
+    const shut = { closedRule: true as const, profiles: [{ id: 'theirs', closed: true as const }] }
+    const map = { work: 'theirs' }
+    expect(heldThere(open, map, 'work')).toBe(false)
+    expect(heldThere(shut, map, 'work')).toBe(true)
+    expect(heldThere({}, map, 'work')).toBe(false)
+    expect(outdatedCloses(open, map)?.('theirs')).toBe(true)
+    expect(outdatedCloses(open, map)?.('default')).toBe(false)
+    expect(outdatedCloses(shut, map)).toBeNull()
   })
 
   test('#1126 board send --now from a node delivers urgently when possible and falls back to queue otherwise', async () => {

@@ -24,6 +24,8 @@ export interface OutboxCall {
   self?: UplinkSelf
   /** For `board team post|reply --session <target>` (#698): session was named explicitly with --session. */
   claimed?: boolean
+  /** The session is of a closed profile (#1642). */
+  closed?: boolean
   /** For an ask (#1402): false when --session named another session than the one running it. */
   own?: boolean
   /** A write that waits for the master (core/node-uplink.ts KEPT_SUBS). */
@@ -49,6 +51,7 @@ function callOf(v: unknown): OutboxCall | null {
   if (typeof v.at !== 'number' || typeof v.keep !== 'boolean') return null
   if (v.claimed !== undefined && typeof v.claimed !== 'boolean') return null
   if (v.own !== undefined && typeof v.own !== 'boolean') return null
+  if (v.closed !== undefined && typeof v.closed !== 'boolean') return null
   const files = v.files.filter(
     (f): f is OutboxCall['files'][number] =>
       isRecord(f) &&
@@ -83,6 +86,8 @@ function callOf(v: unknown): OutboxCall | null {
     ...(self && { self }),
     ...(v.claimed !== undefined && { claimed: v.claimed }),
     ...(v.own !== undefined && { own: v.own }),
+    // A call kept for the master stays a closed session's after a restart (#1642).
+    ...(v.closed === true && { closed: true }),
     keep: v.keep,
     at: v.at,
   }

@@ -133,6 +133,7 @@ import {
 } from './actions.ts'
 import { closeDue, listArchive } from './archive.ts'
 import { collect } from './board.ts'
+import { veiledContinuation, veiledEntry } from './closed-veil.ts'
 import { type CodexTyped, codexTookIn, codexTyped } from './codex-delivery.ts'
 import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
@@ -923,7 +924,9 @@ export function startScheduler({
           // Woken in another pane (a pi session whose own was gone, #178): the message goes there.
           const pane = r.ok && r.pane ? r.pane : item.pane
           const at = Date.now()
-          const text = continuation ? continuationPrompt(entry) : batch.map(e => promptOf(e, at)).join('\n')
+          const text = continuation
+            ? continuationPrompt(veiledContinuation(entry, item))
+            : batch.map(e => promptOf(veiledEntry(e, item), at)).join('\n')
           // Codex takes one entry a prompt (alongside), so what is typed is this entry's.
           const typed = verifyDelivery && !continuation && !entry.receipt ? codexTyped(text, item.session, at) : null
           if (typed && !holdCodexDelivery(entry, now, typed)) return
@@ -1139,7 +1142,8 @@ export function startScheduler({
   async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery): Promise<void> {
     const agent = continuationAgent(entry)
     if (!agent) return
-    const text = continuationPrompt(entry)
+    const to = onBoard.find(i => i.key === entry.key)
+    const text = continuationPrompt(veiledContinuation(entry, to))
     if (!continuationReady(entry, listEntries(), text)) return
     // Reserve before crossing the link. A crash or an unconfirmed response never re-enters send.
     const result = await via.send(entry.key, text, {
@@ -1184,7 +1188,7 @@ export function startScheduler({
       lost(entry, now)
       return true
     }
-    const text = promptOf(entry, Date.now())
+    const text = promptOf(veiledEntry(entry, remoteItem), Date.now())
     const typed = codexTyped(text, remoteItem?.session)
     if (codex && !holdCodexDelivery(entry, now, typed)) return false
     const r = await via.send(entry.key, text, {
@@ -1366,7 +1370,7 @@ export function startScheduler({
       if (stopped || !getEntry(entry.id)) return
     }
     const verifyDelivery = isCodexItem(item) && !item.day
-    const text = promptOf(entry, Date.now())
+    const text = promptOf(veiledEntry(entry, item), Date.now())
     const typed = codexTyped(text, item.session)
     if (verifyDelivery && !holdCodexDelivery(entry, now, typed)) return
     const r = await send(deps, item, text, { free: true, draft: true, verifyDelivery })

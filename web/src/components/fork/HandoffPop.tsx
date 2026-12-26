@@ -1,9 +1,11 @@
 // Popup dialog for handing off a session to another agent or Claude profile (#634).
+
 import { type KeyboardEvent, useEffect, useState } from 'react'
 import { NAME_MAX } from '../../../../src/core/launch/names.ts'
 import type { Handoffer, HandoffView } from '../../hooks/useHandoff.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { categoryInfo, catOf } from '../../models/board-view.ts'
+import { movesIntoClosed } from '../../models/profiles.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { ForkIcon } from '../icons.tsx'
@@ -45,6 +47,7 @@ function HandoffForm({ view, handoff }: { view: HandoffView; handoff: Handoffer 
   if (!item) return null
   const lane = categoryInfo(data?.categories ?? [], catOf(ui.moves, item))
   const error = handoff.error
+  const into = movesIntoClosed(data?.profiles, to.startsWith('claude:') ? to.slice('claude:'.length) : '', item.profile)
 
   const submit = (form: HTMLFormElement | null) => {
     if (!form) return
@@ -116,6 +119,11 @@ function HandoffForm({ view, handoff }: { view: HandoffView; handoff: Handoffer 
           />
         </label>
       </div>
+      {into && (
+        <p className="closed-warn" role="alert">
+          {t('prof.closedWarn', { title: into.title })}
+        </p>
+      )}
       {error && (
         <p className="fork-error" role="alert">
           {error.text}

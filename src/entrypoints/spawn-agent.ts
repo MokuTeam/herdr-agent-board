@@ -58,12 +58,14 @@
 //
 // --thread <key> (case files, #488, services/launch/case-start.ts) starts a fresh session from the
 // case's brief, always on this computer, and gives it the thread; the line ends in " thread=<key>".
+import '../services/held-folders.ts'
 import { homedir } from 'node:os'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
-import { loadConfig } from '../adapters/config-file.ts'
+import { loadConfig, readProfilesConfig } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { agyCommand, codexCommand, piCommand } from '../core/launch/agents.ts'
 import {
   CASES_HELP,
@@ -82,6 +84,7 @@ import type { SpawnParty, SpawnTrail } from '../core/spawn-limits.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import type { Config } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
+import { adoptSelf, closedStart, closedView, takeStart } from '../services/closed-profile.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
 import { paneInfo, spawnAgent } from '../services/launch/spawn-agent.ts'
 import type { SpawnGate } from '../services/launch/spawn-gate.ts'
@@ -97,6 +100,7 @@ const launcherChild = process.env[LAUNCHER_CHILD] !== undefined
 delete process.env[LAUNCHER_CHILD]
 // Every launcher the board runs marks the start as the owner's (#815): no session's limits hold.
 const ownerStart = process.env[OWNER_START] !== undefined
+const startMark = process.env[OWNER_START]
 delete process.env[OWNER_START]
 
 /**
@@ -271,11 +275,19 @@ try {
     console.log(`${HELP}\n\n${CASES_HELP}`)
   } else {
     const cfg = loadConfig()
+    // A closed profile's session starts executors of its own alone (#1642); the board's own starts are
+    // the owner's. Only a start the board marked itself is let past; a variable set by hand marks nothing.
+    const boards = (launcherChild || ownerStart) && (!hasClosedProfile(readProfilesConfig()) || takeStart(startMark))
+    const shut = boards ? null : await closedView({ cfg, cwd: process.cwd(), paneOf: paneInfo })
+    if (shut?.stranger || shut?.foreignPane) throw new Error('not available to sessions of this profile')
+    if (shut) adoptSelf(shut)
+    const own = shut && closedStart(o, shut)
     // A session's start passes its limits first (#815), wherever it then runs.
-    const gate = await gateOf(o, cfg)
+    const gate = await gateOf(own ?? o, cfg)
     let started: { line: string; child?: SpawnParty }
     try {
-      started = await start(o, cfg, gate?.trail)
+      // Its own starts here, never placed: no other computer or master is asked.
+      started = own ? await startHere(own, cfg) : await start(o, cfg, gate?.trail)
     } catch (err) {
       // Failed after herdr reported the agent (a dialog, a brief that did not reach): it runs, so it counts.
       gate?.settle(opened === null ? null : '', opened === null ? undefined : { pane: opened })

@@ -693,7 +693,7 @@ export function statusShown(s: NodeStatus | null): string {
     s.sessions.asleep,
     s.memAvailableMb === null ? null : Math.round(s.memAvailableMb / 100),
     load === undefined ? null : Math.round(load * 10),
-    s.profiles.map(p => [p.id, p.loggedIn, p.bundle?.seq ?? null]),
+    s.profiles.map(p => [p.id, p.loggedIn, p.bundle?.seq ?? null, ...(p.closed ? ['closed'] : [])]),
     s.commit,
     s.version,
     s.memTotalMb,
@@ -748,7 +748,7 @@ export interface NodeStatus {
   /** null when the folder, or every folder above it, cannot be read. */
   workRootFreeMb: number | null
   /** loggedIn: null where a folder cannot tell (macOS keeps Claude's login in the Keychain). bundle: the applied one, null before the first. */
-  profiles: { id: string; loggedIn: boolean | null; bundle: { seq: number; hash: string } | null }[]
+  profiles: { id: string; loggedIn: boolean | null; bundle: { seq: number; hash: string } | null; closed?: true }[]
   /** The agents a start may name here, by the board's own rule (core/launch/agents.ts). */
   agents: string[]
   /** Which of core/bundle.ts NODE_PROGRAMS the node has (#603); absent from a node of an older board. */
@@ -766,6 +766,8 @@ export interface NodeStatus {
   updates?: 'git' | 'archive'
   /** The node keeps its own profiles and takes no bundle (#802, `node.ownProfiles`); absent: it takes them. */
   ownProfiles?: true
+  /** Its board holds a closed profile to its own (#1642); absent from a node of an older board. */
+  closedRule?: true
   /**
    * A stamp of its MokuTab functions folder (#864, services/node/fn-sync.ts): another one than at the
    * last sync asks the master for one. Absent without the folder, and from a node of an older board.
@@ -855,6 +857,7 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
       id: p.id as string,
       loggedIn: p.loggedIn as boolean | null,
       bundle: bundleOf(p.bundle),
+      ...(p.closed === true && { closed: true as const }),
     })),
     agents: [...(s.agents as string[])],
     ...(Array.isArray(s.programs) &&
@@ -868,6 +871,7 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
       }),
     ...((s.updates === 'git' || s.updates === 'archive') && { updates: s.updates }),
     ...(s.ownProfiles === true && { ownProfiles: true as const }),
+    ...(s.closedRule === true && { closedRule: true as const }),
     ...(s.answers === true && { answers: true as const }),
     ...(typeof s.functions === 'string' && /^[0-9a-f]{64}$/.test(s.functions) && { functions: s.functions }),
     ...(isNumber(days) && Number.isSafeInteger(days) && days > 0 && { spendMaxDays: days }),

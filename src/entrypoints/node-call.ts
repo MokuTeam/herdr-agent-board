@@ -38,6 +38,8 @@ export interface NodeCall {
   self?: { key: string } | { why: string }
   /** For `board team post|reply --session <target>` (#698): session was named explicitly with --session. */
   claimed?: boolean
+  /** The session is of a closed profile (#1642). */
+  closed?: boolean
   /** For an ask (#1402): false when --session named another session than the one running it. */
   own?: boolean
 }

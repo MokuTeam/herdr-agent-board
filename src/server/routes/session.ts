@@ -24,6 +24,7 @@ import { sessionCommands } from '../../adapters/slash-commands.ts'
 import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
+import { namesAnother } from '../../core/closed-view.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { limitText, parseCompactLimit } from '../../core/compact.ts'
 import { cardShows } from '../../core/decisions.ts'
@@ -342,6 +343,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     if (held)
       return { ok: false, busy: true, ...(held !== 'busy' && { held }), error: t('err.working', { name: item.name }) }
     const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
+    if (fresh.closed && namesAnother(text))
+      return { ok: false, code: 'closed', error: 'not typed: this session is of a closed profile' }
     // The send says how it went in the log, whichever way (#1327); only what it was, never the words.
     const sent = await send(deps, fresh, text, {
       look: true,
@@ -394,6 +397,8 @@ function urgent(app: SessionApp, item: Item, body: Body): Promise<Result> {
     const moved = item.sleeping && !!item.session
     if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved))
       return { ...changed(item), why: 'session changed in pane' }
+    if (fresh.closed && namesAnother(text))
+      return { ok: false, error: 'not typed: this session is of a closed profile', why: 'closed profile' }
     return sendUrgent(deps, fresh, text)
   })
 }

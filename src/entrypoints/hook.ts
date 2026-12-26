@@ -23,9 +23,10 @@
 // `board resume …` after a restart (core/resume.ts), by a process of its own; every other session
 // is left to herdr's own `claude --resume <id>`, and nothing more is read or started for it.
 // Claude Code waits for it: an empty or broken input ends it at once, silently, with exit code 0.
+import '../services/held-folders.ts'
 import { homedir } from 'node:os'
 import { type CardPatch, isProjectMaster, readCard, writeCard } from '../adapters/cards.ts'
-import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
+import { loadConfig, readConfigFile, readProfilesConfig } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
@@ -37,6 +38,7 @@ import { readStdin } from '../adapters/stdin.ts'
 import { claudeTurnStopped } from '../core/board.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
+import { closedBriefLine, hasClosedProfile, ownLanes } from '../core/closed-view.ts'
 import {
   answeredQuestions,
   askEntryOf,
@@ -123,6 +125,16 @@ async function main(): Promise<void> {
   const pane = process.env.HERDR_PANE_ID
   if (!sid || typeof sid !== 'string' || !pane) return
   const nativeClaude = process.env.HERDR_ENV === '1' && !process.env.PI_CODING_AGENT && !input.agent_id
+  // A closed profile's session (#1642): its own lane, and nothing of the owner's or of others'. An
+  // input that names a session other than the one this process is gets nothing done.
+  const closed = hasClosedProfile(readProfilesConfig())
+    ? await (await import('../services/closed-profile.ts')).closedView({
+        cfg: loadConfig(),
+        cwd: text(input.cwd) ?? '',
+        session: sid,
+      })
+    : null
+  if (closed?.stranger) return
   if (event === 'SessionEnd') {
     if (nativeClaude && input.reason === 'clear' && isProjectMaster(sid)) {
       const { noteClaudeClear } = await import('../adapters/claude-clear.ts')
@@ -144,7 +156,7 @@ async function main(): Promise<void> {
     if (!input.agent_id) writeCard(sid, { lastStopAt: now })
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
-      const bridgeKey = await boardKeyOf(pane, sid)
+      const bridgeKey = closed ? null : await boardKeyOf(pane, sid)
       const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
       const claude = !bridgeKey && !process.env.PI_CODING_AGENT && !input.agent_id ? {} : undefined
       await threadTurn(cfg, key, 'stop', pane, now, undefined, bridgeKey ?? sid, undefined, claude).catch(() => {})
@@ -195,7 +207,8 @@ async function main(): Promise<void> {
   // A pi session's ask and wait are on pi's card; the brief stays with the Claude session it went to.
   // pi's card is told the profile too: the folder this Claude runs in is the account pi's turn
   // goes to, whichever of the bridge's providers it took.
-  const boardKey = event === 'UserPromptSubmit' ? await boardKeyOf(pane, sid) : null
+  // A closed session has its own card alone: what a pane might name is not asked.
+  const boardKey = event === 'UserPromptSubmit' && !closed ? await boardKeyOf(pane, sid) : null
   if (event === 'UserPromptSubmit') {
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
@@ -261,23 +274,24 @@ async function main(): Promise<void> {
     const team = teamConfig(cfg.team) !== null || via.team
     // The lanes as cfg's, sub-lanes (#1251) as the gates read them: `gated` is cfg without `node`.
     context = brief(
-      gated,
+      closed ? ownLanes(gated, closed.lane) : gated,
       card,
       text(input.cwd) ?? '',
       process.env,
       'Claude',
       presence,
       todosConfig(gated.todos),
-      sinks,
-      calendar,
+      closed ? [] : sinks,
+      !closed && calendar,
       // Threads (#379), only while config.json turns them on: else the brief is as it was.
-      threadsConfig(cfg.threads) ?? threadsConfig(via.threads),
+      closed ? null : (threadsConfig(cfg.threads) ?? threadsConfig(via.threads)),
       // Watches (#486), only while config.json turns them on: else the brief is as it was.
       watchesConfig(gated.watches) !== null,
       // Decisions (#487), likewise.
-      decisionsConfig(gated.decisions),
-      { mcp, team, workdeskSession: sid, services: anyAnswerGrant() },
+      closed ? null : decisionsConfig(gated.decisions),
+      { mcp, team: !closed && team, workdeskSession: sid, services: !closed && anyAnswerGrant() },
     )
+    if (closed) context = `${context}\n${closedBriefLine}`
     // The presence a node's master last said, when it has not been heard from for a while: its age.
     const stale = presence && presence === via.presence ? staleFlagsLine(flags, Date.now()) : null
     if (stale) context = `${context}\n${stale}`

@@ -293,3 +293,8 @@ describe('appearing cards', () => {
     expect(appearing(['s1'], new Set(['x']), aliases)).toEqual(['s1'])
   })
 })
+
+test('#1642 the search finds a card by the code a closed session calls it', () => {
+  const items = [item({ key: 'a', code: 'S-1a2b3' }), item({ key: 'b' })]
+  expect(keys(visibleItems(items, { query: 's-1a2b3', sleepers: true, categories, categoryOf }))).toEqual(['a'])
+})

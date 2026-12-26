@@ -69,6 +69,7 @@ export function masterFlagsFor(
         presence: { state: presence.state, since: presence.since, by: presence.by, mode: presenceOn.mode },
       }),
     ...(pageOpen && { pageOpen: true as const }),
+    closedRule: true as const,
     ...(zone && { zone }),
   }
 }

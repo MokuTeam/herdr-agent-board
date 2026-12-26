@@ -1089,6 +1089,63 @@ launcher. Where the separate herdr-wake plugin's SessionStart hook is in the pro
 it into `~/.claude` only) and its `wakeCommand` is one of its own, herdr-wake reports that command
 and the board reports nothing.
 
+### A closed profile
+
+`"closed": true` on an entry of `profiles` in config.json (off by default) keeps one profile's
+account from receiving the rest of the board: what the board puts into its sessions' context goes to
+that account. A session of a closed profile gets its own lane, its own card, reminders and tasks,
+and the sessions of its own profile (the brief, ListAgents, `board cats`, `list`, `agents`,
+`tail`); another lane or session answers as one that does not exist.
+
+- **Messages.** It writes by name to its own profile alone. A message from outside reaches it with
+  its text unchanged, signed `the board (S-7k2fq)` and with an address that answers it once
+  (`board send reply-… "<text>"`). The code tells two senders apart; nothing can be opened or sent
+  by it. Whoever writes to a closed session sees it marked (`board agents`, ListAgents, the line
+  `board send` prints): **the text goes as written, so keep other names and paths out of it.**
+- **Threads.** It reads (`show`, `list`, `changes`) and reports into (`post`, `done`, `ask`) the
+  threads of its own lane that a session of its profile takes part in; others in them are codes.
+  Their titles, summaries and entries stay as their authors wrote them.
+- **Notices** the board composes about others are replaced by one line without names.
+
+- **A master of its own.** It makes and changes the threads of its own lane (`new`, `set`,
+  `watch`), hands them to sessions of its profile, starts executors with `spawn-agent` (its own
+  profile and lane, on this computer; they are closed from their first turn) and puts its profile's
+  sessions to sleep.
+
+Every other command is refused for it, and so are another profile, lane or computer. Turn it on in
+Settings, Profiles; with it on, each card's tooltip and the page's search know the code a closed
+session is told. Moving a conversation into a closed profile (move, fork, handoff, switch) asks
+first: it goes there whole. `board move`, `handoff` and `switch` take `--into-closed` for that.
+
+- **Paired computers.** Set it on the computer whose profile it is. A closed session on a node works
+  by the same rules through the main board: the threads of its lane, messages to its own profile,
+  answers to an address. That needs a main board of this version; with an older one it can only
+  answer a message, and lines that name a sender are not typed into it. A node too old for the rule,
+  or whose own config.json leaves that profile open, is named in Settings as not yet holding it:
+  what the main board types into its sessions is held to the rule, the node's own `board` command
+  is not.
+- **Verified threads.** No verifier is started for a closed session's done: it waits on the owner.
+
+The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
+from the profile folder a parent process is registered in. Which session a closed caller is, the
+parents say alone (that registry): a session id or `HERDR_PANE_ID` in the env counts only where it
+agrees, and a caller the parents do not name is refused (on Windows that was not checked). With a
+closed profile present, a Claude session whose profile it cannot tell counts as closed. Codex, agy
+and pi are unaffected. While config.json does not parse, the sessions of the profiles it closed
+last are refused until it reads again.
+
+A closed session cannot move the board's folders: with a closed profile in the usual place
+(`~/.config`, `~/.local/state` of the home the system has for you), its `APPDATA`,
+`LOCALAPPDATA`, `HERDR_BOARD_CARDS_DIR` and `HOME` are not read (not on Windows).
+
+It filters what the board hands out, and no more. It holds an agent's ordinary work, any `board`
+command, and a borrowed id, flag or variable, except on Windows: there a moved folder is not
+checked at all, and telling the caller by its parents was not tried. A session with a shell that means to can still read the
+board's config and state folders and other profiles' transcripts on disk, change config.json, call the
+board's loopback port by hand (the board cannot tell who calls), ask `herdr` itself (`herdr pane
+list` and `pane read` show every session and its screen), or run a command cut off from its parents.
+To close that, deny the profile those paths and the port in its Claude permissions or sandbox.
+
 ## pi
 
 [pi](https://pi.dev) sessions in herdr are on the board too. herdr reports a pi pane's session by

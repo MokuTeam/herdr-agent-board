@@ -17,15 +17,18 @@
 // The tool list is fixed and short: it is part of every session's cached prefix.
 
 import { join } from 'node:path'
+import { readProfilesConfig } from '../adapters/config-file.ts'
 import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
 import { SERVICE_OK } from '../core/decisions.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
 import { isMessageId } from '../core/team.ts'
+import { VIA_MCP } from '../services/closed-profile.ts'
 import type { readLocalAttachment } from '../services/local-attachment-read.ts'
 import { answerForOwner, auditAnswer, type ServiceAnswersApp, serviceQuestions } from '../services/service-answers.ts'
 import type { readTeamAttachment, TeamAttachmentRequest } from '../services/team-attachment-read.ts'
@@ -265,6 +268,11 @@ export const HTTP_TOOLS = [
         device: { type: 'string', description: 'Target device id, or local (with optional dry_run)' },
         when_free: { type: 'boolean', description: 'profile: wait until busy sessions are free' },
         dry_run: { type: 'boolean', description: 'device: show what would move without moving' },
+        into_closed: {
+          type: 'boolean',
+          description:
+            'profile: yes to a move into a closed profile, where the whole conversation goes with everything already in it',
+        },
       },
       required: ['targets'],
       additionalProperties: false,
@@ -488,6 +496,7 @@ function moveArgv(a: Record<string, unknown>): string[] {
     ...(profile ? ['--profile', profile] : ['--device', device as string]),
     ...(a.when_free === true ? ['--when-free'] : []),
     ...(a.dry_run === true ? ['--dry-run'] : []),
+    ...(a.into_closed === true ? ['--into-closed'] : []),
     '--',
     ...targets,
   ]
@@ -725,6 +734,7 @@ const CALLER_ENV = [
   'AGENT_BOARD_PATHCONV',
   'MSYS2_ARG_CONV_EXCL',
   MCP_CALLER,
+  VIA_MCP,
 ] as const
 
 /** The child's environment for `caller`. */
@@ -818,7 +828,13 @@ export function childRunner(o: {
     try {
       proc = Bun.spawn([process.execPath, file, ...run.argv], {
         cwd,
-        env: callerEnv(o.env(), caller),
+        env: {
+          ...callerEnv(o.env(), caller),
+          // Only with a closed profile (#1642): who asks through here is no owner at a terminal.
+          ...(hasClosedProfile(readProfilesConfig()) && {
+            [VIA_MCP]: caller?.agent && caller.agent !== 'claude' ? caller.agent : '1',
+          }),
+        },
         stdin: 'ignore',
         stdout: 'pipe',
         stderr: 'pipe',

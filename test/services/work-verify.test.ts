@@ -2,11 +2,13 @@
 // as the sessions run it, the board's verifier side over a host that records what it would start and
 // archive, the schedule and the database in a temp state folder. The start against the fake herdr is
 // test/server/verify.test.ts.
+
 import { describe, expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { getArchived, updateArchived } from '../../src/adapters/archive-store.ts'
+import { configFile } from '../../src/adapters/config-file.ts'
 import { type BoardDb, openDb } from '../../src/adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { entriesOf, getThread, rekeySession, setScope, threadByKey } from '../../src/adapters/work-thread-store.ts'
@@ -1661,4 +1663,48 @@ test('a thread that waited on the owner before the update stays there; its creat
   expect(s.head('atlas-1')).toMatchObject({ status: 'owner', waitingOn: SAID['second fail'] })
   expect((await s.run(master, ['done', 'atlas-1', 'fine'])).out).toContain('proposed done, the owner confirms')
   withDb(db => expect(entriesOf(db, s.head('atlas-1').id).filter(e => e.set?.verdict)).toHaveLength(2))
+})
+
+test('#1642 a closed profile’s worker gets no verifier: the thread says so and waits on the owner', async () => {
+  const s = setUp()
+  mkdirSync(dirname(configFile()), { recursive: true })
+  writeFileSync(configFile(), JSON.stringify({ profiles: [{ id: 'work', dir: join(s.dir, 'cw'), closed: true }] }))
+  const worker = s.items[0] as Item
+  worker.profile = 'work'
+  await verifyThread(s)
+  await s.run(ben, ['done', 'atlas-1', 'all rows mapped'])
+  await s.verifier().sweep(async () => s.items)
+  assert.deepEqual(s.started, [])
+  expect(s.head('atlas-1').status).toBe('owner')
+  expect(s.head('atlas-1').waitingOn).toContain('closed profile')
+})
+
+test('#1642 a closed worker archived before the verifier’s turn gets none either', async () => {
+  const s = setUp()
+  mkdirSync(dirname(configFile()), { recursive: true })
+  writeFileSync(configFile(), JSON.stringify({ profiles: [{ id: 'work', dir: join(s.dir, 'cw'), closed: true }] }))
+  await verifyThread(s)
+  await s.run(ben, ['done', 'atlas-1', 'all rows mapped'])
+  const worker = s.items[0] as Item
+  updateArchived(
+    worker.key,
+    () =>
+      ({
+        key: worker.key,
+        session: worker.key,
+        state: 'archived',
+        name: worker.name,
+        cwd: worker.cwd ?? s.dir,
+        agent: 'claude',
+        profile: 'work',
+        category: worker.category,
+        archivedAt: NOW,
+        by: 'agent',
+        held: [],
+      }) as never,
+  )
+  expect(getArchived(worker.key)?.profile).toBe('work')
+  await s.verifier().sweep(async () => s.items.slice(1))
+  assert.deepEqual(s.started, [])
+  expect(s.head('atlas-1').waitingOn).toContain('closed profile')
 })
