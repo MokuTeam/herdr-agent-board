@@ -6,7 +6,8 @@
 // what MokuPilot on the viewer's computer needs. A choice goes to the board at once (POST
 // /api/mokupilot), and the panel asks again.
 import { useCallback, useEffect, useState } from 'react'
-import { api, errorText } from '../../api/client.ts'
+import type { LiveSnapshot } from '../../../../src/core/mokupilot-live.ts'
+import { api, errorText, postJson } from '../../api/client.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import {
@@ -31,7 +32,7 @@ export interface MokupilotPanelProps {
 
 export function MokupilotPanel({ open, onClose, back }: MokupilotPanelProps) {
   const t = useT()
-  const { canEdit, toast } = useBoardContext()
+  const { canEdit, toast, data } = useBoardContext()
   const latest = useLatest({ t, toast })
   const [view, setView] = useState<MokupilotView | null>(null)
   const [saving, setSaving] = useState(false)
@@ -93,6 +94,7 @@ export function MokupilotPanel({ open, onClose, back }: MokupilotPanelProps) {
         </>
       }
     >
+      {open && canEdit && data?.fsToken && !view?.off && <LiveCall token={data.fsToken} />}
       <MokupilotBody
         view={view}
         disabled={!canEdit || !view || saving}
@@ -192,5 +194,89 @@ export function MokupilotBody({ view, disabled, launching, onChoose, onLaunch }:
         ))}
       </div>
     </div>
+  )
+}
+
+function LiveCall({ token }: { token: string }) {
+  const t = useT()
+  const [active, setActive] = useState(false)
+  const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null)
+  useEffect(() => {
+    if (!active) return
+    const abort = new AbortController()
+    async function read() {
+      const res = await postJson(
+        `/api/mokupilot/live?t=${encodeURIComponent(token)}`,
+        {},
+        { signal: abort.signal, redirect: 'error' },
+      )
+      if (!res.ok || !res.body) return
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+      let pending = ''
+      while (!abort.signal.aborted) {
+        const chunk = await reader.read()
+        if (chunk.done) return
+        const parts = (pending + chunk.value).split('\n')
+        pending = parts.pop() ?? ''
+        for (const part of parts) if (!abort.signal.aborted) setSnapshot(JSON.parse(part))
+      }
+    }
+    void read()
+      .catch(() => {})
+      .finally(() => {
+        if (!abort.signal.aborted) setSnapshot(null)
+      })
+    return () => {
+      abort.abort()
+      setSnapshot(null)
+    }
+  }, [active, token])
+  return (
+    <details onToggle={e => setActive(e.currentTarget.open)}>
+      <summary>{t('mokupilot.live')}</summary>
+      {snapshot ? <LiveText value={snapshot} /> : <p>{t('mokupilot.unavailable')}</p>}
+    </details>
+  )
+}
+
+export function LiveText({ value }: { value: LiveSnapshot }) {
+  const t = useT()
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  if (!value.phase) return <p>{t('mokupilot.idle')}</p>
+  const label = (key: 'mic' | 'system') => t(key === 'mic' ? 'mokupilot.mic' : 'mokupilot.system')
+  return (
+    <section style={{ overflowWrap: 'anywhere' }}>
+      {value.phase === 'interrupted' && <strong>{t('mokupilot.interrupted')}</strong>}
+      {value.phase === 'paused' && <strong>{t('mokupilot.paused')}</strong>}
+      {value.fault && <p role="alert">{t('mokupilot.fault')}</p>}
+      {(['mic', 'system'] as const).map(
+        k =>
+          value.phase === 'recording' &&
+          (value.quiet[k] ?? Infinity) <= now && (
+            <p key={k}>
+              {label(k)} · {t('mokupilot.silent')}
+            </p>
+          ),
+      )}
+      {value.lines.map(l => (
+        <p key={l.id}>
+          <bdi>{l.voice || label(l.source)}</bdi> · <bdi>{l.text}</bdi>
+        </p>
+      ))}
+      {(['mic', 'system'] as const).map(
+        k =>
+          value.partials[k] && (
+            <p key={k}>
+              <i>
+                {label(k)} · <bdi>{value.partials[k]}</bdi>
+              </i>
+            </p>
+          ),
+      )}
+    </section>
   )
 }
