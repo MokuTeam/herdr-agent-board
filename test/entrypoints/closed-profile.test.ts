@@ -167,6 +167,7 @@ const PROBES: string[][] = [
   ['compact'],
   ['presence'],
   ['sleep', OTHER],
+  ['wait', 'CI', '--probe', 'true'],
   ['mcp'],
   ...Object.entries(CLOSED_COMMANDS)
     .filter(([, kind]) => kind === 'refused')
@@ -414,4 +415,11 @@ test('#1642 folders moved by the env do not take the closed profile away', async
   const other = { CLAUDE_CONFIG_DIR: own, CLAUDE_CODE_SESSION_ID: OTHER, BOARD_TEST_USUAL: usual }
   const lanes = await run(box, 'cli.ts', ['cats'], { ...other, APPDATA: nowhere, LOCALAPPDATA: nowhere })
   expect(lanes.text).not.toContain('minelane')
+})
+
+test('#1642 a closed session sets no watch: the board would run its command outside its sandbox', async () => {
+  const { box, work } = await world(true, { watches: true })
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  const r = await run(box, 'cli.ts', ['wait', 'CI', '--probe', 'true'], env)
+  expect(r.text).toContain('not available')
 })

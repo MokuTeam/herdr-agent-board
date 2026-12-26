@@ -716,6 +716,8 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
   if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
   if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
   if (cmd === 'presence' && words.length > 0) throw refused()
+  // A watch's command is the board's to run, outside this session's permissions: not for it.
+  if (cmd === 'wait' && flagWords.includes('--probe')) throw refused()
   if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
     const id = words[0].toLowerCase()
     const own = (await resolveSession()).key
