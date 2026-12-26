@@ -268,6 +268,11 @@ export const HTTP_TOOLS = [
         device: { type: 'string', description: 'Target device id, or local (with optional dry_run)' },
         when_free: { type: 'boolean', description: 'profile: wait until busy sessions are free' },
         dry_run: { type: 'boolean', description: 'device: show what would move without moving' },
+        into_closed: {
+          type: 'boolean',
+          description:
+            'profile: yes to a move into a closed profile, where the whole conversation goes with everything already in it',
+        },
       },
       required: ['targets'],
       additionalProperties: false,
@@ -491,6 +496,7 @@ function moveArgv(a: Record<string, unknown>): string[] {
     ...(profile ? ['--profile', profile] : ['--device', device as string]),
     ...(a.when_free === true ? ['--when-free'] : []),
     ...(a.dry_run === true ? ['--dry-run'] : []),
+    ...(a.into_closed === true ? ['--into-closed'] : []),
     '--',
     ...targets,
   ]
