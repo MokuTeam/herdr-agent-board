@@ -138,10 +138,16 @@ test.each([
     'src/adapters/ssh.ts',
   ])
     expect(rel.filter(f => f.startsWith(banned))).toEqual([])
-  // By name, the translations' words apart (core/i18n/launch-strings.ts is text).
+  // By name, the translations' words apart (core/i18n/launch-strings.ts is text), and three pure
+  // rules the schedule's entries are checked by: what a model, a session name and a spawn's
+  // arguments may be. The walk goes through their imports too.
+  const pure = ['model', 'names', 'spawn-args'].map(n => `src/core/launch/${n}.ts`)
   expect(
     rel.filter(
-      f => !f.startsWith('src/core/i18n/') && (/\/(launch|term|spawn)[^/]*\.ts$/.test(f) || f.includes('/launch/')),
+      f =>
+        !f.startsWith('src/core/i18n/') &&
+        !pure.includes(f) &&
+        (/\/(launch|term|spawn)[^/]*\.ts$/.test(f) || f.includes('/launch/')),
     ),
   ).toEqual([])
   expect([...modules].filter(m => /child_process|^bun$|worker_threads|^node:net$|^node:http/.test(m))).toEqual([])

@@ -5,7 +5,7 @@
 // called: key-files.ts.
 import { applyTodo, type Todo, type TodoOp, todosOf } from '../core/todos.ts'
 import type { Card } from '../core/types.ts'
-import { readClearMove } from './claude-clear.ts'
+import { readClearMove } from './claude-clear-moves.ts'
 import { isRecord } from './json-store.ts'
 import { keyFiles } from './key-files.ts'
 import { cardsDir } from './paths.ts'
