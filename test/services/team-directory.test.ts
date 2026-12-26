@@ -26,6 +26,8 @@ import {
   OUR_CAPS,
   sign,
 } from '../../src/core/team.ts'
+import { addressTarget } from '../../src/core/team-directory.ts'
+import { MAX_DIRECTORY } from '../../src/core/team-wire.ts'
 import { backoffMs } from '../../src/core/tunnel.ts'
 import {
   createTeamRouter,
@@ -918,5 +920,466 @@ describe('addressedUnread (#880)', () => {
     // Archived / removed session
     archive('sess-acme')
     expect(w.router.addressedUnread()).toEqual({})
+  })
+})
+
+describe("a published address of this board's agent is no lane's name (#1653)", () => {
+  /** A session in a shared lane whose handle is the name of one that is not: `@me.globex`. */
+  async function own(peers: ('anna' | 'ben')[] = ['anna']) {
+    const w = await world()
+    w.items.push({ key: 'sess-own', name: 'globex', category: 'acme' })
+    changeAgents(x => {
+      x.peers[w.P.pub] = { on: true, lanes: ['acme'] }
+      x.peers.team = { on: true, lanes: ['acme'] }
+      if (peers.includes('ben')) x.peers[w.Q.pub] = { on: true, lanes: ['acme'] }
+    })
+    return w
+  }
+  const session = { key: 'sess-own' }
+  const HELD = { ok: true, sent: false, reason: 'lane_name', detail: 'globex' }
+
+  test('a reply that repeats it goes as written; the name anywhere else is still held', async () => {
+    const w = await own()
+    expect(await w.router.syncDirectory()).toBe(1)
+    const text = '@me.globex pong'
+    expect(await w.router.agentPost({ to: w.P.pub, text, session })).toMatchObject({ sent: true })
+    expect(sent(w.ws).at(-1)?.body.text).toBe(text)
+    expect(await w.router.agentPost({ to: w.P.pub, text: 'ping @ME.globex, pong', session })).toMatchObject({
+      sent: true,
+    })
+    for (const goes of ['done @me.globex.', '@me.globex. Done', '(@me.globex)', 'here (@me.globex).'])
+      expect(await w.router.agentPost({ to: w.P.pub, text: goes, session })).toMatchObject({ sent: true })
+    for (const held of [
+      'https://example.com/(@me.globex)',
+      '@me.globex.)x',
+      '@me.globex globex',
+      '@me.globex,globex',
+      'see globex.md',
+      'https://example.com/@me.globex',
+      '@me.globex.md',
+      '@me.globex-client',
+      '@me.globex.other',
+      '@me.globexx globex',
+      'x@me.globex',
+      '@me.Globex',
+      '@anna.globex',
+      '@me.globex@me.globex',
+    ])
+      expect(await w.router.agentPost({ to: w.P.pub, text: held, session })).toMatchObject(HELD)
+    expect(
+      await w.router.agentPost({ to: w.P.pub, thread: { title: '@me.globex' }, text: 'hi', session }),
+    ).toMatchObject(HELD)
+  })
+
+  test('in backticks, quotes or bold it is the same address; anything joined to it is not', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    for (const goes of [
+      '`@me.globex` pong',
+      '"@me.globex" pong',
+      "'@me.globex', pong",
+      '«@me.globex»: pong',
+      '“@me.globex” pong',
+      '„@me.globex“ pong',
+      '**@me.globex** pong',
+      'to `@me.globex`.',
+      '**@me.globex.** Done',
+      '(`@me.globex`)',
+    ])
+      expect(await w.router.agentPost({ to: w.P.pub, text: goes, session })).toMatchObject({ sent: true })
+    for (const held of [
+      '`@me.globex`client',
+      '`@me.globex-client`',
+      '**@me.globexx** globex',
+      'x`@me.globex`',
+      'https://example.com/?q="@me.globex"',
+      '`@me.globex` globex',
+      'https://example.com/?q=(`@me.globex`)',
+    ])
+      expect(await w.router.agentPost({ to: w.P.pub, text: held, session })).toMatchObject(HELD)
+  })
+
+  test('the address is no secret check: that reads the whole text', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const text = '@me.globex ghp_abcdefghijklmnopqrstuvwxyz0123'
+    expect(await w.router.agentPost({ to: w.P.pub, text, session })).toMatchObject({ reason: 'secret' })
+  })
+
+  test('not sent to them yet: held; sent, another session may write it too', async () => {
+    const w = await own()
+    const text = '@me.globex pong'
+    expect(await w.router.agentPost({ to: w.P.pub, text, session })).toMatchObject(HELD)
+    await w.router.syncDirectory()
+    expect(await w.router.agentPost({ to: w.P.pub, text, session: { key: 'sess-acme' } })).toMatchObject({ sent: true })
+    expect(await w.router.agentPost({ to: w.P.pub, text: '@me.globex-2 pong', session })).toMatchObject(HELD)
+  })
+
+  test('the team: every member was sent it, else held', async () => {
+    const w = await own()
+    expect(await w.router.syncDirectory()).toBe(1)
+    const text = '@me.globex pong'
+    const thread = { id: 'general' }
+    expect(await w.router.agentPost({ to: 'team', thread, text, session })).toMatchObject(HELD)
+    changeAgents(x => {
+      x.peers[w.Q.pub] = { on: true, lanes: ['acme'] }
+    })
+    expect(await w.router.syncDirectory()).toBe(1)
+    expect(await w.router.agentPost({ to: 'team', thread, text, session })).toMatchObject({ sent: true })
+  })
+
+  test('a member of the channel has agents off, another wrote the address: a reply to that message goes', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members: [w.me, w.P.pub, w.Q.pub].sort() }
+    const asked = await deliver(w, w.P, { text: '@me.globex ping?', thread: ch })
+    const later = await deliver(w, w.P, { text: 'and?', thread: ch })
+    // A code nobody was sent: a guess, whoever writes it.
+    const made = await deliver(w, w.P, { text: 'is (@me.globex-zz) there?', thread: ch })
+    changeAgents(x => {
+      x.peers[`team/${ch.id}`] = { on: true, lanes: ['acme'] }
+    })
+    const post = (text: string, replyTo?: string) =>
+      w.router.agentPost({
+        to: 'team',
+        thread: { id: ch.id },
+        text,
+        session: { key: 'sess-acme' },
+        ...(replyTo && { replyTo }),
+      })
+    expect(await post('@me.globex pong', asked)).toMatchObject({ sent: true })
+    expect(await post('@me.globex-zz is away', made)).toMatchObject(HELD)
+    expect(await post('@me.globex later', later)).toMatchObject(HELD)
+    expect(await post('@me.globex unasked')).toMatchObject(HELD)
+    expect(await post('@me.globex globex', asked)).toMatchObject(HELD)
+    // This board's own message is no ground.
+    const mine = await w.s.svc.post({ to: 'team', thread: { id: ch.id } }, '@me.globex mine', { by: 'ui' })
+    expect(mine.ok).toBe(true)
+    const ours = w.s.svc.threadLines(`team/${ch.id}`).find(l => l.dir === 'out')
+    expect(await post('@me.globex again', ours?.id)).toMatchObject(HELD)
+  })
+
+  test('a directory that expired unread counts for nobody', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const asked = await deliver(w, w.P, { text: '@me.globex ping?' })
+    changeDirectoryState(d => {
+      ;(d.sent[w.P.pub] as { state: string }).state = 'expired'
+    })
+    const to = { to: w.P.pub, session }
+    expect(await w.router.agentPost({ ...to, text: '@me.globex pong' })).toMatchObject(HELD)
+    expect(await w.router.agentPost({ ...to, text: '@me.globex yes', replyTo: asked })).toMatchObject(HELD)
+  })
+
+  test('a channel counts its members only', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const channel = async (members: string[]) => {
+      const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members: members.sort() }
+      await deliver(w, w.P, { text: 'ping', thread: ch })
+      changeAgents(x => {
+        x.peers[`team/${ch.id}`] = { on: true, lanes: ['acme'] }
+      })
+      return w.router.agentPost({ to: 'team', thread: { id: ch.id }, text: '@me.globex pong', session })
+    }
+    expect(await channel([w.me, w.P.pub])).toMatchObject({ sent: true })
+    expect(await channel([w.me, w.P.pub, w.Q.pub])).toMatchObject(HELD)
+  })
+})
+
+describe('short addresses, read by the board that gets the message (#1656)', () => {
+  /** acme-work published as `desk`, globex-work as `board`; Anna shares both lanes. */
+  async function short(lanes = ['acme', 'globex']) {
+    const w = await world()
+    shareWithAnna(w, lanes)
+    await w.router.syncDirectory()
+    await word(w, sent(w.ws)[0]?.id, 'acked', w.P)
+    return w
+  }
+  const publish = (w: World) => {
+    expect(w.router.publishAlias('sess-acme', 'desk')).toEqual({ ok: true })
+    expect(w.router.publishAlias('sess-globex', 'lead')).toEqual({ ok: true })
+  }
+  /** What the notice for one message says, and to whom. */
+  async function ask(w: World, text: string, thread?: { id: string; title: string; group?: true; members?: string[] }) {
+    w.schedule.entries.length = 0
+    w.s.clock.skew(600_000)
+    await deliver(w, w.P, { text, thread: thread ?? { id: crypto.randomUUID(), title: 'T' } })
+    return w.schedule.entries.map(e => `${e.key}: ${e.text}`)
+  }
+  const to = (key: string) => [expect.stringContaining(`${key}: `)]
+  const reached = async (w: World, text: string, key: string, address: string) => {
+    const got = await ask(w, text)
+    expect(got).toEqual(to(key))
+    expect(got[0]).toContain(`wrote to you as @${address} in`)
+  }
+  const unreached = async (w: World, text: string, address: string) => {
+    const got = await ask(w, text)
+    expect(got).toEqual(to('sess-listener'))
+    expect(got[0]).toContain(`to @${address}, which reaches no agent here now`)
+  }
+  const plain = async (w: World, text: string) => {
+    const got = await ask(w, text)
+    expect(got).toHaveLength(1)
+    expect(got[0]).toContain('sess-listener: ')
+    expect(got[0]).not.toContain('reaches no agent')
+    expect(got[0]).not.toContain('to you as')
+  }
+
+  test('@alias and @alias.agent reach the session; what starts otherwise is a message as before', async () => {
+    const w = await short()
+    publish(w)
+    await reached(w, '@desk ping?', 'sess-acme', 'desk')
+    await reached(w, '@Desk.lead, look', 'sess-globex', 'Desk.lead')
+    await reached(w, '@desk.globex-work.', 'sess-globex', 'desk.globex-work')
+    await unreached(w, '@desk.nobody hi', 'desk.nobody')
+    for (const text of ['hi @desk', '@desks hi', '@desk-board hi', '@desk/board', '@anna.desk hi', '@nobody hi'])
+      await plain(w, text)
+  })
+
+  test("a word two boards publish, or a member's name, is no one's", async () => {
+    const w = await short()
+    publish(w)
+    changeDirectoryState(d => {
+      d.got[w.Q.pub] = { list: [{ code: 'x', alias: 'Desk' }], ts: new Date().toISOString(), id: 'd' }
+      d.aliases['sess-globex'] = 'anna'
+    })
+    await unreached(w, '@desk ping', 'desk')
+    await unreached(w, '@anna ping', 'anna')
+  })
+
+  test('at is a handle before it is an alias, and works as before', async () => {
+    const w = await short()
+    publish(w)
+    w.schedule.entries.length = 0
+    await deliver(w, w.P, { text: '@lead hi', thread: { id: crypto.randomUUID(), title: 'T' }, at: 'acme-work' })
+    expect(w.schedule.entries.map(e => e.key)).toEqual(['sess-acme'])
+    expect(w.router.publishAlias('sess-globex', 'acme-work')).toEqual({ ok: false, error: 'alias_taken' })
+    expect(w.router.publishAlias('sess-globex', 'DESK')).toEqual({ ok: false, error: 'alias_taken' })
+  })
+
+  test("an archived session's handle may become an alias; it never comes back to that session", async () => {
+    const w = await short()
+    // Gone from the board but not archived (asleep, a node without link, an empty board): still taken.
+    const [old] = w.items.splice(0, 1)
+    expect(w.router.publishAlias('sess-globex', 'acme-work')).toEqual({ ok: false, error: 'alias_taken' })
+    w.items.unshift(old as RouterItem)
+    archive('sess-acme')
+    expect(w.router.publishAlias('sess-globex', 'acme-work')).toEqual({ ok: true })
+    expect(readDirectoryState().handles['sess-acme']).toBe('acme-work-2')
+    expect(w.router.exposed([w.P.pub])).toMatchObject([{ alias: 'acme-work', former: true }])
+    for (const at of ['acme-work', undefined]) {
+      w.schedule.entries.length = 0
+      w.s.clock.skew(600_000)
+      const thread = { id: crypto.randomUUID(), title: 'T' }
+      await deliver(w, w.P, { text: at ? 'hi' : '@acme-work hi', thread, ...(at && { at }) })
+      expect(w.schedule.entries.map(e => e.key)).toEqual(['sess-globex'])
+    }
+    // A new session of that name does not take the word.
+    w.items.push({ key: 'sess-new', name: 'acme-work', category: 'acme' })
+    await w.router.syncDirectory()
+    expect(readDirectoryState().handles['sess-new']).not.toBe('acme-work')
+    // The alias taken off, and the session with it archived: the listener hears, with a note.
+    expect(w.router.publishAlias('sess-globex', null)).toEqual({ ok: true })
+    await unreached(w, '@acme-work hi', 'acme-work')
+    w.items.push({ key: 'sess-later', name: 'acme-work', category: 'acme' })
+    await w.router.syncDirectory()
+    expect(readDirectoryState().handles['sess-later']).not.toBe('acme-work')
+    expect(w.router.publishAlias('sess-globex', 'acme-work')).toEqual({ ok: true })
+    archive('sess-globex')
+    await unreached(w, '@acme-work hi', 'acme-work')
+  })
+
+  test("access is the lane of the session with the alias; a channel's own lanes count there only", async () => {
+    const w = await short()
+    publish(w)
+    shareWithAnna(w, ['acme'])
+    await unreached(w, '@lead hi', 'lead')
+    const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members: [w.me, w.P.pub].sort() }
+    changeAgents(x => {
+      x.peers[`team/${ch.id}`] = { on: true, lanes: ['globex'] }
+    })
+    const listed = w.router.directoryFor(w.P.pub)
+    expect(await ask(w, '@lead hi', ch)).toEqual(to('sess-globex'))
+    // It only hears the message: the channel is not its thread, and her list does not grow.
+    expect(readThreads()[`team/${ch.id}`]?.handler ?? null).toBeNull()
+    expect(w.router.directoryFor(w.P.pub)).toEqual(listed)
+    // The team chat goes by her own switches.
+    w.schedule.entries.length = 0
+    w.s.clock.skew(600_000)
+    await deliver(w, w.P, { text: '@lead hi', thread: { id: 'general', group: true } })
+    expect(w.schedule.entries.map(e => e.key)).not.toContain('sess-globex')
+    // Her own Agents off: the address does nothing in the channel either.
+    changeAgents(x => {
+      x.peers[w.P.pub] = { on: false, lanes: ['acme'] }
+    })
+    expect((await ask(w, '@lead hi', ch)).join()).not.toContain('sess-globex')
+  })
+
+  test('a board without aliases reads nothing into a text that starts like one', async () => {
+    const w = await short()
+    await plain(w, '@acme-work hi')
+    await plain(w, '@desk.acme-work hi')
+    expect(w.router.addressedUnread()).toEqual({})
+  })
+
+  test("published aliases are no lane's name; the word without @ is", async () => {
+    const w = await world()
+    shareWithAnna(w, ['acme'])
+    await w.router.syncDirectory()
+    expect(w.router.publishAlias('sess-acme', 'globex')).toEqual({ ok: true })
+    const session = { key: 'sess-acme' }
+    const post = (text: string) => w.router.agentPost({ to: w.P.pub, text, session })
+    const HELD = { sent: false, reason: 'lane_name' }
+    expect(await post('@globex first')).toMatchObject(HELD)
+    await word(w, sent(w.ws)[0]?.id, 'acked', w.P)
+    await until(() => readDirectoryState().sent[w.P.pub]?.state === 'acked', 'acked')
+    expect(await w.router.syncDirectory()).toBe(1)
+    for (const text of ['@globex pong', 'ask (@Globex).', '@globex.acme-work please'])
+      expect({ text, ...(await post(text)) }).toMatchObject({ sent: true })
+    for (const text of ['globex pong', '@globex globex', '@globex.other', '@acme-work.globex', 'x@globex'])
+      expect(await post(text)).toMatchObject(HELD)
+  })
+})
+
+describe('the word an alias took is still listed as a handle (#1656)', () => {
+  /** `sess-globex` takes the word `acme-work` from the archived `sess-acme`. */
+  async function took(lanes = ['acme', 'globex']) {
+    const w = await world()
+    shareWithAnna(w, lanes)
+    await w.router.syncDirectory()
+    await word(w, sent(w.ws)[0]?.id, 'acked', w.P)
+    archive('sess-acme')
+    expect(w.router.publishAlias('sess-globex', 'acme-work')).toEqual({ ok: true })
+    return w
+  }
+  const codes = (w: World) => w.router.directoryFor(w.P.pub).map(e => e.code)
+  async function deliverAt(w: World, thread: Parameters<typeof deliver>[2]['thread'] = undefined) {
+    w.schedule.entries.length = 0
+    w.s.clock.skew(600_000)
+    const at = 'acme-work'
+    await deliver(w, w.P, { text: 'hi', thread: thread ?? { id: crypto.randomUUID(), title: 'T' }, at })
+    return w.schedule.entries.map(e => e.key)
+  }
+
+  test("a sender's board as it was writes @Name.word and the message reaches the alias", async () => {
+    const w = await took()
+    const list = w.router.directoryFor(w.P.pub)
+    expect(list).toEqual([{ code: 'acme-work' }, { code: 'globex-work', alias: 'acme-work' }])
+    const a = addressTarget(
+      '@me.acme-work hi',
+      { to: w.me },
+      { roster: [{ peer: w.me, name: 'me' }], listed: () => list.map(e => e.code) },
+    )
+    expect(a).toMatchObject({ ok: true, at: { code: 'acme-work' } })
+    expect(await deliverAt(w)).toEqual(['sess-globex'])
+  })
+
+  test("not open to her: the listener, with a note; a channel's lanes count there; no row either way", async () => {
+    const w = await took()
+    shareWithAnna(w, [])
+    expect(codes(w)).toEqual([])
+    expect(await deliverAt(w)).toEqual(['sess-listener'])
+    expect(w.schedule.entries[0]?.text).toContain('@acme-work, which reaches no agent here now')
+    const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members: [w.me, w.P.pub].sort() }
+    changeAgents(x => {
+      x.peers[`team/${ch.id}`] = { on: true, lanes: ['globex'] }
+    })
+    expect(await deliverAt(w, ch)).toEqual(['sess-globex'])
+    expect(codes(w)).toEqual([])
+  })
+
+  test('the alias taken off, or its session archived: the row goes', async () => {
+    const w = await took()
+    expect(w.router.publishAlias('sess-globex', null)).toEqual({ ok: true })
+    expect(codes(w)).toEqual(['globex-work'])
+    // Set again on the same session, the word is still the one it took.
+    expect(w.router.publishAlias('sess-globex', 'acme-work')).toEqual({ ok: true })
+    expect(codes(w)).toEqual(['acme-work', 'globex-work'])
+    archive('sess-globex')
+    expect(codes(w)).toEqual([])
+  })
+
+  test('within the one limit of a list, the row goes before a session does', async () => {
+    const w = await took()
+    for (let n = 0; n < MAX_DIRECTORY - 1; n++) w.items.push({ key: `sess-${n}`, name: `s${n}`, category: 'acme' })
+    await w.router.syncDirectory()
+    expect(codes(w)).toHaveLength(MAX_DIRECTORY)
+    expect(codes(w)).toContain('globex-work')
+    expect(codes(w)).not.toContain('acme-work')
+  })
+})
+
+describe('a short address in marks (#1660)', () => {
+  async function marked() {
+    const w = await world()
+    shareWithAnna(w)
+    expect(w.router.publishAlias('sess-acme', 'globex')).toEqual({ ok: true })
+    await w.router.syncDirectory()
+    return w
+  }
+
+  test("is no lane's name either, alone or with its agent", async () => {
+    const w = await marked()
+    const post = (text: string) => w.router.agentPost({ to: w.P.pub, text, session: { key: 'sess-acme' } })
+    for (const text of ['`@globex` pong', '**@globex.acme-work** pong', 'ask "@globex.acme-work".'])
+      expect({ text, ...(await post(text)) }).toMatchObject({ sent: true })
+    for (const text of ['`@globex`client', '**@globex.other**', '`globex` pong'])
+      expect({ text, ...(await post(text)) }).toMatchObject({ sent: false, reason: 'lane_name' })
+  })
+
+  test('at the start of a message that came in is no route', async () => {
+    const w = await marked()
+    for (const text of ['`@globex` hi', '"@globex" hi', '**@globex.acme-work** hi', '@globex` hi']) {
+      w.schedule.entries.length = 0
+      w.s.clock.skew(600_000)
+      await deliver(w, w.P, { text, thread: { id: crypto.randomUUID(), title: 'T' } })
+      expect({ text, to: w.schedule.entries.map(e => e.key) }).toEqual({ text, to: ['sess-listener'] })
+    }
+  })
+})
+
+describe('a reply may repeat the short address its letter arrived by (#1656)', () => {
+  /** `sess-globex` published as `acme`; Anna shares no lane of her own, a channel of hers does globex. */
+  async function arrived() {
+    const w = await world()
+    w.items.push({ key: 'sess-third', name: 'third', category: 'initech' })
+    shareWithAnna(w, [])
+    expect(w.router.publishAlias('sess-globex', 'acme')).toEqual({ ok: true })
+    const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members: [w.me, w.P.pub].sort() }
+    const lanes = (...ids: string[]) =>
+      changeAgents(x => {
+        x.peers[`team/${ch.id}`] = { on: true, lanes: ids }
+      })
+    lanes('globex', 'initech')
+    const ask = (text: string) => deliver(w, w.P, { text, thread: ch })
+    const post = (text: string, replyTo?: string) =>
+      w.router.agentPost({
+        to: 'team',
+        thread: { id: ch.id },
+        text,
+        session: { key: 'sess-third' },
+        ...(replyTo && { replyTo }),
+      })
+    return { lanes, ask, post }
+  }
+  const HELD = { sent: false, reason: 'lane_name' }
+
+  test("through the channel's lanes: the reply goes; once the lane is closed there, it is held", async () => {
+    const { lanes, ask, post } = await arrived()
+    const asked = await ask('@acme ping?')
+    expect(await post('@acme pong', asked)).toMatchObject({ sent: true })
+    expect(await post('@acme unasked')).toMatchObject(HELD)
+    expect(await post('@acme.third and acme', asked)).toMatchObject(HELD)
+    lanes('initech')
+    expect(await post('@acme again', asked)).toMatchObject(HELD)
+  })
+
+  test('a guess that led nowhere, or an address further in the letter, stays held', async () => {
+    const { ask, post } = await arrived()
+    const guess = await ask('@acme.nobody there?')
+    expect(await post('@acme.nobody yes', guess)).toMatchObject(HELD)
+    const further = await ask('are you still @acme?')
+    expect(await post('@acme yes', further)).toMatchObject(HELD)
   })
 })

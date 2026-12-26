@@ -75,6 +75,7 @@ export function TeamExposed({
           </div>
           <span className="todo-meta">{e.session.name || e.session.key.slice(0, 8)}</span>
           <span className="todo-meta">{t('team.exposeReaches', { names: e.reaches.map(nameOf).join(', ') })}</span>
+          {e.former && <span className="hint">{t('team.aliasFormer', { alias: e.alias ?? '' })}</span>}
           <form
             key={e.alias ?? ''}
             className="team-switch-row"
