@@ -57,7 +57,6 @@ import { uploadsDir } from '../../adapters/paths.ts'
 import {
   audit,
   changeAgents,
-  changeDirectoryState,
   readAgents,
   readDirectoryState,
   readDrafts,
@@ -1009,10 +1008,8 @@ export function teamRoutes(
           const key = alias.key
           if (!exposedView(team, router).some(e => e.session.key === key))
             return json(400, { ok: false, error: 'agent' })
-          changeDirectoryState(d => {
-            if (validAlias(alias.name)) d.aliases[key] = alias.name
-            else delete d.aliases[key]
-          })
+          const set = router?.publishAlias(key, validAlias(alias.name) ? alias.name : null)
+          if (set && !set.ok) return json(409, set)
           audit('directory_alias', null, { key, op: alias.name === null ? 'remove' : 'set' })
           onAgents?.()
           syncDirectory()

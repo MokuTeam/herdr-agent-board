@@ -9,6 +9,8 @@ export const MENTION_STRINGS: Record<Lang, Record<string, string>> = {
     'team.exposed': 'Agents teammates can address',
     'team.publishAlias': 'Published alias',
     'team.saveAlias': 'Save alias',
+    'team.aliasFormer': '@{alias} was another session’s address before: messages to it now come here.',
+    'team.err.alias_taken': 'another session has that address',
     'team.exposedAbout': 'Teammates can reach agents only in lanes shared with them and with Agents on.',
     'team.exposureMode': 'Peers can reach',
     'team.exposureAll': 'Every agent in shared lanes',
@@ -31,6 +33,8 @@ export const MENTION_STRINGS: Record<Lang, Record<string, string>> = {
     'team.exposed': 'Агенты, к которым могут обратиться коллеги',
     'team.publishAlias': 'Публичный псевдоним',
     'team.saveAlias': 'Сохранить псевдоним',
+    'team.aliasFormer': 'Раньше @{alias} вёл в другую сессию: письма на него теперь приходят сюда.',
+    'team.err.alias_taken': 'этот адрес занят другой сессией',
     'team.exposedAbout':
       'Коллеги могут обращаться к агентам в открытых для них категориях, если для них включены агенты.',
     'team.exposureMode': 'К кому могут обратиться коллеги',

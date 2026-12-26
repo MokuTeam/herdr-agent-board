@@ -218,6 +218,8 @@ export interface AgentsView {
  * and the peers who reach it now (Agents on for them, the lane shared with them).
  */
 export interface ExposedAgent {
+  /** Its alias was another session's address before: messages to it come here now. */
+  former?: true
   code: string
   alias?: string
   session: { key: string; name?: string }
@@ -584,6 +586,7 @@ export const sendError = (code: unknown, t: Translator): string =>
           code === 'blocked' ||
           code === 'cancelled' ||
           code === 'loopback' ||
+          code === 'alias_taken' ||
           code === 'reply' ||
           code === 'file' ||
           code === 'file_big' ||

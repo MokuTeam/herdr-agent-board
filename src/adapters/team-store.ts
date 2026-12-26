@@ -931,6 +931,10 @@ export interface DirectoryState {
   /** This board's handles, by session key: kept, so an address stays the session's. */
   handles: Record<string, string>
   aliases: Record<string, string>
+  /** Words that were an alias or another session's handle before (#1656), by the session that had each. */
+  former?: Record<string, string>
+  /** Words that were a session's handle before an alias took them. */
+  took?: string[]
 }
 type DirectoryFile = { v: 1 } & Partial<DirectoryState>
 const isDirectoryFile = (v: unknown): v is DirectoryFile => isRecord(v) && v.v === 1
@@ -957,7 +961,18 @@ function directoryFrom(f: DirectoryFile | null): DirectoryState {
   for (const [key, h] of Object.entries(isRecord(f?.handles) ? f.handles : {})) if (validCode(h)) handles[key] = h
   for (const [key, alias] of Object.entries(isRecord(f?.aliases) ? f.aliases : {}))
     if (validAlias(alias)) aliases[key] = alias
-  return { sent, got, handles, aliases }
+  const former = bare<string>({})
+  for (const [word, key] of Object.entries(isRecord(f?.former) ? f.former : {}))
+    if (validCode(word) && typeof key === 'string') former[word] = key
+  const took = Array.isArray(f?.took) ? f.took.filter(validCode) : []
+  return {
+    sent,
+    got,
+    handles,
+    aliases,
+    ...(Object.keys(former).length && { former }),
+    ...(took.length && { took }),
+  }
 }
 
 /** The directories sent and received, and the handles; empty while there is no file. Creates nothing. */
