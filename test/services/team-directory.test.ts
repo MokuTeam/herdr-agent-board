@@ -1004,7 +1004,7 @@ describe("a published address of this board's agent is no lane's name (#1653)", 
     const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members: [w.me, w.P.pub, w.Q.pub].sort() }
     const asked = await deliver(w, w.P, { text: '@me.globex ping?', thread: ch })
     const later = await deliver(w, w.P, { text: 'and?', thread: ch })
-    // An address nobody here has: still theirs to write, and no answer about who is here.
+    // A code nobody was sent: a guess, whoever writes it.
     const made = await deliver(w, w.P, { text: 'is (@me.globex-zz) there?', thread: ch })
     changeAgents(x => {
       x.peers[`team/${ch.id}`] = { on: true, lanes: ['acme'] }
@@ -1018,7 +1018,7 @@ describe("a published address of this board's agent is no lane's name (#1653)", 
         ...(replyTo && { replyTo }),
       })
     expect(await post('@me.globex pong', asked)).toMatchObject({ sent: true })
-    expect(await post('@me.globex-zz is away', made)).toMatchObject({ sent: true })
+    expect(await post('@me.globex-zz is away', made)).toMatchObject(HELD)
     expect(await post('@me.globex later', later)).toMatchObject(HELD)
     expect(await post('@me.globex unasked')).toMatchObject(HELD)
     expect(await post('@me.globex globex', asked)).toMatchObject(HELD)
@@ -1027,6 +1027,18 @@ describe("a published address of this board's agent is no lane's name (#1653)", 
     expect(mine.ok).toBe(true)
     const ours = w.s.svc.threadLines(`team/${ch.id}`).find(l => l.dir === 'out')
     expect(await post('@me.globex again', ours?.id)).toMatchObject(HELD)
+  })
+
+  test('a directory that expired unread counts for nobody', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const asked = await deliver(w, w.P, { text: '@me.globex ping?' })
+    changeDirectoryState(d => {
+      ;(d.sent[w.P.pub] as { state: string }).state = 'expired'
+    })
+    const to = { to: w.P.pub, session }
+    expect(await w.router.agentPost({ ...to, text: '@me.globex pong' })).toMatchObject(HELD)
+    expect(await w.router.agentPost({ ...to, text: '@me.globex yes', replyTo: asked })).toMatchObject(HELD)
   })
 
   test('a channel counts its members only', async () => {

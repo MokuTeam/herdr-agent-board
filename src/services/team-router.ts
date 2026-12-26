@@ -405,14 +405,15 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
    * `text` as the lane-name check reads it (#1653): without the addresses of this board's agents
    * that the recipients of the message already have. Those are the ones the last directory sent to
    * each of them lists (a pair's message has one recipient, a team thread's every member, a
-   * channel's its members), and those written in `answered`, the message this one replies to: whoever
-   * wrote it wrote them. Whether such an agent is here is not asked, so no address can be probed.
+   * channel's its members), and those written in `answered`, the message this one replies to, that the
+   * last directory sent to its writer lists: the writer has those, and everyone else reads them in
+   * that message. A code nobody was sent stays, so no name can be probed.
    */
   function withoutPublished(
     text: string,
     to: string,
     members: readonly string[] | undefined,
-    answered: string | null | undefined,
+    answered: { text: string | null; from?: string } | undefined,
   ) {
     const view = team.view()
     const name = mentionWord(view?.me.name ?? '')
@@ -420,12 +421,14 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     const peers =
       to === TEAM ? (view?.roster ?? []).map(p => p.peer).filter(p => !members || members.includes(p)) : [to]
     const { sent } = readDirectoryState()
-    const lists = peers.map(p => (sent[p]?.state === 'expired' ? [] : (sent[p]?.list ?? [])))
+    const listFor = (p: string): DirectoryEntry[] => (sent[p]?.state === 'expired' ? [] : (sent[p]?.list ?? []))
+    const lists = peers.map(listFor)
     const listed = (lists[0] ?? []).map(e => e.code).filter(code => lists.every(l => l.some(e => e.code === code)))
-    return [...listed, ...addressCodes(answered ?? '', name)].reduce(
-      (out, code) => withoutAddress(out, name, code),
-      text,
-    )
+    const written = addressCodes(answered?.text ?? '', name)
+    const theirs = listFor(answered?.from ?? '')
+      .map(e => e.code)
+      .filter(code => written.includes(code))
+    return [...listed, ...theirs].reduce((out, code) => withoutAddress(out, name, code), text)
   }
 
   function nameOf(key: string): string | null {
@@ -571,7 +574,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
           .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title }))
         const members = thread?.members ?? (key ? readThreads()[key]?.members : undefined)
         // A reply names a message that came in or went out, not held: only one that came in counts.
-        const answered = key ? team.threadLines(key).find(l => l.id === replyTo && l.dir === 'in')?.text : undefined
+        const answered = key ? team.threadLines(key).find(l => l.id === replyTo && l.dir === 'in') : undefined
         const read = withoutPublished(text, to, members, answered)
         const lane = secret ? null : laneHit([read, ...rest].join('\n'), others)
         if (secret) [reason, detail] = ['secret', secret]
