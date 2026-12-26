@@ -26,8 +26,8 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { type BoardDb, DbError, openDb } from '../adapters/db.ts'
-import { anyAnswerGrant, anyConfirmGrant, markedNote } from '../adapters/owner-services.ts'
-import { noteAsk } from '../adapters/service-answers.ts'
+import { anyAnswerGrant, anyConfirmGrant, markedNote, ownerServices } from '../adapters/owner-services.ts'
+import { noteAsk, noteGrant } from '../adapters/service-answers.ts'
 import {
   childrenOf,
   entriesOf,
@@ -58,6 +58,7 @@ import { t } from '../core/lang.ts'
 import { OWNER_THREAD_SUBS } from '../core/master-relay.ts'
 import { hasDecisionFlags, KEPT_SUBS, type UplinkSettled } from '../core/node-uplink.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
+import { type AskGrant, takeGrant } from '../core/owner-grants.ts'
 import { OWNER } from '../core/owner-watch.ts'
 import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import { parseTaskFile, TaskFileError } from '../core/thread-import.ts'
@@ -170,6 +171,7 @@ board thread brief <key>                       the case for a fresh session: sta
 /** The usage, with the case files' lines while they are on. */
 const usageText = (cfg: ThreadsConfig | null): string =>
   [
+    ...(ownerServices().length ? ['  ask also takes: --grant answers|confirms --grant-service <name>'] : []),
     // `--service-ok` (#1402) only where some owner service holds the answer grant.
     // `--service-confirm` (#1647) only where one holds the further grant.
     anyAnswerGrant()
@@ -191,7 +193,7 @@ const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[]
   },
   done: { values: ['--summary', '--file', '--link', '--reply', '--notify'], bare: ['--private'] },
   // --option, --recommend, --default-after: decisions (#487), only while they are on (parseArgs).
-  ask: { values: ['--option', '--recommend', '--default-after'], bare: [] },
+  ask: { values: ['--option', '--recommend', '--default-after', '--grant', '--grant-service'], bare: [] },
   set: { values: ['--title', '--assignee', '--lane', '--parent'], bare: [] },
   show: { values: ['--last', '--since'], bare: ['--full'] },
   list: { values: ['--lane', '--status'], bare: ['--mine', '--all', '--done'] },
@@ -206,13 +208,15 @@ const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[]
 const EVERY = ['--json', '--help']
 // Decisions' flags on `ask` (#487).
 const DECISION_FLAGS = ['--option', '--recommend', '--default-after']
+// The grant a question names (#1668).
+const GRANT_FLAGS = ['--grant', '--grant-service']
 /** The words without decisions' flags and their values before a lone `--` (#781): the question's own. */
 function withoutDecisionFlags(args: readonly string[]): string[] {
   const out: string[] = []
   const cut = args.indexOf('--')
   for (let i = 0; i < args.length; i++) {
     const a = args[i] as string
-    if ((cut < 0 || i < cut) && DECISION_FLAGS.includes(a)) {
+    if ((cut < 0 || i < cut) && (DECISION_FLAGS.includes(a) || GRANT_FLAGS.includes(a))) {
       i++
       continue
     }
@@ -362,6 +366,8 @@ export interface ThreadCmdContext {
     },
     /** The thread ask's entry id: the card keeps it with a plain question (#1402). */
     entry?: string,
+    /** The grant the question names (#1668). */
+    grant?: AskGrant,
   ) => unknown
   /**
    * Decisions (#487): the question's id and default taken before the thread's question is written
@@ -373,7 +379,7 @@ export interface ThreadCmdContext {
    * On a node (#781): puts the question on the session's card with the decision its master holds for
    * it, so the master's board and this one show its options; `setAsk` without it.
    */
-  setNodeAsk?: (question: string, decision: CardDecision) => void
+  setNodeAsk?: (question: string, decision: CardDecision, grant?: AskGrant) => void
   /** Settles an open thread ask (decision, scheduled default, and card ask) when the thread closes or `--settle` runs (#844). */
   settleAsk?: (info: ThreadAskSettled) => void | Promise<void>
   /** On a node (#844): clears the matching ask/decision on this session's card when the master settled it. */
@@ -658,8 +664,9 @@ async function forward(
       .replace(/\s+/g, ' ')
       .trim()
     if (!question) return
-    if (answered && ctx.setNodeAsk) ctx.setNodeAsk(question, answered)
-    else ctx.setAsk?.(question, undefined, answer.state === 'answered' ? answer.ask : undefined)
+    const grant = takeGrant(args).grant ?? undefined
+    if (answered && ctx.setNodeAsk) ctx.setNodeAsk(question, answered, grant)
+    else ctx.setAsk?.(question, undefined, answer.state === 'answered' ? answer.ask : undefined, grant)
   }
   if (answer.state === 'answered') {
     for (const line of answer.out) out(line)
@@ -996,6 +1003,14 @@ class Run {
         if (flag === 'confirm' && this.ctx.closed)
           throw new ThreadError('decisions', 'a session of a closed profile cannot ask for a confirmation')
         if (flag === 'confirm') checkConfirm(spec)
+        const service = a.one('--grant-service')
+        const kind = a.one('--grant')
+        const named = takeGrant([
+          ...(kind === undefined ? [] : ['--grant', kind]),
+          ...(service === undefined ? [] : ['--grant-service', service]),
+        ])
+        if (named.error) throw new Usage(named.error)
+        const grant = named.grant ?? undefined
         if (flag === 'confirm' && this.ctx.own && !(await this.ctx.own()))
           throw new ThreadError(
             'decisions',
@@ -1030,8 +1045,14 @@ class Run {
               spec ? { spec, thread: { id: w.head.id, key: w.head.key, ask: w.entry.id }, reserved } : undefined,
               // Only where a service may answer (#1402): else the card is written as it was.
               anyAnswerGrant() ? w.entry.id : undefined,
+              grant,
             )
           : undefined
+        // The thread shows the button of the grant it names (#1668).
+        if (grant)
+          try {
+            noteGrant(w.entry.id, grant)
+          } catch {}
         // A service may answer it only when marked (#1402); the decision, when there is one, is noted with it.
         let hint = false
         try {

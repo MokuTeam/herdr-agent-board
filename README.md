@@ -225,6 +225,17 @@ id and attaches files from board uploads. Folder trust and shell probes require 
 token applies at the issuing board's local endpoint. On a master, the normal board commands can
 reach sessions on its nodes.
 
+#### Point the owner at a grant
+
+A question that needs one of a service's grants can say so in two fields (#1668): `board ask "…" --grant
+answers --grant-service <name>` (or `--grant confirms`; `board thread ask` takes the same, the MCP
+tools `grant` and `grant_service`). The card, the session's sheet and the thread then show a button
+that opens **Owner services** at that service with the grant marked. The button and the address behind
+it (`#grant=<kind>:<service>`) only show Settings: nothing is pressed and no passkey is asked for until
+you press the grant's own button. The words on it are the board's: a name it does not know opens the
+list, a grant already given is said so. On a node's page it opens the main board's services; a page on
+another device says where they are.
+
 #### Bring the owner's answer back
 
 A service that shows you open questions elsewhere (a messenger bot) can bring your answer back as

@@ -29,6 +29,7 @@ import {
 } from '../../models/work-threads.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
+import { GrantButton } from '../GrantButton.tsx'
 import { Attachments } from '../sheet/Attachments.tsx'
 import { AttachButton } from '../team/AttachButton.tsx'
 import { TeamComposer } from '../team/TeamComposer.tsx'
@@ -431,6 +432,7 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
                     <p>
                       <KeyText text={e.text} onOpen={onOpen} />
                     </p>
+                    {item.open && e.grant && <GrantButton grant={e.grant} />}
                     {item.open && <span className="wt-asked-hint">{t('wt.answerHint')}</span>}
                   </div>
                 )

@@ -9,6 +9,7 @@ import type { JournalList } from './journal.ts'
 import type { LimitWindow } from './limits.ts'
 import type { MokupilotStatus } from './mokupilot.ts'
 import type { DeviceView, LinkStatus, NodeMasterPayload } from './nodes.ts'
+import type { GrantServiceView } from './owner-grants.ts'
 import type { PresenceView } from './presence.ts'
 import type { QuietWindowView } from './quiet-window.ts'
 import type { RemoteView } from './remote.ts'
@@ -289,6 +290,8 @@ export interface BoardPayload {
    * set on the master `master` (its name), not on this computer. Only on a node that has them.
    */
   masterFlags?: MasterFlagsPayload
+  /** This board's owner services by name, with what each was given (#1668): for a question that names one. */
+  ownerServices?: GrantServiceView[]
 }
 
 export type { MokupilotStatus, NodeMasterPayload }

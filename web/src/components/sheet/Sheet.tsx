@@ -53,6 +53,7 @@ import { BrowserLog } from '../browser/BrowserLog.tsx'
 import { classNames } from '../class-names.ts'
 import { DecisionButtons } from '../decisions/DecisionButtons.tsx'
 import { DecisionRecord } from '../decisions/DecisionRecord.tsx'
+import { GrantButton } from '../GrantButton.tsx'
 import { HelpersStrip } from '../helpers/HelpersStrip.tsx'
 import { CheckGlyph } from '../icons.tsx'
 import { plainWebLinks } from '../PlainWebLinks.tsx'
@@ -394,6 +395,7 @@ export function SheetView(props: SheetViewProps) {
             ))}
         {/* Decisions (#487): the question's options, the default and Hold, under what it asks. */}
         {!hasForm && asking && item?.decision && <SheetDecision item={item} />}
+        {!hasForm && asking && item?.grant && <GrantButton grant={item.grant} />}
       </div>
       <HelpersStrip
         helpers={(item && detail.data?.helpers) || []}

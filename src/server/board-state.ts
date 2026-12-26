@@ -13,6 +13,7 @@ import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
 import { notify } from '../adapters/herdr.ts'
 import { createLinks } from '../adapters/links.ts'
+import { ownerServices } from '../adapters/owner-services.ts'
 import { usageFileFor } from '../adapters/paths.ts'
 import { forgetProfilePanes } from '../adapters/profile-panes.ts'
 import { listEntries, listWatches, readLog, watchesDir } from '../adapters/schedule-store.ts'
@@ -328,6 +329,19 @@ function timeOf(time: Options['time']): { time?: TimePayload } {
 function calendarOf(calendar: Options['calendar']): { calendar?: CalendarPayload } {
   const line = calendar?.() ?? null
   return line ? { calendar: line } : {}
+}
+
+const grantServices = (): Pick<BoardPayload, 'ownerServices'> => {
+  const list = ownerServices()
+  if (!list.length) return {}
+  return {
+    ownerServices: list.map(s => ({
+      key: s.key,
+      name: s.name,
+      answers: s.answersSince !== undefined,
+      confirms: s.confirmsSince !== undefined,
+    })),
+  }
 }
 
 const queueOf = (line: DecisionsPayload | null): { decisions?: DecisionsPayload } => (line ? { decisions: line } : {})
@@ -738,6 +752,8 @@ export function createBoardState({
       ...threadsOf(threads),
       // journal: only while config.json turns it on (#489)
       ...journalOf(journal),
+      // ownerServices: only where there are any (#1668)
+      ...grantServices(),
       // decisions: only while config.json turns them on (#487)
       // A node's sessions' too (#781): their questions with options are this board's.
       // On a node, the queue as its master holds it (#784).
